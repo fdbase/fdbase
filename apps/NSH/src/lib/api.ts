@@ -48,6 +48,7 @@ import type {
   TableFieldType,
   TableObsidianExportResponse,
   TableRecord,
+  TableSavedView,
   TableSchema,
   UnifiedExtensionCatalogResponse,
   UnifiedExtensionEntry,
@@ -199,6 +200,7 @@ interface ServerTableSummary {
   slug?: string;
   name: string;
   description?: string | null;
+  views?: TableSavedView[];
   record_count?: number;
   field_count?: number;
   updated_at: string;
@@ -336,6 +338,7 @@ function mapTableDetail(detail: ServerTableDetail): TableSchema {
     name: detail.table.name,
     description: detail.table.description ?? null,
     fields: (detail.fields ?? []).map(mapServerField),
+    views: Array.isArray(detail.table.views) ? detail.table.views : undefined,
     record_count: detail.table.record_count,
     field_count: detail.table.field_count,
     updated_at: detail.table.updated_at,
@@ -619,6 +622,12 @@ export const apiClient = {
     return { nodes };
   },
 
+  duplicateWorkspaceNode: (id: string): Promise<WorkspaceNode> =>
+    request<WorkspaceNode>(
+      "POST",
+      `/api/v1/workspace/nodes/${encodeURIComponent(id)}/duplicate`,
+    ),
+
   /* ── Knowledge Base (`/api/v1/kb/{folders,documents,upload,search}`) ─ */
   listKbFolders: (spaceId: string) =>
     request<ServerFolder[]>("GET", `/api/v1/kb/folders?space_id=${encodeURIComponent(spaceId)}`),
@@ -852,6 +861,24 @@ export const apiClient = {
 
   updateTable: (tableId: string, body: { name?: string; description?: string }) =>
     request<ServerTableSummary>("PATCH", `/api/v1/tables/${encodeURIComponent(tableId)}`, body),
+
+  saveTableViews: async (
+    tableId: string,
+    views: unknown[],
+  ): Promise<{ table_id: string; views: unknown[] }> => {
+    const raw = await request<{ table_id?: string; views?: unknown[] } | unknown[]>(
+      "PATCH",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/views`,
+      { views },
+    );
+    if (Array.isArray(raw)) {
+      return { table_id: tableId, views: raw };
+    }
+    return {
+      table_id: raw?.table_id ?? tableId,
+      views: Array.isArray(raw?.views) ? raw.views : views,
+    };
+  },
 
   deleteTable: (tableId: string) =>
     request<void>("DELETE", `/api/v1/tables/${encodeURIComponent(tableId)}`),

@@ -7,9 +7,12 @@ import { en } from "../lib/i18n/locales/en";
 import { zhCN } from "../lib/i18n/locales/zh-CN";
 import type { KbNode, TableRecord, TableSchema, WorkspaceNode } from "../lib/types";
 import {
+  buildFlatMoveDestinations,
   buildKbTreeItems,
   buildRecordMarkdownProjection,
+  buildWorkspaceBreadcrumbs,
   buildWorkspaceTreeItems,
+  computeSiblingReorderItems,
   computeTableAggregations,
   detectCodeLanguage,
   detectFilePreviewKind,
@@ -18,11 +21,15 @@ import {
   filterWorkspaceNodes,
   findBacklinks,
   formatCellValue,
+  formatShortDateTime,
+  getSiblingMoveState,
   groupRecordsByCalendar,
   groupRecordsByKanban,
+  isDescendantOrSelf,
   parseRelationLinks,
   sortAndFilterRecords,
   synthesizeWorkspaceNodesFromFallback,
+  WORKSPACE_EMPTY_CHILD_PREFIX,
 } from "./workspace/workspaceData";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
@@ -414,7 +421,70 @@ describe("workspaceData pure helpers", () => {
     const tree = buildWorkspaceTreeItems(mixed);
     expect(tree.length).toBe(1);
     expect(tree[0].id).toBe("wn-page");
+    expect(tree[0].expandable).toBe(true);
     expect((tree[0].children ?? []).map((c) => c.id)).toEqual(["wn-table"]);
+    // Universal nesting: empty table node is also expandable with a disabled placeholder child
+    const childTable = (tree[0].children ?? [])[0];
+    expect(childTable.expandable).toBe(true);
+    expect((childTable.children ?? []).length).toBe(1);
+    expect(childTable.children?.[0].id).toBe(`${WORKSPACE_EMPTY_CHILD_PREFIX}wn-table`);
+    expect(childTable.children?.[0].disabled).toBe(true);
+  });
+
+  test("computes workspace breadcrumbs, cycle-safe move targets, and sibling reorder payloads", () => {
+    const nodes: WorkspaceNode[] = [
+      {
+        id: "n1",
+        space_id: "s1",
+        parent_id: null,
+        position: 1000,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://s1/page/p1",
+        title_cache: "根节点",
+        icon: "🚀",
+        is_pinned: true,
+        updated_at: "2026-04-02T10:00:00Z",
+      },
+      {
+        id: "n2",
+        space_id: "s1",
+        parent_id: "n1",
+        position: 1000,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://s1/page/p2",
+        title_cache: "子节点",
+        is_pinned: false,
+        updated_at: "2026-04-02T10:00:00Z",
+      },
+      {
+        id: "n3",
+        space_id: "s1",
+        parent_id: null,
+        position: 2000,
+        provider_plugin: "core.tables",
+        node_kind: "table",
+        target_uri: "fdb://s1/table/t1",
+        title_cache: "数据表",
+        is_pinned: false,
+        updated_at: "2026-04-02T10:00:00Z",
+      },
+    ];
+
+    expect(buildWorkspaceBreadcrumbs(nodes, "n2").map((b) => b.id)).toEqual(["n1", "n2"]);
+    expect(isDescendantOrSelf(nodes, "n1", "n1")).toBe(true);
+    expect(isDescendantOrSelf(nodes, "n2", "n1")).toBe(true);
+    expect(isDescendantOrSelf(nodes, "n3", "n1")).toBe(false);
+    expect(buildFlatMoveDestinations(nodes, "n1").map((d) => d.node.id)).toEqual(["n3"]);
+
+    expect(getSiblingMoveState(nodes, "n1")).toEqual({ canMoveUp: false, canMoveDown: true });
+    expect(getSiblingMoveState(nodes, "n3")).toEqual({ canMoveUp: true, canMoveDown: false });
+    const reordered = computeSiblingReorderItems(nodes, "n3", "up");
+    expect(reordered).toEqual([
+      { id: "n3", parent_id: null, position: 1000 },
+      { id: "n1", parent_id: null, position: 2000 },
+    ]);
   });
 
   test("computes Grid column aggregations and parses Relation cell links", () => {
@@ -789,5 +859,375 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.press("id:tables-relation-chip-spec-0");
     await app.waitFor("id:workspace-view");
     await app.waitFor("id:page-editor-canvas");
+  });
+
+  test("WorkspaceView renders collapsible Favorites section, empty parent placeholder, and hover `+` subpage creation", async () => {
+    const createdNodes: Record<string, unknown>[] = [];
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      platform: "macos",
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes*": jsonResp({
+          nodes: [
+            {
+              id: "wn-1",
+              space_id: "default",
+              parent_id: null,
+              position: 1000,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-1",
+              title_cache: "桌面端设计",
+              icon: "🚀",
+              cover_url: "gradient:dusk",
+              cover_position: 0.5,
+              is_pinned: true,
+              updated_at: "2026-04-02T10:00:00.000Z",
+            },
+            {
+              id: "wn-2",
+              space_id: "default",
+              parent_id: null,
+              position: 2000,
+              provider_plugin: "core.tables",
+              node_kind: "table",
+              target_uri: "fdb://default/table/tbl-1",
+              title_cache: "任务表",
+              icon: "table-2",
+              is_pinned: false,
+              updated_at: "2026-04-02T09:30:00.000Z",
+            },
+          ],
+        }),
+        "GET */api/v1/plugins*": jsonResp({
+          plugins: [
+            { id: "core.kb", module_id: "kb", name: "KB", description: "", enabled: true },
+            { id: "core.tables", module_id: "tables", name: "Tables", description: "", enabled: true },
+          ],
+        }),
+        "POST */api/v1/kb/documents": jsonResp({
+          id: "doc-sub-1",
+          space_id: "default",
+          folder_id: null,
+          title: "无标题文档",
+          kind: "markdown",
+          mime_type: "text/markdown",
+          content_md: "",
+          updated_at: "2026-04-02T11:00:00.000Z",
+        }),
+        "GET */api/v1/kb/documents/doc-sub-1": jsonResp({
+          id: "doc-sub-1",
+          space_id: "default",
+          folder_id: null,
+          title: "无标题文档",
+          kind: "markdown",
+          mime_type: "text/markdown",
+          content_md: "",
+          updated_at: "2026-04-02T11:00:00.000Z",
+        }),
+        "POST */api/v1/spaces/default/workspace/nodes": (req) => {
+          const payload = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          createdNodes.push(payload);
+          return jsonResp({
+            id: "wn-sub-1",
+            space_id: "default",
+            parent_id: payload.parent_id ?? null,
+            position: 3000,
+            provider_plugin: "core.kb",
+            node_kind: "page",
+            target_uri: payload.target_uri ?? "fdb://default/page/doc-sub-1",
+            title_cache: payload.title_cache ?? "无标题文档",
+            icon: null,
+            is_pinned: false,
+            updated_at: "2026-04-02T11:00:00.000Z",
+          });
+        },
+      },
+    });
+
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-view");
+    await app.waitFor("id:workspace-favorites-section");
+    await app.waitFor("id:workspace-favorite-wn-1");
+    expect(app.texts()).toContain("收藏");
+    expect(app.texts()).toContain("🚀");
+
+    // Collapse and re-expand Favorites section
+    await app.press("id:workspace-favorites-toggle");
+    expect(app.accessibility("id:workspace-favorite-wn-1")).toBeNull();
+    await app.press("id:workspace-favorites-toggle");
+    await app.waitFor("id:workspace-favorite-wn-1");
+
+    // Expand empty page node -> shows faint disabled "内无子页面" placeholder
+    await app.press("id:workspace-expand-wn-1");
+    await app.waitFor("id:workspace-empty-child-wn-1");
+    expect(app.texts()).toContain("内无子页面");
+
+    // Hover wn-1 and click `+` micro-button -> creates subpage with parent_id = "wn-1"
+    await app.hover("id:workspace-node-row-wn-1");
+    await app.press("id:workspace-node-add-wn-1");
+    await app.waitFor("id:workspace-node-wn-sub-1");
+    expect(createdNodes.length).toBe(1);
+    expect(createdNodes[0].parent_id).toBe("wn-1");
+    expect(app.accessibility("id:workspace-empty-child-wn-1")).toBeNull();
+  });
+
+  test("WorkspaceView ContextMenu & `...` menu support pin, copy link, duplicate (200 & 404 fallback), rename, move, reorder, and delete+Undo", async () => {
+    const patchCalls: { url: string; body: Record<string, unknown> }[] = [];
+    const reorderCalls: Record<string, unknown>[] = [];
+    let duplicateReturn404 = false;
+
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      platform: "macos",
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes*": jsonResp({
+          nodes: [
+            {
+              id: "wn-1",
+              space_id: "default",
+              parent_id: null,
+              position: 1000,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-1",
+              title_cache: "桌面端设计",
+              icon: null,
+              is_pinned: false,
+              updated_at: "2026-04-02T10:00:00.000Z",
+            },
+            {
+              id: "wn-2",
+              space_id: "default",
+              parent_id: null,
+              position: 2000,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-2",
+              title_cache: "视觉规范",
+              icon: null,
+              is_pinned: false,
+              updated_at: "2026-04-02T08:00:00.000Z",
+            },
+          ],
+        }),
+        "GET */api/v1/plugins*": jsonResp({
+          plugins: [
+            { id: "core.kb", module_id: "kb", name: "KB", description: "", enabled: true },
+            { id: "core.tables", module_id: "tables", name: "Tables", description: "", enabled: true },
+          ],
+        }),
+        "GET */api/v1/kb/documents/doc-2": jsonResp({
+          id: "doc-2",
+          space_id: "default",
+          folder_id: null,
+          title: "视觉规范",
+          kind: "markdown",
+          mime_type: "text/markdown",
+          content_md: "# 视觉规范",
+          updated_at: "2026-04-02T08:00:00.000Z",
+        }),
+        "PATCH */api/v1/workspace/nodes/*": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          patchCalls.push({ url: req.url, body });
+          const id = req.url.split("/").pop() ?? "wn-1";
+          return jsonResp({
+            id,
+            space_id: "default",
+            parent_id: body.parent_id !== undefined ? body.parent_id : null,
+            position: typeof body.position === "number" ? body.position : 1000,
+            provider_plugin: "core.kb",
+            node_kind: "page",
+            target_uri: `fdb://default/page/${id === "wn-2" ? "doc-2" : "doc-1"}`,
+            title_cache:
+              typeof body.title_cache === "string"
+                ? body.title_cache
+                : id === "wn-2"
+                  ? "视觉规范"
+                  : "桌面端设计",
+            is_pinned: typeof body.is_pinned === "boolean" ? body.is_pinned : false,
+            updated_at: "2026-04-02T12:00:00.000Z",
+          });
+        },
+        "PATCH */api/v1/kb/documents/*": jsonResp({
+          id: "doc-1",
+          space_id: "default",
+          title: "新架构总览",
+          kind: "markdown",
+          updated_at: "2026-04-02T12:00:00.000Z",
+        }),
+        "POST */api/v1/workspace/nodes/*/duplicate": () => {
+          if (duplicateReturn404) {
+            return jsonResp({ error: "not found" }, 404);
+          }
+          return jsonResp({
+            id: "wn-dup-1",
+            space_id: "default",
+            parent_id: null,
+            position: 1500,
+            provider_plugin: "core.kb",
+            node_kind: "page",
+            target_uri: "fdb://default/page/doc-1",
+            title_cache: "桌面端设计 (副本)",
+            is_pinned: false,
+            updated_at: "2026-04-02T12:10:00.000Z",
+          });
+        },
+        "POST */api/v1/kb/documents": jsonResp({
+          id: "doc-fallback-dup",
+          space_id: "default",
+          folder_id: null,
+          title: "视觉规范 (副本)",
+          kind: "markdown",
+          mime_type: "text/markdown",
+          content_md: "# 视觉规范",
+          updated_at: "2026-04-02T12:15:00.000Z",
+        }),
+        "GET */api/v1/kb/documents/doc-fallback-dup": jsonResp({
+          id: "doc-fallback-dup",
+          space_id: "default",
+          folder_id: null,
+          title: "视觉规范 (副本)",
+          kind: "markdown",
+          mime_type: "text/markdown",
+          content_md: "# 视觉规范",
+          updated_at: "2026-04-02T12:15:00.000Z",
+        }),
+        "POST */api/v1/spaces/default/workspace/nodes": (req) => {
+          const payload = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          return jsonResp({
+            id: "wn-fallback-dup",
+            space_id: "default",
+            parent_id: payload.parent_id ?? null,
+            position: 2100,
+            provider_plugin: "core.kb",
+            node_kind: "page",
+            target_uri: payload.target_uri ?? "fdb://default/page/doc-fallback-dup",
+            title_cache: payload.title_cache ?? "视觉规范 (副本)",
+            is_pinned: false,
+            updated_at: "2026-04-02T12:15:00.000Z",
+          });
+        },
+        "POST */api/v1/spaces/default/workspace/nodes/reorder": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          reorderCalls.push(body);
+          return jsonResp({ nodes: [] });
+        },
+        "DELETE */api/v1/workspace/nodes/*": jsonResp({ deleted: true }),
+      },
+    });
+
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-node-wn-1");
+    await app.waitFor("id:workspace-node-wn-2");
+
+    // 1. Right-click wn-1 -> verify footer meta & Add to Favorites
+    await app.rightClick("id:workspace-node-wn-1");
+    await app.waitFor("id:ctx-toggle-pin-wn-1");
+    await app.waitFor("id:ctx-meta-wn-1");
+    expect(app.texts()).toContain(`上次编辑 ${formatShortDateTime("2026-04-02T10:00:00.000Z")}`);
+    await app.press("id:ctx-toggle-pin-wn-1");
+    await app.waitFor("id:workspace-favorite-wn-1");
+    expect(patchCalls.some((c) => c.url.endsWith("/wn-1") && c.body.is_pinned === true)).toBe(true);
+
+    // 2. Open menu via `...` hover button -> Copy link
+    await app.hover("id:workspace-node-row-wn-1");
+    await app.press("id:workspace-node-more-wn-1");
+    await app.waitFor("id:ctx-copy-link-wn-1");
+    await app.press("id:ctx-copy-link-wn-1");
+    await app.waitFor("text:已拷贝链接");
+
+    // 3. Duplicate via backend POST /duplicate
+    await app.rightClick("id:workspace-node-wn-1");
+    await app.waitFor("id:ctx-duplicate-wn-1");
+    await app.press("id:ctx-duplicate-wn-1");
+    await app.waitFor("id:workspace-node-wn-dup-1");
+
+    // 4. Duplicate with 404 fallback on older server
+    duplicateReturn404 = true;
+    await app.rightClick("id:workspace-node-wn-2");
+    await app.waitFor("id:ctx-duplicate-wn-2");
+    await app.press("id:ctx-duplicate-wn-2");
+    await app.waitFor("id:workspace-node-wn-fallback-dup");
+
+    // 5. Rename wn-1
+    await app.rightClick("id:workspace-node-wn-1");
+    await app.waitFor("id:ctx-rename-wn-1");
+    await app.press("id:ctx-rename-wn-1");
+    await app.waitFor("id:workspace-rename-dialog");
+    await app.clear("id:workspace-rename-input");
+    await app.type("id:workspace-rename-input", "新架构总览");
+    await app.press("id:workspace-confirm-rename");
+    await app.waitFor("text:已重命名为「新架构总览」");
+    expect(app.texts()).toContain("新架构总览");
+
+    // 6. Move wn-2 under wn-1 via MoveNodeDialog (verify self is excluded)
+    await app.rightClick("id:workspace-node-wn-2");
+    await app.waitFor("id:ctx-move-wn-2");
+    await app.press("id:ctx-move-wn-2");
+    await app.waitFor("id:workspace-move-dialog");
+    expect(app.accessibility("id:move-target-wn-2")).toBeNull();
+    await app.press("id:move-target-wn-1");
+    await app.press("id:workspace-confirm-move");
+    await app.waitFor("text:已移动「视觉规范」");
+    expect(patchCalls.some((c) => c.url.endsWith("/wn-2") && c.body.parent_id === "wn-1")).toBe(true);
+
+    // 7. Sibling reorder (move wn-1 down)
+    await app.rightClick("id:workspace-node-wn-1");
+    await app.waitFor("id:ctx-move-down-wn-1");
+    await app.press("id:ctx-move-down-wn-1");
+    expect(reorderCalls.length).toBe(1);
+
+    // 8. Move to Trash + Undo restores node immediately
+    await app.rightClick("id:workspace-node-wn-2");
+    await app.waitFor("id:ctx-delete-wn-2");
+    await app.press("id:ctx-delete-wn-2");
+    await app.waitFor("text:撤销");
+    expect(app.accessibility("id:workspace-node-wn-2")).toBeNull();
+    await app.press("text:撤销");
+    await app.waitFor("id:workspace-node-wn-2");
+  });
+
+  test("WorkspaceView renders localized English Favorites & empty placeholder under en-US", async () => {
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "en-US",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes*": jsonResp({
+          nodes: [
+            {
+              id: "wn-en-1",
+              space_id: "default",
+              parent_id: null,
+              position: 1000,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-1",
+              title_cache: "Product Spec",
+              icon: "📘",
+              is_pinned: true,
+              updated_at: "2026-04-02T10:00:00.000Z",
+            },
+          ],
+        }),
+        "GET */api/v1/plugins*": jsonResp({
+          plugins: [{ id: "core.kb", module_id: "kb", name: "KB", description: "", enabled: true }],
+        }),
+      },
+    });
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-favorites-section");
+    expect(app.texts()).toContain("Favorites");
+    await app.press("id:workspace-expand-wn-en-1");
+    await app.waitFor("id:workspace-empty-child-wn-en-1");
+    expect(app.texts()).toContain("No pages inside");
   });
 });

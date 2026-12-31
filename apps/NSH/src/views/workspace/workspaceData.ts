@@ -7,6 +7,7 @@ import type { DataTableSortDirection, TreeItem } from "nsh/base";
 import { compareLocaleText, resolvedBcp47, t } from "../../lib/i18n";
 import type {
   KbNode,
+  ReorderWorkspaceNodeItem,
   TableField,
   TableFieldType,
   TableRecord,
@@ -502,15 +503,77 @@ export function filterWorkspaceNodes(
   return activeNodes.filter((n) => keepIds.has(n.id));
 }
 
-/** Builds hierarchical NSH `TreeItem[]` from unified `WorkspaceNode[]` (mixed nesting supported). */
-export function buildWorkspaceTreeItems(nodes: WorkspaceNode[]): TreeItem[] {
+/** Prefix for synthetic disabled placeholder rows shown inside expanded empty nodes. */
+export const WORKSPACE_EMPTY_CHILD_PREFIX = "__empty__:";
+
+export function isWorkspaceEmptyPlaceholderId(id: string): boolean {
+  return id.startsWith(WORKSPACE_EMPTY_CHILD_PREFIX);
+}
+
+export interface WorkspaceBreadcrumbItem {
+  id: string;
+  title: string;
+  icon?: string | null;
+  node_kind: WorkspaceNode["node_kind"];
+}
+
+/** Builds root-to-leaf breadcrumb segments for a workspace node (cycle-safe). */
+export function buildWorkspaceBreadcrumbs(
+  nodes: WorkspaceNode[],
+  nodeId: string | null,
+): WorkspaceBreadcrumbItem[] {
+  if (!nodeId) return [];
   const byId = new Map<string, WorkspaceNode>();
   for (const n of nodes) byId.set(n.id, n);
+
+  const chain: WorkspaceBreadcrumbItem[] = [];
+  const visited = new Set<string>();
+  let cursor: string | null = nodeId;
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor);
+    const node = byId.get(cursor);
+    if (!node) break;
+    chain.push({
+      id: node.id,
+      title: node.title_cache || t("pages.untitled"),
+      icon: node.icon ?? null,
+      node_kind: node.node_kind,
+    });
+    cursor = node.parent_id ?? null;
+  }
+  chain.reverse();
+  return chain;
+}
+
+/** Deterministic sibling ordering by `position`, then folder tie-breaker, then locale title. */
+export function sortWorkspaceSiblings(list: WorkspaceNode[]): WorkspaceNode[] {
+  return [...list].sort((a, b) => {
+    if (a.position !== b.position) return a.position - b.position;
+    if (a.node_kind === "folder" && b.node_kind !== "folder") return -1;
+    if (a.node_kind !== "folder" && b.node_kind === "folder") return 1;
+    return compareLocaleText(a.title_cache, b.title_cache);
+  });
+}
+
+function isNestableWorkspaceKind(kind: WorkspaceNode["node_kind"]): boolean {
+  return kind === "page" || kind === "table" || kind === "folder";
+}
+
+/**
+ * Builds hierarchical NSH `TreeItem[]` from unified `WorkspaceNode[]` (Notion-style universal nesting).
+ * All non-archived `page` / `table` / `folder` nodes are marked `expandable: true`; when they have
+ * zero real children, a disabled faint placeholder child (`No pages inside`) is injected so
+ * expanding never feels unresponsive.
+ */
+export function buildWorkspaceTreeItems(nodes: WorkspaceNode[]): TreeItem[] {
+  const active = nodes.filter((n) => !n.archived_at);
+  const byId = new Map<string, WorkspaceNode>();
+  for (const n of active) byId.set(n.id, n);
 
   const childrenByParent = new Map<string, WorkspaceNode[]>();
   const roots: WorkspaceNode[] = [];
 
-  for (const n of nodes) {
+  for (const n of active) {
     const parentId = n.parent_id ?? null;
     if (parentId && byId.has(parentId) && parentId !== n.id) {
       const list = childrenByParent.get(parentId) ?? [];
@@ -521,26 +584,28 @@ export function buildWorkspaceTreeItems(nodes: WorkspaceNode[]): TreeItem[] {
     }
   }
 
-  const sortNodes = (list: WorkspaceNode[]): WorkspaceNode[] =>
-    [...list].sort((a, b) => {
-      if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
-      if (a.node_kind === "folder" && b.node_kind !== "folder") return -1;
-      if (a.node_kind !== "folder" && b.node_kind === "folder") return 1;
-      if (a.position !== b.position) return a.position - b.position;
-      return compareLocaleText(a.title_cache, b.title_cache);
-    });
-
   const visited = new Set<string>();
   const toTreeItem = (node: WorkspaceNode): TreeItem => {
     visited.add(node.id);
     const rawKids = (childrenByParent.get(node.id) ?? []).filter((k) => !visited.has(k.id));
-    const kids = sortNodes(rawKids);
-    if (node.node_kind === "folder" || kids.length > 0) {
+    const kids = sortWorkspaceSiblings(rawKids);
+    const canNest = isNestableWorkspaceKind(node.node_kind) || kids.length > 0;
+    if (canNest) {
+      const childItems: TreeItem[] =
+        kids.length > 0
+          ? kids.map(toTreeItem)
+          : [
+              {
+                id: `${WORKSPACE_EMPTY_CHILD_PREFIX}${node.id}`,
+                label: t("workspace.noPagesInside"),
+                disabled: true,
+              },
+            ];
       return {
         id: node.id,
         label: node.title_cache || t("pages.untitled"),
         expandable: true,
-        children: kids.map(toTreeItem),
+        children: childItems,
       };
     }
     return {
@@ -549,7 +614,123 @@ export function buildWorkspaceTreeItems(nodes: WorkspaceNode[]): TreeItem[] {
     };
   };
 
-  return sortNodes(roots).map(toTreeItem);
+  return sortWorkspaceSiblings(roots).map(toTreeItem);
+}
+
+/** Returns true if `candidateParentId` equals `movingNodeId` or is one of its descendants. */
+export function isDescendantOrSelf(
+  nodes: WorkspaceNode[],
+  candidateParentId: string | null,
+  movingNodeId: string,
+): boolean {
+  if (!candidateParentId) return false;
+  if (candidateParentId === movingNodeId) return true;
+  const byId = new Map<string, WorkspaceNode>();
+  for (const n of nodes) byId.set(n.id, n);
+
+  const visited = new Set<string>();
+  let cursor: string | null = candidateParentId;
+  while (cursor && !visited.has(cursor)) {
+    if (cursor === movingNodeId) return true;
+    visited.add(cursor);
+    cursor = byId.get(cursor)?.parent_id ?? null;
+  }
+  return false;
+}
+
+/** Flattened tree-ordered move targets excluding `movingNodeId`, its descendants, files, and disabled plugins. */
+export function buildFlatMoveDestinations(
+  nodes: WorkspaceNode[],
+  movingNodeId: string,
+  disabledPlugins?: ReadonlySet<string>,
+): { node: WorkspaceNode; depth: number }[] {
+  const disabled = disabledPlugins ?? new Set<string>();
+  const active = nodes.filter(
+    (n) => !n.archived_at && !disabled.has(n.provider_plugin) && isNestableWorkspaceKind(n.node_kind),
+  );
+  const byId = new Map<string, WorkspaceNode>();
+  for (const n of active) byId.set(n.id, n);
+
+  const childrenByParent = new Map<string, WorkspaceNode[]>();
+  const roots: WorkspaceNode[] = [];
+  for (const n of active) {
+    const pid = n.parent_id ?? null;
+    if (pid && byId.has(pid) && pid !== n.id) {
+      const list = childrenByParent.get(pid) ?? [];
+      list.push(n);
+      childrenByParent.set(pid, list);
+    } else {
+      roots.push(n);
+    }
+  }
+
+  const out: { node: WorkspaceNode; depth: number }[] = [];
+  const visited = new Set<string>();
+  const walk = (list: WorkspaceNode[], depth: number) => {
+    for (const item of sortWorkspaceSiblings(list)) {
+      if (visited.has(item.id)) continue;
+      if (isDescendantOrSelf(active, item.id, movingNodeId)) continue;
+      visited.add(item.id);
+      out.push({ node: item, depth });
+      walk(childrenByParent.get(item.id) ?? [], depth + 1);
+    }
+  };
+  walk(roots, 0);
+  return out;
+}
+
+function getOrderedSiblings(nodes: WorkspaceNode[], nodeId: string): WorkspaceNode[] {
+  const target = nodes.find((n) => n.id === nodeId && !n.archived_at);
+  if (!target) return [];
+  const parentId = target.parent_id ?? null;
+  const activeIds = new Set(nodes.filter((n) => !n.archived_at).map((n) => n.id));
+  const normalizedTargetParent =
+    parentId && activeIds.has(parentId) && parentId !== target.id ? parentId : null;
+
+  const siblings = nodes.filter((n) => {
+    if (n.archived_at) return false;
+    const pid = n.parent_id ?? null;
+    const normalizedPid = pid && activeIds.has(pid) && pid !== n.id ? pid : null;
+    return normalizedPid === normalizedTargetParent;
+  });
+  return sortWorkspaceSiblings(siblings);
+}
+
+/** Computes whether a node can be moved up or down within its sibling group. */
+export function getSiblingMoveState(
+  nodes: WorkspaceNode[],
+  nodeId: string,
+): { canMoveUp: boolean; canMoveDown: boolean } {
+  const siblings = getOrderedSiblings(nodes, nodeId);
+  const idx = siblings.findIndex((s) => s.id === nodeId);
+  if (idx < 0) return { canMoveUp: false, canMoveDown: false };
+  return {
+    canMoveUp: idx > 0,
+    canMoveDown: idx < siblings.length - 1,
+  };
+}
+
+/** Swaps a node with its adjacent sibling and returns normalized `ReorderWorkspaceNodeItem[]`. */
+export function computeSiblingReorderItems(
+  nodes: WorkspaceNode[],
+  nodeId: string,
+  direction: "up" | "down",
+): ReorderWorkspaceNodeItem[] | null {
+  const siblings = getOrderedSiblings(nodes, nodeId);
+  const idx = siblings.findIndex((s) => s.id === nodeId);
+  if (idx < 0) return null;
+  const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+  if (swapIdx < 0 || swapIdx >= siblings.length) return null;
+
+  const reordered = [...siblings];
+  const [moved] = reordered.splice(idx, 1);
+  reordered.splice(swapIdx, 0, moved);
+
+  return reordered.map((item, i) => ({
+    id: item.id,
+    parent_id: item.parent_id ?? null,
+    position: (i + 1) * 1000,
+  }));
 }
 
 /** Parses `relation` cell values into clickable chips (`[[Title]]`, `fdb://...`, or `Label|fdb://...`). */
