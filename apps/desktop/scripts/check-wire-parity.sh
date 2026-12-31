@@ -1,30 +1,31 @@
 #!/usr/bin/env bash
-# Compare the pinned Rust wire-protocol golden contract fixture against upstream
-# github.com/fdbase/fdbase (Go control plane).
-#
-# Intended for manual and scheduled drift checks — NEVER called during offline PR CI.
+# Validate the pinned Rust wire-protocol golden contract fixture offline by default,
+# or compare against a local/upstream fdbase Go control-plane fixture when requested.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LOCAL_FIXTURE="${REPO_ROOT}/edge/crates/edge-core/tests/fixtures/compute_node_wire_golden.json"
 UPSTREAM_REL_PATH="server/internal/ext/bridge/testdata/compute_node_wire_golden.json"
-UPSTREAM_REF="${FDBASE_UPSTREAM_REF:-main}"
+UPSTREAM_REF="${FDBASE_UPSTREAM_REF:-}"
 UPSTREAM_URL="${FDBASE_UPSTREAM_GOLDEN_URL:-}"
 LOCAL_UPSTREAM_PATH=""
 UPDATE_MODE="false"
+RUN_TEST="false"
 
 usage() {
   cat <<'EOF'
 Usage: scripts/check-wire-parity.sh [options]
 
-Compares edge/crates/edge-core/tests/fixtures/compute_node_wire_golden.json
-against upstream github.com/fdbase/fdbase (server/internal/ext/bridge/testdata/compute_node_wire_golden.json).
+By default (no --local, --url, or --ref), validates
+edge/crates/edge-core/tests/fixtures/compute_node_wire_golden.json offline
+(valid JSON, protocol_version, methods, SHA-256).
 
 Options:
-  --ref <git-ref>      Upstream fdbase/fdbase branch, tag, or commit (default: main)
-  --url <url>          Override upstream raw JSON URL
+  --run-test           Also run `(cd edge && cargo test --workspace --test wire_parity)`
   --local <path>       Compare against a local fdbase/fdbase repo root or fixture file (offline)
+  --ref <git-ref>      Compare against upstream fdbase/fdbase branch, tag, or commit
+  --url <url>          Compare against an explicit upstream raw JSON URL
   --update             Overwrite local fixture with upstream golden JSON after validation
   -h, --help           Show this help message
 EOF
@@ -48,6 +49,10 @@ while [[ $# -gt 0 ]]; do
       UPDATE_MODE="true"
       shift
       ;;
+    --run-test)
+      RUN_TEST="true"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -63,6 +68,47 @@ done
 if [[ ! -f "${LOCAL_FIXTURE}" ]]; then
   echo "ERROR: local golden fixture not found: ${LOCAL_FIXTURE}" >&2
   exit 1
+fi
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+validate_fixture_json() {
+  python3 - "$@" <<'PY'
+import json, pathlib, sys
+
+args = sys.argv[1:]
+for i in range(0, len(args), 2):
+    label, p = args[i], args[i + 1]
+    data = json.loads(pathlib.Path(p).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or "protocol_version" not in data or "methods" not in data:
+        raise SystemExit(f"ERROR: {label} fixture ({p}) is missing required wire schema keys")
+    if not isinstance(data["methods"], (list, dict)) or len(data["methods"]) == 0:
+        raise SystemExit(f"ERROR: {label} fixture ({p}) has empty methods")
+PY
+}
+
+LOCAL_SHA="$(sha256_file "${LOCAL_FIXTURE}")"
+
+# Default hermetic offline mode when no upstream comparison target was requested.
+if [[ -z "${LOCAL_UPSTREAM_PATH}" && -z "${UPSTREAM_URL}" && -z "${UPSTREAM_REF}" ]]; then
+  if [[ "${UPDATE_MODE}" == "true" ]]; then
+    echo "ERROR: --update requires --local, --url, or --ref" >&2
+    exit 2
+  fi
+  validate_fixture_json "local" "${LOCAL_FIXTURE}"
+  echo "PASS: compute_node_wire_golden.json passed offline schema validation"
+  echo "      fixture=${LOCAL_FIXTURE}"
+  echo "      sha256=${LOCAL_SHA}"
+  if [[ "${RUN_TEST}" == "true" ]]; then
+    (cd "${REPO_ROOT}/edge" && cargo test --workspace --test wire_parity)
+  fi
+  exit 0
 fi
 
 TMP_UPSTREAM="$(mktemp)"
@@ -94,30 +140,16 @@ else
   SOURCE_LABEL="${UPSTREAM_URL}"
 fi
 
-# Validate both JSON files are well-formed and carry protocol_version.
-python3 - "${LOCAL_FIXTURE}" "${TMP_UPSTREAM}" <<'PY'
-import json, pathlib, sys
+validate_fixture_json "local" "${LOCAL_FIXTURE}" "upstream" "${TMP_UPSTREAM}"
 
-for label, p in (("local", sys.argv[1]), ("upstream", sys.argv[2])):
-    data = json.loads(pathlib.Path(p).read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or "protocol_version" not in data or "methods" not in data:
-        raise SystemExit(f"ERROR: {label} fixture ({p}) is missing required wire schema keys")
-PY
-
-sha256_file() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
-  else
-    shasum -a 256 "$1" | awk '{print $1}'
-  fi
-}
-
-LOCAL_SHA="$(sha256_file "${LOCAL_FIXTURE}")"
 UPSTREAM_SHA="$(sha256_file "${TMP_UPSTREAM}")"
 
 if cmp -s "${LOCAL_FIXTURE}" "${TMP_UPSTREAM}"; then
   echo "PASS: compute_node_wire_golden.json is 100% identical to ${SOURCE_LABEL}"
   echo "      sha256=${LOCAL_SHA}"
+  if [[ "${RUN_TEST}" == "true" ]]; then
+    (cd "${REPO_ROOT}/edge" && cargo test --workspace --test wire_parity)
+  fi
   exit 0
 fi
 
@@ -126,7 +158,11 @@ if [[ "${UPDATE_MODE}" == "true" ]]; then
   echo "UPDATED: ${LOCAL_FIXTURE} synced from ${SOURCE_LABEL}"
   echo "         old sha256=${LOCAL_SHA}"
   echo "         new sha256=${UPSTREAM_SHA}"
-  echo "Next: run '(cd edge && cargo test --workspace --test wire_parity)' to verify Rust parity."
+  if [[ "${RUN_TEST}" == "true" ]]; then
+    (cd "${REPO_ROOT}/edge" && cargo test --workspace --test wire_parity)
+  else
+    echo "Next: run '(cd edge && cargo test --workspace --test wire_parity)' to verify Rust parity."
+  fi
   exit 0
 fi
 
@@ -135,5 +171,5 @@ echo "  local    sha256=${LOCAL_SHA}" >&2
 echo "  upstream sha256=${UPSTREAM_SHA}" >&2
 diff -u "${LOCAL_FIXTURE}" "${TMP_UPSTREAM}" | head -n 120 >&2 || true
 echo "" >&2
-echo "Run 'bash scripts/check-wire-parity.sh --update' and update edge-core if upstream protocol changed." >&2
+echo "Run 'bash scripts/check-wire-parity.sh --update --local <path>' (or --ref <ref>) and update edge-core if upstream protocol changed." >&2
 exit 1

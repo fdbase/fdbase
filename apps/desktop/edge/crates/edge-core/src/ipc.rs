@@ -7,7 +7,7 @@
 //! authenticated by a 256-bit random IPC token read from the first JSON line of `stdin` with
 //! constant-time comparison and `app_version` handshake verification.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -66,19 +66,22 @@ use crate::discovery::{
     discover_lan_fdbase_services, discover_local_intelligence_with_options, home_dir_fallback,
     resolve_binary_in_path,
 };
-use crate::fallback::{FallbackProfile, FallbackRouter};
+use crate::fallback::{
+    FallbackAttemptRecord, FallbackDecision, FallbackProfile, FallbackRouter, HandoffContext,
+    classify_edge_error,
+};
 use crate::ssh_node::{SshNodeManager, SshNodeRegistry, SshNodeTarget, validate_ssh_target};
 use crate::usage_limits::{UsageLedger, UsageLedgerRecord, UsageLimitsCollector};
 use base64::Engine as _;
 
-use crate::agent_shim::{ShimRegistry, ShimSignalKind};
+use crate::agent_shim::{AgentShimHost, ShimRegistry, ShimSignalKind, ShimSpawnConfig};
 use crate::error::{EdgeError, EdgeResult};
 use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
 use crate::harness::acp_registry::discover_acp_registry_agents;
 use crate::harness::start_harness_session;
 use crate::harness::types::{
-    LocalHarnessBillingMode, LocalHarnessRunRequest, LocalHarnessSession, PermissionDecision,
-    sanitize_extra_args,
+    LocalHarnessBillingMode, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessRunRequest,
+    LocalHarnessSession, LocalHarnessUsage, PermissionDecision, sanitize_extra_args,
 };
 use crate::lifecycle::{ShutdownController, ShutdownReason};
 use crate::pty::{PtyManager, PtySpawnConfig};
@@ -486,6 +489,14 @@ pub struct StartLocalRunRequest {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default, alias = "profile_id")]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, alias = "enable_fallback")]
+    pub enable_fallback: bool,
+    #[serde(default, alias = "require_folder_trust")]
+    pub require_folder_trust: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -929,6 +940,7 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
         .route("/pty/{session_id}/input", post(handle_pty_input))
         .route("/pty/{session_id}/resize", post(handle_pty_resize))
         .route("/pty/{session_id}", delete(handle_pty_close))
+        .route("/shim/spawn", post(handle_shim_spawn))
         .route("/shim/sessions", get(handle_shim_list_sessions))
         .route(
             "/shim/{session_id}/hitl/resolve",
@@ -2930,6 +2942,8 @@ async fn handle_start_local_run(
         )
             .into_response();
     }
+    const MAX_AUTO_FALLBACK_HOPS: u32 = 2;
+
     let cwd = req
         .cwd
         .as_deref()
@@ -2938,12 +2952,54 @@ async fn handle_start_local_run(
         .map(ToString::to_string)
         .or_else(|| roots.first().map(|p| p.to_string_lossy().to_string()))
         .unwrap_or_default();
+    if req.require_folder_trust
+        && let Err(err) = state
+            .folder_trust
+            .check_access(std::path::Path::new(&cwd), FolderTrustLevel::Standard)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": err.to_string(),
+                "code": "FOLDER_UNTRUSTED",
+            })),
+        )
+            .into_response();
+    }
     let billing_mode = match req.billing_mode.as_deref() {
         Some("byos_local") => Some(LocalHarnessBillingMode::ByosLocal),
         Some("byok") | Some("api") => Some(LocalHarnessBillingMode::ByokApi),
         _ => None,
     };
-    let h_req = LocalHarnessRunRequest {
+    let (mut active_profile_id, mut active_model, enabled_profile_count) = {
+        let router = state.fallback_router.read().await;
+        let profiles = router.profiles();
+        let enabled_count = profiles.iter().filter(|p| p.enabled).count();
+        let req_pid = req
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let matched = if let Some(pid) = req_pid {
+            profiles.iter().find(|p| p.id == pid)
+        } else {
+            profiles
+                .iter()
+                .find(|p| p.enabled && p.engine.eq_ignore_ascii_case(req.engine.trim()))
+        };
+        let pid = matched
+            .map(|p| p.id.clone())
+            .or_else(|| req_pid.map(ToString::to_string));
+        let model = req
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| matched.and_then(|p| p.model.clone()));
+        (pid, model, enabled_count)
+    };
+    let mut h_req = LocalHarnessRunRequest {
         run_id: req.run_id.clone(),
         server_id: explicit_sid.clone(),
         conversation_id: req.conversation_id.clone(),
@@ -2952,7 +3008,7 @@ async fn handle_start_local_run(
         engine: req.engine.clone(),
         prompt: req.prompt.clone(),
         cwd: cwd.clone(),
-        model: None,
+        model: active_model.clone(),
         external_session_id: None,
         args: req.args.clone(),
         env: HashMap::new(),
@@ -2973,73 +3029,272 @@ async fn handle_start_local_run(
                 .into_response();
         }
     }
-    let (ev_tx, mut ev_rx) = mpsc::channel(128);
-    match start_harness_session(h_req, &roots, ev_tx).await {
-        Ok(session) => {
-            let run_id = session.run_id.clone();
-            let engine = session.engine.clone();
-            let session = Arc::new(session);
-            {
-                let mut active = state.active_runs.lock().await;
-                if active.contains_key(&run_id) {
-                    drop(active);
-                    session.cancel("duplicate run_id").await;
-                    return (
-                        StatusCode::CONFLICT,
-                        Json(serde_json::json!({
-                            "error": format!("run '{run_id}' is already active")
-                        })),
-                    )
-                        .into_response();
-                }
-                active.insert(
-                    run_id.clone(),
-                    ActiveLocalRun {
-                        session: session.clone(),
-                        server_id: explicit_sid.clone(),
-                    },
-                );
-            }
-            let state_ev = state.clone();
-            let rid_ev = run_id.clone();
-            let sess_ev = session.clone();
-            let sid_ev = explicit_sid;
-            tokio::spawn(async move {
-                while let Some(ev) = ev_rx.recv().await {
-                    if let Ok(mut val) = serde_json::to_value(&ev) {
-                        if let Some(ref sid) = sid_ev
-                            && let Some(obj) = val.as_object_mut()
-                        {
-                            obj.entry("serverId".to_string())
-                                .or_insert_with(|| serde_json::Value::String(sid.clone()));
-                        }
-                        state_ev.emit_event("local_run_event", val);
+    let mut handoff_ctx = HandoffContext {
+        thread_id: req
+            .conversation_id
+            .clone()
+            .unwrap_or_else(|| req.run_id.clone()),
+        original_prompt: req.prompt.clone(),
+        conversation_summary: None,
+        worktree_path: if cwd.is_empty() {
+            None
+        } else {
+            Some(cwd.clone())
+        },
+        last_diff_summary: None,
+        attempt_history: Vec::new(),
+    };
+    let can_auto_fallback =
+        req.enable_fallback || (enabled_profile_count >= 2 && active_profile_id.is_some());
+    let mut hop: u32 = 0;
+    let (session, ev_rx) = loop {
+        let (ev_tx, ev_rx) = mpsc::channel(128);
+        match start_harness_session(h_req.clone(), &roots, ev_tx).await {
+            Ok(session) => break (session, ev_rx),
+            Err(err) => {
+                if can_auto_fallback
+                    && hop < MAX_AUTO_FALLBACK_HOPS
+                    && let Some(failed_pid) = active_profile_id.clone()
+                {
+                    let now = Utc::now();
+                    let failure_class = classify_edge_error(&err, now);
+                    let decision = state.fallback_router.write().await.record_failure(
+                        &failed_pid,
+                        failure_class.clone(),
+                        hop,
+                        &handoff_ctx,
+                        now,
+                    );
+                    if let Ok(FallbackDecision::HandoffTo {
+                        next_profile,
+                        handoff_prompt,
+                        recorded_global_cooldown,
+                        skipped_reason,
+                    }) = decision
+                    {
+                        handoff_ctx.attempt_history.push(FallbackAttemptRecord {
+                            profile_id: failed_pid.clone(),
+                            engine: h_req.engine.clone(),
+                            model: h_req.model.clone(),
+                            attempt: hop + 1,
+                            failure: failure_class,
+                            occurred_at: now,
+                        });
+                        state.emit_event(
+                            "local_run_fallback",
+                            serde_json::json!({
+                                "runId": h_req.run_id,
+                                "fromEngine": h_req.engine,
+                                "fromProfileId": failed_pid,
+                                "toEngine": next_profile.engine,
+                                "toProfileId": next_profile.id,
+                                "reason": skipped_reason,
+                                "recordedGlobalCooldown": recorded_global_cooldown,
+                            }),
+                        );
+                        h_req.engine = next_profile.engine.clone();
+                        h_req.model = next_profile.model.clone();
+                        h_req.prompt = handoff_prompt;
+                        active_profile_id = Some(next_profile.id);
+                        active_model = h_req.model.clone();
+                        hop += 1;
+                        continue;
                     }
                 }
-                let mut active = state_ev.active_runs.lock().await;
-                if active
-                    .get(&rid_ev)
-                    .is_some_and(|cur| Arc::ptr_eq(&cur.session, &sess_ev))
-                {
-                    active.remove(&rid_ev);
-                }
-            });
-            (
-                StatusCode::CREATED,
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let run_id = session.run_id.clone();
+    let engine = session.engine.clone();
+    let session = Arc::new(session);
+    {
+        let mut active = state.active_runs.lock().await;
+        if active.contains_key(&run_id) {
+            drop(active);
+            session.cancel("duplicate run_id").await;
+            return (
+                StatusCode::CONFLICT,
                 Json(serde_json::json!({
-                    "runId": run_id,
-                    "engine": engine,
-                    "cwd": cwd,
-                    "started": true,
+                    "error": format!("run '{run_id}' is already active")
                 })),
             )
-                .into_response()
+                .into_response();
         }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
+        active.insert(
+            run_id.clone(),
+            ActiveLocalRun {
+                session: session.clone(),
+                server_id: explicit_sid.clone(),
+            },
+        );
+    }
+    let state_ev = state.clone();
+    let rid_ev = run_id.clone();
+    let engine_ev = engine.clone();
+    let profile_ev = active_profile_id.clone();
+    let model_ev = active_model;
+    let sess_ev = session.clone();
+    let sid_ev = explicit_sid;
+    tokio::spawn(async move {
+        pump_local_run_events(
+            state_ev,
+            ev_rx,
+            rid_ev,
+            engine_ev,
+            profile_ev,
+            model_ev,
+            sid_ev,
+            Some(sess_ev),
         )
-            .into_response(),
+        .await;
+    });
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "runId": run_id,
+            "engine": engine,
+            "profileId": active_profile_id,
+            "cwd": cwd,
+            "started": true,
+        })),
+    )
+        .into_response()
+}
+
+fn canonical_usage_provider(engine: &str) -> String {
+    match engine.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => "claude".to_string(),
+        "codex" | "codex-cli" | "codex_cli" => "codex".to_string(),
+        "pi" | "pi-cli" | "pi_cli" => "pi".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn usage_has_nonzero_tokens(usage: &LocalHarnessUsage) -> bool {
+    usage.input_tokens.unwrap_or(0) > 0
+        || usage.output_tokens.unwrap_or(0) > 0
+        || usage.cache_read_tokens.unwrap_or(0) > 0
+        || usage.cache_write_tokens.unwrap_or(0) > 0
+}
+
+/// Pumps harness events from a local run into the IPC SSE broadcast ring while
+/// automatically recording usage into `state.usage_ledger` (deduplicated per run)
+/// and marking fallback profile success on clean completion.
+#[allow(clippy::too_many_arguments)]
+pub async fn pump_local_run_events(
+    state: Arc<IpcAppState>,
+    mut ev_rx: mpsc::Receiver<LocalHarnessEvent>,
+    run_id: String,
+    engine: String,
+    profile_id: Option<String>,
+    model: Option<String>,
+    server_id: Option<String>,
+    session: Option<Arc<LocalHarnessSession>>,
+) {
+    let usage_provider = canonical_usage_provider(&engine);
+    let mut recorded_usage = false;
+    let mut had_error = false;
+    while let Some(ev) = ev_rx.recv().await {
+        match &ev.payload {
+            LocalHarnessEventPayload::Usage {
+                usage,
+                billing_mode,
+            } => {
+                if !recorded_usage && usage_has_nonzero_tokens(usage) {
+                    let record = UsageLedgerRecord::from_harness_usage(
+                        Utc::now().timestamp_millis(),
+                        usage_provider.clone(),
+                        profile_id.clone(),
+                        model.clone(),
+                        billing_mode.clone(),
+                        usage,
+                        None,
+                    );
+                    let ledger = state.usage_ledger.clone();
+                    let run_id_log = run_id.clone();
+                    if let Ok(Err(err)) =
+                        tokio::task::spawn_blocking(move || ledger.record(&record)).await
+                    {
+                        warn!(
+                            run_id = %run_id_log,
+                            error = %err,
+                            "failed to append automatic usage ledger record from Usage event"
+                        );
+                    }
+                    recorded_usage = true;
+                }
+            }
+            LocalHarnessEventPayload::Done {
+                usage,
+                billing_mode,
+                ..
+            } => {
+                if !recorded_usage
+                    && let Some(u) = usage
+                    && usage_has_nonzero_tokens(u)
+                {
+                    let record = UsageLedgerRecord::from_harness_usage(
+                        Utc::now().timestamp_millis(),
+                        usage_provider.clone(),
+                        profile_id.clone(),
+                        model.clone(),
+                        billing_mode.clone(),
+                        u,
+                        None,
+                    );
+                    let ledger = state.usage_ledger.clone();
+                    let run_id_log = run_id.clone();
+                    if let Ok(Err(err)) =
+                        tokio::task::spawn_blocking(move || ledger.record(&record)).await
+                    {
+                        warn!(
+                            run_id = %run_id_log,
+                            error = %err,
+                            "failed to append automatic usage ledger record from Done event"
+                        );
+                    }
+                    recorded_usage = true;
+                }
+                if !had_error
+                    && let Some(ref pid) = profile_id
+                    && let Err(err) = state.fallback_router.read().await.record_success(pid)
+                {
+                    warn!(
+                        run_id = %run_id,
+                        profile_id = %pid,
+                        error = %err,
+                        "failed to record fallback profile success"
+                    );
+                }
+            }
+            LocalHarnessEventPayload::Error { .. } => {
+                had_error = true;
+            }
+            _ => {}
+        }
+        if let Ok(mut val) = serde_json::to_value(&ev) {
+            if let Some(ref sid) = server_id
+                && let Some(obj) = val.as_object_mut()
+            {
+                obj.entry("serverId".to_string())
+                    .or_insert_with(|| serde_json::Value::String(sid.clone()));
+            }
+            state.emit_event("local_run_event", val);
+        }
+    }
+    if let Some(sess_ev) = session {
+        let mut active = state.active_runs.lock().await;
+        if active
+            .get(&run_id)
+            .is_some_and(|cur| Arc::ptr_eq(&cur.session, &sess_ev))
+        {
+            active.remove(&run_id);
+        }
     }
 }
 
@@ -4457,6 +4712,21 @@ struct PtyResizeRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ShimSpawnRequest {
+    #[serde(default, alias = "session_id")]
+    session_id: Option<String>,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    cwd: String,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default, alias = "socket_path")]
+    socket_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ShimResolveHitlRequest {
     request_id: String,
     decision: String,
@@ -4744,6 +5014,109 @@ async fn handle_pty_close(
 ) -> Response {
     match state.pty_manager.close(&session_id) {
         Ok(closed) => Json(serde_json::json!({ "closed": closed })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+fn resolve_shim_socket_path(
+    state: &IpcAppState,
+    session_id: &str,
+    explicit: Option<&str>,
+) -> PathBuf {
+    if let Some(path) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        let pb = PathBuf::from(path);
+        #[cfg(unix)]
+        if let Some(parent) = pb.parent() {
+            let _ = ensure_private_dir(parent);
+        }
+        return pb;
+    }
+    let base_dir = state
+        .data_dir
+        .clone()
+        .unwrap_or_else(|| std::env::temp_dir().join("fdbase-edge"));
+    let candidate = base_dir.join("shims").join(format!("{session_id}.sock"));
+    #[cfg(unix)]
+    {
+        if candidate.as_os_str().len() >= 96 {
+            use std::fmt::Write as _;
+            use std::os::unix::fs::MetadataExt;
+            let scope_id = std::fs::metadata(&base_dir)
+                .map(|m| m.uid())
+                .unwrap_or_else(|_| std::process::id());
+            let mut hasher = Sha256::new();
+            hasher.update(base_dir.to_string_lossy().as_bytes());
+            hasher.update(b":");
+            hasher.update(session_id.as_bytes());
+            let digest = hasher.finalize();
+            let mut short_hash = String::with_capacity(16);
+            for b in &digest[..8] {
+                let _ = write!(&mut short_hash, "{b:02x}");
+            }
+            let short_dir = PathBuf::from(format!("/tmp/fdbase-shims-{scope_id}"));
+            let _ = ensure_private_dir(&short_dir);
+            return short_dir.join(format!("{short_hash}.sock"));
+        }
+        if let Some(parent) = candidate.parent() {
+            let _ = ensure_private_dir(parent);
+        }
+    }
+    candidate
+}
+
+async fn handle_shim_spawn(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<ShimSpawnRequest>,
+) -> Response {
+    let command = req.command.trim();
+    let cwd = req.cwd.trim();
+    if command.is_empty() || cwd.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "shim spawn requires non-empty command and cwd"
+            })),
+        )
+            .into_response();
+    }
+    if let Err(err) = state
+        .folder_trust
+        .check_access(std::path::Path::new(cwd), FolderTrustLevel::Standard)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": err.to_string(),
+                "code": "FOLDER_UNTRUSTED",
+            })),
+        )
+            .into_response();
+    }
+    let session_id = req
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let socket_path = resolve_shim_socket_path(&state, &session_id, req.socket_path.as_deref());
+    let mut cfg = ShimSpawnConfig::new(command.to_string(), req.args, socket_path);
+    cfg.session_id = session_id;
+    cfg.cwd = Some(PathBuf::from(cwd));
+    cfg.env = req.env;
+    match AgentShimHost::spawn(cfg).await {
+        Ok(host) => {
+            let host = Arc::new(host);
+            let info = host.info();
+            if let Err(err) = state.shim_registry.register(host.clone()) {
+                let _ = host.send_signal(ShimSignalKind::Kill);
+                return phase1_edge_error_response(err);
+            }
+            if let Ok(payload) = serde_json::to_value(&info) {
+                state.emit_event("shim_session_started", payload);
+            }
+            (StatusCode::CREATED, Json(info)).into_response()
+        }
         Err(err) => phase1_edge_error_response(err),
     }
 }
