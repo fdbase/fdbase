@@ -18,7 +18,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 fdbase-plugin-sdk = { path = "crates/fdbase-plugin-sdk" }
-aes = "0.8"
+aes = "0.9"
 aes-gcm = "0.10"
 base64 = "0.22"
 cbc = "0.1"
