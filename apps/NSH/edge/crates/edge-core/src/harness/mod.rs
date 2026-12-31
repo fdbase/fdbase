@@ -11,6 +11,7 @@ pub mod sandbox;
 pub mod spool;
 pub mod sync_replayer;
 pub mod types;
+pub mod zeroclaw_local;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -28,12 +29,14 @@ use crate::harness::types::{
     AdapterStartContext, DEFAULT_KILL_GRACE_MS, LocalHarnessEvent, LocalHarnessProtocol,
     LocalHarnessRunRequest, LocalHarnessSession, resolve_sandboxed_cwd,
 };
+use crate::harness::zeroclaw_local::ZeroClawLocalAdapter;
 
 /// Resolves the canonical protocol and binary name for any supported local harness engine ID.
 pub fn resolve_engine_protocol_and_binary(
     engine: &str,
 ) -> EdgeResult<(LocalHarnessProtocol, &'static str)> {
     match engine {
+        "zeroclaw" => Ok((LocalHarnessProtocol::ZeroClawBuiltin, "zeroclaw")),
         "pi" => Ok((LocalHarnessProtocol::PiRpc, "pi")),
         "codex" => Ok((LocalHarnessProtocol::CodexAppServer, "codex")),
         "claude" => Ok((LocalHarnessProtocol::ClaudeByok, "claude")),
@@ -58,6 +61,10 @@ pub fn resolve_engine_protocol_and_binary_owned(
     engine: &str,
 ) -> EdgeResult<(LocalHarnessProtocol, String)> {
     match engine {
+        "zeroclaw" => Ok((
+            LocalHarnessProtocol::ZeroClawBuiltin,
+            "zeroclaw".to_string(),
+        )),
         "pi" => Ok((LocalHarnessProtocol::PiRpc, "pi".to_string())),
         "codex" => Ok((LocalHarnessProtocol::CodexAppServer, "codex".to_string())),
         "claude" => Ok((LocalHarnessProtocol::ClaudeByok, "claude".to_string())),
@@ -87,6 +94,9 @@ pub async fn start_harness_session(
     let roots_owned = allowed_roots.to_vec();
     let (resolved_cwd, binary_path) = tokio::task::spawn_blocking(move || -> EdgeResult<_> {
         let cwd = resolve_sandboxed_cwd(&raw_cwd, &roots_owned)?;
+        if protocol == LocalHarnessProtocol::ZeroClawBuiltin {
+            return Ok((cwd, PathBuf::new()));
+        }
         let bin = resolve_binary_in_path(&binary_name).ok_or_else(|| EdgeError::Harness {
             code: "BINARY_NOT_FOUND",
             message: format!("allowlisted binary '{binary_name}' is not installed on PATH"),
@@ -111,6 +121,7 @@ pub async fn start_harness_session(
     };
 
     match protocol {
+        LocalHarnessProtocol::ZeroClawBuiltin => ZeroClawLocalAdapter::start(ctx).await,
         LocalHarnessProtocol::PiRpc => PiRpcAdapter::start(ctx).await,
         LocalHarnessProtocol::CodexAppServer => CodexAppServerAdapter::start(ctx).await,
         LocalHarnessProtocol::ClaudeByok => ClaudeByokAdapter::start(ctx).await,

@@ -232,6 +232,8 @@ pub fn format_unexpected_exit(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LocalHarnessProtocol {
+    #[serde(rename = "zeroclaw-builtin")]
+    ZeroClawBuiltin,
     PiRpc,
     CodexAppServer,
     ClaudeByok,
@@ -795,6 +797,47 @@ pub struct SpawnedManagedProcess {
 }
 
 impl ManagedProcess {
+    /// Creates an in-process handle backed by cancellation tokens (no child OS process spawned).
+    /// Used by built-in harnesses such as `LocalHarnessProtocol::ZeroClawBuiltin` so
+    /// `LocalHarnessSession::cancel()` triggers cooperative cancellation cleanly.
+    pub fn in_process_handle(
+        cancel_token: CancellationToken,
+        done_token: CancellationToken,
+    ) -> Arc<Self> {
+        let (kill_tx, mut kill_rx) = mpsc::channel::<(Duration, oneshot::Sender<()>)>(8);
+        let (exit_tx, exit_rx) = watch::channel(None);
+
+        tokio::spawn(async move {
+            let mut kill_waiters: Vec<oneshot::Sender<()>> = Vec::new();
+            let outcome: Result<std::process::ExitStatus, String> = tokio::select! {
+                _ = done_token.cancelled() => Err("in-process session completed".to_string()),
+                maybe_kill = kill_rx.recv() => {
+                    if let Some((_, ack)) = maybe_kill {
+                        kill_waiters.push(ack);
+                    }
+                    cancel_token.cancel();
+                    Err("in-process session cancelled".to_string())
+                }
+            };
+            let _ = exit_tx.send(Some(outcome));
+            for ack in kill_waiters {
+                let _ = ack.send(());
+            }
+            kill_rx.close();
+            while let Some((_, ack)) = kill_rx.recv().await {
+                let _ = ack.send(());
+            }
+        });
+
+        Arc::new(Self {
+            pid: None,
+            kill_tx,
+            exit_rx,
+            #[cfg(windows)]
+            _windows_job: None,
+        })
+    }
+
     fn build_command_wrap(
         binary: &Path,
         args: &[String],

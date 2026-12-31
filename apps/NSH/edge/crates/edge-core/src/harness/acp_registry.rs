@@ -40,6 +40,9 @@ pub enum AcpRegistrySource {
     UserRegistry,
 }
 
+/// Engine ID for the zero-external-binary built-in pure-Rust ZeroClaw local harness.
+pub const BUILTIN_ZEROCLAW_HARNESS_ID: &str = "zeroclaw";
+
 /// Static built-in L1 native flagship harness specification.
 #[derive(Debug, Clone, Copy)]
 pub struct BuiltInL1HarnessSpec {
@@ -414,11 +417,33 @@ struct PersistedAcpRegistryFile<'a> {
     agents: &'a [AcpRegistryEntry],
 }
 
-/// Returns `true` if `id` belongs to a built-in L1 flagship harness or L2 built-in ACP agent.
+/// Returns `true` if `id` belongs to the built-in ZeroClaw harness, an L1 flagship harness,
+/// or an L2 built-in ACP agent.
 pub fn is_builtin_harness_id(id: &str) -> bool {
     let trimmed = id.trim();
-    BUILTIN_L1_HARNESS_CATALOG.iter().any(|s| s.id == trimmed)
+    trimmed == BUILTIN_ZEROCLAW_HARNESS_ID
+        || BUILTIN_L1_HARNESS_CATALOG.iter().any(|s| s.id == trimmed)
         || BUILTIN_ACP_AGENT_CATALOG.iter().any(|s| s.id == trimmed)
+}
+
+/// Returns the always-available built-in pure-Rust ZeroClaw local harness entry
+/// (requires zero external CLI binaries on `PATH`).
+pub fn builtin_zeroclaw_harness_agent() -> UnifiedHarnessAgent {
+    UnifiedHarnessAgent {
+        id: BUILTIN_ZEROCLAW_HARNESS_ID.to_string(),
+        name: "ZeroClaw (Built-in)".to_string(),
+        command: BUILTIN_ZEROCLAW_HARNESS_ID.to_string(),
+        binary: BUILTIN_ZEROCLAW_HARNESS_ID.to_string(),
+        args: Vec::new(),
+        homepage: Some("https://github.com/zeroclaw-labs/zeroclaw".to_string()),
+        protocol: "zeroclaw-builtin".to_string(),
+        tier: "l1".to_string(),
+        builtin: true,
+        source: AcpRegistrySource::BuiltIn,
+        installed: true,
+        available: true,
+        binary_path: None,
+    }
 }
 
 /// Resolves the `acp-registry.json` file path inside `data_dir` (or `default_edge_data_dir()`).
@@ -984,8 +1009,13 @@ pub fn discover_unified_harness_agents_in_dirs(
     custom_entries: &[AcpRegistryEntry],
 ) -> (Vec<UnifiedHarnessAgent>, Vec<DiscoveredAcpAgent>) {
     let acp_agents = discover_acp_registry_agents_in_dirs(search_dirs, custom_entries);
-    let mut unified = Vec::with_capacity(BUILTIN_L1_HARNESS_CATALOG.len() + acp_agents.len());
+    let mut unified = Vec::with_capacity(1 + BUILTIN_L1_HARNESS_CATALOG.len() + acp_agents.len());
     let mut seen_ids = HashSet::new();
+
+    // Always expose the zero-external-binary built-in ZeroClaw harness first as installed & available.
+    let zc = builtin_zeroclaw_harness_agent();
+    seen_ids.insert(zc.id.clone());
+    unified.push(zc);
 
     for spec in BUILTIN_L1_HARNESS_CATALOG {
         seen_ids.insert(spec.id.to_string());
