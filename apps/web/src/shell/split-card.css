@@ -1,7 +1,7 @@
 /* ==========================================================================
    SplitCard — Pixel-Exact Codync 16px Rounded Card on --window-chrome
-   Single hairline (1px solid --border) between --surface Roster & --background
-   Main Canvas. No outer border on filled card.
+   Crisp 1px solid --chrome-stroke inset frame; single 1px solid --border
+   divider between --surface Roster & --background Main Canvas.
    ========================================================================== */
 
 .split-card {
@@ -10,6 +10,7 @@
   min-height: 0;
   display: flex;
   border-radius: var(--radius-l);
+  border: 1px solid var(--chrome-stroke);
   background-color: var(--background);
   overflow: hidden;
 }
@@ -63,6 +64,18 @@ body.col-resizing,
   gap: var(--space-6);
   padding: 0 var(--space-14) 0 var(--space-16);
   background-color: var(--surface);
+}
+
+.roster-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.roster-title-icon {
+  color: var(--text);
+  flex-shrink: 0;
 }
 
 .roster-title {
@@ -148,10 +161,11 @@ body.col-resizing,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-8);
   padding: var(--space-4) var(--space-8) var(--space-6);
   font-size: var(--text-caption);
   font-weight: 500;
-  color: var(--secondary);
+  color: var(--text);
 }
 
 .roster-group-label {
@@ -159,6 +173,17 @@ body.col-resizing,
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
+}
+
+.roster-group-icon {
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.roster-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .roster-space-swatch {
@@ -169,8 +194,10 @@ body.col-resizing,
 }
 
 .roster-group-status {
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
+  font-weight: 400;
   color: var(--tertiary);
+  flex-shrink: 0;
 }
 
 .roster-item-wrap {
@@ -186,7 +213,7 @@ body.col-resizing,
 }
 
 .roster-item-wrap:hover {
-  background-color: var(--bubble-agent);
+  background-color: var(--field);
 }
 
 .roster-item-wrap.is-selected {
@@ -205,17 +232,12 @@ body.col-resizing,
   background-color: transparent;
 }
 
-.roster-item-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  color: var(--avatar-fg);
-  font-size: var(--text-caption);
-  font-weight: 600;
+.roster-item-trail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  margin-left: var(--space-4);
 }
 
 .roster-item-body {
@@ -257,28 +279,14 @@ body.col-resizing,
   text-overflow: ellipsis;
 }
 
-.roster-attention-row {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
+.roster-attention-text {
   font-size: var(--text-caption);
   font-weight: 500;
   color: var(--attention);
-  min-width: 0;
-}
-
-.roster-attention-text {
+  line-height: var(--leading-tight);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.roster-attention-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: var(--warning);
-  flex-shrink: 0;
 }
 
 .roster-item-more-btn {

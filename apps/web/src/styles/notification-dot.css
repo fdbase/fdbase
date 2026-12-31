@@ -30,3 +30,10 @@
 .notification-dot.dimmed {
   opacity: 0.45;
 }
+
+/* NavRail cutout ring so the dot separates cleanly from the 40x40 icon button. */
+.nav-rail-dot .notification-dot {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--window-chrome);
+}

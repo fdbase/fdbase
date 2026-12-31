@@ -1,7 +1,10 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Check,
+  Folder,
+  Laptop,
   ListFilter,
+  MessageSquare,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -10,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AttentionDot,
   ConversationId,
   ConversationSummary,
   SpaceId,
@@ -18,8 +22,13 @@ import type {
 } from '../api/types';
 import { SPACE_SWATCH_VARS, useSplitCard } from '../hooks/useSplitCard';
 import { Dialog, Popover } from '../primitives';
+import { DotMatrixAvatar } from './DotMatrixAvatar';
 import { UpdateNeededCard } from './UpdateNeededCard';
 import './split-card.css';
+
+function isImeComposing(event: KeyboardEvent): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === 229;
+}
 
 function formatRosterTime(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -41,16 +50,31 @@ function formatRosterTime(iso: string | null | undefined): string {
   return `${mo}-${dd}`;
 }
 
-function getConversationInitial(conv: ConversationSummary): string {
-  const source = (conv.agent_name || conv.title || 'F').trim();
-  return source.slice(0, 1).toUpperCase();
+type RowDotKind = 'needs-you' | 'failed' | 'unread';
+
+function resolveRowDot(
+  conv: ConversationSummary,
+  attentionDot?: AttentionDot,
+): RowDotKind | null {
+  if (conv.pending_approval_count > 0 || attentionDot === 'pending_approval') {
+    return 'needs-you';
+  }
+  if (attentionDot === 'failed') {
+    return 'failed';
+  }
+  if (attentionDot === 'unread') {
+    return 'unread';
+  }
+  return null;
 }
 
 export interface SplitCardProps {
   showRoster?: boolean;
   rosterCollapsed?: boolean;
+  isLocalWorkspace?: boolean;
   spaces?: SpaceSummary[];
   conversations?: ConversationSummary[];
+  attentionDots?: Record<string, AttentionDot>;
   selectedConversationId?: ConversationId | null;
   onSelectConversation?: (id: ConversationId) => void;
   onConversationCreated?: (conv: ConversationSummary) => void;
@@ -67,14 +91,18 @@ export interface SplitCardProps {
   /** Optional external filter space ID (e.g. when selecting a Space in CommandPalette). */
   filterSpaceId?: SpaceId | null;
   onFilterSpaceIdChange?: (spaceId: SpaceId | null) => void;
+  /** Incrementing trigger to open & focus Roster search (e.g. from OS focus-search command). */
+  searchFocusTrigger?: number;
   mainContent: ReactNode;
 }
 
 export function SplitCard({
   showRoster = true,
   rosterCollapsed = false,
+  isLocalWorkspace = false,
   spaces = [],
   conversations = [],
+  attentionDots,
   selectedConversationId = null,
   onSelectConversation,
   onConversationCreated,
@@ -89,6 +117,7 @@ export function SplitCard({
   newDialogDefaultSpaceId = null,
   filterSpaceId: controlledFilterSpaceId,
   onFilterSpaceIdChange,
+  searchFocusTrigger = 0,
   mainContent,
 }: SplitCardProps) {
   const {
@@ -135,6 +164,31 @@ export function SplitCard({
     onFilterSpaceIdChange,
   });
 
+  const lastSearchTriggerRef = useRef(searchFocusTrigger);
+  useEffect(() => {
+    if (searchFocusTrigger === lastSearchTriggerRef.current) return;
+    lastSearchTriggerRef.current = searchFocusTrigger;
+    if (!searchOpen) {
+      toggleSearch();
+    } else {
+      searchInputRef.current?.focus();
+    }
+  }, [searchFocusTrigger, searchInputRef, searchOpen, toggleSearch]);
+
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event)) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      toggleSearch();
+    }
+  };
+
+  const handleDialogInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event) && (event.key === 'Enter' || event.key === 'Escape')) {
+      event.stopPropagation();
+    }
+  };
+
   const renderRoster = showRoster && !rosterCollapsed;
   const createDialog = dialog.kind === 'create' ? dialog : null;
   const renameDialog = dialog.kind === 'rename' ? dialog : null;
@@ -150,7 +204,15 @@ export function SplitCard({
             aria-label="对话列表"
           >
             <div className="roster-header">
-              <h1 className="roster-title">对话</h1>
+              <div className="roster-title-row">
+                <MessageSquare
+                  size={16}
+                  strokeWidth={1.75}
+                  className="roster-title-icon"
+                  aria-hidden="true"
+                />
+                <h1 className="roster-title">对话</h1>
+              </div>
               <div className="roster-actions">
                 <Popover.Root
                   open={popover.kind === 'filter'}
@@ -223,7 +285,7 @@ export function SplitCard({
                         >
                           <span className="roster-filter-option-left">
                             <span
-                              className="roster-attention-dot"
+                              className="notification-dot needs-you"
                               aria-hidden="true"
                             />
                             <span>仅看待审批</span>
@@ -282,6 +344,7 @@ export function SplitCard({
                   onCompositionEnd={(e) =>
                     handleSearchCompositionEnd(e.currentTarget.value)
                   }
+                  onKeyDown={handleSearchKeyDown}
                   placeholder="搜索标题、摘要或空间…"
                 />
               </div>
@@ -311,16 +374,24 @@ export function SplitCard({
                   <section key={group.id} className="roster-group">
                     <div className="roster-group-header">
                       <span className="roster-group-label">
-                        <span
-                          className="roster-space-swatch"
-                          style={{ backgroundColor: `var(${group.swatchVar})` }}
-                          aria-hidden="true"
-                        />
-                        <span>{group.name}</span>
+                        {isLocalWorkspace ? (
+                          <Laptop
+                            size={13}
+                            strokeWidth={1.75}
+                            className="roster-group-icon"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Folder
+                            size={13}
+                            strokeWidth={1.75}
+                            className="roster-group-icon"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="roster-group-name">{group.name}</span>
                       </span>
-                      <span className="roster-group-status tabular-nums">
-                        {group.items.length}
-                      </span>
+                      <span className="roster-group-status">已连接</span>
                     </div>
 
                     {group.items.map((conv) => {
@@ -332,6 +403,10 @@ export function SplitCard({
                       const pendingLabel =
                         conv.pending_approval_title ||
                         `${conv.pending_approval_count} 项操作等待审批`;
+                      const rowDot = resolveRowDot(
+                        conv,
+                        attentionDots?.[conv.id],
+                      );
                       const rowMenuOpen =
                         popover.kind === 'row_menu' &&
                         popover.conversationId === conv.id;
@@ -347,15 +422,10 @@ export function SplitCard({
                             onClick={() => onSelectConversation?.(conv.id)}
                             aria-current={isSelected ? 'true' : undefined}
                           >
-                            <span
-                              className="roster-item-avatar"
-                              style={{
-                                backgroundColor: `var(${group.swatchVar})`,
-                              }}
-                              aria-hidden="true"
-                            >
-                              {getConversationInitial(conv)}
-                            </span>
+                            <DotMatrixAvatar
+                              seed={conv.agent_name || conv.title || conv.id}
+                              size="md"
+                            />
 
                             <span className="roster-item-body">
                               <span className="roster-item-top">
@@ -370,14 +440,8 @@ export function SplitCard({
                               </span>
 
                               {hasPending ? (
-                                <span className="roster-attention-row">
-                                  <span
-                                    className="roster-attention-dot"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="roster-attention-text">
-                                    Needs approval: {pendingLabel}
-                                  </span>
+                                <span className="roster-attention-text">
+                                  待审批：{pendingLabel}
                                 </span>
                               ) : (
                                 <span className="roster-item-summary">
@@ -385,6 +449,17 @@ export function SplitCard({
                                 </span>
                               )}
                             </span>
+
+                            {rowDot ? (
+                              <span
+                                className="roster-item-trail"
+                                aria-hidden="true"
+                              >
+                                <span
+                                  className={`notification-dot ${rowDot}`}
+                                />
+                              </span>
+                            ) : null}
                           </button>
 
                           <Popover.Root
@@ -511,6 +586,7 @@ export function SplitCard({
                     className="roster-dialog-input"
                     value={createDialog?.title ?? ''}
                     onChange={(e) => updateCreateField('title', e.target.value)}
+                    onKeyDown={handleDialogInputKeyDown}
                     placeholder="例如：生产发布预检、需求拆解（可选）"
                     disabled={createDialog?.phase === 'submitting'}
                     autoFocus
@@ -522,7 +598,7 @@ export function SplitCard({
                     htmlFor="new-conv-agent"
                     className="roster-dialog-label"
                   >
-                    Agent 名称（可选）
+                    助手名称（可选）
                   </label>
                   <input
                     id="new-conv-agent"
@@ -532,7 +608,8 @@ export function SplitCard({
                     onChange={(e) =>
                       updateCreateField('agentName', e.target.value)
                     }
-                    placeholder="默认：FDBase Agent"
+                    onKeyDown={handleDialogInputKeyDown}
+                    placeholder="默认：FDBase 助手"
                     disabled={createDialog?.phase === 'submitting'}
                   />
                 </div>
@@ -603,6 +680,7 @@ export function SplitCard({
                     className="roster-dialog-input"
                     value={renameDialog?.title ?? ''}
                     onChange={(e) => updateRenameTitle(e.target.value)}
+                    onKeyDown={handleDialogInputKeyDown}
                     disabled={renameDialog?.phase === 'submitting'}
                     autoFocus
                     required

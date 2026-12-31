@@ -1,5 +1,7 @@
 /* ==========================================================================
-   NavRail — Pixel-Exact Codync 64px Rail, 40x40 Entries & Three Dots
+   NavRail — Pixel-Exact Codync 64px Rail, 6 Primary Entries & Three Dots
+   Progressive disclosure (ADR-0002): secondary modules live inside the
+   restrained "More" Base UI Popover; Theme & Memory live in User Popover.
    ========================================================================== */
 
 .nav-rail {
@@ -86,10 +88,9 @@
   transform: scale(0.96);
 }
 
-/* User Account Popover — floating layer uses 1px solid --outline */
+/* Floating Popovers — 1px solid --outline + --shadow-m on --panel */
+.nav-more-popover,
 .nav-user-popover {
-  min-width: 224px;
-  max-width: 268px;
   padding: var(--space-6);
   border-radius: var(--radius-xl);
   border: 1px solid var(--outline);
@@ -97,13 +98,87 @@
   box-shadow: var(--shadow-m);
   color: var(--text);
   z-index: 60;
+  transform-origin: var(--transform-origin);
   transition: opacity var(--fade), transform var(--layout);
 }
 
+.nav-more-popover {
+  min-width: 196px;
+  max-width: 240px;
+}
+
+.nav-user-popover {
+  min-width: 224px;
+  max-width: 268px;
+}
+
+.nav-more-popover[data-starting-style],
+.nav-more-popover[data-ending-style],
 .nav-user-popover[data-starting-style],
 .nav-user-popover[data-ending-style] {
   opacity: 0;
   transform: scale(0.98);
+}
+
+.nav-popover-section-label {
+  padding: var(--space-4) var(--space-10) var(--space-6);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.nav-more-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.nav-more-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  min-height: 32px;
+  border-radius: var(--radius-l);
+  font-size: var(--text-callout);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.nav-more-item:hover {
+  background-color: var(--field);
+}
+
+.nav-more-item.is-selected {
+  background-color: var(--roster-selected);
+  font-weight: 500;
+}
+
+.nav-more-item-icon {
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nav-more-item.is-selected .nav-more-item-icon {
+  color: var(--text);
+}
+
+.nav-more-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-more-item-check {
+  color: var(--text);
+  flex-shrink: 0;
 }
 
 .nav-user-popover-header {
@@ -191,4 +266,11 @@
 
 .nav-user-popover-item.is-danger:hover {
   background-color: var(--danger-tint);
+}
+
+.nav-user-popover-version {
+  padding: var(--space-6) var(--space-10) var(--space-4);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
 }

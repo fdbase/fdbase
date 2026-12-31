@@ -1,0 +1,56 @@
+/* ==========================================================================
+   DotMatrixAvatar — Deterministic 8x8 Codync-style Identity Avatar
+   Color appears ONLY on identity avatars via explicit theme.css tokens.
+   ========================================================================== */
+
+.dot-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.dot-avatar.is-sm {
+  width: 16px;
+  height: 16px;
+}
+
+.dot-avatar.is-md {
+  width: 30px;
+  height: 30px;
+}
+
+.dot-avatar-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.dot-avatar-cell-soft {
+  opacity: 0.52;
+}
+
+.dot-avatar.tone-0 {
+  color: var(--avatar-orange);
+}
+
+.dot-avatar.tone-1 {
+  color: var(--avatar-purple);
+}
+
+.dot-avatar.tone-2 {
+  color: var(--avatar-green);
+}
+
+.dot-avatar.tone-3 {
+  color: var(--avatar-blue);
+}
+
+.dot-avatar.tone-4 {
+  color: var(--avatar-pink);
+}
+
+.dot-avatar.tone-5 {
+  color: var(--avatar-teal);
+}

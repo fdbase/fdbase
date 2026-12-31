@@ -70,7 +70,7 @@
 .app-boot-retry-desc {
   margin: 0;
   font-size: var(--text-caption);
-  line-height: var(--leading-normal);
+  line-height: var(--leading-body);
   color: var(--secondary);
 }
 

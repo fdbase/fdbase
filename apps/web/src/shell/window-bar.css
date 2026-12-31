@@ -1,5 +1,7 @@
 /* ==========================================================================
    WindowBar — Pixel-Exact Codync 46px Chrome Bar & Borderless Title Pill
+   Left: traffic-light clearance (80px macOS) + < > nav + sidebar toggle +
+   compact workspace pill. Right: 1 context pill (opens ⌘K) + 1 drawer toggle.
    ========================================================================== */
 
 .window-bar {
@@ -24,14 +26,15 @@
 }
 
 .window-bar.is-desktop-embedded button,
-.window-bar.is-desktop-embedded .workspace-switcher {
+.window-bar.is-desktop-embedded .workspace-switcher,
+.window-bar.is-desktop-embedded .base-tooltip-trigger {
   -webkit-app-region: no-drag;
 }
 
 .window-bar-left {
   display: flex;
   align-items: center;
-  gap: var(--space-10);
+  gap: var(--space-8);
   min-width: 0;
 }
 
@@ -39,6 +42,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
+  margin-right: var(--space-4);
   font-size: var(--text-callout);
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -55,13 +59,10 @@
   flex-shrink: 0;
 }
 
-.window-version-tag {
-  font-family: var(--mono);
-  font-size: var(--badge-text);
-  color: var(--tertiary);
-  padding: var(--space-2) var(--space-6);
-  border-radius: var(--radius-pill);
-  background-color: var(--field);
+.window-nav-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .window-bar-right {
@@ -77,8 +78,8 @@
   align-items: center;
   gap: var(--space-6);
   height: 28px;
-  min-width: 50px;
-  max-width: 360px;
+  min-width: 56px;
+  max-width: 280px;
   padding: var(--space-4) var(--space-12) var(--space-4) var(--space-8);
   border-radius: var(--radius-pill);
   background-color: var(--background);
@@ -88,62 +89,25 @@
   box-shadow: none;
   white-space: nowrap;
   overflow: hidden;
+  transition: background-color var(--hover), transform var(--press);
 }
 
-.title-pill-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background-color: var(--accent-fill);
+.title-pill:hover {
+  background-color: var(--field);
+}
+
+.title-pill:active {
+  transform: scale(0.98);
+}
+
+.title-pill-icon {
+  color: var(--secondary);
   flex-shrink: 0;
-}
-
-.title-pill-dot.is-attention {
-  background-color: var(--warning);
 }
 
 .title-pill-text {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.title-pill-sub {
-  flex-shrink: 0;
-  padding: var(--space-2) var(--space-6);
-  border-radius: var(--radius-pill);
-  background-color: var(--field);
-  color: var(--secondary);
-  font-size: var(--badge-text);
-  font-weight: 400;
-}
-
-.window-cmd-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  height: 28px;
-  padding: 0 var(--space-10);
-  border-radius: var(--radius-pill);
-  background-color: var(--background);
-  color: var(--secondary);
-  font-size: var(--text-caption);
-  transition: background-color var(--hover), color var(--hover), transform var(--press);
-}
-
-.window-cmd-btn:hover {
-  background-color: var(--field);
-  color: var(--text);
-}
-
-.window-cmd-btn:active {
-  transform: scale(0.97);
-}
-
-.window-cmd-kbd {
-  font-family: var(--mono);
-  font-size: var(--badge-text);
-  line-height: 1;
-  color: var(--tertiary);
 }
 
 .window-icon-btn {
@@ -154,16 +118,24 @@
   align-items: center;
   justify-content: center;
   color: var(--secondary);
-  transition: background-color var(--hover), color var(--hover), transform var(--press);
+  transition: background-color var(--hover), color var(--hover), opacity var(--hover), transform var(--press);
 }
 
-.window-icon-btn:hover {
+.window-icon-btn:hover:not(:disabled) {
   background-color: var(--field);
   color: var(--text);
 }
 
-.window-icon-btn:active {
+.window-icon-btn:active:not(:disabled) {
   transform: scale(0.96);
+}
+
+.window-icon-btn:disabled {
+  opacity: 0.35;
+}
+
+.window-icon-btn.is-open {
+  color: var(--text);
 }
 
 .window-icon-btn.is-active {
@@ -171,9 +143,8 @@
   color: var(--text);
 }
 
-/* Desktop Embedded Workspace Switcher — Tone UI restrained pill & menu */
+/* Desktop Embedded Workspace Switcher — Tone UI restrained pill & Base UI menu */
 .workspace-switcher {
-  position: relative;
   display: inline-flex;
   align-items: center;
 }
@@ -183,7 +154,7 @@
   align-items: center;
   gap: var(--space-6);
   height: 26px;
-  max-width: 180px;
+  max-width: 168px;
   padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
   background-color: var(--field);
@@ -194,7 +165,8 @@
 }
 
 .workspace-pill-btn:hover,
-.workspace-pill-btn.is-open {
+.workspace-pill-btn.is-open,
+.workspace-pill-btn[data-popup-open] {
   background-color: var(--field-strong);
 }
 
@@ -214,19 +186,24 @@
 }
 
 .workspace-menu {
-  position: absolute;
-  top: calc(100% + var(--space-6));
-  left: 0;
-  z-index: 55;
+  z-index: 60;
   width: 240px;
   padding: var(--space-6);
-  border-radius: var(--radius-m);
+  border-radius: var(--radius-xl);
   background-color: var(--panel);
   border: 1px solid var(--outline);
   box-shadow: var(--shadow-m);
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
+  transform-origin: var(--transform-origin);
+  transition: opacity var(--fade), transform var(--layout);
+}
+
+.workspace-menu[data-starting-style],
+.workspace-menu[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
 }
 
 .workspace-menu-group {
@@ -236,7 +213,7 @@
 }
 
 .workspace-menu-group-label {
-  padding: var(--space-4) var(--space-8) var(--space-2);
+  padding: var(--space-4) var(--space-10) var(--space-2);
   font-size: var(--badge-text);
   font-weight: 500;
   color: var(--tertiary);
@@ -247,8 +224,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-6) var(--space-8);
-  border-radius: var(--radius-s);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-l);
   color: var(--text);
   text-align: left;
   transition: background-color var(--hover);
@@ -259,7 +236,7 @@
 }
 
 .workspace-menu-item.is-selected {
-  background-color: var(--field);
+  background-color: var(--roster-selected);
 }
 
 .workspace-menu-icon {
@@ -275,7 +252,7 @@
 }
 
 .workspace-menu-title {
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   color: var(--text);
   overflow: hidden;
@@ -296,7 +273,7 @@
 
 .workspace-menu-footer {
   padding-top: var(--space-6);
-  border-top: 1px solid var(--outline);
+  border-top: 1px solid var(--border);
 }
 
 .workspace-menu-action {
@@ -304,10 +281,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-6) var(--space-8);
-  border-radius: var(--radius-s);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-l);
   color: var(--secondary);
-  font-size: var(--text-caption);
+  font-size: var(--text-callout);
   font-weight: 500;
   text-align: left;
   transition: background-color var(--hover), color var(--hover);
