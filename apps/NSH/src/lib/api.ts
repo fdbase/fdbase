@@ -16,6 +16,10 @@ import type {
   BotThreadSummary,
   BotTriggerDto,
   BotTriggerRunDto,
+  CanvasLayout,
+  CanvasRecord,
+  CanvasResolveResponse,
+  CanvasSourcesResponse,
   ChatMessage,
   ChatStreamEvent,
   ConversationItem,
@@ -33,6 +37,8 @@ import type {
   SearchHit,
   SpaceItem,
   SystemEvent,
+  TableAggregateRequest,
+  TableAggregateResponse,
   TableField,
   TableFieldType,
   TableObsidianExportResponse,
@@ -1296,4 +1302,50 @@ export const apiClient = {
       controller?.abort();
     };
   },
+
+  /* ── Composable Home Canvases & Table Aggregations (ADR-0004) ────── */
+  listCanvases: async (spaceId: string, scopeType = "home"): Promise<{ canvases: CanvasRecord[] }> => {
+    const qs = new URLSearchParams({ space_id: spaceId, scope_type: scopeType });
+    const raw = await request<CanvasRecord[] | { canvases?: CanvasRecord[] }>(
+      "GET",
+      `/api/v1/canvases?${qs.toString()}`,
+    );
+    return { canvases: Array.isArray(raw) ? raw : raw.canvases ?? [] };
+  },
+
+  updateCanvas: (
+    canvasId: string,
+    body: {
+      title?: string;
+      layout: CanvasLayout;
+      expected_revision?: number;
+      publish_space_default?: boolean;
+    },
+  ) => request<CanvasRecord>("PUT", `/api/v1/canvases/${encodeURIComponent(canvasId)}`, body),
+
+  undoCanvas: (canvasId: string) =>
+    request<CanvasRecord>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/undo`),
+
+  resetCanvas: (canvasId: string) =>
+    request<CanvasRecord>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/reset`),
+
+  listCanvasSources: (spaceId: string) =>
+    request<CanvasSourcesResponse>(
+      "GET",
+      `/api/v1/canvases/sources?space_id=${encodeURIComponent(spaceId)}`,
+    ),
+
+  resolveCanvas: (canvasId: string, body?: { layout?: CanvasLayout }) =>
+    request<CanvasResolveResponse>(
+      "POST",
+      `/api/v1/canvases/${encodeURIComponent(canvasId)}/resolve`,
+      body ?? {},
+    ),
+
+  aggregateTable: (tableId: string, body: TableAggregateRequest) =>
+    request<TableAggregateResponse>(
+      "POST",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate`,
+      body,
+    ),
 };

@@ -1085,3 +1085,244 @@ export interface LocalFileBase64Result {
   sizeBytes: number;
   base64: string;
 }
+
+/* ── Composable Bento Home Canvas & Standard Widget Primitives (ADR-0004) ── */
+
+export type WidgetSize = "1x1" | "2x1" | "1x2" | "2x2" | "4x1" | "4x2";
+
+export type WidgetSurface = "default" | "inverted";
+
+export type WidgetAccent = "neutral" | "cobalt" | "added" | "warning" | "destructive";
+
+export interface WidgetAppearance {
+  surface?: WidgetSurface;
+  accent?: WidgetAccent;
+}
+
+export interface WidgetAction {
+  label: string;
+  icon?: string;
+  uri?: string;
+  command?: string;
+}
+
+export interface WidgetBadge {
+  label: string;
+  tone?: "neutral" | "accent" | "success" | "warning" | "danger";
+}
+
+export interface WidgetChartPoint {
+  x: string;
+  y: number;
+}
+
+export interface WidgetChartSeries {
+  name: string;
+  color?: string;
+  data: WidgetChartPoint[];
+}
+
+export interface WidgetListItem {
+  id?: string;
+  title: string;
+  subtitle?: string;
+  meta?: string;
+  uri?: string;
+  icon?: string;
+  badge?: WidgetBadge;
+  checked?: boolean;
+}
+
+export interface WidgetChecklistItem {
+  id: string;
+  label: string;
+  checked: boolean;
+  meta?: string;
+  uri?: string;
+}
+
+export interface WidgetCalendarEvent {
+  date: string;
+  title: string;
+  time?: string;
+  uri?: string;
+}
+
+export interface WidgetStatItem {
+  label: string;
+  value: string;
+  delta?: string;
+  delta_tone?: "up" | "down" | "flat";
+  hint?: string;
+  uri?: string;
+}
+
+export type WidgetPrimitiveSpec =
+  | {
+      kind: "stat";
+      value: string;
+      unit?: string;
+      label?: string;
+      delta?: string;
+      delta_tone?: "up" | "down" | "flat";
+      sparkline?: number[];
+      hint?: string;
+      uri?: string;
+    }
+  | {
+      kind: "stat_grid";
+      items: WidgetStatItem[];
+    }
+  | {
+      kind: "countdown";
+      label: string;
+      target_at: string;
+      sublabel?: string;
+      unit?: "days" | "hours" | "auto";
+      uri?: string;
+    }
+  | {
+      kind: "progress";
+      label: string;
+      current: number;
+      total: number;
+      unit?: string;
+      variant?: "bar" | "ring";
+      caption?: string;
+      uri?: string;
+    }
+  | {
+      kind: "chart";
+      chart_type: "bar" | "line" | "area" | "donut";
+      series: WidgetChartSeries[];
+      x_label?: string;
+      y_label?: string;
+      empty_text?: string;
+    }
+  | {
+      kind: "calendar";
+      selected_date?: string;
+      month?: string;
+      events?: WidgetCalendarEvent[];
+    }
+  | {
+      kind: "list";
+      items: WidgetListItem[];
+      empty_text?: string;
+      max_items?: number;
+    }
+  | {
+      kind: "checklist";
+      items: WidgetChecklistItem[];
+      empty_text?: string;
+    }
+  | {
+      kind: "actions";
+      items: WidgetAction[];
+      columns?: number;
+    }
+  | {
+      kind: "markdown";
+      content: string;
+    }
+  | {
+      kind: "split";
+      ratio?: number;
+      left: WidgetPrimitiveSpec;
+      right: WidgetPrimitiveSpec;
+    }
+  | {
+      kind: "tabs";
+      default_tab?: string;
+      tabs: { id: string; label: string; content: WidgetPrimitiveSpec }[];
+    };
+
+export interface CanvasWidgetItem {
+  id: string;
+  source_id: string;
+  title?: string;
+  icon?: string;
+  size: WidgetSize;
+  supported_sizes?: WidgetSize[];
+  x: number;
+  y: number;
+  appearance?: WidgetAppearance;
+  config?: Record<string, unknown>;
+  uri?: string;
+}
+
+export interface CanvasLayout {
+  version: number;
+  columns?: number;
+  widgets: CanvasWidgetItem[];
+}
+
+export interface CanvasRecord {
+  id: string;
+  space_id: string;
+  scope_type: "home" | "space" | "custom" | string;
+  title: string;
+  layout: CanvasLayout;
+  revision: number;
+  is_default?: boolean;
+  updated_at: string;
+}
+
+export interface CanvasWidgetSourceItem {
+  source_id: string;
+  category: "builtin" | "table" | "plugin";
+  title: string;
+  description?: string;
+  icon?: string;
+  default_size: WidgetSize;
+  supported_sizes: WidgetSize[];
+  default_appearance?: WidgetAppearance;
+  default_config?: Record<string, unknown>;
+  table_id?: string;
+  plugin_id?: string;
+  fields?: TableField[];
+}
+
+export interface CanvasSourcesResponse {
+  builtins: CanvasWidgetSourceItem[];
+  plugins: CanvasWidgetSourceItem[];
+  tables: CanvasWidgetSourceItem[];
+}
+
+export type ResolvedWidgetStatus = "ok" | "locked" | "unavailable" | "error";
+
+export interface ResolvedWidgetData {
+  widget_id: string;
+  status: ResolvedWidgetStatus;
+  title: string;
+  icon?: string;
+  spec?: WidgetPrimitiveSpec | null;
+  reason?: string;
+  error?: string;
+  uri?: string;
+}
+
+export interface CanvasResolveResponse {
+  canvas_id: string;
+  revision: number;
+  widgets: ResolvedWidgetData[];
+}
+
+export interface TableAggregateRequest {
+  group_by?: string | null;
+  metrics: {
+    op: "count" | "sum" | "avg" | "min" | "max";
+    field?: string | null;
+    alias?: string;
+  }[];
+  filter_field?: string;
+  filter_value?: string;
+  limit?: number;
+}
+
+export interface TableAggregateResponse {
+  table_id: string;
+  rows: { group: string; metrics: Record<string, number> }[];
+  total_groups: number;
+}
+

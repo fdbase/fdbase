@@ -1,75 +1,364 @@
 /**
- * HomeView — Calm, minimal workspace entry aligned with Codync & Tone UI.
- * Displays ONLY real workspace items (recent documents, tables, conversations) + 1 primary CTA.
- * Height-stable loading skeleton (zero layout shift), tactile hover/press states, direct item jump.
+ * HomeView — Composable Bento Grid workspace home (ADR-0004 Phase 1).
+ * Features:
+ * - Space title + time-of-day greeting + top global AI input (with CJK IME guard)
+ * - Canvas layout intent dispatch + Undo toast vs. regular Agent prompt jump
+ * - Multi-canvas page tabs (hidden when single page)
+ * - Edit layout mode (PanResponder drag, resize, reorder, remove, reset default)
+ * - Right-side WidgetGallerySheet (Standard Blocks / Tables / Plugin Widgets)
+ * - Graceful 404/offline fallback to local Storage + existing workspace APIs
  */
 import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import {
   activeSpace,
   activeSpaceId,
+  currentUser,
   dataRefreshTick,
   navigate,
   newItemRequest,
   pushToast,
+  quickCaptureOpen,
 } from "../lib/store";
-import type { ConversationItem, KbNode, TableSchema } from "../lib/types";
-import { animateLayout, G2, MOTION, ToneButton, ToneDialog, ToneEmpty, ToneIcon, ToneInput } from "../ui";
-import { formatShortDateTime } from "./workspace/workspaceData";
+import type {
+  ApprovalItem,
+  CanvasLayout,
+  CanvasRecord,
+  CanvasSourcesResponse,
+  CanvasWidgetItem,
+  ConversationItem,
+  KbNode,
+  ResolvedWidgetData,
+  TableSchema,
+  WidgetSize,
+  WidgetSurface,
+} from "../lib/types";
+import {
+  animateLayout,
+  G2,
+  ToneButton,
+  ToneDialog,
+  ToneIcon,
+  ToneInput,
+  ToneSegmented,
+} from "../ui";
+import { BentoGrid } from "./home/BentoGrid";
+import {
+  createDefaultCanvasRecord,
+  createDefaultHomeLayout,
+  findNextFreeSlot,
+  getBuiltinWidgetSources,
+  loadLocalCanvases,
+  moveWidgetToCell,
+  packGrid,
+  resizeWidget,
+  resolveWidgetsLocally,
+  saveLocalCanvases,
+  shiftWidgetOrder,
+} from "./home/defaults";
+import { WidgetGallerySheet } from "./home/WidgetGallerySheet";
+
+function timeGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return t("home.greetingMorning");
+  if (hour < 18) return t("home.greetingAfternoon");
+  return t("home.greetingEvening");
+}
+
+function detectCanvasIntent(
+  raw: string,
+  layout: CanvasLayout,
+  sources: CanvasSourcesResponse,
+): { nextLayout: CanvasLayout; toastMessage: string } | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+
+  // Reset intent
+  if (/恢复默认|重置主页|reset\s+(home|layout|canvas)/i.test(text)) {
+    return {
+      nextLayout: createDefaultHomeLayout(),
+      toastMessage: t("home.canvasIntentReset"),
+    };
+  }
+
+  // Move intent (e.g. "把倒计时放到右上角" / "move countdown to top right")
+  if (/放到|移到|移动|move\s+/i.test(text)) {
+    const targetWidget = layout.widgets.find((w) => {
+      const title = (w.title || "").toLowerCase();
+      return (
+        (title && lower.includes(title)) ||
+        (w.source_id.includes("countdown") && /倒计时|countdown/i.test(text)) ||
+        (w.source_id.includes("checklist") && /待办|checklist/i.test(text)) ||
+        (w.source_id.includes("recent_chats") && /对话|chat/i.test(text)) ||
+        (w.source_id.includes("tables") && /数据表|table/i.test(text))
+      );
+    });
+    if (targetWidget) {
+      let tx = 0;
+      let ty = 0;
+      if (/右上|top\s*right/i.test(text)) {
+        tx = 3;
+        ty = 0;
+      } else if (/左上|top\s*left/i.test(text)) {
+        tx = 0;
+        ty = 0;
+      } else if (/右下|bottom\s*right/i.test(text)) {
+        tx = 3;
+        ty = 2;
+      } else if (/左下|bottom\s*left/i.test(text)) {
+        tx = 0;
+        ty = 2;
+      }
+      return {
+        nextLayout: {
+          ...layout,
+          widgets: moveWidgetToCell(layout.widgets, targetWidget.id, tx, ty, 4),
+        },
+        toastMessage: t("home.canvasIntentMoved", {
+          title: targetWidget.title || targetWidget.source_id,
+        }),
+      };
+    }
+  }
+
+  // Remove intent
+  if (/移除|删掉|删除|隐藏|remove\s+/i.test(text)) {
+    const targetWidget = layout.widgets.find((w) => {
+      const title = (w.title || "").toLowerCase();
+      return (
+        (title && lower.includes(title)) ||
+        (w.source_id.includes("countdown") && /倒计时|countdown/i.test(text)) ||
+        (w.source_id.includes("checklist") && /待办|checklist/i.test(text)) ||
+        (w.source_id.includes("quick_actions") && /快捷|action/i.test(text))
+      );
+    });
+    if (targetWidget) {
+      return {
+        nextLayout: {
+          ...layout,
+          widgets: packGrid(
+            layout.widgets.filter((w) => w.id !== targetWidget.id),
+            4,
+          ),
+        },
+        toastMessage: t("home.canvasIntentRemoved", {
+          title: targetWidget.title || targetWidget.source_id,
+        }),
+      };
+    }
+  }
+
+  // Resize intent
+  const sizeMatch = /(1x1|2x1|1x2|2x2|4x1|4x2)/i.exec(text);
+  if (sizeMatch && /调|改|变|放|缩|resize/i.test(text)) {
+    const nextSize = sizeMatch[1].toLowerCase() as WidgetSize;
+    const targetWidget =
+      layout.widgets.find((w) => {
+        const title = (w.title || "").toLowerCase();
+        return title && lower.includes(title);
+      }) ?? layout.widgets[0];
+    if (targetWidget) {
+      return {
+        nextLayout: {
+          ...layout,
+          widgets: resizeWidget(layout.widgets, targetWidget.id, nextSize, 4),
+        },
+        toastMessage: t("home.canvasIntentResized", {
+          title: targetWidget.title || targetWidget.source_id,
+          size: nextSize,
+        }),
+      };
+    }
+  }
+
+  // Add intent
+  if (/添加|加上|新增|加一个|add\s+/i.test(text)) {
+    const allSources = [...sources.builtins, ...sources.tables, ...sources.plugins];
+    const matched = allSources.find((src) => {
+      const title = src.title.toLowerCase();
+      return (
+        lower.includes(title) ||
+        (src.source_id === "builtin.countdown" && /倒计时|countdown/i.test(text)) ||
+        (src.source_id === "builtin.checklist" && /待办|checklist/i.test(text)) ||
+        (src.source_id === "builtin.workspace_stats" && /指标|统计|stat/i.test(text)) ||
+        (src.source_id === "builtin.approvals" && /审批|approval/i.test(text))
+      );
+    });
+    if (matched) {
+      const slot = findNextFreeSlot(layout.widgets, matched.default_size, 4);
+      const added: CanvasWidgetItem = {
+        id: `w-${Date.now().toString(36)}`,
+        source_id: matched.source_id,
+        title: matched.title,
+        icon: matched.icon,
+        size: matched.default_size,
+        supported_sizes: matched.supported_sizes,
+        x: slot.x,
+        y: slot.y,
+        appearance: matched.default_appearance ?? { surface: "default" },
+        config: matched.default_config ? { ...matched.default_config } : undefined,
+      };
+      return {
+        nextLayout: {
+          ...layout,
+          widgets: packGrid([...layout.widgets, added], 4),
+        },
+        toastMessage: t("home.canvasIntentAdded", { title: matched.title }),
+      };
+    }
+  }
+
+  return null;
+}
 
 export function HomeView(): JSX.Element {
   const docs = signal<KbNode[]>([]);
   const tables = signal<TableSchema[]>([]);
   const conversations = signal<ConversationItem[]>([]);
+  const approvals = signal<ApprovalItem[]>([]);
   const loading = signal<boolean>(true);
   const loadError = signal<string | null>(null);
 
-  // Per-field controlled signals (#7538)
+  const canvases = signal<CanvasRecord[]>([]);
+  const activeCanvasId = signal<string>("");
+  const remoteCanvasAvailable = signal<boolean>(true);
+  const sources = signal<CanvasSourcesResponse>({ builtins: [], tables: [], plugins: [] });
+  const resolvedMap = signal<Record<string, ResolvedWidgetData>>({});
+  const undoStack = signal<CanvasLayout[]>([]);
+
+  const editMode = signal<boolean>(false);
+  const galleryOpen = signal<boolean>(false);
+  const aiPrompt = signal<string>("");
+
+  // Quick Create Page Dialog (preserves ⌘N & direct creation workflow)
   const createOpen = signal<boolean>(false);
   const draftPageTitle = signal<string>("");
   const creating = signal<boolean>(false);
   const createError = signal<string | null>(null);
 
+  const activeCanvas = computed<CanvasRecord | null>(() => {
+    const list = canvases();
+    if (list.length === 0) return null;
+    const id = activeCanvasId();
+    return list.find((c) => c.id === id) ?? list[0];
+  });
+
+  const activeWidgets = computed<CanvasWidgetItem[]>(() => activeCanvas()?.layout.widgets ?? []);
+
+  const resolveActiveCanvas = async (
+    canvas: CanvasRecord,
+    snapshot: {
+      spaceId: string;
+      docs: KbNode[];
+      tables: TableSchema[];
+      conversations: ConversationItem[];
+      approvals: ApprovalItem[];
+    },
+    tryRemote: boolean,
+  ) => {
+    if (tryRemote && !canvas.id.startsWith("local-home-")) {
+      try {
+        const res = await apiClient.resolveCanvas(canvas.id, { layout: canvas.layout });
+        const nextMap: Record<string, ResolvedWidgetData> = {};
+        for (const item of res.widgets ?? []) {
+          nextMap[item.widget_id] = item;
+        }
+        resolvedMap.set(nextMap);
+        return;
+      } catch {
+        // Fallback to local resolution seamlessly
+      }
+    }
+    const localMap = resolveWidgetsLocally(canvas.layout.widgets, snapshot);
+    resolvedMap.set(localMap);
+  };
+
   const loadWorkspace = async (spaceId: string) => {
     loading.set(true);
     loadError.set(null);
     try {
-      const [docsRes, tablesRes, convsRes] = await Promise.allSettled([
-        apiClient.listKbDocuments(spaceId),
-        apiClient.listTables(spaceId),
-        apiClient.listConversations(spaceId),
-      ]);
+      const [docsRes, tablesRes, convsRes, approvalsRes, canvasesRes, sourcesRes] =
+        await Promise.allSettled([
+          apiClient.listKbDocuments(spaceId),
+          apiClient.listTables(spaceId),
+          apiClient.listConversations(spaceId),
+          apiClient.listApprovals(spaceId),
+          apiClient.listCanvases(spaceId, "home"),
+          apiClient.listCanvasSources(spaceId),
+        ]);
+
       animateLayout(160);
-      const errors: string[] = [];
-      if (docsRes.status === "fulfilled") {
-        docs.set(docsRes.value);
-      } else {
-        docs.set([]);
-        errors.push(
+
+      const coreErrors: string[] = [];
+      const nextDocs = docsRes.status === "fulfilled" ? docsRes.value : [];
+      if (docsRes.status === "rejected") {
+        coreErrors.push(
           docsRes.reason instanceof Error ? docsRes.reason.message : String(docsRes.reason),
         );
       }
-      if (tablesRes.status === "fulfilled") {
-        tables.set(tablesRes.value.tables ?? []);
-      } else {
-        tables.set([]);
-        errors.push(
+      const nextTables = tablesRes.status === "fulfilled" ? tablesRes.value.tables ?? [] : [];
+      if (tablesRes.status === "rejected") {
+        coreErrors.push(
           tablesRes.reason instanceof Error ? tablesRes.reason.message : String(tablesRes.reason),
         );
       }
-      if (convsRes.status === "fulfilled") {
-        conversations.set(convsRes.value.conversations ?? []);
-      } else {
-        conversations.set([]);
-        errors.push(
+      const nextConvs =
+        convsRes.status === "fulfilled" ? convsRes.value.conversations ?? [] : [];
+      if (convsRes.status === "rejected") {
+        coreErrors.push(
           convsRes.reason instanceof Error ? convsRes.reason.message : String(convsRes.reason),
         );
       }
-      if (errors.length > 0) {
-        loadError.set(errors[0] || t("home.loadFailed"));
+      const nextApprovals =
+        approvalsRes.status === "fulfilled" ? approvalsRes.value.approvals ?? [] : [];
+
+      docs.set(nextDocs);
+      tables.set(nextTables);
+      conversations.set(nextConvs);
+      approvals.set(nextApprovals);
+
+      if (coreErrors.length > 0) {
+        loadError.set(coreErrors[0] || t("home.loadFailed"));
       }
+
+      // Sources: backend first, graceful builtin + table fallback
+      if (sourcesRes.status === "fulfilled") {
+        sources.set(sourcesRes.value);
+      } else {
+        sources.set(getBuiltinWidgetSources(nextTables));
+      }
+
+      // Canvases: backend first, graceful local Storage fallback
+      let loadedCanvases: CanvasRecord[];
+      let isRemote = false;
+      if (canvasesRes.status === "fulfilled" && canvasesRes.value.canvases.length > 0) {
+        loadedCanvases = canvasesRes.value.canvases;
+        isRemote = true;
+      } else {
+        loadedCanvases = (await loadLocalCanvases(spaceId)) ?? [createDefaultCanvasRecord(spaceId)];
+        isRemote = false;
+      }
+      remoteCanvasAvailable.set(isRemote);
+      canvases.set(loadedCanvases);
+
+      const currentId = activeCanvasId();
+      const chosen =
+        loadedCanvases.find((c) => c.id === currentId) ?? loadedCanvases[0];
+      activeCanvasId.set(chosen.id);
+
+      await resolveActiveCanvas(
+        chosen,
+        {
+          spaceId,
+          docs: nextDocs,
+          tables: nextTables,
+          conversations: nextConvs,
+          approvals: nextApprovals,
+        },
+        isRemote,
+      );
     } catch (err) {
       loadError.set(err instanceof Error ? err.message : t("home.loadFailed"));
     } finally {
@@ -89,7 +378,6 @@ export function HomeView(): JSX.Element {
     createOpen.set(true);
   };
 
-  // Observe global contextual ⌘N signal when on Home
   let lastNewSeq = newItemRequest().seq;
   effect(() => {
     const req = newItemRequest();
@@ -101,30 +389,239 @@ export function HomeView(): JSX.Element {
     }
   });
 
-  const recentDocs = computed<KbNode[]>(() =>
-    [...docs()]
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      .slice(0, 8),
-  );
-
-  const recentTables = computed<TableSchema[]>(() =>
-    [...tables()]
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      .slice(0, 5),
-  );
-
-  const recentConversations = computed<ConversationItem[]>(() =>
-    [...conversations()]
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      .slice(0, 5),
-  );
-
-  const openNode = (node: KbNode) => {
-    if (node.kind === "file") {
-      navigate("files", { fileId: node.id });
-    } else {
-      navigate("pages", { pageId: node.id });
+  const persistLayout = async (
+    nextLayout: CanvasLayout,
+    opts?: { pushUndo?: boolean; toastMessage?: string },
+  ) => {
+    const current = activeCanvas();
+    if (!current) return;
+    if (opts?.pushUndo !== false) {
+      undoStack.update((stack) => [...stack.slice(-9), current.layout]);
     }
+
+    const optimistic: CanvasRecord = {
+      ...current,
+      layout: nextLayout,
+      revision: current.revision + 1,
+      updated_at: new Date().toISOString(),
+    };
+    const nextList = canvases().map((c) => (c.id === current.id ? optimistic : c));
+    canvases.set(nextList);
+    saveLocalCanvases(activeSpaceId(), nextList);
+
+    const snapshot = {
+      spaceId: activeSpaceId(),
+      docs: docs(),
+      tables: tables(),
+      conversations: conversations(),
+      approvals: approvals(),
+    };
+
+    if (remoteCanvasAvailable() && !current.id.startsWith("local-home-")) {
+      try {
+        const saved = await apiClient.updateCanvas(current.id, {
+          layout: nextLayout,
+          expected_revision: current.revision,
+        });
+        const syncedList = canvases().map((c) => (c.id === saved.id ? saved : c));
+        canvases.set(syncedList);
+        saveLocalCanvases(activeSpaceId(), syncedList);
+        await resolveActiveCanvas(saved, snapshot, true);
+      } catch {
+        await resolveActiveCanvas(optimistic, snapshot, false);
+      }
+    } else {
+      await resolveActiveCanvas(optimistic, snapshot, false);
+    }
+
+    if (opts?.toastMessage) {
+      pushToast({
+        title: opts.toastMessage,
+        severity: "neutral",
+        actionLabel: t("common.undo"),
+        onAction: () => void handleUndo(),
+      });
+    }
+  };
+
+  const handleUndo = async () => {
+    const current = activeCanvas();
+    if (!current) return;
+    if (remoteCanvasAvailable() && !current.id.startsWith("local-home-")) {
+      try {
+        const undone = await apiClient.undoCanvas(current.id);
+        const synced = canvases().map((c) => (c.id === undone.id ? undone : c));
+        canvases.set(synced);
+        saveLocalCanvases(activeSpaceId(), synced);
+        await resolveActiveCanvas(
+          undone,
+          {
+            spaceId: activeSpaceId(),
+            docs: docs(),
+            tables: tables(),
+            conversations: conversations(),
+            approvals: approvals(),
+          },
+          true,
+        );
+        pushToast({ title: t("home.layoutUndone"), severity: "neutral" });
+        return;
+      } catch {
+        // fall through to local undo stack
+      }
+    }
+    const stack = undoStack();
+    if (stack.length === 0) return;
+    const previous = stack[stack.length - 1];
+    undoStack.set(stack.slice(0, -1));
+    await persistLayout(previous, { pushUndo: false });
+    pushToast({ title: t("home.layoutUndone"), severity: "neutral" });
+  };
+
+  const handleResetDefault = async () => {
+    const current = activeCanvas();
+    if (!current) return;
+    if (remoteCanvasAvailable() && !current.id.startsWith("local-home-")) {
+      try {
+        const reset = await apiClient.resetCanvas(current.id);
+        const synced = canvases().map((c) => (c.id === reset.id ? reset : c));
+        canvases.set(synced);
+        saveLocalCanvases(activeSpaceId(), synced);
+        await resolveActiveCanvas(
+          reset,
+          {
+            spaceId: activeSpaceId(),
+            docs: docs(),
+            tables: tables(),
+            conversations: conversations(),
+            approvals: approvals(),
+          },
+          true,
+        );
+        pushToast({ title: t("home.layoutReset"), severity: "success" });
+        return;
+      } catch {
+        // fall through to local reset
+      }
+    }
+    await persistLayout(createDefaultHomeLayout(), {
+      pushUndo: true,
+      toastMessage: t("home.layoutReset"),
+    });
+  };
+
+  const handleMoveWidget = (widgetId: string, x: number, y: number) => {
+    const current = activeCanvas();
+    if (!current) return;
+    void persistLayout({
+      ...current.layout,
+      widgets: moveWidgetToCell(current.layout.widgets, widgetId, x, y, 4),
+    });
+  };
+
+  const handleResizeWidget = (widgetId: string, size: WidgetSize) => {
+    const current = activeCanvas();
+    if (!current) return;
+    void persistLayout({
+      ...current.layout,
+      widgets: resizeWidget(current.layout.widgets, widgetId, size, 4),
+    });
+  };
+
+  const handleSurfaceChange = (widgetId: string, surface: WidgetSurface) => {
+    const current = activeCanvas();
+    if (!current) return;
+    void persistLayout({
+      ...current.layout,
+      widgets: current.layout.widgets.map((w) =>
+        w.id === widgetId ? { ...w, appearance: { ...w.appearance, surface } } : w,
+      ),
+    });
+  };
+
+  const handleRemoveWidget = (widgetId: string) => {
+    const current = activeCanvas();
+    if (!current) return;
+    const removed = current.layout.widgets.find((w) => w.id === widgetId);
+    void persistLayout(
+      {
+        ...current.layout,
+        widgets: packGrid(
+          current.layout.widgets.filter((w) => w.id !== widgetId),
+          4,
+        ),
+      },
+      {
+        pushUndo: true,
+        toastMessage: removed
+          ? t("widget.removedToast", { title: removed.title || removed.source_id })
+          : undefined,
+      },
+    );
+  };
+
+  const handleShiftOrder = (widgetId: string, delta: -1 | 1) => {
+    const current = activeCanvas();
+    if (!current) return;
+    void persistLayout({
+      ...current.layout,
+      widgets: shiftWidgetOrder(current.layout.widgets, widgetId, delta, 4),
+    });
+  };
+
+  const handleAddWidget = (item: Omit<CanvasWidgetItem, "id" | "x" | "y">) => {
+    const current = activeCanvas();
+    if (!current) return;
+    const slot = findNextFreeSlot(current.layout.widgets, item.size, 4);
+    const created: CanvasWidgetItem = {
+      ...item,
+      id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      x: slot.x,
+      y: slot.y,
+    };
+    void persistLayout(
+      {
+        ...current.layout,
+        widgets: packGrid([...current.layout.widgets, created], 4),
+      },
+      {
+        pushUndo: true,
+        toastMessage: t("widget.addedToast", { title: created.title || created.source_id }),
+      },
+    );
+  };
+
+  const handleToggleChecklist = (itemId: string, checked: boolean) => {
+    const current = activeCanvas();
+    if (!current) return;
+    const nextWidgets = current.layout.widgets.map((w) => {
+      if (w.source_id !== "builtin.checklist") return w;
+      const items = Array.isArray(w.config?.items)
+        ? (w.config!.items as { id: string; label: string; checked: boolean }[]).map((it) =>
+            it.id === itemId ? { ...it, checked } : it,
+          )
+        : [];
+      return { ...w, config: { ...w.config, items } };
+    });
+    void persistLayout({ ...current.layout, widgets: nextWidgets }, { pushUndo: false });
+  };
+
+  const handleAiSubmit = () => {
+    const text = aiPrompt().trim();
+    if (!text) return;
+    aiPrompt.set("");
+    const current = activeCanvas();
+    if (current) {
+      const intent = detectCanvasIntent(text, current.layout, sources());
+      if (intent) {
+        void persistLayout(intent.nextLayout, {
+          pushUndo: true,
+          toastMessage: intent.toastMessage,
+        });
+        return;
+      }
+    }
+    navigate("agent", { initialPrompt: text });
   };
 
   const handleCreatePage = async () => {
@@ -155,36 +652,142 @@ export function HomeView(): JSX.Element {
     }
   };
 
+  const widgetHandlers = {
+    onCommand: (cmd: string) => {
+      if (cmd === "new_doc") {
+        openCreateDialog();
+      } else if (cmd === "new_chat") {
+        navigate("agent");
+      } else if (cmd === "quick_capture") {
+        quickCaptureOpen.set(true);
+      }
+    },
+    onToggleChecklist: handleToggleChecklist,
+  };
+
+  const greetingLine = computed(() => {
+    const name = currentUser()?.name?.trim();
+    return name ? `${timeGreeting()}，${name}` : timeGreeting();
+  });
+
   return (
     <View class="flex-1 bg-background" testID="home-view">
-      <Scroll class="flex-1" contentClass="px-8 py-8 gap-8 max-w-[780px] w-full self-center">
-        {/* Single-row Header: Space title + 1 primary CTA */}
-        <View class="flex-row items-center justify-between gap-4">
-          <Text class="text-2xl font-semibold text-foreground" testID="home-space-title">
-            {activeSpace().name}
-          </Text>
+      <Scroll class="flex-1" contentClass="px-8 py-6 gap-6 max-w-[1160px] w-full self-center">
+        {/* Top Row: Space Title + Greeting + Edit / Add Controls */}
+        <View class="flex-row items-center justify-between gap-4 flex-wrap">
+          <View class="gap-0.5">
+            <Text class="text-2xl font-semibold text-foreground" testID="home-space-title">
+              {activeSpace().name}
+            </Text>
+            <Text class="text-xs text-ink-tertiary" testID="home-greeting">
+              {greetingLine()}
+            </Text>
+          </View>
+
           <View class="flex-row items-center gap-2">
+            <If when={!editMode()}>
+              <ToneButton
+                label={t("home.newDoc")}
+                variant="ghost"
+                size="sm"
+                testID="home-create-page-btn"
+                onPress={openCreateDialog}
+              />
+              <ToneButton
+                label={t("home.editLayout")}
+                variant="secondary"
+                size="sm"
+                testID="home-edit-layout-btn"
+                onPress={() => editMode.set(true)}
+              />
+            </If>
+
+            <If when={editMode()}>
+              <ToneButton
+                label={t("home.resetDefault")}
+                variant="ghost"
+                size="sm"
+                testID="home-reset-default-btn"
+                onPress={() => void handleResetDefault()}
+              />
+              <ToneButton
+                label={t("home.doneEditing")}
+                variant="primary"
+                size="sm"
+                testID="home-done-edit-btn"
+                onPress={() => editMode.set(false)}
+              />
+            </If>
+
             <ToneButton
-              label={t("home.newChat")}
-              variant="ghost"
-              size="md"
-              testID="home-quick-agent"
-              onPress={() => navigate("agent")}
-            />
-            <ToneButton
-              label={t("home.newDoc")}
-              variant="primary"
-              size="md"
-              testID="home-create-page-btn"
-              onPress={openCreateDialog}
+              label={t("home.addWidget")}
+              variant={editMode() ? "secondary" : "primary"}
+              size="sm"
+              testID="home-add-widget-btn"
+              onPress={() => galleryOpen.set(true)}
             />
           </View>
         </View>
 
+        {/* Global AI Input Bar (with built-in CJK IME composition guard) */}
+        <View
+          style={G2}
+          class="rounded-[16px] bg-surface border border-border/60 px-3 py-2 flex-row items-center gap-2"
+          testID="home-ai-bar"
+        >
+          <ToneIcon name="brain" size={16} />
+          <View class="flex-1 min-w-0">
+            <ToneInput
+              value={aiPrompt()}
+              placeholder={t("home.aiPlaceholder")}
+              accessibilityLabel={t("home.aiInputA11y")}
+              testID="home-ai-input"
+              onChange={(v) => aiPrompt.set(v)}
+              onSubmit={handleAiSubmit}
+            />
+          </View>
+          <ToneButton
+            label={t("home.aiSend")}
+            variant="primary"
+            size="sm"
+            testID="home-ai-send-btn"
+            onPress={handleAiSubmit}
+          />
+        </View>
+
+        {/* Multi-Canvas Page Tabs (hidden when only 1 canvas exists) */}
+        <If when={canvases().length > 1}>
+          <View class="flex-row items-center" testID="home-canvas-tabs">
+            <ToneSegmented
+              value={activeCanvasId}
+              items={canvases().map((c) => ({ value: c.id, label: c.title }))}
+              onChange={(id) => {
+                activeCanvasId.set(id);
+                const next = canvases().find((c) => c.id === id);
+                if (next) {
+                  void resolveActiveCanvas(
+                    next,
+                    {
+                      spaceId: activeSpaceId(),
+                      docs: docs(),
+                      tables: tables(),
+                      conversations: conversations(),
+                      approvals: approvals(),
+                    },
+                    remoteCanvasAvailable(),
+                  );
+                }
+              }}
+            />
+          </View>
+        </If>
+
+        {/* Workspace Error Banner */}
         <If when={Boolean(loadError())}>
           <View
             style={G2}
-            class="rounded-[14px] bg-surface px-4 py-3 flex-row items-center justify-between"
+            class="rounded-[14px] bg-surface border border-border/60 px-4 py-3 flex-row items-center justify-between"
+            testID="home-error-banner"
           >
             <Text class="text-sm text-destructive">{loadError() ?? ""}</Text>
             <ToneButton
@@ -196,149 +799,81 @@ export function HomeView(): JSX.Element {
           </View>
         </If>
 
-        {/* Recent Documents */}
-        <View class="gap-2">
-          <View class="flex-row items-center justify-between px-1">
-            <Text class="text-xs font-medium text-ink-tertiary">{t("home.recentDocs")}</Text>
-            <If when={recentDocs().length > 0}>
-              <ToneButton
-                label={t("common.all")}
-                variant="ghost"
-                size="sm"
-                testID="home-open-pages"
-                onPress={() => navigate("pages")}
-              />
-            </If>
-          </View>
-
-          <If
-            when={!loading() || recentDocs().length > 0}
-            else={
-              <View style={G2} class="rounded-[16px] bg-surface p-1.5 gap-1">
-                <View style={G2} class="h-[40px] rounded-[10px] bg-tint-group" />
-                <View style={G2} class="h-[40px] rounded-[10px] bg-tint-group" />
-                <View style={G2} class="h-[40px] rounded-[10px] bg-tint-group" />
-              </View>
-            }
-          >
-            <If
-              when={recentDocs().length > 0}
-              else={
-                <ToneEmpty
-                  title={t("home.noDocs")}
-                  actionLabel={t("home.newDoc")}
-                  onAction={openCreateDialog}
-                />
-              }
+        {/* Bento Grid or 3-Option Empty State */}
+        <If
+          when={activeWidgets().length > 0}
+          else={
+            <View
+              testID="home-empty-state"
+              style={G2}
+              class="rounded-[20px] bg-surface border border-border/60 px-6 py-10 items-center gap-4"
             >
-              <View style={G2} class="rounded-[16px] bg-surface p-1.5 gap-0.5">
-                <Each of={recentDocs()} key={(doc) => doc.id}>
-                  {(doc) => (
-                    <Button
-                      testID={`home-recent-${doc().id}`}
-                      accessibilityLabel={t("home.openDocA11y", { title: doc().title })}
-                      style={MOTION.press}
-                      class="flex-row items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] hover:bg-tint-field active:bg-tint-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
-                      onPress={() => openNode(doc())}
-                    >
-                      <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                        <ToneIcon
-                          name={doc().kind === "file" ? "folder" : "file-text"}
-                          size={15}
-                        />
-                        <Text class="text-sm text-foreground truncate flex-1">
-                          {doc().title}
-                        </Text>
-                      </View>
-                      <Text class="text-xs text-ink-tertiary tabular-nums">
-                        {formatShortDateTime(doc().updated_at)}
-                      </Text>
-                    </Button>
-                  )}
-                </Each>
+              <ToneIcon name="blocks" size={24} />
+              <View class="items-center gap-1 max-w-[420px]">
+                <Text class="text-base font-semibold text-foreground text-center">
+                  {t("home.emptyTitle")}
+                </Text>
+                <Text class="text-xs text-ink-tertiary text-center">
+                  {t("home.emptyDesc")}
+                </Text>
               </View>
-            </If>
-          </If>
-        </View>
-
-        {/* Data Tables (only shown when real tables exist) */}
-        <If when={recentTables().length > 0}>
-          <View class="gap-2">
-            <View class="flex-row items-center justify-between px-1">
-              <Text class="text-xs font-medium text-ink-tertiary">{t("home.tables")}</Text>
-              <ToneButton
-                label={t("common.all")}
-                variant="ghost"
-                size="sm"
-                testID="home-open-tables"
-                onPress={() => navigate("tables")}
-              />
+              <View class="flex-row items-center gap-2 flex-wrap justify-center">
+                <ToneButton
+                  label={t("home.emptyAddFirst")}
+                  variant="primary"
+                  size="md"
+                  testID="home-empty-add-first"
+                  onPress={() => galleryOpen.set(true)}
+                />
+                <ToneButton
+                  label={t("home.emptyUseDefault")}
+                  variant="secondary"
+                  size="md"
+                  testID="home-empty-use-default"
+                  onPress={() => void handleResetDefault()}
+                />
+                <ToneButton
+                  label={t("home.emptyAskAi")}
+                  variant="ghost"
+                  size="md"
+                  testID="home-empty-ask-ai"
+                  onPress={() =>
+                    navigate("agent", { initialPrompt: t("home.emptyAskAiPrompt") })
+                  }
+                />
+              </View>
             </View>
-            <View style={G2} class="rounded-[16px] bg-surface p-1.5 gap-0.5">
-              <Each of={recentTables()} key={(tb) => tb.id}>
-                {(tbl) => (
-                  <Button
-                    testID={`home-table-${tbl().id}`}
-                    accessibilityLabel={t("home.openTableA11y", { name: tbl().name })}
-                    style={MOTION.press}
-                    class="flex-row items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] hover:bg-tint-field active:bg-tint-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
-                    onPress={() => navigate("tables", { tableId: tbl().id })}
-                  >
-                    <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                      <ToneIcon name="table-2" size={15} />
-                      <Text class="text-sm text-foreground truncate flex-1">
-                        {tbl().name}
-                      </Text>
-                    </View>
-                    <Text class="text-xs text-ink-tertiary tabular-nums">
-                      {formatShortDateTime(tbl().updated_at)}
-                    </Text>
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </View>
-        </If>
-
-        {/* Recent Conversations (only shown when real conversations exist) */}
-        <If when={recentConversations().length > 0}>
-          <View class="gap-2">
-            <View class="flex-row items-center justify-between px-1">
-              <Text class="text-xs font-medium text-ink-tertiary">{t("home.recentChats")}</Text>
-              <ToneButton
-                label={t("common.all")}
-                variant="ghost"
-                size="sm"
-                testID="home-open-agent"
-                onPress={() => navigate("agent")}
-              />
-            </View>
-            <View style={G2} class="rounded-[16px] bg-surface p-1.5 gap-0.5">
-              <Each of={recentConversations()} key={(c) => c.id}>
-                {(conv) => (
-                  <Button
-                    testID={`home-conv-${conv().id}`}
-                    accessibilityLabel={t("home.openChatA11y", { title: conv().title })}
-                    style={MOTION.press}
-                    class="flex-row items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] hover:bg-tint-field active:bg-tint-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
-                    onPress={() => navigate("agent", { conversationId: conv().id })}
-                  >
-                    <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                      <ToneIcon name="message-square" size={15} />
-                      <Text class="text-sm text-foreground truncate flex-1">
-                        {conv().title}
-                      </Text>
-                    </View>
-                    <Text class="text-xs text-ink-tertiary tabular-nums">
-                      {formatShortDateTime(conv().updated_at)}
-                    </Text>
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </View>
+          }
+        >
+          <BentoGrid
+            widgets={activeWidgets()}
+            resolvedMap={resolvedMap()}
+            loading={loading()}
+            editMode={editMode()}
+            handlers={widgetHandlers}
+            onMoveWidget={handleMoveWidget}
+            onResizeWidget={handleResizeWidget}
+            onSurfaceChange={handleSurfaceChange}
+            onRemoveWidget={handleRemoveWidget}
+            onShiftOrder={handleShiftOrder}
+            onRetry={() => void loadWorkspace(activeSpaceId())}
+            onQuickAddForWidget={(w) => {
+              if (w.source_id === "builtin.calendar_docs") openCreateDialog();
+              else if (w.source_id === "builtin.recent_chats") navigate("agent");
+              else if (w.source_id === "builtin.tables_overview") navigate("tables");
+            }}
+          />
         </If>
       </Scroll>
+
+      {/* Widget Gallery Drawer */}
+      <WidgetGallerySheet
+        open={galleryOpen()}
+        sources={sources()}
+        tables={tables()}
+        onClose={() => galleryOpen.set(false)}
+        onAddWidget={handleAddWidget}
+      />
 
       {/* Quick Create Page Dialog */}
       <ToneDialog
@@ -348,7 +883,11 @@ export function HomeView(): JSX.Element {
         onClose={() => createOpen.set(false)}
         footer={
           <View class="flex-row items-center gap-2">
-            <ToneButton label={t("common.cancel")} variant="ghost" onPress={() => createOpen.set(false)} />
+            <ToneButton
+              label={t("common.cancel")}
+              variant="ghost"
+              onPress={() => createOpen.set(false)}
+            />
             <ToneButton
               label={t("common.create")}
               variant="primary"
