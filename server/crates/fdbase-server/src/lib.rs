@@ -617,6 +617,10 @@ pub fn build_router(state: AppState) -> Router {
         // bidirectional MCP, and Space SKILL.md capsules
         .route("/api/v1/tools", get(routes::ext::list_tools))
         .route("/api/v1/search", get(routes::ext::global_search))
+        .route(
+            "/api/v1/extensions/catalog",
+            get(routes::ext_catalog::list_extension_catalog),
+        )
         .route("/api/v1/ext/wire/ws", get(routes::wire::wire_ws))
         .route("/api/v1/ext/plugins", get(routes::wire::list_plugins))
         .route(

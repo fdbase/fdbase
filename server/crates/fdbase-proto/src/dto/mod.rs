@@ -12,6 +12,7 @@ pub mod connectors;
 pub mod devstudio;
 pub mod events;
 pub mod ext;
+pub mod ext_catalog;
 pub mod fitout;
 pub mod gateway;
 pub mod gitkb;

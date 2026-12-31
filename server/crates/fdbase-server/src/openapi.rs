@@ -1,8 +1,9 @@
 //! Contract-first OpenAPI 3.1 specification generated via `utoipa`.
 
 use fdbase_ext::{
-    EventHooksSpec, ManifestV2, PermissionsSpec, PgIsolationMode, ResourceQuotaSpec, RuntimeSpec,
-    RuntimeTier, TransportType, VaultSecretDecl, WireChannelAck, WireChannelCardActionParams,
+    EventHooksSpec, ManifestV2, NetworkPolicy, PermissionsSpec, PgIsolationMode,
+    PluginCapabilitySlot, PluginDriver, PluginGrade, ResourceQuotaSpec, RuntimeSpec, RuntimeTier,
+    TransportType, UiSlot, VaultSecretDecl, WireChannelAck, WireChannelCardActionParams,
     WireChannelInboundParams, WireChannelOutboundParams, WireHttpInvokeParams,
     WireHttpInvokeResult, WirePluginInfo,
 };
@@ -48,6 +49,7 @@ use fdbase_proto::dto::ext::{
     GlobalSearchHit, GlobalSearchResponse, ToolDescriptor, ToolExecutionOutput, ToolInvocation,
     ToolRiskLevel,
 };
+use fdbase_proto::dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
 use fdbase_proto::dto::gateway::{
     CreateProviderRequest, ModelUsageBreakdown, ProviderSummary, ProviderTestResponse,
     UpdateProviderRequest, UsageSummary,
@@ -155,9 +157,9 @@ use crate::routes::meetings::UploadMeetingAudioRequest;
 use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::{
     approvals, audit, auth, calendar, channels, chat, collab, compat, connectors, devstudio,
-    events, ext, fitout, gateway, gitkb, kb, mcp, meetings, memory, oidc, ontology, plugins,
-    projects, refinery, settings, setup, shares, skills, spaces, system, tables, tables_projection,
-    updater, wire, workflows,
+    events, ext, ext_catalog, fitout, gateway, gitkb, kb, mcp, meetings, memory, oidc, ontology,
+    plugins, projects, refinery, settings, setup, shares, skills, spaces, system, tables,
+    tables_projection, updater, wire, workflows,
 };
 
 struct BearerSecurityAddon;
@@ -402,6 +404,7 @@ impl Modify for BearerSecurityAddon {
         fitout::apply_overlay,
         ext::list_tools,
         ext::global_search,
+        ext_catalog::list_extension_catalog,
         wire::wire_ws,
         wire::list_plugins,
         wire::invoke_plugin_http,
@@ -740,6 +743,13 @@ impl Modify for BearerSecurityAddon {
         WireChannelCardActionParams,
         WireChannelAck,
         ManifestV2,
+        PluginGrade,
+        PluginDriver,
+        PluginCapabilitySlot,
+        UiSlot,
+        NetworkPolicy,
+        UnifiedExtensionEntry,
+        UnifiedExtensionCatalogResponse,
         RuntimeTier,
         TransportType,
         PgIsolationMode,

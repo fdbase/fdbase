@@ -110,6 +110,7 @@ fn build_channel_router_manifest(slug: &str) -> ManifestV2 {
             required_role: Some("admin".to_string()),
             scopes: vec!["read".to_string(), "write".to_string()],
             egress_domains: Vec::new(),
+            ..Default::default()
         },
         vault_secrets: Vec::new(),
         events: Some(EventHooksSpec {
@@ -123,6 +124,10 @@ fn build_channel_router_manifest(slug: &str) -> ManifestV2 {
             "channel.outbound".to_string(),
         ],
         tools: Vec::new(),
+        grade: None,
+        driver: None,
+        capability_slots: Vec::new(),
+        ui_slots: Vec::new(),
     }
 }
 

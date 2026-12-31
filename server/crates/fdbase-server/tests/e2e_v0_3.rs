@@ -181,6 +181,10 @@ fn valid_extension_manifest_json() -> Result<Vec<u8>, Box<dyn std::error::Error>
         resources: None,
         capabilities: vec!["skills".to_string()],
         tools: Vec::new(),
+        grade: None,
+        driver: None,
+        capability_slots: Vec::new(),
+        ui_slots: Vec::new(),
     };
     Ok(serde_json::to_vec(&manifest)?)
 }

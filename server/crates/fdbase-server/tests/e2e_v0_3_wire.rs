@@ -107,6 +107,7 @@ fn build_valid_alpha_manifest() -> ManifestV2 {
             required_role: Some("admin".to_string()),
             scopes: vec!["read".to_string(), "write".to_string()],
             egress_domains: vec!["api.example.com".to_string()],
+            ..Default::default()
         },
         vault_secrets: Vec::new(),
         events: Some(EventHooksSpec {
@@ -142,6 +143,10 @@ fn build_valid_alpha_manifest() -> ManifestV2 {
                 }),
             },
         ],
+        grade: None,
+        driver: None,
+        capability_slots: Vec::new(),
+        ui_slots: Vec::new(),
     }
 }
 

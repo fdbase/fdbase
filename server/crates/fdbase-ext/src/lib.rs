@@ -4,6 +4,7 @@
 
 pub mod fitout;
 pub mod manifest;
+pub mod manifest_constitution;
 pub mod mcp;
 mod mcp_stdio;
 pub mod memory;
@@ -17,6 +18,7 @@ pub mod tools;
 pub mod uri;
 pub mod wasm_host;
 pub mod wire;
+mod wire_types;
 
 use std::sync::Arc;
 
@@ -25,8 +27,10 @@ use tokio_util::sync::CancellationToken;
 
 pub use fitout::{FitoutService, MAX_FITOUT_LIST_LIMIT};
 pub use manifest::{
-    EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, PermissionsSpec,
-    PgIsolationMode, ResourceQuotaSpec, RuntimeSpec, RuntimeTier, TransportType, VaultSecretDecl,
+    EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, NetworkPolicy,
+    PermissionsSpec, PgIsolationMode, PluginCapabilitySlot, PluginDriver, PluginGrade,
+    ResourceQuotaSpec, RuntimeSpec, RuntimeTier, TransportType, UiSlot, VaultSecretDecl,
+    validate_constitution,
 };
 pub use mcp::{
     MCP_CIRCUIT_FAILURE_THRESHOLD, MCP_CIRCUIT_OPEN_DURATION_SECS, MCP_PROTOCOL_VERSION,

@@ -33,6 +33,7 @@ pub use dto::ext::{
     GlobalSearchHit, GlobalSearchResponse, ToolDescriptor, ToolExecutionOutput, ToolInvocation,
     ToolRiskLevel,
 };
+pub use dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
 pub use dto::fitout::{
     ApplyOverlayPatchRequest, FitoutInstallSummary, FitoutManifestSpec, ImportFitoutRequest,
     OverlayRevisionSummary, OverlayUpgradeResult,

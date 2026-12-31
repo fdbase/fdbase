@@ -8,6 +8,10 @@ use fdbase_proto::{AppError, ToolDescriptor};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+pub use crate::manifest_constitution::{
+    NetworkPolicy, PluginCapabilitySlot, PluginDriver, PluginGrade, UiSlot, validate_constitution,
+};
+
 /// Canonical schema version string for `fdbase-extension.json` v2 manifests.
 pub const MANIFEST_SCHEMA_VERSION_V2: &str = "fdbase.ext/v2";
 
@@ -97,6 +101,12 @@ pub struct PermissionsSpec {
     pub scopes: Vec<String>,
     #[serde(default, alias = "egressDomains")]
     pub egress_domains: Vec<String>,
+    #[serde(default)]
+    pub read: Vec<String>,
+    #[serde(default, alias = "writeViaHitl")]
+    pub write_via_hitl: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkPolicy>,
 }
 
 /// Event subscription and emission declarations for an extension.
@@ -152,6 +162,18 @@ pub struct ManifestV2 {
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub tools: Vec<ToolDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<PluginGrade>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<PluginDriver>,
+    #[serde(
+        default,
+        alias = "capabilitySlots",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub capability_slots: Vec<PluginCapabilitySlot>,
+    #[serde(default, alias = "uiSlots", skip_serializing_if = "Vec::is_empty")]
+    pub ui_slots: Vec<UiSlot>,
 }
 
 impl ManifestV2 {
@@ -229,6 +251,8 @@ impl ManifestV2 {
         if let Some(resources) = &self.resources {
             validate_resources(resources)?;
         }
+
+        validate_constitution(self)?;
 
         Ok(())
     }
@@ -579,6 +603,7 @@ mod tests {
                 required_role: Some("admin".to_string()),
                 scopes: vec!["kb.read".to_string()],
                 egress_domains: vec!["open.feishu.cn".to_string(), "*.github.com".to_string()],
+                ..Default::default()
             },
             vault_secrets: vec![VaultSecretDecl {
                 key: "FEISHU_APP_SECRET".to_string(),
@@ -599,6 +624,10 @@ mod tests {
             }),
             capabilities: vec!["channel".to_string(), "tools".to_string()],
             tools: Vec::new(),
+            grade: None,
+            driver: None,
+            capability_slots: Vec::new(),
+            ui_slots: Vec::new(),
         }
     }
 

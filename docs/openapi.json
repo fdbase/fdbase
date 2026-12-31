@@ -4536,6 +4536,71 @@
         ]
       }
     },
+    "/api/v1/extensions/catalog": {
+      "get": {
+        "tags": [
+          "Extensions"
+        ],
+        "summary": "Lists all extensions (built-in Core Plugins, connected Wire v2 sidecars, MCP servers,\nSpace `SKILL.md` capsules, and Agent Harness profiles) under a single ADR-0002 identity model.",
+        "description": "Enforces the ADR-0002 §5 RBAC visibility invariant: all `G3` infrastructure entries are\nstripped unless the caller holds `owner` or `admin` role.",
+        "operationId": "list_extension_catalog",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Optional space ID scope (requires Viewer+ access when provided).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/SpaceId"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unified extension catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifiedExtensionCatalogResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/fitout/import": {
       "post": {
         "tags": [
@@ -19150,6 +19215,12 @@
               "type": "string"
             }
           },
+          "capability_slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginCapabilitySlot"
+            }
+          },
           "description": {
             "type": [
               "object",
@@ -19162,6 +19233,16 @@
               "type": "string"
             }
           },
+          "driver": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginDriver"
+              }
+            ]
+          },
           "events": {
             "oneOf": [
               {
@@ -19169,6 +19250,16 @@
               },
               {
                 "$ref": "#/components/schemas/EventHooksSpec"
+              }
+            ]
+          },
+          "grade": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginGrade"
               }
             ]
           },
@@ -19219,6 +19310,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ToolDescriptor"
+            }
+          },
+          "ui_slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UiSlot"
             }
           },
           "vault_secrets": {
@@ -20316,6 +20413,15 @@
           }
         }
       },
+      "NetworkPolicy": {
+        "type": "string",
+        "description": "Outbound network egress policy declared inside [`crate::manifest::PermissionsSpec`].",
+        "enum": [
+          "none",
+          "allowlist",
+          "unrestricted"
+        ]
+      },
       "OidcCallbackRequest": {
         "type": "object",
         "description": "Callback payload exchanging an authorization code and state token for a session.",
@@ -21088,6 +21194,22 @@
               "type": "string"
             }
           },
+          "network": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NetworkPolicy"
+              }
+            ]
+          },
+          "read": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "required_role": {
             "type": [
               "string",
@@ -21095,6 +21217,12 @@
             ]
           },
           "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "write_via_hitl": {
             "type": "array",
             "items": {
               "type": "string"
@@ -21110,6 +21238,39 @@
           "module_namespace",
           "app_schema",
           "separate_db"
+        ]
+      },
+      "PluginCapabilitySlot": {
+        "type": "string",
+        "description": "Five canonical plugin capability slots defined by ADR-0002 §4.",
+        "enum": [
+          "data",
+          "tools",
+          "agent",
+          "memory",
+          "ui"
+        ]
+      },
+      "PluginDriver": {
+        "type": "string",
+        "description": "Runtime carrier/driver executing a plugin under ADR-0002 §4.",
+        "enum": [
+          "skill",
+          "mcp",
+          "harness",
+          "sidecar",
+          "wasm",
+          "builtin"
+        ]
+      },
+      "PluginGrade": {
+        "type": "string",
+        "description": "Four-tier plugin freedom and stability grade defined by ADR-0002 §5.",
+        "enum": [
+          "G0",
+          "G1",
+          "G2",
+          "G3"
         ]
       },
       "PluginListResponse": {
@@ -23736,6 +23897,103 @@
         "description": "Request payload to manually or programmatically trigger a workflow run.",
         "properties": {
           "input_json": {}
+        }
+      },
+      "UiSlot": {
+        "type": "string",
+        "description": "Six controlled frontend UI mount slots defined by ADR-0002 §5.",
+        "enum": [
+          "context_action",
+          "file_renderer",
+          "table_view",
+          "chat_artifact",
+          "inspector",
+          "standalone_page"
+        ]
+      },
+      "UnifiedExtensionCatalogResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/extensions/catalog`.",
+        "required": [
+          "items",
+          "admin_visible_g3_included"
+        ],
+        "properties": {
+          "admin_visible_g3_included": {
+            "type": "boolean",
+            "description": "`true` when the caller has `owner` or `admin` role and `G3` infrastructure entries\nare visible; `false` when `G3` entries were filtered out per ADR-0002 §5."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnifiedExtensionEntry"
+            }
+          }
+        }
+      },
+      "UnifiedExtensionEntry": {
+        "type": "object",
+        "description": "Single entry in the unified extension catalog (`GET /api/v1/extensions/catalog`).",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "grade",
+          "driver",
+          "capabilities",
+          "ui_slots",
+          "enabled",
+          "status",
+          "source",
+          "network_policy"
+        ],
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Subset of canonical capability slots: `data | tools | agent | memory | ui`."
+          },
+          "description": {
+            "type": "string"
+          },
+          "driver": {
+            "type": "string",
+            "description": "ADR-0002 runtime driver: `skill | mcp | harness | sidecar | wasm | builtin`."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "grade": {
+            "type": "string",
+            "description": "ADR-0002 plugin freedom grade: `G0 | G1 | G2 | G3`."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "network_policy": {
+            "type": "string",
+            "description": "Effective network egress policy: `none | allowlist | unrestricted`."
+          },
+          "source": {
+            "type": "string",
+            "description": "Originating registry source: `core | wire | mcp | skill | harness`."
+          },
+          "status": {
+            "type": "string",
+            "description": "Operational status: `active | connected | available | disabled`."
+          },
+          "ui_slots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Controlled UI mount slots: `context_action | file_renderer | table_view | chat_artifact | inspector | standalone_page`."
+          }
         }
       },
       "UpdateCalendarEventRequest": {

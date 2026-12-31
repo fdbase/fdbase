@@ -1,0 +1,66 @@
+//! Unified Extension Catalog DTOs unifying builtin, sidecar, MCP, skill, and harness
+//! plugins under a single ADR-0002 identity model.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// Single entry in the unified extension catalog (`GET /api/v1/extensions/catalog`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UnifiedExtensionEntry {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// ADR-0002 plugin freedom grade: `G0 | G1 | G2 | G3`.
+    pub grade: String,
+    /// ADR-0002 runtime driver: `skill | mcp | harness | sidecar | wasm | builtin`.
+    pub driver: String,
+    /// Subset of canonical capability slots: `data | tools | agent | memory | ui`.
+    pub capabilities: Vec<String>,
+    /// Controlled UI mount slots: `context_action | file_renderer | table_view | chat_artifact | inspector | standalone_page`.
+    pub ui_slots: Vec<String>,
+    pub enabled: bool,
+    /// Operational status: `active | connected | available | disabled`.
+    pub status: String,
+    /// Originating registry source: `core | wire | mcp | skill | harness`.
+    pub source: String,
+    /// Effective network egress policy: `none | allowlist | unrestricted`.
+    pub network_policy: String,
+}
+
+/// Response returned by `GET /api/v1/extensions/catalog`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UnifiedExtensionCatalogResponse {
+    pub items: Vec<UnifiedExtensionEntry>,
+    /// `true` when the caller has `owner` or `admin` role and `G3` infrastructure entries
+    /// are visible; `false` when `G3` entries were filtered out per ADR-0002 §5.
+    pub admin_visible_g3_included: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unified_extension_catalog_dtos_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+        let resp = UnifiedExtensionCatalogResponse {
+            items: vec![UnifiedExtensionEntry {
+                id: "ext.matrix-extractor".to_string(),
+                name: "Matrix Extractor".to_string(),
+                description: "Zero-egress structured matrix extraction".to_string(),
+                grade: "G1".to_string(),
+                driver: "sidecar".to_string(),
+                capabilities: vec!["data".to_string(), "ui".to_string()],
+                ui_slots: vec!["context_action".to_string(), "inspector".to_string()],
+                enabled: true,
+                status: "connected".to_string(),
+                source: "wire".to_string(),
+                network_policy: "none".to_string(),
+            }],
+            admin_visible_g3_included: false,
+        };
+        let decoded: UnifiedExtensionCatalogResponse =
+            serde_json::from_str(&serde_json::to_string(&resp)?)?;
+        assert_eq!(resp, decoded);
+        Ok(())
+    }
+}
