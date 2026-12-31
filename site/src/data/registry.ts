@@ -264,8 +264,8 @@ export const CORE_PLUGINS: ReadonlyArray<CorePluginInfo> = [
       "zh-CN": "IM 消息通道网关"
     },
     "description": {
-      "en": "Unified inbound/outbound routing for Feishu, WeCom, and Email interactive cards.",
-      "zh-CN": "飞书、企业微信与邮件通道统一路由及交互式审批卡片回调。"
+      "en": "Unified inbound/outbound routing for MCP, SKILL.md, and community IM/Email channel adapters with interactive HITL cards.",
+      "zh-CN": "支持 MCP、SKILL.md 与社区 IM/邮件通道适配器的统一消息路由与交互式审批卡片回调。"
     }
   },
   {
@@ -288,131 +288,6 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
   "generatedAt": "2026-12-31T00:00:00Z",
   "source": "https://fdbase.com/registry/index.json",
   "entries": [
-    {
-      "schemaVersion": "fdbase.ext/v2",
-      "species": "plugin",
-      "id": "channel-feishu",
-      "slug": "channel-feishu",
-      "version": "1.0.0",
-      "minHostVersion": "1.0.0",
-      "tier": "sidecar",
-      "status": "published",
-      "certification": "official",
-      "category": "channel",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/fdbase/fdbase",
-      "platforms": [
-        "web",
-        "desktop",
-        "mobile"
-      ],
-      "capabilities": [
-        "tools",
-        "http",
-        "channel.outbound"
-      ],
-      "name": {
-        "en": "Feishu / Lark Channel",
-        "zh-CN": "飞书 / Lark 交互通道"
-      },
-      "description": {
-        "en": "Pure-Rust Feishu and Lark IM channel sidecar supporting AES-256-CBC encrypted webhooks, X-Lark-Signature verification, DM & group @mention routing, and Interactive Card 2.0 HITL approvals.",
-        "zh-CN": "纯 Rust 实现的飞书与 Lark 交互通道 Sidecar：支持 AES-256-CBC 回调解密、X-Lark-Signature 验签防重放、单聊与群聊 @提及路由及交互式卡片 2.0 HITL 审批流。"
-      },
-      "egressDomains": [
-        "open.feishu.cn",
-        "open.larksuite.com"
-      ],
-      "artifacts": {
-        "fdbpkg": {
-          "url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-feishu-v1.0.0/channel-feishu-1.0.0.fdbpkg",
-          "sha256": "b6a185af470d5938b9ff703f9a8164afbf228fdde641938c615092ca7679f86e",
-          "sizeBytes": 2450000
-        }
-      }
-    },
-    {
-      "schemaVersion": "fdbase.ext/v2",
-      "species": "plugin",
-      "id": "channel-wecom",
-      "slug": "channel-wecom",
-      "version": "1.0.0",
-      "minHostVersion": "1.0.0",
-      "tier": "sidecar",
-      "status": "published",
-      "certification": "official",
-      "category": "channel",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/fdbase/fdbase",
-      "platforms": [
-        "web",
-        "desktop",
-        "mobile"
-      ],
-      "capabilities": [
-        "tools",
-        "http",
-        "channel.outbound"
-      ],
-      "name": {
-        "en": "WeCom Channel",
-        "zh-CN": "企业微信通道"
-      },
-      "description": {
-        "en": "Pure-Rust WeCom (Enterprise WeChat) encrypted XML callback channel and HITL approval card sidecar.",
-        "zh-CN": "纯 Rust 企业微信加密 XML 回调消息通道与人工审批卡片 Sidecar。"
-      },
-      "egressDomains": [
-        "qyapi.weixin.qq.com"
-      ],
-      "artifacts": {
-        "fdbpkg": {
-          "url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-wecom-v1.0.0/channel-wecom-1.0.0.fdbpkg",
-          "sha256": "ad8832e359735bd391f2c9e07c0fa9a341bb49c05c1b6e267d82db360dd2cfc6",
-          "sizeBytes": 2380000
-        }
-      }
-    },
-    {
-      "schemaVersion": "fdbase.ext/v2",
-      "species": "plugin",
-      "id": "channel-email",
-      "slug": "channel-email",
-      "version": "1.0.0",
-      "minHostVersion": "1.0.0",
-      "tier": "sidecar",
-      "status": "published",
-      "certification": "official",
-      "category": "channel",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/fdbase/fdbase",
-      "platforms": [
-        "web",
-        "desktop",
-        "mobile"
-      ],
-      "capabilities": [
-        "tools",
-        "http",
-        "channel.outbound"
-      ],
-      "name": {
-        "en": "Email Channel & Archive",
-        "zh-CN": "邮件通道与归档"
-      },
-      "description": {
-        "en": "Pure-Rust IMAP/SMTP threaded email channel sidecar with RFC 5322 thread merging and zero-Base64 SHA-256 CAS attachment archival.",
-        "zh-CN": "纯 Rust IMAP/SMTP 邮件通道 Sidecar，支持 RFC 5322 会话线索合并与零 Base64 SHA-256 CAS 附件归档检索。"
-      },
-      "egressDomains": [],
-      "artifacts": {
-        "fdbpkg": {
-          "url": "https://github.com/fdbase/fdbase-plugins/releases/download/channel-email-v1.0.0/channel-email-1.0.0.fdbpkg",
-          "sha256": "48bd27a42371f727664fd43b9ad0213e1eef271661e40b4cfb7eb21384a0f5b4",
-          "sizeBytes": 2610000
-        }
-      }
-    },
     {
       "schemaVersion": "fdbase.ext/v2",
       "species": "plugin",
@@ -449,49 +324,6 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
           "url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-office-refinery-v1.0.0/ext-office-refinery-1.0.0.fdbpkg",
           "sha256": "63e2bc460a537b825f9421d62a27328404c73b85b152afb221d9b6b3e723c0d7",
           "sizeBytes": 3120000
-        }
-      }
-    },
-    {
-      "schemaVersion": "fdbase.ext/v2",
-      "species": "plugin",
-      "id": "ext-conn-feishu",
-      "slug": "ext-conn-feishu",
-      "version": "1.0.0",
-      "minHostVersion": "1.0.0",
-      "tier": "sidecar",
-      "status": "published",
-      "certification": "official",
-      "category": "connector",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/fdbase/fdbase",
-      "platforms": [
-        "web",
-        "desktop",
-        "mobile"
-      ],
-      "capabilities": [
-        "tools",
-        "http"
-      ],
-      "name": {
-        "en": "Feishu Workspace Connector",
-        "zh-CN": "飞书协同连接器"
-      },
-      "description": {
-        "en": "Unified Feishu Docs, Drive, Bitable, and Project connector with incremental cursor sync, ACL mirroring, antiloop echo suppression, and HITL-gated record writeback.",
-        "zh-CN": "统一飞书云文档、云盘、多维表格与飞书项目连接器，支持增量游标同步、权限镜像、防回环过滤与人工审批回写。"
-      },
-      "egressDomains": [
-        "open.feishu.cn",
-        "open.larksuite.com",
-        "project.feishu.cn"
-      ],
-      "artifacts": {
-        "fdbpkg": {
-          "url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-conn-feishu-v1.0.0/ext-conn-feishu-1.0.0.fdbpkg",
-          "sha256": "8b2013be3f87043149b7059fe3d655bb4fbf1824e931b3c7b445995f0578afc6",
-          "sizeBytes": 2540000
         }
       }
     },
@@ -602,8 +434,7 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-webhook-ingest",
-        "channel-email"
+        "ext-webhook-ingest"
       ],
       "artifacts": {
         "fdbpkg": {
@@ -642,8 +473,7 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-webhook-ingest",
-        "channel-feishu"
+        "ext-webhook-ingest"
       ],
       "artifacts": {
         "fdbpkg": {
@@ -677,13 +507,12 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "活水知识库与文档运营"
       },
       "description": {
-        "en": "Structured enterprise knowledge governance with Office document refinery, Feishu doc sync, freshness audits, and terminology glossary.",
-        "zh-CN": "结构化企业知识治理模板：融合 Office 文档解析、飞书协同同步、时效巡检与术语词典。"
+        "en": "Structured enterprise knowledge governance template combining pure-Rust Office parsing, MCP external doc sync, freshness audits, and glossary management.",
+        "zh-CN": "结构化企业知识治理模板：融合 Office 文档解析、外部文档 MCP 同步、时效巡检与术语词典。"
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-office-refinery",
-        "ext-conn-feishu"
+        "ext-office-refinery"
       ],
       "artifacts": {
         "fdbpkg": {
@@ -722,8 +551,7 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-matrix-extractor",
-        "channel-wecom"
+        "ext-matrix-extractor"
       ],
       "artifacts": {
         "fdbpkg": {
@@ -934,8 +762,8 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "企业团队协作台"
       },
       "description": {
-        "en": "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Feishu, WeCom, and Email channels plus Sprint & Wiki templates.",
-        "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动飞书/企微/邮件纯 Rust 通道、飞书连接器及研发迭代与知识库模板。"
+        "en": "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Office Refinery & Webhook Ingest engines plus Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP or community adapters).",
+        "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动纯 Rust Office 精炼与签名 Webhook 引擎及研发迭代与知识库模板（飞书/企微/邮件可通过 MCP 或社区适配器接入）。"
       },
       "builtin_modules": {
         "enable": [
@@ -954,10 +782,8 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "disable": []
       },
       "plugins": [
-        "channel-feishu",
-        "channel-wecom",
-        "channel-email",
-        "ext-conn-feishu"
+        "ext-office-refinery",
+        "ext-webhook-ingest"
       ],
       "templates": [
         "project-sprint",
@@ -997,8 +823,7 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
       "plugins": [
         "ext-office-refinery",
         "ext-matrix-extractor",
-        "ext-webhook-ingest",
-        "channel-email"
+        "ext-webhook-ingest"
       ],
       "templates": [
         "crm-pipeline",

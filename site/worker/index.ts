@@ -459,7 +459,7 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
         license: LICENSE_URL,
         codeRepository: "https://github.com/fdbase/fdbase",
         description:
-          "Omnichannel B2B sales pipeline combining crm-pipeline with pure-Rust Feishu, WeCom, Email, and Webhook Ingest sidecar plugins.",
+          "Omnichannel B2B sales pipeline combining crm-pipeline with pure-Rust Webhook Ingest and MCP/SKILL.md channel adapters for Feishu, WeCom, and Email.",
         offers: {
           "@type": "Offer",
           price: "0",
@@ -487,7 +487,7 @@ const SOLUTIONS_BY_SLUG = new Map<string, StaticRouteSeoConfig>([
         license: LICENSE_URL,
         codeRepository: "https://github.com/fdbase/fdbase",
         description:
-          "ACL-mirrored enterprise knowledge base combining kb-wiki-ops, pure-Rust Feishu Workspace Connector, and Office Refinery with public-channel retrieval isolation.",
+          "ACL-mirrored enterprise knowledge base combining kb-wiki-ops, zero-egress pure-Rust Office Refinery, and MCP/community doc connectors with public-channel retrieval isolation.",
         offers: {
           "@type": "Offer",
           price: "0",
@@ -660,7 +660,7 @@ const WAVE2_STATIC_ROUTES = new Map<string, StaticRouteSeoConfig>([
         "@type": "WebPage",
         name: "FDBase Engineering Changelog",
         description:
-          "Chronological engineering release log for the FDBase Rust microkernel, 14 Obsidian-style Core Plugins, and 7 pure-Rust sidecar plugins with Atom/RSS feeds.",
+          "Chronological engineering release log for the FDBase Rust microkernel, 14 Obsidian-style Core Plugins, and 3 zero-vendor pure-Rust sidecar engines with Atom/RSS feeds.",
         mainEntity: {
           "@type": "SoftwareApplication",
           name: "FDBase",

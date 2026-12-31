@@ -46,9 +46,9 @@ export function DataUnifyVisual() {
       <div className="relative z-10 flex w-full max-w-[280px] items-center justify-between">
         {/* Left: Everyday sources */}
         <div className="flex flex-col gap-2.5">
-          <ExtensionIcon slug="ext-conn-feishu" size="sm" />
-          <ExtensionIcon slug="channel-feishu" size="sm" />
-          <ExtensionIcon slug="crm-pipeline" size="sm" />
+          <ExtensionIcon slug="ext-office-refinery" size="sm" />
+          <ExtensionIcon slug="ext-matrix-extractor" size="sm" />
+          <ExtensionIcon slug="ext-webhook-ingest" size="sm" />
         </div>
 
         {/* Center: FDBase hub */}

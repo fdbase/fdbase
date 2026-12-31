@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Deterministically syncs the 14 curated FDBase Registry entries (7 pure-Rust Wire v2
- * sidecar plugins + 4 zero-code declarative templates + 3 OKLCH Tone UI themes),
+ * Deterministically syncs the 10 curated FDBase Registry entries (3 zero-vendor pure-Rust
+ * Wire v2 sidecar engines + 4 zero-code declarative templates + 3 OKLCH Tone UI themes),
  * the 14 built-in Obsidian-style Core Plugins, and 4 declarative Presets from
  * ../plugins/registry/index.json (falling back to ../fdbase-plugins/registry/index.json
  * when run standalone) plus plugin/template/theme manifests.
@@ -68,6 +68,14 @@ const sitemapPath = path.resolve(siteRoot, "public", "sitemap.xml");
 const REPOSITORY_URL = "https://github.com/fdbase/fdbase";
 const MIN_HOST_VERSION = "1.0.0";
 
+// ADR-0002 §6: 3rd-party SaaS channels & vendor connectors retired from official main-repo maintenance.
+const RETIRED_OFFICIAL_SLUGS = new Set([
+  "channel-feishu",
+  "channel-wecom",
+  "channel-email",
+  "ext-conn-feishu",
+]);
+
 const THEME_METADATA = {
   "tone-paper-light": {
     nameZh: "Tone 纸白浅色",
@@ -98,7 +106,7 @@ const TEMPLATE_ZH_DESCRIPTIONS = {
   "project-sprint":
     "敏捷迭代规划、缺陷分诊、里程碑追踪、CI Webhook 接入与发布门禁审批零代码模板。",
   "kb-wiki-ops":
-    "结构化企业知识治理模板：融合 Office 文档解析、飞书协同同步、时效巡检与术语词典。",
+    "结构化企业知识治理模板：融合 Office 文档解析、外部文档 MCP 同步、时效巡检与术语词典。",
   "finance-approval":
     "采购申请、供应商台账、Matrix Extractor 发票结构化提取与分层财务 HITL 审批零代码模板。",
 };
@@ -243,8 +251,8 @@ const CORE_PLUGINS = [
     defaultEnabled: true,
     name: { en: "IM Channels Gateway", "zh-CN": "IM 消息通道网关" },
     description: {
-      en: "Unified inbound/outbound routing for Feishu, WeCom, and Email interactive cards.",
-      "zh-CN": "飞书、企业微信与邮件通道统一路由及交互式审批卡片回调。",
+      en: "Unified inbound/outbound routing for MCP, SKILL.md, and community IM/Email channel adapters with interactive HITL cards.",
+      "zh-CN": "支持 MCP、SKILL.md 与社区 IM/邮件通道适配器的统一消息路由与交互式审批卡片回调。",
     },
   },
   {
@@ -324,8 +332,8 @@ const CURATED_PRESETS = [
       "zh-CN": "企业团队协作台",
     },
     description: {
-      en: "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Feishu, WeCom, and Email channels plus Sprint & Wiki templates.",
-      "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动飞书/企微/邮件纯 Rust 通道、飞书连接器及研发迭代与知识库模板。",
+      en: "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Office Refinery & Webhook Ingest engines plus Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP or community adapters).",
+      "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动纯 Rust Office 精炼与签名 Webhook 引擎及研发迭代与知识库模板（飞书/企微/邮件可通过 MCP 或社区适配器接入）。",
     },
     builtin_modules: {
       enable: [
@@ -344,10 +352,8 @@ const CURATED_PRESETS = [
       disable: [],
     },
     plugins: [
-      "channel-feishu",
-      "channel-wecom",
-      "channel-email",
-      "ext-conn-feishu",
+      "ext-office-refinery",
+      "ext-webhook-ingest",
     ],
     templates: ["project-sprint", "kb-wiki-ops"],
     theme: "tone-slate-pro",
@@ -385,7 +391,6 @@ const CURATED_PRESETS = [
       "ext-office-refinery",
       "ext-matrix-extractor",
       "ext-webhook-ingest",
-      "channel-email",
     ],
     templates: ["crm-pipeline", "finance-approval"],
     theme: "tone-obsidian-dark",
@@ -452,6 +457,9 @@ function readCuratedIndex(regRoot) {
     if (!slug || seenSlugs.has(slug)) {
       throw new Error(`Missing or duplicate slug "${slug}" in ${indexPath}`);
     }
+    if (RETIRED_OFFICIAL_SLUGS.has(slug)) {
+      continue;
+    }
     seenSlugs.add(slug);
 
     const artifact = {
@@ -512,8 +520,15 @@ function readCuratedIndex(regRoot) {
       const tpl = JSON.parse(fs.readFileSync(templatePath, "utf8"));
       const nameEn = tpl.config_json?.locale_names?.en || tpl.name || slug;
       const nameZh = tpl.config_json?.locale_names?.["zh-CN"] || nameEn;
-      const descEn = tpl.config_json?.summary || `${nameEn} zero-code declarative template.`;
+      const rawDescEn = tpl.config_json?.summary || `${nameEn} zero-code declarative template.`;
+      const descEn =
+        slug === "kb-wiki-ops"
+          ? "Structured enterprise knowledge governance template combining pure-Rust Office parsing, MCP external doc sync, freshness audits, and glossary management."
+          : rawDescEn;
       const descZh = TEMPLATE_ZH_DESCRIPTIONS[slug] || descEn;
+      const requiresPlugins = (Array.isArray(tpl.requires_plugins) ? tpl.requires_plugins : []).filter(
+        (pluginSlug) => !RETIRED_OFFICIAL_SLUGS.has(pluginSlug),
+      );
 
       hydrated.push({
         entry: {
@@ -534,7 +549,7 @@ function readCuratedIndex(regRoot) {
           name: { en: nameEn, "zh-CN": nameZh },
           description: { en: descEn, "zh-CN": descZh },
           egressDomains: [],
-          requiresPlugins: Array.isArray(tpl.requires_plugins) ? tpl.requires_plugins : [],
+          requiresPlugins,
           artifacts: {
             fdbpkg: artifact,
           },
@@ -684,7 +699,7 @@ ${zhSecrets}
 
 function buildTemplateDocs(entry, tpl) {
   const tables = Array.isArray(tpl.config_json?.tables) ? tpl.config_json.tables : [];
-  const reqPlugins = Array.isArray(tpl.requires_plugins) ? tpl.requires_plugins : [];
+  const reqPlugins = Array.isArray(entry.requiresPlugins) ? entry.requiresPlugins : [];
 
   const tableListEn = tables.length
     ? tables
@@ -1192,8 +1207,8 @@ ${presetLines}
 - [Zero-Trust Law Firm Legal Operations Commercial Fit-Out](https://fdbase.com/solutions/law-firm): On-premise commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering mutual \`LIT\`/\`CORP\`/\`IP_INTL\` Chinese-wall isolation, conflict-of-interest HITL blocks, page-cited M&A DD matrix auditing, P0 statutory deadline calendars, passwordless client portals, and zero-miss lawyer departure handovers (1-on-1 demo & licensing: \`business@fdbase.com\`).
 - [Interior Design & Build Multi-Site Operations Commercial Fit-Out](https://fdbase.com/solutions/interior-renovation): On-premise commercial \`.fdbpkg\` Fit-Out with 6 interactive guardrail scenes (demo data) covering multi-site Gantt scheduling, \`NORTH_RES\`/\`SOUTH_RES\`/\`COMM_ZONE\` regional isolation, factory supplier-cost and site-margin PSP masking, >=CNY 20,000 change-order and procurement HITL, blueprint-vs-BOQ omission auditing, passwordless homeowner e-sign portals, and per-site CEO margin cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
 - [Discrete Manufacturing & OEM Factory Operations Commercial Fit-Out](https://fdbase.com/solutions/oem-manufacturing): Plant-intranet commercial \`.fdbpkg\` Fit-Out (512 MB RAM baseline) with 6 interactive guardrail scenes (demo data) covering multi-line production Gantt & kitting alerts, \`DIE_CAST\`/\`CNC_MACH\`/\`ASSEMBLY\` plant-unit OSP isolation, raw-material and target-cost PSP masking, BOM revision omission auditing, passwordless anti-kickback supplier bidding portals, >=CNY 500K OEM quote & >8% supplier PO HITL, and per-line net margin & stagnant-stock cockpit (1-on-1 demo & licensing: \`business@fdbase.com\`).
-- [Omnichannel B2B Sales & AI Pre-Sales CRM](https://fdbase.com/solutions/sales-crm): Open-source starter unifying Feishu, WeCom, Email, and signed webhook leads into a deal pipeline with AI qualification and HITL discount approvals (\`crm-pipeline\`, \`channel-feishu\`, \`channel-wecom\`, \`channel-email\`, \`ext-webhook-ingest\`).
-- [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter mirroring Feishu workspace ACLs and parsing DOCX/XLSX/PPTX/PDF with public \`#channel\` minimal-intersection retrieval isolation (\`kb-wiki-ops\`, \`ext-conn-feishu\`, \`ext-office-refinery\`, \`tone-slate-pro\`).
+- [Omnichannel B2B Sales & AI Pre-Sales CRM](https://fdbase.com/solutions/sales-crm): Open-source starter unifying signed webhook leads and MCP / SKILL.md / community IM & Email channel adapters into a deal pipeline with AI qualification and HITL discount approvals (\`crm-pipeline\`, \`ext-webhook-ingest\`, \`tone-slate-pro\`).
+- [Zero-Leak Enterprise Private Knowledge Base](https://fdbase.com/solutions/enterprise-kb): Open-source starter parsing DOCX/XLSX/PPTX/PDF and structured matrices with public \`#channel\` minimal-intersection retrieval isolation, plus optional external workspace sync via MCP / SKILL.md (\`kb-wiki-ops\`, \`ext-office-refinery\`, \`ext-matrix-extractor\`, \`tone-slate-pro\`).
 
 ## Honest Architecture Comparisons
 
@@ -1208,7 +1223,7 @@ ${presetLines}
 
 ## Verified Extensions Index (${snapshot.entries.length} Curated — Ed25519 Signed)
 
-### Pure-Rust Sidecar Plugins (${plugins.length} — Wire v2 JSON-RPC 2.0)
+### Zero-Vendor Pure-Rust Sidecar Engines (${plugins.length} — Wire v2 JSON-RPC 2.0)
 ${pluginLines}
 
 ### Declarative Templates (${templates.length} — Zero-Code, Zero Egress)
@@ -1360,7 +1375,7 @@ ${presets.map(formatPresetBlock).join("\n\n")}
 
 All entries below are verified in \`https://fdbase.com/registry/index.json\`.
 
-### Pure-Rust Sidecar Plugins (${plugins.length} — Wire v2 JSON-RPC 2.0)
+### Zero-Vendor Pure-Rust Sidecar Engines (${plugins.length} — Wire v2 JSON-RPC 2.0)
 
 ${plugins.map(formatEntryBlock).join("\n\n")}
 

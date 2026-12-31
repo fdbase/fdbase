@@ -14,14 +14,14 @@ export interface FeaturedExtensionsProps {
 const CONTAINER = "mx-auto w-full max-w-[1040px] px-5 sm:px-8";
 
 const CURATED_SLUGS = [
-  "channel-feishu",
-  "channel-wecom",
-  "channel-email",
-  "ext-conn-feishu",
   "ext-office-refinery",
   "ext-matrix-extractor",
   "ext-webhook-ingest",
   "crm-pipeline",
+  "project-sprint",
+  "kb-wiki-ops",
+  "finance-approval",
+  "tone-slate-pro",
 ] as const;
 
 function handleInternalLinkClick(

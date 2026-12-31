@@ -105,7 +105,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "可见大区", en: "Visible Scope" }, value: { zh: "EU 专属", en: "EU Only" } },
           { label: { zh: "剥敏字段", en: "Masked Fields" }, value: { zh: "4 项核心底价", en: "4 Cost Fields" } },
         ],
-        plugins: ["ext-office-refinery", "channel-email"],
+        plugins: ["ext-office-refinery"],
       },
       {
         id: "trade-02-hitl-discount",
@@ -125,7 +125,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "触发阈值", en: "Trigger Rule" }, value: { zh: "折扣 > 10%", en: "Discount > 10%" } },
           { label: { zh: "示范净利", en: "Sample Net Margin" }, value: { zh: "16.2%", en: "16.2%" } },
         ],
-        plugins: ["channel-feishu", "channel-wecom"],
+        plugins: ["ext-webhook-ingest"],
       },
       {
         id: "trade-03-matrix-audit",
@@ -165,7 +165,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "链接有效期", en: "Link TTL" }, value: { zh: "7 天限时", en: "7 Days" } },
           { label: { zh: "存证指纹", en: "Integrity" }, value: { zh: "SHA-256", en: "SHA-256" } },
         ],
-        plugins: ["channel-email"],
+        plugins: ["ext-webhook-ingest"],
       },
       {
         id: "trade-05-handover",
@@ -367,7 +367,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "筛查耗时", en: "Check Time" }, value: { zh: "< 2 秒", en: "< 2 sec" } },
           { label: { zh: "未豁免放行", en: "Unwaived Pass" }, value: { zh: "0 允许", en: "Blocked" } },
         ],
-        plugins: ["channel-feishu", "channel-wecom"],
+        plugins: ["ext-webhook-ingest"],
       },
       {
         id: "law-03-dd-matrix",
@@ -407,7 +407,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "提醒梯度", en: "Cadence" }, value: { zh: "30 / 7 / 3 / 1 天", en: "30/7/3/1 Days" } },
           { label: { zh: "漏庭容忍", en: "Tolerance" }, value: { zh: "0 容忍", en: "Zero-Miss" } },
         ],
-        plugins: ["channel-wecom", "channel-email"],
+        plugins: ["ext-webhook-ingest"],
       },
       {
         id: "law-05-client-portal",
@@ -427,7 +427,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "隔离范围", en: "Isolation" }, value: { zh: "单案白名单", en: "Single-Matter" } },
           { label: { zh: "内部泄露", en: "Internal Leak" }, value: { zh: "0 字段", en: "0 Fields" } },
         ],
-        plugins: ["channel-email"],
+        plugins: ["ext-office-refinery"],
       },
       {
         id: "law-06-partner-cockpit",
@@ -609,7 +609,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "示范增项", en: "Sample CO" }, value: { zh: "¥26,800", en: "CNY 26,800" } },
           { label: { zh: "毛利红线", en: "Margin Floor" }, value: { zh: "≥ 22%", en: ">= 22%" } },
         ],
-        plugins: ["channel-wecom", "channel-feishu"],
+        plugins: ["ext-webhook-ingest"],
       },
       {
         id: "reno-03-boq-audit",
@@ -649,7 +649,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "扯皮争议", en: "Disputes" }, value: { zh: "全程有据", en: "Audited Proof" } },
           { label: { zh: "存证方式", en: "Integrity" }, value: { zh: "SHA-256", en: "SHA-256" } },
         ],
-        plugins: ["channel-email"],
+        plugins: ["ext-office-refinery"],
       },
       {
         id: "reno-05-gantt",
@@ -871,7 +871,7 @@ export const COMMERCIAL_SHOWROOMS: Record<CommercialShowroomSlug, CommercialFito
           { label: { zh: "触发阈值", en: "Gate Rule" }, value: { zh: "超目标价 > 8%", en: "> 8% Target" } },
           { label: { zh: "示范拦截", en: "Sample Block" }, value: { zh: "+12.6% 挂起", en: "+12.6% Paused" } },
         ],
-        plugins: ["channel-wecom", "channel-email"],
+        plugins: ["ext-webhook-ingest"],
       },
       {
         id: "oem-04-line-gantt",

@@ -119,7 +119,7 @@ const DOCS_COPY: Record<Locale, DocsCopy> = {
       { name: "fde", scope: "精装交付档：含开放企业本体、OSP/PSP 策略与 HITL 审批工作台" },
       { name: "workspace", scope: "完整工作台：全部协作视图、AI 会议同步、自动化与多端扩展" },
     ],
-    connectorsBoxTitle: "注册表已验证连接器与出网白名单",
+    connectorsBoxTitle: "注册表已验证官方引擎与出网白名单",
     egressLabel: "声明出网域名",
     fitoutBoxTitle: "当前注册表精装包信息",
     inspectPackLabel: "查看包详情",
@@ -162,31 +162,29 @@ curl -fsS http://localhost:8080/healthz
         id: "connector",
         num: "02",
         duration: "2 min",
-        navTitle: "安装纯 Rust 连接器",
-        title: "安装飞书协同连接器与企业通道边车",
+        navTitle: "安装纯 Rust 引擎",
+        title: "安装官方零厂商绑定引擎与外部通道接入",
         summary:
-          "通过 fdbase ext install 从签名注册表一键安装纯 Rust Wire v2 边车插件，并在启用前核对每个插件的 egressDomains 出网白名单。",
+          "通过 fdbase ext install 从签名注册表一键安装官方纯 Rust Wire v2 引擎（严格零外网出站）；飞书、企微、邮件等第三方 SaaS 通道按 ADR-0002 通过标准 MCP、SKILL.md 或社区插件按需接入。",
         steps: [
           {
-            title: "安装签名连接器",
+            title: "安装官方签名纯 Rust 引擎",
             body: "命令行会自动校验 registry/index.json 的双层 Ed25519 签名及对应 .fdbpkg 的 SHA-256 摘要。",
             codeBlock: {
-              title: "shell · Install Pure-Rust Sidecars",
-              code: `# Sync Feishu Docs, Drive, Bitable & Projects with source ACLs preserved
-fdbase ext install ext-conn-feishu
-
-# Or install Feishu / WeCom / Email channels
-fdbase ext install channel-feishu
-fdbase ext install channel-wecom`,
+              title: "shell · Install Official Pure-Rust Engines",
+              code: `# Install zero-vendor pure-Rust Wire v2 engines
+fdbase ext install ext-office-refinery
+fdbase ext install ext-matrix-extractor
+fdbase ext install ext-webhook-ingest`,
             },
           },
           {
             title: "核验出网白名单后再启用",
-            body: "每个插件只能访问其 fdbase-extension.json 声明的 egressDomains，支持在启用前执行只读核查。",
+            body: "每个插件只能访问其 fdbase-extension.json 声明的 egressDomains（官方三引擎均为零出站），支持启用前只读核查。",
             codeBlock: {
               title: "shell · Inspect Egress Allowlist",
-              code: `fdbase ext inspect ext-conn-feishu --egress
-fdbase ext enable ext-conn-feishu`,
+              code: `fdbase ext inspect ext-office-refinery --egress
+fdbase ext enable ext-office-refinery`,
             },
           },
         ],
@@ -353,7 +351,7 @@ fdbase pkg sign ./dist/my-ext-0.1.0.fdbpkg --key ./publisher-ed25519.key
       { name: "fde", scope: "Delivery tier: adds Open Enterprise Ontology, OSP/PSP & HITL approvals" },
       { name: "workspace", scope: "Full workbench: views, AI meeting sync, workflows & all clients" },
     ],
-    connectorsBoxTitle: "Verified registry connectors & egress allowlists",
+    connectorsBoxTitle: "Verified official engines & egress allowlists",
     egressLabel: "Declared egress",
     fitoutBoxTitle: "Live registry Fit-Out package metadata",
     inspectPackLabel: "Inspect package",
@@ -396,31 +394,29 @@ curl -fsS http://localhost:8080/healthz
         id: "connector",
         num: "02",
         duration: "2 min",
-        navTitle: "Install First Connector",
-        title: "Install Feishu Workspace Connector or IM Channels",
+        navTitle: "Install Core Engines",
+        title: "Install Zero-Vendor Pure-Rust Engines & MCP Channels",
         summary:
-          "Install signed pure-Rust Wire v2 sidecar plugins via fdbase ext install and audit their explicit egressDomains allowlist before enabling.",
+          "Install official zero-vendor pure-Rust Wire v2 engines via fdbase ext install and audit their egressDomains allowlist (strictly zero egress by default). Per ADR-0002, connect 3rd-party SaaS channels like Feishu, WeCom, or Email via standard MCP, SKILL.md, or community plugins.",
         steps: [
           {
-            title: "Install a signed connector from the registry",
-            body: "The CLI verifies dual-layer Ed25519 signatures on registry/index.json and checks the .fdbpkg SHA-256 checksum automatically.",
+            title: "Install official signed pure-Rust engines",
+            body: "The CLI verifies dual-layer Ed25519 signatures on registry/index.json and checks each .fdbpkg SHA-256 checksum automatically.",
             codeBlock: {
-              title: "shell · Install Pure-Rust Sidecars",
-              code: `# Sync Feishu Docs, Drive, Bitable & Projects with original ACLs intact
-fdbase ext install ext-conn-feishu
-
-# Or install Feishu / WeCom / Email channels
-fdbase ext install channel-feishu
-fdbase ext install channel-wecom`,
+              title: "shell · Install Official Pure-Rust Engines",
+              code: `# Install zero-vendor pure-Rust Wire v2 engines
+fdbase ext install ext-office-refinery
+fdbase ext install ext-matrix-extractor
+fdbase ext install ext-webhook-ingest`,
             },
           },
           {
             title: "Inspect egress allowlist and enable",
-            body: "Every connector is restricted at runtime to the egressDomains declared in fdbase-extension.json.",
+            body: "Every sidecar is restricted at runtime to the egressDomains declared in fdbase-extension.json (all three official engines declare zero egress).",
             codeBlock: {
               title: "shell · Inspect Egress Allowlist",
-              code: `fdbase ext inspect ext-conn-feishu --egress
-fdbase ext enable ext-conn-feishu`,
+              code: `fdbase ext inspect ext-office-refinery --egress
+fdbase ext enable ext-office-refinery`,
             },
           },
         ],
@@ -615,7 +611,7 @@ export function DocsPage({ locale, entries, onNavigate }: DocsPageProps) {
   const nextGuide = activeIndex < t.guides.length - 1 ? t.guides[activeIndex + 1] : null;
 
   const featuredConnectors = useMemo(() => {
-    const slugs = ["ext-conn-feishu", "channel-feishu", "channel-wecom"];
+    const slugs = ["ext-office-refinery", "ext-matrix-extractor", "ext-webhook-ingest"];
     return slugs
       .map((slug) => entries.find((e) => e.slug === slug))
       .filter((item): item is RegistryEntry => item !== undefined);

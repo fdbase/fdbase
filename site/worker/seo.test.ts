@@ -211,10 +211,10 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
       expectedJsonLdName: "FDBase Extensions Directory",
     },
     {
-      path: "/extensions/ext-conn-feishu",
-      expectedTitle: /<title>飞书协同连接器 \(Feishu Workspace Connector\) — FDBase Extensions<\/title>/,
-      expectedCanonical: "https://fdbase.com/extensions/ext-conn-feishu",
-      expectedJsonLdName: "Feishu Workspace Connector",
+      path: "/extensions/ext-office-refinery",
+      expectedTitle: /<title>Office 文档解析与生成引擎 \(Office Refinery\) — FDBase Extensions<\/title>/,
+      expectedCanonical: `${SITE_ORIGIN}/extensions/ext-office-refinery`,
+      expectedJsonLdName: "Office Refinery",
     },
     {
       path: "/download",
@@ -252,27 +252,30 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
     assert.equal(jsonLd.url, tc.expectedCanonical);
   }
 
-  // Verify extension-specific enrichment on /extensions/ext-conn-feishu
-  const feishuRes = await worker.fetch(
-    new Request("https://fdbase.com/extensions/ext-conn-feishu"),
+  // Verify extension-specific enrichment on /extensions/ext-office-refinery
+  const officeRes = await worker.fetch(
+    new Request(`${SITE_ORIGIN}/extensions/ext-office-refinery`),
     env,
   );
-  const feishuHtml = await feishuRes.text();
-  assert.ok(feishuHtml.includes("open.feishu.cn"), "Expected egress domain in extension SEO description");
-  const feishuJsonLd = extractJsonLd(feishuHtml);
-  const feishuEntry = REGISTRY_SNAPSHOT.entries.find((e) => e.slug === "ext-conn-feishu");
-  assert.ok(feishuEntry, "Expected ext-conn-feishu in REGISTRY_SNAPSHOT");
-  assert.equal(feishuJsonLd.identifier, "ext-conn-feishu");
-  assert.equal(feishuJsonLd.softwareVersion, feishuEntry.version);
-  assert.equal(feishuJsonLd.codeRepository, "https://github.com/fdbase/fdbase");
+  const officeHtml = await officeRes.text();
+  assert.ok(
+    officeHtml.includes("Zero external network egress."),
+    "Expected zero-egress note in extension SEO description",
+  );
+  const officeJsonLd = extractJsonLd(officeHtml);
+  const officeEntry = REGISTRY_SNAPSHOT.entries.find((e) => e.slug === "ext-office-refinery");
+  assert.ok(officeEntry, "Expected ext-office-refinery in REGISTRY_SNAPSHOT");
+  assert.equal(officeJsonLd.identifier, "ext-office-refinery");
+  assert.equal(officeJsonLd.softwareVersion, officeEntry.version);
+  assert.equal(officeJsonLd.codeRepository, officeEntry.repository);
 
-  // Verify the 14 curated entries (7 pure-Rust sidecar plugins + 4 templates + 3 OKLCH themes) + 14 Core Plugins
+  // Verify the 10 curated entries (3 zero-vendor pure-Rust sidecar engines + 4 templates + 3 OKLCH themes) + 14 Core Plugins
   assert.equal(CORE_PLUGINS.length, 14, "Expected 14 Obsidian-style Core Plugins");
-  assert.equal(REGISTRY_SNAPSHOT.entries.length, 14, "Expected 14 curated registry entries");
+  assert.equal(REGISTRY_SNAPSHOT.entries.length, 10, "Expected 10 curated registry entries");
   assert.equal(
     REGISTRY_SNAPSHOT.entries.filter((e) => e.species === "plugin").length,
-    7,
-    "Expected 7 curated pure-Rust sidecar plugins",
+    3,
+    "Expected 3 curated zero-vendor pure-Rust sidecar engines",
   );
   assert.equal(
     REGISTRY_SNAPSHOT.entries.filter((e) => e.species === "template").length,
@@ -294,13 +297,23 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
     ],
   );
 
-  // Verify all 7 curated pure-Rust sidecar plugins render cleanly with SEO metadata
+  // Retired 3rd-party SaaS sidecars (ADR-0002) must not appear in official snapshot and must return 404
+  for (const retiredSlug of ["channel-feishu", "channel-wecom", "channel-email", "ext-conn-feishu"]) {
+    assert.equal(
+      REGISTRY_SNAPSHOT.entries.find((e) => e.slug === retiredSlug),
+      undefined,
+      `Retired official slug ${retiredSlug} must not exist in REGISTRY_SNAPSHOT`,
+    );
+    const retiredRes = await worker.fetch(
+      new Request(`${SITE_ORIGIN}/extensions/${retiredSlug}`),
+      env,
+    );
+    assert.equal(retiredRes.status, 404, `Expected HTTP 404 for retired slug ${retiredSlug}`);
+  }
+
+  // Verify all 3 curated zero-vendor pure-Rust sidecar engines render cleanly with SEO metadata
   const pureRustPlugins = [
-    { slug: "channel-feishu", offline: false },
-    { slug: "channel-wecom", offline: false },
-    { slug: "channel-email", offline: true },
     { slug: "ext-office-refinery", offline: true },
-    { slug: "ext-conn-feishu", offline: false },
     { slug: "ext-matrix-extractor", offline: true },
     { slug: "ext-webhook-ingest", offline: true },
   ];

@@ -838,15 +838,13 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     extensionSlugs: [
-      "sales-crm-starter",
-      "channel-wechat-clawbot",
-      "channel-dingtalk",
-      "channel-slack",
-      "channel-whatsapp-cloud",
+      "crm-pipeline",
+      "ext-webhook-ingest",
+      "tone-slate-pro",
     ],
     installNote: {
-      zh: "通道插件按需启用即可，所有插件声明式限定外联白名单域名并独立隔离运行，不会越权访问你的业务数据库。",
-      en: "Enable only the channels your team uses. Every channel plugin runs isolated with an explicit domain allowlist and zero direct database access.",
+      zh: "官方签名注册表提供零厂商绑定的 CRM 模板与签名 Webhook 引擎；飞书、企微、邮件、Slack 等第三方 SaaS 通道按 ADR-0002 通过标准 MCP、SKILL.md 或社区插件按需接入。",
+      en: "The signed registry provides the zero-vendor CRM template and Webhook Ingest engine; connect 3rd-party SaaS channels (Feishu, WeCom, Email, Slack) via standard MCP, SKILL.md, or community plugins per ADR-0002.",
     },
   },
   {
@@ -981,14 +979,14 @@ const SOLUTIONS: readonly SolutionDefinition[] = [
       },
     ],
     extensionSlugs: [
-      "ext-conn-feishu-docs",
-      "ext-conn-notion",
-      "ext-conn-confluence",
-      "enterprise-slate",
+      "kb-wiki-ops",
+      "ext-office-refinery",
+      "ext-matrix-extractor",
+      "tone-slate-pro",
     ],
     installNote: {
-      zh: "连接器均为开源独立插件，外联域名严格限定于对应文档官方 API，并可叠加企业冷灰主题快速完成内部换标上线。",
-      en: "Every connector is open-source, isolated, and restricted to official upstream API domains—paired with Enterprise Slate for clean white-label delivery.",
+      zh: "官方签名注册表提供零出站纯 Rust Office 文档精炼引擎、矩阵提取器与活水知识库模板；飞书文档、Notion、Confluence 等外部同步按 ADR-0002 通过标准 MCP、SKILL.md 或社区插件接入。",
+      en: "The signed registry ships the zero-egress Office Refinery, Matrix Extractor, and Living KB template; connect external doc platforms (Feishu, Notion, Confluence) via standard MCP, SKILL.md, or community plugins per ADR-0002.",
     },
   },
 ];
