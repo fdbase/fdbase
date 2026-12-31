@@ -7,6 +7,7 @@ import bell from "../../assets/icons/bell.svg";
 import blocks from "../../assets/icons/blocks.svg";
 import bookOpen from "../../assets/icons/book-open.svg";
 import brain from "../../assets/icons/brain.svg";
+import calendar from "../../assets/icons/calendar.svg";
 import check from "../../assets/icons/check.svg";
 import chevronDown from "../../assets/icons/chevron-down.svg";
 import chevronLeft from "../../assets/icons/chevron-left.svg";
@@ -16,6 +17,7 @@ import folder from "../../assets/icons/folder.svg";
 import gitBranch from "../../assets/icons/git-branch.svg";
 import home from "../../assets/icons/home.svg";
 import laptop from "../../assets/icons/laptop.svg";
+import lock from "../../assets/icons/lock.svg";
 import messageSquare from "../../assets/icons/message-square.svg";
 import mic from "../../assets/icons/mic.svg";
 import moon from "../../assets/icons/moon.svg";
@@ -62,7 +64,9 @@ export type ToneIconName =
   | "blocks"
   | "refresh-cw"
   | "store"
-  | "more-horizontal";
+  | "more-horizontal"
+  | "calendar"
+  | "lock";
 
 const ICON_MAP: Record<ToneIconName, ImageAsset> = {
   home,
@@ -94,6 +98,8 @@ const ICON_MAP: Record<ToneIconName, ImageAsset> = {
   "refresh-cw": refreshCw,
   store,
   "more-horizontal": moreHorizontal,
+  calendar,
+  lock,
 };
 
 export interface ToneIconProps {

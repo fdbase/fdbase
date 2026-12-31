@@ -53,6 +53,7 @@ import {
   moveWidgetToCell,
   packGrid,
   resizeWidget,
+  resolveWidgetQuickAddRoute,
   resolveWidgetsLocally,
   saveLocalCanvases,
   shiftWidgetOrder,
@@ -255,6 +256,7 @@ export function HomeView(): JSX.Element {
       tables: TableSchema[];
       conversations: ConversationItem[];
       approvals: ApprovalItem[];
+      userRole?: string;
     },
     tryRemote: boolean,
   ) => {
@@ -323,11 +325,17 @@ export function HomeView(): JSX.Element {
         loadError.set(coreErrors[0] || t("home.loadFailed"));
       }
 
-      // Sources: backend first, graceful builtin + table fallback
+      // Sources: backend first, graceful builtin + table + core plugin fallback
+      const fallbackSources = getBuiltinWidgetSources(nextTables);
       if (sourcesRes.status === "fulfilled") {
-        sources.set(sourcesRes.value);
+        const remote = sourcesRes.value;
+        sources.set({
+          builtins: remote.builtins.length > 0 ? remote.builtins : fallbackSources.builtins,
+          tables: remote.tables.length > 0 ? remote.tables : fallbackSources.tables,
+          plugins: remote.plugins.length > 0 ? remote.plugins : fallbackSources.plugins,
+        });
       } else {
-        sources.set(getBuiltinWidgetSources(nextTables));
+        sources.set(fallbackSources);
       }
 
       // Canvases: backend first, graceful local Storage fallback
@@ -356,6 +364,7 @@ export function HomeView(): JSX.Element {
           tables: nextTables,
           conversations: nextConvs,
           approvals: nextApprovals,
+          userRole: currentUser()?.role,
         },
         isRemote,
       );
@@ -415,6 +424,7 @@ export function HomeView(): JSX.Element {
       tables: tables(),
       conversations: conversations(),
       approvals: approvals(),
+      userRole: currentUser()?.role,
     };
 
     if (remoteCanvasAvailable() && !current.id.startsWith("local-home-")) {
@@ -461,6 +471,7 @@ export function HomeView(): JSX.Element {
             tables: tables(),
             conversations: conversations(),
             approvals: approvals(),
+            userRole: currentUser()?.role,
           },
           true,
         );
@@ -495,6 +506,7 @@ export function HomeView(): JSX.Element {
             tables: tables(),
             conversations: conversations(),
             approvals: approvals(),
+            userRole: currentUser()?.role,
           },
           true,
         );
@@ -658,6 +670,8 @@ export function HomeView(): JSX.Element {
         openCreateDialog();
       } else if (cmd === "new_chat") {
         navigate("agent");
+      } else if (cmd === "new_bot") {
+        navigate("bots", { openCreateBot: true });
       } else if (cmd === "quick_capture") {
         quickCaptureOpen.set(true);
       }
@@ -773,6 +787,7 @@ export function HomeView(): JSX.Element {
                       tables: tables(),
                       conversations: conversations(),
                       approvals: approvals(),
+                      userRole: currentUser()?.role,
                     },
                     remoteCanvasAvailable(),
                   );
@@ -858,9 +873,14 @@ export function HomeView(): JSX.Element {
             onShiftOrder={handleShiftOrder}
             onRetry={() => void loadWorkspace(activeSpaceId())}
             onQuickAddForWidget={(w) => {
-              if (w.source_id === "builtin.calendar_docs") openCreateDialog();
-              else if (w.source_id === "builtin.recent_chats") navigate("agent");
-              else if (w.source_id === "builtin.tables_overview") navigate("tables");
+              const route = resolveWidgetQuickAddRoute(w.source_id);
+              if (route === "new_doc") openCreateDialog();
+              else if (route === "agent") navigate("agent");
+              else if (route === "tables") navigate("tables");
+              else if (route === "bots") navigate("bots", { openCreateBot: true });
+              else if (route === "memory") navigate("memory");
+              else if (route === "plugins") navigate("plugins");
+              else if (route === "pages") navigate("pages");
             }}
           />
         </If>
@@ -873,6 +893,7 @@ export function HomeView(): JSX.Element {
         tables={tables()}
         onClose={() => galleryOpen.set(false)}
         onAddWidget={handleAddWidget}
+        onOpenPlugins={() => navigate("plugins")}
       />
 
       {/* Quick Create Page Dialog */}

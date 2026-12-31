@@ -14,7 +14,8 @@ import type {
   TableSchema,
   WidgetSize,
 } from "../../lib/types";
-import { G2, MOTION, ToneButton, ToneEmpty, ToneIcon, ToneSegmented, ToneSheet } from "../../ui";
+import { G2, MOTION, ToneBadge, ToneButton, ToneEmpty, ToneIcon, ToneSegmented, ToneSheet } from "../../ui";
+import { getPluginDisplayLabel } from "./defaults";
 import { resolveIconName } from "./WidgetPrimitives";
 
 export interface WidgetGallerySheetProps {
@@ -23,6 +24,7 @@ export interface WidgetGallerySheetProps {
   tables: TableSchema[];
   onClose: () => void;
   onAddWidget: (widget: Omit<CanvasWidgetItem, "id" | "x" | "y">) => void;
+  onOpenPlugins?: () => void;
 }
 
 type GalleryTab = "builtin" | "table" | "plugin";
@@ -58,6 +60,7 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
   };
 
   const handleAddSource = (src: CanvasWidgetSourceItem) => {
+    if (src.enabled === false) return;
     props.onAddWidget({
       source_id: src.source_id,
       title: src.title,
@@ -65,10 +68,18 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
       size: getSelectedSize(src),
       supported_sizes: src.supported_sizes,
       appearance: src.default_appearance ?? { surface: "default" },
+      uri: src.uri,
       config: src.default_config ? { ...src.default_config } : undefined,
     });
     props.onClose();
   };
+
+  const corePluginSources = computed<CanvasWidgetSourceItem[]>(() =>
+    props.sources.plugins.filter((p) => !p.plugin_id || p.plugin_id.startsWith("core.")),
+  );
+  const externalPluginSources = computed<CanvasWidgetSourceItem[]>(() =>
+    props.sources.plugins.filter((p) => Boolean(p.plugin_id && !p.plugin_id.startsWith("core."))),
+  );
 
   const handleAddTableWidget = () => {
     const tbl = activeTable();
@@ -344,39 +355,226 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
             when={props.sources.plugins.length > 0}
             else={<ToneEmpty title={t("widget.noPlugins")} />}
           >
-            <View class="gap-2.5">
-              <Each of={props.sources.plugins} key={(item) => item.source_id}>
-                {(src) => (
-                  <View
-                    testID={`gallery-source-${src().source_id}`}
-                    style={G2}
-                    class="rounded-[16px] bg-surface border border-border/60 p-3.5 gap-2"
-                  >
-                    <View class="flex-row items-start justify-between gap-2">
-                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                        <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
-                        <View class="flex-1 min-w-0">
-                          <Text class="text-sm font-medium text-foreground truncate">
-                            {src().title}
-                          </Text>
-                          <If when={Boolean(src().description)}>
-                            <Text class="text-xs text-ink-tertiary truncate">
-                              {src().description ?? ""}
+            <View class="gap-4" testID="gallery-plugin-list">
+              <If when={corePluginSources().length > 0}>
+                <View class="gap-2.5">
+                  <Text class="text-[11px] font-medium text-ink-tertiary px-0.5">
+                    {t("widget.plugin.coreGroup")}
+                  </Text>
+                  <Each of={corePluginSources()} key={(item) => item.source_id}>
+                    {(src) => {
+                      const sizes =
+                        src().supported_sizes.length > 0
+                          ? src().supported_sizes
+                          : [src().default_size];
+                      const isDisabled = src().enabled === false;
+                      const pluginTag = getPluginDisplayLabel(src().plugin_id);
+                      return (
+                        <View
+                          testID={`gallery-source-${src().source_id}`}
+                          style={G2}
+                          class={`rounded-[16px] bg-surface border border-border/60 p-3.5 gap-3 ${
+                            isDisabled ? "opacity-80" : ""
+                          }`}
+                        >
+                          <View class="flex-row items-start justify-between gap-2">
+                            <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                              <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
+                              <View class="flex-1 min-w-0 gap-0.5">
+                                <View class="flex-row items-center gap-1.5 flex-wrap">
+                                  <Text class="text-sm font-medium text-foreground truncate">
+                                    {src().title}
+                                  </Text>
+                                  <If when={Boolean(pluginTag)}>
+                                    <ToneBadge label={pluginTag} tone="neutral" />
+                                  </If>
+                                  <If when={isDisabled}>
+                                    <ToneBadge
+                                      label={t("widget.plugin.disabledBadge")}
+                                      tone="warning"
+                                    />
+                                  </If>
+                                </View>
+                                <If when={Boolean(src().description)}>
+                                  <Text class="text-xs text-ink-tertiary truncate">
+                                    {src().description ?? ""}
+                                  </Text>
+                                </If>
+                              </View>
+                            </View>
+                            <If
+                              when={!isDisabled}
+                              else={
+                                <ToneButton
+                                  testID={`gallery-open-plugins-${src().source_id}`}
+                                  label={t("widget.plugin.openPluginCenter")}
+                                  variant="secondary"
+                                  size="sm"
+                                  onPress={() => {
+                                    props.onClose();
+                                    props.onOpenPlugins?.();
+                                  }}
+                                />
+                              }
+                            >
+                              <ToneButton
+                                testID={`gallery-add-${src().source_id}`}
+                                label={t("widget.addToHome")}
+                                variant="primary"
+                                size="sm"
+                                onPress={() => handleAddSource(src())}
+                              />
+                            </If>
+                          </View>
+
+                          <View class="flex-row items-center gap-1.5 flex-wrap">
+                            <Text class="text-[11px] text-ink-tertiary mr-1">
+                              {t("widget.sizeLabel")}
                             </Text>
-                          </If>
+                            <Each of={sizes} key={(sz) => sz}>
+                              {(sz) => {
+                                const active = !isDisabled && getSelectedSize(src()) === sz();
+                                return (
+                                  <Button
+                                    disabled={isDisabled}
+                                    style={MOTION.press}
+                                    class={`px-2 py-0.5 rounded-[7px] ${
+                                      active
+                                        ? "bg-foreground"
+                                        : "bg-tint-group hover:bg-tint-field"
+                                    }`}
+                                    onPress={() => {
+                                      if (!isDisabled) setSelectedSize(src().source_id, sz());
+                                    }}
+                                  >
+                                    <Text
+                                      class={`text-[11px] font-medium ${
+                                        active ? "text-background" : "text-foreground"
+                                      }`}
+                                    >
+                                      {sz()}
+                                    </Text>
+                                  </Button>
+                                );
+                              }}
+                            </Each>
+                          </View>
                         </View>
-                      </View>
-                      <ToneButton
-                        testID={`gallery-add-${src().source_id}`}
-                        label={t("widget.addToHome")}
-                        variant="primary"
-                        size="sm"
-                        onPress={() => handleAddSource(src())}
-                      />
-                    </View>
-                  </View>
-                )}
-              </Each>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
+
+              <If when={externalPluginSources().length > 0}>
+                <View class="gap-2.5">
+                  <Text class="text-[11px] font-medium text-ink-tertiary px-0.5">
+                    {t("widget.plugin.externalGroup")}
+                  </Text>
+                  <Each of={externalPluginSources()} key={(item) => item.source_id}>
+                    {(src) => {
+                      const sizes =
+                        src().supported_sizes.length > 0
+                          ? src().supported_sizes
+                          : [src().default_size];
+                      const isDisabled = src().enabled === false;
+                      const pluginTag = getPluginDisplayLabel(src().plugin_id);
+                      return (
+                        <View
+                          testID={`gallery-source-${src().source_id}`}
+                          style={G2}
+                          class={`rounded-[16px] bg-surface border border-border/60 p-3.5 gap-3 ${
+                            isDisabled ? "opacity-80" : ""
+                          }`}
+                        >
+                          <View class="flex-row items-start justify-between gap-2">
+                            <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                              <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
+                              <View class="flex-1 min-w-0 gap-0.5">
+                                <View class="flex-row items-center gap-1.5 flex-wrap">
+                                  <Text class="text-sm font-medium text-foreground truncate">
+                                    {src().title}
+                                  </Text>
+                                  <If when={Boolean(pluginTag)}>
+                                    <ToneBadge label={pluginTag} tone="neutral" />
+                                  </If>
+                                  <If when={isDisabled}>
+                                    <ToneBadge
+                                      label={t("widget.plugin.disabledBadge")}
+                                      tone="warning"
+                                    />
+                                  </If>
+                                </View>
+                                <If when={Boolean(src().description)}>
+                                  <Text class="text-xs text-ink-tertiary truncate">
+                                    {src().description ?? ""}
+                                  </Text>
+                                </If>
+                              </View>
+                            </View>
+                            <If
+                              when={!isDisabled}
+                              else={
+                                <ToneButton
+                                  testID={`gallery-open-plugins-${src().source_id}`}
+                                  label={t("widget.plugin.openPluginCenter")}
+                                  variant="secondary"
+                                  size="sm"
+                                  onPress={() => {
+                                    props.onClose();
+                                    props.onOpenPlugins?.();
+                                  }}
+                                />
+                              }
+                            >
+                              <ToneButton
+                                testID={`gallery-add-${src().source_id}`}
+                                label={t("widget.addToHome")}
+                                variant="primary"
+                                size="sm"
+                                onPress={() => handleAddSource(src())}
+                              />
+                            </If>
+                          </View>
+
+                          <View class="flex-row items-center gap-1.5 flex-wrap">
+                            <Text class="text-[11px] text-ink-tertiary mr-1">
+                              {t("widget.sizeLabel")}
+                            </Text>
+                            <Each of={sizes} key={(sz) => sz}>
+                              {(sz) => {
+                                const active = !isDisabled && getSelectedSize(src()) === sz();
+                                return (
+                                  <Button
+                                    disabled={isDisabled}
+                                    style={MOTION.press}
+                                    class={`px-2 py-0.5 rounded-[7px] ${
+                                      active
+                                        ? "bg-foreground"
+                                        : "bg-tint-group hover:bg-tint-field"
+                                    }`}
+                                    onPress={() => {
+                                      if (!isDisabled) setSelectedSize(src().source_id, sz());
+                                    }}
+                                  >
+                                    <Text
+                                      class={`text-[11px] font-medium ${
+                                        active ? "text-background" : "text-foreground"
+                                      }`}
+                                    >
+                                      {sz()}
+                                    </Text>
+                                  </Button>
+                                );
+                              }}
+                            </Each>
+                          </View>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
             </View>
           </If>
         </If>

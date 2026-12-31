@@ -17,6 +17,7 @@ import {
   computeGridRows,
   packGrid,
   resolveGridColumns,
+  resolveWidgetQuickAddRoute,
   sizeToSpan,
 } from "./defaults";
 import { WidgetCardShell } from "./WidgetCardShell";
@@ -212,7 +213,7 @@ export function BentoGrid(props: BentoGridProps): JSX.Element {
                 dragging={isDragging}
                 handlers={props.handlers}
                 onQuickAdd={
-                  props.onQuickAddForWidget
+                  props.onQuickAddForWidget && resolveWidgetQuickAddRoute(item.source_id)
                     ? () => props.onQuickAddForWidget?.(item)
                     : undefined
                 }

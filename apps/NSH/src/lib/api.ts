@@ -1437,11 +1437,97 @@ export const apiClient = {
   resetCanvas: (canvasId: string) =>
     request<CanvasRecord>("POST", `/api/v1/canvases/${encodeURIComponent(canvasId)}/reset`),
 
-  listCanvasSources: (spaceId: string) =>
-    request<CanvasSourcesResponse>(
+  listCanvasSources: async (spaceId: string): Promise<CanvasSourcesResponse> => {
+    const raw = await request<Record<string, unknown>>(
       "GET",
       `/api/v1/canvases/sources?space_id=${encodeURIComponent(spaceId)}`,
-    ),
+    );
+    const rawBuiltins = Array.isArray(raw.builtins) ? (raw.builtins as Record<string, unknown>[]) : [];
+    const rawPlugins = Array.isArray(raw.plugins) ? (raw.plugins as Record<string, unknown>[]) : [];
+    const rawTables = Array.isArray(raw.tables) ? (raw.tables as Record<string, unknown>[]) : [];
+
+    const normalizeSizes = (val: unknown, fallback: "1x1" | "2x1" | "1x2" | "2x2" | "4x1" | "4x2") =>
+      Array.isArray(val) && val.length > 0
+        ? (val as ("1x1" | "2x1" | "1x2" | "2x2" | "4x1" | "4x2")[])
+        : [fallback];
+
+    const builtins = rawBuiltins.map((item) => {
+      const defSize = (item.default_size as "1x1" | "2x1" | "1x2" | "2x2" | "4x1" | "4x2") ?? "1x1";
+      const sourceId = String(item.source_id ?? (item.id ? `builtin.${String(item.id)}` : ""));
+      return {
+        source_id: sourceId,
+        category: "builtin" as const,
+        title: String(item.title ?? sourceId),
+        description: item.description ? String(item.description) : undefined,
+        icon: item.icon ? String(item.icon) : undefined,
+        default_size: defSize,
+        supported_sizes: normalizeSizes(item.supported_sizes, defSize),
+        default_appearance: item.default_appearance as CanvasSourcesResponse["builtins"][number]["default_appearance"],
+        default_config: item.default_config as Record<string, unknown> | undefined,
+        uri: item.uri ? String(item.uri) : undefined,
+      };
+    });
+
+    const plugins = rawPlugins.map((item) => {
+      const defSize = (item.default_size as "1x1" | "2x1" | "1x2" | "2x2" | "4x1" | "4x2") ?? "2x1";
+      const pluginId = item.plugin_id ? String(item.plugin_id) : undefined;
+      const widgetType = item.widget_type ? String(item.widget_type) : undefined;
+      const sourceId = String(
+        item.source_id ??
+          (pluginId && widgetType ? `${pluginId}.${widgetType}` : widgetType ?? pluginId ?? ""),
+      );
+      const qa = (item.quick_actions ?? null) as { create_command?: string; open_route?: string } | null;
+      const openRoute = item.open_route ? String(item.open_route) : qa?.open_route;
+      const uri = item.uri
+        ? String(item.uri)
+        : openRoute
+          ? `fdb://space/${openRoute}`
+          : undefined;
+      return {
+        source_id: sourceId,
+        category: "plugin" as const,
+        title: String(item.title ?? widgetType ?? sourceId),
+        description: item.description ? String(item.description) : undefined,
+        icon: item.icon ? String(item.icon) : undefined,
+        default_size: defSize,
+        supported_sizes: normalizeSizes(item.supported_sizes, defSize),
+        default_appearance: item.default_appearance as CanvasSourcesResponse["plugins"][number]["default_appearance"],
+        default_config: item.default_config as Record<string, unknown> | undefined,
+        plugin_id: pluginId,
+        widget_type: widgetType,
+        enabled: typeof item.enabled === "boolean" ? item.enabled : true,
+        uri,
+        create_command: item.create_command ? String(item.create_command) : qa?.create_command,
+        open_route: openRoute,
+      };
+    });
+
+    const tables = rawTables.map((item) => {
+      const tableId = String(item.table_id ?? "");
+      const defSize = (item.default_size as "1x1" | "2x1" | "1x2" | "2x2" | "4x1" | "4x2") ?? "2x1";
+      return {
+        source_id: String(item.source_id ?? `table.${tableId}`),
+        category: "table" as const,
+        title: String(item.title ?? item.name ?? tableId),
+        description: item.description ? String(item.description) : undefined,
+        icon: item.icon ? String(item.icon) : "table-2",
+        default_size: defSize,
+        supported_sizes: normalizeSizes(item.supported_sizes, defSize),
+        default_appearance: item.default_appearance as CanvasSourcesResponse["tables"][number]["default_appearance"],
+        default_config: item.default_config as Record<string, unknown> | undefined,
+        table_id: tableId || undefined,
+        fields: Array.isArray(item.fields)
+          ? (item.fields as Record<string, unknown>[]).map((f) => ({
+              key: String(f.key ?? ""),
+              name: String(f.name ?? f.key ?? ""),
+              type: mapFieldType(String(f.type ?? f.field_type ?? "text")),
+            }))
+          : undefined,
+      };
+    });
+
+    return { builtins, plugins, tables };
+  },
 
   resolveCanvas: (canvasId: string, body?: { layout?: CanvasLayout }) =>
     request<CanvasResolveResponse>(

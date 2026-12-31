@@ -1391,6 +1391,11 @@ export interface CanvasWidgetSourceItem {
   default_config?: Record<string, unknown>;
   table_id?: string;
   plugin_id?: string;
+  widget_type?: string;
+  enabled?: boolean;
+  uri?: string;
+  create_command?: string;
+  open_route?: string;
   fields?: TableField[];
 }
 

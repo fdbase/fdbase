@@ -9,11 +9,14 @@ import { describe, expect, open, type StubResponse, test } from "nsh/test";
 import type { CanvasWidgetItem } from "../../lib/types";
 import {
   computeGridRows,
+  createDefaultHomeLayout,
   findNextFreeSlot,
+  getCorePluginWidgetSources,
   moveWidgetToCell,
   packGrid,
   resizeWidget,
   resolveGridColumns,
+  resolveWidgetsLocally,
   shiftWidgetOrder,
   sizeToSpan,
 } from "./defaults";
@@ -210,5 +213,141 @@ describe("HomeView Composable Bento Flow", () => {
     await app.type("id:home-ai-input", "总结本周研发进展");
     await app.press("id:home-ai-send-btn");
     await app.waitFor("text:route:agent|prompt:总结本周研发进展");
+  });
+});
+
+describe("Core Plugin Widgets (ADR-0004)", () => {
+  test("exposes all 8 Core Plugin widgets and resolves them offline including wide calendar split & locked team_usage", () => {
+    const sources = getCorePluginWidgetSources();
+    expect(sources.length).toBe(8);
+    const ids = sources.map((s) => s.source_id);
+    expect(ids).toEqual([
+      "core.calendar.calendar_schedule",
+      "core.bots.bot_triggers",
+      "core.bots.bot_team_tasks",
+      "core.workflows.workflow_runs",
+      "core.projects.project_progress",
+      "core.meetings.recent_meetings",
+      "core.memory.pinned_memories",
+      "core.usage.team_usage",
+    ]);
+
+    const layout = createDefaultHomeLayout();
+    expect(layout.widgets.some((w) => w.source_id === "core.calendar.calendar_schedule" && w.size === "2x1")).toBe(true);
+    expect(layout.widgets.some((w) => w.source_id === "core.bots.bot_triggers")).toBe(true);
+    expect(layout.widgets.some((w) => w.source_id === "core.memory.pinned_memories")).toBe(true);
+
+    const widgets: CanvasWidgetItem[] = sources.map((s, idx) => ({
+      id: `w-test-${idx}`,
+      source_id: s.source_id,
+      title: s.title,
+      icon: s.icon,
+      size: s.default_size,
+      supported_sizes: s.supported_sizes,
+      x: 0,
+      y: idx,
+    }));
+    // Non-admin user gets locked status for team_usage
+    const resolvedMember = resolveWidgetsLocally(widgets, {
+      spaceId: "default",
+      docs: [],
+      tables: [],
+      conversations: [],
+      approvals: [],
+      userRole: "member",
+    });
+    expect(resolvedMember["w-test-0"]?.spec?.kind).toBe("split");
+    expect(resolvedMember["w-test-7"]?.status).toBe("locked");
+    expect(Boolean(resolvedMember["w-test-7"]?.reason)).toBe(true);
+
+    // Admin user gets chart for 2x1 team_usage
+    const resolvedAdmin = resolveWidgetsLocally(widgets, {
+      spaceId: "default",
+      docs: [],
+      tables: [],
+      conversations: [],
+      approvals: [],
+      userRole: "admin",
+    });
+    expect(resolvedAdmin["w-test-7"]?.status).toBe("ok");
+    expect(resolvedAdmin["w-test-7"]?.spec?.kind).toBe("chart");
+  });
+
+  test("renders plugin gallery with disabled plugin guard, adds core plugin widget, and shows locked team_usage", async () => {
+    const network: Record<string, StubResponse> = {
+      "GET */api/v1/canvases/sources*": jsonResp({
+        builtins: [],
+        tables: [],
+        plugins: [
+          {
+            source_id: "core.calendar.calendar_schedule",
+            plugin_id: "core.calendar",
+            widget_type: "calendar_schedule",
+            title: "日历与日程",
+            description: "今日日程与月历视图",
+            icon: "calendar",
+            supported_sizes: ["1x1", "2x1", "2x2"],
+            default_size: "2x1",
+            enabled: true,
+          },
+          {
+            source_id: "core.workflows.workflow_runs",
+            plugin_id: "core.workflows",
+            widget_type: "workflow_runs",
+            title: "工作流运行",
+            description: "最近自动化工作流执行记录",
+            icon: "blocks",
+            supported_sizes: ["1x1", "2x1"],
+            default_size: "2x1",
+            enabled: false,
+          },
+          {
+            source_id: "core.usage.team_usage",
+            plugin_id: "core.usage",
+            widget_type: "team_usage",
+            title: "团队用量",
+            description: "空间 Token 与成本统计",
+            icon: "bar-chart",
+            supported_sizes: ["1x1", "2x1", "2x2"],
+            default_size: "2x1",
+            default_config: { locked: true },
+            enabled: true,
+          },
+        ],
+      }),
+      ...buildOfflineCanvasNetwork(),
+    };
+
+    const app = await open("./HomeTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network,
+    });
+
+    await app.waitFor("id:home-view");
+    await app.waitFor("id:widget-card-w-calendar-schedule");
+    await app.waitFor("id:primitive-split");
+    await app.waitFor("id:primitive-calendar");
+
+    // Open Gallery -> Plugin tab
+    await app.press("id:home-add-widget-btn");
+    await app.waitFor("id:widget-gallery-sheet");
+    await app.press("text:插件小组件");
+
+    // Disabled workflow_runs shows '前往插件中心' button instead of add button
+    await app.waitFor("id:gallery-open-plugins-core.workflows.workflow_runs");
+    expect(app.texts().join(" | ")).toContain("未启用");
+
+    // Enabled team_usage can be added and renders locked state for non-admin
+    await app.press("id:gallery-add-core.usage.team_usage");
+    await app.waitFor("text:仅空间管理员可查看团队用量与配额统计");
+
+    // Re-open gallery and jump to Plugins Center from disabled plugin card
+    await app.press("id:home-add-widget-btn");
+    await app.waitFor("id:widget-gallery-sheet");
+    await app.press("text:插件小组件");
+    await app.press("id:gallery-open-plugins-core.workflows.workflow_runs");
+    await app.waitFor("text:route:plugins|prompt:");
   });
 });

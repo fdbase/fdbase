@@ -47,6 +47,8 @@ const VALID_ICONS: ReadonlySet<string> = new Set<ToneIconName>([
   "refresh-cw",
   "store",
   "more-horizontal",
+  "calendar",
+  "lock",
 ]);
 
 export function resolveIconName(raw?: string, fallback: ToneIconName = "blocks"): ToneIconName {
@@ -75,6 +77,10 @@ export function dispatchWidgetAction(
       navigate("agent");
       return;
     }
+    if (command === "new_bot") {
+      navigate("bots", { openCreateBot: true });
+      return;
+    }
     if (command === "quick_capture") {
       quickCaptureOpen.set(true);
       return;
@@ -90,9 +96,13 @@ export function dispatchWidgetAction(
   switch (section) {
     case "pages":
     case "documents":
+    case "workspace":
+    case "calendar":
+    case "meetings":
       navigate("pages", id ? { pageId: id } : {});
       break;
     case "tables":
+    case "projects":
       navigate("tables", id ? { tableId: id } : {});
       break;
     case "files":
@@ -109,9 +119,11 @@ export function dispatchWidgetAction(
       navigate("bots", id ? { botId: id } : {});
       break;
     case "plugins":
+    case "workflows":
       navigate("plugins");
       break;
     case "settings":
+    case "usage":
       navigate("settings");
       break;
     default:
@@ -260,8 +272,8 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
             : 0;
         const ringEndAngle = -Math.PI / 2 + (pct / 100) * Math.PI * 2;
         return (
-          <View class="flex-1 justify-between gap-2" testID="primitive-progress">
-            <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-1 min-h-0 justify-between gap-2 overflow-hidden" testID="primitive-progress">
+            <View class="flex-row items-center justify-between gap-2 min-w-0">
               <Text class={`text-xs truncate flex-1 ${mutedText()}`}>{spec.label}</Text>
               <Text class={`text-xs font-semibold tabular-nums ${primaryText()}`}>{pct}%</Text>
             </View>
@@ -276,7 +288,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                 </View>
               }
             >
-              <View class="h-[72px] w-full items-center justify-center">
+              <View class="h-[68px] w-full items-center justify-center overflow-hidden">
                 <Plot data={[{ x: 0, y: pct }]} x={(d) => d.x} y={(d) => d.y}>
                   <Arc
                     startAngle={-Math.PI / 2}
@@ -288,7 +300,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                 </Plot>
               </View>
             </If>
-            <Text class={`text-xs tabular-nums ${mutedText()}`}>
+            <Text class={`text-xs tabular-nums truncate ${mutedText()}`}>
               {spec.caption ?? `${spec.current} / ${spec.total}${spec.unit ? ` ${spec.unit}` : ""}`}
             </Text>
           </View>
@@ -298,7 +310,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
       case "chart": {
         const pts = flattenSeries(spec.series);
         return (
-          <View class="flex-1 min-h-[108px] justify-center" testID="primitive-chart">
+          <View class="flex-1 min-h-[96px] justify-center overflow-hidden" testID="primitive-chart">
             <If
               when={pts.length > 0}
               else={
@@ -307,7 +319,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
                 </Text>
               }
             >
-              <View class="flex-1 min-h-[104px] w-full">
+              <View class="flex-1 min-h-[92px] w-full overflow-hidden">
                 <Plot data={pts} x={(_, i) => i} y={(d) => d.y}>
                   <If when={spec.chart_type !== "donut"}>
                     <Grid ticks={3} />
@@ -500,8 +512,8 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
         const leftWeight = Math.max(0.25, Math.min(0.75, spec.ratio ?? 0.5));
         const rightWeight = 1 - leftWeight;
         return (
-          <View class="flex-1 flex-row gap-3 min-h-0" testID="primitive-split">
-            <View style={{ flex: leftWeight }} class="min-w-0">
+          <View class="flex-1 flex-row gap-3 min-h-0 overflow-hidden" testID="primitive-split">
+            <View style={{ flex: leftWeight }} class="min-w-0 min-h-0 overflow-hidden">
               <WidgetPrimitiveRenderer
                 spec={spec.left}
                 inverted={props.inverted}
@@ -509,7 +521,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
               />
             </View>
             <View class={`w-[1px] ${props.inverted ? "bg-background/15" : "bg-border/60"}`} />
-            <View style={{ flex: rightWeight }} class="min-w-0">
+            <View style={{ flex: rightWeight }} class="min-w-0 min-h-0 overflow-hidden">
               <WidgetPrimitiveRenderer
                 spec={spec.right}
                 inverted={props.inverted}
@@ -534,8 +546,13 @@ function CalendarPrimitive(props: {
   inverted?: boolean;
   handlers?: WidgetInteractionHandlers;
 }): JSX.Element {
-  const initialIso = props.spec.selected_date || new Date().toISOString().slice(0, 10);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const initialIso = props.spec.selected_date || todayIso;
   const selected = signal<string>(initialIso);
+  const eventDateCount = computed<number>(() => {
+    const dates = new Set((props.spec.events ?? []).map((e) => e.date));
+    return dates.size;
+  });
   const dayEvents = computed(() => {
     const all = props.spec.events ?? [];
     const matching = all.filter((e) => e.date === selected());
@@ -544,18 +561,34 @@ function CalendarPrimitive(props: {
 
   const mutedText = () => (props.inverted ? "text-background/70" : "text-ink-tertiary");
   const primaryText = () => (props.inverted ? "text-background" : "text-foreground");
+  const pillBg = () => (props.inverted ? "bg-background/15" : "bg-tint-group");
+  const dotColor = () => (props.inverted ? "bg-background" : "bg-foreground");
 
   return (
-    <View class="flex-1 gap-1.5 min-h-0" testID="primitive-calendar">
+    <View class="flex-1 gap-1.5 min-h-0 overflow-hidden" testID="primitive-calendar">
+      <View class="flex-row items-center justify-between gap-1.5">
+        <View class={`flex-row items-center gap-1 px-1.5 py-0.5 rounded-[6px] ${pillBg()}`}>
+          <View class={`w-1.5 h-1.5 rounded-full ${dotColor()}`} />
+          <Text class={`text-[10px] font-medium tabular-nums ${primaryText()}`}>
+            {selected() === todayIso ? `${t("widget.calendar.today")} · ${todayIso.slice(5)}` : selected()}
+          </Text>
+        </View>
+        <If when={eventDateCount() > 0}>
+          <View class="flex-row items-center gap-1" testID="calendar-event-markers">
+            <View class={`w-1.5 h-1.5 rounded-full ${dotColor()}`} />
+            <Text class={`text-[10px] tabular-nums ${mutedText()}`}>{eventDateCount()}</Text>
+          </View>
+        </If>
+      </View>
       <Calendar
         value={selected()}
         onChange={(ev) => {
           if (typeof ev.value === "string") selected.set(ev.value);
         }}
-        headerClass="flex-row items-center justify-between pb-1"
+        headerClass="flex-row items-center justify-between pb-0.5"
         bodyClass="gap-0.5"
         rowClass="flex-row justify-between"
-        itemClass={`w-6 h-6 items-center justify-center rounded-[6px] text-[11px] ${primaryText()}`}
+        itemClass={`w-6 h-5 items-center justify-center rounded-[6px] text-[11px] tabular-nums ${primaryText()}`}
       />
       <If when={dayEvents().length > 0}>
         <View class="gap-0.5 pt-1 border-t border-border/40">
@@ -565,7 +598,10 @@ function CalendarPrimitive(props: {
                 class="flex-row items-center justify-between gap-1.5 px-1 py-0.5 rounded-[6px] hover:bg-tint-field"
                 onPress={() => dispatchWidgetAction(ev().uri, undefined, props.handlers)}
               >
-                <Text class={`text-[11px] truncate flex-1 ${primaryText()}`}>{ev().title}</Text>
+                <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                  <View class={`w-1.5 h-1.5 rounded-full ${dotColor()}`} />
+                  <Text class={`text-[11px] truncate flex-1 ${primaryText()}`}>{ev().title}</Text>
+                </View>
                 <If when={Boolean(ev().time)}>
                   <Text class={`text-[10px] tabular-nums ${mutedText()}`}>{ev().time ?? ""}</Text>
                 </If>
@@ -593,14 +629,14 @@ function TabsPrimitive(props: {
   });
 
   return (
-    <View class="flex-1 gap-2 min-h-0" testID="primitive-tabs">
+    <View class="flex-1 gap-2 min-h-0 overflow-hidden" testID="primitive-tabs">
       <ToneSegmented
         value={activeTab}
         items={props.spec.tabs.map((tab) => ({ value: tab.id, label: tab.label }))}
         onChange={(v) => activeTab.set(v)}
       />
       <If when={Boolean(currentContent())}>
-        <View class="flex-1 min-h-0">
+        <View class="flex-1 min-h-0 overflow-hidden">
           <WidgetPrimitiveRenderer
             spec={currentContent()!}
             inverted={props.inverted}

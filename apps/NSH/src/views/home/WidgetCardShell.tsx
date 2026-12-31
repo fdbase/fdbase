@@ -229,16 +229,63 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
 
         <If when={status() === "locked"}>
           <View
-            class="flex-1 items-center justify-center gap-1.5 px-2"
+            class="flex-1 relative justify-center overflow-hidden"
             testID={`widget-locked-${props.widget.id}`}
           >
-            <ToneIcon name="settings" size={18} />
-            <Text class={`text-sm font-medium text-center ${titleColor()}`}>
-              {t("widget.state.lockedTitle")}
-            </Text>
-            <Text class={`text-xs text-center ${mutedColor()}`}>
-              {props.resolved?.reason || t("widget.state.lockedDesc")}
-            </Text>
+            {/* Subtle blurred-data skeleton silhouette (Tone UI 90/9/1 monochrome) */}
+            <View class="gap-2.5 opacity-45 px-1">
+              <View
+                style={G2}
+                class={`h-[14px] w-3/4 rounded-[6px] ${
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
+                }`}
+              />
+              <View
+                style={G2}
+                class={`h-[14px] w-full rounded-[6px] ${
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
+                }`}
+              />
+              <View
+                style={G2}
+                class={`h-[14px] w-2/3 rounded-[6px] ${
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
+                }`}
+              />
+              <View
+                style={G2}
+                class={`h-[14px] w-5/6 rounded-[6px] ${
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
+                }`}
+              />
+            </View>
+
+            {/* Centered monochrome permission lock scrim */}
+            <View class="absolute inset-0 items-center justify-center px-2">
+              <View
+                style={G2}
+                class={`items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-[14px] border max-w-[260px] ${
+                  isInverted()
+                    ? "bg-foreground/95 border-background/20"
+                    : "bg-surface/95 border-border/70"
+                }`}
+              >
+                <View
+                  style={G2}
+                  class={`w-7 h-7 rounded-[9px] items-center justify-center ${
+                    isInverted() ? "bg-background/12" : "bg-tint-group"
+                  }`}
+                >
+                  <ToneIcon name="lock" size={14} />
+                </View>
+                <Text class={`text-xs font-semibold text-center ${titleColor()}`}>
+                  {t("widget.state.lockedTitle")}
+                </Text>
+                <Text class={`text-[11px] leading-snug text-center ${mutedColor()}`}>
+                  {props.resolved?.reason || t("widget.state.lockedDesc")}
+                </Text>
+              </View>
+            </View>
           </View>
         </If>
 
