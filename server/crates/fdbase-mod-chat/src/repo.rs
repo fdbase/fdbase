@@ -17,6 +17,11 @@ use uuid::Uuid;
 
 use crate::bridge::ChatHistoryMessage;
 use crate::domain::{HISTORY_CONTEXT_LIMIT, make_preview};
+use crate::service::{DEFAULT_HISTORY_TOKEN_BUDGET, compact_history_for_llm};
+
+/// Wider bounded fetch window (200 messages) fed into `plan_compaction` instead of naive
+/// 50-message hard truncation.
+const HISTORY_COMPACTION_WINDOW: i64 = HISTORY_CONTEXT_LIMIT * 4;
 
 /// PostgreSQL 17 data-access repository for conversations and messages.
 #[derive(Debug, Clone)]
@@ -559,7 +564,8 @@ impl ChatRepo {
         Ok(())
     }
 
-    /// Loads recent completed/cancelled messages in chronological order for LLM context injection.
+    /// Loads up to [`HISTORY_COMPACTION_WINDOW`] recent completed/cancelled messages in
+    /// chronological order and compacts overflowing prefixes via [`compact_history_for_llm`].
     pub(crate) async fn load_history_for_llm(
         &self,
         org_id: OrgId,
@@ -582,7 +588,7 @@ impl ChatRepo {
         .bind(conversation_id.as_uuid())
         .bind(org_id.as_uuid())
         .bind(exclude_message_id.map(|id| id.as_uuid()))
-        .bind(HISTORY_CONTEXT_LIMIT)
+        .bind(HISTORY_COMPACTION_WINDOW)
         .fetch_all(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed loading chat history: {err}")))?;
@@ -598,7 +604,10 @@ impl ChatRepo {
             let role: MessageRole = role_raw.parse()?;
             history.push(ChatHistoryMessage { role, content });
         }
-        Ok(history)
+        Ok(compact_history_for_llm(
+            history,
+            &DEFAULT_HISTORY_TOKEN_BUDGET,
+        ))
     }
 }
 

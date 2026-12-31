@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
+use fdbase_platform::memory::compaction::{
+    CompactionDecision, CompactionMessage, TokenBudget, plan_compaction,
+};
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest};
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
@@ -20,7 +23,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
-    ChatApprovalBridge, ChatCitationContext, ChatEventBridge, ChatLlmBridge, ChatToolBridge,
+    ChatApprovalBridge, ChatCitationContext, ChatEventBridge, ChatHistoryMessage, ChatLlmBridge,
+    ChatToolBridge,
 };
 use crate::domain::{
     build_cancelled_metadata, build_completed_metadata, build_failed_metadata,
@@ -37,6 +41,74 @@ pub use crate::domain::{
 pub(crate) use crate::react::StreamDriveOutcome;
 #[cfg(test)]
 pub(crate) use crate::react::drive_llm_stream;
+
+/// Default token budget used when compacting conversation history for LLM turns.
+pub const DEFAULT_HISTORY_TOKEN_BUDGET: TokenBudget = TokenBudget {
+    max_context_tokens: 16_000,
+    reserve_reply_tokens: 4_000,
+    min_recent_messages: 12,
+};
+
+/// System preface marker prepended when older history turns are compacted.
+pub const COMPACTED_HISTORY_PREFIX: &str = "[Compacted Conversation Summary]";
+
+/// Compacts a chronological slice of chat history messages within `budget` using
+/// [`plan_compaction`], prepending a secret-redacted summary preface whenever the prefix
+/// overflows the available context budget.
+#[must_use]
+pub fn compact_history_for_llm(
+    history: Vec<ChatHistoryMessage>,
+    budget: &TokenBudget,
+) -> Vec<ChatHistoryMessage> {
+    if history.is_empty() {
+        return history;
+    }
+
+    let compaction_input: Vec<CompactionMessage> = history
+        .iter()
+        .map(|msg| CompactionMessage {
+            role: msg.role.as_str().to_string(),
+            content: msg.content.clone(),
+        })
+        .collect();
+
+    match plan_compaction(None, &compaction_input, budget) {
+        CompactionDecision::KeepAll { .. } => history,
+        CompactionDecision::CompactPrefix {
+            compacted_count,
+            kept_messages,
+            summary_text,
+            summary_tokens,
+            kept_tokens,
+            redaction_count,
+        } => {
+            tracing::debug!(
+                compacted_count,
+                kept_count = kept_messages.len(),
+                summary_tokens,
+                kept_tokens,
+                redaction_count,
+                "compacted chat history prefix within token budget"
+            );
+            let mut assembled = Vec::with_capacity(kept_messages.len() + 1);
+            let trimmed_summary = summary_text.trim();
+            if !trimmed_summary.is_empty() {
+                assembled.push(ChatHistoryMessage {
+                    role: MessageRole::System,
+                    content: format!("{COMPACTED_HISTORY_PREFIX}\n{trimmed_summary}"),
+                });
+            }
+            for msg in kept_messages {
+                let role = msg.role.parse::<MessageRole>().unwrap_or(MessageRole::User);
+                assembled.push(ChatHistoryMessage {
+                    role,
+                    content: msg.content,
+                });
+            }
+            assembled
+        }
+    }
+}
 
 /// PostgreSQL 17-backed chat service for multi-space conversations and streaming messages.
 #[derive(Debug, Clone)]
@@ -711,4 +783,70 @@ fn build_standard_approval_message(
         obj.insert("citations".to_string(), json!(citation_dtos));
     }
     (format!("Approval required: {}", approval.title), metadata)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history_msg(role: MessageRole, content: impl Into<String>) -> ChatHistoryMessage {
+        ChatHistoryMessage {
+            role,
+            content: content.into(),
+        }
+    }
+
+    #[test]
+    fn compact_history_for_llm_keeps_short_history_intact() {
+        let history = vec![
+            history_msg(MessageRole::User, "Hello"),
+            history_msg(MessageRole::Assistant, "Hi there!"),
+        ];
+        let compacted = compact_history_for_llm(history.clone(), &DEFAULT_HISTORY_TOKEN_BUDGET);
+        assert_eq!(compacted, history);
+    }
+
+    #[test]
+    fn compact_history_for_llm_compacts_overflowing_prefix_and_redacts_secrets() {
+        let openai_secret = concat!("sk-proj-", "ChatCompactionSecret1234567890abcdef");
+        let aws_secret = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let mut history = vec![
+            history_msg(
+                MessageRole::User,
+                format!(
+                    "Earlier credentials: {openai_secret} and {aws_secret} {}",
+                    "historical context ".repeat(40)
+                ),
+            ),
+            history_msg(
+                MessageRole::Assistant,
+                "Acknowledged early setup details. ".repeat(40),
+            ),
+            history_msg(
+                MessageRole::User,
+                "Additional background notes. ".repeat(40),
+            ),
+        ];
+        history.push(history_msg(MessageRole::Assistant, "Recent assistant turn"));
+        history.push(history_msg(MessageRole::User, "Latest user question"));
+
+        let tight_budget = TokenBudget {
+            max_context_tokens: 320,
+            reserve_reply_tokens: 80,
+            min_recent_messages: 2,
+        };
+
+        let compacted = compact_history_for_llm(history, &tight_budget);
+        assert!(compacted.len() >= 3);
+        assert_eq!(compacted[0].role, MessageRole::System);
+        assert!(compacted[0].content.starts_with(COMPACTED_HISTORY_PREFIX));
+        assert!(!compacted[0].content.contains(openai_secret));
+        assert!(!compacted[0].content.contains(aws_secret));
+        assert!(compacted[0].content.contains("[REDACTED:openai_api_key]"));
+        assert!(compacted[0].content.contains("[REDACTED:aws_access_key]"));
+        assert_eq!(
+            compacted.last().map(|m| m.content.as_str()),
+            Some("Latest user question")
+        );
+    }
 }

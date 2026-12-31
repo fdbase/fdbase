@@ -5,6 +5,7 @@ use std::fmt;
 
 use rand::RngCore;
 use rand::rngs::OsRng;
+use sha2::{Digest, Sha256};
 
 /// Placeholder used to neutralize any occurrence of the active [`PromptNonce`]
 /// inside untrusted external data.
@@ -73,6 +74,35 @@ impl PromptNonce {
         let mut bytes = [0u8; 16];
         OsRng.fill_bytes(&mut bytes);
         Self(hex::encode(bytes))
+    }
+
+    /// Parses a 128-bit (32-character hexadecimal) nonce string, normalizing to lowercase.
+    #[must_use]
+    pub fn from_hex(raw: impl AsRef<str>) -> Option<Self> {
+        let trimmed = raw.as_ref().trim();
+        if trimmed.len() != 32 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(Self(trimmed.to_ascii_lowercase()))
+    }
+
+    /// Derives a deterministic 128-bit session-frozen nonce for a `(conversation_id, epoch)`
+    /// pair bound to a secret per-process `salt`.
+    ///
+    /// Consecutive turns in the same conversation and compaction epoch reuse the exact same
+    /// nonce (preserving LLM prompt cache prefixes), while a new conversation or bumped
+    /// compaction epoch produces an unrelated 128-bit nonce.
+    #[must_use]
+    pub fn for_conversation(conversation_id: &str, compaction_epoch: u64, salt: &[u8]) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"fdbase:prompt-nonce:v1\0");
+        hasher.update((salt.len() as u64).to_le_bytes());
+        hasher.update(salt);
+        hasher.update((conversation_id.len() as u64).to_le_bytes());
+        hasher.update(conversation_id.as_bytes());
+        hasher.update(compaction_epoch.to_le_bytes());
+        let digest = hasher.finalize();
+        Self(hex::encode(&digest[..16]))
     }
 
     /// Creates a deterministic nonce from a fixed string (intended for tests).
@@ -698,6 +728,34 @@ mod tests {
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         );
         assert_ne!(n1, n2);
+    }
+
+    #[test]
+    fn from_hex_validates_128_bit_hex_and_normalizes_case() {
+        let valid = PromptNonce::from_hex("  A1B2C3D4E5F60718293A4B5C6D7E8F90 ");
+        assert_eq!(
+            valid.as_ref().map(PromptNonce::as_str),
+            Some("a1b2c3d4e5f60718293a4b5c6d7e8f90")
+        );
+        assert!(PromptNonce::from_hex("too-short").is_none());
+        assert!(PromptNonce::from_hex("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_none());
+        assert!(PromptNonce::from_hex("0123456789abcdef0123456789abcdef00").is_none());
+    }
+
+    #[test]
+    fn for_conversation_is_frozen_per_session_and_rotates_on_epoch_or_conversation() {
+        let salt = b"unit-test-process-salt-32-bytes!";
+        let turn1 = PromptNonce::for_conversation("conv-alpha", 0, salt);
+        let turn2 = PromptNonce::for_conversation("conv-alpha", 0, salt);
+        let next_epoch = PromptNonce::for_conversation("conv-alpha", 1, salt);
+        let other_conv = PromptNonce::for_conversation("conv-beta", 0, salt);
+        let other_salt = PromptNonce::for_conversation("conv-alpha", 0, b"different-salt");
+
+        assert_eq!(turn1, turn2);
+        assert_eq!(turn1.as_str().len(), 32);
+        assert_ne!(turn1, next_epoch);
+        assert_ne!(turn1, other_conv);
+        assert_ne!(turn1, other_salt);
     }
 
     #[test]
