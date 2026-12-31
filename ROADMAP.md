@@ -4,7 +4,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 
 # FDBase 长期架构与演进总路线图（`ROADMAP.md` · L1）
 
-> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [桌面端架构 ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)
+> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [桌面端架构 ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · [工作区与插件宪法 ADR-0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md)
 > **文档定位**：`fdbase`（`github.com/fdbase/fdbase`）的长期架构总纲（SSOT）。`v1.0.0` 已完成 6 合 1 纯 Rust Monorepo 统一交付，后续所有演进均基于本仓主干持续推进。
 > **核心理念**：**极简不可变 Rust 微核 × Obsidian 分层插件模型（可开关 Core Plugins + 隔离 Community Plugins）× Tone UI 像素级工作台 × 持续热更新管道。**
 
@@ -15,7 +15,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 | 维度 | `v1.0.0` 已验证基线 |
 | :--- | :--- |
 | 仓库形态 | 6 合 1 纯 Rust Monorepo（`server/`、`plugins/`、`apps/{web,desktop,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`） |
-| 核心引擎与插件 | 单一 `fdbased` + PostgreSQL 17（支持 `--features embed-web` 内嵌前端）、15 个可开关 Core Plugins、7 个纯 Rust 精选外部插件 |
+| 核心引擎与插件 | 单一 `fdbased` + PostgreSQL 17（支持 `--features embed-web` 内嵌前端）、14 个可开关 Core Plugins（原 `core.rag` 已移除交由插件化记忆演进）、纯 Rust 精选外部插件 |
 | OpenAPI 3.1 契约 | `docs/openapi.json` 自动导出 **159 paths / 348 schemas**，离线经 `arch_boundary` 与 `fdbase-conformance openapi` 校验 |
 | 质量与安全门禁 | Clippy / TypeScript / Stylelint / `repo-lint` 零告警；L3 SQL 所有权隔离、`migrate-lint`、`file-size-ratchet` 全量生效 |
 
@@ -81,10 +81,11 @@ flowchart TB
 - [ ] **主线二：多 Bot 协作与多机算力（`ADR-0001` Phase 2）**
   - 新增可开关 Core Plugin `core.bots`（`fdbase-mod-bots`），支持 Named Bots、群聊 `@mention`/`@all` 并发回复、末位汇总与内置 `team` MCP；
   - 补齐无调用 Usage Limits 监控、跨 Agent / 跨配置 Fallback 链、Session 级进程树清理、SSH 远端 `fdbase-node` 纳管与 `edge-audio` 离线听写。
-- [ ] **主线三：插件生态与工作台打磨（`ADR-0001` Phase 3 & 工程深化）**
-  - 完善 Bot × Plugin 声明式权限矩阵、桌面端 UI Extension Slots（`NavRail` / 右侧 Inspector / 聊天 Artifact 渲染器 / `⌘K` 动作）与克制版 Extensions Center UI；
-  - 持续推进大视图薄化拆分、Headless `text-fit` 双主题溢出巡检与 Agent 离线/在线评测基线；
-  - 按需以可选插件形态评估重 OS 外设能力（Notch Island、Bot Browser、WebRTC Remote Screen）。
+- [ ] **主线三：插件生态与工作台打磨（`ADR-0001` Phase 3 & `ADR-0002` 全插件化演进）**
+  - 按 `ADR-0002` 收敛官方主仓第三方 SaaS 通道插件，聚焦打磨硬核数据引擎三角（`ext-office-refinery`、`ext-matrix-extractor`、`core.tables`）；
+  - 落地 `MemoryHub` 插件化记忆窄腰（`ingest / recall / forget`），支持 `SKILL.md` 策略、Space Table/Page 落点与外部 MCP 记忆库；
+  - 完善 Bot × Plugin 声明式权限矩阵、6 大受控 UI 槽位（声明式 UI + `@fdbase/ui-bridge` 沙箱画布、G0–G3 自由度）与克制版 Extensions Center UI；
+  - 持续推进大视图薄化拆分、Headless `text-fit` 双主题溢出巡检、Agent 离线/在线评测基线，并按可选插件形态评估重 OS 外设能力。
 
 ---
 
@@ -108,3 +109,15 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 - **纯 Rust「三层 Harness 兼容漏斗」**：依托 `apps/desktop/edge/crates/edge-core/src/harness/`（零 Python/Node 外部网关）——**L1** 原生直连 `claude`（`stream-json` + `permission-prompt-tool stdio`）、`codex`（`app-server` v2）与 `pi`（`pi_rpc`）；**L2** 扩展纯 Rust `acp_stdio.rs` + ACP Registry 覆盖长尾 Agent；**L3** 以 Worktree 内置 PTY 终端兜底；所有本地适配器统一归一化为 `LocalHarnessEvent`，与服务端内建 ReAct Agent 互补。
 - **4 项运行时可靠性原语（`fdbase-edge` / `fdbase-node`）**：`agent-shim` 重启保活、Git Worktree Threads 并发隔离、跨 Agent / 跨配置 Fallback 链（区分额度冷却与瞬时 429）、Session 级进程树清理 + 无调用 Usage Limits 采集 + SSH 远端 `fdbase-node` 纳管。
 - **`core.bots` 编排与桌面 UI Extension Slots**：以可开关 Core Plugin `core.bots`（`fdbase-mod-bots`）承载 Named Bots、群聊 `@mention`/`@all` 与 `team` MCP，复用 L1 权限/审批/`?since=rev` 四端同步，并同步开放桌面端 UI 扩展槽位。
+
+---
+
+## 6. 统一工作区心智与全插件化宪法（`ADR-0002`）
+
+为在极简日常体验与企业级深度扩展之间确立长期不变的边界，产品心智与插件体系锁定 [ADR-0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md)：
+
+- **窄腰铁律（固定 vs 自由）**：底座绝对固定「守门、寻址、落盘、兜底」（Auth / RBAC / HITL / Vault / 审计、PG17 + `object_store` + `fdb://` + `?since=rev`、窄腰协议与主干骨架）；插件无限自由承载「理解、展现、记忆、行动」。
+- **统一工作区树 × 三层渐进披露**：每个 Space 仅保留一棵统一树（Page / Table + Row-as-Page / File 双面卡片），拒绝割裂“文件柜”，以 Obsidian `Markdown + YAML Frontmatter` 作为无损投影层；按日常工作层 / 业务搭建层 / 基础设施层三层披露（S3/OSS 等仅管理员可见）。
+- **三大支柱 × 统一插件模型**：围绕企业基础数据、Agent 交互与插件化记忆，统一 1 套插件身份 × 5 大能力槽（`data`/`tools`/`agent`/`memory`/`ui`）× 5 种运行载体（`skill`/`mcp`/`harness`/`sidecar`/`wasm`/`builtin`）；`MemoryHub` 守牢 Space RBAC、溯源与用户可查可删权。
+- **6 大 UI 槽位与 G0–G3 分级**：前端提供声明式 UI JSON 与隔离沙箱画布（`iframe`/`WebView` + `@fdbase/ui-bridge`）两档自由度，严禁第三方 JS 直接注入宿主 React DOM；按 G0–G3 分级治理稳定性与可见性。
+- **官方主仓边界**：开源主仓仅维护零第三方厂商绑定的通用硬核引擎（`ext-office-refinery`、`ext-matrix-extractor`、`ext-webhook-ingest`）与 SDK/底座；飞书、企微、邮件等第三方 SaaS 通道交由标准 MCP、`SKILL.md` 或社区按需插件承接。

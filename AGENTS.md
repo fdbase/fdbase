@@ -19,13 +19,13 @@ description: 每次会话最先阅读的仓根宪法，包含 Monorepo 路由、
 | `apps/android/**` | `apps/android/AGENTS.md` + `apps/android/CODEBASE_MAP.md` |
 | `site/**` | `site/AGENTS.md` + `site/CODEBASE_MAP.md` |
 | 文档体系与运行态快照 | [docs/README.md](docs/README.md)、[docs/STATUS.md](docs/STATUS.md) |
-| 决策流水与重大架构 ADR | [docs/DECISIONS.md](docs/DECISIONS.md)、[docs/adr/0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) |
+| 决策流水与重大架构 ADR | [docs/DECISIONS.md](docs/DECISIONS.md)、[docs/adr/0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)、[docs/adr/0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md) |
 | 长期路线图、代码评审与契约 | [ROADMAP.md](ROADMAP.md)、[REVIEW.md](REVIEW.md)、`docs/openapi.json` |
 | 门禁、增量测试与提交规范 | `tools/repo-lint.mjs`、`tools/smart-test.mjs`、`tools/run-gate.mjs`、`tools/commit-msg.mjs` |
 
 ## 核心工程红线
 
-1. **Obsidian 插件模型与多端边界**：保持 L1 微核薄且不可变（`server/` + PostgreSQL 17 单引擎，零 SQLite 双引擎、零前端 Wasm）；Core Plugins 按空间可开关且禁止跨模块互引（`no-cross-mod-dep`）；Community Plugins（`plugins/`）隔离在 MCP、Wire v2、Wasmtime v29 与 `SKILL.md` 边界后。**桌面端（`apps/desktop/`）**为全功能旗舰与本机算力中枢（便携 PG17 本机实例 + 多实例 + 本机 CLI Harness + 离线听写 + 录音/目录同步）；**移动端（`apps/ios/`、`apps/android/`）**为原生随身指挥台与采集端（无本地 Harness）；**网页端（`apps/web/`）**与桌面端共享 React 19 UI，作为每实例自带的免安装远程入口。
+1. **统一插件宪法与多端边界**：保持 L1 微核薄且不可变（`server/` + PostgreSQL 17 单引擎，零 SQLite 双引擎、零前端 Wasm）；Core Plugins 按空间可开关且禁止跨模块互引（`no-cross-mod-dep`）；按 `ADR-0002` 遵循 5 能力槽 × 5 载体、G0–G3 自由度与严禁第三方 JS 直注宿主 React DOM 的边界，官方主仓仅维护零第三方绑定通用硬核引擎（飞书/企微/邮件等走 MCP/`SKILL.md` 或外部插件）。**桌面端（`apps/desktop/`）**为全功能旗舰与本机算力中枢；**移动端（`apps/ios/`、`apps/android/`）**为原生随身指挥台与采集端（无本地 Harness）；**网页端（`apps/web/`）**与桌面端共享 React 19 UI，作为每实例自带的免安装远程入口。
 2. **Lint before prose**：同一错误犯两次，立即固化为 `tools/repo-lint.mjs`（或 Clippy / Stylelint / TypeScript）确定性规则，并在报错里给出明确修法。
 3. **无历史包袱与整洁交付**：立即清理死代码、废弃垫片与无用抽象；生产源码禁止裸 `TODO`/`FIXME`（`no-todo-marker`）；有效代码改动控制在 `<= 1,500` 行，多阶段任务拆分为可独立合并的小切片（`--diff-base`）。
 4. **证据闭环与反向验证**：没有真实命令输出或截图证据不得宣称「已测通过」；凡修 Bug 必须反向验证（去修复必红、加修复必绿）并沉淀行为命名回归测试。
