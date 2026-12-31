@@ -5685,6 +5685,30 @@
     "--avatar-fg": {
       "light": "#ffffff",
       "dark": "#ffffff"
+    },
+    "--avatar-orange": {
+      "light": "#c86428",
+      "dark": "#e68a46"
+    },
+    "--avatar-purple": {
+      "light": "#7848b8",
+      "dark": "#a578eb"
+    },
+    "--avatar-green": {
+      "light": "#2d8659",
+      "dark": "#4dbd7c"
+    },
+    "--avatar-blue": {
+      "light": "#2f6db8",
+      "dark": "#5a9cf2"
+    },
+    "--avatar-pink": {
+      "light": "#b83d78",
+      "dark": "#e668a0"
+    },
+    "--avatar-teal": {
+      "light": "#248080",
+      "dark": "#4ab8b8"
     }
   }
 }
