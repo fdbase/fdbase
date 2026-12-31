@@ -147,6 +147,7 @@ fn build_valid_alpha_manifest() -> ManifestV2 {
         driver: None,
         capability_slots: Vec::new(),
         ui_slots: Vec::new(),
+        widgets: Vec::new(),
     }
 }
 

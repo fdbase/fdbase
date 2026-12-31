@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
+pub use fdbase_proto::dto::ext_catalog::{PluginWidgetDecl, PluginWidgetQuickActions};
 use fdbase_proto::{AppError, ToolDescriptor};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -174,6 +175,8 @@ pub struct ManifestV2 {
     pub capability_slots: Vec<PluginCapabilitySlot>,
     #[serde(default, alias = "uiSlots", skip_serializing_if = "Vec::is_empty")]
     pub ui_slots: Vec<UiSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<PluginWidgetDecl>,
 }
 
 impl ManifestV2 {
@@ -628,6 +631,7 @@ mod tests {
             driver: None,
             capability_slots: Vec::new(),
             ui_slots: Vec::new(),
+            widgets: Vec::new(),
         }
     }
 

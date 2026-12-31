@@ -7,6 +7,7 @@
 
 mod bots;
 mod calendar_meetings;
+mod canvas;
 mod collab_refinery;
 mod gitkb;
 mod memory;
@@ -109,6 +110,22 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(MemoryIngestTool::new(Arc::clone(&memory))))?;
     registry.register(Arc::new(MemoryForgetTool::new(memory)))?;
     Ok(Arc::new(registry))
+}
+
+/// Registers the 3 ADR-0004 built-in widget canvas tools (`canvas.list_sources`,
+/// `canvas.get_layout`, `canvas.apply_layout`) onto an existing [`ToolRegistry`].
+pub fn register_canvas_tools(
+    registry: &ToolRegistry,
+    canvases: Arc<crate::canvas_service::CanvasService>,
+) -> Result<(), AppError> {
+    registry.register(Arc::new(self::canvas::CanvasListSourcesTool::new(
+        Arc::clone(&canvases),
+    )))?;
+    registry.register(Arc::new(self::canvas::CanvasGetLayoutTool::new(
+        Arc::clone(&canvases),
+    )))?;
+    registry.register(Arc::new(self::canvas::CanvasApplyLayoutTool::new(canvases)))?;
+    Ok(())
 }
 
 // ============================================================================

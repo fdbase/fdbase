@@ -29,8 +29,8 @@ pub use fitout::{FitoutService, MAX_FITOUT_LIST_LIMIT};
 pub use manifest::{
     EventHooksSpec, MANIFEST_SCHEMA_VERSION_V2, MAX_PUBLIC_ROUTES, ManifestV2, NetworkPolicy,
     PermissionsSpec, PgIsolationMode, PluginCapabilitySlot, PluginDriver, PluginGrade,
-    ResourceQuotaSpec, RuntimeSpec, RuntimeTier, TransportType, UiSlot, VaultSecretDecl,
-    validate_constitution,
+    PluginWidgetDecl, PluginWidgetQuickActions, ResourceQuotaSpec, RuntimeSpec, RuntimeTier,
+    TransportType, UiSlot, VaultSecretDecl, validate_constitution,
 };
 pub use mcp::{
     MCP_CIRCUIT_FAILURE_THRESHOLD, MCP_CIRCUIT_OPEN_DURATION_SECS, MCP_PROTOCOL_VERSION,

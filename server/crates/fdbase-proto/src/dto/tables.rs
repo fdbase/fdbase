@@ -205,3 +205,108 @@ pub struct BulkImportRecordsRequest {
 pub struct BulkImportRecordsResponse {
     pub inserted: i64,
 }
+
+/// Filter comparison operator for `POST /api/v1/tables/{id}/aggregate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateFilterOp {
+    Eq,
+    Neq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Contains,
+}
+
+/// Single filter predicate for table aggregation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AggregateFilter {
+    pub field: String,
+    pub op: AggregateFilterOp,
+    pub value: serde_json::Value,
+}
+
+/// Time bucketing granularity for date/timestamp `group_by` columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateTimeBucket {
+    Day,
+    Week,
+    Month,
+}
+
+/// Grouping specification for table aggregation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AggregateGroupBy {
+    pub field: String,
+    #[serde(default)]
+    pub time_bucket: Option<AggregateTimeBucket>,
+}
+
+/// Aggregation metric function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateMetricOp {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+}
+
+/// Single metric definition inside `TableAggregateRequest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AggregateMetric {
+    pub alias: String,
+    pub op: AggregateMetricOp,
+    #[serde(default)]
+    pub field: Option<String>,
+}
+
+/// Sort direction for aggregated rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateSortDir {
+    Asc,
+    #[default]
+    Desc,
+}
+
+/// Sort clause for aggregated rows (`by` matches a metric alias or `"group"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AggregateSort {
+    pub by: String,
+    #[serde(default)]
+    pub dir: Option<AggregateSortDir>,
+}
+
+/// Request payload for `POST /api/v1/tables/{id}/aggregate`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TableAggregateRequest {
+    #[serde(default)]
+    pub filters: Vec<AggregateFilter>,
+    #[serde(default)]
+    pub group_by: Option<AggregateGroupBy>,
+    #[serde(default)]
+    pub metrics: Vec<AggregateMetric>,
+    #[serde(default)]
+    pub sort: Option<AggregateSort>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+/// Single aggregated group row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TableAggregateRow {
+    pub group: serde_json::Value,
+    pub metrics: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Response payload for `POST /api/v1/tables/{id}/aggregate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TableAggregateResponse {
+    pub table_id: TableId,
+    pub rows: Vec<TableAggregateRow>,
+    pub total_groups: i64,
+}

@@ -45,9 +45,10 @@ use uuid::Uuid;
 
 pub use crate::bot_executor::GatewayBotReplyExecutor;
 
+use crate::canvas_service::CanvasService;
 use crate::compat_state::CompatRuntimeState;
 use crate::search::build_default_search_hub;
-use crate::tools::build_default_tool_registry;
+use crate::tools::{build_default_tool_registry, register_canvas_tools};
 
 /// Concrete bridge delegating `fdbase-mod-chat` traits to `fdbase-core` and `ToolRegistry`.
 #[derive(Debug, Clone)]
@@ -398,6 +399,7 @@ pub struct RuntimeServices {
     pub channels: Arc<ChannelsService>,
     pub devstudio: Arc<DevStudioService>,
     pub bots: Arc<BotsService>,
+    pub canvases: Arc<CanvasService>,
     pub fitout: Arc<FitoutService>,
     pub updater: Arc<fdbase_updater::UpdaterService>,
     pub modules: Arc<ModuleRegistry>,
@@ -551,6 +553,17 @@ impl AppState {
             }
         };
         let wire = Arc::new(WireHub::new(Arc::clone(&tools)));
+        let canvases = Arc::new(CanvasService::new(
+            core.db.clone(),
+            Arc::clone(&core),
+            Arc::clone(&kb),
+            Arc::clone(&chat),
+            Arc::clone(&tables),
+            Arc::clone(&wire),
+        ));
+        if let Err(err) = register_canvas_tools(&tools, Arc::clone(&canvases)) {
+            tracing::error!(error = %err, "failed registering canvas agent tools");
+        }
         let skills = Arc::new(SkillStore::new(core.db.clone()));
         let fitout = Arc::new(FitoutService::new(core.db.clone()));
         let chat_bridge = Arc::new(CoreChatBridge::new(
@@ -576,6 +589,7 @@ impl AppState {
             channels,
             devstudio,
             bots,
+            canvases,
             fitout,
             updater,
             modules,

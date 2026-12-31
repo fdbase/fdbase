@@ -7,8 +7,9 @@ use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::tables::{
     BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
     CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
-    TableDetail, TableFieldView, TableObsidianExportResponse, TableRecordView, TableSummary,
-    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    TableAggregateRequest, TableAggregateResponse, TableDetail, TableFieldView,
+    TableObsidianExportResponse, TableRecordView, TableSummary, UpdateFieldRequest,
+    UpdateRecordRequest, UpdateTableRequest,
 };
 use fdbase_proto::{AppError, FieldId, Principal, RecordId, Role, SpaceId, TableId};
 use serde_json::Value;
@@ -271,6 +272,24 @@ impl TablesService {
         self.repo
             .query_records(principal.org_id, table_id, &validated)
             .await
+    }
+
+    /// Executes a schema-whitelisted multi-dimensional aggregation query on a table.
+    pub async fn aggregate_table(
+        &self,
+        principal: &Principal,
+        table_id: TableId,
+        req: TableAggregateRequest,
+    ) -> Result<TableAggregateResponse, AppError> {
+        let detail = self.get_table(principal, table_id).await?;
+        let validated = crate::aggregate::validate_aggregate_request(&detail.fields, req)?;
+        crate::aggregate::run_aggregate_query(
+            self.repo.db(),
+            principal.org_id,
+            table_id,
+            &validated,
+        )
+        .await
     }
 
     /// Creates a new validated record in a table.

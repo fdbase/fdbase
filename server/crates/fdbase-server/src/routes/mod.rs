@@ -6,6 +6,7 @@ pub mod auth;
 pub mod bot_triggers;
 pub mod bots;
 pub mod calendar;
+pub mod canvases;
 pub mod channels;
 pub mod chat;
 pub mod collab;

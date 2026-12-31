@@ -9,8 +9,9 @@ use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_TABLES;
 use fdbase_proto::dto::tables::{
     BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
-    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, TableDetail, TableFieldView,
-    TableRecordView, TableSummary, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, TableAggregateRequest,
+    TableAggregateResponse, TableDetail, TableFieldView, TableRecordView, TableSummary,
+    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
 use std::sync::Arc;
 
@@ -892,4 +893,52 @@ pub async fn export_csv(
     }
 
     Ok((headers, csv))
+}
+
+/// Executes a multi-dimensional aggregation query (filters, group_by, metrics, sort, limit)
+/// against a structured table with strict field whitelisting and Viewer+ RBAC.
+#[utoipa::path(
+    post,
+    path = "/api/v1/tables/{id}/aggregate",
+    tag = "Tables",
+    security(("bearer_auth" = [])),
+    params(("id" = TableId, Path, description = "Table ID")),
+    request_body = TableAggregateRequest,
+    responses(
+        (status = 200, description = "Aggregated table metrics", body = TableAggregateResponse),
+        (status = 400, description = "Invalid field, metric, or filter", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Table not found", body = ErrorBody)
+    )
+)]
+pub async fn aggregate_table(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<TableId>,
+    Json(req): Json<TableAggregateRequest>,
+) -> ApiResult<Json<TableAggregateResponse>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_TABLES)
+        .await?;
+    let existing = services.tables.get_table_summary(&principal, id).await?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(
+            principal.org_id,
+            Some(existing.space_id),
+            CORE_PLUGIN_TABLES,
+        )
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, existing.space_id, SpaceRole::Viewer)
+        .await?;
+
+    let res = services.tables.aggregate_table(&principal, id, req).await?;
+    Ok(Json(res))
 }

@@ -91,7 +91,7 @@ impl PluginCapabilitySlot {
     }
 }
 
-/// Six controlled frontend UI mount slots defined by ADR-0002 §5.
+/// Seven controlled frontend UI mount slots defined by ADR-0002 §5 and ADR-0004 §6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UiSlot {
@@ -101,6 +101,7 @@ pub enum UiSlot {
     ChatArtifact,
     Inspector,
     StandalonePage,
+    HomeWidget,
 }
 
 impl UiSlot {
@@ -114,6 +115,7 @@ impl UiSlot {
             Self::ChatArtifact => "chat_artifact",
             Self::Inspector => "inspector",
             Self::StandalonePage => "standalone_page",
+            Self::HomeWidget => "home_widget",
         }
     }
 }
@@ -297,6 +299,7 @@ mod tests {
             driver: None,
             capability_slots: Vec::new(),
             ui_slots: Vec::new(),
+            widgets: Vec::new(),
         }
     }
 
@@ -325,6 +328,15 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&UiSlot::StandalonePage)?,
             "\"standalone_page\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UiSlot::HomeWidget)?,
+            "\"home_widget\""
+        );
+        assert_eq!(UiSlot::HomeWidget.as_str(), "home_widget");
+        assert_eq!(
+            serde_json::from_str::<UiSlot>("\"home_widget\"")?,
+            UiSlot::HomeWidget
         );
         assert_eq!(
             serde_json::to_string(&NetworkPolicy::Allowlist)?,

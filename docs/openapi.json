@@ -1934,6 +1934,473 @@
         ]
       }
     },
+    "/api/v1/canvases": {
+      "get": {
+        "tags": [
+          "Canvases"
+        ],
+        "summary": "Lists canvases for a space and scope, auto-synthesizing the default \"我的桌面\" Home canvas\non first access and preferring personal overrides over space baselines.",
+        "operationId": "list_canvases",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Target space ID.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "scope_type",
+            "in": "query",
+            "description": "Canvas scope (`home` or `table_view`, defaults to `home`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/CanvasScopeType"
+            }
+          },
+          {
+            "name": "table_id",
+            "in": "query",
+            "description": "Optional table ID filter when `scope_type=table_view`.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/TableId"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Effective canvases list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListCanvasesResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/canvases/sources": {
+      "get": {
+        "tags": [
+          "Canvases"
+        ],
+        "summary": "Lists available widget sources (builtin primitives, plugin widgets, and space tables)\nfor composing a canvas in a space.",
+        "operationId": "list_canvas_sources",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Target space ID.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Available widget sources",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanvasSourcesResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/canvases/{canvas_id}": {
+      "get": {
+        "tags": [
+          "Canvases"
+        ],
+        "summary": "Fetches a single widget canvas by ID.",
+        "operationId": "get_canvas",
+        "parameters": [
+          {
+            "name": "canvas_id",
+            "in": "path",
+            "description": "Canvas ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Canvas detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanvasSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Canvas not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Canvases"
+        ],
+        "summary": "Saves an updated canvas layout with strict validation, Copy-on-Write from space baseline\n(unless `publish_space_default=true` as admin), automatic `previous_layout_json` snapshotting,\nand optional optimistic revision locking.",
+        "operationId": "update_canvas",
+        "parameters": [
+          {
+            "name": "canvas_id",
+            "in": "path",
+            "description": "Canvas ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCanvasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated canvas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanvasSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid layout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Canvas not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/canvases/{canvas_id}/reset": {
+      "post": {
+        "tags": [
+          "Canvases"
+        ],
+        "summary": "Resets the caller's personal override for a canvas back to the space baseline.",
+        "operationId": "reset_canvas",
+        "parameters": [
+          {
+            "name": "canvas_id",
+            "in": "path",
+            "description": "Canvas ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Space baseline canvas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanvasSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Canvas not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/canvases/{canvas_id}/resolve": {
+      "post": {
+        "tags": [
+          "Canvases"
+        ],
+        "summary": "Concurrently resolves live widget data for a canvas (or an optional preview layout),\nisolating per-widget permissions, disabled plugins, and runtime errors.",
+        "operationId": "resolve_canvas",
+        "parameters": [
+          {
+            "name": "canvas_id",
+            "in": "path",
+            "description": "Canvas ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveCanvasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Resolved widget payloads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveCanvasResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid preview layout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Canvas not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/canvases/{canvas_id}/undo": {
+      "post": {
+        "tags": [
+          "Canvases"
+        ],
+        "summary": "Rolls back a canvas to its `previous_layout_json` snapshot and increments `revision`.",
+        "operationId": "undo_canvas",
+        "parameters": [
+          {
+            "name": "canvas_id",
+            "in": "path",
+            "description": "Canvas ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rolled back canvas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CanvasSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No previous layout to undo",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Canvas not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/capabilities": {
       "get": {
         "tags": [
@@ -14798,6 +15265,83 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/aggregate": {
+      "post": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Executes a multi-dimensional aggregation query (filters, group_by, metrics, sort, limit)\nagainst a structured table with strict field whitelisting and Viewer+ RBAC.",
+        "operationId": "aggregate_table",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TableAggregateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Aggregated table metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TableAggregateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid field, metric, or filter",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/tables/{id}/export.csv": {
       "get": {
         "tags": [
@@ -16669,6 +17213,131 @@
           }
         }
       },
+      "AggregateFilter": {
+        "type": "object",
+        "description": "Single filter predicate for table aggregation.",
+        "required": [
+          "field",
+          "op",
+          "value"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "op": {
+            "$ref": "#/components/schemas/AggregateFilterOp"
+          },
+          "value": {}
+        }
+      },
+      "AggregateFilterOp": {
+        "type": "string",
+        "description": "Filter comparison operator for `POST /api/v1/tables/{id}/aggregate`.",
+        "enum": [
+          "eq",
+          "neq",
+          "gt",
+          "gte",
+          "lt",
+          "lte",
+          "contains"
+        ]
+      },
+      "AggregateGroupBy": {
+        "type": "object",
+        "description": "Grouping specification for table aggregation.",
+        "required": [
+          "field"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "time_bucket": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AggregateTimeBucket"
+              }
+            ]
+          }
+        }
+      },
+      "AggregateMetric": {
+        "type": "object",
+        "description": "Single metric definition inside `TableAggregateRequest`.",
+        "required": [
+          "alias",
+          "op"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "op": {
+            "$ref": "#/components/schemas/AggregateMetricOp"
+          }
+        }
+      },
+      "AggregateMetricOp": {
+        "type": "string",
+        "description": "Aggregation metric function.",
+        "enum": [
+          "count",
+          "sum",
+          "avg",
+          "min",
+          "max"
+        ]
+      },
+      "AggregateSort": {
+        "type": "object",
+        "description": "Sort clause for aggregated rows (`by` matches a metric alias or `\"group\"`).",
+        "required": [
+          "by"
+        ],
+        "properties": {
+          "by": {
+            "type": "string"
+          },
+          "dir": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AggregateSortDir"
+              }
+            ]
+          }
+        }
+      },
+      "AggregateSortDir": {
+        "type": "string",
+        "description": "Sort direction for aggregated rows.",
+        "enum": [
+          "asc",
+          "desc"
+        ]
+      },
+      "AggregateTimeBucket": {
+        "type": "string",
+        "description": "Time bucketing granularity for date/timestamp `group_by` columns.",
+        "enum": [
+          "day",
+          "week",
+          "month"
+        ]
+      },
       "ApiTokenSummary": {
         "type": "object",
         "description": "Public metadata for a scoped personal API token (never exposes the raw secret or hash).",
@@ -17580,6 +18249,41 @@
           }
         }
       },
+      "BuiltinWidgetSource": {
+        "type": "object",
+        "description": "Builtin zero-business primitive metadata entry in `GET /api/v1/canvases/sources`.",
+        "required": [
+          "id",
+          "primitive",
+          "title",
+          "description",
+          "supported_sizes",
+          "default_size"
+        ],
+        "properties": {
+          "default_size": {
+            "$ref": "#/components/schemas/WidgetSize"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "primitive": {
+            "$ref": "#/components/schemas/WidgetPrimitive"
+          },
+          "supported_sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WidgetSize"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "BulkImportRecordsRequest": {
         "type": "object",
         "description": "Request payload for atomic bulk record import (up to 500 rows per batch).",
@@ -17868,6 +18572,185 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CanvasLayout": {
+        "type": "object",
+        "description": "Top-level layout JSON document stored inside `widget_canvases.layout_json`.",
+        "required": [
+          "schema_version",
+          "columns"
+        ],
+        "properties": {
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "widgets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanvasWidget"
+            }
+          }
+        }
+      },
+      "CanvasScopeType": {
+        "type": "string",
+        "description": "Scope type of a persisted widget canvas (`home` desktop or `table_view` dashboard).",
+        "enum": [
+          "home",
+          "table_view"
+        ]
+      },
+      "CanvasSourcesResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/canvases/sources?space_id=...`.",
+        "required": [
+          "builtins",
+          "plugins",
+          "tables"
+        ],
+        "properties": {
+          "builtins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinWidgetSource"
+            }
+          },
+          "plugins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginWidgetSource"
+            }
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TableWidgetSource"
+            }
+          }
+        }
+      },
+      "CanvasSummary": {
+        "type": "object",
+        "description": "Summary representation of a canvas returned in `GET /api/v1/canvases`.",
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "scope_type",
+          "slug",
+          "title",
+          "revision",
+          "is_personal_override",
+          "can_undo",
+          "layout",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "can_undo": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_personal_override": {
+            "type": "boolean"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/CanvasLayout"
+          },
+          "org_id": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "owner_user_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "scope_type": {
+            "$ref": "#/components/schemas/CanvasScopeType"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "table_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TableId"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CanvasWidget": {
+        "type": "object",
+        "description": "Single widget instance placed on a 4-column Bento canvas.",
+        "required": [
+          "id",
+          "provider",
+          "widget_type",
+          "size",
+          "title"
+        ],
+        "properties": {
+          "appearance": {
+            "$ref": "#/components/schemas/WidgetAppearance"
+          },
+          "config": {},
+          "id": {
+            "type": "string"
+          },
+          "pos": {
+            "$ref": "#/components/schemas/WidgetPosition"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "size": {
+            "$ref": "#/components/schemas/WidgetSize"
+          },
+          "spec": {},
+          "title": {
+            "type": "string"
+          },
+          "widget_type": {
+            "type": "string"
           }
         }
       },
@@ -21749,6 +22632,21 @@
           }
         }
       },
+      "ListCanvasesResponse": {
+        "type": "object",
+        "description": "List response returned by `GET /api/v1/canvases`.",
+        "required": [
+          "canvases"
+        ],
+        "properties": {
+          "canvases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CanvasSummary"
+            }
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "description": "Credentials submitted to `POST /api/v1/auth/login`.",
@@ -21895,6 +22793,12 @@
           },
           "version": {
             "type": "string"
+          },
+          "widgets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginWidgetDecl"
+            }
           }
         }
       },
@@ -23920,6 +24824,140 @@
           }
         }
       },
+      "PluginWidgetDecl": {
+        "type": "object",
+        "description": "Declarative home widget contribution advertised by a plugin manifest (ADR-0004 §6).",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "config_schema": {},
+          "data_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_size": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "quick_actions": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginWidgetQuickActions"
+              }
+            ]
+          },
+          "render_mode": {
+            "type": "string"
+          },
+          "supported_sizes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PluginWidgetQuickActions": {
+        "type": "object",
+        "description": "Optional quick actions advertised on a plugin's home widget chrome (ADR-0004 §6).",
+        "properties": {
+          "create_command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "open_route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PluginWidgetSource": {
+        "type": "object",
+        "description": "Plugin-contributed widget metadata entry in `GET /api/v1/canvases/sources`.",
+        "required": [
+          "plugin_id",
+          "widget_type",
+          "primitive",
+          "title",
+          "description",
+          "supported_sizes",
+          "default_size",
+          "enabled"
+        ],
+        "properties": {
+          "default_size": {
+            "$ref": "#/components/schemas/WidgetSize"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "primitive": {
+            "$ref": "#/components/schemas/WidgetPrimitive"
+          },
+          "quick_actions": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginWidgetQuickActions"
+              }
+            ]
+          },
+          "supported_sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WidgetSize"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "widget_type": {
+            "type": "string"
+          }
+        }
+      },
       "PostBotThreadMessageRequest": {
         "type": "object",
         "description": "Request to post a user message into a bot thread (triggering `@mention`/`@all` routing).",
@@ -24805,6 +25843,84 @@
             "type": "string"
           }
         }
+      },
+      "ResolveCanvasRequest": {
+        "type": "object",
+        "description": "Optional request body for `POST /api/v1/canvases/{canvas_id}/resolve`.",
+        "properties": {
+          "layout": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CanvasLayout"
+              }
+            ]
+          }
+        }
+      },
+      "ResolveCanvasResponse": {
+        "type": "object",
+        "description": "Batch resolution response returned by `POST /api/v1/canvases/{canvas_id}/resolve`.",
+        "required": [
+          "canvas_id",
+          "revision",
+          "widgets"
+        ],
+        "properties": {
+          "canvas_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "widgets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResolvedWidget"
+            }
+          }
+        }
+      },
+      "ResolvedWidget": {
+        "type": "object",
+        "description": "Single resolved widget payload inside [`ResolveCanvasResponse`].",
+        "required": [
+          "widget_id",
+          "status",
+          "title"
+        ],
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "spec": {},
+          "status": {
+            "$ref": "#/components/schemas/ResolvedWidgetStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ResolvedWidgetStatus": {
+        "type": "string",
+        "description": "Per-widget resolution status isolating permission, plugin disablement, and runtime errors.",
+        "enum": [
+          "ok",
+          "locked",
+          "unavailable",
+          "error"
+        ]
       },
       "ResourceQuotaSpec": {
         "type": "object",
@@ -25968,6 +27084,93 @@
           }
         }
       },
+      "TableAggregateRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/tables/{id}/aggregate`.",
+        "properties": {
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AggregateFilter"
+            }
+          },
+          "group_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AggregateGroupBy"
+              }
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AggregateMetric"
+            }
+          },
+          "sort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AggregateSort"
+              }
+            ]
+          }
+        }
+      },
+      "TableAggregateResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/tables/{id}/aggregate`.",
+        "required": [
+          "table_id",
+          "rows",
+          "total_groups"
+        ],
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TableAggregateRow"
+            }
+          },
+          "table_id": {
+            "$ref": "#/components/schemas/TableId"
+          },
+          "total_groups": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "TableAggregateRow": {
+        "type": "object",
+        "description": "Single aggregated group row.",
+        "required": [
+          "group",
+          "metrics"
+        ],
+        "properties": {
+          "group": {},
+          "metrics": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "TableDetail": {
         "type": "object",
         "description": "Full structured table metadata paired with its ordered field schema.",
@@ -25984,6 +27187,26 @@
           },
           "table": {
             "$ref": "#/components/schemas/TableSummary"
+          }
+        }
+      },
+      "TableFieldSource": {
+        "type": "object",
+        "description": "Lightweight field descriptor for a table source in `GET /api/v1/canvases/sources`.",
+        "required": [
+          "key",
+          "name",
+          "field_type"
+        ],
+        "properties": {
+          "field_type": {
+            "$ref": "#/components/schemas/FieldType"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -26274,6 +27497,33 @@
           "calendar",
           "gallery"
         ]
+      },
+      "TableWidgetSource": {
+        "type": "object",
+        "description": "Table data source entry in `GET /api/v1/canvases/sources`.",
+        "required": [
+          "table_id",
+          "name",
+          "slug",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TableFieldSource"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "table_id": {
+            "$ref": "#/components/schemas/TableId"
+          }
+        }
       },
       "TaskId": {
         "type": "string",
@@ -26574,14 +27824,15 @@
       },
       "UiSlot": {
         "type": "string",
-        "description": "Six controlled frontend UI mount slots defined by ADR-0002 §5.",
+        "description": "Seven controlled frontend UI mount slots defined by ADR-0002 §5 and ADR-0004 §6.",
         "enum": [
           "context_action",
           "file_renderer",
           "table_view",
           "chat_artifact",
           "inspector",
-          "standalone_page"
+          "standalone_page",
+          "home_widget"
         ]
       },
       "UnifiedExtensionCatalogResponse": {
@@ -26665,7 +27916,14 @@
             "items": {
               "type": "string"
             },
-            "description": "Controlled UI mount slots: `context_action | file_renderer | table_view | chat_artifact | inspector | standalone_page`."
+            "description": "Controlled UI mount slots: `context_action | file_renderer | table_view | chat_artifact | inspector | standalone_page | home_widget`."
+          },
+          "widgets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginWidgetDecl"
+            },
+            "description": "Optional home widget declarations contributed by this extension (ADR-0004)."
           }
         }
       },
@@ -26891,6 +28149,37 @@
             ]
           },
           "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateCanvasRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/canvases/{canvas_id}`.",
+        "required": [
+          "layout"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/CanvasLayout"
+          },
+          "publish_space_default": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "title": {
             "type": [
               "string",
               "null"
@@ -28283,6 +29572,95 @@
             "$ref": "#/components/schemas/UserSummary"
           }
         }
+      },
+      "WidgetAccent": {
+        "type": "string",
+        "description": "Controlled card accent token (ADR-0004 §3.3).",
+        "enum": [
+          "neutral",
+          "brand",
+          "warning"
+        ]
+      },
+      "WidgetAppearance": {
+        "type": "object",
+        "description": "Controlled appearance tokens for a widget card.",
+        "properties": {
+          "accent": {
+            "$ref": "#/components/schemas/WidgetAccent"
+          },
+          "density": {
+            "$ref": "#/components/schemas/WidgetDensity"
+          },
+          "surface": {
+            "$ref": "#/components/schemas/WidgetSurface"
+          }
+        }
+      },
+      "WidgetDensity": {
+        "type": "string",
+        "description": "Controlled card density token (ADR-0004 §3.3).",
+        "enum": [
+          "comfortable",
+          "compact"
+        ]
+      },
+      "WidgetPosition": {
+        "type": "object",
+        "description": "Discrete 4-column grid coordinates for a widget card.",
+        "required": [
+          "col",
+          "row"
+        ],
+        "properties": {
+          "col": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "row": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "WidgetPrimitive": {
+        "type": "string",
+        "description": "Standard zero-business widget primitive (ADR-0004 §4).",
+        "enum": [
+          "stat",
+          "stat_grid",
+          "countdown",
+          "progress",
+          "chart",
+          "calendar",
+          "list",
+          "checklist",
+          "actions",
+          "markdown",
+          "split",
+          "tabs"
+        ]
+      },
+      "WidgetSize": {
+        "type": "string",
+        "description": "Discrete Bento grid cell size on the 4-column desktop grid.",
+        "enum": [
+          "1x1",
+          "2x1",
+          "1x2",
+          "2x2",
+          "4x1"
+        ]
+      },
+      "WidgetSurface": {
+        "type": "string",
+        "description": "Controlled card surface token (ADR-0004 §3.3).",
+        "enum": [
+          "default",
+          "inverted"
+        ]
       },
       "WireChannelAck": {
         "type": "object",

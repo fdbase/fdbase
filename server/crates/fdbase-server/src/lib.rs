@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod bot_executor;
 pub mod bot_trigger_scheduler;
+pub mod canvas_service;
 pub mod compat_state;
 pub mod error;
 pub mod middleware;
@@ -322,6 +323,10 @@ pub fn build_router(state: AppState) -> Router {
             patch(routes::tables::update_record).delete(routes::tables::delete_record),
         )
         .route(
+            "/api/v1/tables/{id}/aggregate",
+            post(routes::tables::aggregate_table),
+        )
+        .route(
             "/api/v1/tables/{id}/export.csv",
             get(routes::tables::export_csv),
         )
@@ -332,6 +337,28 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/tables/{id}/records/{record_id}/markdown",
             get(routes::tables_projection::export_record_markdown),
+        )
+        // Composable Widget Canvases (ADR-0004 Phase 1)
+        .route("/api/v1/canvases", get(routes::canvases::list_canvases))
+        .route(
+            "/api/v1/canvases/sources",
+            get(routes::canvases::list_canvas_sources),
+        )
+        .route(
+            "/api/v1/canvases/{canvas_id}",
+            get(routes::canvases::get_canvas).put(routes::canvases::update_canvas),
+        )
+        .route(
+            "/api/v1/canvases/{canvas_id}/undo",
+            post(routes::canvases::undo_canvas),
+        )
+        .route(
+            "/api/v1/canvases/{canvas_id}/reset",
+            post(routes::canvases::reset_canvas),
+        )
+        .route(
+            "/api/v1/canvases/{canvas_id}/resolve",
+            post(routes::canvases::resolve_canvas),
         )
         // Team Calendar & RFC 5545 ICS
         .route(

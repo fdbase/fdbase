@@ -28,6 +28,13 @@ use fdbase_proto::dto::calendar::{
     CreateCalendarEventRequest, CreateCalendarRequest, FreeBusyResponse, ImportIcsRequest,
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
+use fdbase_proto::dto::canvases::{
+    BuiltinWidgetSource, CanvasLayout, CanvasScopeType, CanvasSourcesResponse, CanvasSummary,
+    CanvasWidget, ListCanvasesResponse, PluginWidgetSource, ResolveCanvasRequest,
+    ResolveCanvasResponse, ResolvedWidget, ResolvedWidgetStatus, TableFieldSource,
+    TableWidgetSource, UpdateCanvasRequest, WidgetAccent, WidgetAppearance, WidgetDensity,
+    WidgetPosition, WidgetPrimitive, WidgetSize, WidgetSurface,
+};
 use fdbase_proto::dto::channels::{
     ChannelBindingSummary, ChannelImCardCallbackRequest, ChannelImCardCallbackResponse,
     ChannelImCardSummary, CreateChannelBindingRequest, SendChannelImCardRequest,
@@ -57,7 +64,10 @@ use fdbase_proto::dto::ext::{
     GlobalSearchHit, GlobalSearchResponse, ToolDescriptor, ToolExecutionOutput, ToolInvocation,
     ToolRiskLevel,
 };
-use fdbase_proto::dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
+use fdbase_proto::dto::ext_catalog::{
+    PluginWidgetDecl, PluginWidgetQuickActions, UnifiedExtensionCatalogResponse,
+    UnifiedExtensionEntry,
+};
 use fdbase_proto::dto::gateway::{
     CreateProviderRequest, ModelUsageBreakdown, ProviderSummary, ProviderTestResponse,
     UpdateProviderRequest, UsageSummary,
@@ -123,10 +133,13 @@ use fdbase_proto::dto::spaces::{
     UpsertSpaceMemberRequest,
 };
 use fdbase_proto::dto::tables::{
-    BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
-    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
-    TableDetail, TableFieldView, TableObsidianExportResponse, TableRecordView, TableSummary,
-    TableViewConfig, TableViewKind, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    AggregateFilter, AggregateFilterOp, AggregateGroupBy, AggregateMetric, AggregateMetricOp,
+    AggregateSort, AggregateSortDir, AggregateTimeBucket, BulkImportRecordsRequest,
+    BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest, CreateTableRequest,
+    QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection, TableAggregateRequest,
+    TableAggregateResponse, TableAggregateRow, TableDetail, TableFieldView,
+    TableObsidianExportResponse, TableRecordView, TableSummary, TableViewConfig, TableViewKind,
+    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
 use fdbase_proto::dto::updater::{TriggerUpdateRequest, UpdateCheckResponse, UpdateJobSummary};
 use fdbase_proto::dto::workflows::{
@@ -164,7 +177,7 @@ use crate::routes::kb::UploadKbFileRequest;
 use crate::routes::meetings::UploadMeetingAudioRequest;
 use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::{
-    approvals, audit, auth, bot_triggers, bots, calendar, channels, chat, collab, compat,
+    approvals, audit, auth, bot_triggers, bots, calendar, canvases, channels, chat, collab, compat,
     connectors, devstudio, events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp,
     meetings, memory, oidc, ontology, plugins, projects, refinery, settings, setup, shares, skills,
     spaces, system, tables, tables_projection, updater, wire, workflows,
@@ -322,9 +335,17 @@ impl Modify for BearerSecurityAddon {
         tables::update_record,
         tables::delete_record,
         tables::bulk_import_records,
+        tables::aggregate_table,
         tables::export_csv,
         tables_projection::export_obsidian_markdown,
         tables_projection::export_record_markdown,
+        canvases::list_canvases,
+        canvases::list_canvas_sources,
+        canvases::get_canvas,
+        canvases::update_canvas,
+        canvases::undo_canvas,
+        canvases::reset_canvas,
+        canvases::resolve_canvas,
         calendar::list_calendars,
         calendar::create_calendar,
         calendar::update_calendar,
@@ -628,6 +649,40 @@ impl Modify for BearerSecurityAddon {
         QueryRecordsResponse,
         BulkImportRecordsRequest,
         BulkImportRecordsResponse,
+        AggregateFilterOp,
+        AggregateFilter,
+        AggregateTimeBucket,
+        AggregateGroupBy,
+        AggregateMetricOp,
+        AggregateMetric,
+        AggregateSortDir,
+        AggregateSort,
+        TableAggregateRequest,
+        TableAggregateRow,
+        TableAggregateResponse,
+        // Composable Widget Canvases
+        CanvasScopeType,
+        WidgetSize,
+        WidgetSurface,
+        WidgetAccent,
+        WidgetDensity,
+        WidgetAppearance,
+        WidgetPosition,
+        WidgetPrimitive,
+        CanvasWidget,
+        CanvasLayout,
+        CanvasSummary,
+        ListCanvasesResponse,
+        UpdateCanvasRequest,
+        BuiltinWidgetSource,
+        PluginWidgetSource,
+        TableFieldSource,
+        TableWidgetSource,
+        CanvasSourcesResponse,
+        ResolveCanvasRequest,
+        ResolvedWidgetStatus,
+        ResolvedWidget,
+        ResolveCanvasResponse,
         // Team Calendar & ICS
         CalendarSummary,
         CreateCalendarRequest,
@@ -803,6 +858,8 @@ impl Modify for BearerSecurityAddon {
         PluginCapabilitySlot,
         UiSlot,
         NetworkPolicy,
+        PluginWidgetQuickActions,
+        PluginWidgetDecl,
         UnifiedExtensionEntry,
         UnifiedExtensionCatalogResponse,
         RuntimeTier,

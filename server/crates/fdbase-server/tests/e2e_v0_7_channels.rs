@@ -128,6 +128,7 @@ fn build_channel_router_manifest(slug: &str) -> ManifestV2 {
         driver: None,
         capability_slots: Vec::new(),
         ui_slots: Vec::new(),
+        widgets: Vec::new(),
     }
 }
 

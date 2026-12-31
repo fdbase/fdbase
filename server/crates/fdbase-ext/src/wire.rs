@@ -872,6 +872,7 @@ mod tests {
             driver: None,
             capability_slots: Vec::new(),
             ui_slots: Vec::new(),
+            widgets: Vec::new(),
         }
     }
 

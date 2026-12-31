@@ -3,17 +3,25 @@
 //! `fdbase-mod-tables` depends strictly on `fdbase-proto` and `fdbase-platform` — never on
 //! `fdbase-mod-kb`, `fdbase-mod-chat`, or `fdbase-core`.
 
+pub mod aggregate;
 mod domain;
 pub mod projection;
 mod repo;
 pub mod service;
 
+pub use aggregate::{
+    DEFAULT_AGGREGATE_LIMIT, MAX_AGGREGATE_LIMIT, ValidatedAggregateQuery,
+    validate_aggregate_request,
+};
 pub use domain::{MAX_BULK_IMPORT_ROWS, escape_csv_cell, render_csv, validate_record_data};
 pub use fdbase_proto::dto::tables::{
-    BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
-    CreateTableRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
-    TableDetail, TableFieldView, TableObsidianExportResponse, TableRecordView, TableSummary,
-    TableViewConfig, TableViewKind, UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    AggregateFilter, AggregateFilterOp, AggregateGroupBy, AggregateMetric, AggregateMetricOp,
+    AggregateSort, AggregateSortDir, AggregateTimeBucket, BulkImportRecordsRequest,
+    BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest, CreateTableRequest,
+    QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection, TableAggregateRequest,
+    TableAggregateResponse, TableAggregateRow, TableDetail, TableFieldView,
+    TableObsidianExportResponse, TableRecordView, TableSummary, TableViewConfig, TableViewKind,
+    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
 };
 pub use projection::{parse_record_obsidian_markdown, render_record_obsidian_markdown};
 pub use service::TablesService;

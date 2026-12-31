@@ -117,6 +117,7 @@ pub async fn list_extension_catalog(
             driver: "mcp".to_string(),
             capabilities: vec!["tools".to_string(), "memory".to_string()],
             ui_slots: Vec::new(),
+            widgets: Vec::new(),
             enabled: srv.enabled,
             status: if srv.enabled {
                 "connected".to_string()
@@ -155,6 +156,7 @@ pub async fn list_extension_catalog(
             driver: "skill".to_string(),
             capabilities: vec!["agent".to_string(), "memory".to_string()],
             ui_slots: Vec::new(),
+            widgets: Vec::new(),
             enabled: skill.enabled,
             status: if skill.enabled {
                 "active".to_string()
@@ -240,6 +242,7 @@ fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
         driver: "builtin".to_string(),
         capabilities: capabilities.into_iter().map(str::to_string).collect(),
         ui_slots: ui_slots.into_iter().map(str::to_string).collect(),
+        widgets: Vec::new(),
         enabled: plugin.enabled,
         status: if plugin.enabled {
             "active".to_string()
@@ -303,6 +306,7 @@ fn map_wire_plugin(info: WirePluginInfo, manifest: Option<&ManifestV2>) -> Unifi
         driver,
         capabilities,
         ui_slots,
+        widgets: manifest.map(|m| m.widgets.clone()).unwrap_or_default(),
         enabled: true,
         status: if info.healthy {
             "connected".to_string()
@@ -348,6 +352,7 @@ fn default_agent_and_harness_entries() -> Vec<UnifiedExtensionEntry> {
             driver: "builtin".to_string(),
             capabilities: vec!["agent".to_string(), "tools".to_string()],
             ui_slots: vec!["chat_artifact".to_string()],
+            widgets: Vec::new(),
             enabled: true,
             status: "active".to_string(),
             source: "core".to_string(),
@@ -361,6 +366,7 @@ fn default_agent_and_harness_entries() -> Vec<UnifiedExtensionEntry> {
             driver: "harness".to_string(),
             capabilities: vec!["agent".to_string(), "tools".to_string()],
             ui_slots: vec!["chat_artifact".to_string(), "inspector".to_string()],
+            widgets: Vec::new(),
             enabled: true,
             status: "available".to_string(),
             source: "harness".to_string(),
@@ -374,6 +380,7 @@ fn default_agent_and_harness_entries() -> Vec<UnifiedExtensionEntry> {
             driver: "harness".to_string(),
             capabilities: vec!["agent".to_string(), "tools".to_string()],
             ui_slots: vec!["chat_artifact".to_string(), "inspector".to_string()],
+            widgets: Vec::new(),
             enabled: true,
             status: "available".to_string(),
             source: "harness".to_string(),
@@ -387,6 +394,7 @@ fn default_agent_and_harness_entries() -> Vec<UnifiedExtensionEntry> {
             driver: "harness".to_string(),
             capabilities: vec!["agent".to_string(), "tools".to_string()],
             ui_slots: vec!["chat_artifact".to_string(), "inspector".to_string()],
+            widgets: Vec::new(),
             enabled: true,
             status: "available".to_string(),
             source: "harness".to_string(),
@@ -401,6 +409,7 @@ fn default_agent_and_harness_entries() -> Vec<UnifiedExtensionEntry> {
             driver: "harness".to_string(),
             capabilities: vec!["agent".to_string(), "tools".to_string()],
             ui_slots: vec!["chat_artifact".to_string(), "inspector".to_string()],
+            widgets: Vec::new(),
             enabled: true,
             status: "available".to_string(),
             source: "harness".to_string(),
