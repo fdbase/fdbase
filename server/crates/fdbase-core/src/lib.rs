@@ -101,6 +101,8 @@ mod tests {
         SpaceRole, UserStatus,
     };
     use serde_json::json;
+    use std::sync::OnceLock;
+    use tokio::sync::Mutex as AsyncMutex;
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
     use uuid::Uuid;
@@ -108,9 +110,15 @@ mod tests {
     use super::*;
     use crate::gateway::ChatMessage;
 
+    pub(crate) fn pg_test_lock() -> &'static AsyncMutex<()> {
+        static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| AsyncMutex::new(()))
+    }
+
     #[tokio::test]
     async fn pg17_core_services_full_lifecycle_when_database_url_set()
     -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = pg_test_lock().lock().await;
         let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
             return Ok(());
         };
@@ -122,119 +130,105 @@ mod tests {
         let vault = MasterVault::from_bytes([0x5a; MASTER_KEY_LEN]);
         let core = CoreServices::new(db.clone(), vault)?;
 
-        // 1. Setup flow (handles both clean DB and pre-initialized DB gracefully).
+        // 1. Setup flow (atomically handles both clean DB and pre-initialized DB without TOCTOU).
         let unique = Uuid::new_v4().simple().to_string();
         let owner_email = format!("owner-{unique}@fdbase.local");
         let owner_pass = "SuperSecurePass123!";
 
-        let pre_status = core.setup.status().await?;
-        let (org_id, default_space_id, setup_token) = if !pre_status.initialized {
-            let init = core
-                .setup
-                .initialize(
-                    SetupInitRequest {
-                        site_name: "FDBase Test Instance".to_string(),
-                        admin_email: owner_email.clone(),
-                        admin_display_name: "Test Owner".to_string(),
-                        admin_password: owner_pass.to_string(),
-                        default_space_name: "General".to_string(),
-                    },
-                    Some("fdbase-test-agent"),
-                    Some("127.0.0.1"),
+        let (org_id, default_space_id, setup_token, initialized_here) = match core
+            .setup
+            .initialize(
+                SetupInitRequest {
+                    site_name: "FDBase Test Instance".to_string(),
+                    admin_email: owner_email.clone(),
+                    admin_display_name: "Test Owner".to_string(),
+                    admin_password: owner_pass.to_string(),
+                    default_space_name: "General".to_string(),
+                },
+                Some("fdbase-test-agent"),
+                Some("127.0.0.1"),
+            )
+            .await
+        {
+            Ok(init) => {
+                // Second setup must fail with Conflict.
+                let dup = core
+                    .setup
+                    .initialize(
+                        SetupInitRequest {
+                            site_name: "Duplicate".to_string(),
+                            admin_email: format!("dup-{unique}@fdbase.local"),
+                            admin_display_name: "Dup".to_string(),
+                            admin_password: owner_pass.to_string(),
+                            default_space_name: "General".to_string(),
+                        },
+                        None,
+                        None,
+                    )
+                    .await;
+                assert!(matches!(dup, Err(AppError::Conflict(_))));
+
+                let post_status = core.setup.status().await?;
+                assert!(post_status.initialized);
+                assert_eq!(
+                    post_status.site_name.as_deref(),
+                    Some("FDBase Test Instance")
+                );
+                (init.org.id, init.default_space.id, init.token, true)
+            }
+            Err(AppError::Conflict(_)) => {
+                // DB already initialized: seed an isolated org for lifecycle assertions.
+                let org_id = fdbase_proto::OrgId::new();
+                let user_id = fdbase_proto::UserId::new();
+                let space_id = fdbase_proto::SpaceId::new();
+                let pw_hash = AuthService::hash_password(owner_pass)?;
+
+                sqlx::query("INSERT INTO orgs (id, slug, name) VALUES ($1, $2, $3)")
+                    .bind(org_id.as_uuid())
+                    .bind(format!("test-org-{unique}"))
+                    .bind("FDBase Test Instance")
+                    .execute(db.pool())
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO users (id, org_id, email, display_name, password_hash, role, status) VALUES ($1, $2, $3, $4, $5, 'owner', 'active')",
                 )
-                .await?;
-
-            // Second setup must fail with Conflict.
-            let dup = core
-                .setup
-                .initialize(
-                    SetupInitRequest {
-                        site_name: "Duplicate".to_string(),
-                        admin_email: format!("dup-{unique}@fdbase.local"),
-                        admin_display_name: "Dup".to_string(),
-                        admin_password: owner_pass.to_string(),
-                        default_space_name: "General".to_string(),
-                    },
-                    None,
-                    None,
-                )
-                .await;
-            assert!(matches!(dup, Err(AppError::Conflict(_))));
-
-            let post_status = core.setup.status().await?;
-            assert!(post_status.initialized);
-            assert_eq!(
-                post_status.site_name.as_deref(),
-                Some("FDBase Test Instance")
-            );
-            (init.org.id, init.default_space.id, init.token)
-        } else {
-            // DB already initialized: verify setup refuses with Conflict, then seed isolated org.
-            let dup = core
-                .setup
-                .initialize(
-                    SetupInitRequest {
-                        site_name: "Duplicate".to_string(),
-                        admin_email: format!("dup-{unique}@fdbase.local"),
-                        admin_display_name: "Dup".to_string(),
-                        admin_password: owner_pass.to_string(),
-                        default_space_name: "General".to_string(),
-                    },
-                    None,
-                    None,
-                )
-                .await;
-            assert!(matches!(dup, Err(AppError::Conflict(_))));
-
-            let org_id = fdbase_proto::OrgId::new();
-            let user_id = fdbase_proto::UserId::new();
-            let space_id = fdbase_proto::SpaceId::new();
-            let pw_hash = AuthService::hash_password(owner_pass)?;
-
-            sqlx::query("INSERT INTO orgs (id, slug, name) VALUES ($1, $2, $3)")
+                .bind(user_id.as_uuid())
                 .bind(org_id.as_uuid())
-                .bind(format!("test-org-{unique}"))
-                .bind("FDBase Test Instance")
+                .bind(&owner_email)
+                .bind("Test Owner")
+                .bind(&pw_hash)
                 .execute(db.pool())
                 .await?;
-            sqlx::query(
-                "INSERT INTO users (id, org_id, email, display_name, password_hash, role, status) VALUES ($1, $2, $3, $4, $5, 'owner', 'active')",
-            )
-            .bind(user_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .bind(&owner_email)
-            .bind("Test Owner")
-            .bind(&pw_hash)
-            .execute(db.pool())
-            .await?;
-            sqlx::query(
-                "INSERT INTO spaces (id, org_id, slug, name, is_default, created_by) VALUES ($1, $2, 'general', 'General', TRUE, $3)",
-            )
-            .bind(space_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .bind(user_id.as_uuid())
-            .execute(db.pool())
-            .await?;
-            sqlx::query(
-                "INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'admin')",
-            )
-            .bind(space_id.as_uuid())
-            .bind(user_id.as_uuid())
-            .execute(db.pool())
-            .await?;
-
-            let login_resp = core
-                .auth
-                .login(
-                    LoginRequest {
-                        email: owner_email.clone(),
-                        password: owner_pass.to_string(),
-                    },
-                    Some("fdbase-test-agent"),
-                    Some("127.0.0.1"),
+                sqlx::query(
+                    "INSERT INTO spaces (id, org_id, slug, name, is_default, created_by) VALUES ($1, $2, 'general', 'General', TRUE, $3)",
                 )
+                .bind(space_id.as_uuid())
+                .bind(org_id.as_uuid())
+                .bind(user_id.as_uuid())
+            .execute(db.pool())
+            .await?;
+                sqlx::query(
+                    "INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'admin')",
+                )
+                .bind(space_id.as_uuid())
+                .bind(user_id.as_uuid())
+                .execute(db.pool())
                 .await?;
-            (org_id, space_id, login_resp.token)
+
+                let login_resp = core
+                    .auth
+                    .login(
+                        LoginRequest {
+                            email: owner_email.clone(),
+                            password: owner_pass.to_string(),
+                        },
+                        Some("fdbase-test-agent"),
+                        Some("127.0.0.1"),
+                    )
+                    .await?;
+                (org_id, space_id, login_resp.token, false)
+            }
+            Err(other) => return Err(other.into()),
         };
 
         // 2. Auth: authenticate_token -> login -> logout -> revoked token rejected.
@@ -569,7 +563,7 @@ mod tests {
             .bind(format!("org:{org_id}:settings"))
             .execute(db.pool())
             .await?;
-        if !pre_status.initialized {
+        if initialized_here {
             sqlx::query("DELETE FROM system_settings WHERE key = 'site_name'")
                 .execute(db.pool())
                 .await?;

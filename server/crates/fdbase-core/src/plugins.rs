@@ -550,6 +550,7 @@ mod tests {
     #[tokio::test]
     async fn pg17_plugin_states_org_cascade_space_override_and_rbac()
     -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = crate::tests::pg_test_lock().lock().await;
         let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
             return Ok(());
         };
