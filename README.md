@@ -32,7 +32,7 @@
 
 </div>
 
-FDBase ships a single ~19 MiB static Rust binary (`fdbased`) with an embedded Web UI, **15 toggleable Core Plugins**, **20 built-in Agent Tools**, and **PostgreSQL 17** as its sole state store—zero Redis, message brokers, or external search clusters required.
+**FDBase** (*Forward-Deployed Base*) is built to deploy real AI workflows directly where work happens—from a solo laptop to an entire organization—and to serve as the standard composable base for **Forward Deployed Engineers (FDEs)** delivering vertical AI solutions. It ships a single ~19 MiB static Rust binary (`fdbased`) with an embedded Web UI, **15 toggleable Core Plugins**, **20 built-in Agent Tools**, and **PostgreSQL 17** as its sole state store—zero Redis, message brokers, or external search clusters required.
 
 ---
 
