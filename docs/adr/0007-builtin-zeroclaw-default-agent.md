@@ -97,7 +97,15 @@ flowchart TB
 3. **Slice 3（服务端 `core.chat` & `core.bots` 全面接管）**：接入 `fdbase-mod-chat` 默认引擎（保留 `react` 回退开关），升级 `bot_executor.rs` 接通多步工具与 Bot×Plugin RBAC，对齐前后端引擎名口径，跑通全量 `make fast` 与 `e2e_v0_8_bots` 回归。
 4. **Slice 4（本地 `apps/NSH` & `fdbase-node` 复用）**：在 `edge-core` 接入同一 `fdbase-agent-zeroclaw` 内核并挂接 `cap-std` 文件/Diff/受控 Shell 工具，作为桌面端零外部 CLI 依赖的默认本地 Coding Agent，保持 L1/L2 外部 Harness 自由切换。
 
-## 5. 明确非目标与护栏（Non-Goals）
+## 5. 上游增量同步与维护机制
+
+为保证收编精简后仍可低成本持续吸收上游 `zeroclaw-labs/zeroclaw` 的有效修复（尤其是新模型异形 Tool Call 解析、上下文压缩与死循环自愈），仓内配套维护标准化同步手册：[server/crates/fdbase-agent-zeroclaw/UPSTREAM_SYNC.md](../../server/crates/fdbase-agent-zeroclaw/UPSTREAM_SYNC.md)，固化：
+
+- 基线 Commit 追踪（同步记录于 `UPSTREAM_SYNC.md` 与 `NOTICE`）；
+- `src/upstream/**` 与上游 8 组核心路径的精确映射表（用单条 `git log/diff` 过滤掉上游 30+ 无关 crate）；
+- 五步同步 SOP、零 SQLite / 零 `aws-lc-rs` / ADR-0006 缓存冻结一票否决检查表与验收命令。
+
+## 6. 明确非目标与护栏（Non-Goals）
 
 1. **严禁引入任何 SQLite 编译或运行依赖**：`rusqlite`、`libsqlite3-sys` 与磁盘 `.db` 文件零容忍，PG17 始终为唯一持久化真源。
 2. **严禁在 `fdbased` 进程内开放宿主机 OS/Shell 工具**：云端进程内引擎只操作 FDBase 空间资产、MCP 与 Wasmtime 沙箱，绝不越界接触宿主机文件系统或进程执行。
