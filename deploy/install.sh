@@ -8,7 +8,7 @@
 #
 # Options:
 #   --base-url <url>   Release mirror base URL (default: https://releases.fdbase.com)
-#   --version <ver>    Release SemVer to install (default: 0.1.0)
+#   --version <ver>    Release SemVer to install (default: 1.0.0)
 #   --bin-dir <dir>    Target binary directory (default: /usr/local/bin as root, else ~/.local/bin)
 #   --no-service       Skip systemd / launchd reload after binary replacement
 #   -h, --help         Show this help message

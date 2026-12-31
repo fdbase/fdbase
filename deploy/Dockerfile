@@ -8,7 +8,7 @@ FROM node:22-slim AS web-builder
 WORKDIR /src/apps/web
 
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10 --activate
 
 COPY apps/web/package.json apps/web/pnpm-lock.yaml* ./
 RUN if [ -f pnpm-lock.yaml ]; then \

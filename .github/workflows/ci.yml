@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint-and-web:
@@ -37,8 +37,22 @@ jobs:
       - name: Repository lint
         run: node tools/repo-lint.mjs
 
+      - name: Deploy manifests check
+        run: bash scripts/sync-deploy-manifests.sh --check
+
+      - name: Version parity check
+        run: node tools/bump-version.mjs --check
+
       - name: Install web dependencies
         run: pnpm --dir apps/web install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('apps/web/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
 
       - name: Install Playwright Chromium for tooling tests
         run: pnpm --dir apps/web exec playwright install chromium
@@ -59,6 +73,20 @@ jobs:
     name: Server Rust Check & Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: fdbase
+          POSTGRES_PASSWORD: fdbase_dev
+          POSTGRES_DB: fdbase
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fdbase -d fdbase"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +102,7 @@ jobs:
         with:
           workspaces: |
             server -> target
+            plugins -> target
 
       - name: Rust format check
         working-directory: server
@@ -83,8 +112,15 @@ jobs:
         working-directory: server
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Build plugin binaries for sidecar E2E
+        run: cargo build --manifest-path plugins/Cargo.toml --workspace --bins
+
       - name: Rust tests
         working-directory: server
+        env:
+          DATABASE_URL: postgres://fdbase:fdbase_dev@127.0.0.1:5432/fdbase
+          REQUIRE_PG_TESTS: "1"
+          REQUIRE_SIDECAR_E2E: "1"
         run: cargo test --workspace
 
   plugins-check-and-test:

@@ -22,6 +22,9 @@ name: fdbase
 
 x-fdbased-common: &fdbased-common
   image: ${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}:${FDBASE_IMAGE_TAG:-1.0.0}
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
   user: "10001:10001"
   restart: unless-stopped
   security_opt:
@@ -94,9 +97,6 @@ services:
 
   fdbased:
     <<: *fdbased-common
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
@@ -122,6 +122,7 @@ services:
         condition: service_healthy
     environment:
       <<: *fdbased-env
+      FDBASE_BLOB_BACKEND: ${FDBASE_BLOB_BACKEND:-s3}
       FDBASE_NODE_ID: fdbased-a
     volumes:
       - fdbase_data:/var/lib/fdbase
@@ -137,6 +138,7 @@ services:
         condition: service_healthy
     environment:
       <<: *fdbased-env
+      FDBASE_BLOB_BACKEND: ${FDBASE_BLOB_BACKEND:-s3}
       FDBASE_NODE_ID: fdbased-b
     volumes:
       - fdbase_data:/var/lib/fdbase

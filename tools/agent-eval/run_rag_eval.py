@@ -36,11 +36,16 @@ REPO_ROOT = EVAL_DIR.parent.parent
 SERVER_DIR = REPO_ROOT / "server"
 DEFAULT_CASES_PATH = EVAL_DIR / "cases.json"
 
-PG_CONTAINER = os.environ.get("FDBASE_EVAL_PG_CONTAINER", "fdbase-dev-postgres-1")
-PG_USER = os.environ.get("FDBASE_EVAL_PG_USER", "fdbase")
-PG_PASSWORD = os.environ.get("FDBASE_EVAL_PG_PASSWORD", "fdbase_dev")
-PG_HOST = os.environ.get("FDBASE_EVAL_PG_HOST", "127.0.0.1")
-PG_PORT = os.environ.get("FDBASE_EVAL_PG_PORT", "5436")
+PG_USER = os.environ.get("FDBASE_EVAL_PG_USER") or os.environ.get("PGUSER") or "fdbase"
+PG_PASSWORD = (
+    os.environ.get("FDBASE_EVAL_PG_PASSWORD") or os.environ.get("PGPASSWORD") or "fdbase_dev"
+)
+PG_HOST = os.environ.get("FDBASE_EVAL_PG_HOST") or os.environ.get("PGHOST") or "127.0.0.1"
+PG_PORT = os.environ.get("FDBASE_EVAL_PG_PORT") or os.environ.get("PGPORT") or "5436"
+
+PSQL_PROBE_TIMEOUT_SEC = 5
+PSQL_EXEC_TIMEOUT_SEC = 15
+_PSQL_BACKEND: tuple[str, str | None] | None = None
 
 REQUIRED_CATEGORIES = (
     "bilingual_citation",
@@ -597,12 +602,37 @@ def _find_free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _run_psql(db_name: str, sql: str) -> str:
+def _build_db_url(db_name: str) -> str:
+    base_url = os.environ.get("DATABASE_URL", "").strip()
+    if base_url:
+        parsed = urllib.parse.urlparse(base_url)
+        return urllib.parse.urlunparse(parsed._replace(path=f"/{db_name}"))
+    return f"postgres://{PG_USER}:{PG_PASSWORD}@{PG_HOST}:{PG_PORT}/{db_name}"
+
+
+def _local_psql_cmd_and_env(db_name: str, sql: str) -> tuple[list[str], dict[str, str]]:
+    env = os.environ.copy()
+    env.setdefault("PGCONNECT_TIMEOUT", "3")
+    base_url = os.environ.get("DATABASE_URL", "").strip()
+    if base_url:
+        cmd = [
+            "psql",
+            _build_db_url(db_name),
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-t",
+            "-A",
+            "-c",
+            sql,
+        ]
+        return cmd, env
+    env["PGPASSWORD"] = PG_PASSWORD
     cmd = [
-        "docker",
-        "exec",
-        PG_CONTAINER,
         "psql",
+        "-h",
+        PG_HOST,
+        "-p",
+        PG_PORT,
         "-U",
         PG_USER,
         "-d",
@@ -614,10 +644,124 @@ def _run_psql(db_name: str, sql: str) -> str:
         "-c",
         sql,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return cmd, env
+
+
+def _detect_pg_container() -> str | None:
+    explicit = (
+        os.environ.get("FDBASE_PG_CONTAINER") or os.environ.get("FDBASE_EVAL_PG_CONTAINER") or ""
+    ).strip()
+    if explicit:
+        return explicit
+    if not shutil.which("docker"):
+        return None
+    try:
+        res = subprocess.run(
+            ["docker", "ps", "--format", "{{.Names}}\t{{.Ports}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PSQL_PROBE_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if res.returncode != 0:
+        return None
+    port_matches: list[str] = []
+    name_matches: list[str] = []
+    for line in res.stdout.splitlines():
+        if not line.strip():
+            continue
+        name, _, ports = line.partition("\t")
+        name = name.strip()
+        if not name:
+            continue
+        lower = name.lower()
+        has_port = "5436->" in ports or ":5436" in ports
+        has_name = "fdbase" in lower and "postgres" in lower
+        if has_port and has_name:
+            return name
+        if has_port:
+            port_matches.append(name)
+        elif has_name:
+            name_matches.append(name)
+    if port_matches:
+        return port_matches[0]
+    if name_matches:
+        return name_matches[0]
+    return None
+
+
+def _resolve_psql_backend() -> tuple[str, str | None]:
+    global _PSQL_BACKEND
+    if _PSQL_BACKEND is not None:
+        return _PSQL_BACKEND
+    if shutil.which("psql"):
+        probe_cmd, probe_env = _local_psql_cmd_and_env("postgres", "SELECT 1;")
+        try:
+            probe = subprocess.run(
+                probe_cmd,
+                env=probe_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=PSQL_PROBE_TIMEOUT_SEC,
+            )
+            if probe.returncode == 0:
+                _PSQL_BACKEND = ("local", None)
+                return _PSQL_BACKEND
+        except subprocess.TimeoutExpired:
+            pass
+    container = _detect_pg_container()
+    if container:
+        _PSQL_BACKEND = ("docker", container)
+        return _PSQL_BACKEND
+    raise RuntimeError(
+        "Unable to connect to PostgreSQL: local `psql` failed/unavailable and no running "
+        "Postgres container (port 5436 or name matching fdbase+postgres) was found. "
+        "Start PG17 (`make dev-db`), set DATABASE_URL, or set FDBASE_PG_CONTAINER."
+    )
+
+
+def _run_psql(db_name: str, sql: str) -> str:
+    mode, container = _resolve_psql_backend()
+    if mode == "local":
+        cmd, env = _local_psql_cmd_and_env(db_name, sql)
+    else:
+        assert container is not None
+        env = os.environ.copy()
+        cmd = [
+            "docker",
+            "exec",
+            container,
+            "psql",
+            "-U",
+            PG_USER,
+            "-d",
+            db_name,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-t",
+            "-A",
+            "-c",
+            sql,
+        ]
+    try:
+        res = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PSQL_EXEC_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"psql timed out after {PSQL_EXEC_TIMEOUT_SEC}s (mode={mode}, db={db_name})"
+        ) from exc
     if res.returncode != 0:
         raise RuntimeError(
-            f"psql failed (db={db_name}): {res.stderr.strip() or res.stdout.strip()}"
+            f"psql failed (mode={mode}, db={db_name}): {res.stderr.strip() or res.stdout.strip()}"
         )
     return res.stdout.strip()
 
@@ -1299,7 +1443,7 @@ def main(argv: list[str] | None = None) -> int:
         server_port = _find_free_port()
         server_host = "127.0.0.1"
         server_url = f"http://{server_host}:{server_port}"
-        db_url = f"postgres://{PG_USER}:{PG_PASSWORD}@{PG_HOST}:{PG_PORT}/{db_name}"
+        db_url = _build_db_url(db_name)
 
         env = os.environ.copy()
         env["DATABASE_URL"] = db_url

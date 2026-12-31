@@ -327,11 +327,14 @@ jobs:
           if len(artifacts) != 4:
               sys.exit(f"ERROR: expected 4 platform artifacts, found {len(artifacts)}")
 
+          now_utc = datetime.datetime.now(datetime.timezone.utc)
+          expires_utc = now_utc + datetime.timedelta(days=180)
           manifest = {
               "version": version,
               "channel": channel,
               "min_compatible_version": "0.1.0",
-              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "published_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "expires_at": expires_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
               "seq": int(seq_raw),
               "notes_md": f"FDBase Rust v{version} ({channel})",
               "artifacts": artifacts,
@@ -411,8 +414,12 @@ jobs:
           done
           echo "Verified all uploaded R2 v${VERSION}/* artifact checksums."
 
-          # Step 3: Atomically publish detached signature FIRST, then manifest.json LAST
-          # so clients never observe a manifest without its matching .sig.
+          # Step 3: Publish root install.sh, detached signature, then manifest.json LAST
+          # so one-line installs resolve at /install.sh and clients never observe a manifest without its matching .sig.
+          aws s3 cp dist/release/install.sh "s3://${CF_R2_BUCKET}/install.sh" \
+            --endpoint-url "${CF_R2_ENDPOINT}" \
+            --content-type "text/x-shellscript; charset=utf-8" \
+            --cache-control "public, max-age=300"
           aws s3 cp dist/manifest/manifest.json.sig "s3://${CF_R2_BUCKET}/manifest.json.sig" \
             --endpoint-url "${CF_R2_ENDPOINT}" \
             --content-type "text/plain; charset=utf-8" \

@@ -1,0 +1,13 @@
+.git
+**/target
+**/node_modules
+.env*
+data/
+backups/
+apps/desktop
+apps/ios
+apps/android
+site/
+.gemini-*
+*.log
+**/__pycache__

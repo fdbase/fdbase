@@ -2,7 +2,7 @@ name: fdbase-dev
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: pgvector/pgvector:pg17
     restart: unless-stopped
     ports:
       - "127.0.0.1:5436:5432"
