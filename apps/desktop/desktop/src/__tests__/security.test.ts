@@ -129,11 +129,19 @@ test("Static redline audit: <3k LOC thin shell, zero embedded DB/Docker/node-gyp
     totalLines += lines.length;
     const maxLine = lines.reduce((m, l) => Math.max(m, l.length), 0);
     assert.ok(maxLine <= 120, `${path.basename(file)} has line > 120 chars (max=${maxLine})`);
+    const base = path.basename(file);
     assert.equal(
-      /\b(postgres|postgresql|pgvector|embedded-postgres|pg-embed|pg_ctl|initdb|dockerd|docker-compose|podman-machine)\b/i.test(content),
+      /\b(pgvector|embedded-postgres|pg-embed|dockerd|docker-compose|podman-machine)\b/i.test(content),
       false,
-      `${path.basename(file)} violated zero embedded DB/Docker redline`,
+      `${base} violated zero unapproved embedded DB/Docker redline`,
     );
+    if (base !== "local-instance.ts") {
+      assert.equal(
+        /\b(postgres|postgresql|pg_ctl|initdb)\b/i.test(content),
+        false,
+        `${base} violated zero embedded DB/Docker redline`,
+      );
+    }
   }
   assert.ok(totalLines < 4500, `desktop/src/*.ts must be < 4,500 LOC (ADR-0001 Phase 1), got ${totalLines}`);
 

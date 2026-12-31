@@ -405,6 +405,8 @@ test("Launcher DOM E2E: probe states, cert trust & pin, server dedup/switch/dele
     getActiveServer: async () => serversState.find((s) => s.id === activeId) ?? null,
     detectLocalDevServers: async () => localCandidates,
     detectLocalRuntime: async () => ({ containerRuntime: "orbstack", fdbaseCliFound: true, localServers: [] }),
+    getLocalStatus: async () => ({ state: "idle", url: null, dataDir: "/tmp/fdbase-local-data", bundledAvailable: true }),
+    startLocalInstance: async () => { calls.push({ fn: "startLocalInstance", args: [] }); return { state: "ready", url: `http:${"//"}127.0.0.1:18432`, dataDir: "/tmp/fdbase-local-data", bundledAvailable: true }; },
     getServersComputeSummary: async () => [{ serverId: "srv-1", bound: true, computeEnabled: true, wsState: "backoff", activeSlots: 0 }],
     probeServer: async (target: string, opts?: any) => { calls.push({ fn: "probeServer", args: [target, opts] }); return probeHandler(target, opts); },
     inspectServerCert: async (origin: string) => { calls.push({ fn: "inspectServerCert", args: [origin] }); return certInfoResp; },
@@ -464,14 +466,19 @@ test("Launcher DOM E2E: probe states, cert trust & pin, server dedup/switch/dele
     const probeDiag = doc.getElementById("probe-diagnostic")!;
     const connectBtn = doc.getElementById("connect-btn")!;
 
-    // 1. Initial render: saved servers rendered safely (XSS inert), local candidates deduplicated, topbar-title clean!
+    // 1. Initial render: defaults to personal mode, pins local entry, saved servers rendered safely (XSS inert), topbar-title clean!
     await waitUntil(() => serversSection.querySelectorAll(".server-item").length === 2);
     assert.equal(doc.getElementById("topbar-title")!.textContent, "", "Split-stage launcher view must keep #topbar-title empty");
     assert.equal(doc.getElementById("topbar-title")!.classList.contains("hidden"), true);
+    assert.ok(doc.getElementById("pinned-local-btn"), "Saved servers list must pin My Computer quick entry at top");
     assert.equal(localCandidatesEl.querySelectorAll(".local-instance-card").length, 1, "Duplicate 127.0.0.1:8080 must be deduplicated");
     assert.equal(serversSection.querySelector("script"), null, "XSS <script> must never be injected into DOM");
     assert.equal(serversSection.querySelector("img"), null, "XSS <img> must never be injected into DOM");
     assert.ok(serversSection.textContent.includes(xssName), "Server name must render verbatim as safe textContent");
+
+    // Switch to Team Server URL track for remote URL form tests
+    doc.getElementById("mode-url-btn")!.click();
+    assert.equal(connectForm.classList.contains("hidden"), false, "Switching to URL mode must show connect form");
 
     // 2. Submitting invalid/unsafe URL shows error diagnostic card instead of probing
     calls.length = 0;
@@ -577,15 +584,20 @@ test("Launcher DOM E2E: probe states, cert trust & pin, server dedup/switch/dele
     confirmDelBtn.click();
     await waitUntil(() => calls.some((c) => c.fn === "removeServer" && c.args[0] === "srv-1"));
 
-    // 8b. Personal local onboarding track: detect runtime, render fdbase local up & Personal Cloud slot, auto-probe & connect
+    // 8b. Personal local onboarding track: zero-jargon panel, dataDir display, single enter CTA, no Docker/CLI terms
     const personalBtn = doc.getElementById("mode-personal-btn")!;
     const personalPanel = doc.getElementById("personal-panel")!;
     personalBtn.click();
-    await waitUntil(() => !personalPanel.classList.contains("hidden") && personalPanel.textContent.includes("fdbase local up"));
+    await waitUntil(() => !personalPanel.classList.contains("hidden") && doc.getElementById("personal-enter-btn") !== null);
     assert.equal(connectForm.classList.contains("hidden"), true, "Personal mode must hide remote URL form");
-    assert.ok(personalPanel.textContent.includes("OrbStack"), "Personal panel must surface detected container runtime");
-    assert.equal(personalPanel.textContent.includes("FDBase Personal Cloud"), false, "Personal panel must omit unbuilt Personal Cloud teaser");
+    assert.ok(personalPanel.textContent.includes("/tmp/fdbase-local-data"), "Personal panel must show read-only local data path");
+    for (const banned of ["fdbase local up", "OrbStack", "Docker", "Podman", "PG17", "PostgreSQL", "127.0.0.1"]) {
+      assert.equal(personalPanel.textContent.includes(banned), false, `Personal panel must not expose jargon: ${banned}`);
+    }
     assert.equal(personalPanel.querySelector("script"), null, "Personal panel must never inject raw HTML");
+    calls.length = 0;
+    doc.getElementById("personal-enter-btn")!.click();
+    await waitUntil(() => calls.some((c) => c.fn === "startLocalInstance"));
     // Switch back to URL track cleanly
     doc.getElementById("mode-url-btn")!.click();
     assert.equal(connectForm.classList.contains("hidden"), false, "Switching back to URL mode must restore connect form");

@@ -85,6 +85,9 @@ declare global {
     stopFindInPage?: () => Promise<boolean>;
     onOpenFind?: (cb: () => void) => () => void;
     onFindResult?: (cb: (res: FindInPageResult) => void) => () => void;
+    getLocalStatus?: () => Promise<IPC.LocalInstanceStatusIPC>;
+    startLocalInstance?: () => Promise<IPC.LocalInstanceStatusIPC>;
+    openLauncher?: () => Promise<boolean>;
   }
 
   interface FDBaseQuickCaptureBridge {

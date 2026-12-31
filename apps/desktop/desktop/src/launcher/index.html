@@ -202,13 +202,13 @@
               <!-- State A: Form Entry -->
               <div id="connect-form-stage">
                 <div class="connect-card-head">
-                  <h1 id="launcher-title">连接工作台</h1>
+                  <h1 id="launcher-title">开始使用 FDBase</h1>
 
                   <div
                     id="launcher-mode-seg"
                     class="tone-seg-floating"
                     role="radiogroup"
-                    aria-label="连接方式"
+                    aria-label="使用方式"
                   >
                     <span
                       id="launcher-mode-thumb"
@@ -216,7 +216,7 @@
                       aria-hidden="true"
                     ></span>
                     <button
-                      id="mode-url-btn"
+                      id="mode-personal-btn"
                       type="button"
                       class="tone-seg-item"
                       role="radio"
@@ -224,12 +224,12 @@
                       tabindex="0"
                     >
                       <span class="seg-label-grid">
-                        <span class="seg-label-sizer" aria-hidden="true">服务器</span>
-                        <span class="seg-label-text">服务器</span>
+                        <span class="seg-label-sizer" aria-hidden="true">本机个人</span>
+                        <span class="seg-label-text">本机个人</span>
                       </span>
                     </button>
                     <button
-                      id="mode-personal-btn"
+                      id="mode-url-btn"
                       type="button"
                       class="tone-seg-item"
                       role="radio"
@@ -237,8 +237,8 @@
                       tabindex="-1"
                     >
                       <span class="seg-label-grid">
-                        <span class="seg-label-sizer" aria-hidden="true">本机个人</span>
-                        <span class="seg-label-text">本机个人</span>
+                        <span class="seg-label-sizer" aria-hidden="true">团队服务器</span>
+                        <span class="seg-label-text">团队服务器</span>
                       </span>
                     </button>
                     <button
@@ -257,7 +257,7 @@
                   </div>
                 </div>
 
-                <form id="connect-form" class="connect-form" novalidate>
+                <form id="connect-form" class="connect-form hidden" novalidate>
                   <div class="connect-field">
                     <label id="connect-field-label" class="field-label" for="server-url">
                       服务器地址
@@ -332,8 +332,8 @@
                   </button>
                 </form>
 
-                <!-- Personal Local Track (One-click environment check, fdbase local up guidance & auto-pairing) -->
-                <div id="personal-panel" class="personal-panel hidden" aria-live="polite"></div>
+                <!-- Personal Local Track (Zero-config local workspace entry) -->
+                <div id="personal-panel" class="personal-panel" aria-live="polite"></div>
 
                 <div id="empty-guide" class="connect-card-foot hidden"></div>
               </div>

@@ -55,7 +55,9 @@ import type * as T from "./ipc-types.js"; export const SHELL_IPC_CHANNELS = Obje
   USAGE_GET_LIMITS: "fdb:usage:limits:get", USAGE_RECORD: "fdb:usage:record",
   SSH_LIST_NODES: "fdb:ssh:nodes:list", SSH_UPSERT_NODE: "fdb:ssh:nodes:upsert",
   SSH_REMOVE_NODE: "fdb:ssh:nodes:remove", SSH_PROBE_NODE: "fdb:ssh:nodes:probe",
-  VOICE_GET_STATUS: "fdb:voice:dictation:status", VOICE_DISPATCH: "fdb:voice:dictation:dispatch" } as const);
+  VOICE_GET_STATUS: "fdb:voice:dictation:status", VOICE_DISPATCH: "fdb:voice:dictation:dispatch",
+  LOCAL_STATUS: "fdb:local:status", LOCAL_START: "fdb:local:start",
+  SHELL_OPEN_LAUNCHER: "fdb:shell:open-launcher" } as const);
 const PREF_BOOL_KEYS = ["launchAtLogin", "minimizeToTray", "crashReportingEnabled", "telemetryEnabled",
   "showTopChrome", "quickCaptureEnabled", "notificationsEnabled", "notifyOnlyWhenUnfocused",
   "notifyApprovals", "notifyAgentEvents", "notifyMeetings", "notifyWatchFolder", "autoUpdateEnabled", "offlineMode",
@@ -268,7 +270,10 @@ export function createShellPreloadBridge(ipc: T.IpcRendererLike) {
       C.VOICE_DISPATCH, def({ transcript: reqStr(i?.transcript, "transcript"),
         targetSessionId: optStr(i?.targetSessionId), targetKind: optStr(i?.targetKind),
         language: optStr(i?.language),
-        autoSubmit: i?.autoSubmit !== undefined ? Boolean(i.autoSubmit) : undefined }))) }); }
+        autoSubmit: i?.autoSubmit !== undefined ? Boolean(i.autoSubmit) : undefined }))),
+    getLocalStatus: g<T.LocalInstanceStatusIPC>(C.LOCAL_STATUS),
+    startLocalInstance: g<T.LocalInstanceStatusIPC>(C.LOCAL_START),
+    openLauncher: g<boolean>(C.SHELL_OPEN_LAUNCHER) }); }
 export type FDBaseShellBridge = ReturnType<typeof createShellPreloadBridge>;
 export function exposeShellBridge(cb: T.ContextBridgeLike, ipc: T.IpcRendererLike): FDBaseShellBridge {
   const b = createShellPreloadBridge(ipc); cb.exposeInMainWorld("fdbaseShell", b); return b; }

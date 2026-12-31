@@ -669,8 +669,9 @@ export interface PersistedShellState {
 export interface FDBaseDesktopAppOptions {
   readonly userDataDir?: string; readonly shellPreloadPath?: string; readonly remotePreloadPath?: string;
   readonly quickCapturePreloadPath?: string; readonly launcherDir?: string; readonly embeddedWebDir?: string;
-  readonly edgeSupervisor?: any;
+  readonly edgeSupervisor?: any; readonly localInstanceSupervisor?: LocalInstanceSupervisorLike;
   readonly autoUpdater?: AutoUpdaterLike; readonly logger?: DesktopLoggerLike; readonly disableEdgeSidecar?: boolean;
+  readonly disableLocalInstance?: boolean;
   readonly seedDefaultLocalServer?: boolean; readonly maxActiveServerViews?: number;
   readonly maxCacheFileBytes?: number; readonly maxFileCacheBytes?: number;
   readonly audioChunkThresholdBytes?: number; readonly fetchFn?: typeof globalThis.fetch;
@@ -889,6 +890,33 @@ export interface FDBaseHarnessBridgeMethods {
   readonly dispatchVoiceDictation?: (
     input: VoiceDictationDispatchInputIPC,
   ) => Promise<VoiceDictationDispatchResultIPC>;
+  readonly getLocalStatus?: () => Promise<LocalInstanceStatusIPC>;
+  readonly startLocalInstance?: () => Promise<LocalInstanceStatusIPC>;
+  readonly bootstrapLocalSession?: () => Promise<LocalBootstrapSessionResultIPC>;
+  readonly openLauncher?: () => Promise<boolean>;
+  readonly listWorkbenchServers?: () => Promise<WorkbenchServersSnapshotIPC>;
+  readonly switchWorkbenchServer?: (serverId: string) => Promise<boolean>;
+}
+export type LocalInstanceState = "idle" | "stopped" | "starting" | "ready" | "running" | "error";
+export type LocalInstanceStateKind = LocalInstanceState;
+export interface LocalInstanceStatusIPC {
+  readonly state: LocalInstanceState; readonly dataDir: string;
+  readonly url?: string | null; readonly port?: number; readonly pid?: number;
+  readonly error?: string; readonly bundledAvailable?: boolean;
+}
+export interface LocalBootstrapSessionResultIPC {
+  readonly ok?: boolean; readonly token?: string; readonly accessToken?: string; readonly refreshToken?: string;
+  readonly expiresAt?: string; readonly user?: unknown; readonly org?: unknown; readonly error?: string;
+}
+export interface WorkbenchServersSnapshotIPC {
+  readonly activeServerId: string | null; readonly servers: readonly ServerSummary[];
+}
+export interface LocalInstanceSupervisorLike {
+  start(): Promise<LocalInstanceStatusIPC>;
+  stop(): Promise<void>;
+  getStatus(): LocalInstanceStatusIPC;
+  exchangeSessionToken(): Promise<LocalBootstrapSessionResultIPC>;
+  getBaseUrl?(): string | undefined;
 }
 export interface FallbackProfileIPC {
   readonly id: string; readonly engine: string; readonly label: string;

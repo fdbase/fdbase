@@ -11,7 +11,8 @@ import { classifyVersionSkew, compareSemVer, drainFallbackCrashFiles, EdgeSuperv
 import { DEFAULT_LOCAL_CAPABILITY_FLAGS, type AutoUpdaterLike, type BootstrapElectronDeps, type DesktopLoggerLike,
   type ElectronRuntimeLike, type FDBaseDesktopAppOptions, type NavigationHistoryLike, type PersistedServerPolicy,
   type PersistedShellState, type SessionPartitionLike, type WebContentsLike } from "./ipc-types.js";
-import type * as T from "./ipc-types.js"; import { DesktopOidcLoopbackManager } from "./oidc-loopback.js";
+import type * as T from "./ipc-types.js"; import { LocalInstanceSupervisor } from "./local-instance.js";
+import { DesktopOidcLoopbackManager } from "./oidc-loopback.js";
 import { QUICK_CAPTURE_IPC_CHANNELS } from "./preload-quick-capture.js";
 import { REMOTE_IPC_CHANNELS } from "./preload-remote.js"; import { SHELL_IPC_CHANNELS } from "./preload-shell.js";
 import { buildEmbeddedWebCsp, buildSecureWebPreferences, classifyFDBDeepLink, computeCertSpkiSha256, CONTROL_CHAR_RE,
@@ -91,6 +92,7 @@ const wcNav = (wc?: WebContentsLike) => { const nh = wc?.navigationHistory; retu
 export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
   private readonly opts: FDBaseDesktopAppOptions; private readonly userDataDir: string;
   private readonly stPath: string; private readonly edge: EdgeSupervisor | null;
+  private readonly localInst: T.LocalInstanceSupervisorLike | null;
   private readonly autoUpdater: AutoUpdaterLike | null; private readonly logger: DesktopLoggerLike;
   private readonly fetchFn: typeof globalThis.fetch; private readonly oidcManager = new DesktopOidcLoopbackManager();
   private readonly tray: DesktopTrayController; private readonly serverFeedUrls = new Map<string, string>();
@@ -143,6 +145,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
           stackTrace: recentLogs.slice(-15).map((l) => l.message).join("\n"),
           metadata: { exitCode: String(code ?? ""), signal: String(signal ?? "") } }), logger: this.logger }));
     this.autoUpdater = opts.autoUpdater ?? null; this.fetchFn = opts.fetchFn ?? globalThis.fetch.bind(globalThis);
+    this.localInst = opts.disableLocalInstance ? null : (opts.localInstanceSupervisor ?? new LocalInstanceSupervisor({
+      dataDir: path.join(this.userDataDir, "local-data"), isPackaged: Boolean(electron.app.isPackaged),
+      fetchFn: this.fetchFn, logger: this.logger }));
     this.upd = { status: this.isUpdateDisabled() ? "disabled" : "idle", currentVersion: this.appVer(),
       feedSource: "default", autoUpdateEnabled: this.pf.autoUpdateEnabled !== false,
       offlineMode: this.isOfflineUpdateMode(), deferredByRecording: false }; this.bindAutoUpdaterEvents();
@@ -160,7 +165,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       onCheckForUpdates: () => this.openUpdatesAndCheck(), onInstallUpdate: () => void this.installDownloadedUpdate(),
       onSwitchServer: (id) => void this.switchServer(id),
       onToggleComputeNode: (e) => void this.setComputeNodeEnabled(e), onQuit: () => void this.quitCleanly() }); }
-  getEdgeSupervisor() { return this.edge; } getActiveServerViewIds() { return [...this.srvViews.keys()]; }
+  getEdgeSupervisor() { return this.edge; } getLocalInstanceSupervisor() { return this.localInst; }
+  getActiveServerViewIds() { return [...this.srvViews.keys()]; }
   waitForEdgeStartup() { return this.edgeStartupPromise ?? Promise.resolve(); }
   private embeddedWebDir = () => path.resolve(this.opts.embeddedWebDir ?? path.join(moduleDir(), "web"));
   hasEmbeddedWebBundle(): boolean { const root = this.embeddedWebDir(), idx = path.join(root, "index.html");
@@ -267,7 +273,10 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         ?.setTitleBarOverlay?.(winOverlay(dark));
       this.pushChr(); });
     this.ensureBaseWindow(); const active = this.getActiveServer();
-    const initialViewReady = process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1" && this.hasEmbeddedWebBundle()
+    const autoLocal = active?.id === "local" && this.localInst
+      && (Boolean(this.opts.localInstanceSupervisor) || Boolean(this.el.app.isPackaged));
+    const initialViewReady = autoLocal ? this.startLocalInstanceAndOpen().then(() => true)
+      : process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1" && this.hasEmbeddedWebBundle()
       ? this.openEmbeddedWorkbench(active?.id)
       : active ? this.activateServerView(active) : Promise.resolve(this.openShell("/"));
     this.installAppMenu(); this.tray.init(this.buildTrayState()); this.syncQuickCaptureShortcut();
@@ -440,7 +449,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     this.el.globalShortcut?.unregister(QUICK_CAPTURE_ACCELERATOR);
     runCleanup(this.unsubEdge); runCleanup(this.unsubUpdater); this.tray.destroy();
     if (this.qcWin && !this.qcWin.isDestroyed()) this.qcWin.destroy();
-    this.qcWin = null; if (this.edge) await this.edge.shutdown(); this.shutdownDone = true; }
+    this.qcWin = null; if (this.localInst) await this.localInst.stop();
+    if (this.edge) await this.edge.shutdown(); this.shutdownDone = true; }
   private async postSameOriginJson<R>(serverId: string | null, origin: string, endpointPath: string, body?: unknown,
     extraHeaders?: Record<string, string>, timeoutMs?: number, customFetch?: typeof globalThis.fetch,
   ): Promise<{ ok: true; data: R } | { ok: false; errorCode: T.DesktopErrorCode; status?: number }> {
@@ -615,11 +625,37 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     const wc = this.liveWc(view), cur = wc?.getURL?.() ?? "";
     if (wc && (created || !isWorkbenchAppOrigin(cur))) await wc.loadURL(`${WORKBENCH_APP_ORIGIN}/`);
     this.applyUpdateFeedUrl(); this.tray.update(this.buildTrayState()); return true; }
+  private resolveActiveApiBaseUrl(): string | undefined {
+    const a = this.getActiveServer();
+    const lst = this.localInst?.getStatus();
+    if (a?.id === "local" || (!a && (lst?.state === "ready" || lst?.state === "running"))) {
+      if (lst?.url) return lst.url; }
+    return a?.url; }
+  getLocalInstanceStatus(): T.LocalInstanceStatusIPC {
+    if (this.localInst) return this.localInst.getStatus();
+    return { state: "stopped", dataDir: path.join(this.userDataDir, "local-data") }; }
+  async startLocalInstanceAndOpen(): Promise<T.LocalInstanceStatusIPC> {
+    if (!this.localInst) return this.getLocalInstanceStatus();
+    const st = await this.localInst.start();
+    if ((st.state === "ready" || st.state === "running") && st.url) {
+      const idx = this.st.servers.findIndex((s) => s.id === "local"), now = new Date().toISOString();
+      const entry: T.ServerSummary = idx >= 0
+        ? { ...this.st.servers[idx]!, url: st.url, updatedAt: now }
+        : { id: "local", name: "我的本机", url: st.url, trustLevel: "standard", hasToken: false,
+            createdAt: now, updatedAt: now };
+      if (idx >= 0) this.st.servers[idx] = entry; else this.st.servers.unshift(entry);
+      this.st.activeServerId = "local"; this.saveState();
+      if (this.hasEmbeddedWebBundle()) await this.openEmbeddedWorkbench("local");
+      else await this.activateServerView(entry); }
+    return st; }
+  async bootstrapLocalSession(): Promise<T.LocalBootstrapSessionResultIPC> {
+    if (!this.localInst) return { ok: false, error: "LOCAL_INSTANCE_DISABLED" };
+    return this.localInst.exchangeSessionToken(); }
   getWorkbenchContext(): T.WorkbenchContextIPC { const a = this.getActiveServer();
     const mode: T.WorkbenchContextIPC["mode"] = this.activeViewMode === "embedded" ? "embedded"
       : this.activeViewMode === "server" ? "remote" : "shell";
     return { embeddedWebAvailable: this.hasEmbeddedWebBundle(), activeServerId: a?.id ?? null,
-      apiBaseUrl: a?.url ?? DEFAULT_LOCAL_SERVER_URL, mode }; }
+      apiBaseUrl: this.resolveActiveApiBaseUrl() ?? DEFAULT_LOCAL_SERVER_URL, mode }; }
   private attachView(view: WebContentsView, mode: "shell" | "server" | "embedded") {
     const win = this.ensureBaseWindow();
     if (this.actView && this.actView !== view) { this.removeChildViewSafe(win, this.actView); }
@@ -812,7 +848,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       target = resolveSafe("index.html"); if (target === "forbid") return forbid(); if (!target) return notFound(); }
     return new Response(req.method === "HEAD" ? null : fs.readFileSync(target), { status: 200, headers: {
       "Content-Type": MIME_TYPES[path.extname(target).toLowerCase()] ?? "application/octet-stream",
-      "Content-Security-Policy": buildEmbeddedWebCsp(this.getActiveServer()?.url),
+      "Content-Security-Policy": buildEmbeddedWebCsp(this.resolveActiveApiBaseUrl()),
       "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
       "Cross-Origin-Resource-Policy": "same-origin" } }); }
   private registerShellProtocol() {
@@ -1300,7 +1336,20 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         targetKind: raw["targetKind"] !== undefined ? reqCleanStr(raw["targetKind"], 32, "targetKind") : undefined,
         language: raw["language"] !== undefined ? reqCleanStr(raw["language"], 32, "language") : undefined,
         autoSubmit: bOpt(raw["autoSubmit"]) }) as T.VoiceDictationDispatchInputIPC;
-      return this.requireEdge().dispatchVoiceDictation(inp); }); }
+      return this.requireEdge().dispatchVoiceDictation(inp); });
+    const wb = (ch: string, fn: (...a: unknown[]) => unknown) => h(ch, (e, ...a) => {
+      if (this.assertHarnessSender(e) !== "workbench") throw deny("workbench_origin_required");
+      return fn(...a); });
+    hr(C.LOCAL_STATUS, () => this.getLocalInstanceStatus());
+    hr(C.LOCAL_START, () => this.startLocalInstanceAndOpen());
+    hr(C.SHELL_OPEN_LAUNCHER, () => (this.openShell("/"), true));
+    wb(C.LOCAL_BOOTSTRAP_SESSION, () => this.bootstrapLocalSession());
+    wb(C.WORKBENCH_LIST_SERVERS, () => ({ activeServerId: this.st.activeServerId, servers: [...this.st.servers] }));
+    wb(C.WORKBENCH_SWITCH_SERVER, async (id) => {
+      const sid = reqCleanStr(id, 128, "serverId");
+      if (sid === "local") { const r = await this.startLocalInstanceAndOpen();
+        return r.state === "ready" || r.state === "running"; }
+      await this.switchServer(sid); return true; }); }
   private applyAppPreferencesPatch(p: unknown): T.DesktopAppPreferences {
     const patch = sanitizePreferencesPatch(p, this.allowLoopbackFeed()); this.st.preferences = { ...this.pf, ...patch };
     if (this.el.nativeTheme && this.pf.themeSource) this.el.nativeTheme.themeSource = this.pf.themeSource;

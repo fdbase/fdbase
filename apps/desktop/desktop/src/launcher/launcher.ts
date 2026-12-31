@@ -13,7 +13,7 @@ import { createPrefsController } from "./modules/prefs-view.js";
 import { mountPendingCrashBanner, openFeedbackDialog } from "./modules/diagnostics-ui.js";
 
 import type {
-  DesktopAppInfo, DesktopUpdateState, LocalRuntimeProbeResult, ProbeServerOptions,
+  DesktopAppInfo, DesktopUpdateState, ProbeServerOptions,
   ServerCertInspectionResult, ServerComputeSummaryIPC, ServerProbeResult, ServerSummary,
   ShellRouteEventIPC, ThemeSourcePreference,
 } from "../ipc-types-defs.js";
@@ -76,7 +76,7 @@ const emptyGuideEl = document.getElementById("empty-guide");
 const toastHost = document.getElementById("toast-host");
 
 let currentView = "launcher";
-let launcherMode: LauncherMode = "url";
+let launcherMode: LauncherMode = "personal";
 let connectBtnStatus = "idle";
 let ritualSeq = 0;
 let probeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -100,12 +100,9 @@ let offlineCountdownTimer: ReturnType<typeof setInterval> | null = null;
 let offlineCountdownSec = 3;
 let offlinePaused = false;
 let offlineProbeInFlight = false;
-let personalPollTimer: ReturnType<typeof setInterval> | null = null;
-let personalPolling = false;
-let personalPollAttempts = 0;
-let personalEnvState: LocalRuntimeProbeResult | null = null;
-let personalEnvChecking = false;
-let personalProbeTimedOut = false;
+let localStatus: { state: string; dataDir: string; url?: string | null; error?: string } | null = null;
+let localStarting = false;
+let localStartError: string | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 function isImeActive(e: KeyboardEvent | Event | null | undefined) {
@@ -255,14 +252,7 @@ function updateTopbar() {
   }
 }
 
-function stopPersonalAutoPoll() {
-  personalPolling = false;
-  if (personalPollTimer !== null) { clearInterval(personalPollTimer); personalPollTimer = null; }
-  personalPollAttempts = 0;
-}
-
 function clearActiveTimers() {
-  stopPersonalAutoPoll();
   if (pairCountdownTimer !== null) { clearInterval(pairCountdownTimer); pairCountdownTimer = null; }
   if (offlineCountdownTimer !== null) { clearInterval(offlineCountdownTimer); offlineCountdownTimer = null; }
 }
@@ -403,7 +393,6 @@ function setLauncherMode(mode: string, opts?: any) {
   launcherMode = mode === "pair" ? "pair" : mode === "personal" ? "personal" : "url";
   const isPair = launcherMode === "pair";
   const isPersonal = launcherMode === "personal";
-  if (!isPersonal) stopPersonalAutoPoll();
 
   if (modeUrlBtn && modePairBtn) {
     const isUrl = launcherMode === "url";
@@ -428,7 +417,7 @@ function setLauncherMode(mode: string, opts?: any) {
   if (connectBtnStatus !== "loading" && connectBtnStatus !== "success") setConnectBtnStatus("idle", { shake: false });
   if (isPersonal) {
     renderPersonalPanel();
-    if (!personalEnvState && !personalEnvChecking) void runPersonalEnvCheck();
+    if (!localStatus) void refreshLocalStatus();
   }
   renderEmptyGuide();
   syncSegmentedThumb();
@@ -659,48 +648,40 @@ function renderCertTrustCard(origin: string, certInfo: ServerCertInspectionResul
   syncConnectBtnDemotion();
 }
 
-async function runPersonalEnvCheck() {
-  if (!shellApi || personalEnvChecking) return;
-  personalEnvChecking = true;
-  personalProbeTimedOut = false;
+async function refreshLocalStatus() {
+  if (!shellApi || typeof shellApi.getLocalStatus !== "function") return;
+  try {
+    const st = await shellApi.getLocalStatus();
+    if (st) { localStatus = st; renderPersonalPanel(); }
+  } catch { /* ignore */ }
+}
+
+async function handleStartLocalWorkspace() {
+  if (!shellApi || localStarting) return;
+  const t = tr();
+  localStarting = true;
+  localStartError = null;
+  setBrandStageState("connecting");
   renderPersonalPanel();
   try {
-    personalEnvState = typeof shellApi.detectLocalRuntime === "function"
-      ? await shellApi.detectLocalRuntime()
-      : { containerRuntime: null, fdbaseCliFound: false, localServers: await shellApi.detectLocalDevServers().catch(() => []) };
-  } catch {
-    personalEnvState = { containerRuntime: null, fdbaseCliFound: false, localServers: [] };
+    if (typeof shellApi.startLocalInstance !== "function") {
+      throw new Error(t.personalStartError);
+    }
+    const res = await shellApi.startLocalInstance();
+    localStatus = res || localStatus;
+    if (res && (res.state === "ready" || res.state === "running")) {
+      setBrandStageState("success");
+      return;
+    }
+    localStartError = humanizeError(res?.error, t.personalStartError);
+    setBrandStageState("idle");
+  } catch (err) {
+    localStartError = humanizeError(err, t.personalStartError);
+    setBrandStageState("idle");
   } finally {
-    personalEnvChecking = false;
+    localStarting = false;
     renderPersonalPanel();
   }
-}
-
-async function pollLocalPersonalOnce() {
-  if (!shellApi || currentView !== "launcher" || launcherMode !== "personal") { stopPersonalAutoPoll(); return false; }
-  const found = await shellApi.detectLocalDevServers().catch(() => []);
-  if (!Array.isArray(found) || !found[0]) return false;
-  stopPersonalAutoPoll();
-  personalEnvState = { containerRuntime: personalEnvState?.containerRuntime || null, fdbaseCliFound: Boolean(personalEnvState?.fdbaseCliFound), localServers: found };
-  renderPersonalPanel();
-  const c = found[0];
-  void connectTarget(c.url, { ok: true, reachable: true, healthy: true, url: c.url, brandName: c.brandName, version: c.version, latencyMs: c.latencyMs });
-  return true;
-}
-
-function startPersonalAutoPoll() {
-  if (personalPolling || personalPollTimer !== null) return;
-  personalPolling = true;
-  personalProbeTimedOut = false;
-  personalPollAttempts = 0;
-  renderPersonalPanel();
-  void pollLocalPersonalOnce().then((matched) => {
-    if (matched || !personalPolling || currentView !== "launcher" || launcherMode !== "personal") return;
-    personalPollTimer = setInterval(() => {
-      if (++personalPollAttempts >= 15) { stopPersonalAutoPoll(); personalProbeTimedOut = true; renderPersonalPanel(); return; }
-      void pollLocalPersonalOnce();
-    }, 2000);
-  });
 }
 
 function renderPersonalPanel() {
@@ -709,44 +690,39 @@ function renderPersonalPanel() {
   personalPanelEl.textContent = "";
   personalPanelEl.appendChild(el("p", { className: "personal-desc", text: t.personalPanelDesc }));
 
-  const running = personalEnvState?.localServers?.[0] || null;
-  if (running) {
-    personalPanelEl.appendChild(el("div", { className: "personal-ready-card" },
-      el("div", { className: "personal-env-row" }, el("span", { className: "personal-env-status" }, el("span", { className: "dot ok" }), t.personalRunningTitle)),
-      el("button", { type: "button", className: "primary tone-stateful-btn", text: t.personalConnectNow, onClick: () => void connectTarget(running.url, { ok: true, reachable: true, healthy: true, url: running.url, brandName: running.brandName, version: running.version, latencyMs: running.latencyMs }) })));
-    return;
+  if (localStatus?.dataDir) {
+    personalPanelEl.appendChild(
+      el("div", { className: "personal-data-dir" },
+        el("span", { className: "personal-data-label", text: t.personalDataDirLabel }),
+        el("span", { className: "personal-data-path mono", text: localStatus.dataDir, title: localStatus.dataDir }),
+      ),
+    );
   }
 
-  const rt = personalEnvState?.containerRuntime || null;
-  const rtLabel = rt === "orbstack" ? "OrbStack" : rt === "docker" ? "Docker" : rt === "podman" ? "Podman" : "";
-  const statusText = personalEnvChecking ? t.personalDetecting : rt ? `${t.personalEnvReady} (${rtLabel})` : t.personalEnvMissing;
-  const strip = el("div", { className: "personal-env-strip" },
-    el("div", { className: "personal-env-row" },
-      el("span", { className: "personal-env-status" }, el("span", { className: personalEnvChecking ? "dot" : rt ? "dot ok" : "dot warn" }), statusText),
-      el("button", { type: "button", className: "ghost", disabled: personalEnvChecking, text: t.personalDetectBtn, onClick: () => void runPersonalEnvCheck() })));
-  if (!personalEnvChecking && personalEnvState) {
-    const meta = el("div", { className: "personal-env-meta" }, el("span", { className: personalEnvState.fdbaseCliFound ? "badge ok" : "badge", text: personalEnvState.fdbaseCliFound ? t.personalCliReady : t.personalCliMissing }));
-    if (!rt && shellApi && typeof shellApi.openExternal === "function") {
-      meta.appendChild(el("button", { type: "button", className: "ghost", text: t.personalOpenGuide, onClick: () => void shellApi.openExternal("https://fdbase.com/docs/personal") }));
-    }
-    strip.appendChild(meta);
-    if (!rt) strip.appendChild(el("p", { className: "personal-hint-text", text: t.personalEnvMissingHint }));
+  if (localStartError) {
+    personalPanelEl.appendChild(
+      el("div", { className: "tone-inline-alert", attrs: { "data-tone": "destructive", role: "alert" } },
+        el("div", { className: "tone-alert-main" },
+          el("div", { className: "tone-alert-lead" },
+            el("span", { className: "tone-alert-icon" }, createSvgIcon("alert-circle")),
+            el("div", { className: "tone-alert-copy" }, el("p", { className: "tone-alert-body", text: localStartError })),
+          ),
+          el("div", { className: "tone-alert-inline-actions" },
+            el("button", { type: "button", className: "compact", text: t.personalRetryBtn, onClick: () => void handleStartLocalWorkspace() }),
+          ),
+        ),
+      ),
+    );
   }
-  personalPanelEl.appendChild(strip);
-  personalPanelEl.appendChild(el("div", { className: "personal-cmd-wrap" },
-    el("div", { className: "field-label", text: t.personalCmdLabel }),
-    el("div", { className: "personal-cmd-box" },
-      el("code", { className: "personal-cmd-code mono", text: "fdbase local up" }),
-      el("button", { type: "button", className: "compact personal-copy-btn", onClick: () => void copyToClipboard("fdbase local up") }, createSvgIcon("copy", "sm"), t.personalCopyCmd))));
-  if (personalProbeTimedOut) personalPanelEl.appendChild(el("div", { className: "personal-probe-note", text: t.personalProbeTimeout }));
-  const polling = personalPolling || personalPollTimer !== null;
-  const probeBtn = el("button", {
+
+  const enterBtn = el("button", {
     type: "button",
-    className: polling ? "tone-stateful-btn is-demoted" : "primary tone-stateful-btn",
-    attrs: { id: "personal-auto-probe-btn" },
-    onClick: () => { if (polling) { stopPersonalAutoPoll(); renderPersonalPanel(); } else startPersonalAutoPoll(); },
-  }, ...(polling ? [createSvgIcon("spinner", "sm"), t.personalAutoProbing] : [t.personalAutoProbeBtn, createSvgIcon("arrow-right", "sm")]));
-  personalPanelEl.appendChild(el("div", { className: "personal-actions" }, probeBtn));
+    className: "primary tone-stateful-btn",
+    disabled: localStarting,
+    attrs: { id: "personal-enter-btn", "data-status": localStarting ? "loading" : "idle" },
+    onClick: () => void handleStartLocalWorkspace(),
+  }, ...(localStarting ? [createSvgIcon("spinner", "sm"), t.personalStarting] : [t.personalEnterBtn, createSvgIcon("arrow-right", "sm")]));
+  personalPanelEl.appendChild(el("div", { className: "personal-actions" }, enterBtn));
 }
 
 function renderEmptyGuide() {
@@ -809,6 +785,22 @@ function renderServers(servers: ServerSummary[]) {
 
   const mod = !cachedAppInfo || !cachedAppInfo.platform || cachedAppInfo.platform === "darwin" ? "⌘" : "Ctrl+";
   const surface = el("div", { className: "list-surface", attrs: { role: "list" } });
+
+  if (!savedServers.some((s) => s.id === "local")) {
+    const pinnedBtn = el("button", {
+      type: "button",
+      className: "server-main-btn",
+      attrs: { id: "pinned-local-btn" },
+      onClick: () => void handleStartLocalWorkspace(),
+    },
+      el("span", { className: "dot ok" }),
+      el("span", { className: "server-copy" },
+        el("span", { className: "server-title-row" }, el("span", { className: "server-name", text: t.pinnedLocalName })),
+      ),
+      el("span", { className: "server-tail" }, createSvgIcon("arrow-right", "sm")),
+    );
+    surface.appendChild(el("div", { className: "list-row", attrs: { role: "listitem" } }, pinnedBtn));
+  }
 
   savedServers.forEach((srv, idx) => {
     const isActive = srv.id === activeServerId;
@@ -1391,7 +1383,7 @@ stagePane?.addEventListener("scroll", () => {
   if (currentView !== "preferences") document.body.classList.toggle("has-scroll", stagePane.scrollTop > 4);
 });
 
-const modeRadioEntries: readonly [HTMLButtonElement | null, LauncherMode][] = [[modeUrlBtn, "url"], [modePersonalBtn, "personal"], [modePairBtn, "pair"]];
+const modeRadioEntries: readonly [HTMLButtonElement | null, LauncherMode][] = [[modePersonalBtn, "personal"], [modeUrlBtn, "url"], [modePairBtn, "pair"]];
 const activeModeButtons = modeRadioEntries.filter(
   /** @param {[HTMLButtonElement | null, LauncherMode]} pair @returns {pair is [HTMLButtonElement, LauncherMode]} */
   (pair): pair is [HTMLButtonElement, LauncherMode] => Boolean(pair[0]),

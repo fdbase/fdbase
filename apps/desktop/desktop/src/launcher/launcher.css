@@ -1418,31 +1418,30 @@ kbd {
   color: var(--tone-ink-muted);
 }
 
-.personal-cmd-wrap {
+.personal-data-dir {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-}
-
-.personal-cmd-box {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 8px 7px 12px;
+  gap: 4px;
+  padding: 10px 12px;
   border-radius: var(--tone-radius-md);
   corner-shape: var(--tone-corner-shape, superellipse(1.75));
-  border: 1px solid var(--tone-border-strong);
-  background: var(--tone-bg-card);
+  border: 1px solid var(--tone-border);
+  background: var(--tone-bg-subtle);
 }
 
-.personal-cmd-code {
-  font-size: 13px;
-  color: var(--tone-ink);
-  user-select: text;
+.personal-data-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--tone-ink-muted);
+}
+
+.personal-data-path {
+  font-size: 12px;
+  color: var(--tone-ink-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: text;
 }
 
 .personal-actions {

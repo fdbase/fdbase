@@ -8,9 +8,9 @@
 - **远程 CI**：GitHub Actions 仅作异步事后兜底（红灯直接在 `main` 前向修复）；仅在 `v<VERSION>` 公开版本或外部 PR 时等待云端 CI。
 
 ## 1. 核心安全护栏与演进边界
-1. **ADR-0001 Phase 1 一体化内嵌与零内嵌 DB 基线护栏**：
-   - 由 `scripts/check-repo-hygiene.py` 强制校验：`desktop/src/` 主进程安全核非测试 TS 严守 **`< 4,500 LOC`**（单行 `<= 120` 字符），支持通过 `fdb-app://workbench` 安全内嵌打包 `apps/web/dist` React 19 Renderer。
-   - `desktop/package.json` 与 `electron-builder.yml` 仍严禁打包 PostgreSQL、`pgvector`、Docker 或 Podman，全生态坚守 PG17 单真源，绝不引入 SQLite 双库；详见 [ADR-0001](../../docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)。
+1. **ADR-0001 一体化内嵌与便携 PG17 基线护栏**：
+   - 由 `scripts/check-repo-hygiene.py` 强制校验：`desktop/src/` 主进程安全核非测试 TS 严守 **`< 4,500 LOC`**（单行 `<= 120` 字符），支持通过 `fdb-app://workbench` 安全内嵌 `apps/web/dist` React 19 Renderer 与本机零配置实例。
+   - `desktop/package.json` 严禁引入 `pg-embed`/`embedded-postgres`/`postgresql`/`pgvector`/Docker/Podman 依赖；`electron-builder.yml` 仅白名单允许打包官方裁剪版便携运行时 `build/pg17`（-> `pg17`）与 `Helpers/fdbase`，仍严禁 `pgvector`、Docker、Podman 与 SQLite 双库；详见 [ADR-0001](../../docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)。
 2. **Electron 防 RCE 沙箱铁律（`desktop/`，长期不可变）**：
    - 所有 `BrowserWindow`/`WebContentsView` 必须开启：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`、`allowRunningInsecureContent: false`。
    - 白名单拦截导航、重定向与 `setWindowOpenHandler`；`shell.openExternal` 仅放行已校验的 `https:`/`http:`/`mailto:`；`registerShellProtocol` 强制 `realpath` 防路径穿越；`servers.json` 严禁明文存 Token。
@@ -38,5 +38,5 @@ python3 scripts/check-repo-hygiene.py
 > `edge-supervisor*.test.ts` 会直连 `edge/target/{release,debug}/fdbase-edge`（或 `FDBASE_EDGE_BIN`）做真进程 E2E，请先构建 `fdbase-edge`（仅跑单测可用 `pnpm run test:unit`）。
 
 ## 4. 打包与发布
-- 发布构建覆盖 macOS/Windows/Linux（`arm64`、`x64`）共 6 个目标，macOS 走 `Contents/Helpers/fdbase-edge` + Inside-Out `desktop/scripts/after-pack.mjs`，Linux/Windows 走 `resources/bin/fdbase-edge[.exe]`，并做 fail-closed 架构校验。
+- 发布构建覆盖 macOS/Windows/Linux（`arm64`、`x64`）共 6 个目标，macOS 走 `Contents/Helpers/{fdbase-edge,fdbase}` + `Contents/Resources/pg17` + Inside-Out `desktop/scripts/after-pack.mjs`，Linux/Windows 走 `resources/bin/{fdbase-edge,fdbase}[.exe]` + `resources/pg17`，并做 fail-closed 架构校验。
 - Tag `v<VERSION>` 必须与 `VERSION` 一致；严禁发布未签名构建，发版必附安装包、`.blockmap`、合并 `latest*.yml` 与 `SHA256SUMS.txt`。

@@ -68,7 +68,10 @@ export const REMOTE_IPC_CHANNELS = Object.freeze({
   USAGE_GET_LIMITS: "fdb:usage:limits:get", USAGE_RECORD: "fdb:usage:record",
   SSH_LIST_NODES: "fdb:ssh:nodes:list", SSH_UPSERT_NODE: "fdb:ssh:nodes:upsert",
   SSH_REMOVE_NODE: "fdb:ssh:nodes:remove", SSH_PROBE_NODE: "fdb:ssh:nodes:probe",
-  VOICE_GET_STATUS: "fdb:voice:dictation:status", VOICE_DISPATCH: "fdb:voice:dictation:dispatch" } as const);
+  VOICE_GET_STATUS: "fdb:voice:dictation:status", VOICE_DISPATCH: "fdb:voice:dictation:dispatch",
+  LOCAL_STATUS: "fdb:local:status", LOCAL_START: "fdb:local:start",
+  LOCAL_BOOTSTRAP_SESSION: "fdb:local:bootstrap-session", SHELL_OPEN_LAUNCHER: "fdb:shell:open-launcher",
+  WORKBENCH_LIST_SERVERS: "fdb:workbench:servers", WORKBENCH_SWITCH_SERVER: "fdb:workbench:switch-server" } as const);
 type ClearCacheRes = { readonly ok: boolean; readonly clearedFiles: number; readonly freedBytes: number };
 type TopChromeEvt = T.TopChromeStateEventIPC;
 type MeetingSessionsRes = { readonly sessions: readonly T.DetectedMeetingSession[]; readonly autoRecordStarted: false };
@@ -278,7 +281,13 @@ export function createRemotePreloadBridge(
       C.VOICE_DISPATCH, def({ transcript: reqStr(i?.transcript, "transcript"),
         targetSessionId: optStr(i?.targetSessionId), targetKind: optStr(i?.targetKind),
         language: optStr(i?.language),
-        autoSubmit: i?.autoSubmit !== undefined ? Boolean(i.autoSubmit) : undefined }))) }); }
+        autoSubmit: i?.autoSubmit !== undefined ? Boolean(i.autoSubmit) : undefined }))),
+    getLocalStatus: g<T.LocalInstanceStatusIPC>(C.LOCAL_STATUS),
+    startLocalInstance: g<T.LocalInstanceStatusIPC>(C.LOCAL_START),
+    bootstrapLocalSession: g<T.LocalBootstrapSessionResultIPC>(C.LOCAL_BOOTSTRAP_SESSION),
+    openLauncher: g<boolean>(C.SHELL_OPEN_LAUNCHER),
+    listWorkbenchServers: g<T.WorkbenchServersSnapshotIPC>(C.WORKBENCH_LIST_SERVERS),
+    switchWorkbenchServer: byStr<boolean>(C.WORKBENCH_SWITCH_SERVER, "serverId") }); }
 export type FDBaseRemoteDesktopBridge = ReturnType<typeof createRemotePreloadBridge>;
 export function exposeRemoteBridge(
   cb: T.ContextBridgeLike, ipc: T.IpcRendererLike, webUtils?: T.WebUtilsLike,

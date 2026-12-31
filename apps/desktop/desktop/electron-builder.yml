@@ -1,6 +1,6 @@
 # FDBase Desktop packaging configuration (electron-builder)
-# Architecture redline: ultra-thin hardened Electron shell + native Rust fdbase-edge sidecar.
-# NEVER bundle database servers, Docker runtimes, or plaintext credentials.
+# Architecture: hardened Electron shell + native Rust fdbase-edge + local fdbase + trimmed portable PG17.
+# NEVER bundle Docker/Podman runtimes, pgvector, or plaintext credentials.
 appId: com.fdbase.desktop
 productName: FDBase
 copyright: Copyright © 2026 FDBase
@@ -55,6 +55,11 @@ mac:
   extraFiles:
     - from: ../edge/target/release/fdbase-edge
       to: Helpers/fdbase-edge
+    - from: ../../../server/target/release/fdbase
+      to: Helpers/fdbase
+  extraResources:
+    - from: build/pg17
+      to: pg17
   extendInfo:
     LSMinimumSystemVersion: "14.2"
     NSHighResolutionCapable: true
@@ -98,6 +103,10 @@ win:
   extraResources:
     - from: ../edge/target/release/fdbase-edge.exe
       to: bin/fdbase-edge.exe
+    - from: ../../../server/target/release/fdbase.exe
+      to: bin/fdbase.exe
+    - from: build/pg17
+      to: pg17
   target:
     - target: nsis
       arch:
@@ -115,6 +124,10 @@ linux:
   extraResources:
     - from: ../edge/target/release/fdbase-edge
       to: bin/fdbase-edge
+    - from: ../../../server/target/release/fdbase
+      to: bin/fdbase
+    - from: build/pg17
+      to: pg17
   target:
     - target: AppImage
       arch:

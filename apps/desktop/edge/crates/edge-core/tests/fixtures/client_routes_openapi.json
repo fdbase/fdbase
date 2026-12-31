@@ -21,6 +21,9 @@
     "/api/v1/plugins": {
       "get": { "operationId": "listPlugins", "summary": "Discover enabled Core Plugins and workspace capabilities" }
     },
+    "/api/v1/local/bootstrap-session": {
+      "post": { "operationId": "bootstrapLocalSession", "summary": "Exchange one-time local bootstrap token for authenticated session JWT, user, and org" }
+    },
     "/api/v1/auth/pair-codes": {
       "post": { "operationId": "createPairCode", "summary": "Mint single-use SHA-256-hashed fdb://pair code" }
     },

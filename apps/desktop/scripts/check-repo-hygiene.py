@@ -9,8 +9,9 @@ Enforces:
        `*.test.ts`, `__tests__/`, and `launcher/`) strictly < 4,500 LOC and max line <= 120 chars.
      - Renderer TypeScript (`desktop/src/launcher/**/*.ts`) measured independently, with
        zero legacy `.js` files remaining under `desktop/src/launcher/`.
-  3. Zero embedded PostgreSQL / pgvector / Docker / Podman in desktop/package.json
-     dependencies and desktop/electron-builder.yml packaging config.
+  3. Zero unapproved embedded DB / pgvector / Docker / Podman in desktop/package.json
+     dependencies and desktop/electron-builder.yml packaging config (official trimmed
+     build/pg17 + Helpers/fdbase are explicitly allowlisted).
   4. Public-repo sanitization: zero workstation home paths and zero plaintext private
      keys / high-confidence secret tokens across Git-tracked text files.
   5. Workflow & packaging integrity: 100% 40-char SHA-pinned GitHub Actions across
@@ -47,6 +48,9 @@ FORBIDDEN_DESKTOP_DEPS = (
 FORBIDDEN_PACKAGING_RE = re.compile(
     r"(?:pg-embed|embedded-postgres|postgres(?:ql)?|pgvector|dockerd?|podman|\.env\b)",
     re.IGNORECASE,
+)
+ALLOWED_PACKAGING_RE = re.compile(
+    r"(?:^|[\s:/'\"])(?:build/pg17|pg17|Helpers/fdbase|bin/fdbase(?:\.exe)?)(?:$|[\s'\"])"
 )
 
 # Construct regexes dynamically so this script does not match its own source literals.
@@ -226,13 +230,18 @@ def check_zero_embedded_db_docker(repo_root: Path, errors: list[str]) -> None:
                 continue
             if in_extra and raw_line and not raw_line[0].isspace():
                 in_extra = False
-            if in_extra and stripped and FORBIDDEN_PACKAGING_RE.search(stripped):
+            if (
+                in_extra
+                and stripped
+                and FORBIDDEN_PACKAGING_RE.search(stripped)
+                and not ALLOWED_PACKAGING_RE.search(stripped)
+            ):
                 errors.append(
                     f"Forbidden DB/Docker/env asset in desktop/electron-builder.yml:{lineno}: {stripped}"
                 )
 
     if not found_deps:
-        print("PASS: zero embedded PostgreSQL / pgvector / Docker dependencies")
+        print("PASS: zero unapproved embedded DB / pgvector / Docker dependencies (official build/pg17 + fdbase allowed)")
 
 
 def list_repo_files(repo_root: Path) -> list[Path]:
