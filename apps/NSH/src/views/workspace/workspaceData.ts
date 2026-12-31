@@ -433,7 +433,7 @@ export function synthesizeWorkspaceNodesFromFallback(
       node_kind: "table",
       target_uri: `fdb://${spaceId}/table/${tbl.id}`,
       title_cache: tbl.name,
-      icon: "table-2",
+      icon: null,
       is_pinned: false,
       archived_at: null,
       updated_at: tbl.updated_at,

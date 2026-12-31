@@ -494,4 +494,107 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:tables-gallery-preview-rec-2");
     expect(app.texts().some((line) => line.includes("全宽 200px 封面横幅"))).toBe(true);
   });
+
+  test("syncs WorkspacePageChrome cover/icon/pin directly to left workspace tree + PG17 and persists Table Saved Views", async () => {
+    const patchCalls: { url: string; body: Record<string, unknown> }[] = [];
+    const savedViewsCalls: { url: string; body: { views?: unknown[] } }[] = [];
+
+    const workspaceNodes = [
+      {
+        id: "wn-page-1",
+        org_id: "org-1",
+        space_id: "default",
+        parent_id: null,
+        position: 1000,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://default/page/doc-1",
+        title_cache: "产品路线图",
+        icon: null as string | null,
+        cover_url: null as string | null,
+        cover_position: 0.5,
+        is_pinned: false,
+        updated_at: "2026-05-01T10:30:00.000Z",
+      },
+      {
+        id: "wn-tbl-1",
+        org_id: "org-1",
+        space_id: "default",
+        parent_id: null,
+        position: 2000,
+        provider_plugin: "core.tables",
+        node_kind: "table",
+        target_uri: "fdb://default/table/tbl-collect",
+        title_cache: "收集",
+        icon: null as string | null,
+        cover_url: null as string | null,
+        cover_position: 0.5,
+        is_pinned: false,
+        updated_at: "2026-05-01T09:15:00.000Z",
+      },
+    ];
+
+    const app = await open("./WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildChromeTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes*": () =>
+          jsonResp({ nodes: workspaceNodes }),
+        "PATCH */api/v1/workspace/nodes/*": (req) => {
+          const id = req.url.split("/").pop()?.split("?")[0] ?? "";
+          const body = JSON.parse(req.body || "{}") as Record<string, unknown>;
+          patchCalls.push({ url: req.url, body });
+          const target = workspaceNodes.find((n) => n.id === id);
+          if (target) {
+            if ("icon" in body) target.icon = (body.icon as string | null) ?? null;
+            if ("cover_url" in body) target.cover_url = (body.cover_url as string | null) ?? null;
+            if (typeof body.cover_position === "number") target.cover_position = body.cover_position;
+            if (typeof body.is_pinned === "boolean") target.is_pinned = body.is_pinned;
+          }
+          return jsonResp(target ?? {});
+        },
+        "PATCH */api/v1/tables/tbl-collect/views*": (req) => {
+          const body = JSON.parse(req.body || "{}") as { views?: unknown[] };
+          savedViewsCalls.push({ url: req.url, body });
+          return jsonResp({ table_id: "tbl-collect", views: body.views ?? [] });
+        },
+      },
+    });
+
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-view");
+    await app.waitFor("id:workspace-page-chrome");
+
+    // 1. Pick cover + icon + star inside PageEditorCanvas -> syncs instantaneously to tree & PATCH API
+    await app.press("id:chrome-add-cover-btn");
+    await app.waitFor("id:cover-preset-sage");
+    await app.press("id:cover-preset-sage");
+    await app.waitFor("id:chrome-cover-banner");
+
+    await app.press("id:chrome-add-icon-btn");
+    await app.waitFor("id:icon-picker-emoji-🚀");
+    await app.press("id:icon-picker-emoji-🚀");
+    await app.waitFor("id:chrome-icon-display");
+
+    await app.press("id:chrome-pin-btn");
+    await app.waitFor("id:workspace-favorites-section");
+    await app.waitFor("id:workspace-favorite-wn-page-1");
+
+    expect(patchCalls.some((c) => c.body.cover_url === "preset:sage")).toBe(true);
+    expect(patchCalls.some((c) => c.body.icon === "🚀")).toBe(true);
+    expect(patchCalls.some((c) => c.body.is_pinned === true)).toBe(true);
+
+    // 2. Switch to Table node -> save a Saved View -> persists via PATCH /api/v1/tables/{id}/views
+    await app.press("id:workspace-node-wn-tbl-1");
+    await app.waitFor("id:tables-view");
+    await app.press("id:tables-save-view-btn");
+    await app.waitFor("id:tables-save-view-name-input");
+    await app.type("id:tables-save-view-name-input", "高分收集");
+    await app.press("id:tables-confirm-save-view");
+    await app.waitUntil(() => savedViewsCalls.length > 0);
+    expect(Array.isArray(savedViewsCalls[0]?.body.views)).toBe(true);
+    expect((savedViewsCalls[0]?.body.views?.length ?? 0) >= 1).toBe(true);
+  });
 });

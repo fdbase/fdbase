@@ -465,8 +465,19 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     props.onUpdateNodeMeta?.(patch);
   };
 
-  const loadSavedViewsForTable = async (spaceId: string, tableId: string) => {
+  const loadSavedViewsForTable = async (
+    spaceId: string,
+    tableId: string,
+    serverViews?: TableSavedView[],
+  ) => {
     activeSavedViewId.set(null);
+    if (Array.isArray(serverViews) && serverViews.length > 0) {
+      savedViews.set(serverViews);
+      void Storage.setItem(savedViewsStorageKey(spaceId, tableId), JSON.stringify(serverViews)).catch(
+        () => undefined,
+      );
+      return;
+    }
     try {
       const raw = await Storage.getItem(savedViewsStorageKey(spaceId, tableId));
       if (!raw) {
@@ -486,16 +497,22 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
   const persistSavedViews = (spaceId: string, tableId: string, next: TableSavedView[]) => {
     savedViews.set(next);
+    tables.update((list) =>
+      list.map((tbl) => (tbl.id === tableId ? { ...tbl, views: next } : tbl)),
+    );
     void Storage.setItem(savedViewsStorageKey(spaceId, tableId), JSON.stringify(next)).catch(
       () => undefined,
     );
+    void apiClient.saveTableViews(tableId, next).catch(() => undefined);
   };
 
-  const loadRecordsForTable = async (tableId: string) => {
+  const loadRecordsForTable = async (tableId: string, serverViews?: TableSavedView[]) => {
     loading.set(true);
     tableSelection.set(null);
     selectedRowIndex.set(null);
-    void loadSavedViewsForTable(activeSpaceId(), tableId);
+    const resolvedServerViews =
+      serverViews ?? tables().find((tbl) => tbl.id === tableId)?.views;
+    void loadSavedViewsForTable(activeSpaceId(), tableId, resolvedServerViews);
     void loadLocalTableChrome(tableId);
     try {
       const res = await apiClient.listTableRecords(tableId);
@@ -530,7 +547,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       activeTableId.set(chosen.id);
       viewMode.set(chosen.default_view ?? "grid");
       inlineFieldKey.set(chosen.fields[0]?.key ?? "");
-      await loadRecordsForTable(chosen.id);
+      await loadRecordsForTable(chosen.id, chosen.views);
     } else {
       activeTableId.set(null);
       records.set([]);

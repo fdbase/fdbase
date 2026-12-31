@@ -102,8 +102,9 @@ export const MONO_ICON_NAMES: readonly ToneIconName[] = [
 const MONO_ICON_SET = new Set<string>(MONO_ICON_NAMES);
 
 export function parseToneIconName(icon: string | null | undefined): ToneIconName | null {
-  if (!icon || !icon.startsWith("icon:")) return null;
-  const name = icon.slice(5);
+  if (!icon) return null;
+  const trimmed = icon.trim();
+  const name = trimmed.startsWith("icon:") ? trimmed.slice(5) : trimmed;
   return MONO_ICON_SET.has(name) ? (name as ToneIconName) : null;
 }
 

@@ -200,7 +200,8 @@ interface ServerTableSummary {
   slug?: string;
   name: string;
   description?: string | null;
-  views?: TableSavedView[];
+  views?: unknown[];
+  views_json?: unknown;
   record_count?: number;
   field_count?: number;
   updated_at: string;
@@ -330,6 +331,69 @@ function mapServerField(f: ServerTableField): TableField {
   };
 }
 
+function normalizeTableViewMode(raw: unknown): TableSavedView["viewMode"] {
+  if (raw === "grid" || raw === "kanban" || raw === "gallery" || raw === "calendar") {
+    return raw;
+  }
+  return "grid";
+}
+
+function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | undefined {
+  const source = Array.isArray(summary.views_json)
+    ? summary.views_json
+    : Array.isArray(summary.views)
+      ? summary.views
+      : null;
+  if (!source) return undefined;
+  const out: TableSavedView[] = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const raw = source[i];
+    if (!raw || typeof raw !== "object") continue;
+    const obj = raw as Record<string, unknown>;
+    const name = typeof obj.name === "string" ? obj.name.trim() : "";
+    if (!name) continue;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id : `sv-${i}`;
+    const viewMode = normalizeTableViewMode(obj.viewMode ?? obj.kind);
+    const filterField =
+      typeof obj.filterField === "string"
+        ? obj.filterField
+        : typeof obj.filter_field === "string"
+          ? obj.filter_field
+          : "__all__";
+    const filterValue =
+      typeof obj.filterValue === "string"
+        ? obj.filterValue
+        : typeof obj.filter_value === "string"
+          ? obj.filter_value
+          : "";
+    const searchQuery = typeof obj.searchQuery === "string" ? obj.searchQuery : "";
+    const sortKey =
+      typeof obj.sortKey === "string"
+        ? obj.sortKey
+        : typeof obj.sort_field === "string"
+          ? obj.sort_field
+          : null;
+    const rawDir = obj.sortDirection ?? obj.sort_dir;
+    const sortDirection: TableSavedView["sortDirection"] =
+      rawDir === "ascending" || rawDir === "asc"
+        ? "ascending"
+        : rawDir === "descending" || rawDir === "desc"
+          ? "descending"
+          : null;
+    out.push({
+      id,
+      name,
+      viewMode,
+      filterField,
+      filterValue,
+      searchQuery,
+      sortKey,
+      sortDirection,
+    });
+  }
+  return out;
+}
+
 function mapTableDetail(detail: ServerTableDetail): TableSchema {
   return {
     id: detail.table.id,
@@ -338,7 +402,7 @@ function mapTableDetail(detail: ServerTableDetail): TableSchema {
     name: detail.table.name,
     description: detail.table.description ?? null,
     fields: (detail.fields ?? []).map(mapServerField),
-    views: Array.isArray(detail.table.views) ? detail.table.views : undefined,
+    views: mapServerSavedViews(detail.table),
     record_count: detail.table.record_count,
     field_count: detail.table.field_count,
     updated_at: detail.table.updated_at,
@@ -811,6 +875,7 @@ export const apiClient = {
               name: t.name,
               description: t.description ?? null,
               fields: [],
+              views: mapServerSavedViews(t),
               record_count: t.record_count,
               field_count: t.field_count,
               updated_at: t.updated_at,

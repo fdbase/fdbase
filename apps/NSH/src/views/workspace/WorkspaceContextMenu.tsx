@@ -62,11 +62,15 @@ export interface WorkspaceNodeIconProps {
   size?: number;
 }
 
-/** Renders a node's custom Emoji, custom ToneIcon name, or kind-default monochrome ToneIcon. */
+/** Renders a node's custom Emoji, custom ToneIcon name (plain or `icon:<name>`), or kind-default monochrome ToneIcon. */
 export function WorkspaceNodeIcon(props: WorkspaceNodeIconProps): JSX.Element {
   const customIcon = () => (props.node.icon ?? "").trim();
-  const isKnownTone = () => KNOWN_TONE_ICONS.has(customIcon());
-  const isEmoji = () => customIcon().length > 0 && !isKnownTone();
+  const normalizedToneName = () => {
+    const raw = customIcon();
+    const candidate = raw.startsWith("icon:") ? raw.slice(5) : raw;
+    return KNOWN_TONE_ICONS.has(candidate) ? (candidate as ToneIconName) : null;
+  };
+  const isEmoji = () => customIcon().length > 0 && normalizedToneName() === null;
   const iconSize = () => props.size ?? 14;
   const iconClass = () => (props.selected ? "tint-foreground" : "tint-ink-tertiary");
 
@@ -75,11 +79,7 @@ export function WorkspaceNodeIcon(props: WorkspaceNodeIconProps): JSX.Element {
       when={isEmoji()}
       else={
         <ToneIcon
-          name={
-            isKnownTone()
-              ? (customIcon() as ToneIconName)
-              : defaultIconForWorkspaceNode(props.node)
-          }
+          name={normalizedToneName() ?? defaultIconForWorkspaceNode(props.node)}
           size={iconSize()}
           class={iconClass()}
         />

@@ -48,6 +48,7 @@ import { FilesView } from "./FilesView";
 import { PageEditorCanvas } from "./PagesView";
 import { TableCanvas } from "./TablesView";
 import { MoveNodeDialog } from "./workspace/MoveNodeDialog";
+import type { PageChromeMeta } from "./workspace/chrome/WorkspacePageChrome";
 import { WorkspaceContextMenu, WorkspaceNodeIcon } from "./workspace/WorkspaceContextMenu";
 import {
   buildWorkspaceBreadcrumbs,
@@ -548,7 +549,7 @@ export function WorkspaceView(): JSX.Element {
         node_kind: "table",
         target_uri: `fdb://${spaceId}/table/${created.id}`,
         title_cache: created.name,
-        icon: "table-2",
+        icon: null,
         is_pinned: false,
         updated_at: created.updated_at,
       };
@@ -561,7 +562,6 @@ export function WorkspaceView(): JSX.Element {
             node_kind: "table",
             target_uri: fallbackNode.target_uri,
             title_cache: created.name,
-            icon: "table-2",
           });
         } catch {
           // keep fallback node
@@ -1129,8 +1129,31 @@ export function WorkspaceView(): JSX.Element {
     return items;
   });
 
-  // Expose bridge reference in dev/integration readiness without triggering unused warnings
-  void canvasMetaBridge;
+  const selectedPageChromeMeta = computed<PageChromeMeta | null>(() => {
+    const sel = selectedNode();
+    if (!sel || sel.node_kind !== "page") return null;
+    return {
+      icon: sel.icon ?? null,
+      coverUrl: sel.cover_url ?? null,
+      coverPosition: sel.cover_position ?? 0.5,
+      isPinned: sel.is_pinned,
+      updatedAt: sel.updated_at ?? null,
+      shareUri: sel.target_uri ?? null,
+    };
+  });
+
+  const selectedTableChromeMeta = computed<PageChromeMeta | null>(() => {
+    const sel = selectedNode();
+    if (!sel || sel.node_kind !== "table") return null;
+    return {
+      icon: sel.icon ?? null,
+      coverUrl: sel.cover_url ?? null,
+      coverPosition: sel.cover_position ?? 0.5,
+      isPinned: sel.is_pinned,
+      updatedAt: sel.updated_at ?? null,
+      shareUri: sel.target_uri ?? null,
+    };
+  });
 
   return (
     <View class="flex-1 flex-row bg-background overflow-hidden" testID="workspace-view">
@@ -1593,16 +1616,18 @@ export function WorkspaceView(): JSX.Element {
             class="flex-1 overflow-hidden"
             testID={`workspace-page-canvas-${selectedPageTargetId() ?? "default"}`}
           >
-            {/*
-              Reserved Notion chrome metadata sync props for `verifier-notion` integration:
-                workspaceNode={canvasMetaBridge().workspaceNode}
-                breadcrumbs={canvasMetaBridge().breadcrumbs}
-                onUpdateNodeMeta={canvasMetaBridge().onUpdateNodeMeta}
-                onSelectBreadcrumb={canvasMetaBridge().onSelectBreadcrumb}
-            */}
             <PageEditorCanvas
               hideSidebar={true}
               pageId={selectedPageTargetId()}
+              nodeMeta={selectedPageChromeMeta()}
+              externalBreadcrumbs={canvasMetaBridge().breadcrumbs}
+              onExternalBreadcrumbPress={canvasMetaBridge().onSelectBreadcrumb}
+              onUpdateNodeMeta={(patch) => {
+                const sel = selectedNode();
+                if (sel) void handleUpdateNodeMeta(sel.id, patch);
+              }}
+              onDuplicatePage={canvasMetaBridge().onDuplicate}
+              onDeletePage={canvasMetaBridge().onDelete}
               onSelectPageId={(pageId) => {
                 const matched = nodes().find(
                   (n) => n.node_kind === "page" && extractTargetIdFromNode(n) === pageId,
@@ -1644,16 +1669,18 @@ export function WorkspaceView(): JSX.Element {
         </If>
 
         <If when={activeCanvasKind() === "table"}>
-          {/*
-            Reserved Notion chrome metadata sync props for `verifier-notion` integration:
-              workspaceNode={canvasMetaBridge().workspaceNode}
-              breadcrumbs={canvasMetaBridge().breadcrumbs}
-              onUpdateNodeMeta={canvasMetaBridge().onUpdateNodeMeta}
-              onSelectBreadcrumb={canvasMetaBridge().onSelectBreadcrumb}
-          */}
           <TableCanvas
             hideSidebar={true}
             tableId={selectedTableTargetId()}
+            nodeMeta={selectedTableChromeMeta()}
+            externalBreadcrumbs={canvasMetaBridge().breadcrumbs}
+            onExternalBreadcrumbPress={canvasMetaBridge().onSelectBreadcrumb}
+            onUpdateNodeMeta={(patch) => {
+              const sel = selectedNode();
+              if (sel) void handleUpdateNodeMeta(sel.id, patch);
+            }}
+            onDuplicateTable={canvasMetaBridge().onDuplicate}
+            onDeleteTable={canvasMetaBridge().onDelete}
             onSelectTableId={(tableId) => {
               const matched = nodes().find(
                 (n) => n.node_kind === "table" && extractTargetIdFromNode(n) === tableId,
