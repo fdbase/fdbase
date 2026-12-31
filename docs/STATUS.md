@@ -10,14 +10,17 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 
 - **最新正式版本**：`v1.0.0`（2026-12-31，参见 [CHANGELOG.md](../CHANGELOG.md)）
 - **仓库形态**：公开 Apache-2.0 6 合 1 纯 Rust Monorepo（`server/`、`plugins/`、`apps/{web,desktop,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`）
-- **核心引擎**：单一纯 Rust `fdbased` + PostgreSQL 17（14 个可开关 Core Plugins + `MemoryHub` 插件化记忆窄腰 + 3 个零厂商纯 Rust 官方引擎 `ext-office-refinery` / `ext-matrix-extractor` / `ext-webhook-ingest` + OpenAPI 3.1 `docs/openapi.json` 共 161 paths / 358 schemas）
+- **核心引擎**：单一纯 Rust `fdbased` + PostgreSQL 17（15 个可开关 Core Plugins 含 `core.bots` + `MemoryHub` 插件化记忆窄腰 + 3 个零厂商纯 Rust 官方引擎 `ext-office-refinery` / `ext-matrix-extractor` / `ext-webhook-ingest` + OpenAPI 3.1 `docs/openapi.json`）
 - **文档治理**：已升级为全中文 L0–L4 五层上下文体系（总览见 [docs/README.md](README.md)，已定决策见 [docs/DECISIONS.md](DECISIONS.md)）
 
 ## 当前主线焦点
 
-按 [ADR-0001](adr/0001-desktop-agent-harness-and-plugin-convergence.md) 与 [ADR-0002](adr/0002-unified-workspace-and-plugin-constitution.md) 双线推进：
+[ADR-0001](adr/0001-desktop-agent-harness-and-plugin-convergence.md) 与 [ADR-0002](adr/0002-unified-workspace-and-plugin-constitution.md) 双线核心工程能力均已落盘：
 
-1. **桌面端一体化收口（`ADR-0001`）**：持续推进 `apps/desktop/` 本地打包承载 `apps/web/` React 19 UI、UDS/Named Pipe IPC、三层 Harness 漏斗、`agent-shim` 与远端 `fdbase-node`。
+1. **桌面端多 Harness 与插件化融合（`ADR-0001` Phase 1–3 已落地）**：
+   - **Phase 1 自举闭环**：`apps/desktop/` 内嵌打包 `apps/web/dist` 并通过加固 `fdb-app://workbench` 协议承载；升级 L1 `claude` / `codex`（`DiffPatch` / `Usage` / `thread/resume|fork|compact`）与 L2 Login Shell `PATH` 探测 + 纯 Rust 30+ ACP Registry；落地纯 Rust `worktree.rs`、`agent_shim.rs`（`setsid` + UDS 行号 ACK + HITL 保活）、`pty.rs`（Worktree 绑定 PTY）与 `folder_trust.rs`，并打通 `edge-core` IPC 与 Electron 类型安全桥接；
+   - **Phase 2 多 Bot 协作与多机可靠性**：落地可开关 Core Plugin `core.bots`（`fdbase-mod-bots`、`0024_bots.sql`、群聊 `@mention` / `@all` 并发路由与末位汇总、内置 `team` MCP 工具）；落地跨 Agent/账号 `fallback.rs` 共享冷却与无损交棒、零推理调用 `usage_limits.rs`、`ssh_node.rs` 远端 `fdbase-node` 纳管与 `edge-audio` 离线语音听写派活闭环；
+   - **Phase 3 插件矩阵与 UI 扩展槽位**：落地 Bot × Obsidian 插件声明式 RBAC 能力矩阵（`bot_plugin_bindings`），并在工作台打通 4 类受控 UI 扩展槽位（`NavRail` 动态显隐、右侧 `DesktopInspectorDrawer`、Chat `DiffPatchArtifactCard`、`⌘K` 快捷动作）与 `BotsMatrixView`。
 2. **统一工作区与全插件化宪法（`ADR-0002` 四步已落地）**：
    - **Step 1**：主仓已清除 4 个第三方 SaaS 插件并在 `tools/repo-lint.mjs` 固化 `official-plugin-boundary` 门禁，`plugins/`、`server/` 测试与 `site/` 全量对齐；
    - **Step 2**：`core.tables` 落地 Row-as-Page（`body_markdown`）、多视图（表格/看板/日历/画廊）、Obsidian `Markdown + YAML Frontmatter` 双向无损投影，Web 落地 `SourcePreviewSheet` 双面卡片，硬化 `ext-office-refinery` 与 `ext-matrix-extractor`；
