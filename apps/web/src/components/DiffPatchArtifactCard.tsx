@@ -138,7 +138,7 @@ export function DiffPatchArtifactCard({
             {path}
           </span>
           {worktreeId ? (
-            <span className="diff-card-meta" title={`Worktree: ${worktreeId}`}>
+            <span className="diff-card-meta" title={`隔离工作区：${worktreeId}`}>
               {worktreeId}
             </span>
           ) : null}
@@ -159,7 +159,8 @@ export function DiffPatchArtifactCard({
             type="button"
             className="diff-card-icon-btn"
             onClick={() => void handleCopy()}
-            aria-label="复制 Diff 内容"
+            aria-label={copied ? '已复制变更内容' : '复制变更内容'}
+            title={copied ? '已复制' : '复制变更内容'}
           >
             {copied ? (
               <Check size={13} strokeWidth={2} />
@@ -173,8 +174,9 @@ export function DiffPatchArtifactCard({
               type="button"
               className="diff-card-icon-btn"
               onClick={() => setCollapsed((prev) => !prev)}
-              aria-label={collapsed ? '展开完整 Diff' : '折叠 Diff'}
+              aria-label={collapsed ? '展开完整变更' : '折叠变更'}
               aria-expanded={!collapsed}
+              title={collapsed ? '展开完整变更' : '折叠变更'}
             >
               {collapsed ? (
                 <ChevronRight size={14} strokeWidth={1.75} />
@@ -188,10 +190,7 @@ export function DiffPatchArtifactCard({
 
       <div className="diff-card-body selectable">
         {visibleLines.map((line, idx) => (
-          <div
-            key={idx}
-            className={`diff-line is-${line.kind}`}
-          >
+          <div key={idx} className={`diff-line is-${line.kind}`}>
             <span className="diff-line-no tabular-nums" aria-hidden="true">
               {line.oldLine ?? ''}
             </span>

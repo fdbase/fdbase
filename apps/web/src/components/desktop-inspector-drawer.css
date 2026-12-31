@@ -1,5 +1,5 @@
 /* ==========================================================================
-   DesktopInspectorDrawer — ADR-0001 UI Slot 2 (Right-side Inspector Drawer)
+   DesktopInspectorDrawer — Codync-Aligned Right Inspector Sheet
    Strictly theme.css tokens only: fill OR border, never both; >= 12px text.
    ========================================================================== */
 
@@ -9,13 +9,13 @@
   gap: var(--space-14);
 }
 
-/* 4-Tab Segmented Switcher (top-aligned, locked equal width) */
+/* 4-Tab Segmented Switcher (top-aligned, locked equal width, zero layout shift) */
 .desk-insp-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: var(--space-2);
   border-radius: var(--radius-pill);
-  background-color: var(--bubble-user);
+  background-color: var(--field);
 }
 
 .desk-insp-tab {
@@ -175,7 +175,7 @@
 }
 
 .desk-insp-icon-btn:disabled {
-  color: var(--tertiary);
+  opacity: 0.4;
 }
 
 .desk-insp-chip-row {
@@ -261,7 +261,7 @@
 .desk-insp-title-wrap {
   display: flex;
   align-items: center;
-  gap: var(--space-6);
+  gap: var(--space-8);
   min-width: 0;
 }
 
@@ -287,6 +287,7 @@
   flex-shrink: 0;
 }
 
+/* Warning dot ONLY for degraded / non-running states (no green dots beside every row) */
 .desk-insp-dot {
   width: 8px;
   height: 8px;
@@ -294,12 +295,12 @@
   flex-shrink: 0;
 }
 
-.desk-insp-dot.is-ok {
-  background-color: var(--dot-update);
-}
-
 .desk-insp-dot.is-warn {
   background-color: var(--warning);
+}
+
+.desk-insp-warn-text {
+  color: var(--attention);
 }
 
 .desk-insp-tag {
@@ -343,7 +344,11 @@
   align-items: center;
   gap: var(--space-4);
   flex-shrink: 0;
-  transition: transform var(--press);
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.desk-insp-action-btn:hover:not(:disabled) {
+  opacity: 0.9;
 }
 
 .desk-insp-action-btn:active:not(:disabled) {
