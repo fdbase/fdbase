@@ -103,7 +103,7 @@ test('shared server crate, server/Cargo.toml, migrations, or bins changes trigge
 });
 
 test('monorepo subprojects (plugins, desktop, ios, android, site) route to scoped gates', () => {
-  const pluginGates = planGates(['plugins/plugins/channel-feishu/src/main.rs']);
+  const pluginGates = planGates(['plugins/plugins/ext-office-refinery/src/main.rs']);
   assert.deepEqual(
     pluginGates.map((g) => g.name),
     ['repo-lint', 'plugins-fmt', 'plugins-clippy', 'plugins-test'],

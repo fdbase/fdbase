@@ -1,18 +1,17 @@
-//! End-to-End Verification for the 4 Pure-Rust Data Plugins, 7-Plugin Conformance Gate,
-//! and `.fdbpkg` / TUF-Lite Supply-Chain Signing (`e2e_v0_7_data_plugins`, T46).
+//! End-to-End Verification for the 3 Official Zero-Vendor Pure-Rust Data Plugins,
+//! Conformance Gate, and `.fdbpkg` / TUF-Lite Supply-Chain Signing (`e2e_v0_7_data_plugins`, T46).
 //!
 //! Verifies against real PostgreSQL 17, live TCP/WebSocket Axum `fdbase-server`, real compiled
 //! pure-Rust sidecar binaries, and `target/debug/fdbase-conformance`:
-//! 1. All 4 pure-Rust data sidecars (`ext-office-refinery`, `ext-conn-feishu`,
-//!    `ext-matrix-extractor`, `ext-webhook-ingest`) connected simultaneously over real Wire v2
-//!    Reverse-WS: DOCX/XLSX roundtrip + spoofed PDF rejection, 2-page incremental Feishu cursor
-//!    resume + antiloop echo suppression + fail-closed ACL mirror, bilingual EN/ZH matrix
-//!    extraction with exact provenance, and HMAC-SHA256 webhook ingest + forged/replay rejection.
-//! 2. `fdbase-conformance --json manifest` AND `fdbase-conformance --json wire` across ALL 7
-//!    curated pure-Rust plugins (`14/14 PASS`, zero zombies).
+//! 1. All 3 official zero-vendor data sidecars (`ext-office-refinery`, `ext-matrix-extractor`,
+//!    `ext-webhook-ingest`) connected simultaneously over real Wire v2 Reverse-WS: DOCX/XLSX
+//!    roundtrip + spoofed PDF rejection, bilingual EN/ZH matrix extraction with exact provenance,
+//!    and HMAC-SHA256 webhook ingest + forged/replay rejection.
+//! 2. `fdbase-conformance --json manifest` AND `fdbase-conformance --json wire` across all 3
+//!    official zero-vendor pure-Rust plugins (`6/6 PASS`, zero zombies).
 //! 3. `.fdbpkg` packaging + Ed25519 signing/verification + safe extraction + 1-byte tamper
-//!    fail-closed rejection + TUF-Lite signed `index.json` verification + curated 14-entry
-//!    `../fdbase-plugins/registry/index.json` audit (zero legacy Go plugins).
+//!    fail-closed rejection + TUF-Lite signed `index.json` verification + curated 10-entry
+//!    `plugins/registry/index.json` audit (zero legacy Go or retired third-party SaaS plugins).
 
 mod common;
 
@@ -21,7 +20,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
@@ -43,20 +41,23 @@ use fdbase_proto::dto::auth::{CreateApiTokenRequest, CreatedApiTokenResponse};
 use fdbase_server::build_router;
 use fdbase_updater::crypto::{encode_spki_pem, generate_keypair, sha256_hex, sign_bytes};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const SEVEN_PLUGINS: [&str; 7] = [
+const OFFICIAL_PLUGINS: [&str; 3] = [
+    "ext-office-refinery",
+    "ext-matrix-extractor",
+    "ext-webhook-ingest",
+];
+
+const RETIRED_THIRD_PARTY_PLUGINS: [&str; 4] = [
     "channel-feishu",
     "channel-wecom",
     "channel-email",
-    "ext-office-refinery",
     "ext-conn-feishu",
-    "ext-matrix-extractor",
-    "ext-webhook-ingest",
 ];
 
 const LEGACY_GO_PLUGINS: [&str; 10] = [
@@ -262,258 +263,15 @@ fn compute_webhook_signature(secret: &[u8], timestamp: i64, body: &[u8]) -> Stri
     format!("sha256={}", hex_encode_lower(&mac))
 }
 
-#[derive(Debug, Clone)]
-struct MockHttpRequest {
-    method: String,
-    path: String,
-    query: HashMap<String, String>,
-    headers: HashMap<String, String>,
-}
-
-struct MockFeishuServer {
-    base_url: String,
-    auth_calls: Arc<AtomicUsize>,
-    handle: tokio::task::JoinHandle<()>,
-}
-
-impl MockFeishuServer {
-    async fn start() -> Result<Self, Box<dyn std::error::Error>> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let auth_calls = Arc::new(AtomicUsize::new(0));
-        let auth_ref = Arc::clone(&auth_calls);
-
-        let handle = tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let auth = Arc::clone(&auth_ref);
-                tokio::spawn(async move {
-                    let Ok(parsed) = read_mock_http_request(&mut stream).await else {
-                        return;
-                    };
-                    let (status, body) = route_mock_feishu(&parsed, &auth);
-                    let resp = format!(
-                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = stream.write_all(resp.as_bytes()).await;
-                });
-            }
-        });
-
-        Ok(Self {
-            base_url: format!("http://{addr}/open-apis"),
-            auth_calls,
-            handle,
-        })
-    }
-}
-
-impl Drop for MockFeishuServer {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
-}
-
-async fn read_mock_http_request(
-    stream: &mut tokio::net::TcpStream,
-) -> Result<MockHttpRequest, Box<dyn std::error::Error + Send + Sync>> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 1024];
-    let header_end = loop {
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            return Err("eof before HTTP headers".into());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-
-    let header_text = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = header_text.split("\r\n");
-    let req_line = lines.next().unwrap_or_default();
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or_default().to_string();
-    let raw_target = parts.next().unwrap_or_default();
-    let (path, query_str) = match raw_target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q),
-        None => (raw_target.to_string(), ""),
-    };
-
-    let mut query = HashMap::new();
-    for pair in query_str.split('&').filter(|s| !s.is_empty()) {
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        query.insert(k.to_string(), v.to_string());
-    }
-
-    let mut headers = HashMap::new();
-    let mut content_length = 0usize;
-    for line in lines.filter(|l| !l.is_empty()) {
-        if let Some((k, v)) = line.split_once(':') {
-            let lower = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if lower == "content-length" {
-                content_length = val.parse::<usize>().unwrap_or(0);
-            }
-            headers.insert(lower, val);
-        }
-    }
-
-    while buf.len() < header_end + content_length {
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-
-    Ok(MockHttpRequest {
-        method,
-        path,
-        query,
-        headers,
-    })
-}
-
-fn route_mock_feishu(req: &MockHttpRequest, auth_calls: &AtomicUsize) -> (u16, String) {
-    if req.method == "POST" && req.path == "/open-apis/auth/v3/tenant_access_token/internal" {
-        let count = auth_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        return (
-            200,
-            json!({
-                "code": 0,
-                "msg": "ok",
-                "tenant_access_token": format!("t-e2e-token-{count}"),
-                "expire": 7200
-            })
-            .to_string(),
-        );
-    }
-
-    let auth_ok = req
-        .headers
-        .get("authorization")
-        .is_some_and(|v| v.starts_with("Bearer t-e2e-token-"));
-    if !auth_ok {
-        return (
-            401,
-            json!({ "code": 99991663, "msg": "invalid access token" }).to_string(),
-        );
-    }
-
-    match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/open-apis/bitable/v1/apps/app_e2e/tables/tbl_deals/records") => {
-            match req.query.get("page_token").map(String::as_str) {
-                None => (
-                    200,
-                    json!({
-                        "code": 0,
-                        "msg": "ok",
-                        "data": {
-                            "has_more": true,
-                            "page_token": "p2",
-                            "items": [
-                                {
-                                    "record_id": "rec_1",
-                                    "last_modified_time": 1700000100,
-                                    "fields": {
-                                        "title": "Deal Alpha",
-                                        "status": "open"
-                                    }
-                                },
-                                {
-                                    "record_id": "rec_echo_loop",
-                                    "last_modified_time": 1700000120,
-                                    "fields": {
-                                        "title": "Self Echoed Deal",
-                                        "origin_echo": "fdbase"
-                                    }
-                                }
-                            ]
-                        }
-                    })
-                    .to_string(),
-                ),
-                Some("p2") => (
-                    200,
-                    json!({
-                        "code": 0,
-                        "msg": "ok",
-                        "data": {
-                            "has_more": false,
-                            "page_token": "",
-                            "items": [
-                                {
-                                    "record_id": "rec_2",
-                                    "last_modified_time": 1700000200,
-                                    "fields": {
-                                        "title": "Deal Beta",
-                                        "status": "qualified"
-                                    }
-                                },
-                                {
-                                    "record_id": "rec_3",
-                                    "last_modified_time": 1700000250,
-                                    "fields": {
-                                        "title": "Deal Gamma",
-                                        "status": "won"
-                                    }
-                                }
-                            ]
-                        }
-                    })
-                    .to_string(),
-                ),
-                _ => (
-                    200,
-                    json!({ "code": 0, "msg": "ok", "data": { "has_more": false, "items": [] } })
-                        .to_string(),
-                ),
-            }
-        }
-        ("GET", "/open-apis/drive/v1/permissions/doccn_e2e_1/members") => (
-            200,
-            json!({
-                "code": 0,
-                "msg": "ok",
-                "data": {
-                    "has_more": false,
-                    "items": [
-                        { "member_type": "openid", "member_id": "ou_viewer", "perm": "view" },
-                        { "member_type": "openid", "member_id": "ou_editor", "perm": "edit" },
-                        { "member_type": "openid", "member_id": "ou_admin", "perm": "full_access" },
-                        { "member_type": "openid", "member_id": "ou_unknown", "perm": "comment_only" }
-                    ]
-                }
-            })
-            .to_string(),
-        ),
-        _ => (
-            404,
-            json!({ "code": 404, "msg": format!("unmocked {} {}", req.method, req.path) })
-                .to_string(),
-        ),
-    }
-}
-
 async fn run_conformance_cli(
     bin: &Path,
     args: &[&str],
-    extra_env: &[(&str, &str)],
 ) -> Result<(std::process::ExitStatus, Value, String), Box<dyn std::error::Error>> {
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
     let output = cmd.output().await?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -527,7 +285,7 @@ async fn run_conformance_cli(
 }
 
 #[tokio::test]
-async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
+async fn e2e_v0_7_three_data_plugins_live_wire_v2_roundtrip()
 -> Result<(), Box<dyn std::error::Error>> {
     let _guard = PG_TEST_LOCK.lock().await;
     let Some((state, app, db, tmp_dir)) = build_pg_app().await? else {
@@ -535,12 +293,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
     };
 
     let plugins_dir = plugins_repo_dir();
-    let data_plugins = [
-        "ext-office-refinery",
-        "ext-conn-feishu",
-        "ext-matrix-extractor",
-        "ext-webhook-ingest",
-    ];
+    let data_plugins = OFFICIAL_PLUGINS;
     for slug in data_plugins {
         let bin = plugin_binary_path(&plugins_dir, slug);
         if !bin.is_file() {
@@ -553,7 +306,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
                 .into());
             }
             eprintln!(
-                "skipping e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip: plugin binary '{slug}' not found at '{}' (set REQUIRE_SIDECAR_E2E=1 to fail closed)",
+                "skipping e2e_v0_7_three_data_plugins_live_wire_v2_roundtrip: plugin binary '{slug}' not found at '{}' (set REQUIRE_SIDECAR_E2E=1 to fail closed)",
                 bin.display()
             );
             return Ok(());
@@ -585,7 +338,6 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
             .await;
     });
 
-    let mock_feishu = MockFeishuServer::start().await?;
     let webhook_secret = "t46-e2e-webhook-signing-secret";
     let webhook_mappings = json!({
         "crm": {
@@ -608,7 +360,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
     })
     .to_string();
 
-    let mut children: Vec<ChildKillGuard> = Vec::with_capacity(4);
+    let mut children: Vec<ChildKillGuard> = Vec::with_capacity(3);
 
     // 1. Spawn ext-office-refinery
     let mut office_cmd = Command::new(plugin_binary_path(&plugins_dir, "ext-office-refinery"));
@@ -624,24 +376,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
         office_cmd,
     )?);
 
-    // 2. Spawn ext-conn-feishu pointing to local MockFeishuServer
-    let mut feishu_cmd = Command::new(plugin_binary_path(&plugins_dir, "ext-conn-feishu"));
-    feishu_cmd
-        .env(
-            "FDBASE_WIRE_URL",
-            format!("ws://{addr}/api/v1/ext/wire/ws?plugin_id=ext-conn-feishu"),
-        )
-        .env("FDBASE_PLUGIN_TOKEN", &rw_pat.token)
-        .env("FDBASE_PLUGIN_ID", "ext-conn-feishu")
-        .env("FEISHU_API_BASE", &mock_feishu.base_url)
-        .env("FEISHU_APP_ID", "cli_e2e_app")
-        .env("FEISHU_APP_SECRET", "sec_e2e_secret");
-    children.push(ChildKillGuard::spawn_with_logs(
-        "ext-conn-feishu",
-        feishu_cmd,
-    )?);
-
-    // 3. Spawn ext-matrix-extractor
+    // 2. Spawn ext-matrix-extractor
     let mut matrix_cmd = Command::new(plugin_binary_path(&plugins_dir, "ext-matrix-extractor"));
     matrix_cmd
         .env(
@@ -655,7 +390,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
         matrix_cmd,
     )?);
 
-    // 4. Spawn ext-webhook-ingest
+    // 3. Spawn ext-webhook-ingest
     let mut webhook_cmd = Command::new(plugin_binary_path(&plugins_dir, "ext-webhook-ingest"));
     webhook_cmd
         .env(
@@ -671,10 +406,9 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
         webhook_cmd,
     )?);
 
-    // Wait up to 8s for all 4 plugins and their key tools to register via Wire v2 Reverse-WS
-    let expected_tools: [(&str, &str); 4] = [
+    // Wait up to 8s for all 3 official data plugins and their key tools to register via Wire v2 Reverse-WS
+    let expected_tools: [(&str, &str); 3] = [
         ("ext-office-refinery", "office_parse_docir"),
-        ("ext-conn-feishu", "feishu_sync_pull"),
         ("ext-matrix-extractor", "matrix_extract_batch"),
         ("ext-webhook-ingest", "webhook_test_transform"),
     ];
@@ -724,9 +458,10 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
         state.shutdown.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(5), server_task).await;
         cleanup_tenant(&db, &owner, &tmp_dir).await;
-        return Err(
-            format!("timed out waiting for all 4 data plugins to register:\n{diag}").into(),
-        );
+        return Err(format!(
+            "timed out waiting for all 3 official data plugins to register:\n{diag}"
+        )
+        .into());
     }
 
     let services = state.require_services()?;
@@ -863,113 +598,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
     );
 
     // =========================================================================
-    // B. ext-conn-feishu: 2-page incremental cursor resume + antiloop + ACL mirror
-    // =========================================================================
-    let sync_page1 = services
-        .tools
-        .execute_read_only(
-            "feishu_sync_pull",
-            &principal,
-            owner.space_id,
-            json!({
-                "source": "bitable",
-                "app_token": "app_e2e",
-                "table_id": "tbl_deals",
-                "max_pages": 1
-            }),
-        )
-        .await?;
-    assert!(
-        sync_page1.ok,
-        "feishu_sync_pull page 1 failed: {}",
-        sync_page1.summary
-    );
-    assert_eq!(sync_page1.result_json["has_more"], json!(true));
-    assert_eq!(
-        sync_page1.result_json["items"].as_array().map(Vec::len),
-        Some(1),
-        "expected 1 non-echo item on page 1: {}",
-        sync_page1.result_json
-    );
-    assert_eq!(
-        sync_page1.result_json["items"][0]["external_id"],
-        json!("rec_1")
-    );
-    assert_eq!(
-        sync_page1.result_json["dropped_echo_count"],
-        json!(1),
-        "origin_echo=fdbase item must be suppressed by antiloop"
-    );
-    assert_eq!(sync_page1.result_json["cursor"]["page_token"], json!("p2"));
-
-    // Page 2 resumes from stored cursor automatically without re-fetching page 1
-    let sync_page2 = services
-        .tools
-        .execute_read_only(
-            "feishu_sync_pull",
-            &principal,
-            owner.space_id,
-            json!({
-                "source": "bitable",
-                "app_token": "app_e2e",
-                "table_id": "tbl_deals",
-                "max_pages": 5
-            }),
-        )
-        .await?;
-    assert!(
-        sync_page2.ok,
-        "feishu_sync_pull page 2 failed: {}",
-        sync_page2.summary
-    );
-    assert_eq!(sync_page2.result_json["has_more"], json!(false));
-    assert_eq!(
-        sync_page2.result_json["items"].as_array().map(Vec::len),
-        Some(2),
-        "expected 2 items on resumed page 2: {}",
-        sync_page2.result_json
-    );
-    assert_eq!(
-        sync_page2.result_json["items"][0]["external_id"],
-        json!("rec_2")
-    );
-    assert_eq!(
-        sync_page2.result_json["items"][1]["external_id"],
-        json!("rec_3")
-    );
-    assert_eq!(
-        mock_feishu.auth_calls.load(Ordering::SeqCst),
-        1,
-        "tenant_access_token must be cached across sync calls"
-    );
-
-    let acl_res = services
-        .tools
-        .execute_read_only(
-            "feishu_mirror_acl",
-            &principal,
-            owner.space_id,
-            json!({
-                "resource_token": "doccn_e2e_1",
-                "resource_type": "docx"
-            }),
-        )
-        .await?;
-    assert!(acl_res.ok, "feishu_mirror_acl failed: {}", acl_res.summary);
-    assert_eq!(
-        acl_res.result_json["entries"].as_array().map(Vec::len),
-        Some(3),
-        "expected 3 mapped ACL grants (viewer/editor/admin): {}",
-        acl_res.result_json
-    );
-    assert_eq!(
-        acl_res.result_json["dropped_count"],
-        json!(1),
-        "unknown Feishu permission must be fail-closed dropped"
-    );
-
-    // =========================================================================
-    // C. ext-matrix-extractor: bilingual EN/ZH extraction + exact provenance
+    // B. ext-matrix-extractor: bilingual EN/ZH extraction + exact provenance
     // =========================================================================
     let matrix_res = services
         .tools
@@ -1077,7 +706,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
     );
 
     // =========================================================================
-    // D. ext-webhook-ingest: HMAC-SHA256 ingest + forged signature & replay block
+    // C. ext-webhook-ingest: HMAC-SHA256 ingest + forged signature & replay block
     // =========================================================================
     let now_ts = Utc::now().timestamp();
     let webhook_body = r#"{"lead":{"email":"hans@outdoor.example","amount_usd":"86400"}}"#;
@@ -1174,7 +803,7 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
     );
 
     // =========================================================================
-    // E. Clean teardown & zero-zombie assertion
+    // D. Clean teardown & zero-zombie assertion
     // =========================================================================
     for child in &mut children {
         child.kill_and_wait().await?;
@@ -1203,10 +832,9 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
     }
     assert!(
         cleaned,
-        "all 4 data plugins must be cleaned up without zombies"
+        "all 3 official data plugins must be cleaned up without zombies"
     );
 
-    drop(mock_feishu);
     state.shutdown.cancel();
     let _ = tokio::time::timeout(Duration::from_secs(5), server_task).await;
     cleanup_tenant(&db, &owner, &tmp_dir).await;
@@ -1214,12 +842,12 @@ async fn e2e_v0_7_four_data_plugins_live_wire_v2_roundtrip()
 }
 
 #[tokio::test]
-async fn e2e_v0_7_all_seven_plugins_conformance_manifest_and_wire()
+async fn e2e_v0_7_official_plugins_conformance_manifest_and_wire()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = workspace_root();
     let plugins_dir = plugins_repo_dir();
 
-    for slug in SEVEN_PLUGINS {
+    for slug in OFFICIAL_PLUGINS {
         let manifest_path = plugin_manifest_path(&plugins_dir, slug);
         let bin_path = plugin_binary_path(&plugins_dir, slug);
         if !manifest_path.is_file() || !bin_path.is_file() {
@@ -1232,7 +860,7 @@ async fn e2e_v0_7_all_seven_plugins_conformance_manifest_and_wire()
                 .into());
             }
             eprintln!(
-                "skipping e2e_v0_7_all_seven_plugins_conformance_manifest_and_wire: plugin '{slug}' artifacts not found (manifest='{}', bin='{}'; set REQUIRE_SIDECAR_E2E=1 to fail closed)",
+                "skipping e2e_v0_7_official_plugins_conformance_manifest_and_wire: plugin '{slug}' artifacts not found (manifest='{}', bin='{}'; set REQUIRE_SIDECAR_E2E=1 to fail closed)",
                 manifest_path.display(),
                 bin_path.display()
             );
@@ -1244,7 +872,7 @@ async fn e2e_v0_7_all_seven_plugins_conformance_manifest_and_wire()
 
     let mut passed_total = 0usize;
 
-    for slug in SEVEN_PLUGINS {
+    for slug in OFFICIAL_PLUGINS {
         let manifest_path = plugin_manifest_path(&plugins_dir, slug);
         let bin_path = plugin_binary_path(&plugins_dir, slug);
 
@@ -1252,7 +880,6 @@ async fn e2e_v0_7_all_seven_plugins_conformance_manifest_and_wire()
         let (m_status, m_report, m_stderr) = run_conformance_cli(
             &conformance_bin,
             &["--json", "manifest", "--path", &manifest_str],
-            &[],
         )
         .await?;
         assert!(
@@ -1264,22 +891,9 @@ async fn e2e_v0_7_all_seven_plugins_conformance_manifest_and_wire()
         passed_total += 1;
 
         let bin_str = bin_path.to_string_lossy().to_string();
-        let extra_env: Vec<(&str, &str)> = if slug == "channel-wecom" {
-            vec![
-                ("WECOM_CORP_ID", "ww_conformance_test"),
-                ("WECOM_TOKEN", "conformance_token"),
-                (
-                    "WECOM_ENCODING_AES_KEY",
-                    "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
-                ),
-            ]
-        } else {
-            Vec::new()
-        };
         let (w_status, w_report, w_stderr) = run_conformance_cli(
             &conformance_bin,
             &["--json", "wire", "--bin", &bin_str, "--timeout-sec", "10"],
-            &extra_env,
         )
         .await?;
         assert!(
@@ -1301,19 +915,20 @@ async fn e2e_v0_7_all_seven_plugins_conformance_manifest_and_wire()
     }
 
     assert_eq!(
-        passed_total, 14,
-        "expected 14/14 conformance checks (7 manifest + 7 wire)"
+        passed_total,
+        OFFICIAL_PLUGINS.len() * 2,
+        "expected 6/6 conformance checks (3 official manifest + 3 official wire)"
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
+async fn e2e_v0_7_official_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
 -> Result<(), Box<dyn std::error::Error>> {
     let plugins_dir = plugins_repo_dir();
     let repo_index_path = plugins_dir.join("registry/index.json");
     if !repo_index_path.is_file()
-        || SEVEN_PLUGINS
+        || OFFICIAL_PLUGINS
             .iter()
             .any(|slug| !plugin_manifest_path(&plugins_dir, slug).is_file())
     {
@@ -1325,7 +940,7 @@ async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
             .into());
         }
         eprintln!(
-            "skipping e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install: plugins repo manifests/registry not found under '{}' (set REQUIRE_SIDECAR_E2E=1 to fail closed)",
+            "skipping e2e_v0_7_official_plugins_fdbpkg_tuf_lite_sign_verify_and_install: plugins repo manifests/registry not found under '{}' (set REQUIRE_SIDECAR_E2E=1 to fail closed)",
             plugins_dir.display()
         );
         return Ok(());
@@ -1339,9 +954,9 @@ async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
     trust.add_trusted_key(key_id, &public_pem)?;
 
     let limits = FdbpkgLimits::default();
-    let mut signed_entries: Vec<RegistryPackageEntry> = Vec::with_capacity(SEVEN_PLUGINS.len());
+    let mut signed_entries: Vec<RegistryPackageEntry> = Vec::with_capacity(OFFICIAL_PLUGINS.len());
 
-    for slug in SEVEN_PLUGINS {
+    for slug in OFFICIAL_PLUGINS {
         let manifest_path = plugin_manifest_path(&plugins_dir, slug);
         let manifest_bytes = fs::read(&manifest_path)?;
         let manifest_val: Value = serde_json::from_slice(&manifest_bytes)?;
@@ -1438,7 +1053,7 @@ async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
     let verified_snapshot = TufLiteVerifier::verify_snapshot_bytes_with_options(
         &raw_index, &index_sig, &trust, 0, now, true,
     )?;
-    assert_eq!(verified_snapshot.entries.len(), 7);
+    assert_eq!(verified_snapshot.entries.len(), OFFICIAL_PLUGINS.len());
 
     // 1-byte tamper of index.json fails closed
     let mut tampered_index = raw_index.clone();
@@ -1466,7 +1081,8 @@ async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
         "TUF-Lite anti-rollback must reject seq <= last_seen_seq"
     );
 
-    // Audit real curated registry/index.json in fdbase-plugins: 14 curated entries, zero legacy Go plugins
+    // Audit real curated registry/index.json: 10 curated entries (3 official sidecars + 7 declarative),
+    // zero legacy Go plugins, zero retired third-party SaaS plugins.
     let repo_index_path = plugins_dir.join("registry/index.json");
     let repo_index_raw = fs::read(&repo_index_path)?;
     let repo_snapshot: RegistryIndexSnapshot = serde_json::from_slice(&repo_index_raw)?;
@@ -1476,8 +1092,8 @@ async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
     );
     assert_eq!(
         repo_snapshot.entries.len(),
-        14,
-        "expected exactly 14 curated entries (7 plugins + 4 templates + 3 themes), got {}",
+        10,
+        "expected exactly 10 curated entries (3 official sidecars + 4 templates + 3 themes), got {}",
         repo_snapshot.entries.len()
     );
 
@@ -1488,10 +1104,10 @@ async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
         .map(|e| e.slug.clone())
         .collect();
     let expected_sidecars: HashSet<String> =
-        SEVEN_PLUGINS.iter().map(|s| (*s).to_string()).collect();
+        OFFICIAL_PLUGINS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
         sidecar_slugs, expected_sidecars,
-        "registry sidecar entries must match exact 7 curated pure-Rust plugins"
+        "registry sidecar entries must match exact 3 official zero-vendor pure-Rust plugins"
     );
 
     let declarative_count = repo_snapshot
@@ -1508,6 +1124,11 @@ async fn e2e_v0_7_seven_plugins_fdbpkg_tuf_lite_sign_verify_and_install()
         assert!(
             !LEGACY_GO_PLUGINS.contains(&entry.slug.as_str()),
             "legacy Go plugin '{}' must not exist in curated registry/index.json",
+            entry.slug
+        );
+        assert!(
+            !RETIRED_THIRD_PARTY_PLUGINS.contains(&entry.slug.as_str()),
+            "retired third-party SaaS plugin '{}' must not exist in curated registry/index.json",
             entry.slug
         );
         assert_eq!(
