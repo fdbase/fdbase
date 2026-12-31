@@ -2,7 +2,7 @@ import {
   getHarnessRegistry,
   type AcpRegistryAgent,
   type DesktopEdgeEvent,
-} from '../api/desktopBridge';
+} from '../api/desktopBridge.ts';
 import type { ToolTraceStep } from './chat/ThinkingRow';
 
 /* ==========================================================================
@@ -44,16 +44,33 @@ function toBoolRecord(value: unknown): Record<string, boolean> | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-export function readLocalHarnessPrefs(): LocalHarnessPrefs {
+export interface LocalHarnessStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function getDefaultStorage(): LocalHarnessStorageLike | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function readLocalHarnessPrefs(
+  storage?: LocalHarnessStorageLike | null,
+): LocalHarnessPrefs {
   const empty: LocalHarnessPrefs = {
     disabledIds: new Set(),
     enabledMap: null,
     enabledIds: null,
     defaultEngineId: null,
   };
-  if (typeof window === 'undefined') return empty;
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store) return empty;
   try {
-    const raw = window.localStorage.getItem(LOCAL_HARNESS_PREFS_KEY);
+    const raw = store.getItem(LOCAL_HARNESS_PREFS_KEY);
     if (!raw) return empty;
     const parsed = asRecord(JSON.parse(raw));
     if (!parsed) return empty;
@@ -85,6 +102,31 @@ export function readLocalHarnessPrefs(): LocalHarnessPrefs {
     };
   } catch {
     return empty;
+  }
+}
+
+export function saveLocalHarnessDefaultEngine(
+  engineId: string | null,
+  storage?: LocalHarnessStorageLike | null,
+): void {
+  const store = storage === undefined ? getDefaultStorage() : storage;
+  if (!store) return;
+  try {
+    const raw = store.getItem(LOCAL_HARNESS_PREFS_KEY);
+    const parsed = raw ? asRecord(JSON.parse(raw)) : null;
+    const next: Record<string, unknown> = parsed ? { ...parsed } : {};
+    const trimmed = typeof engineId === 'string' ? engineId.trim() : '';
+    if (trimmed) {
+      next.defaultEngineId = trimmed;
+    } else {
+      delete next.defaultEngineId;
+    }
+    store.setItem(LOCAL_HARNESS_PREFS_KEY, JSON.stringify(next));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event(LOCAL_HARNESS_PREFS_EVENT));
+    }
+  } catch {
+    // Ignore storage quota or serialization errors.
   }
 }
 
@@ -131,9 +173,17 @@ export interface EnabledLocalHarness {
   readonly isFlagship: boolean;
 }
 
-const FLAGSHIP_IDS = new Set(['claude', 'codex', 'pi']);
+export const BUILTIN_ZEROCLAW_ID = 'zeroclaw';
+
+export const FLAGSHIP_IDS: ReadonlySet<string> = new Set([
+  BUILTIN_ZEROCLAW_ID,
+  'claude',
+  'codex',
+  'pi',
+]);
 
 const FRIENDLY_NAMES: Readonly<Record<string, string>> = {
+  [BUILTIN_ZEROCLAW_ID]: 'FDBase 内置',
   claude: 'Claude Code',
   codex: 'Codex',
   pi: 'Pi Agent',
@@ -144,10 +194,64 @@ const FRIENDLY_NAMES: Readonly<Record<string, string>> = {
   'cursor-agent': 'Cursor Agent',
 };
 
+export function isBuiltinZeroClawAgent(
+  agent: Pick<AcpRegistryAgent, 'id' | 'protocol'>,
+): boolean {
+  return (
+    agent.id.trim().toLowerCase() === BUILTIN_ZEROCLAW_ID ||
+    agent.protocol === 'zeroclaw-builtin'
+  );
+}
+
 export function formatHarnessDisplayName(agent: AcpRegistryAgent): string {
   const known = FRIENDLY_NAMES[agent.id.toLowerCase()];
   if (known) return known;
   return agent.name?.trim() || agent.id;
+}
+
+export function resolveEnabledLocalHarnesses(
+  agents: readonly AcpRegistryAgent[],
+  prefs: LocalHarnessPrefs,
+): {
+  readonly agents: readonly EnabledLocalHarness[];
+  readonly defaultEngineId: string | null;
+} {
+  const ready = agents.filter(
+    (a) => (a.available === true || a.installed === true) && isLocalHarnessEnabled(a.id, prefs),
+  );
+
+  const hasExternalReady = ready.some((a) => !isBuiltinZeroClawAgent(a));
+  const builtinZeroClaw = ready.find((a) => isBuiltinZeroClawAgent(a)) ?? null;
+
+  const resolvedDefault =
+    prefs.defaultEngineId && ready.some((a) => a.id === prefs.defaultEngineId)
+      ? prefs.defaultEngineId
+      : !hasExternalReady && builtinZeroClaw
+        ? builtinZeroClaw.id
+        : null;
+
+  const normalized: EnabledLocalHarness[] = ready.map((agent) => {
+    const ext = agent as AcpRegistryAgent & { tier?: string };
+    const isFlagship =
+      FLAGSHIP_IDS.has(agent.id.toLowerCase()) ||
+      ext.tier === 'l1' ||
+      agent.protocol === 'native-l1' ||
+      agent.protocol === 'zeroclaw-builtin';
+    return {
+      id: agent.id,
+      label: formatHarnessDisplayName(agent),
+      isDefault: resolvedDefault === agent.id,
+      isFlagship,
+    };
+  });
+
+  normalized.sort((a, b) => {
+    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+    if (a.isFlagship !== b.isFlagship) return a.isFlagship ? -1 : 1;
+    return a.label.localeCompare(b.label);
+  });
+
+  return { agents: normalized, defaultEngineId: resolvedDefault };
 }
 
 export async function loadEnabledLocalHarnesses(): Promise<{
@@ -159,37 +263,7 @@ export async function loadEnabledLocalHarnesses(): Promise<{
   if (!snapshot || !Array.isArray(snapshot.agents)) {
     return { agents: [], defaultEngineId: prefs.defaultEngineId };
   }
-
-  const ready = snapshot.agents.filter(
-    (a) => (a.available === true || a.installed === true) && isLocalHarnessEnabled(a.id, prefs),
-  );
-
-  const normalized: EnabledLocalHarness[] = ready.map((agent) => {
-    const ext = agent as AcpRegistryAgent & { tier?: string };
-    const isFlagship =
-      FLAGSHIP_IDS.has(agent.id.toLowerCase()) ||
-      ext.tier === 'l1' ||
-      agent.protocol === 'native-l1';
-    return {
-      id: agent.id,
-      label: formatHarnessDisplayName(agent),
-      isDefault: prefs.defaultEngineId === agent.id,
-      isFlagship,
-    };
-  });
-
-  normalized.sort((a, b) => {
-    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
-    if (a.isFlagship !== b.isFlagship) return a.isFlagship ? -1 : 1;
-    return a.label.localeCompare(b.label);
-  });
-
-  const resolvedDefault =
-    prefs.defaultEngineId && normalized.some((a) => a.id === prefs.defaultEngineId)
-      ? prefs.defaultEngineId
-      : null;
-
-  return { agents: normalized, defaultEngineId: resolvedDefault };
+  return resolveEnabledLocalHarnesses(snapshot.agents, prefs);
 }
 
 export function basenamePath(rawPath: string): string {

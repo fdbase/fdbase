@@ -20,7 +20,7 @@ import type {
 } from "../../lib/types";
 import { EngineIcon, ToneIcon, ToneTooltip } from "../../ui";
 import { extractAtMentionQuery, insertAtMention } from "../bots/botsData";
-import { appendMentionToken } from "./agentState";
+import { appendMentionToken, resolveAgentEngineIconId } from "./agentState";
 import { ModelSelectorPopover } from "./ModelSelectorPopover";
 import { AGENT_MOTION, G2 } from "./motionPresets";
 import {
@@ -426,7 +426,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 }}
                 class="h-7 px-2.5 rounded-[12px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
               >
-                <EngineIcon engineId={props.selectedEngineId ?? "space:default"} size={14} />
+                <EngineIcon engineId={resolveAgentEngineIconId(props.selectedEngineId)} size={14} />
                 <Text
                   testID={`${props.testIDPrefix}-model-label`}
                   class="text-xs font-medium text-foreground max-w-[140px] truncate"

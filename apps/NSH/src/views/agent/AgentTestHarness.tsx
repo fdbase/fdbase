@@ -2,12 +2,13 @@
  * AgentTestHarness — Headless `nsh test` mount entry for `AgentWorkbenchView` & `SettingsView`
  * using `setNativeBridgeForTest()` so UI tests run deterministically without live PG17/PTY/Keychain.
  */
-import { keymap, mount, signal, Text, View } from "nsh";
+import { keymap, mount, signal, Storage, Text, View } from "nsh";
 import { setNativeBridgeForTest } from "../../lib/native";
 import { dispatchEdgeEvent, inspectorOpen, toggleInspector } from "../../lib/store";
 import { ToneButton, ToneToastHost } from "../../ui";
 import { AgentWorkbenchView } from "../AgentWorkbenchView";
 import { SettingsView } from "../SettingsView";
+import { PREFERRED_ENGINE_STORAGE_KEY } from "./agentState";
 
 const SAMPLE_PATCH = `diff --git a/中文说明.md b/中文说明.md
 index 1111111..2222222 100644
@@ -51,8 +52,9 @@ function AgentTestHarness() {
     // fallback if keymap object is frozen
   }
 
-  // Ensure inspector starts closed at harness mount
+  // Ensure inspector and persisted engine preference start clean at harness mount
   inspectorOpen.set(false);
+  void Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, "").catch(() => undefined);
 
   setNativeBridgeForTest({
     onEvent: () => () => {},

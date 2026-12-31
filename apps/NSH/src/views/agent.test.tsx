@@ -4,16 +4,24 @@
  * keyboard listener cleanup, voice dictation closure, Worktree/UsageLimits/Fallback rendering,
  * PIPL compliance hard-locks, CJK git file diff selection, and worktree-to-terminal handoff.
  */
+import { Storage } from "nsh";
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
 import { apiClient, configureApiClient } from "../lib/api";
 import { setNativeBridgeForTest } from "../lib/native";
-import type { GatewayModelItem } from "../lib/types";
+import type { GatewayModelItem, HarnessAgentInfo } from "../lib/types";
+import { resolveEngineIconKey } from "../ui/EngineIcon";
 import {
   appendMentionToken,
   applyEdgeEventToMessages,
+  BUILTIN_ZEROCLAW_ENGINE_ID,
   createAgentWorkbenchStore,
   extractMentions,
+  formatHarnessAgentName,
   mergeConversationMessages,
+  PREFERRED_ENGINE_STORAGE_KEY,
+  resolveAgentEngineIconId,
+  resolveDefaultEngineSelection,
+  sortAvailableHarnesses,
 } from "./agent/agentState";
 import {
   computeContextUsageDisplay,
@@ -530,6 +538,101 @@ describe("Agent Workbench pure reducers & store invariants", () => {
     } finally {
       apiClient.streamChat = origStreamChat;
     }
+  });
+
+  test("Z-03: resolves zeroclaw icon to fdbase.svg, defaults & pins zeroclaw on empty PATH, and persists external CLI switch", async () => {
+    // 1. Icon resolution reuses fdbase.svg without extra wrappers
+    expect(resolveAgentEngineIconId("zeroclaw")).toBe("fdbase");
+    expect(resolveAgentEngineIconId("harness:zeroclaw")).toBe("fdbase");
+    expect(resolveAgentEngineIconId("builtin")).toBe("fdbase");
+    expect(resolveEngineIconKey(resolveAgentEngineIconId("harness:zeroclaw"))).toBe("fdbase");
+    expect(resolveEngineIconKey(resolveAgentEngineIconId("zeroclaw"))).toBe("fdbase");
+    expect(resolveEngineIconKey(resolveAgentEngineIconId("harness:claude"))).toBe("claude");
+    expect(resolveEngineIconKey(resolveAgentEngineIconId("harness:codex"))).toBe("codex");
+
+    // 2. Empty PATH (only built-in zeroclaw available) -> pinned at top & selected by default in local workspace mode
+    const emptyPathHarnesses: HarnessAgentInfo[] = [
+      { id: "claude", name: "Claude Code", tier: "L1", command: "claude", available: false },
+      { id: "codex", name: "Codex", tier: "L1", command: "codex", available: false },
+      { id: "zeroclaw", name: "ZeroClaw", tier: "L1", command: "zeroclaw", available: true },
+    ];
+    expect(formatHarnessAgentName(emptyPathHarnesses[2])).toBe("FDBase 内置");
+
+    const sortedEmpty = sortAvailableHarnesses(emptyPathHarnesses, null);
+    expect(sortedEmpty.map((h) => h.id)).toEqual(["zeroclaw"]);
+    expect(sortedEmpty[0].name).toBe("FDBase 内置");
+    expect(
+      resolveDefaultEngineSelection({
+        harnesses: emptyPathHarnesses,
+        hasLocalWorkspace: true,
+        preferredEngineId: null,
+        currentEngineId: "space:default",
+        userTouched: false,
+      }),
+    ).toBe(BUILTIN_ZEROCLAW_ENGINE_ID);
+
+    // End-to-end store test with empty PATH + local trusted folder
+    await Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, "");
+    configureApiClient({
+      getOrigin: () => "http://127.0.0.1:1",
+      getToken: () => "test-token",
+    });
+    setNativeBridgeForTest({
+      harnessRegistry: async () => emptyPathHarnesses,
+      trustList: async () => [{ path: "/workspace/empty-path", level: "standard", label: "Local" }],
+    });
+    const emptyStore = createAgentWorkbenchStore();
+    await emptyStore.loadThreads();
+    expect(emptyStore.selectedEngineId()).toBe(BUILTIN_ZEROCLAW_ENGINE_ID);
+    expect(emptyStore.selectedEngineLabel()).toBe("FDBase 内置");
+    expect(emptyStore.availableHarnesses()[0]?.id).toBe("zeroclaw");
+    emptyStore.dispose();
+
+    // 3. External CLIs installed -> one-click switch & preference remembered across reloads
+    const withExternalHarnesses: HarnessAgentInfo[] = [
+      { id: "zeroclaw", name: "ZeroClaw", tier: "L1", command: "zeroclaw", available: true },
+      { id: "claude", name: "Claude Code", tier: "L1", command: "claude", available: true },
+      { id: "codex", name: "Codex", tier: "L1", command: "codex", available: true },
+    ];
+    setNativeBridgeForTest({
+      harnessRegistry: async () => withExternalHarnesses,
+      trustList: async () => [{ path: "/workspace/with-cli", level: "standard", label: "Local" }],
+    });
+    const switchStore = createAgentWorkbenchStore();
+    await switchStore.loadThreads();
+    switchStore.selectEngine("harness:claude");
+    expect(switchStore.selectedEngineId()).toBe("harness:claude");
+    expect(switchStore.availableHarnesses()[0]?.id).toBe("claude");
+    switchStore.dispose();
+
+    // Fresh store instance reloads remembered preference from Storage
+    const reloadedStore = createAgentWorkbenchStore();
+    await reloadedStore.loadThreads();
+    expect(reloadedStore.selectedEngineId()).toBe("harness:claude");
+    expect(reloadedStore.selectedEngineLabel()).toBe("Claude Code");
+    expect(reloadedStore.availableHarnesses()[0]?.id).toBe("claude");
+    reloadedStore.selectEngine("harness:codex");
+    reloadedStore.dispose();
+
+    const reloadedCodex = createAgentWorkbenchStore();
+    await reloadedCodex.loadThreads();
+    expect(reloadedCodex.selectedEngineId()).toBe("harness:codex");
+    expect(reloadedCodex.availableHarnesses()[0]?.id).toBe("codex");
+    reloadedCodex.dispose();
+
+    // 4. External CLIs removed again -> gracefully falls back to built-in zeroclaw
+    setNativeBridgeForTest({
+      harnessRegistry: async () => emptyPathHarnesses,
+      trustList: async () => [{ path: "/workspace/empty-path", level: "standard", label: "Local" }],
+    });
+    const fallbackStore = createAgentWorkbenchStore();
+    await fallbackStore.loadThreads();
+    expect(fallbackStore.selectedEngineId()).toBe(BUILTIN_ZEROCLAW_ENGINE_ID);
+    fallbackStore.dispose();
+
+    // Clean up storage & bridge
+    await Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, "");
+    setNativeBridgeForTest(null);
   });
 });
 

@@ -166,6 +166,135 @@ export function appendMentionToken(current: string, handle: string): string {
 const LOCAL_TRANSCRIPT_PREFIX = "fdbase.agent.transcript.";
 const MAX_PERSISTED_LOCAL_MESSAGES = 200;
 
+export const BUILTIN_ZEROCLAW_ID = "zeroclaw";
+export const BUILTIN_ZEROCLAW_ENGINE_ID = `harness:${BUILTIN_ZEROCLAW_ID}`;
+export const PREFERRED_ENGINE_STORAGE_KEY = "fdbase.agent.preferredEngine.v1";
+
+const FLAGSHIP_HARNESS_IDS = new Set([BUILTIN_ZEROCLAW_ID, "claude", "codex", "pi"]);
+
+export function isBuiltinZeroClawHarness(agent: Pick<HarnessAgentInfo, "id">): boolean {
+  return agent.id.trim().toLowerCase() === BUILTIN_ZEROCLAW_ID;
+}
+
+export function formatHarnessAgentName(agent: Pick<HarnessAgentInfo, "id" | "name">): string {
+  if (isBuiltinZeroClawHarness(agent)) {
+    return "FDBase 内置";
+  }
+  return agent.name?.trim() || agent.id;
+}
+
+/**
+ * Normalizes engine identifiers for `<EngineIcon>` so built-in `zeroclaw` / `harness:zeroclaw`
+ * reuses `apps/NSH/assets/icons/agents/fdbase.svg` without extra icon wrappers.
+ */
+export function resolveAgentEngineIconId(engineId: string | null | undefined): string {
+  if (!engineId) return "space:default";
+  const trimmed = engineId.trim();
+  if (!trimmed) return "space:default";
+  const norm = trimmed.toLowerCase();
+  const bare = norm.startsWith("harness:") ? norm.slice("harness:".length) : norm;
+  if (
+    bare === BUILTIN_ZEROCLAW_ID ||
+    bare.startsWith(`${BUILTIN_ZEROCLAW_ID}-`) ||
+    bare.startsWith(`${BUILTIN_ZEROCLAW_ID}_`) ||
+    bare === "builtin"
+  ) {
+    return "fdbase";
+  }
+  return trimmed;
+}
+
+export function sortAvailableHarnesses(
+  list: HarnessAgentInfo[],
+  preferredEngineId?: string | null,
+): HarnessAgentInfo[] {
+  const preferredAgentId =
+    preferredEngineId && preferredEngineId.startsWith("harness:")
+      ? preferredEngineId.slice("harness:".length).toLowerCase()
+      : null;
+  const ready = list
+    .filter((h) => h.available)
+    .map((h) => ({
+      ...h,
+      name: formatHarnessAgentName(h),
+    }));
+  const hasExternal = ready.some((h) => !isBuiltinZeroClawHarness(h));
+
+  return [...ready].sort((a, b) => {
+    const aId = a.id.toLowerCase();
+    const bId = b.id.toLowerCase();
+    const aPref = preferredAgentId !== null && aId === preferredAgentId;
+    const bPref = preferredAgentId !== null && bId === preferredAgentId;
+    if (aPref !== bPref) return aPref ? -1 : 1;
+
+    if (!hasExternal) {
+      const aBuiltin = isBuiltinZeroClawHarness(a);
+      const bBuiltin = isBuiltinZeroClawHarness(b);
+      if (aBuiltin !== bBuiltin) return aBuiltin ? -1 : 1;
+    }
+
+    const aFlagship = FLAGSHIP_HARNESS_IDS.has(aId) || a.tier === "L1";
+    const bFlagship = FLAGSHIP_HARNESS_IDS.has(bId) || b.tier === "L1";
+    if (aFlagship !== bFlagship) return aFlagship ? -1 : 1;
+
+    return 0;
+  });
+}
+
+export function resolveDefaultEngineSelection(params: {
+  harnesses: HarnessAgentInfo[];
+  hasLocalWorkspace: boolean;
+  preferredEngineId: string | null;
+  currentEngineId: string;
+  userTouched: boolean;
+}): string {
+  const available = params.harnesses.filter((h) => h.available);
+  const hasBuiltin = available.some((h) => isBuiltinZeroClawHarness(h));
+  const hasExternal = available.some((h) => !isBuiltinZeroClawHarness(h));
+  const isSelectable = (engineId: string): boolean => {
+    if (!engineId || engineId === "space:default") return true;
+    if (engineId.startsWith("harness:")) {
+      const target = engineId.slice("harness:".length).toLowerCase();
+      return available.some((h) => h.id.toLowerCase() === target);
+    }
+    return true;
+  };
+
+  if (params.userTouched && isSelectable(params.currentEngineId)) {
+    return params.currentEngineId;
+  }
+  if (params.preferredEngineId && isSelectable(params.preferredEngineId)) {
+    return params.preferredEngineId;
+  }
+  if (params.hasLocalWorkspace && !hasExternal && hasBuiltin) {
+    return BUILTIN_ZEROCLAW_ENGINE_ID;
+  }
+  if (params.currentEngineId.startsWith("harness:") && !isSelectable(params.currentEngineId)) {
+    return params.hasLocalWorkspace && !hasExternal && hasBuiltin
+      ? BUILTIN_ZEROCLAW_ENGINE_ID
+      : "space:default";
+  }
+  return params.currentEngineId;
+}
+
+async function readPreferredEngine(): Promise<string | null> {
+  try {
+    const raw = await Storage.getItem(PREFERRED_ENGINE_STORAGE_KEY);
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    return trimmed || null;
+  } catch {
+    return null;
+  }
+}
+
+function writePreferredEngine(engineId: string): void {
+  try {
+    void Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, engineId.trim()).catch(() => undefined);
+  } catch {
+    // ignore storage unavailable in headless mode
+  }
+}
+
 export interface FallbackNotice {
   fromEngine: string;
   toEngine: string;
@@ -554,6 +683,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const bots = signal<BotItem[]>([]);
   const harnesses = signal<HarnessAgentInfo[]>([]);
   const selectedEngineId = signal<string>("space:default");
+  const preferredEngineId = signal<string | null>(null);
   const gatewayModels = signal<GatewayModelItem[]>([]);
   const selectedModelId = signal<string | null>(null);
   const recentModelIds = signal<string[]>([]);
@@ -588,6 +718,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
 
   let streamAbort: AbortController | null = null;
   let activeRunConversationId: string | null = null;
+  let engineTouched = false;
   let voiceSeq = 0;
   let lastDispatchedPrompt = "";
   let lastDispatchedAt = 0;
@@ -623,7 +754,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     () => conversations().find((c) => c.id === activeConversationId()) ?? conversations()[0] ?? null,
   );
   const availableHarnesses = computed<HarnessAgentInfo[]>(() =>
-    harnesses().filter((h) => h.available),
+    sortAvailableHarnesses(harnesses(), preferredEngineId()),
   );
   const selectedModel = computed<GatewayModelItem | null>(() => {
     const id = selectedModelId();
@@ -649,7 +780,9 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     }
     if (id.startsWith("harness:")) {
       const agentId = id.slice("harness:".length);
-      return harnesses().find((h) => h.id === agentId)?.name ?? agentId;
+      const matched = harnesses().find((h) => h.id === agentId);
+      if (matched) return formatHarnessAgentName(matched);
+      return agentId.toLowerCase() === BUILTIN_ZEROCLAW_ID ? "FDBase 内置" : agentId;
     }
     return bots().find((b) => b.id === id)?.name ?? t("agent.spaceModel");
   });
@@ -676,7 +809,10 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   };
 
   const selectGatewayModel = (model: GatewayModelItem) => {
+    engineTouched = true;
+    writePreferredEngine("space:default");
     batch(() => {
+      preferredEngineId.set("space:default");
       selectedEngineId.set("space:default");
       selectedModelId.set(model.id);
       recentModelIds.update((prev) => [model.id, ...prev.filter((id) => id !== model.id)].slice(0, 5));
@@ -685,7 +821,10 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   };
 
   const selectEngine = (engineId: string) => {
+    engineTouched = true;
+    writePreferredEngine(engineId);
     batch(() => {
+      preferredEngineId.set(engineId);
       selectedEngineId.set(engineId);
       if (engineId === "space:default") {
         selectedModelId.set(null);
@@ -785,13 +924,24 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     loadingThreads.set(true);
     try {
       const spaceId = activeSpaceId();
-      const [convRes, botRes, harnessList, approvalsRes, trustedFolders] = await Promise.all([
+      const [convRes, botRes, harnessList, approvalsRes, trustedFolders, savedPreferred] = await Promise.all([
         apiClient.listConversations(spaceId).catch(() => ({ conversations: [] as ConversationItem[] })),
         apiClient.listBots(spaceId).catch(() => ({ bots: [] as BotItem[] })),
         nativeBridge.harnessRegistry().catch(() => [] as HarnessAgentInfo[]),
         apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
         nativeBridge.trustList().catch(() => []),
+        readPreferredEngine(),
       ]);
+
+      const nextRepoRoot = repoRoot() || trustedFolders[0]?.path || "";
+      const effectivePreferred = preferredEngineId() ?? savedPreferred;
+      const nextEngine = resolveDefaultEngineSelection({
+        harnesses: harnessList,
+        hasLocalWorkspace: Boolean(nextRepoRoot.trim()),
+        preferredEngineId: effectivePreferred,
+        currentEngineId: selectedEngineId(),
+        userTouched: engineTouched,
+      });
 
       batch(() => {
         conversations.set(convRes.conversations);
@@ -801,6 +951,12 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
         if (!repoRoot() && trustedFolders.length > 0) {
           repoRoot.set(trustedFolders[0].path);
           if (!terminalCwd()) terminalCwd.set(trustedFolders[0].path);
+        }
+        if (effectivePreferred !== preferredEngineId()) {
+          preferredEngineId.set(effectivePreferred);
+        }
+        if (nextEngine !== selectedEngineId()) {
+          selectedEngineId.set(nextEngine);
         }
       });
 

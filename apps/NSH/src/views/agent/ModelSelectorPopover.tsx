@@ -11,6 +11,7 @@ import { Button, Input } from "nsh/base";
 import { t } from "../../lib/i18n";
 import type { GatewayModelItem, HarnessAgentInfo } from "../../lib/types";
 import { EngineIcon, ToneBadge, ToneIcon } from "../../ui";
+import { resolveAgentEngineIconId } from "./agentState";
 import { AGENT_MOTION, G2 } from "./motionPresets";
 import { formatCompactTokens, groupGatewayModels } from "./zcodeChatModel";
 
@@ -229,7 +230,7 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
                       }`}
                     >
                       <View class="flex-row items-center gap-2 min-w-0">
-                        <EngineIcon engineId={agent().id} size={15} />
+                        <EngineIcon engineId={resolveAgentEngineIconId(agent().id)} size={15} />
                         <Text class="text-sm font-medium text-foreground">{agent().name}</Text>
                       </View>
                       <If when={props.selectedEngineId === key()}>
