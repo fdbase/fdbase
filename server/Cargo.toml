@@ -72,7 +72,7 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "cors", "request-id", "util"] }
 
 # WebAssembly sandbox
-wasmtime = { version = "36.0.19", default-features = false, features = ["cranelift", "runtime", "wat"] }
+wasmtime = { version = "52.0.1", default-features = false, features = ["cranelift", "runtime", "wat"] }
 
 # Serialization & errors
 serde = { version = "1", features = ["derive"] }
