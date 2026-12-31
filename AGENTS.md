@@ -19,6 +19,7 @@ description: Read first in every session for monorepo routing, architecture mode
 | `site/**` | `site/AGENTS.md` + `site/CODEBASE_MAP.md` |
 | Code review & PR triage | `REVIEW.md` |
 | Architecture & wave plan | `ROADMAP.md` |
+| Architecture decisions (`docs/adr/**`) | `docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md` |
 | Contracts, backlog & cutover | `docs/openapi.json`, `docs/PROJECT_TODO.md`, `docs/CUTOVER_CHECKLIST.md` |
 | Lint, gates & commit rules | `tools/repo-lint.mjs`, `tools/smart-test.mjs`, `tools/run-gate.mjs`, `tools/commit-msg.mjs` |
 

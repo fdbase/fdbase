@@ -118,3 +118,18 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 | **桌面端** (`apps/desktop/`) | **全功能旗舰 & 本机算力中枢（核心打磨重点）** | • 采用本地打包的真桌面客户端（不再做网址套壳两层皮）；<br>• **支持自己开启免 Docker 便携 PG17 本机实例**，同时支持**一端连接多个远端企业/客户实例**（默认物理隔离、按 `instance_id` 显式授权协作）；<br>• 充分发挥本机能力：复用本机 **Agent / CLI Harness**、重度本地计算、**本机离线语音转文字**、系统双轨会议录音、本地目录同步与托盘常驻。 |
 | **移动端** (`apps/ios/`, `apps/android/`) | **随身指挥台 & 采集终端** | • 纯原生 SwiftUI / Jetpack Compose，重点做好**语音转文字、AI 录音笔、随时拍传、对话派活与 HITL 审批推送**；<br>• **无本地 Harness**，专注作为轻量多实例客户端——既可连接远端企业服务端，也可直连桌面端跑起来的本机实例。 |
 | **网页端** (`apps/web/`，内嵌于每个 `fdbased`) | **每个实例自带的免安装远程入口** | • **每个运行中的实例均可通过浏览器远程访问**（完整服务端工作台、管理后台与外部只读分享门户）；<br>• 与桌面端共享同一套 React 19 + `@base-ui/react` 高品质 UI，在浏览器物理能力边界内做到完整好用，不承担本地 Harness / 便携数据库等桌面专属职责。 |
+
+---
+
+## 5. 桌面端多 Harness 融合与自举开发战略（ADR-0001）
+
+为让 `apps/desktop/` 尽快实现 **Self-Hosting / Dogfooding** 并与 FDBase 的 PG17 底座及 Obsidian 插件模型深度融合，桌面端演进正式锁定 [ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) 架构决策：
+
+- **桌面端一体化收口**：`apps/desktop/` 本地打包承载 `apps/web/` React 19 UI，通过 UDS / Named Pipe 直连本机 `fdbase-edge`（兼容便携 PG17 与远端 `fdbased`），坚守 PG17 单真源，不引入 SQLite 双库。
+- **纯 Rust「三层 Harness 兼容漏斗」**：依托 `apps/desktop/edge/crates/edge-core/src/harness/`（零 Python/Node 外部网关依赖）——**L1** 原生直连 `claude`（`stream-json` + `permission-prompt-tool stdio`）、`codex`（`app-server` v2）与 `pi`（`pi_rpc`）；**L2** 扩展纯 Rust `acp_stdio.rs` + ACP Registry 覆盖 30–40+ 长尾 Agent；**L3** 以 Worktree 内置 PTY 终端兜底；所有本地适配器统一归一化为 `LocalHarnessEvent`，并与服务端 `fdbased` 内建 ReAct Agent 互补。
+- **4 项运行时可靠性原语（`fdbase-edge` / `fdbase-node`）**：`agent-shim` 独立会话进程保活（重启不断链）、Git Worktree Threads 并发隔离、跨 Agent / 跨配置 Fallback 链（区分额度冷却与瞬时 429）、Session 级进程树清理 + 无调用 Usage Limits 采集 + SSH 远端 `fdbase-node` 纳管。
+- **`core.bots` 编排与桌面 UI 插件槽位**：新增可开关 Core Plugin `core.bots`（`fdbase-mod-bots`）承载 Named Bots、群聊 `@mention`/`@all` 与 `team` MCP，复用 L1 权限/审批/`?since=rev` 四端同步；同步规划 Bot × 插件能力矩阵与桌面端 UI Extension Slots（`NavRail` / Inspector / Artifact 渲染器 / `⌘K` 动作）。
+- **三阶段落地路线**：
+  1. **Phase 1（自举闭环）**：桌面内嵌 `apps/web/` + L1 原生 Claude/Codex 与 L2 ACP 自动发现 + Git Worktree Threads + `agent-shim` 基础保活 + 内置 PTY 终端与 Folder Trust。
+  2. **Phase 2（多 Bot 与多机）**：`core.bots`（群聊与 `team` MCP）+ Usage Limits 监控 + SSH 远端 `fdbase-node` + 跨 Agent Fallback 链 + `edge-audio` 离线听写。
+  3. **Phase 3（插件生态代差）**：Bot × Plugin 权限矩阵 + 桌面 UI Extension Slots + 按需以可选插件评估重 OS 外设（Notch Island、Bot Browser、WebRTC Remote Screen）。
