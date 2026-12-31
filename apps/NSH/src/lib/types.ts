@@ -682,6 +682,43 @@ export type ChatStreamEvent =
   | { type: "cancelled" }
   | { type: "error"; message: string };
 
+export type BotAttentionDot = "none" | "unread" | "pending_approval" | "failed";
+
+export interface BotReplyDeltaEvent {
+  space_id: string;
+  thread_id: string;
+  bot_id: string;
+  bot_slug: string;
+  bot_name: string;
+  delta: string;
+  done: boolean;
+}
+
+export interface BotToolStepEvent {
+  space_id: string;
+  thread_id: string;
+  bot_id: string;
+  bot_slug: string;
+  tool_name: string;
+  summary: string;
+  status: "running" | "completed" | "failed" | "pending_approval" | string;
+  approval_id?: string | null;
+}
+
+export interface BotActivityEvent {
+  space_id: string;
+  thread_id?: string | null;
+  bot_id?: string | null;
+  action: string;
+  summary: string;
+  attention_dot?: BotAttentionDot | string | null;
+}
+
+export type BotStreamEvent =
+  | { type: "bot_reply_delta"; rev?: number; payload: BotReplyDeltaEvent }
+  | { type: "bot_tool_step"; rev?: number; payload: BotToolStepEvent }
+  | { type: "bot_activity"; rev?: number; payload: BotActivityEvent };
+
 export interface SystemEvent {
   rev: number;
   type:
@@ -689,6 +726,9 @@ export interface SystemEvent {
     | "approval_decided"
     | "conversation_updated"
     | "collab_activity"
+    | "bot_reply_delta"
+    | "bot_tool_step"
+    | "bot_activity"
     | "removed"
     | "resync_required"
     | "update_available"

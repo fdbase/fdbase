@@ -3,17 +3,23 @@
  * - Single ultra-clean 52px header (Title + optional running badge; inspector toggle lives once in TitleBar)
  * - Centered reading column (`max-w-[780px]`) with inverted `<List>`, subtle message entrance motion,
  *   smart auto-scroll + floating `回到底部` pill, and centered empty prompt
+ * - Shared `MessageRichBody` (standalone `CodeBlockCard` with copy + `ToolTraceCollapsible`)
+ *   and minimalist `MessageActionBar` (copy body + quote reply)
  * - Unified single-box `rounded-[22px]` Codync Composer with transparent `<Input>` (zero nested boxes),
  *   IME-safe Enter send / Shift+Enter newline, smooth Engine selector, keyboard-navigable `@mention` picker
- *   (`↑`/`↓`/`Enter`/`Esc`), and fixed `28×28` Send ↔ Stop slot
+ *   (`↑`/`↓`/`Enter`/`Esc`), quote-reply banner, and fixed `28×28` Send ↔ Stop slot
  * - Width-locked inline HITL permission cards (`/api/v1/approvals/{id}/decide` & local harness)
  */
 import { cleanup, computed, effect, type JSX, keymap, List, type ListRef, signal, Text, View } from "nsh";
-import { Button, Input, TextView } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import { t } from "../../lib/i18n";
 import { activeRouteParams, typographyPrefs } from "../../lib/store";
-import { resolveMonoFontFamily } from "../../lib/typography";
 import { EngineIcon, ToneBadge, ToneButton, ToneIcon, ToneInput, ToneTooltip } from "../../ui";
+import {
+  formatQuotedMessage,
+  MessageActionBar,
+  MessageRichBody,
+} from "../bots/MessageRichBlocks";
 import {
   appendMentionToken,
   type AgentWorkbenchStore,
@@ -30,6 +36,12 @@ import type { ApprovalItem, ChatMessage } from "../../lib/types";
 
 export interface ChatStreamPaneProps {
   store: AgentWorkbenchStore;
+}
+
+interface ChatQuoteRef {
+  id: string;
+  senderLabel: string;
+  content: string;
 }
 
 function PermissionApprovalCard(props: {
@@ -174,20 +186,22 @@ function ServerApprovalInlineCard(props: {
 
 function MessageRow(props: {
   message: ChatMessage;
+  onQuote: (quote: ChatQuoteRef) => void;
   onServerApproval: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
 }): JSX.Element {
   const showThinking = signal(false);
   const isUser = () => props.message.role === "user";
   const motion = createMessageEnterMotion();
+  const senderLabel = () => (isUser() ? "我" : props.message.bot_name || "AI 助手");
 
   return (
     <View
       style={motion.style}
-      class={`w-full py-1.5 ${isUser() ? "items-end" : "items-start"}`}
+      class={`w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
     >
       <View
         style={G2}
-        class={`gap-2 ${isUser() ? "max-w-[85%] rounded-[16px] px-3.5 py-2.5 bg-chat-user" : "max-w-full px-1 py-1.5 bg-chat-agent"}`}
+        class={`gap-2 ${isUser() ? "max-w-[85%] rounded-[16px] px-3.5 py-2.5 bg-chat-user" : "max-w-full w-full px-1 py-1.5 bg-chat-agent"}`}
       >
         <If when={Boolean(props.message.thinking)}>
           <View class="gap-1">
@@ -227,37 +241,12 @@ function MessageRow(props: {
           </View>
         </If>
 
-        <If
-          when={!isUser()}
-          else={
-            <Text
-              style={{ fontWeight: typographyPrefs().uiFontWeight }}
-              class="text-base text-foreground"
-            >
-              {props.message.content}
-            </Text>
-          }
-        >
-          <TextView
-            markdown={props.message.content || (props.message.streaming ? "…" : "")}
-            selectable={true}
-            codeBlockLanguageLabel={true}
-            streamingCaret={
-              props.message.streaming ? (
-                <View class="w-1.5 h-3.5 bg-foreground rounded-sm" />
-              ) : undefined
-            }
-            styles={{
-              root: { fontWeight: typographyPrefs().uiFontWeight },
-              heading: { fontWeight: typographyPrefs().headingFontWeight },
-              code: {
-                fontSize: typographyPrefs().codeFontSize,
-                fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-              },
-            }}
-            class="text-base text-foreground"
-          />
-        </If>
+        <MessageRichBody
+          content={props.message.content}
+          streaming={props.message.streaming}
+          isUser={isUser()}
+          testIDPrefix={`agent-msg-${props.message.id}`}
+        />
 
         <If when={props.message.approval}>
           {(approval) => (
@@ -268,6 +257,21 @@ function MessageRow(props: {
           )}
         </If>
       </View>
+
+      <If when={!props.message.streaming && Boolean(props.message.content.trim())}>
+        <MessageActionBar
+          content={props.message.content}
+          align={isUser() ? "end" : "start"}
+          testIDPrefix={`agent-msg-${props.message.id}`}
+          onQuote={() =>
+            props.onQuote({
+              id: props.message.id,
+              senderLabel: senderLabel(),
+              content: props.message.content,
+            })
+          }
+        />
+      </If>
     </View>
   );
 }
@@ -298,6 +302,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const mentionActiveIdx = signal(0);
   const enginePickerOpen = signal(false);
   const scrolledUp = signal(false);
+  const quotedMessage = signal<ChatQuoteRef | null>(null);
 
   let composerComposing = false;
   let listRef: ListRef | null = null;
@@ -315,12 +320,17 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     if (composerComposing) return;
     const text = composerText().trim();
     if (!text) return;
+    const quote = quotedMessage();
+    const payload = quote
+      ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${text}`
+      : text;
     composerText.set("");
+    quotedMessage.set(null);
     mentionPickerOpen.set(false);
     enginePickerOpen.set(false);
     scrolledUp.set(false);
     listRef?.scrollToOffset({ offset: 0, animated: true });
-    await props.store.sendPrompt(text);
+    await props.store.sendPrompt(payload);
   };
 
   const handleSteer = async () => {
@@ -443,6 +453,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
               {(item) => (
                 <MessageRow
                   message={item()}
+                  onQuote={(q) => quotedMessage.set(q)}
                   onServerApproval={(approval, decision) =>
                     void props.store.decideServerApproval(approval, decision)
                   }
@@ -606,6 +617,26 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           style={AGENT_MOTION.hover}
           class={`w-full max-w-[780px] rounded-[22px] bg-composer border shadow-tone-s p-2.5 gap-2 ${composerFocused() ? "border-ring" : "border-border hover:border-outline"}`}
         >
+          <If when={Boolean(quotedMessage())}>
+            <View
+              testID="agent-quote-banner"
+              style={G2}
+              class="rounded-[12px] bg-tint-field px-3 py-1.5 flex-row items-center justify-between gap-2"
+            >
+              <Text class="text-xs text-ink-secondary truncate flex-1">
+                {`引用 ${quotedMessage()?.senderLabel ?? ""}：${(quotedMessage()?.content ?? "").replace(/\s+/g, " ").trim()}`}
+              </Text>
+              <Button
+                testID="agent-quote-clear"
+                style={AGENT_MOTION.press}
+                onPress={() => quotedMessage.set(null)}
+                class="w-5 h-5 rounded-full items-center justify-center hover:bg-tint-strong"
+              >
+                <ToneIcon name="x" size={11} class="tint-ink-secondary" />
+              </Button>
+            </View>
+          </If>
+
           <Input
             value={composerText()}
             placeholder={t("agent.composerPlaceholder")}

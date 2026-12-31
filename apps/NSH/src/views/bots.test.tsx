@@ -11,20 +11,31 @@ import type {
   BotThreadSummary,
   BotTriggerDto,
 } from "../lib/types";
+import { parseBotSystemEvent } from "../lib/store";
 import {
   BOT_CAPABILITY_MATRIX,
   BOT_TRIGGER_EVENT_LABELS,
   BOT_TRIGGER_PRESETS,
   buildCapabilityDraft,
+  clearCompletedStreamsForThread,
   extractAtMentionQuery,
   filterBotsForMention,
   findDirectThreadForBot,
   formatTriggerDateTime,
   hasActiveDutyTrigger,
   insertAtMention,
+  reduceBotAttentionDots,
+  reduceBotReplyDelta,
+  reduceBotToolStep,
   toBindingInputs,
   validateCronExpr,
 } from "./bots/botsData";
+import {
+  extractApprovalIdsFromContent,
+  formatQuotedMessage,
+  parseMessageSegments,
+  parseToolTraceBlock,
+} from "./bots/MessageRichBlocks";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
   return {
@@ -182,6 +193,28 @@ function buildBotsNetwork(): Record<string, StubResponse> {
       },
       201,
     ),
+    "GET */api/v1/approvals?space_id=default": jsonResp([
+      {
+        id: "apr-bot-1",
+        conversation_id: "th-release",
+        title: "写入版本发布台账",
+        action_kind: "core.tables.write",
+        summary: "将向 release_checklist 表写入 1 条发布核验记录",
+        risk_level: "medium",
+        status: "pending",
+        created_at: "2026-04-02T09:51:00.000Z",
+      },
+    ]),
+    "POST */api/v1/approvals/apr-bot-1/decide": jsonResp({
+      id: "apr-bot-1",
+      conversation_id: "th-release",
+      title: "写入版本发布台账",
+      tool_name: "core.tables.write",
+      payload_preview: "将向 release_checklist 表写入 1 条发布核验记录",
+      risk_level: "medium",
+      status: "approved",
+      created_at: "2026-04-02T09:51:00.000Z",
+    }),
     "GET */api/v1/spaces/default/bots/threads/th-release/messages": jsonResp([
       {
         id: "msg-1",
@@ -203,7 +236,8 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         sender_type: "bot",
         sender_user_id: null,
         sender_bot_id: "bot-dev",
-        content: "已核对完毕，所有 core.bots 路由均在契约内。",
+        content:
+          "```tool_trace\n[{\"tool_name\":\"core.kb.search\",\"summary\":\"检索空间知识库\",\"status\":\"completed\"},{\"tool_name\":\"core.tables.write\",\"summary\":\"写入数据表待人工审批\",\"status\":\"pending_approval\",\"approval_id\":\"apr-bot-1\"}]\n```\n已核对完毕，所有 core.bots 路由均在契约内。\n```bash\npython3 apps/NSH/scripts/check-client-routes-openapi.py\n```",
         mentioned_bot_slugs: [],
         is_summary: false,
         rev: 2,
@@ -562,6 +596,122 @@ describe("botsData pure helpers", () => {
     expect(hasActiveDutyTrigger(sampleTriggers, "bot-data")).toBe(true);
     expect(hasActiveDutyTrigger(sampleTriggers, "bot-dev")).toBe(false);
   });
+
+  test("splits fenced code blocks and parses tool_trace segments & approval IDs", () => {
+    const raw = [
+      "```tool_trace",
+      '[{"tool_name":"core.kb.search","summary":"检索空间知识库","status":"completed"},{"tool_name":"core.tables.write","summary":"写入数据表待人工审批","status":"pending_approval","approval_id":"apr-99"}]',
+      "```",
+      "已完成核查：",
+      "```ts",
+      "const ok = true;",
+      "```",
+    ].join("\n");
+
+    const segments = parseMessageSegments(raw);
+    expect(segments.length).toBe(3);
+    expect(segments[0].kind).toBe("tool_trace");
+    if (segments[0].kind === "tool_trace") {
+      expect(segments[0].steps.length).toBe(2);
+      expect(segments[0].steps[0].summary).toBe("检索空间知识库");
+      expect(segments[0].steps[1].approvalId).toBe("apr-99");
+      expect(segments[0].steps[1].status).toBe("pending_approval");
+    }
+    expect(segments[1].kind).toBe("text");
+    expect(segments[2].kind).toBe("code");
+    if (segments[2].kind === "code") {
+      expect(segments[2].language).toBe("ts");
+      expect(segments[2].code).toBe("const ok = true;");
+    }
+    expect(extractApprovalIdsFromContent(raw)).toEqual(["apr-99"]);
+
+    const plainSteps = parseToolTraceBlock("- [running] 正在检索空间知识库…\n- [failed] 外部接口超时");
+    expect(plainSteps.length).toBe(2);
+    expect(plainSteps[0].status).toBe("running");
+    expect(plainSteps[1].status).toBe("failed");
+    expect(formatQuotedMessage("研发搭子", "第一行\n第二行")).toBe("> 研发搭子：第一行 第二行\n\n");
+  });
+
+  test("reduces SSE bot_reply_delta, bot_tool_step, and bot_activity events cleanly", () => {
+    const parsedDelta = parseBotSystemEvent({
+      rev: 10,
+      type: "bot_reply_delta",
+      space_id: "default",
+      payload: {
+        thread_id: "th-1",
+        bot_id: "bot-dev",
+        bot_slug: "dev-buddy",
+        bot_name: "研发搭子",
+        delta: "第一段",
+        done: false,
+      },
+    });
+    expect(parsedDelta?.type).toBe("bot_reply_delta");
+
+    const s1 = reduceBotReplyDelta({}, {
+      space_id: "default",
+      thread_id: "th-1",
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      bot_name: "研发搭子",
+      delta: "第一段",
+      done: false,
+    });
+    const s2 = reduceBotReplyDelta(s1, {
+      space_id: "default",
+      thread_id: "th-1",
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      bot_name: "研发搭子",
+      delta: "，第二段",
+      done: true,
+    });
+    expect(s2["th-1:bot-dev"].content).toBe("第一段，第二段");
+    expect(s2["th-1:bot-dev"].done).toBe(true);
+    expect(Object.keys(clearCompletedStreamsForThread(s2, "th-1")).length).toBe(0);
+
+    const t1 = reduceBotToolStep({}, {
+      space_id: "default",
+      thread_id: "th-1",
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      tool_name: "core.kb.search",
+      summary: "正在检索空间知识库…",
+      status: "running",
+    });
+    const t2 = reduceBotToolStep(t1, {
+      space_id: "default",
+      thread_id: "th-1",
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      tool_name: "core.kb.search",
+      summary: "已检索 3 篇知识库文档",
+      status: "completed",
+    });
+    expect(t2["th-1"].length).toBe(1);
+    expect(t2["th-1"][0].status).toBe("completed");
+    expect(t2["th-1"][0].summary).toBe("已检索 3 篇知识库文档");
+
+    const dots1 = reduceBotAttentionDots({}, {
+      space_id: "default",
+      thread_id: "th-1",
+      bot_id: "bot-dev",
+      action: "reply",
+      summary: "有新回复",
+      attention_dot: "unread",
+    });
+    expect(dots1["bot-dev"]).toBe("unread");
+    const dots2 = reduceBotAttentionDots(dots1, {
+      space_id: "default",
+      thread_id: "th-1",
+      bot_id: "bot-dev",
+      action: "approval",
+      summary: "等待审批",
+      attention_dot: "pending_approval",
+    });
+    expect(dots2["bot-dev"]).toBe("pending_approval");
+    expect(dots2["th-1"]).toBe("pending_approval");
+  });
 });
 
 describe("BotsView (headless UI integration against core.bots OpenAPI contracts)", () => {
@@ -704,5 +854,54 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-msg-msg-trig-1");
     expect(app.texts()).toContain("已生成今日空间早报并同步到发布群");
     expect(app.texts()).toContain("【每日早报】过去 24 小时新增 3 篇文档，所有门禁绿色通过。");
+  });
+
+  test("renders streaming delta bubble, collapsible tool_trace, code copy, quote reply & inline HITL approval", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-msg-msg-2");
+
+    // 1. Collapsible tool_trace pill expands to show Chinese sentence steps
+    await app.waitFor("id:bots-msg-msg-2-trace-0-toggle");
+    await app.press("id:bots-msg-msg-2-trace-0-toggle");
+    await app.waitFor("id:bots-msg-msg-2-trace-0-list");
+    expect(app.texts()).toContain("检索空间知识库");
+    expect(app.texts()).toContain("写入数据表待人工审批");
+
+    // 2. Standalone code block card one-click copy switches to 已复制
+    await app.waitFor("id:bots-msg-msg-2-code-2-copy");
+    await app.press("id:bots-msg-msg-2-code-2-copy");
+    await app.waitFor("text:已复制");
+
+    // 3. Message quote reply opens composer quote banner and can be dismissed
+    await app.press("id:bots-msg-msg-2-quote");
+    await app.waitFor("id:bots-quote-banner");
+    await app.press("id:bots-quote-clear");
+    expect(app.shows("id:bots-quote-banner")).toBe(false);
+
+    // 4. Inline HITL approval card calls POST /api/v1/approvals/apr-bot-1/decide
+    await app.waitFor("id:inline-approval-apr-bot-1");
+    await app.press("id:approval-approve-apr-bot-1");
+    await app.waitFor("text:已批准操作");
+
+    // 5. Real-time SSE bot_reply_delta & bot_tool_step render live streaming bubble
+    await app.press("id:harness-emit-delta");
+    await app.waitFor("id:bots-stream-bot-dev");
+    expect(app.texts().join(" ")).toContain("正在实时吐字检查发布清单…");
+
+    await app.press("id:harness-emit-tool-step");
+    await app.waitFor("id:bots-stream-bot-dev-live-trace");
+
+    // 6. bot_activity sets Three Dots indicator on thread and clears on selection
+    await app.press("id:harness-emit-activity");
+    await app.waitFor("id:bots-thread-dot-th-direct-data");
+    await app.press("id:bots-thread-th-direct-data");
+    await app.waitFor("id:bots-msg-msg-data-1");
+    expect(app.shows("id:bots-thread-dot-th-direct-data")).toBe(false);
   });
 });

@@ -3,14 +3,19 @@
  * for the native NSH `BotsView` (AI Colleagues & Collaborative Rooms Workbench).
  */
 import type {
+  BotActivityEvent,
+  BotAttentionDot,
   BotPluginBinding,
   BotPluginBindingInput,
+  BotReplyDeltaEvent,
   BotSummary,
   BotThreadSummary,
+  BotToolStepEvent,
   BotTriggerDto,
   BotTriggerEventType,
   BotTriggerKind,
 } from "../../lib/types";
+import { normalizeToolStepStatus, type ToolTraceStep } from "./MessageRichBlocks";
 
 export interface BotRolePreset {
   id: "dev" | "researcher" | "analyst";
@@ -389,4 +394,114 @@ export function hasActiveDutyTrigger(
   return triggers.some(
     (tr) => tr.bot_id === botId && tr.enabled && (tr.kind === "cron" || tr.kind === "event"),
   );
+}
+
+/* ── Real-time SSE Streaming Reducers (bot_reply_delta / bot_tool_step / bot_activity) ── */
+
+export interface BotStreamingReply {
+  thread_id: string;
+  bot_id: string;
+  bot_slug: string;
+  bot_name: string;
+  content: string;
+  done: boolean;
+  updated_at: string;
+}
+
+export function reduceBotReplyDelta(
+  state: Record<string, BotStreamingReply>,
+  ev: BotReplyDeltaEvent,
+): Record<string, BotStreamingReply> {
+  const key = `${ev.thread_id}:${ev.bot_id}`;
+  const prev = state[key];
+  const nextContent = prev && !prev.done ? `${prev.content}${ev.delta}` : ev.delta;
+  return {
+    ...state,
+    [key]: {
+      thread_id: ev.thread_id,
+      bot_id: ev.bot_id,
+      bot_slug: ev.bot_slug || prev?.bot_slug || "bot",
+      bot_name: ev.bot_name || prev?.bot_name || ev.bot_slug || "AI 同事",
+      content: nextContent,
+      done: Boolean(ev.done),
+      updated_at: new Date().toISOString(),
+    },
+  };
+}
+
+export function clearCompletedStreamsForThread(
+  state: Record<string, BotStreamingReply>,
+  threadId: string,
+): Record<string, BotStreamingReply> {
+  let changed = false;
+  const next: Record<string, BotStreamingReply> = {};
+  for (const [k, v] of Object.entries(state)) {
+    if (v.thread_id === threadId && v.done) {
+      changed = true;
+      continue;
+    }
+    next[k] = v;
+  }
+  return changed ? next : state;
+}
+
+export function reduceBotToolStep(
+  state: Record<string, ToolTraceStep[]>,
+  ev: BotToolStepEvent,
+): Record<string, ToolTraceStep[]> {
+  const prevList = state[ev.thread_id] ?? [];
+  const normalizedStatus = normalizeToolStepStatus(ev.status);
+  const stepId = `${ev.bot_id}:${ev.tool_name}:${ev.approval_id ?? "live"}`;
+  const nextStep: ToolTraceStep = {
+    id: stepId,
+    toolName: ev.tool_name,
+    summary: ev.summary || ev.tool_name,
+    status: normalizedStatus,
+    approvalId: ev.approval_id ?? null,
+  };
+  const existingIdx = prevList.findIndex(
+    (s) => s.id === stepId || (s.toolName === ev.tool_name && s.status === "running"),
+  );
+  const nextList =
+    existingIdx >= 0
+      ? prevList.map((s, i) => (i === existingIdx ? nextStep : s))
+      : [...prevList, nextStep];
+  return {
+    ...state,
+    [ev.thread_id]: nextList,
+  };
+}
+
+const ATTENTION_DOT_RANK: Record<BotAttentionDot, number> = {
+  none: 0,
+  unread: 1,
+  pending_approval: 2,
+  failed: 3,
+};
+
+export function reduceBotAttentionDots(
+  state: Record<string, BotAttentionDot>,
+  ev: BotActivityEvent,
+): Record<string, BotAttentionDot> {
+  const raw = String(ev.attention_dot ?? "").trim().toLowerCase();
+  const dot: BotAttentionDot =
+    raw === "failed" || raw === "error"
+      ? "failed"
+      : raw === "pending_approval" || raw === "needs-you" || raw === "needs_you"
+        ? "pending_approval"
+        : raw === "unread"
+          ? "unread"
+          : "none";
+  if (dot === "none") return state;
+  const next = { ...state };
+  const apply = (id?: string | null) => {
+    if (!id) return;
+    const cur = next[id] ?? "none";
+    if (ATTENTION_DOT_RANK[dot] >= ATTENTION_DOT_RANK[cur]) {
+      next[id] = dot;
+    }
+  };
+  apply(ev.bot_id);
+  apply(ev.thread_id);
+  return next;
 }

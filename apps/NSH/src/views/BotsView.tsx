@@ -1,21 +1,29 @@
 /**
  * BotsView — Codync-aligned AI Colleagues & Collaborative Rooms Workbench (`core.bots`).
  * - Left Roster (272px): search + `+ 新建同事` / `+ 新建房间`, Rooms/Threads list, Named Bots list
- * - Center Conversation-First Canvas: thread header + participant `@slug`s + message stream + `@mention` composer
- * - Right ToneSheet Drawer (collapsed by default): Settings & 8-capability RBAC matrix / Team Tasks delegation
+ *   with Three Dots attention indicators (`unread` / `pending_approval` / `failed`)
+ * - Center Conversation-First Canvas: `BotsStreamPane` (centered `max-w-[780px]`, SSE streaming,
+ *   collapsible tool trace, code copy cards, quote reply, inline HITL approvals)
+ * - Right ToneSheet Drawer (collapsed by default): Settings & 8-capability RBAC matrix / Triggers / Team Tasks
  * - 30-second ToneDialog Modals: Create Bot (3 presets) & Create Room
  */
-import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { apiClient } from "../lib/api";
 import {
   activeRouteParams,
   activeSpaceId,
+  botAttentionDots,
+  clearApprovalNotification,
+  clearBotAttentionDot,
   dataRefreshTick,
   newItemRequest,
   pushToast,
+  subscribeBotEvent,
 } from "../lib/store";
 import type {
+  ApprovalItem,
+  BotAttentionDot,
   BotPluginBinding,
   BotPluginBindingInput,
   BotSummary,
@@ -30,25 +38,36 @@ import type {
   RunBotTriggerResponse,
   UpdateBotRequest,
 } from "../lib/types";
-import {
-  G2,
-  MOTION,
-  ToneBadge,
-  ToneButton,
-  ToneEmpty,
-  ToneIcon,
-  ToneInput,
-} from "../ui";
+import { MOTION, ToneBadge, ToneButton, ToneIcon, ToneInput } from "../ui";
 import { CreateBotDialog, CreateRoomDialog } from "./bots/BotsDialogs";
 import { BotsDrawer, type BotsDrawerMode, type BotsDrawerTab } from "./bots/BotsDrawer";
+import { BotsStreamPane } from "./bots/BotsStreamPane";
 import {
-  extractAtMentionQuery,
-  filterBotsForMention,
+  clearCompletedStreamsForThread,
   findDirectThreadForBot,
   formatShortTime,
   hasActiveDutyTrigger,
-  insertAtMention,
+  reduceBotReplyDelta,
+  reduceBotToolStep,
+  type BotStreamingReply,
 } from "./bots/botsData";
+import { extractApprovalIdsFromContent, type ToolTraceStep } from "./bots/MessageRichBlocks";
+
+function attentionDotClass(dot: BotAttentionDot | undefined, fallbackEnabled: boolean): string {
+  if (dot === "failed") return "bg-destructive";
+  if (dot === "pending_approval") return "bg-warning";
+  if (dot === "unread") return "bg-foreground";
+  return fallbackEnabled ? "bg-added" : "bg-ink-tertiary";
+}
+
+function formatThreadPreviewText(raw: string): string {
+  const cleaned = raw
+    .replace(/```tool_trace[\s\S]*?```/g, "")
+    .replace(/```[a-zA-Z0-9_+-]*\n?/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || raw.trim();
+}
 
 export function BotsView(): JSX.Element {
   const bots = signal<BotSummary[]>([]);
@@ -59,6 +78,11 @@ export function BotsView(): JSX.Element {
   const activeBindings = signal<BotPluginBinding[]>([]);
   const triggers = signal<BotTriggerDto[]>([]);
   const runsByTriggerId = signal<Record<string, BotTriggerRunDto[]>>({});
+  const spaceApprovals = signal<ApprovalItem[]>([]);
+
+  // Live SSE streaming state per thread
+  const streamingByKey = signal<Record<string, BotStreamingReply>>({});
+  const liveToolStepsByThread = signal<Record<string, ToolTraceStep[]>>({});
 
   const loading = signal(false);
   const loadError = signal<string | null>(null);
@@ -75,10 +99,8 @@ export function BotsView(): JSX.Element {
   const createBotOpen = signal(false);
   const createRoomOpen = signal(false);
 
-  // Independent signals per controlled input (NSH v0.12 invariant)
+  // Independent signal for roster search (NSH v0.12 invariant)
   const rosterSearch = signal("");
-  const composerText = signal("");
-  const mentionPickerForced = signal(false);
 
   let lastNewItemSeq = newItemRequest().seq;
 
@@ -117,14 +139,6 @@ export function BotsView(): JSX.Element {
     );
   });
 
-  const activeMentionQuery = computed<string | null>(() => extractAtMentionQuery(composerText()));
-  const showMentionPicker = computed<boolean>(
-    () => mentionPickerForced() || activeMentionQuery() !== null,
-  );
-  const mentionCandidates = computed<BotSummary[]>(() =>
-    filterBotsForMention(bots(), activeMentionQuery() ?? ""),
-  );
-
   const participantBots = computed<BotSummary[]>(() => {
     const th = activeThread();
     if (!th) return [];
@@ -134,6 +148,46 @@ export function BotsView(): JSX.Element {
       .filter((b): b is BotSummary => Boolean(b));
   });
 
+  const activeStreamingReplies = computed<BotStreamingReply[]>(() => {
+    const tid = activeThreadId();
+    if (!tid) return [];
+    return Object.values(streamingByKey()).filter((s) => s.thread_id === tid);
+  });
+
+  const activeLiveToolSteps = computed<ToolTraceStep[]>(() => {
+    const tid = activeThreadId();
+    if (!tid) return [];
+    return liveToolStepsByThread()[tid] ?? [];
+  });
+
+  const activeThreadApprovals = computed<ApprovalItem[]>(() => {
+    const tid = activeThreadId();
+    if (!tid) return [];
+    const referencedIds = new Set<string>();
+    for (const msg of messages()) {
+      for (const id of extractApprovalIdsFromContent(msg.content)) {
+        referencedIds.add(id);
+      }
+    }
+    for (const step of activeLiveToolSteps()) {
+      if (step.approvalId) referencedIds.add(step.approvalId);
+    }
+    return spaceApprovals().filter(
+      (a) => referencedIds.has(a.id) || (a.conversation_id === tid && a.status === "pending"),
+    );
+  });
+
+  const loadApprovals = async () => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) return;
+    try {
+      const res = await apiClient.listApprovals(spaceId);
+      spaceApprovals.set(res.approvals ?? []);
+    } catch {
+      // ignore if approvals endpoint is unavailable or unstubbed
+    }
+  };
+
   const loadMessages = async (threadId: string) => {
     const spaceId = activeSpaceId();
     if (!spaceId) return;
@@ -142,6 +196,7 @@ export function BotsView(): JSX.Element {
       const list = await apiClient.listBotThreadMessages(spaceId, threadId);
       if (activeThreadId() === threadId) {
         messages.set(list);
+        streamingByKey.update((prev) => clearCompletedStreamsForThread(prev, threadId));
       }
       const last = list[list.length - 1];
       if (last) {
@@ -180,11 +235,12 @@ export function BotsView(): JSX.Element {
     loading.set(true);
     loadError.set(null);
     try {
-      const [botsRes, threadsList, tasksList, triggersList] = await Promise.all([
+      const [botsRes, threadsList, tasksList, triggersList, approvalsRes] = await Promise.all([
         apiClient.listBots(spaceId),
         apiClient.listBotThreads(spaceId),
         apiClient.listBotTeamTasks(spaceId).catch(() => [] as BotTeamTask[]),
         apiClient.listBotTriggers(spaceId).catch(() => [] as BotTriggerDto[]),
+        apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
       ]);
       const nextBots = botsRes.bots ?? [];
       const nextThreads = Array.isArray(threadsList) ? threadsList : [];
@@ -192,6 +248,7 @@ export function BotsView(): JSX.Element {
       threads.set(nextThreads);
       teamTasks.set(Array.isArray(tasksList) ? tasksList : []);
       triggers.set(Array.isArray(triggersList) ? triggersList : []);
+      spaceApprovals.set(approvalsRes.approvals ?? []);
 
       const currentThreadId = activeThreadId();
       const validCurrent =
@@ -225,6 +282,44 @@ export function BotsView(): JSX.Element {
     });
   });
 
+  // Subscribe to real-time SSE bot events (`bot_reply_delta`, `bot_tool_step`, `bot_activity`)
+  const stopBotEvents = subscribeBotEvent((ev) => {
+    const currentSpace = activeSpaceId();
+    if (ev.payload.space_id && currentSpace && ev.payload.space_id !== currentSpace) {
+      return;
+    }
+
+    if (ev.type === "bot_reply_delta") {
+      streamingByKey.update((prev) => reduceBotReplyDelta(prev, ev.payload));
+      if (ev.payload.done && ev.payload.thread_id === activeThreadId()) {
+        void loadMessages(ev.payload.thread_id);
+      }
+      return;
+    }
+
+    if (ev.type === "bot_tool_step") {
+      liveToolStepsByThread.update((prev) => reduceBotToolStep(prev, ev.payload));
+      if (ev.payload.approval_id) {
+        void loadApprovals();
+      }
+      return;
+    }
+
+    if (ev.type === "bot_activity") {
+      const targetThreadId = ev.payload.thread_id;
+      if (targetThreadId && targetThreadId === activeThreadId()) {
+        void loadMessages(targetThreadId);
+        clearBotAttentionDot(ev.payload.bot_id, targetThreadId);
+      }
+      if (ev.payload.attention_dot === "pending_approval") {
+        void loadApprovals();
+      }
+    }
+  });
+  cleanup(() => {
+    stopBotEvents();
+  });
+
   // Honor RouteParams from ⌘K ("新建 AI 同事" or deep-linking to a thread/bot)
   effect(() => {
     const params = activeRouteParams();
@@ -233,12 +328,14 @@ export function BotsView(): JSX.Element {
     }
     if (params.threadId && params.threadId !== activeThreadId()) {
       activeThreadId.set(params.threadId);
+      clearBotAttentionDot(params.botId, params.threadId);
       queueMicrotask(() => {
         void loadMessages(params.threadId!);
       });
     }
     if (params.botId) {
       selectedBotId.set(params.botId);
+      clearBotAttentionDot(params.botId, null);
     }
   });
 
@@ -254,15 +351,18 @@ export function BotsView(): JSX.Element {
   const handleSelectThread = (threadId: string) => {
     activeThreadId.set(threadId);
     const th = threads().find((item) => item.id === threadId);
-    if (th && th.participant_bot_ids.length > 0) {
-      selectedBotId.set(th.participant_bot_ids[0]);
+    const primaryBotId = th && th.participant_bot_ids.length > 0 ? th.participant_bot_ids[0] : null;
+    if (primaryBotId) {
+      selectedBotId.set(primaryBotId);
     }
+    clearBotAttentionDot(primaryBotId, threadId);
     void loadMessages(threadId);
   };
 
   const handleSelectBotDirectChat = async (bot: BotSummary) => {
     selectedBotId.set(bot.id);
     const existing = findDirectThreadForBot(threads(), bot.id);
+    clearBotAttentionDot(bot.id, existing?.id ?? null);
     if (existing) {
       activeThreadId.set(existing.id);
       await loadMessages(existing.id);
@@ -306,10 +406,10 @@ export function BotsView(): JSX.Element {
     pushToast({ title: `已创建协作房间：${created.title}`, severity: "success" });
   };
 
-  const handleSendMessage = async () => {
-    const text = composerText().trim();
+  const handleSendMessage = async (text: string) => {
+    const trimmed = text.trim();
     const spaceId = activeSpaceId();
-    if (!text || !spaceId || sending()) return;
+    if (!trimmed || !spaceId || sending()) return;
 
     let targetThreadId = activeThreadId();
     if (!targetThreadId) {
@@ -333,16 +433,19 @@ export function BotsView(): JSX.Element {
     }
 
     sending.set(true);
-    mentionPickerForced.set(false);
     try {
-      const res = await apiClient.postBotThreadMessage(spaceId, targetThreadId, text);
-      composerText.set("");
+      const res = await apiClient.postBotThreadMessage(spaceId, targetThreadId, trimmed);
       const appended: BotThreadMessage[] = [
         res.user_message,
         ...(res.dispatched_bot_replies ?? []),
         ...(res.summary_message ? [res.summary_message] : []),
       ];
-      messages.update((prev) => [...prev, ...appended]);
+      messages.update((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const fresh = appended.filter((m) => !seen.has(m.id));
+        return [...prev, ...fresh];
+      });
+      streamingByKey.update((prev) => clearCompletedStreamsForThread(prev, targetThreadId!));
       const latest = appended[appended.length - 1];
       if (latest) {
         threadPreviews.update((prev) => ({ ...prev, [targetThreadId!]: latest.content }));
@@ -358,9 +461,29 @@ export function BotsView(): JSX.Element {
     }
   };
 
-  const handleInsertMention = (slug: string) => {
-    composerText.set(insertAtMention(composerText(), slug));
-    mentionPickerForced.set(false);
+  const handleDecideApproval = async (
+    approval: ApprovalItem,
+    decision: "approved" | "rejected",
+  ) => {
+    try {
+      const updated = await apiClient.decideApproval(approval.id, decision);
+      const nextStatus = updated?.status ?? decision;
+      spaceApprovals.update((list) =>
+        list.map((a) => (a.id === approval.id ? { ...a, status: nextStatus } : a)),
+      );
+      clearApprovalNotification(approval.id);
+      pushToast({
+        title: decision === "approved" ? "已批准操作" : "已驳回操作",
+        description: approval.title,
+        severity: decision === "approved" ? "success" : "neutral",
+      });
+    } catch (err) {
+      pushToast({
+        title: "提交审批决定失败",
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    }
   };
 
   const handleOpenDrawer = (mode: BotsDrawerTab) => {
@@ -584,16 +707,6 @@ export function BotsView(): JSX.Element {
     }
   };
 
-  const resolveSenderLabel = (msg: BotThreadMessage): string => {
-    if (msg.sender_type === "user") return "我";
-    if (msg.sender_type === "system") return "系统";
-    if (msg.sender_bot_id) {
-      const found = bots().find((b) => b.id === msg.sender_bot_id);
-      if (found) return `${found.name} (@${found.slug})`;
-    }
-    return "AI 同事";
-  };
-
   return (
     <View testID="bots-view" class="flex-1 flex-row bg-background min-w-0">
       {/* Left Roster Pane: Search + Actions + Collaborative Rooms + AI Colleagues */}
@@ -650,9 +763,11 @@ export function BotsView(): JSX.Element {
                 <Each of={filteredThreads()} key={(th) => th.id}>
                   {(th) => {
                     const isSelected = () => activeThreadId() === th().id;
+                    const threadDot = () => botAttentionDots()[th().id];
                     const preview = () =>
-                      threadPreviews()[th().id] ??
-                      `${th().participant_bot_ids.length} 位同事参与`;
+                      threadPreviews()[th().id]
+                        ? formatThreadPreviewText(threadPreviews()[th().id])
+                        : `${th().participant_bot_ids.length} 位同事参与`;
                     return (
                       <Button
                         selected={isSelected()}
@@ -666,15 +781,23 @@ export function BotsView(): JSX.Element {
                         }`}
                       >
                         <View class="w-full flex-row items-center justify-between gap-2">
-                          <Text
-                            class={`text-sm truncate flex-1 ${
-                              isSelected()
-                                ? "font-medium text-foreground"
-                                : "text-foreground"
-                            }`}
-                          >
-                            {th().title}
-                          </Text>
+                          <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                            <If when={Boolean(threadDot() && threadDot() !== "none")}>
+                              <View
+                                testID={`bots-thread-dot-${th().id}`}
+                                class={`h-2 w-2 rounded-full shrink-0 ${attentionDotClass(threadDot(), true)}`}
+                              />
+                            </If>
+                            <Text
+                              class={`text-sm truncate flex-1 ${
+                                isSelected()
+                                  ? "font-medium text-foreground"
+                                  : "text-foreground"
+                              }`}
+                            >
+                              {th().title}
+                            </Text>
+                          </View>
                           <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
                             {formatShortTime(th().updated_at)}
                           </Text>
@@ -711,6 +834,7 @@ export function BotsView(): JSX.Element {
                   {(bot) => {
                     const isFocused = () => selectedBot()?.id === bot().id;
                     const isOnDuty = () => hasActiveDutyTrigger(triggers(), bot().id);
+                    const dot = () => botAttentionDots()[bot().id];
                     return (
                       <Button
                         selected={isFocused()}
@@ -726,9 +850,8 @@ export function BotsView(): JSX.Element {
                         <View class="w-full flex-row items-center justify-between gap-2">
                           <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
                             <View
-                              class={`h-2 w-2 rounded-full shrink-0 ${
-                                bot().enabled ? "bg-added" : "bg-ink-tertiary"
-                              }`}
+                              testID={`bots-dot-${bot().id}`}
+                              class={`h-2 w-2 rounded-full shrink-0 ${attentionDotClass(dot(), bot().enabled)}`}
                             />
                             <Text class="text-sm font-medium text-foreground truncate">
                               {bot().name}
@@ -760,208 +883,26 @@ export function BotsView(): JSX.Element {
       </View>
 
       {/* Center Conversation-First Canvas */}
-      <View testID="bots-canvas" class="flex-1 flex-col bg-background min-w-0">
-        {/* Top Header */}
-        <View class="h-[52px] px-4 border-b border-border flex-row items-center justify-between gap-3 shrink-0">
-          <View class="flex-row items-center gap-2 min-w-0 flex-1">
-            <Text testID="bots-active-title" class="text-base font-semibold text-foreground truncate">
-              {activeThread()?.title ?? (selectedBot() ? selectedBot()!.name : "AI 同事协作工作台")}
-            </Text>
-            <If when={participantBots().length > 0}>
-              <View class="flex-row items-center gap-1 overflow-hidden">
-                <Each of={participantBots()} key={(b) => b.id}>
-                  {(bot) => <ToneBadge label={`@${bot().slug}`} tone="neutral" />}
-                </Each>
-              </View>
-            </If>
-          </View>
-
-          <View class="flex-row items-center gap-1.5 shrink-0">
-            <ToneButton
-              size="sm"
-              variant="secondary"
-              label="同事设定与权限"
-              selected={drawerMode() === "settings"}
-              testID="bots-open-settings-btn"
-              onPress={() => handleOpenDrawer("settings")}
-            />
-            <ToneButton
-              size="sm"
-              variant="secondary"
-              label="值班触发"
-              selected={drawerMode() === "triggers"}
-              testID="bots-open-triggers-btn"
-              onPress={() => handleOpenDrawer("triggers")}
-            />
-            <ToneButton
-              size="sm"
-              variant="secondary"
-              label="协作派活"
-              selected={drawerMode() === "tasks"}
-              testID="bots-open-tasks-btn"
-              onPress={() => handleOpenDrawer("tasks")}
-            />
-          </View>
-        </View>
-
-        {/* Error / Loading / Message Stream */}
-        <If
-          when={Boolean(loadError())}
-          else={
-            <If
-              when={Boolean(activeThread())}
-              else={
-                <ToneEmpty
-                  title={loading() ? "正在加载 AI 同事…" : "选择一个协作房间或 AI 同事"}
-                  description="点击左侧 AI 同事一键发起 1:1 直聊，或创建多同事协作房间。"
-                  actionLabel="+ 新建同事"
-                  onAction={() => createBotOpen.set(true)}
-                />
-              }
-            >
-              <Scroll
-                testID="bots-message-list"
-                class="flex-1"
-                contentClass="px-6 py-5 gap-3 max-w-[820px] w-full self-center"
-              >
-                <If
-                  when={messages().length > 0}
-                  else={
-                    <View class="py-12 items-center gap-1.5">
-                      <Text class="text-sm font-medium text-foreground">
-                        {messagesLoading() ? "加载消息中…" : "房间已就绪"}
-                      </Text>
-                      <Text class="text-xs text-ink-secondary">
-                        在下方输入 @slug 或 @all 即可唤醒对应 AI 同事协同回复。
-                      </Text>
-                    </View>
-                  }
-                >
-                  <Each of={messages()} key={(m) => m.id}>
-                    {(msg) => {
-                      const isUser = () => msg().sender_type === "user";
-                      const isSystem = () => msg().sender_type === "system";
-                      return (
-                        <If
-                          when={isSystem()}
-                          else={
-                            <View
-                              testID={`bots-msg-${msg().id}`}
-                              class={`w-full gap-1 ${isUser() ? "items-end" : "items-start"}`}
-                            >
-                              <View class="flex-row items-center gap-2 px-1">
-                                <Text class="text-xs font-medium text-ink-secondary">
-                                  {resolveSenderLabel(msg())}
-                                </Text>
-                                <If when={msg().is_summary}>
-                                  <ToneBadge label="汇总" tone="accent" />
-                                </If>
-                                <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                                  {formatShortTime(msg().created_at)}
-                                </Text>
-                              </View>
-                              <View
-                                style={G2}
-                                class={`rounded-[14px] px-3.5 py-2.5 max-w-[85%] ${
-                                  isUser()
-                                    ? "bg-tint-strong border border-outline"
-                                    : "bg-surface border border-border"
-                                }`}
-                              >
-                                <Text class="text-sm text-foreground leading-relaxed">
-                                  {msg().content}
-                                </Text>
-                              </View>
-                            </View>
-                          }
-                        >
-                          <View testID={`bots-msg-${msg().id}`} class="w-full items-center py-1">
-                            <View class="rounded-full bg-tint-field px-3 py-1">
-                              <Text class="text-xs text-ink-secondary">{msg().content}</Text>
-                            </View>
-                          </View>
-                        </If>
-                      );
-                    }}
-                  </Each>
-                </If>
-              </Scroll>
-            </If>
-          }
-        >
-          <ToneEmpty
-            title="加载 AI 同事工作台失败"
-            description={loadError() ?? ""}
-            actionLabel="重试"
-            onAction={() => void loadAll()}
-          />
-        </If>
-
-        {/* Bottom Composer with @mention completion & IME guard */}
-        <View class="px-6 pb-4 pt-2 border-t border-border bg-background shrink-0">
-          <View class="max-w-[820px] w-full self-center gap-2">
-            <If when={showMentionPicker()}>
-              <View
-                testID="bots-mention-picker"
-                style={G2}
-                class="rounded-[12px] border border-outline bg-panel shadow-tone-m p-2 gap-1"
-              >
-                <Text class="px-2 py-0.5 text-[11px] font-medium text-ink-tertiary">
-                  选择要 @ 的同事
-                </Text>
-                <View class="flex-row flex-wrap gap-1.5">
-                  <ToneButton
-                    size="sm"
-                    variant="secondary"
-                    label="@all 全体同事"
-                    testID="bots-mention-all"
-                    onPress={() => handleInsertMention("all")}
-                  />
-                  <Each of={mentionCandidates()} key={(b) => b.id}>
-                    {(bot) => (
-                      <ToneButton
-                        size="sm"
-                        variant="secondary"
-                        label={`@${bot().slug} · ${bot().name}`}
-                        testID={`bots-mention-${bot().slug}`}
-                        onPress={() => handleInsertMention(bot().slug)}
-                      />
-                    )}
-                  </Each>
-                </View>
-              </View>
-            </If>
-
-            <View class="flex-row items-center gap-2">
-              <ToneButton
-                size="sm"
-                variant="ghost"
-                label="@"
-                accessibilityLabel="插入 @同事"
-                testID="bots-mention-trigger"
-                onPress={() => mentionPickerForced.update((v) => !v)}
-              />
-              <View class="flex-1">
-                <ToneInput
-                  value={composerText()}
-                  placeholder="输入消息，键入 @ 呼叫同事或 @all…"
-                  testID="bots-composer-input"
-                  onChange={(v) => composerText.set(v)}
-                  onSubmit={() => void handleSendMessage()}
-                />
-              </View>
-              <ToneButton
-                variant="primary"
-                label="发送"
-                busy={sending()}
-                disabled={composerText().trim().length === 0}
-                testID="bots-send-btn"
-                onPress={() => void handleSendMessage()}
-              />
-            </View>
-          </View>
-        </View>
-      </View>
+      <BotsStreamPane
+        activeThread={activeThread()}
+        selectedBot={selectedBot()}
+        bots={bots()}
+        participantBots={participantBots()}
+        messages={messages()}
+        streamingReplies={activeStreamingReplies()}
+        liveToolSteps={activeLiveToolSteps()}
+        threadApprovals={activeThreadApprovals()}
+        loading={loading()}
+        loadError={loadError()}
+        messagesLoading={messagesLoading()}
+        sending={sending()}
+        drawerMode={drawerMode()}
+        onRetryLoad={() => void loadAll()}
+        onCreateBot={() => createBotOpen.set(true)}
+        onOpenDrawer={handleOpenDrawer}
+        onSendMessage={handleSendMessage}
+        onDecideApproval={handleDecideApproval}
+      />
 
       {/* Right ToneSheet Drawer (conditionally mounted inside BotsDrawer) */}
       <BotsDrawer
