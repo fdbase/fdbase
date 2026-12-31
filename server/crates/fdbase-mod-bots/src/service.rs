@@ -15,7 +15,7 @@ use fdbase_proto::dto::bots::{
     UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, SpaceId};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -47,6 +47,7 @@ pub struct BotReplyContext {
     pub recent_history: Vec<BotThreadMessageDto>,
     pub allowed_plugins: Vec<BotPluginBindingDto>,
     pub reasoning_effort: Option<String>,
+    pub sop_graph_json: Option<Value>,
 }
 
 /// Context passed to [`BotReplyExecutor::generate_summary`] when 2+ bots respond in a thread.
@@ -449,6 +450,18 @@ impl BotsService {
         thread_id: Uuid,
         req: PostBotThreadMessageRequest,
     ) -> Result<PostBotThreadMessageResponse, AppError> {
+        self.post_thread_message_with_sop(principal, space_id, thread_id, req, None)
+            .await
+    }
+
+    pub(crate) async fn post_thread_message_with_sop(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        thread_id: Uuid,
+        req: PostBotThreadMessageRequest,
+        sop_graph_json: Option<Value>,
+    ) -> Result<PostBotThreadMessageResponse, AppError> {
         let content = validate_non_empty_text(&req.content, "content", MAX_MESSAGE_CHARS)?;
         let reasoning_effort = req
             .reasoning_effort
@@ -499,6 +512,7 @@ impl BotsService {
             let prompt_content = content.clone();
             let history_snapshot = recent_history.clone();
             let effort_snapshot = reasoning_effort.clone();
+            let sop_snapshot = sop_graph_json.clone();
             join_set.spawn(async move {
                 let allowed_plugins = repo
                     .list_plugin_bindings(org_id, bot.id)
@@ -516,6 +530,7 @@ impl BotsService {
                         recent_history: history_snapshot,
                         allowed_plugins,
                         reasoning_effort: effort_snapshot,
+                        sop_graph_json: sop_snapshot,
                     })
                     .await?;
                 Ok((idx, bot, reply))
@@ -796,6 +811,7 @@ mod tests {
                 recent_history: Vec::new(),
                 allowed_plugins: Vec::new(),
                 reasoning_effort: None,
+                sop_graph_json: None,
             })
             .await;
         assert!(reply.is_ok());

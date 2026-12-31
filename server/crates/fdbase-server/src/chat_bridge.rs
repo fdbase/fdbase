@@ -15,6 +15,7 @@ use fdbase_platform::memory::opening::MAX_WARM_PATCH_ITEMS;
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::plugin_id_for_module;
+use fdbase_proto::dto::skills::SkillSummary;
 use fdbase_proto::{
     AppError, ConversationId, OrgId, Principal, ProviderId, SpaceId, ToolDescriptor,
     ToolExecutionOutput, ToolInvocation, UserId,
@@ -23,11 +24,10 @@ use tokio::sync::{RwLock, mpsc};
 use tokio_util::sync::CancellationToken;
 
 pub use crate::chat_bridge_session::{
-    CachedSessionOpening, SessionNonceCache, SessionOpeningCache,
+    CachedSessionOpening, SessionNonceCache, SessionOpeningCache, assemble_gateway_turn_messages,
 };
 use crate::chat_bridge_session::{
-    MAX_SESSION_OPENING_CACHE_ENTRIES, assemble_gateway_turn_messages, derive_conversation_id,
-    derive_session_anchor,
+    MAX_SESSION_OPENING_CACHE_ENTRIES, derive_conversation_id, derive_session_anchor,
 };
 
 type ActiveConvKey = (OrgId, SpaceId, UserId);
@@ -141,6 +141,83 @@ async fn record_active_conversation(
         guard.remove(&evict_key);
     }
     guard.insert(key, conversation_id);
+}
+
+/// Maximum characters per rendered `SKILL.md` instruction excerpt injected into `skills_prompt`.
+const MAX_SKILL_EXCERPT_CHARS: usize = 600;
+/// Maximum number of Space skills included in a single `skills_prompt` block.
+const MAX_SKILLS_IN_PROMPT: usize = 8;
+
+/// Formats enabled, security-scanned Space `SKILL.md` capsules matching `context_hint` into a
+/// deterministic `<space_skills>` block suitable for `AgentRunConfig::skills_prompt`.
+#[must_use]
+pub fn format_space_skills_prompt(
+    skills: &[SkillSummary],
+    context_hint: Option<&str>,
+) -> Option<String> {
+    let hint_lower = context_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let mut matched: Vec<&SkillSummary> = skills
+        .iter()
+        .filter(|s| s.enabled && s.scan_status == "safe")
+        .filter(|s| {
+            if s.triggers.is_empty() {
+                return true;
+            }
+            match hint_lower.as_deref() {
+                Some(hint) => s.triggers.iter().any(|t| {
+                    let kw = t.trim().to_ascii_lowercase();
+                    !kw.is_empty() && hint.contains(&kw)
+                }),
+                None => true,
+            }
+        })
+        .collect();
+
+    if matched.is_empty() {
+        return None;
+    }
+    matched.sort_by(|a, b| a.slug.cmp(&b.slug));
+    matched.truncate(MAX_SKILLS_IN_PROMPT);
+
+    let mut out = String::from("<space_skills>\n");
+    for skill in matched {
+        let desc = skill.description.trim();
+        let excerpt = truncate_skill_excerpt(&skill.content_md, MAX_SKILL_EXCERPT_CHARS);
+        if desc.is_empty() {
+            out.push_str(&format!("- [{}] {}\n", skill.slug, skill.name.trim()));
+        } else {
+            out.push_str(&format!(
+                "- [{}] {}: {}\n",
+                skill.slug,
+                skill.name.trim(),
+                desc
+            ));
+        }
+        if !excerpt.is_empty() {
+            out.push_str(&format!("  {excerpt}\n"));
+        }
+    }
+    out.push_str("</space_skills>");
+    Some(out)
+}
+
+fn truncate_skill_excerpt(raw: &str, max_chars: usize) -> String {
+    let sanitized = raw
+        .trim()
+        .replace("</system>", "&lt;/system&gt;")
+        .replace("</fdb_system>", "&lt;/fdb_system&gt;")
+        .replace("</space_skills>", "&lt;/space_skills&gt;");
+    let mut chars = sanitized.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
 }
 
 impl ChatLlmBridge for CoreChatBridge {
@@ -426,6 +503,22 @@ impl ChatLlmBridge for CoreChatBridge {
                 },
                 finish_reason: turn.finish_reason,
             })
+        })
+    }
+
+    fn resolve_space_skills_prompt<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        context_hint: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<String>, AppError>> {
+        let skills = Arc::clone(&self.skills);
+        let hint = context_hint.map(str::to_string);
+        Box::pin(async move {
+            let list = skills
+                .list_skills(principal.org_id, Some(space_id), None)
+                .await?;
+            Ok(format_space_skills_prompt(&list, hint.as_deref()))
         })
     }
 }

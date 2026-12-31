@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use fdbase_proto::dto::bots::{BotTriggerDto, BotTriggerRunDto};
 use fdbase_proto::{AppError, OrgId, SpaceId, UserId};
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{Decode, Postgres, Row, Type};
 use uuid::Uuid;
@@ -10,8 +11,8 @@ use uuid::Uuid;
 use crate::repo::BotsRepo;
 
 const TRIGGER_COLS: &str = "id, org_id, space_id, bot_id, thread_id, name, kind, cron_expr, \
-    event_type, prompt_template, enabled, require_hitl, last_run_at, next_run_at, last_status, \
-    created_by, created_at, updated_at";
+    event_type, prompt_template, sop_graph_json, enabled, require_hitl, last_run_at, next_run_at, \
+    last_status, created_by, created_at, updated_at";
 
 const TRIGGER_RUN_COLS: &str = "id, org_id, space_id, trigger_id, bot_id, thread_id, status, \
     trigger_source, summary, output_message_id, error_message, started_at, finished_at";
@@ -26,6 +27,7 @@ pub(crate) struct InsertTriggerParams {
     pub cron_expr: Option<String>,
     pub event_type: Option<String>,
     pub prompt_template: String,
+    pub sop_graph_json: Option<Value>,
     pub enabled: bool,
     pub require_hitl: bool,
     pub next_run_at: Option<DateTime<Utc>>,
@@ -41,6 +43,7 @@ pub(crate) struct UpdateTriggerParams {
     pub cron_expr: Option<String>,
     pub event_type: Option<String>,
     pub prompt_template: String,
+    pub sop_graph_json: Option<Value>,
     pub enabled: bool,
     pub require_hitl: bool,
     pub next_run_at: Option<DateTime<Utc>>,
@@ -132,8 +135,8 @@ impl BotsRepo {
         let sql = format!(
             "INSERT INTO bot_triggers \
              (org_id, space_id, bot_id, thread_id, name, kind, cron_expr, event_type, \
-              prompt_template, enabled, require_hitl, next_run_at, last_status, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'idle', $13) \
+              prompt_template, sop_graph_json, enabled, require_hitl, next_run_at, last_status, created_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'idle', $14) \
              RETURNING {TRIGGER_COLS}"
         );
         let row = sqlx::query(&sql)
@@ -146,6 +149,7 @@ impl BotsRepo {
             .bind(&p.cron_expr)
             .bind(&p.event_type)
             .bind(&p.prompt_template)
+            .bind(&p.sop_graph_json)
             .bind(p.enabled)
             .bind(p.require_hitl)
             .bind(p.next_run_at)
@@ -163,9 +167,9 @@ impl BotsRepo {
         let sql = format!(
             "UPDATE bot_triggers \
              SET thread_id = $1, name = $2, cron_expr = $3, event_type = $4, \
-                 prompt_template = $5, enabled = $6, require_hitl = $7, next_run_at = $8, \
-                 updated_at = NOW() \
-             WHERE id = $9 AND org_id = $10 AND space_id = $11 \
+                 prompt_template = $5, sop_graph_json = $6, enabled = $7, require_hitl = $8, \
+                 next_run_at = $9, updated_at = NOW() \
+             WHERE id = $10 AND org_id = $11 AND space_id = $12 \
              RETURNING {TRIGGER_COLS}"
         );
         let row = sqlx::query(&sql)
@@ -174,6 +178,7 @@ impl BotsRepo {
             .bind(&p.cron_expr)
             .bind(&p.event_type)
             .bind(&p.prompt_template)
+            .bind(&p.sop_graph_json)
             .bind(p.enabled)
             .bind(p.require_hitl)
             .bind(p.next_run_at)
@@ -389,6 +394,7 @@ fn row_to_trigger(row: &PgRow) -> Result<BotTriggerDto, AppError> {
         cron_expr: col(row, "bot_triggers", "cron_expr")?,
         event_type: col(row, "bot_triggers", "event_type")?,
         prompt_template: col(row, "bot_triggers", "prompt_template")?,
+        sop_graph_json: col::<Option<Value>>(row, "bot_triggers", "sop_graph_json")?,
         enabled: col(row, "bot_triggers", "enabled")?,
         require_hitl: col(row, "bot_triggers", "require_hitl")?,
         last_run_at: col::<Option<DateTime<Utc>>>(row, "bot_triggers", "last_run_at")?,

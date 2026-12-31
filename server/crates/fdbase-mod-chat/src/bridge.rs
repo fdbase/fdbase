@@ -266,6 +266,18 @@ pub trait ChatLlmBridge: Send + Sync {
             result
         })
     }
+
+    /// Resolves enabled, security-scanned Space `SKILL.md` prompt text matching optional turn context.
+    ///
+    /// Default returns `Ok(None)` so existing mocks and bridges stay backward-compatible.
+    fn resolve_space_skills_prompt<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        _space_id: SpaceId,
+        _context_hint: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<String>, AppError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// Human-in-the-loop (HITL) approval creation bridge implemented by `fdbase-server` / `CoreServices`.
@@ -330,6 +342,7 @@ pub struct MockChatBridges {
     completion_tokens: i32,
     latency_ms: i32,
     fail_with: Option<String>,
+    skills_prompt: Option<String>,
     state: Arc<Mutex<MockState>>,
 }
 
@@ -351,8 +364,16 @@ impl MockChatBridges {
             completion_tokens: 8,
             latency_ms: 25,
             fail_with: None,
+            skills_prompt: None,
             state: Arc::new(Mutex::new(MockState::default())),
         }
+    }
+
+    /// Configures a Space `SKILL.md` prompt returned by `resolve_space_skills_prompt`.
+    #[must_use]
+    pub fn with_skills_prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.skills_prompt = Some(prompt.into());
+        self
     }
 
     /// Overrides the chunks streamed by `stream_reply`.
@@ -711,6 +732,16 @@ impl ChatLlmBridge for MockChatBridges {
                 finish_reason: "stop".to_string(),
             })
         })
+    }
+
+    fn resolve_space_skills_prompt<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        _space_id: SpaceId,
+        _context_hint: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<String>, AppError>> {
+        let prompt = self.skills_prompt.clone();
+        Box::pin(async move { Ok(prompt) })
     }
 }
 

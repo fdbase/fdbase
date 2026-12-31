@@ -17,6 +17,7 @@ use crate::domain::{
     validate_trigger_kind, validate_trigger_source,
 };
 use crate::service::BotsService;
+use crate::trigger_domain::validate_sop_graph_json;
 use crate::trigger_repo::{
     FinishTriggerRunParams, InsertTriggerParams, InsertTriggerRunParams, UpdateTriggerParams,
     UpdateTriggerRunStateParams,
@@ -65,6 +66,9 @@ impl BotsService {
             "prompt_template",
             MAX_TRIGGER_PROMPT_CHARS,
         )?;
+        if let Some(ref sop) = req.sop_graph_json {
+            validate_sop_graph_json(sop, None)?;
+        }
         let enabled = req.enabled.unwrap_or(true);
         let require_hitl = req.require_hitl.unwrap_or(true);
 
@@ -94,6 +98,7 @@ impl BotsService {
                 cron_expr: schedule.cron_expr,
                 event_type: schedule.event_type,
                 prompt_template,
+                sop_graph_json: req.sop_graph_json,
                 enabled,
                 require_hitl,
                 next_run_at: schedule.next_run_at,
@@ -133,6 +138,13 @@ impl BotsService {
             }
             None => existing.thread_id,
         };
+        let sop_graph_json = match req.sop_graph_json {
+            Some(sop) => {
+                validate_sop_graph_json(&sop, None)?;
+                Some(sop)
+            }
+            None => existing.sop_graph_json,
+        };
         let enabled = req.enabled.unwrap_or(existing.enabled);
         let require_hitl = req.require_hitl.unwrap_or(existing.require_hitl);
 
@@ -157,6 +169,7 @@ impl BotsService {
                 cron_expr: schedule.cron_expr,
                 event_type: schedule.event_type,
                 prompt_template,
+                sop_graph_json,
                 enabled,
                 require_hitl,
                 next_run_at: schedule.next_run_at,
@@ -209,6 +222,9 @@ impl BotsService {
             .repo()
             .get_trigger(principal.org_id, space_id, trigger_id)
             .await?;
+        if let Some(ref sop) = trigger.sop_graph_json {
+            validate_sop_graph_json(sop, None)?;
+        }
         let bot = self
             .repo()
             .get_bot(principal.org_id, space_id, trigger.bot_id)
@@ -268,7 +284,7 @@ impl BotsService {
         let next_run_at = compute_updated_next_run(&trigger, now_after)?;
 
         match self
-            .post_thread_message(
+            .post_thread_message_with_sop(
                 principal,
                 space_id,
                 thread_id,
@@ -276,6 +292,7 @@ impl BotsService {
                     content: rendered_prompt,
                     reasoning_effort: None,
                 },
+                trigger.sop_graph_json.clone(),
             )
             .await
         {

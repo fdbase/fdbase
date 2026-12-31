@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use fdbase_agent_zeroclaw::{
-    AgentError, AgentEventSink, AgentMessage, AgentModelProvider, AgentRunConfig,
+    AgentError, AgentEventSink, AgentMessage, AgentModelProvider, AgentRole, AgentRunConfig,
     AgentToolRegistry, AgentTurnOutcome, CompactionConfig, FdbZeroClawEngine, NoopEventSink,
     SuspendOnWriteApprovalHandler,
 };
@@ -171,12 +171,46 @@ pub(crate) async fn run_zeroclaw_loop(
     )
     .with_approvals(Arc::new(SuspendOnWriteApprovalHandler));
 
+    let latest_user_hint = initial_messages
+        .iter()
+        .rev()
+        .find(|m| m.role == AgentRole::User)
+        .map(|m| m.content.as_str());
+    let resolved_skills = match params
+        .llm
+        .resolve_space_skills_prompt(params.principal, params.conv.space_id, latest_user_hint)
+        .await
+    {
+        Ok(prompt) => prompt,
+        Err(err) => {
+            tracing::warn!(
+                space_id = %params.conv.space_id,
+                error = %err,
+                "failed resolving Space SKILL.md summary for chat turn; continuing without skills"
+            );
+            None
+        }
+    };
     // ADR-0006: leave `system_prompt` as `None` so CoreChatBridge owns the session-frozen
-    // `<system>` prefix with `SessionNonceCache` without duplication or per-turn mutation.
+    // `<system>` prefix with `SessionNonceCache`. When `initial_messages` already begins with
+    // a leading system message (e.g. citations), route skills through `<warm_patch>` outside
+    // `<system>` so they are never dropped and never mutate the frozen prefix.
+    let has_leading_system = initial_messages
+        .first()
+        .is_some_and(|m| m.role == AgentRole::System);
+    let skills_warm_patch = if has_leading_system {
+        resolved_skills
+            .as_deref()
+            .map(|s| format!("<warm_patch kind=\"skills\">\n{s}\n</warm_patch>"))
+    } else {
+        None
+    };
+
     let run_config = AgentRunConfig {
         session_id: Some(params.conv.id.to_string()),
         system_prompt: None,
-        skills_prompt: None,
+        skills_prompt: resolved_skills,
+        warm_patch: skills_warm_patch,
         initial_messages,
         max_steps: options.max_steps.max(1),
         compaction: options.compaction.clone(),
@@ -329,6 +363,7 @@ pub(crate) async fn resume_after_approval(
         None => Vec::new(),
     };
 
+    let llm_for_skills = Arc::clone(&llm);
     let model_provider = Arc::new(ChatLlmModelProvider::new(
         llm,
         principal.clone(),
@@ -350,10 +385,32 @@ pub(crate) async fn resume_after_approval(
     )
     .with_approvals(Arc::new(SuspendOnWriteApprovalHandler));
 
+    let latest_user_hint = initial_messages
+        .iter()
+        .rev()
+        .find(|m| m.role == AgentRole::User)
+        .map(|m| m.content.as_str());
+    let resolved_skills = llm_for_skills
+        .resolve_space_skills_prompt(principal, conv.space_id, latest_user_hint)
+        .await
+        .ok()
+        .flatten();
+    let has_leading_system = initial_messages
+        .first()
+        .is_some_and(|m| m.role == AgentRole::System);
+    let skills_warm_patch = if has_leading_system {
+        resolved_skills
+            .as_deref()
+            .map(|s| format!("<warm_patch kind=\"skills\">\n{s}\n</warm_patch>"))
+    } else {
+        None
+    };
+
     let run_config = AgentRunConfig {
         session_id: Some(conversation_id.to_string()),
         system_prompt: None,
-        skills_prompt: None,
+        skills_prompt: resolved_skills,
+        warm_patch: skills_warm_patch,
         initial_messages,
         max_steps: options.max_steps.clamp(1, 6),
         compaction: options.compaction.clone(),

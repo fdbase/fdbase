@@ -33,6 +33,9 @@ pub use service::{
     BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, BotsService,
     SyntheticBotReplyExecutor,
 };
+pub use trigger_domain::{
+    extract_sop_referenced_tools, is_forbidden_sop_tool, validate_sop_graph_json,
+};
 
 use fdbase_proto::{FdbModule, ModuleMeta};
 

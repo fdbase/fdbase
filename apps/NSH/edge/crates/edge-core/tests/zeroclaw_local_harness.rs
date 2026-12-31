@@ -901,6 +901,9 @@ async fn space_memory_hub_injects_frozen_opening_memory_on_first_turn() {
         mcp_servers: vec![],
         billing_mode: None,
         allow_personal_cli_opt_in: false,
+        own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
+        strict_setting_sources: false,
+        memory_hub_mcp: None,
         timeout_ms: Some(15_000),
     };
 
@@ -1231,6 +1234,9 @@ async fn space_memory_hub_degrades_smoothly_on_401_503_and_offline_network() {
             mcp_servers: vec![],
             billing_mode: None,
             allow_personal_cli_opt_in: false,
+            own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
+            strict_setting_sources: false,
+            memory_hub_mcp: None,
             timeout_ms: Some(15_000),
         };
 

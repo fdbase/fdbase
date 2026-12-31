@@ -253,6 +253,7 @@ impl SessionOpeningCache {
 pub(crate) fn is_transient_turn_context_system_msg(content: &str) -> bool {
     content.starts_with("[Referenced Knowledge Base Documents]")
         || content.starts_with("[Agent Tool Execution Results]")
+        || content.starts_with("<space_skills>")
 }
 
 /// Extracts a stable session anchor and compaction epoch from a turn's message history.
@@ -327,7 +328,7 @@ pub(crate) fn build_static_system_prompt(
 /// and attaching per-turn transient context (`[Referenced Knowledge Base Documents]`,
 /// `[Agent Tool Execution Results]`, and optional `<warm_patch kind="memory">`) as a nonce-fenced
 /// untrusted `<context_data>` message right before the latest user message.
-pub(crate) fn assemble_gateway_turn_messages(
+pub fn assemble_gateway_turn_messages(
     nonce: &PromptNonce,
     space_id: SpaceId,
     strategy_skill: Option<(&str, &str)>,
@@ -355,6 +356,14 @@ pub(crate) fn assemble_gateway_turn_messages(
                     transient_elements.push(
                         XmlElement::untrusted_fenced(PromptTag::ToolResult, nonce, &msg.content)
                             .attr("tool", "agent_tools"),
+                    );
+                } else if msg.content.starts_with("<space_skills>") {
+                    // ADR-0006: Inject Space SKILL.md summary outside frozen `<system>` so the
+                    // leading system prompt prefix remains 100% byte-identical across turns.
+                    transient_elements.push(
+                        XmlElement::untrusted_fenced(PromptTag::Document, nonce, &msg.content)
+                            .attr("uri", &format!("fdb://{space_id}/skills"))
+                            .attr("title", "Active Space Skills (SKILL.md)"),
                     );
                 } else {
                     trailing_messages.push(GatewayChatMessage::text("system", msg.content));

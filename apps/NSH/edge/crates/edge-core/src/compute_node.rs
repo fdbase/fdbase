@@ -3115,6 +3115,9 @@ async fn run_node_task_via_harness(
         mcp_servers: Vec::new(),
         billing_mode: None,
         allow_personal_cli_opt_in: false,
+        own_memory_mode: Default::default(),
+        strict_setting_sources: false,
+        memory_hub_mcp: None,
         timeout_ms: Some(timeout_secs.saturating_mul(1000)),
     };
     let (ev_tx, mut ev_rx) = mpsc::channel::<LocalHarnessEvent>(128);

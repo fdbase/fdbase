@@ -14516,6 +14516,22 @@
             }
           },
           {
+            "name": "tier",
+            "in": "query",
+            "description": "Optional memory tier filter (`hot_index` or `cold_note`).",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/MemoryTier"
+                }
+              ]
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "description": "Maximum number of entries to return (default 50, max 200).",
@@ -14751,6 +14767,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Memory is tombstoned/forgotten",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -14897,7 +14923,7 @@
         "tags": [
           "Memory"
         ],
-        "summary": "Updates/corrects an active memory entry within a Space.",
+        "summary": "Updates/corrects an active memory entry within a Space (with optional optimistic CAS).",
         "operationId": "update_memory",
         "parameters": [
           {
@@ -14943,6 +14969,196 @@
           },
           "400": {
             "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Memory entry not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version conflict (CAS mismatch)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryConflictBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/{entry_id}/restore": {
+      "post": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Restores a memory entry to a previously persisted version revision.",
+        "operationId": "restore_memory_version",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "description": "Memory Entry ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreMemoryVersionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Memory entry restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Memory entry or version not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/memory/{entry_id}/versions": {
+      "get": {
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Lists historical version snapshots for a memory entry in a Space.",
+        "operationId": "list_memory_versions",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "description": "Memory Entry ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of version snapshots to return (default 50, max 200).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Historical version snapshots",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MemoryVersionView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -18829,6 +19045,7 @@
           "require_hitl": {
             "type": "boolean"
           },
+          "sop_graph_json": {},
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
           },
@@ -20823,6 +21040,7 @@
               "null"
             ]
           },
+          "sop_graph_json": {},
           "thread_id": {
             "type": [
               "string",
@@ -24170,6 +24388,43 @@
           }
         }
       },
+      "MemoryAuthorKind": {
+        "type": "string",
+        "description": "Origin/author classification for a Space memory entry (ADR-0006).",
+        "enum": [
+          "user",
+          "agent_hitl",
+          "dream",
+          "import",
+          "system"
+        ]
+      },
+      "MemoryConflictBody": {
+        "type": "object",
+        "description": "Conflict response body returned on HTTP 409 when `expected_rev` CAS check fails.",
+        "required": [
+          "error",
+          "expected_rev",
+          "current_rev",
+          "latest"
+        ],
+        "properties": {
+          "current_rev": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": "string"
+          },
+          "expected_rev": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "latest": {
+            "$ref": "#/components/schemas/MemoryEntryView"
+          }
+        }
+      },
       "MemoryDriverKind": {
         "type": "string",
         "description": "Active backing driver for a Space's `MemoryHub` binding.",
@@ -24196,7 +24451,13 @@
           "updated_at"
         ],
         "properties": {
+          "author_kind": {
+            "$ref": "#/components/schemas/MemoryAuthorKind"
+          },
           "content": {
+            "type": "string"
+          },
+          "content_fingerprint": {
             "type": "string"
           },
           "created_at": {
@@ -24226,6 +24487,10 @@
           "provider_id": {
             "type": "string"
           },
+          "redaction_count": {
+            "type": "integer",
+            "format": "int32"
+          },
           "source_label": {
             "type": "string"
           },
@@ -24238,15 +24503,32 @@
           "strategy_skill_slug": {
             "type": "string"
           },
+          "summary_line": {
+            "type": "string"
+          },
           "tags": {
             "type": "array",
             "items": {
               "type": "string"
             }
           },
+          "tier": {
+            "$ref": "#/components/schemas/MemoryTier"
+          },
+          "token_estimate": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "topic_path": {
+            "type": "string"
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "version_rev": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -24279,6 +24561,16 @@
           "source_uri"
         ],
         "properties": {
+          "author_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryAuthorKind"
+              }
+            ]
+          },
           "content": {
             "type": "string"
           },
@@ -24300,11 +24592,33 @@
               "null"
             ]
           },
+          "summary_line": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tags": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "tier": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryTier"
+              }
+            ]
+          },
+          "topic_path": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -24331,12 +24645,24 @@
           "active_driver": {
             "$ref": "#/components/schemas/MemoryDriverKind"
           },
+          "hot_token_cap": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "index_token_cap": {
+            "type": "integer",
+            "format": "int32"
+          },
           "mcp_server_id": {
             "type": [
               "string",
               "null"
             ],
             "format": "uuid"
+          },
+          "memory_rev": {
+            "type": "integer",
+            "format": "int64"
           },
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
@@ -24434,6 +24760,14 @@
           }
         }
       },
+      "MemoryTier": {
+        "type": "string",
+        "description": "Storage and session-injection tier for a Space memory entry (ADR-0006).",
+        "enum": [
+          "hot_index",
+          "cold_note"
+        ]
+      },
       "MemoryUpdateRequest": {
         "type": "object",
         "description": "Request payload to correct or refine an existing memory entry.",
@@ -24443,6 +24777,13 @@
               "string",
               "null"
             ]
+          },
+          "expected_rev": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           },
           "kind": {
             "oneOf": [
@@ -24460,6 +24801,12 @@
               "null"
             ]
           },
+          "summary_line": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tags": {
             "type": [
               "array",
@@ -24468,6 +24815,84 @@
             "items": {
               "type": "string"
             }
+          },
+          "tier": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MemoryTier"
+              }
+            ]
+          },
+          "topic_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MemoryVersionView": {
+        "type": "object",
+        "description": "Historical version snapshot of a Space memory entry (ADR-0006).",
+        "required": [
+          "id",
+          "entry_id",
+          "version_rev",
+          "content",
+          "summary_line",
+          "tier",
+          "topic_path",
+          "author_kind",
+          "change_reason",
+          "created_at"
+        ],
+        "properties": {
+          "actor_user_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          },
+          "author_kind": {
+            "$ref": "#/components/schemas/MemoryAuthorKind"
+          },
+          "change_reason": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "entry_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "summary_line": {
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/MemoryTier"
+          },
+          "topic_path": {
+            "type": "string"
+          },
+          "version_rev": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -26846,6 +27271,19 @@
           }
         }
       },
+      "RestoreMemoryVersionRequest": {
+        "type": "object",
+        "description": "Request payload to restore a memory entry to a prior version revision.",
+        "required": [
+          "version_rev"
+        ],
+        "properties": {
+          "version_rev": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ResumeWorkflowRequest": {
         "type": "object",
         "description": "Request payload to resume a paused or waiting-approval workflow run.",
@@ -29180,6 +29618,7 @@
               "null"
             ]
           },
+          "sop_graph_json": {},
           "thread_id": {
             "type": [
               "string",
@@ -29848,6 +30287,20 @@
         "properties": {
           "active_driver": {
             "$ref": "#/components/schemas/MemoryDriverKind"
+          },
+          "hot_token_cap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "index_token_cap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           },
           "mcp_server_id": {
             "type": [

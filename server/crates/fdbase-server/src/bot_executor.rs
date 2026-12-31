@@ -11,7 +11,7 @@ use fdbase_agent_zeroclaw::AgentMessage;
 use fdbase_core::CoreServices;
 use fdbase_core::gateway::{GatewayChatMessage, StreamDelta};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, sanitize_untrusted_data};
-use fdbase_ext::{MemoryHub, ToolRegistry};
+use fdbase_ext::{MemoryHub, SkillStore, ToolRegistry};
 use fdbase_mod_bots::{
     BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, SyntheticBotReplyExecutor,
 };
@@ -22,6 +22,8 @@ use fdbase_proto::dto::bots::BotPluginBindingDto;
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::memory::{MemoryRecallHit, MemoryRecallRequest};
 use fdbase_proto::{OrgId, Principal, Role, SessionId, SpaceId, UserId};
+use rand::RngCore;
+use rand::rngs::OsRng;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -30,6 +32,7 @@ use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, build_bot_tool_descriptors, execute_bot_tool,
     running_summary_for_tool,
 };
+use crate::chat_bridge::format_space_skills_prompt;
 use crate::zeroclaw_bridge::{
     BotExecutionEngine, resolve_bot_execution_engine, run_bot_zeroclaw_completion,
 };
@@ -54,6 +57,8 @@ const BOT_MEMORY_RECALL_LIMIT: i64 = 6;
 pub struct GatewayBotReplyExecutor {
     core: Arc<CoreServices>,
     memory: Arc<MemoryHub>,
+    skills: SkillStore,
+    nonce_salt: [u8; 32],
     tools: BotToolServices,
     tool_registry: Arc<OnceLock<Arc<ToolRegistry>>>,
 }
@@ -67,9 +72,14 @@ impl GatewayBotReplyExecutor {
         tables: Arc<TablesService>,
         projects: Arc<ProjectsService>,
     ) -> Self {
+        let skills = SkillStore::new(core.db.clone());
+        let mut nonce_salt = [0u8; 32];
+        OsRng.fill_bytes(&mut nonce_salt);
         Self {
             core,
             memory,
+            skills,
+            nonce_salt,
             tools: BotToolServices::new(kb, tables, projects),
             tool_registry: Arc::new(OnceLock::new()),
         }
@@ -628,14 +638,40 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
     fn generate_bot_reply<'a>(&'a self, ctx: BotReplyContext) -> BotReplyFuture<'a> {
         let core = Arc::clone(&self.core);
         let memory = Arc::clone(&self.memory);
+        let skills = self.skills.clone();
+        let nonce_salt = self.nonce_salt;
         let tools = self.tools.clone();
         let tool_registry = self.tool_registry.get().cloned();
         Box::pin(async move {
             let principal = Self::service_principal(ctx.org_id, ctx.bot.created_by);
             let recalled_hits = Self::recall_space_memories(&core, &memory, &principal, &ctx).await;
-            let nonce = PromptNonce::generate();
+            // ADR-0006: Freeze the `<system>` prompt nonce per `(org_id, space_id, thread_id, bot.id)`
+            // so consecutive turns in the same bot thread keep the leading `<system>` bytes identical.
+            let nonce = PromptNonce::for_conversation(
+                &format!(
+                    "bot:{}:{}:{}:{}",
+                    ctx.org_id, ctx.space_id, ctx.thread_id, ctx.bot.id
+                ),
+                0,
+                &nonce_salt,
+            );
             let system_prompt =
                 Self::build_bot_system_prompt_with_memories(&ctx, &recalled_hits, nonce);
+            let skills_prompt = match skills
+                .list_skills(ctx.org_id, Some(ctx.space_id), None)
+                .await
+            {
+                Ok(list) => format_space_skills_prompt(&list, Some(&ctx.user_prompt)),
+                Err(err) => {
+                    tracing::warn!(
+                        space_id = %ctx.space_id,
+                        bot_slug = %ctx.bot.slug,
+                        error = %err,
+                        "failed loading Space SKILL.md entries for bot reply; continuing without skills"
+                    );
+                    None
+                }
+            };
 
             let engine = resolve_bot_execution_engine(&ctx.bot.harness_engine);
             let maybe_reply = match engine {
@@ -661,6 +697,7 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                             &ctx,
                             provider_id,
                             initial_messages,
+                            skills_prompt,
                         )
                         .await
                     } else {
@@ -834,6 +871,7 @@ mod tests {
             recent_history: Vec::new(),
             allowed_plugins: vec![sample_binding("core.memory", &["memory.read"], true)],
             reasoning_effort: None,
+            sop_graph_json: None,
         };
 
         let nonce = PromptNonce::from_fixed("0123456789abcdef0123456789abcdef");

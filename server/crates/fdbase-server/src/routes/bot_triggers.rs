@@ -1,23 +1,27 @@
 //! HTTP routes for `core.bots` autonomous duty triggers (Cron + Event + Manual Run-Now).
 
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use fdbase_mod_bots::validate_sop_graph_json;
 use fdbase_proto::dto::bots::{
     BotTriggerDto, BotTriggerRunDto, CreateBotTriggerRequest, RunBotTriggerRequest,
     RunBotTriggerResponse, UpdateBotTriggerRequest,
 };
 use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
-use fdbase_proto::{ErrorBody, SpaceId, SpaceRole};
+use fdbase_proto::{ErrorBody, Principal, SpaceId, SpaceRole};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::IntoParams;
 use uuid::Uuid;
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
 use crate::routes::bots::authorize_bots_space;
-use crate::state::AppState;
+use crate::state::{AppState, RuntimeServices};
+use crate::zeroclaw_bridge::assemble_bot_tool_descriptors;
 
 /// Query parameters for `GET /api/v1/spaces/{space_id}/bots/triggers`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -90,6 +94,9 @@ pub async fn create_bot_trigger(
 ) -> ApiResult<(StatusCode, Json<BotTriggerDto>)> {
     let services = state.require_services()?;
     authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    if let Some(ref sop) = req.sop_graph_json {
+        validate_trigger_sop_for_bot(services, &principal, space_id, bot_id, sop).await?;
+    }
     let trigger = services
         .bots
         .create_trigger(&principal, space_id, bot_id, req)
@@ -140,6 +147,20 @@ pub async fn update_bot_trigger(
 ) -> ApiResult<Json<BotTriggerDto>> {
     let services = state.require_services()?;
     authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    if let Some(ref sop) = req.sop_graph_json {
+        let existing = services
+            .bots
+            .list_triggers(&principal, space_id, None)
+            .await?
+            .into_iter()
+            .find(|t| t.id == trigger_id);
+        if let Some(trigger) = existing {
+            validate_trigger_sop_for_bot(services, &principal, space_id, trigger.bot_id, sop)
+                .await?;
+        } else {
+            validate_sop_graph_json(sop, None)?;
+        }
+    }
     let updated = services
         .bots
         .update_trigger(&principal, space_id, trigger_id, req)
@@ -333,4 +354,25 @@ pub async fn list_bot_trigger_runs(
         .list_trigger_runs(&principal, space_id, trigger_id, query.limit)
         .await?;
     Ok(Json(runs))
+}
+
+/// Validates a trigger's optional `sop_graph_json` against the owning bot's RBAC-authorized
+/// tool set (rejecting cycles, isolated nodes, forbidden host tools, and unauthorized tool names
+/// with HTTP 400).
+async fn validate_trigger_sop_for_bot(
+    services: &RuntimeServices,
+    principal: &Principal,
+    space_id: SpaceId,
+    bot_id: Uuid,
+    sop: &Value,
+) -> ApiResult<()> {
+    let bindings = services
+        .bots
+        .list_plugin_bindings(principal, space_id, bot_id)
+        .await?;
+    let enabled_bindings: Vec<_> = bindings.into_iter().filter(|b| b.enabled).collect();
+    let descriptors = assemble_bot_tool_descriptors(&enabled_bindings, Some(&services.tools));
+    let allowed_tools: HashSet<String> = descriptors.into_iter().map(|d| d.name).collect();
+    validate_sop_graph_json(sop, Some(&allowed_tools))?;
+    Ok(())
 }

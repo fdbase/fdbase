@@ -5,8 +5,11 @@
 //! - Deterministic `compute_next_cron_run(expr, now)` schedule calculator,
 //! - Prompt template rendering for duty-thread execution.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
 use fdbase_proto::AppError;
+use serde_json::Value;
 
 pub const MAX_TRIGGER_PROMPT_CHARS: usize = 16_000;
 pub const MAX_TRIGGER_CONTEXT_CHARS: usize = 16_000;
@@ -362,6 +365,339 @@ fn advance_to_next_day(dt: DateTime<Utc>) -> Result<DateTime<Utc>, AppError> {
 fn advance_to_next_hour(dt: DateTime<Utc>) -> Result<DateTime<Utc>, AppError> {
     let truncated = dt - Duration::minutes(i64::from(dt.minute()));
     Ok(truncated + Duration::hours(1))
+}
+
+/// Maximum serialized JSON byte size permitted for a trigger's `sop_graph_json`.
+pub const MAX_SOP_GRAPH_JSON_BYTES: usize = 128 * 1024;
+
+/// Returns `true` if `tool_name` is a forbidden host shell or host filesystem write tool
+/// that must never be referenced in server-mode SOP graphs (ADR-0007 Non-Goal #2).
+#[must_use]
+pub fn is_forbidden_sop_tool(tool_name: &str) -> bool {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "run_shell"
+            | "shell"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "cmd"
+            | "powershell"
+            | "exec"
+            | "exec_command"
+            | "execute_command"
+            | "file_write"
+            | "file_edit"
+            | "file_delete"
+            | "write_file"
+            | "edit_file"
+            | "delete_file"
+            | "fs_write"
+            | "fs_edit"
+            | "fs_delete"
+    ) || lower.starts_with("host_")
+        || lower.starts_with("local_")
+        || lower.starts_with("os_")
+        || lower.starts_with("shell_")
+        || lower.starts_with("fs_")
+}
+
+/// Extracts all tool names explicitly declared on SOP graph nodes.
+///
+/// Recognizes:
+/// - `node.tool` (string) / `node.tools` (string array) / `node.allowed_tools` (string array),
+/// - `node.subtitle` directives (`tool:<name>` or `tools:<a,b>`),
+/// - `node.inputs` / `node.outputs` pins with `data_type == "tool"` or `name` prefixed with `tool:`.
+#[must_use]
+pub fn extract_sop_referenced_tools(raw: &Value) -> Vec<(u32, String)> {
+    let mut refs = Vec::new();
+    let Some(nodes) = raw.get("nodes").and_then(Value::as_array) else {
+        return refs;
+    };
+    for node in nodes {
+        let step = node
+            .get("step")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+
+        if let Some(t) = node.get("tool").and_then(Value::as_str) {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                refs.push((step, trimmed.to_string()));
+            }
+        }
+        for key in ["tools", "allowed_tools", "suggested_tools"] {
+            if let Some(arr) = node.get(key).and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(t) = item.as_str() {
+                        let trimmed = t.trim();
+                        if !trimmed.is_empty() {
+                            refs.push((step, trimmed.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(sub) = node.get("subtitle").and_then(Value::as_str) {
+            for token in sub.split_whitespace() {
+                let cleaned =
+                    token.trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '(' | ')'));
+                if let Some(name) = cleaned.strip_prefix("tool:") {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        refs.push((step, trimmed.to_string()));
+                    }
+                } else if let Some(list) = cleaned.strip_prefix("tools:") {
+                    for name in list.split(',') {
+                        let trimmed = name.trim();
+                        if !trimmed.is_empty() {
+                            refs.push((step, trimmed.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        for pin_key in ["inputs", "outputs"] {
+            if let Some(pins) = node.get(pin_key).and_then(Value::as_array) {
+                for pin in pins {
+                    let is_tool_type = pin
+                        .get("data_type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|dt| dt.eq_ignore_ascii_case("tool"));
+                    if let Some(name) = pin.get("name").and_then(Value::as_str) {
+                        if let Some(stripped) = name.strip_prefix("tool:") {
+                            let trimmed = stripped.trim();
+                            if !trimmed.is_empty() {
+                                refs.push((step, trimmed.to_string()));
+                            }
+                        } else if is_tool_type && !name.trim().is_empty() {
+                            refs.push((step, name.trim().to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    refs
+}
+
+/// Validates a `bot_triggers.sop_graph_json` payload, returning HTTP 400 (`AppError::BadRequest`)
+/// for malformed structure, empty steps, duplicate IDs, dangling edges, cycles, isolated nodes,
+/// forbidden server/host tools, or tools not authorized in `allowed_tools`.
+pub fn validate_sop_graph_json(
+    raw: &Value,
+    allowed_tools: Option<&HashSet<String>>,
+) -> Result<(), AppError> {
+    let serialized_len = serde_json::to_vec(raw)
+        .map(|b| b.len())
+        .unwrap_or(MAX_SOP_GRAPH_JSON_BYTES + 1);
+    if serialized_len > MAX_SOP_GRAPH_JSON_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "sop_graph_json exceeds maximum size of {MAX_SOP_GRAPH_JSON_BYTES} bytes"
+        )));
+    }
+
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| AppError::BadRequest("sop_graph_json must be a JSON object".into()))?;
+    let nodes = obj
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AppError::BadRequest("sop_graph_json.nodes must be a JSON array".into()))?;
+    if nodes.is_empty() {
+        return Err(AppError::BadRequest(
+            "sop_graph_json.nodes must contain at least one executable step".into(),
+        ));
+    }
+
+    let mut step_ids = BTreeSet::new();
+    let mut executable_steps = 0usize;
+    for node in nodes {
+        let step_u64 = node.get("step").and_then(Value::as_u64).ok_or_else(|| {
+            AppError::BadRequest("each SOP node must define integer 'step'".into())
+        })?;
+        let step = u32::try_from(step_u64).map_err(|_| {
+            AppError::BadRequest(format!("SOP step id {step_u64} out of u32 range"))
+        })?;
+        let title = node
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if title.is_empty() {
+            return Err(AppError::BadRequest(format!(
+                "SOP node step {step} must have a non-empty title"
+            )));
+        }
+        if !step_ids.insert(step) {
+            return Err(AppError::BadRequest(format!(
+                "duplicate SOP node step id {step}"
+            )));
+        }
+        let kind = node.get("kind").and_then(Value::as_str).unwrap_or("step");
+        if kind != "trigger" {
+            executable_steps += 1;
+        }
+    }
+    if executable_steps == 0 {
+        return Err(AppError::BadRequest(
+            "sop_graph_json must contain at least one executable 'step' node".into(),
+        ));
+    }
+
+    if let Some(diags) = obj.get("diagnostics").and_then(Value::as_array) {
+        for d in diags {
+            if d.get("severity")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("error"))
+            {
+                let msg = d
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("SOP graph contains error diagnostic");
+                return Err(AppError::BadRequest(format!("invalid SOP graph: {msg}")));
+            }
+        }
+    }
+
+    let empty_wires = Vec::new();
+    let wires = match obj.get("wires") {
+        None => &empty_wires,
+        Some(v) => v.as_array().ok_or_else(|| {
+            AppError::BadRequest("sop_graph_json.wires must be a JSON array".into())
+        })?,
+    };
+
+    let mut in_degree: BTreeMap<u32, usize> = step_ids.iter().map(|&id| (id, 0)).collect();
+    let mut flow_adj: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut undirected_adj: BTreeMap<u32, Vec<u32>> =
+        step_ids.iter().map(|&id| (id, Vec::new())).collect();
+
+    for wire in wires {
+        let from_u64 = wire
+            .get("from_step")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                AppError::BadRequest("each SOP wire must define integer 'from_step'".into())
+            })?;
+        let to_u64 = wire.get("to_step").and_then(Value::as_u64).ok_or_else(|| {
+            AppError::BadRequest("each SOP wire must define integer 'to_step'".into())
+        })?;
+        let from = u32::try_from(from_u64)
+            .map_err(|_| AppError::BadRequest(format!("wire from_step {from_u64} out of range")))?;
+        let to = u32::try_from(to_u64)
+            .map_err(|_| AppError::BadRequest(format!("wire to_step {to_u64} out of range")))?;
+
+        if !step_ids.contains(&from) || !step_ids.contains(&to) {
+            return Err(AppError::BadRequest(format!(
+                "SOP wire {from} -> {to} references missing step node"
+            )));
+        }
+        if from == to {
+            return Err(AppError::BadRequest(format!(
+                "SOP self-loop detected on step {from}"
+            )));
+        }
+
+        let class = wire.get("class").and_then(Value::as_str).unwrap_or("flow");
+        let flow_role = wire.get("flow_role").and_then(Value::as_str);
+        if class == "flow" && flow_role != Some("failure") {
+            flow_adj.entry(from).or_default().push(to);
+            if let Some(deg) = in_degree.get_mut(&to) {
+                *deg = deg.saturating_add(1);
+            }
+        }
+        if let Some(list) = undirected_adj.get_mut(&from) {
+            list.push(to);
+        }
+        if let Some(list) = undirected_adj.get_mut(&to) {
+            list.push(from);
+        }
+    }
+
+    // 1. Cycle detection via Kahn's algorithm across non-failure flow wires.
+    let mut queue: VecDeque<u32> = in_degree
+        .iter()
+        .filter_map(|(&id, &deg)| (deg == 0).then_some(id))
+        .collect();
+    let mut visited = 0usize;
+    while let Some(curr) = queue.pop_front() {
+        visited += 1;
+        if let Some(neighbors) = flow_adj.get(&curr) {
+            for &next in neighbors {
+                if let Some(deg) = in_degree.get_mut(&next) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        queue.push_back(next);
+                    }
+                }
+            }
+        }
+    }
+    if visited < step_ids.len() {
+        let cyclic_steps: Vec<String> = in_degree
+            .iter()
+            .filter_map(|(&step, &deg)| (deg > 0).then_some(step.to_string()))
+            .collect();
+        return Err(AppError::BadRequest(format!(
+            "SOP graph contains a cycle involving step(s): {}",
+            cyclic_steps.join(", ")
+        )));
+    }
+
+    // 2. Isolated / disconnected node check when the graph has multiple nodes.
+    if step_ids.len() > 1 {
+        let Some(&start) = step_ids.iter().next() else {
+            return Ok(());
+        };
+        let mut seen = BTreeSet::new();
+        let mut bfs = VecDeque::new();
+        seen.insert(start);
+        bfs.push_back(start);
+        while let Some(curr) = bfs.pop_front() {
+            if let Some(neighbors) = undirected_adj.get(&curr) {
+                for &next in neighbors {
+                    if seen.insert(next) {
+                        bfs.push_back(next);
+                    }
+                }
+            }
+        }
+        if seen.len() < step_ids.len() {
+            let isolated: Vec<String> = step_ids
+                .iter()
+                .filter(|id| !seen.contains(id))
+                .map(ToString::to_string)
+                .collect();
+            return Err(AppError::BadRequest(format!(
+                "SOP graph contains isolated or disconnected node(s): {}",
+                isolated.join(", ")
+            )));
+        }
+    }
+
+    // 3. Tool name security & authorization check.
+    for (step, tool_name) in extract_sop_referenced_tools(raw) {
+        if is_forbidden_sop_tool(&tool_name) {
+            return Err(AppError::BadRequest(format!(
+                "SOP step {step} references forbidden host/shell tool '{tool_name}'"
+            )));
+        }
+        if let Some(allowed) = allowed_tools
+            && !allowed.contains(&tool_name)
+        {
+            return Err(AppError::BadRequest(format!(
+                "SOP step {step} references unknown or unauthorized tool '{tool_name}'"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

@@ -221,6 +221,8 @@ pub struct BotTriggerDto {
     pub cron_expr: Option<String>,
     pub event_type: Option<String>,
     pub prompt_template: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sop_graph_json: Option<Value>,
     pub enabled: bool,
     pub require_hitl: bool,
     pub last_run_at: Option<DateTime<Utc>>,
@@ -243,6 +245,8 @@ pub struct CreateBotTriggerRequest {
     #[serde(default)]
     pub thread_id: Option<Uuid>,
     pub prompt_template: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sop_graph_json: Option<Value>,
     #[serde(default)]
     pub enabled: Option<bool>,
     #[serde(default)]
@@ -257,6 +261,8 @@ pub struct UpdateBotTriggerRequest {
     pub event_type: Option<String>,
     pub thread_id: Option<Uuid>,
     pub prompt_template: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sop_graph_json: Option<Value>,
     pub enabled: Option<bool>,
     pub require_hitl: Option<bool>,
 }
