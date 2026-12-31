@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DEFAULT_HARNESS_ENGINE,
   createBot, createBotTeamTask, createBotThread, listBotBindings,
   listBotTeamTasks, listBotThreadMessages, listBotThreads, listBots,
   postBotThreadMessage, updateBot, upsertBotBinding,
@@ -105,8 +106,11 @@ export function useBotsWorkbench() {
   }, [desktop]);
 
   const botEngineOptions = useMemo(() => [
-    { value: '', label: '默认内置模型' },
-    ...localHarnesses.map((h) => ({ value: h.id, label: h.isDefault ? `${h.label}（本机默认）` : `${h.label}（本机）` })),
+    { value: DEFAULT_HARNESS_ENGINE, label: '内置 ZeroClaw（默认）' },
+    { value: 'react', label: '轻量 ReAct' },
+    ...localHarnesses
+      .filter((h) => h.id !== DEFAULT_HARNESS_ENGINE && h.id !== 'react')
+      .map((h) => ({ value: h.id, label: h.isDefault ? `${h.label}（本机默认）` : `${h.label}（本机）` })),
   ], [localHarnesses]);
 
   const runMutation = useCallback(async <T,>(nextPhase: WorkbenchPhase, fn: () => Promise<T>): Promise<T | null> => {

@@ -28,14 +28,52 @@ export interface BotRolePreset {
   systemPrompt: string;
 }
 
-export type HarnessEngineOption = "builtin" | "claude" | "codex" | "pi";
+export const DEFAULT_HARNESS_ENGINE = "zeroclaw" as const;
+
+export type HarnessEngineOption = "zeroclaw" | "claude" | "codex" | "pi" | "react";
 
 export const HARNESS_ENGINES: readonly HarnessEngineOption[] = [
-  "builtin",
+  "zeroclaw",
   "claude",
   "codex",
   "pi",
+  "react",
 ];
+
+/**
+ * Normalizes a persisted or API `harness_engine` value to an editable option.
+ * - Omitted / blank / legacy `"builtin"` aliases map cleanly to `"zeroclaw"` (ADR-0007).
+ * - Legacy `"react"` remains selectable as the lightweight fallback engine.
+ */
+export function normalizeHarnessEngine(raw?: string | null): HarnessEngineOption {
+  const norm = (raw ?? "").trim().toLowerCase();
+  if (!norm || norm === "builtin" || norm === "zeroclaw") {
+    return DEFAULT_HARNESS_ENGINE;
+  }
+  if (norm === "claude" || norm === "codex" || norm === "pi" || norm === "react") {
+    return norm;
+  }
+  return DEFAULT_HARNESS_ENGINE;
+}
+
+/**
+ * Concise, Tone UI-aligned display label for any `harness_engine` value,
+ * gracefully handling `"zeroclaw"`, legacy `"builtin"`, `"react"`, and external harnesses.
+ */
+export function formatHarnessEngineLabel(raw?: string | null): string {
+  const trimmed = (raw ?? "").trim();
+  const norm = trimmed.toLowerCase();
+  if (!norm || norm === "zeroclaw" || norm === "builtin") {
+    return "内置 ZeroClaw";
+  }
+  if (norm === "react") return "轻量 ReAct";
+  if (norm === "claude") return "Claude";
+  if (norm === "codex") return "Codex";
+  if (norm === "pi") return "Pi";
+  if (norm === "acp") return "ACP";
+  if (norm === "pty") return "PTY";
+  return trimmed;
+}
 
 export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
   {
@@ -52,7 +90,7 @@ export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
     label: "知识研究员",
     defaultName: "知识研究员",
     defaultSlug: "kb-researcher",
-    defaultEngine: "builtin",
+    defaultEngine: "zeroclaw",
     description: "梳理知识库文档、沉淀纪要与专题调研",
     systemPrompt: "你是知识研究员，擅长检索知识库与记忆沉淀，回答时保留来源脉络并结构化提炼重点。",
   },

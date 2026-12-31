@@ -1,6 +1,6 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { Bot, Clock, Folder, Laptop, MessageSquarePlus, Plus, Search, X } from 'lucide-react';
-import type { BotSummary, BotThreadSummary } from '../../api/bots';
+import { formatHarnessEngineLabel, type BotSummary, type BotThreadSummary } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
   formatMessageTime,
@@ -334,7 +334,7 @@ export function BotsRosterSidebar({
                       <span className="bots-item-sub-row">
                         <span className="bots-item-handle truncate">
                           @{bot.handle}
-                          {bot.model_hint ? ` · ${bot.model_hint}` : ''}
+                          {bot.model_hint ? ` · ${formatHarnessEngineLabel(bot.model_hint)}` : ''}
                         </span>
                         {onDutyBotIds?.has(bot.id) ? (
                           <span className="bots-on-duty-label">

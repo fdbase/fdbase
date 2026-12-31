@@ -10,6 +10,7 @@ import { MOTION, ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput } from "
 import {
   BOT_ROLE_PRESETS,
   type BotRolePreset,
+  formatHarnessEngineLabel,
   HARNESS_ENGINES,
   type HarnessEngineOption,
   slugifyBotName,
@@ -136,7 +137,9 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                   >
                     {preset().label}
                   </Text>
-                  <Text class="text-[11px] text-ink-tertiary">{preset().defaultEngine}</Text>
+                  <Text class="text-[11px] text-ink-tertiary">
+                    {formatHarnessEngineLabel(preset().defaultEngine)}
+                  </Text>
                 </Button>
               );
             }}
@@ -197,15 +200,15 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
             />
 
             <View class="gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">执行引擎 (harness_engine)</Text>
-              <View class="flex-row items-center gap-1.5">
+              <Text class="text-xs font-medium text-ink-secondary">执行引擎</Text>
+              <View class="flex-row flex-wrap items-center gap-1.5">
                 <Each of={HARNESS_ENGINES} key={(e) => e}>
                   {(eng) => (
                     <ToneButton
                       size="sm"
                       variant="secondary"
                       selected={engine() === eng()}
-                      label={eng()}
+                      label={formatHarnessEngineLabel(eng())}
                       testID={`bots-create-engine-${eng()}`}
                       onPress={() => engine.set(eng())}
                     />
@@ -356,7 +359,10 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
                       <Text class="text-xs text-ink-tertiary truncate">{`@${bot().slug}`}</Text>
                     </View>
                     <View class="flex-row items-center gap-1.5 shrink-0">
-                      <ToneBadge label={bot().harness_engine} tone="neutral" />
+                      <ToneBadge
+                        label={formatHarnessEngineLabel(bot().harness_engine)}
+                        tone="neutral"
+                      />
                       <If when={picked()}>
                         <ToneIcon name="check" size={14} class="tint-foreground" />
                       </If>

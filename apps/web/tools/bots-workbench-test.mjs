@@ -5,10 +5,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  DEFAULT_HARNESS_ENGINE,
+  formatHarnessEngineLabel,
   normalizeBotBinding,
   normalizeBotSummary,
   normalizeBotTeamTask,
   normalizeBotThreadMessage,
+  normalizeHarnessEngineValue,
   normalizePostMessageResponse,
   toBotBindingInput,
   toCreateBotPayload,
@@ -177,8 +180,52 @@ test('backend BotSummary and Create/Update payload contract normalization', () =
   assert.equal(createWithModel.model, 'gpt-4o');
 
   const updateResetEngine = toUpdateBotPayload({ model_hint: '', enabled: false });
-  assert.equal(updateResetEngine.harness_engine, 'react');
+  assert.equal(updateResetEngine.harness_engine, DEFAULT_HARNESS_ENGINE);
   assert.equal(updateResetEngine.enabled, false);
+
+  // ADR-0007 zeroclaw default + legacy builtin/react normalization
+  const createZeroclaw = toCreateBotPayload({
+    handle: 'zc-bot',
+    display_name: '内置助手',
+    model_hint: 'zeroclaw',
+  });
+  assert.equal(createZeroclaw.harness_engine, 'zeroclaw');
+  assert.equal(createZeroclaw.model, undefined);
+
+  const createLegacyBuiltin = toCreateBotPayload({
+    handle: 'legacy-bot',
+    display_name: '旧版助手',
+    harness_engine: 'builtin',
+  });
+  assert.equal(createLegacyBuiltin.harness_engine, 'zeroclaw');
+
+  const normalizedBuiltin = normalizeBotSummary({
+    id: 'b-2',
+    space_id: 'sp-1',
+    slug: 'legacy',
+    name: '旧内置',
+    harness_engine: 'builtin',
+    enabled: true,
+  });
+  assert.equal(normalizedBuiltin.harness_engine, 'zeroclaw');
+  assert.equal(normalizedBuiltin.model_hint, undefined);
+
+  const normalizedReact = normalizeBotSummary({
+    id: 'b-3',
+    space_id: 'sp-1',
+    slug: 'lite',
+    name: '轻量助手',
+    harness_engine: 'react',
+    enabled: true,
+  });
+  assert.equal(normalizedReact.harness_engine, 'react');
+  assert.equal(normalizedReact.model_hint, 'react');
+
+  assert.equal(normalizeHarnessEngineValue('builtin'), 'zeroclaw');
+  assert.equal(normalizeHarnessEngineValue(''), 'zeroclaw');
+  assert.equal(formatHarnessEngineLabel('zeroclaw'), '内置 ZeroClaw');
+  assert.equal(formatHarnessEngineLabel('builtin'), '内置 ZeroClaw');
+  assert.equal(formatHarnessEngineLabel('react'), '轻量 ReAct');
 });
 
 test('backend BotPluginBindingDto, ThreadMessage, and TeamTask normalization', () => {

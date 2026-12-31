@@ -28,8 +28,12 @@ pub const MAX_RESULT_CHARS: usize = 32_000;
 pub const MAX_BINDINGS_PER_BOT: usize = 64;
 pub const MAX_CAPABILITIES_PER_BINDING: usize = 64;
 
+/// Default built-in harness engine for named bots (ADR-0007).
+pub const DEFAULT_HARNESS_ENGINE: &str = "zeroclaw";
+
 /// Allowed harness engines for named bots.
-pub const ALLOWED_HARNESS_ENGINES: &[&str] = &["react", "claude", "codex", "pi", "acp", "pty"];
+pub const ALLOWED_HARNESS_ENGINES: &[&str] =
+    &["zeroclaw", "react", "claude", "codex", "pi", "acp", "pty"];
 
 /// Allowed plugin drivers for Phase 3 Bot x Plugin RBAC bindings.
 pub const ALLOWED_PLUGIN_DRIVERS: &[&str] =
@@ -113,13 +117,21 @@ pub fn validate_optional_text(
 }
 
 /// Validates and normalizes a harness engine identifier.
+///
+/// - Omitted / blank values default to `"zeroclaw"` (ADR-0007).
+/// - Legacy `"builtin"` alias normalizes smoothly to `"zeroclaw"`.
+/// - `"react"` remains valid as the lightweight fallback engine.
 pub fn validate_harness_engine(raw: Option<String>) -> Result<String, AppError> {
-    let engine = raw
+    let raw_norm = raw
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("react")
+        .unwrap_or(DEFAULT_HARNESS_ENGINE)
         .to_ascii_lowercase();
+    let engine = match raw_norm.as_str() {
+        "builtin" => DEFAULT_HARNESS_ENGINE.to_string(),
+        _ => raw_norm,
+    };
     if !ALLOWED_HARNESS_ENGINES.contains(&engine.as_str()) {
         return Err(AppError::BadRequest(format!(
             "unsupported harness_engine '{engine}'; allowed: {}",
@@ -531,6 +543,48 @@ mod tests {
         assert!(validate_bot_slug("has space").is_err());
         assert!(validate_bot_slug("dot.slug").is_err());
         assert!(validate_bot_slug(&"a".repeat(49)).is_err());
+    }
+
+    #[test]
+    fn harness_engine_defaults_to_zeroclaw_normalizes_builtin_and_preserves_react() {
+        // Default when omitted or blank -> zeroclaw
+        assert_eq!(
+            validate_harness_engine(None).ok(),
+            Some("zeroclaw".to_string())
+        );
+        assert_eq!(
+            validate_harness_engine(Some("   ".to_string())).ok(),
+            Some("zeroclaw".to_string())
+        );
+
+        // Explicit zeroclaw & legacy builtin alias -> zeroclaw
+        assert_eq!(
+            validate_harness_engine(Some("zeroclaw".to_string())).ok(),
+            Some("zeroclaw".to_string())
+        );
+        assert_eq!(
+            validate_harness_engine(Some(" ZeroClaw ".to_string())).ok(),
+            Some("zeroclaw".to_string())
+        );
+        assert_eq!(
+            validate_harness_engine(Some("builtin".to_string())).ok(),
+            Some("zeroclaw".to_string())
+        );
+        assert_eq!(
+            validate_harness_engine(Some("BUILTIN".to_string())).ok(),
+            Some("zeroclaw".to_string())
+        );
+
+        // Lightweight fallback react and external harnesses remain valid
+        for engine in ["react", "claude", "codex", "pi", "acp", "pty"] {
+            assert_eq!(
+                validate_harness_engine(Some(engine.to_string())).ok(),
+                Some(engine.to_string())
+            );
+        }
+
+        // Unsupported engine rejected
+        assert!(validate_harness_engine(Some("unknown-engine".to_string())).is_err());
     }
 
     #[test]

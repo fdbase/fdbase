@@ -2,6 +2,7 @@ import type { SpaceId } from './types';
 import {
   ALLOWED_HARNESS_ENGINES,
   ALLOWED_PLUGIN_DRIVERS,
+  DEFAULT_HARNESS_ENGINE,
   type BotBindingRole,
   type BotCapabilityBinding,
   type BotPluginBindingInput,
@@ -19,8 +20,35 @@ export * from './botsTypes.ts';
 
 type RawRecord = Record<string, unknown>;
 
+export function normalizeHarnessEngineValue(raw?: string | null): string {
+  const norm = (raw ?? '').trim().toLowerCase();
+  if (!norm || norm === 'builtin' || norm === DEFAULT_HARNESS_ENGINE) {
+    return DEFAULT_HARNESS_ENGINE;
+  }
+  return norm;
+}
+
+export function formatHarnessEngineLabel(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  const norm = trimmed.toLowerCase();
+  if (!norm || norm === DEFAULT_HARNESS_ENGINE || norm === 'builtin') {
+    return '内置 ZeroClaw';
+  }
+  if (norm === 'react') return '轻量 ReAct';
+  if (norm === 'claude') return 'Claude';
+  if (norm === 'codex') return 'Codex';
+  if (norm === 'pi') return 'Pi';
+  if (norm === 'acp') return 'ACP';
+  if (norm === 'pty') return 'PTY';
+  return trimmed;
+}
+
 function isHarnessEngine(val: string): boolean {
-  return (ALLOWED_HARNESS_ENGINES as readonly string[]).includes(val.toLowerCase());
+  const norm = val.trim().toLowerCase();
+  return (
+    norm === 'builtin' ||
+    (ALLOWED_HARNESS_ENGINES as readonly string[]).includes(norm)
+  );
 }
 
 export function inferPluginDriver(pluginId: string): string {
@@ -60,10 +88,13 @@ export function roleFromBackendBinding(raw: RawRecord): BotBindingRole {
 }
 
 export function normalizeBotSummary(raw: RawRecord): BotSummary {
-  const harnessEngine =
+  const rawEngine =
     typeof raw.harness_engine === 'string' && raw.harness_engine.trim()
       ? raw.harness_engine.trim()
       : undefined;
+  const harnessEngine = rawEngine
+    ? normalizeHarnessEngineValue(rawEngine)
+    : undefined;
   const model =
     typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null;
   const explicitHint =
@@ -72,7 +103,9 @@ export function normalizeBotSummary(raw: RawRecord): BotSummary {
       : undefined;
   const modelHint =
     explicitHint ??
-    (harnessEngine && harnessEngine !== 'react' ? harnessEngine : (model ?? undefined));
+    (harnessEngine && harnessEngine !== DEFAULT_HARNESS_ENGINE
+      ? harnessEngine
+      : (model ?? undefined));
 
   const rawBindings = Array.isArray(raw.bindings)
     ? raw.bindings
@@ -101,8 +134,12 @@ export function normalizeBotSummary(raw: RawRecord): BotSummary {
 
 export function toCreateBotPayload(req: CreateBotRequest): Record<string, unknown> {
   const hint = req.model_hint?.trim();
-  const harness =
-    req.harness_engine?.trim() || (hint && isHarnessEngine(hint) ? hint.toLowerCase() : undefined);
+  const explicitHarness = req.harness_engine?.trim();
+  const harness = explicitHarness
+    ? normalizeHarnessEngineValue(explicitHarness)
+    : hint && isHarnessEngine(hint)
+      ? normalizeHarnessEngineValue(hint)
+      : undefined;
   const model = req.model?.trim() || (hint && !isHarnessEngine(hint) ? hint : undefined);
 
   const payload: Record<string, unknown> = {
@@ -124,13 +161,13 @@ export function toUpdateBotPayload(req: UpdateBotRequest): Record<string, unknow
   if (req.system_prompt !== undefined) payload.system_prompt = req.system_prompt;
   if (req.enabled !== undefined) payload.enabled = req.enabled;
   if (req.harness_engine !== undefined) {
-    payload.harness_engine = req.harness_engine.trim() || 'react';
+    payload.harness_engine = normalizeHarnessEngineValue(req.harness_engine);
   } else if (req.model_hint !== undefined) {
     const hint = req.model_hint.trim();
     if (!hint) {
-      payload.harness_engine = 'react';
+      payload.harness_engine = DEFAULT_HARNESS_ENGINE;
     } else if (isHarnessEngine(hint)) {
-      payload.harness_engine = hint.toLowerCase();
+      payload.harness_engine = normalizeHarnessEngineValue(hint);
     } else {
       payload.model = hint;
     }

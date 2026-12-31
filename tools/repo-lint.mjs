@@ -28,6 +28,26 @@ const REASON_COMMENT_RE = /\/\/.*(?:\breason\s*:|--)/i;
 const TODO_MARKER_RE = /\b(TODO|FIXME)\b/;
 const SERVER_ROUTE_RE = /^server\/crates\/fdbase-server\/src\/routes\/.*\.rs$/;
 
+/**
+ * Vendored third-party upstream Rust sources (ADR-0007 §2) are isolated from
+ * FDBase-authored style lints (`allow-needs-reason`, `no-todo-marker`), while
+ * ALWAYS remaining subject to security/architecture redlines (`no-sqlite-dep`,
+ * `no-bidi-unicode`, `no-secret-files`). FDBase's `src/bridge/` & `src/lib.rs`
+ * are NEVER exempted.
+ */
+export const VENDORED_UPSTREAM_PREFIXES = Object.freeze([
+  'server/crates/fdbase-agent-zeroclaw/src/upstream/',
+]);
+
+const FORBIDDEN_SQLITE_CRATES = new Set(['rusqlite', 'libsqlite3-sys', 'sqlx-sqlite']);
+const SQLX_SQLITE_FEATURE_RE = /^sqlite(?:[-_].*)?$/i;
+const LOCK_INERT_SQLX_SQLITE_PARENTS = new Set(['sqlx', 'sqlx-macros-core']);
+
+function isVendoredUpstreamPath(relPath) {
+  const p = toPosix(relPath);
+  return VENDORED_UPSTREAM_PREFIXES.some((prefix) => p.startsWith(prefix));
+}
+
 const DEFAULT_WARN_DIFF_LINES = 1000;
 const DEFAULT_MAX_DIFF_LINES = 1500;
 
@@ -138,7 +158,7 @@ function isTestSourcePath(relPath) {
 
 function isProdSourcePath(relPath) {
   const p = toPosix(relPath);
-  if (isTestSourcePath(p)) return false;
+  if (isTestSourcePath(p) || isVendoredUpstreamPath(p)) return false;
   if (
     (p.startsWith('server/crates/') ||
       p.startsWith('server/bins/') ||
@@ -460,12 +480,434 @@ export function checkNoCrossModDep(relPath, content) {
   return findings;
 }
 
+function stripTomlComment(line) {
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote === '"' && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#') return line.slice(0, i);
+  }
+  return line;
+}
+
+function countUnquotedDelims(text, openChar, closeChar) {
+  let delta = 0;
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote === '"' && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === openChar) delta += 1;
+    else if (ch === closeChar) delta -= 1;
+  }
+  return delta;
+}
+
+function isDepsSectionName(name) {
+  return (
+    name === 'dependencies' ||
+    name === 'dev-dependencies' ||
+    name === 'build-dependencies' ||
+    name === 'workspace.dependencies' ||
+    name.endsWith('.dependencies') ||
+    name.endsWith('.dev-dependencies') ||
+    name.endsWith('.build-dependencies')
+  );
+}
+
+function extractDepsSubtableDep(name) {
+  const m =
+    /^(?:(?:workspace|target\.[^.]+)\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)$/.exec(
+      name,
+    );
+  return m ? m[1] : null;
+}
+
+function sqliteViolation(file, line, detail) {
+  return {
+    rule: 'no-sqlite-dep',
+    file,
+    line,
+    message: `${detail} FDBase enforces PostgreSQL 17 single-engine SSOT with zero SQLite / libsqlite3 (see AGENTS.md and docs/adr/0007-builtin-zeroclaw-default-agent.md). Fix: remove rusqlite/libsqlite3-sys/sqlx-sqlite and any sqlx "sqlite" feature, persist state via PG17 or in-memory adapters, and verify with "cargo tree | grep -i sqlite".`,
+  };
+}
+
+function checkNoSqliteDepCargoToml(p, content) {
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+
+  let sectionKind = 'other'; // 'deps' | 'deps-subtable' | 'features' | 'other'
+  let subtableDep = null;
+  let subtableIsSqlx = false;
+  let inSubtableFeaturesArray = false;
+  let subtableBracketDepth = 0;
+
+  // Multi-line inline dependency tracking for `sqlx = { ... }` or `alias = { package = "sqlx", ... }`
+  let inlineDepActive = false;
+  let inlineDepIsSqlx = false;
+  let inlineBraceDepth = 0;
+  let inlineFeaturesArray = false;
+  let inlineBracketDepth = 0;
+
+  const inspectFeaturesTokens = (text, lineNum) => {
+    for (const m of text.matchAll(/["']([^"']+)["']/g)) {
+      if (SQLX_SQLITE_FEATURE_RE.test(m[1])) {
+        findings.push(
+          sqliteViolation(
+            p,
+            lineNum,
+            `Forbidden sqlx SQLite feature "${m[1]}" enabled in "${p}".`,
+          ),
+        );
+      }
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const code = stripTomlComment(lines[i]).trim();
+    if (!code) continue;
+
+    const sectionMatch = /^\[([^\]]+)\]$/.exec(code);
+    if (sectionMatch) {
+      const name = sectionMatch[1].trim();
+      inlineDepActive = false;
+      inlineDepIsSqlx = false;
+      inlineBraceDepth = 0;
+      inlineFeaturesArray = false;
+      inlineBracketDepth = 0;
+      inSubtableFeaturesArray = false;
+      subtableBracketDepth = 0;
+      subtableDep = null;
+      subtableIsSqlx = false;
+
+      if (isDepsSectionName(name)) {
+        sectionKind = 'deps';
+      } else if (name === 'features') {
+        sectionKind = 'features';
+      } else {
+        const dep = extractDepsSubtableDep(name);
+        if (dep) {
+          sectionKind = 'deps-subtable';
+          subtableDep = dep;
+          subtableIsSqlx = dep === 'sqlx';
+          if (FORBIDDEN_SQLITE_CRATES.has(dep)) {
+            findings.push(
+              sqliteViolation(p, i + 1, `Forbidden SQLite dependency "[${name}]" in "${p}".`),
+            );
+          }
+        } else {
+          sectionKind = 'other';
+        }
+      }
+      continue;
+    }
+
+    if (sectionKind === 'features') {
+      const featRefs = code.matchAll(/["']([^"']+)["']/g);
+      for (const m of featRefs) {
+        const token = m[1].trim();
+        if (
+          /^sqlx\??\/sqlite(?:[-_].*)?$/i.test(token) ||
+          /^(?:dep:)?(?:rusqlite|libsqlite3-sys|sqlx-sqlite)(?:\/.*)?$/i.test(token)
+        ) {
+          findings.push(
+            sqliteViolation(
+              p,
+              i + 1,
+              `Forbidden SQLite feature reference "${token}" in [features] of "${p}".`,
+            ),
+          );
+        }
+      }
+      continue;
+    }
+
+    if (sectionKind === 'deps-subtable') {
+      const pkgMatch = /^package\s*=\s*["']([^"']+)["']/.exec(code);
+      if (pkgMatch) {
+        if (FORBIDDEN_SQLITE_CRATES.has(pkgMatch[1])) {
+          findings.push(
+            sqliteViolation(
+              p,
+              i + 1,
+              `Forbidden SQLite dependency package "${pkgMatch[1]}" (aliased as "${subtableDep}") in "${p}".`,
+            ),
+          );
+        } else if (pkgMatch[1] === 'sqlx') {
+          subtableIsSqlx = true;
+        }
+      }
+      if (subtableIsSqlx) {
+        const featStart = /^features\s*=\s*(.*)$/.exec(code);
+        if (featStart) {
+          const rhs = featStart[1];
+          inspectFeaturesTokens(rhs, i + 1);
+          subtableBracketDepth = countUnquotedDelims(rhs, '[', ']');
+          inSubtableFeaturesArray = subtableBracketDepth > 0;
+        } else if (inSubtableFeaturesArray) {
+          inspectFeaturesTokens(code, i + 1);
+          subtableBracketDepth += countUnquotedDelims(code, '[', ']');
+          if (subtableBracketDepth <= 0) {
+            inSubtableFeaturesArray = false;
+            subtableBracketDepth = 0;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (sectionKind === 'deps') {
+      if (!inlineDepActive) {
+        const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(code);
+        if (!kv) continue;
+        const depKey = kv[1];
+        const rhs = kv[2];
+
+        if (FORBIDDEN_SQLITE_CRATES.has(depKey)) {
+          findings.push(
+            sqliteViolation(p, i + 1, `Forbidden SQLite dependency "${depKey}" in "${p}".`),
+          );
+        }
+
+        const pkgAlias = /\bpackage\s*=\s*["']([^"']+)["']/.exec(rhs);
+        if (pkgAlias && FORBIDDEN_SQLITE_CRATES.has(pkgAlias[1])) {
+          findings.push(
+            sqliteViolation(
+              p,
+              i + 1,
+              `Forbidden SQLite dependency package "${pkgAlias[1]}" (aliased as "${depKey}") in "${p}".`,
+            ),
+          );
+        }
+
+        const isSqlx = depKey === 'sqlx' || pkgAlias?.[1] === 'sqlx';
+        const braceDelta = countUnquotedDelims(rhs, '{', '}');
+        if (braceDelta > 0) {
+          inlineDepActive = true;
+          inlineDepIsSqlx = isSqlx;
+          inlineBraceDepth = braceDelta;
+          inlineFeaturesArray = false;
+          inlineBracketDepth = 0;
+        }
+
+        if (isSqlx) {
+          const featMatch = /\bfeatures\s*=\s*(\[.*)/.exec(rhs);
+          if (featMatch) {
+            inspectFeaturesTokens(featMatch[1], i + 1);
+            const bDelta = countUnquotedDelims(featMatch[1], '[', ']');
+            if (bDelta > 0) {
+              inlineFeaturesArray = true;
+              inlineBracketDepth = bDelta;
+            }
+          }
+        }
+      } else {
+        const pkgAlias = /\bpackage\s*=\s*["']([^"']+)["']/.exec(code);
+        if (pkgAlias) {
+          if (FORBIDDEN_SQLITE_CRATES.has(pkgAlias[1])) {
+            findings.push(
+              sqliteViolation(
+                p,
+                i + 1,
+                `Forbidden SQLite dependency package "${pkgAlias[1]}" in "${p}".`,
+              ),
+            );
+          } else if (pkgAlias[1] === 'sqlx') {
+            inlineDepIsSqlx = true;
+          }
+        }
+
+        if (inlineDepIsSqlx) {
+          if (!inlineFeaturesArray) {
+            const featMatch = /\bfeatures\s*=\s*(\[.*)/.exec(code);
+            if (featMatch) {
+              inspectFeaturesTokens(featMatch[1], i + 1);
+              const bDelta = countUnquotedDelims(featMatch[1], '[', ']');
+              if (bDelta > 0) {
+                inlineFeaturesArray = true;
+                inlineBracketDepth = bDelta;
+              }
+            }
+          } else {
+            inspectFeaturesTokens(code, i + 1);
+            inlineBracketDepth += countUnquotedDelims(code, '[', ']');
+            if (inlineBracketDepth <= 0) {
+              inlineFeaturesArray = false;
+              inlineBracketDepth = 0;
+            }
+          }
+        }
+
+        inlineBraceDepth += countUnquotedDelims(code, '{', '}');
+        if (inlineBraceDepth <= 0) {
+          inlineDepActive = false;
+          inlineDepIsSqlx = false;
+          inlineBraceDepth = 0;
+          inlineFeaturesArray = false;
+          inlineBracketDepth = 0;
+        }
+      }
+    }
+  }
+
+  return findings;
+}
+
+function parseCargoLockPackages(content) {
+  const lines = content.split(/\r?\n/);
+  const packages = [];
+  let current = null;
+  let inDepsArray = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed === '[[package]]') {
+      if (current) packages.push(current);
+      current = { name: '', line: i + 1, deps: [] };
+      inDepsArray = false;
+      continue;
+    }
+    if (!current) continue;
+    if (trimmed.startsWith('[')) {
+      inDepsArray = false;
+      continue;
+    }
+    const nameMatch = /^name\s*=\s*"([^"]+)"/.exec(trimmed);
+    if (nameMatch && !current.name) {
+      current.name = nameMatch[1];
+      current.line = i + 1;
+      continue;
+    }
+    if (/^dependencies\s*=\s*\[/.test(trimmed)) {
+      inDepsArray = true;
+      for (const m of trimmed.matchAll(/"([^"]+)"/g)) {
+        current.deps.push(m[1].split(/\s+/)[0]);
+      }
+      if (trimmed.includes(']')) inDepsArray = false;
+      continue;
+    }
+    if (inDepsArray) {
+      for (const m of trimmed.matchAll(/"([^"]+)"/g)) {
+        current.deps.push(m[1].split(/\s+/)[0]);
+      }
+      if (trimmed.includes(']')) inDepsArray = false;
+    }
+  }
+  if (current) packages.push(current);
+  return packages;
+}
+
+function checkNoSqliteDepCargoLock(p, content) {
+  const packages = parseCargoLockPackages(content);
+  /** @type {Map<string, Set<string>>} */
+  const parentsByDep = new Map();
+
+  for (const pkg of packages) {
+    for (const dep of pkg.deps) {
+      if (!parentsByDep.has(dep)) parentsByDep.set(dep, new Set());
+      parentsByDep.get(dep).add(pkg.name);
+    }
+  }
+
+  const sqlxSqliteParents = [...(parentsByDep.get('sqlx-sqlite') ?? [])];
+  const isInertSqlxSqlite =
+    sqlxSqliteParents.length > 0 &&
+    sqlxSqliteParents.every((parent) => LOCK_INERT_SQLX_SQLITE_PARENTS.has(parent));
+
+  const findings = [];
+  for (const pkg of packages) {
+    if (pkg.name === 'rusqlite') {
+      findings.push(
+        sqliteViolation(p, pkg.line, `Forbidden SQLite crate "rusqlite" locked in "${p}".`),
+      );
+      continue;
+    }
+    if (pkg.name === 'sqlx-sqlite') {
+      if (!isInertSqlxSqlite) {
+        const who = sqlxSqliteParents.length > 0 ? ` (referenced by: ${sqlxSqliteParents.join(', ')})` : '';
+        findings.push(
+          sqliteViolation(p, pkg.line, `Forbidden SQLite crate "sqlx-sqlite" locked in "${p}"${who}.`),
+        );
+      }
+      continue;
+    }
+    if (pkg.name === 'libsqlite3-sys') {
+      const parents = [...(parentsByDep.get('libsqlite3-sys') ?? [])];
+      const onlyInertSqlx =
+        isInertSqlxSqlite && parents.length > 0 && parents.every((parent) => parent === 'sqlx-sqlite');
+      if (!onlyInertSqlx) {
+        const who = parents.length > 0 ? ` (referenced by: ${parents.join(', ')})` : '';
+        findings.push(
+          sqliteViolation(
+            p,
+            pkg.line,
+            `Forbidden SQLite C-binding crate "libsqlite3-sys" locked in "${p}"${who}.`,
+          ),
+        );
+      }
+    }
+  }
+  return findings;
+}
+
+export function checkNoSqliteDep(relPath, content) {
+  const p = toPosix(relPath);
+  if (
+    p.startsWith('docs/archive/') ||
+    p.includes('/docs/archive/') ||
+    p.startsWith('target/') ||
+    p.includes('/target/')
+  ) {
+    return [];
+  }
+  const base = path.basename(p);
+  if (base === 'Cargo.toml') {
+    return checkNoSqliteDepCargoToml(p, content);
+  }
+  if (base === 'Cargo.lock') {
+    return checkNoSqliteDepCargoLock(p, content);
+  }
+  return [];
+}
+
 export function checkAllowNeedsReason(relPath, content) {
   const p = toPosix(relPath);
   if (
     !(p.startsWith('server/crates/') || p.startsWith('server/bins/')) ||
     !p.endsWith('.rs') ||
-    isTestSourcePath(p)
+    isTestSourcePath(p) ||
+    isVendoredUpstreamPath(p)
   ) {
     return [];
   }
@@ -989,6 +1431,7 @@ export function lintRepo({
     findings.push(...checkNoTransitionAll(relPath, content));
     findings.push(...checkNoNativeDialogs(relPath, content));
     findings.push(...checkNoCrossModDep(relPath, content));
+    findings.push(...checkNoSqliteDep(relPath, content));
     findings.push(...checkAllowNeedsReason(relPath, content));
     findings.push(...checkDocBudget(relPath, content));
     findings.push(...checkBrokenMdLinks(relPath, content, rootDir));

@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { BotSummary } from '../../api/bots';
+import { DEFAULT_HARNESS_ENGINE, type BotSummary } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
   BOT_ROLE_PRESETS,
@@ -32,7 +32,7 @@ export function CreateBotDialog({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [handle, setHandle] = useState('');
-  const [modelHint, setModelHint] = useState('');
+  const [modelHint, setModelHint] = useState<string>(DEFAULT_HARNESS_ENGINE);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [advancedMode, setAdvancedMode] = useState<'collapsed' | 'expanded'>(
@@ -48,7 +48,7 @@ export function CreateBotDialog({
     setName('');
     setDescription('');
     setHandle('');
-    setModelHint('');
+    setModelHint(DEFAULT_HARNESS_ENGINE);
     setSystemPrompt('');
     setSelectedPresetId(null);
     setAdvancedMode('collapsed');

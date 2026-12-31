@@ -18,6 +18,7 @@ import {
   checkNoNativeDialogs,
   checkNoRawHex,
   checkNoRepoScreenshots,
+  checkNoSqliteDep,
   checkNoTodoMarker,
   checkNoTransitionAll,
   checkOpenApiSync,
@@ -146,6 +147,137 @@ test('allow-needs-reason enforces reason comments on non-test #[allow(...)]', ()
     '#[derive(Debug, ToSchema)]\n#[allow(dead_code)]\npub struct Upload {}',
   );
   assert.equal(okToSchema.length, 0);
+
+  // Vendored upstream ZeroClaw files are isolated per ADR-0007 §2,
+  // while FDBase's src/bridge/ & src/lib.rs remain strictly enforced.
+  const okVendoredUpstream = checkAllowNeedsReason(
+    'server/crates/fdbase-agent-zeroclaw/src/upstream/agent.rs',
+    '#![allow(clippy::unwrap_used)]\npub fn run() {}',
+  );
+  assert.equal(okVendoredUpstream.length, 0);
+
+  const badBridge = checkAllowNeedsReason(
+    'server/crates/fdbase-agent-zeroclaw/src/bridge/model.rs',
+    '#[allow(dead_code)]\npub fn bad() {}',
+  );
+  assert.equal(badBridge.length, 1);
+  assert.equal(badBridge[0].rule, 'allow-needs-reason');
+});
+
+test('no-sqlite-dep blocks rusqlite, libsqlite3-sys, and sqlx sqlite features in Cargo.toml & Cargo.lock', () => {
+  const badDirectToml = `
+[package]
+name = "fdbase-agent-zeroclaw"
+version = "0.1.0"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+libsqlite3-sys = "0.30"
+aliased = { package = "rusqlite", version = "0.32" }
+`;
+  const directHits = checkNoSqliteDep('server/crates/fdbase-agent-zeroclaw/Cargo.toml', badDirectToml);
+  assert.equal(directHits.length, 3);
+  for (const h of directHits) {
+    assert.equal(h.rule, 'no-sqlite-dep');
+    assert.match(h.message, /ADR-0007|0007-builtin-zeroclaw-default-agent/i);
+    assert.match(h.message, /Fix:/);
+  }
+
+  const badSqlxMultilineToml = `
+[workspace.dependencies]
+sqlx = { version = "0.8", default-features = false, features = [
+    "postgres",
+    "sqlite",
+    "runtime-tokio",
+] }
+
+[dependencies.sqlx]
+version = "0.8"
+features = ["sqlite-unbundled"]
+
+[features]
+bad = ["sqlx/sqlite"]
+`;
+  const sqlxHits = checkNoSqliteDep('server/Cargo.toml', badSqlxMultilineToml);
+  assert.equal(sqlxHits.length, 3);
+  assert.ok(sqlxHits.every((h) => h.rule === 'no-sqlite-dep'));
+
+  const okPgToml = `
+[workspace.dependencies]
+sqlx = { version = "0.8", default-features = false, features = [
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls",
+] }
+# rusqlite = "0.32" (commented out)
+`;
+  assert.equal(checkNoSqliteDep('server/Cargo.toml', okPgToml).length, 0);
+
+  // docs/archive and target paths are excluded
+  assert.equal(checkNoSqliteDep('docs/archive/old/Cargo.toml', badDirectToml).length, 0);
+  assert.equal(checkNoSqliteDep('server/target/debug/Cargo.toml', badDirectToml).length, 0);
+
+  // Cargo.lock: rusqlite or non-inert libsqlite3-sys MUST fail
+  const badLockRusqlite = `
+[[package]]
+name = "zeroclaw"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.32.0"
+dependencies = [
+ "libsqlite3-sys",
+]
+
+[[package]]
+name = "libsqlite3-sys"
+version = "0.30.1"
+`;
+  const badLockHits = checkNoSqliteDep('server/Cargo.lock', badLockRusqlite);
+  assert.equal(badLockHits.length, 2);
+  assert.ok(badLockHits.every((h) => h.rule === 'no-sqlite-dep'));
+
+  // Cargo.lock: orphan libsqlite3-sys without sqlx optional chain MUST fail
+  const orphanLock = `
+[[package]]
+name = "libsqlite3-sys"
+version = "0.30.1"
+`;
+  assert.equal(checkNoSqliteDep('apps/NSH/Cargo.lock', orphanLock).length, 1);
+
+  // Cargo.lock: inert Cargo optional-dep resolution of sqlx-sqlite under sqlx/sqlx-macros-core passes
+  const inertSqlxLock = `
+[[package]]
+name = "sqlx"
+version = "0.8.6"
+dependencies = [
+ "sqlx-postgres",
+ "sqlx-sqlite",
+]
+
+[[package]]
+name = "sqlx-macros-core"
+version = "0.8.6"
+dependencies = [
+ "sqlx-sqlite",
+]
+
+[[package]]
+name = "sqlx-sqlite"
+version = "0.8.6"
+dependencies = [
+ "libsqlite3-sys",
+]
+
+[[package]]
+name = "libsqlite3-sys"
+version = "0.30.1"
+`;
+  assert.equal(checkNoSqliteDep('server/Cargo.lock', inertSqlxLock).length, 0);
 });
 
 test('no-bidi-unicode rejects invisible bidi control characters', () => {
@@ -184,6 +316,22 @@ test('no-todo-marker rejects TODO/FIXME in prod files and ignores tests', () => 
     'pub fn ok() {}\n#[cfg(test)]\nmod tests {\n  // FIXME: test helper\n}',
   );
   assert.equal(okCfgTest.length, 0);
+
+  // Vendored upstream ZeroClaw files are exempt, while src/bridge/ is strictly checked
+  assert.equal(
+    checkNoTodoMarker(
+      'server/crates/fdbase-agent-zeroclaw/src/upstream/loop_.rs',
+      '// TODO: upstream comment',
+    ).length,
+    0,
+  );
+  assert.equal(
+    checkNoTodoMarker(
+      'server/crates/fdbase-agent-zeroclaw/src/bridge/memory.rs',
+      '// TODO: must not ship',
+    ).length,
+    1,
+  );
 });
 
 test('doc-budget enforces line caps and YAML frontmatter description', () => {

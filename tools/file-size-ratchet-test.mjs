@@ -70,6 +70,18 @@ test('lintFileSizeRatchet enforces maxProdLines and shrink-only legacy baselines
     writeFile(dir, 'server/crates/fdbase-core/src/legacy_ok.rs', 'pub fn leg() {}\n'.repeat(40));
     // Legacy file exceeding shrink-only baseline -> must fail
     writeFile(dir, 'server/crates/fdbase-core/src/legacy_grew.rs', 'pub fn leg() {}\n'.repeat(46));
+    // Vendored ZeroClaw upstream file > limit -> exempt per ADR-0007 §2
+    writeFile(
+      dir,
+      'server/crates/fdbase-agent-zeroclaw/src/upstream/loop_.rs',
+      'pub fn up() {}\n'.repeat(45),
+    );
+    // FDBase bridge file inside fdbase-agent-zeroclaw > limit -> MUST fail
+    writeFile(
+      dir,
+      'server/crates/fdbase-agent-zeroclaw/src/bridge/adapter.rs',
+      'pub fn br() {}\n'.repeat(35),
+    );
 
     const findings = lintFileSizeRatchet({
       rootDir: dir,
@@ -80,7 +92,7 @@ test('lintFileSizeRatchet enforces maxProdLines and shrink-only legacy baselines
       },
     });
 
-    assert.equal(findings.length, 2);
+    assert.equal(findings.length, 3);
     const byFile = new Map(findings.map((f) => [f.file, f]));
 
     const oversize = byFile.get('server/crates/fdbase-mod-kb/src/oversize.rs');
@@ -94,6 +106,11 @@ test('lintFileSizeRatchet enforces maxProdLines and shrink-only legacy baselines
     assert.equal(grew.prodLines, 46);
     assert.equal(grew.limit, 45);
     assert.match(grew.message, /shrink-only baseline/);
+
+    const bridgeOversize = byFile.get('server/crates/fdbase-agent-zeroclaw/src/bridge/adapter.rs');
+    assert.ok(bridgeOversize);
+    assert.equal(bridgeOversize.prodLines, 35);
+    assert.equal(bridgeOversize.limit, 30);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -17,6 +17,15 @@ import { fileURLToPath } from 'node:url';
 export const DEFAULT_MAX_PROD_LINES = 900;
 
 /**
+ * Vendored third-party upstream Rust sources (ADR-0007 §2) are excluded from the
+ * 900-line file-size ratchet. FDBase-authored `src/bridge/` and `src/lib.rs` inside
+ * `fdbase-agent-zeroclaw` remain strictly enforced at <= 900 prod lines.
+ */
+export const VENDORED_UPSTREAM_PREFIXES = Object.freeze([
+  'server/crates/fdbase-agent-zeroclaw/src/upstream/',
+]);
+
+/**
  * Shrink-only legacy caps for pre-existing >900-line non-T25 Rust files.
  * STRICTLY ZERO exemptions for fdbase-mod-chat, fdbase-mod-tables, fdbase-mod-kb,
  * or server/crates/fdbase-core/src/gateway*.
@@ -97,6 +106,9 @@ export function lintFileSizeRatchet({
 
   for (const fullPath of files) {
     const relPath = toPosix(path.relative(rootDir, fullPath));
+    if (VENDORED_UPSTREAM_PREFIXES.some((prefix) => relPath.startsWith(prefix))) {
+      continue;
+    }
     const content = fs.readFileSync(fullPath, 'utf8');
     const prodLines = countRustProdLines(content);
 

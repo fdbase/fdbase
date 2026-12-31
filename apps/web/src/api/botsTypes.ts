@@ -22,7 +22,10 @@ export type BotTriggerEventType =
 
 export type BotTriggerStatus = 'idle' | 'running' | 'succeeded' | 'failed';
 
+export const DEFAULT_HARNESS_ENGINE = 'zeroclaw' as const;
+
 export const ALLOWED_HARNESS_ENGINES = [
+  'zeroclaw',
   'react',
   'claude',
   'codex',

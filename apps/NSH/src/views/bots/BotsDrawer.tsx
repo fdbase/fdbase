@@ -32,9 +32,11 @@ import { BotsTriggersSection } from "./BotsTriggersSection";
 import {
   buildCapabilityDraft,
   type CapabilityDraftRow,
+  formatHarnessEngineLabel,
   formatShortTime,
   HARNESS_ENGINES,
   type HarnessEngineOption,
+  normalizeHarnessEngine,
   taskStatusTone,
   toBindingInputs,
 } from "./botsData";
@@ -140,9 +142,7 @@ interface BotsDrawerInnerProps {
 function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const enabledDraft = signal(props.selectedBot?.enabled ?? true);
   const engineDraft = signal<HarnessEngineOption>(
-    (HARNESS_ENGINES.includes((props.selectedBot?.harness_engine ?? "builtin") as HarnessEngineOption)
-      ? props.selectedBot?.harness_engine
-      : "builtin") as HarnessEngineOption,
+    normalizeHarnessEngine(props.selectedBot?.harness_engine),
   );
   const capRows = signal<CapabilityDraftRow[]>(buildCapabilityDraft(props.bindings));
   const saving = signal(false);
@@ -155,9 +155,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
     const bot = props.selectedBot;
     if (bot) {
       const nextEnabled = bot.enabled;
-      const nextEngine = HARNESS_ENGINES.includes(bot.harness_engine as HarnessEngineOption)
-        ? (bot.harness_engine as HarnessEngineOption)
-        : "builtin";
+      const nextEngine = normalizeHarnessEngine(bot.harness_engine);
       const botId = bot.id;
       queueMicrotask(() => {
         enabledDraft.set(nextEnabled);
@@ -325,15 +323,15 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                 </View>
 
                 <View class="gap-1.5">
-                  <Text class="text-xs font-medium text-ink-secondary">执行引擎 (harness_engine)</Text>
-                  <View class="flex-row items-center gap-1.5">
+                  <Text class="text-xs font-medium text-ink-secondary">执行引擎</Text>
+                  <View class="flex-row flex-wrap items-center gap-1.5">
                     <Each of={HARNESS_ENGINES} key={(eng) => eng}>
                       {(eng) => (
                         <ToneButton
                           size="sm"
                           variant="secondary"
                           selected={engineDraft() === eng()}
-                          label={eng()}
+                          label={formatHarnessEngineLabel(eng())}
                           testID={`bots-engine-${eng()}`}
                           onPress={() => engineDraft.set(eng())}
                         />

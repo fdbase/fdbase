@@ -1,7 +1,8 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import {
-  BOT_PLUGIN_CATALOG, type BotBindingRole, type BotCapabilityBinding,
+  BOT_PLUGIN_CATALOG, formatHarnessEngineLabel, normalizeHarnessEngineValue,
+  type BotBindingRole, type BotCapabilityBinding,
   type BotSummary, type BotTeamTask, type BotTrigger, type BotTriggerRun,
   type CreateBotTriggerRequest, type RunBotTriggerResponse,
 } from '../../api/bots';
@@ -85,6 +86,19 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
     [bots],
   );
   const botNameMap = useMemo(() => new Map(bots.map((b) => [b.id, b.display_name])), [bots]);
+
+  const currentEngineValue = inspectedBot
+    ? normalizeHarnessEngineValue(inspectedBot.harness_engine ?? inspectedBot.model_hint)
+    : 'zeroclaw';
+  const effectiveEngineOptions = useMemo<SelectOption[]>(() => {
+    if (!currentEngineValue || engineOptions.some((o) => o.value === currentEngineValue)) {
+      return engineOptions;
+    }
+    return [
+      ...engineOptions,
+      { value: currentEngineValue, label: formatHarnessEngineLabel(currentEngineValue) },
+    ];
+  }, [currentEngineValue, engineOptions]);
 
   const effectiveFromId = fromBotId || inspectedBot?.id || bots[0]?.id || '';
   const effectiveToId =
@@ -174,9 +188,9 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
                     <Select
                       ariaLabel="选择执行引擎"
                       className="bots-engine-select"
-                      value={inspectedBot.model_hint ?? ''}
+                      value={currentEngineValue}
                       onChange={(nextVal) => void onUpdateBot(inspectedBot.id, { model_hint: nextVal })}
-                      options={engineOptions}
+                      options={effectiveEngineOptions}
                       disabled={saving}
                     />
                   </div>

@@ -14,16 +14,21 @@ import type {
 import { parseBotSystemEvent } from "../lib/store";
 import {
   BOT_CAPABILITY_MATRIX,
+  BOT_ROLE_PRESETS,
   BOT_TRIGGER_EVENT_LABELS,
   BOT_TRIGGER_PRESETS,
   buildCapabilityDraft,
   clearCompletedStreamsForThread,
+  DEFAULT_HARNESS_ENGINE,
   extractAtMentionQuery,
   filterBotsForMention,
   findDirectThreadForBot,
+  formatHarnessEngineLabel,
   formatTriggerDateTime,
+  HARNESS_ENGINES,
   hasActiveDutyTrigger,
   insertAtMention,
+  normalizeHarnessEngine,
   reduceBotAttentionDots,
   reduceBotReplyDelta,
   reduceBotThinkingDelta,
@@ -148,7 +153,7 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         name: "知识研究员",
         description: "梳理知识库文档、沉淀纪要与专题调研",
         system_prompt: "你是知识研究员",
-        harness_engine: "builtin",
+        harness_engine: "zeroclaw",
         model: null,
         avatar_emoji: null,
         enabled: true,
@@ -498,6 +503,28 @@ function buildBotsNetwork(): Record<string, StubResponse> {
 }
 
 describe("botsData pure helpers", () => {
+  test("aligns harness_engine default to zeroclaw and gracefully displays legacy builtin/react", () => {
+    expect(DEFAULT_HARNESS_ENGINE).toBe("zeroclaw");
+    expect(HARNESS_ENGINES[0]).toBe("zeroclaw");
+    expect(HARNESS_ENGINES).toContain("react");
+    expect(BOT_ROLE_PRESETS.find((p) => p.id === "researcher")?.defaultEngine).toBe("zeroclaw");
+
+    expect(normalizeHarnessEngine(undefined)).toBe("zeroclaw");
+    expect(normalizeHarnessEngine("")).toBe("zeroclaw");
+    expect(normalizeHarnessEngine("builtin")).toBe("zeroclaw");
+    expect(normalizeHarnessEngine("BUILTIN")).toBe("zeroclaw");
+    expect(normalizeHarnessEngine("zeroclaw")).toBe("zeroclaw");
+    expect(normalizeHarnessEngine("react")).toBe("react");
+    expect(normalizeHarnessEngine("claude")).toBe("claude");
+
+    expect(formatHarnessEngineLabel("zeroclaw")).toBe("内置 ZeroClaw");
+    expect(formatHarnessEngineLabel("builtin")).toBe("内置 ZeroClaw");
+    expect(formatHarnessEngineLabel("")).toBe("内置 ZeroClaw");
+    expect(formatHarnessEngineLabel("react")).toBe("轻量 ReAct");
+    expect(formatHarnessEngineLabel("claude")).toBe("Claude");
+    expect(formatHarnessEngineLabel("acp")).toBe("ACP");
+  });
+
   test("parses @mention queries, inserts mentions cleanly, and filters enabled bots", () => {
     expect(extractAtMentionQuery("请帮忙看下 @dev")).toBe("dev");
     expect(extractAtMentionQuery("@")).toBe("");
@@ -836,6 +863,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.press("id:bots-preset-researcher");
     await app.press("id:bots-create-advanced-toggle");
     await app.waitFor("id:bots-create-advanced-section");
+    await app.waitFor("id:bots-create-engine-zeroclaw");
 
     await app.press("id:bots-create-bot-submit");
     await app.waitFor("id:bots-bot-bot-researcher");
