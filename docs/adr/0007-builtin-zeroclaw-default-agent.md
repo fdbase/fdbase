@@ -103,13 +103,13 @@ Phase 1 全部 4 个切片已落地并通过独立验收（`server/` 545 测试�
 
 ---
 
-### Phase 2：深化优化任务清单与验收标准（P0 / P1 / P2）
+### Phase 2：深化优化任务清单与验收标准（已完成）
 
-> 每个任务均须遵循 `<= 1,500` 行切片原则，且合入前必须通过通用红线：`make lint-repo` 0 违规、`cargo tree` 零 `sqlite`/零 `aws-lc-rs`、零生产 `unwrap`/`expect` 与零裸 `std::sync::Mutex`。
+> Phase 2 全部 6 项任务（`Z-01`–`Z-06`）已落地并通过全量验收（`server/` 全工作区、`apps/NSH/` 全工作区 + `check-wire-parity.sh` + `nsh test`、`apps/web/` typecheck/lint/build、`make lint-repo` 0 违规、`cargo tree` 零 `sqlite`/零 `aws-lc-rs`；`fdbased` Release 单二进制实测基线：`23,826,560` bytes ≈ `22.7 MiB`，macOS arm64，体积警戒红线 `<= 26 MiB`）。
 
-#### P0 · 体验闭环（优先执行）
+#### P0 · 体验闭环（已完成）
 
-- [ ] **任务 `Z-01`：Space `SKILL.md` 注入与 `core.bots` SOP 图编排闭环**
+- [x] **任务 `Z-01`：Space `SKILL.md` 注入与 `core.bots` SOP 图编排闭环**
   - **改动范围**：`server/crates/fdbase-mod-chat/src/{zeroclaw.rs,zeroclaw_adapters.rs}`、`server/crates/fdbase-server/src/{zeroclaw_bridge.rs,bot_executor.rs}`、`server/crates/fdbase-mod-bots/`（若需为触发器补充可选 `sop_graph_json` 配置）。
   - **实施要点**：
     1. 将当前 Space 启用且匹配上下文的 `SKILL.md` 摘要装配至 `AgentRunConfig::skills_prompt`（当前为 `None`），严格按 ADR-0006 规则置于会话开场冻结区间或 `<warm_patch>`，不得每轮改写 `<system>` 首部。
@@ -119,7 +119,7 @@ Phase 1 全部 4 个切片已落地并通过独立验收（`server/` 545 测试�
     2. 无效 `SopGraph`（存在环、孤立节点或越权工具名）在校验期返回明确 `400` 错误；合法 `SopGraph` 触发器按 DAG 顺序执行并在失败边正确回退；
     3. 补齐行为命名单测与集成测试，`cargo test -p fdbase-mod-chat -p fdbase-server` 与 `make lint-repo` 全绿。
 
-- [ ] **任务 `Z-02`：本机 `zeroclaw_local` 接通 Space `MemoryHub`（消除云端/本地失忆割裂）**
+- [x] **任务 `Z-02`：本机 `zeroclaw_local` 接通 Space `MemoryHub`（消除云端/本地失忆割裂）**
   - **改动范围**：`apps/NSH/edge/crates/edge-core/src/harness/zeroclaw_local.rs`（或拆分后的 `memory.rs`）、`apps/NSH/edge/crates/edge-core/tests/zeroclaw_local_harness.rs`。
   - **实施要点**：
     1. 替换 `zeroclaw_local` 中的 `NoopMemoryProvider`，当本地会话绑定了 FDBase 实例与 `space_id` 时，经受控 HTTP/TLS 客户端（`rustls/ring`）拉取 Space `MemoryHub` 热层开场记忆（`opening_memory`）与增量 `<warm_patch>`。
@@ -129,7 +129,7 @@ Phase 1 全部 4 个切片已落地并通过独立验收（`server/` 545 测试�
     2. 服务端返回 `401`/`503` 或断网时，本地 ZeroClaw 正常完成对话与工具调用（降级有结构化 `tracing::warn`，零崩溃）；
     3. `cargo test -p edge-core --test zeroclaw_local_harness` 新增「有绑定/增量热补丁/离线降级」3 组回归测试全绿，且 `cargo tree` 零 `sqlite`/`aws-lc-rs`。
 
-- [ ] **任务 `Z-03`：桌面端与 Web 对话切换器“最后一公里”打磨**
+- [x] **任务 `Z-03`：桌面端与 Web 对话切换器“最后一公里”打磨**
   - **改动范围**：`apps/web/src/views/chat-local-harness.ts`、`apps/NSH/src/views/agent/`（引擎选择器、图标映射）、相关前端单测。
   - **实施要点**：
     1. 在 `chat-local-harness.ts` 的 `FLAGSHIP_IDS` 与 `FRIENDLY_NAMES` 中加入 `'zeroclaw'`（显示为「FDBase 内置」），在 NSH 复用既有 `apps/NSH/assets/icons/agents/fdbase.svg`。
@@ -138,9 +138,9 @@ Phase 1 全部 4 个切片已落地并通过独立验收（`server/` 545 测试�
     1. 模拟空 `PATH` 环境打开本地目录模式时，引擎切换器直接显示并默认选中内置 ZeroClaw（带 `fdbase.svg`）；安装 `claude`/`codex` 后可一键切换且记忆用户偏好；
     2. `pnpm --dir apps/web typecheck && lint && build`、`nsh check` 与对应单测全绿，无多余图标框或文案溢出。
 
-#### P1 · 跨端协同与长会话质量（拉大产品代差）
+#### P1 · 跨端协同与长会话质量（已完成）
 
-- [ ] **任务 `Z-04`：云端 ZeroClaw → 本机算力委托工具（`node_run_task`）**
+- [x] **任务 `Z-04`：云端 ZeroClaw → 本机算力委托工具（`node_run_task`）**
   - **改动范围**：`server/crates/fdbase-server/src/tools/`（新增 `node_dispatch.rs` 并在 `mod.rs` 注册）、`server/crates/fdbase-server/src/zeroclaw_bridge.rs`、`apps/NSH/edge/crates/edge-core/`（节点侧任务接收与回传校验）。
   - **实施要点**：
     1. 新增受 Space RBAC 与 L1 HITL 保护的服务端工具 `node_run_task`（风险等级强制为 `WriteRequiresApproval`，严禁绕过审批），仅允许向当前用户/空间显式授权绑定的在线 `apps/NSH` / `fdbase-node` 派发本地代码或文件子任务（可选由节点端本地 ZeroClaw 或本机 Claude/Codex 执行）。
@@ -150,7 +150,7 @@ Phase 1 全部 4 个切片已落地并通过独立验收（`server/` 545 测试�
     2. 触发 `node_run_task` 必先生成 L1 HITL 审批卡片；拒绝后节点侧零执行；批准后节点执行并回传截断安全的输出与 Diff 摘要；
     3. 全程不触碰 `fdbased` 宿主机文件系统与 Shell，`zeroclaw_server_integration` 新增授权/拒绝/超时/跨租户拦截 E2E 测试全绿。
 
-- [ ] **任务 `Z-05`：长上下文压缩接入真实 LLM 摘要（`AgentModelProvider::summarize`）**
+- [x] **任务 `Z-05`：长上下文压缩接入真实 LLM 摘要（`AgentModelProvider::summarize`）**
   - **改动范围**：`server/crates/fdbase-mod-chat/src/zeroclaw_adapters.rs`、`server/crates/fdbase-server/src/zeroclaw_bot_adapters.rs`、`apps/NSH/edge/crates/edge-core/src/harness/zeroclaw_local.rs`。
   - **实施要点**：
     1. 在云端 `GatewayModelProvider` 与本机 `EdgeHttpModelProvider` 中实现真实的 `AgentModelProvider::summarize()`（无工具、低温度、支持优先指定轻量/便宜摘要模型，超时或报错时平滑回退到现有确定性结构化裁剪）。
@@ -160,9 +160,9 @@ Phase 1 全部 4 个切片已落地并通过独立验收（`server/` 545 测试�
     2. 模拟摘要模型报错/超时时，自动回退为确定性裁剪并继续完成对话，零 500 报错；
     3. `cargo test -p fdbase-agent-zeroclaw -p fdbase-mod-chat -p fdbase-server` 全绿。
 
-#### P2 · 工程健壮性与体积守护
+#### P2 · 工程健壮性与体积守护（已完成）
 
-- [ ] **任务 `Z-06`：拆分 `zeroclaw_local.rs` 并固化 Release 单二进制体积基线**
+- [x] **任务 `Z-06`：拆分 `zeroclaw_local.rs` 并固化 Release 单二进制体积基线**
   - **改动范围**：`apps/NSH/edge/crates/edge-core/src/harness/zeroclaw_local.rs` → 拆分为 `zeroclaw_local/{mod,sandbox,tools,provider,adapter}.rs`；记录体积基线于 `docs/STATUS.md` 或 `tools/` 检查脚本。
   - **实施要点**：
     1. 按单一职责将当前 2,400+ 行的 `zeroclaw_local.rs` 拆分为 5 个聚焦子模块（每生产文件 `<= 600` 行），零行为改变、零新增 `unwrap`/`expect`。

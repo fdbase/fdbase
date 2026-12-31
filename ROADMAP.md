@@ -85,9 +85,9 @@ flowchart TB
   - 落地 `ManifestV2` 宪法、官方主仓插件边界收拢与 3 个零厂商纯 Rust 硬核数据引擎（`ext-office-refinery`、`ext-matrix-extractor`、`ext-webhook-ingest`）；
   - 落地可编排 Bento 主页桌面（`core.home` + 8 个 Core Plugin 小组件 + 双向 Wire 同步）与 Notion 级统一知识工作区（`core.workspace`、`workspace_nodes`、页头封面/图标、Row-as-Page、Saved Views、Obsidian 投影）；
   - 落地 `MemoryHub` 热冷分层（`hot_index` / `cold_note`、Prompt Cache 冻结开场、`<warm_patch>` 增量提示、版本回滚、本地 Harness `own_memory` 隔离），后续 P2 排期任务（M1–M8）与长期演进见 [MEMORY_EVOLUTION_PLAYBOOK.md](docs/MEMORY_EVOLUTION_PLAYBOOK.md)。
-- [ ] **主线四：内置纯 Rust 默认 Agent 与云端/本机协同（`ADR-0007`）**
+- [x] **主线四：内置纯 Rust 默认 Agent 与云端/本机协同（`ADR-0007`）**
   - **Phase 1（已完成）**：Monorepo 收编去 SQLite 精简版 ZeroClaw（`fdbase-agent-zeroclaw`）并固化 `no-sqlite-dep` 门禁，统一接管云端 `core.chat`/`core.bots`（Workspace Sandbox，零宿主机 Shell）与本机 `apps/NSH`/`edge-core`（零外部 CLI 依赖默认本地 Coding Harness，6 个 `cap-std` 受控工具）；
-  - **Phase 2 优化任务（`Z-01`–`Z-06`，详述见第 7 节与 [ADR-0007 §4](docs/adr/0007-builtin-zeroclaw-default-agent.md)）**：持续推进技能注入、本地记忆桥接、引擎默认置顶、云端派本机受控委托、真实 LLM 压缩摘要与模块瘦身。
+  - **Phase 2（已完成，`Z-01`–`Z-06`，详述见 [ADR-0007 §4](docs/adr/0007-builtin-zeroclaw-default-agent.md)）**：落地 Space `SKILL.md` 缓存冻结注入与 `core.bots` `SopGraph` DAG 编排、本机 `zeroclaw_local` 接通 Space `MemoryHub`（含 `<warm_patch>` 与离线降级）、Web/NSH 默认内置 ZeroClaw 切换与 `fdbase.svg` 图标、云端 `node_run_task`（RBAC + HITL）安全委托本机算力、双端真实 LLM `summarize()` 压缩与 `<system>`/工具对无损保护、`zeroclaw_local/` 12 子模块（`<= 600` 行）拆分与 `fdbased` Release 单二进制体积基线（`22.7 MiB`）。
 
 ---
 
@@ -140,16 +140,16 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
   - **富上下文输入闭环**：支持拖拽/粘贴图片、PDF、代码与办公文件直接作为对话附件；在 `Chat` 对话框补齐 `@` 引用当前 Space 内的 Page / Table / File（与 Bots 的 `@bot` 体验一致）以及 `/` Slash 快捷命令面板；
   - **右侧实时资产分屏预览**：点击回复中的 `fdb://` 引用、刚写入的 Page/Table 行，或本地 Harness 产出的 `DiffPatch` 时，直接在对话框右侧分屏预览与 Accept/Reject，不跳出当前对话流；
   - **长对话操控与透明度**：补齐消息编辑重发、重新生成、会话自动标题与全文检索、以及触发长上下文压缩（Compaction）时的可视化分割线与摘要回看。
-- [ ] **P0-3 · 内置 ZeroClaw“大脑闭环”（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-01` / `Z-02` / `Z-03`）**
-  - **`Z-01`**：将 Space 启用 `SKILL.md` 按 Prompt Cache 冻结规则装配进 ZeroClaw，并为 `core.bots` 值班触发器开放可选 `SopGraph` 多步确定性 DAG 执行；
-  - **`Z-02`**：让本机 `zeroclaw_local` 接通 Space `MemoryHub`（热层开场 + `<warm_patch>` 增量提示 + 离线自动降级 `NoopMemoryProvider`），彻底消除云端与本机失忆割裂；
-  - **`Z-03`**：Web 与 NSH 对话引擎切换器将内置 `ZeroClaw`（`FDBase 内置`）置顶为默认本机选项，确保未安装外部 CLI 时开箱可用。
+- [x] **P0-3 · 内置 ZeroClaw“大脑闭环”（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-01` / `Z-02` / `Z-03`，已完成）**
+  - **`Z-01`**：已将 Space 启用 `SKILL.md` 按 Prompt Cache 冻结规则装配进 ZeroClaw，并为 `core.bots` 值班触发器开放可选 `SopGraph` 多步确定性 DAG 执行与审计；
+  - **`Z-02`**：已让本机 `zeroclaw_local` 接通 Space `MemoryHub`（热层开场 + `<warm_patch>` 增量提示 + 离线自动降级 `NoopMemoryProvider`），消除云端与本机失忆割裂；
+  - **`Z-03`**：Web 与 NSH 对话引擎切换器已将内置 `ZeroClaw`（`FDBase 内置` + `fdbase.svg`）置顶为默认本机选项，确保未安装外部 CLI 时开箱可用。
 
 ### P1 · 核心护城河：拉开与通用聊天/笔记软件的本质代差
 
-- [ ] **P1-1 · 云端 Bot ↔ 本机算力双向打通（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-04` + 本地 Harness 编排）**
-  - 上线受 Space RBAC + L1 HITL 审批强制保护的服务端工具 `node_run_task`：用户在 Web / 移动端 / Bot 群里发起代码或本地文件任务 → Bot 发起 L1 审批 → 人工批准后由在线 `apps/NSH` / `fdbase-node` 在 `cap-std` + Worktree 沙箱内执行，回传结构化 `DiffPatch` 与摘要；云端 `fdbased` 仍严格零宿主机 Shell；
-  - 打通 `core.bots` 与本地 Harness 路由，支持为特定 Bot 绑定本机 `zeroclaw`/`claude`/`codex`/`pi`/`acp` 执行器。
+- [ ] **P1-1 · 云端 Bot ↔ 本机算力双向打通（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-04` 已完成 + 本地 Harness 编排）**
+  - 已上线受 Space RBAC + L1 HITL 审批强制保护的服务端工具 `node_run_task`（`Z-04`）：用户在 Web / 移动端 / Bot 群里发起代码或本地文件任务 → Bot 发起 L1 审批 → 人工批准后由在线 `apps/NSH` / `fdbase-node` 在 `cap-std` + Worktree 沙箱内执行，回传结构化 `DiffPatch` 与摘要；云端 `fdbased` 仍严格零宿主机 Shell；
+  - 后续打通 `core.bots` 面板与本地 Harness 路由绑定，支持为特定 Bot 显式绑定本机 `zeroclaw`/`claude`/`codex`/`pi`/`acp` 执行器。
 - [ ] **P1-2 · NSH 原生桌面端高频工作流收口（聚焦杀手级场景，不机械照搬全部 Web 管理页）**
   - **Meetings 离线录音→纪要→待办闭环**：串联已就绪的 `edge-audio` 离线听写与合规双轨录音，落地「一键开录 → 自动生成结构化纪要存 Page → 自动抽取待办入 Table → 提炼沉淀入 MemoryHub」的端到端原生界面；
   - **独立 Approvals 审批中心 & 6+ UI 扩展槽位**：统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限审批，并补齐 `ManifestV2` 在 NSH 端的原生槽位渲染；
@@ -167,4 +167,4 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
   - 提供本地便携 PG17 + `blobs` 一键加密备份、跨机恢复与可选远端自托管 `fdbased` 实例受控同步，彻底消除本地优先用户的丢数据顾虑。
 - [ ] **P2-3 · 插件开发样板与工程去债**
   - 跑通至少 1 套完整的社区/第三方插件开发脚手架体验（`fdbase-plugin-sdk` + 本地热重载 + 沙箱权限弹窗），真实验证 `ManifestV2` 宪法；
-  - Web 大视图持续瘦身：重点将 `apps/web/src/views/ChatCanvas.tsx` 拆薄至 `<= 400` 行红线内；同步推进 `Z-05`（长上下文真实 LLM `summarize()` 压缩）与 `Z-06`（`zeroclaw_local.rs` 拆分与 Release 体积基线固化）。
+  - Web 大视图持续瘦身：重点将 `apps/web/src/views/ChatCanvas.tsx` 拆薄至 `<= 400` 行红线内（`Z-05` 真实 LLM `summarize()` 压缩与 `Z-06` `zeroclaw_local/` 拆分及 `fdbased` Release 体积基线固化已完成）。
