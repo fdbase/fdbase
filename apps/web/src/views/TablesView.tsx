@@ -10,8 +10,11 @@ import {
   ChevronRight,
   CircleDot,
   Download,
+  FileText,
   Filter,
   Hash,
+  Kanban,
+  LayoutGrid,
   Link2,
   Mail,
   Maximize2,
@@ -26,7 +29,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { FieldType, TableFieldView, TableId, TableRecordView } from '../api/types';
+import type {
+  FieldType,
+  TableFieldView,
+  TableId,
+  TableRecordView,
+  TableViewKind,
+} from '../api/types';
+import { RowPageDrawer } from '../components/tables/RowPageDrawer';
+import { TableMultiViews } from '../components/tables/TableMultiViews';
 import {
   FIELD_TYPE_OPTIONS,
   PAGE_SIZE,
@@ -37,6 +48,13 @@ import {
   useTables,
 } from '../hooks/useTables';
 import { Dialog, Popover } from '../primitives';
+
+const TABLE_VIEW_TABS: Array<{ kind: TableViewKind; label: string }> = [
+  { kind: 'grid', label: '表格' },
+  { kind: 'kanban', label: '看板' },
+  { kind: 'calendar', label: '日历' },
+  { kind: 'gallery', label: '画廊' },
+];
 import { useAppState } from '../state/app-store';
 import './tables-view.css';
 
@@ -610,6 +628,37 @@ export function TablesView({
                   </span>
                 ) : null}
               </div>
+
+              <div
+                className="tables-view-switcher"
+                role="tablist"
+                aria-label="数据表视图切换"
+              >
+                {TABLE_VIEW_TABS.map((tab) => {
+                  const active = state.activeViewKind === tab.kind;
+                  return (
+                    <button
+                      key={tab.kind}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className={`tables-view-tab${active ? ' is-active' : ''}`}
+                      onClick={() => state.setActiveViewKind(tab.kind)}
+                    >
+                      {tab.kind === 'grid' ? (
+                        <Table2 size={12} strokeWidth={1.8} />
+                      ) : tab.kind === 'kanban' ? (
+                        <Kanban size={12} strokeWidth={1.8} />
+                      ) : tab.kind === 'calendar' ? (
+                        <Calendar size={12} strokeWidth={1.8} />
+                      ) : (
+                        <LayoutGrid size={12} strokeWidth={1.8} />
+                      )}
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="tables-topbar-controls">
@@ -785,6 +834,19 @@ export function TablesView({
 
               <button
                 type="button"
+                className="tables-btn-secondary"
+                disabled={state.exportingObsidian}
+                onClick={() => void state.exportObsidianMarkdown()}
+                title="导出为 Obsidian 无损 Markdown + YAML Frontmatter"
+              >
+                <FileText size={13} strokeWidth={1.8} />
+                <span>
+                  {state.exportingObsidian ? '导出中…' : '导出 Obsidian'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 className="tables-btn-primary"
                 onClick={state.openCreateRecordDialog}
               >
@@ -807,6 +869,7 @@ export function TablesView({
             </div>
           ) : null}
 
+          {state.activeViewKind === 'grid' ? (
           <div className="tables-grid-scroll">
             <table className="tables-grid">
               <thead>
@@ -972,6 +1035,15 @@ export function TablesView({
               </tbody>
             </table>
           </div>
+          ) : (
+            <TableMultiViews
+              viewKind={state.activeViewKind}
+              fields={state.orderedFields}
+              records={state.records}
+              loading={state.loadingRecords}
+              onOpenRecord={state.openRecordDetailSheet}
+            />
+          )}
 
           <footer className="tables-footer">
             <span className="tabular-nums">共 {state.totalRecords} 条记录</span>
@@ -1669,91 +1741,26 @@ export function TablesView({
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* Right-Side Record Detail Sheet */}
-      <Dialog.Root
-        open={modal.kind === 'detail_sheet'}
-        onOpenChange={(open) => {
-          if (!open) state.closeModal();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="roster-dialog-backdrop" />
-          <Dialog.Popup className="tables-sheet-popup">
-            <div className="tables-sheet-header">
-              <Dialog.Title className="tables-sheet-title">
-                记录详情
-              </Dialog.Title>
-              <Dialog.Close className="roster-dialog-close" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-
-            {modal.kind === 'detail_sheet' ? (
-              <form
-                onSubmit={(e) => void state.handleSaveDetailSheet(e)}
-                className="tables-sheet-form"
-              >
-                <div className="tables-sheet-body">
-                  {modal.error ? (
-                    <div className="roster-dialog-error" role="alert">
-                      {modal.error}
-                    </div>
-                  ) : null}
-
-                  {state.orderedFields.map((field) => (
-                    <div key={field.id} className="tables-sheet-field">
-                      <span className="tables-sheet-field-label">
-                        {renderFieldTypeIcon(field.field_type)}
-                        <span>{field.name}</span>
-                        {field.required ? (
-                          <span className="tables-th-required">*</span>
-                        ) : null}
-                      </span>
-                      {renderFormControl(
-                        field,
-                        modal.draft[field.key],
-                        (nextVal) => state.updateDetailDraft(field.key, nextVal),
-                        state.detailComposingRef,
-                        modal.phase !== 'idle',
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                <div className="tables-sheet-footer">
-                  <button
-                    type="button"
-                    className="roster-dialog-btn is-danger"
-                    disabled={modal.phase !== 'idle'}
-                    onClick={() => void state.handleDeleteDetailRecord()}
-                  >
-                    <Trash2 size={13} strokeWidth={1.8} />
-                    <span>
-                      {modal.phase === 'deleting' ? '删除中…' : '删除记录'}
-                    </span>
-                  </button>
-
-                  <div className="tables-sheet-footer-right">
-                    <Dialog.Close
-                      className="roster-dialog-btn"
-                      disabled={modal.phase !== 'idle'}
-                    >
-                      关闭
-                    </Dialog.Close>
-                    <button
-                      type="submit"
-                      className="roster-dialog-btn is-primary"
-                      disabled={modal.phase !== 'idle'}
-                    >
-                      {modal.phase === 'saving' ? '保存中…' : '保存更改'}
-                    </button>
-                  </div>
-                </div>
-              </form>
-            ) : null}
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+      {/* Row-as-Page Right-Side Drawer (ADR-0002) */}
+      {state.tableDetail ? (
+        <RowPageDrawer
+          open={modal.kind === 'detail_sheet'}
+          onOpenChange={(open) => {
+            if (!open) state.closeModal();
+          }}
+          table={state.tableDetail.table}
+          fields={state.orderedFields}
+          record={modal.kind === 'detail_sheet' ? modal.record : null}
+          draft={modal.kind === 'detail_sheet' ? modal.draft : {}}
+          bodyMarkdown={modal.kind === 'detail_sheet' ? modal.bodyMarkdown : ''}
+          phase={modal.kind === 'detail_sheet' ? modal.phase : 'idle'}
+          error={modal.kind === 'detail_sheet' ? modal.error : null}
+          onChangeField={state.updateDetailDraft}
+          onChangeBodyMarkdown={state.updateDetailBodyMarkdown}
+          onSave={(e) => void state.handleSaveDetailSheet(e)}
+          onDelete={() => void state.handleDeleteDetailRecord()}
+        />
+      ) : null}
     </div>
   );
 }

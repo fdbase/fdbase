@@ -8,7 +8,11 @@ import {
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
-import { humanizeApiError } from '../api/client';
+import {
+  ApiRequestError,
+  exportTableObsidianMarkdown,
+  humanizeApiError,
+} from '../api/client';
 import {
   createTable,
   createTableField,
@@ -30,13 +34,16 @@ import type {
   FieldId,
   FieldType,
   RecordId,
+  RecordMarkdownProjection,
   SpaceId,
   SpaceSummary,
   TableDetail,
   TableFieldView,
   TableId,
+  TableObsidianExportResponse,
   TableRecordView,
   TableSummary,
+  TableViewKind,
 } from '../api/types';
 import { useAppState } from '../state/app-store';
 
@@ -159,7 +166,51 @@ export const STARTER_PRESETS: StarterPreset[] = [
 
 export type TablesAsyncPhase = 'idle' | 'loading';
 
-export type TablesExportPhase = 'idle' | 'exporting';
+export type TablesExportPhase = 'idle' | 'exporting_csv' | 'exporting_obsidian';
+
+function formatYamlValue(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    const items = value.map((v) => JSON.stringify(String(v)));
+    return `[${items.join(', ')}]`;
+  }
+  return JSON.stringify(String(value));
+}
+
+export function buildRecordMarkdownProjection(
+  table: TableSummary,
+  fields: TableFieldView[],
+  record: TableRecordView,
+): RecordMarkdownProjection {
+  const lines: string[] = [
+    '---',
+    `fdb_uri: ${JSON.stringify(`fdb://space/${table.space_id}/table/${table.id}/record/${record.id}`)}`,
+    `table: ${JSON.stringify(table.slug || table.name)}`,
+    `record_id: ${JSON.stringify(record.id)}`,
+    `updated_at: ${JSON.stringify(record.updated_at)}`,
+  ];
+  for (const field of fields) {
+    const val = record.data[field.key];
+    if (val !== undefined && val !== null && val !== '') {
+      lines.push(`${field.key}: ${formatYamlValue(val)}`);
+    }
+  }
+  lines.push('---', '');
+  const body = (record.body_markdown ?? '').trim();
+  if (body) {
+    lines.push(body, '');
+  }
+  const slugPrefix = (table.slug || 'record').replace(/[^a-zA-Z0-9_-]/g, '-');
+  return {
+    record_id: record.id,
+    filename: `${slugPrefix}-${record.id.slice(0, 8)}.md`,
+    source_uri: `fdb://space/${table.space_id}/table/${table.id}/record/${record.id}`,
+    markdown: lines.join('\n'),
+  };
+}
 
 export type TablesPopoverState =
   | { kind: 'none' }
@@ -225,6 +276,7 @@ export type TablesModalState =
       kind: 'detail_sheet';
       record: TableRecordView;
       draft: Record<string, unknown>;
+      bodyMarkdown: string;
       phase: 'idle' | 'saving' | 'deleting';
       error: string | null;
     };
@@ -464,6 +516,7 @@ export function useTables({
   const [recordsPhase, setRecordsPhase] = useState<TablesAsyncPhase>('idle');
   const [canvasError, setCanvasError] = useState<string | null>(null);
   const [exportPhase, setExportPhase] = useState<TablesExportPhase>('idle');
+  const [activeViewKind, setActiveViewKind] = useState<TableViewKind>('grid');
 
   // Query parameters (search, sort, filter, pagination)
   const [queryState, setQueryState] =
@@ -1273,7 +1326,12 @@ export function useTables({
         );
         setModal((prev) =>
           prev.kind === 'detail_sheet' && prev.record.id === updated.id
-            ? { ...prev, record: updated, draft: { ...updated.data } }
+            ? {
+                ...prev,
+                record: updated,
+                draft: { ...updated.data },
+                bodyMarkdown: updated.body_markdown ?? prev.bodyMarkdown,
+              }
             : prev,
         );
       } catch (err) {
@@ -1391,6 +1449,7 @@ export function useTables({
       kind: 'detail_sheet',
       record,
       draft: { ...record.data },
+      bodyMarkdown: record.body_markdown ?? '',
       phase: 'idle',
       error: null,
     });
@@ -1407,6 +1466,42 @@ export function useTables({
     [],
   );
 
+  const updateDetailBodyMarkdown = useCallback((nextMd: string) => {
+    setModal((prev) =>
+      prev.kind === 'detail_sheet' ? { ...prev, bodyMarkdown: nextMd } : prev,
+    );
+  }, []);
+
+  const updateRecordBodyMarkdown = useCallback(
+    async (
+      recordId: RecordId,
+      data: Record<string, unknown>,
+      bodyMarkdown: string,
+    ): Promise<TableRecordView | null> => {
+      if (!selectedTableId) return null;
+      const updated = await updateTableRecord(selectedTableId, recordId, {
+        data,
+        body_markdown: bodyMarkdown,
+      });
+      setRecords((prev) =>
+        prev.map((r) => (r.id === updated.id ? updated : r)),
+      );
+      setModal((prev) =>
+        prev.kind === 'detail_sheet' && prev.record.id === updated.id
+          ? {
+              ...prev,
+              record: updated,
+              draft: { ...updated.data },
+              bodyMarkdown: updated.body_markdown ?? bodyMarkdown,
+              phase: 'idle',
+            }
+          : prev,
+      );
+      return updated;
+    },
+    [selectedTableId],
+  );
+
   const handleSaveDetailSheet = useCallback(
     async (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
@@ -1417,7 +1512,7 @@ export function useTables({
       ) {
         return;
       }
-      const { record, draft } = modal;
+      const { record, draft, bodyMarkdown } = modal;
       setModal((prev) =>
         prev.kind === 'detail_sheet'
           ? { ...prev, phase: 'saving', error: null }
@@ -1428,22 +1523,7 @@ export function useTables({
         for (const f of orderedFields) {
           payload[f.key] = coerceValueForField(f, draft[f.key]);
         }
-        const updated = await updateTableRecord(selectedTableId, record.id, {
-          data: payload,
-        });
-        setRecords((prev) =>
-          prev.map((r) => (r.id === updated.id ? updated : r)),
-        );
-        setModal((prev) =>
-          prev.kind === 'detail_sheet'
-            ? {
-                ...prev,
-                record: updated,
-                draft: { ...updated.data },
-                phase: 'idle',
-              }
-            : prev,
-        );
+        await updateRecordBodyMarkdown(record.id, payload, bodyMarkdown);
       } catch (err) {
         setModal((prev) =>
           prev.kind === 'detail_sheet'
@@ -1452,7 +1532,7 @@ export function useTables({
         );
       }
     },
-    [modal, orderedFields, selectedTableId],
+    [modal, orderedFields, selectedTableId, updateRecordBodyMarkdown],
   );
 
   const handleDeleteDetailRecord = useCallback(async () => {
@@ -1535,8 +1615,8 @@ export function useTables({
   );
 
   const handleExportCsv = useCallback(async () => {
-    if (!selectedTableId || !tableDetail || exportPhase === 'exporting') return;
-    setExportPhase('exporting');
+    if (!selectedTableId || !tableDetail || exportPhase !== 'idle') return;
+    setExportPhase('exporting_csv');
     setCanvasError(null);
     try {
       await exportTableCsv(
@@ -1549,6 +1629,63 @@ export function useTables({
       setExportPhase('idle');
     }
   }, [exportPhase, selectedTableId, tableDetail]);
+
+  const exportObsidianMarkdown = useCallback(async (): Promise<TableObsidianExportResponse | null> => {
+    if (!selectedTableId || !tableDetail || exportPhase !== 'idle') return null;
+    setExportPhase('exporting_obsidian');
+    setCanvasError(null);
+    try {
+      let result: TableObsidianExportResponse;
+      try {
+        result = await exportTableObsidianMarkdown(selectedTableId);
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.status === 404) {
+          result = {
+            table_id: tableDetail.table.id,
+            table_slug: tableDetail.table.slug,
+            table_name: tableDetail.table.name,
+            files: records.map((rec) =>
+              buildRecordMarkdownProjection(
+                tableDetail.table,
+                orderedFields,
+                rec,
+              ),
+            ),
+          };
+        } else {
+          throw err;
+        }
+      }
+
+      const bundleContent =
+        result.files.length === 1
+          ? result.files[0].markdown
+          : result.files
+              .map((f) => `<!-- file: ${f.filename} -->\n${f.markdown}`)
+              .join('\n\n');
+      const blob = new Blob([bundleContent], {
+        type: 'text/markdown;charset=utf-8',
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        const baseName = tableDetail.table.slug || tableDetail.table.name || 'table';
+        link.download = `${baseName}-obsidian.md`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      }
+      return result;
+    } catch (err) {
+      setCanvasError(humanizeApiError(err));
+      return null;
+    } finally {
+      setExportPhase('idle');
+    }
+  }, [exportPhase, orderedFields, records, selectedTableId, tableDetail]);
 
   const dismissCanvasError = useCallback(() => {
     setCanvasError(null);
@@ -1586,7 +1723,10 @@ export function useTables({
     loadingRecords: recordsPhase === 'loading',
     canvasError,
     dismissCanvasError,
-    exportingCsv: exportPhase === 'exporting',
+    activeViewKind,
+    setActiveViewKind,
+    exportingCsv: exportPhase === 'exporting_csv',
+    exportingObsidian: exportPhase === 'exporting_obsidian',
 
     // Query / Sort / Filter / Pagination
     queryInput: queryState.queryInput,
@@ -1666,6 +1806,8 @@ export function useTables({
 
     openRecordDetailSheet,
     updateDetailDraft,
+    updateDetailBodyMarkdown,
+    updateRecordBodyMarkdown,
     handleSaveDetailSheet,
     handleDeleteDetailRecord,
     detailComposingRef,
@@ -1676,5 +1818,6 @@ export function useTables({
     handleImportSubmit,
     importComposingRef,
     handleExportCsv,
+    exportObsidianMarkdown,
   };
 }

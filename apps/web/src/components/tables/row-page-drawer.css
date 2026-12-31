@@ -1,0 +1,338 @@
+/* ==========================================================================
+   RowPageDrawer — Row-as-Page Drawer (ADR-0002 Step 2)
+   Strictly theme.css tokens. Fill OR border, never both. Zero raw hex.
+   ========================================================================== */
+
+.rpd-sheet {
+  width: min(560px, calc(100vw - 24px));
+}
+
+.rpd-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+  min-height: 100%;
+}
+
+/* Obsidian Projection Bar */
+.rpd-obsidian-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.rpd-uri-label {
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  color: var(--secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rpd-obsidian-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+
+.rpd-action-btn {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.rpd-action-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.rpd-action-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.rpd-error {
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+
+/* Structured Properties Section */
+.rpd-props-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.rpd-section-title {
+  margin: 0;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.rpd-props-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.rpd-prop-row {
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-10);
+}
+
+.rpd-prop-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rpd-required {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.rpd-prop-control {
+  min-width: 0;
+}
+
+.rpd-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-callout);
+  transition: background-color var(--hover);
+}
+
+.rpd-input:focus {
+  background-color: var(--field-strong);
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.rpd-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  font-size: var(--text-callout);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.rpd-multiselect-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.rpd-choice-chip {
+  height: 26px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.rpd-choice-chip:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.rpd-choice-chip.is-selected {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+/* Markdown Body Editor / Preview */
+.rpd-body-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.rpd-body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.rpd-mode-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+}
+
+.rpd-mode-tab {
+  height: 26px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.rpd-mode-tab:hover {
+  color: var(--text);
+}
+
+.rpd-mode-tab.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
+}
+
+.rpd-markdown-editor {
+  width: 100%;
+  min-height: 240px;
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--text-callout);
+  line-height: var(--leading-body);
+  resize: vertical;
+  user-select: text;
+  transition: background-color var(--hover);
+}
+
+.rpd-markdown-editor:focus {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.rpd-markdown-preview {
+  min-height: 240px;
+  padding: var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  color: var(--text);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+}
+
+.rpd-preview-empty {
+  margin: 0;
+  color: var(--tertiary);
+  font-size: var(--text-callout);
+}
+
+/* Footer */
+.rpd-footer {
+  margin-top: auto;
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.rpd-footer-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.rpd-btn-primary {
+  height: 32px;
+  padding: 0 var(--space-14);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: opacity var(--hover), transform var(--press);
+}
+
+.rpd-btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.rpd-btn-primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.rpd-btn-secondary {
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover);
+}
+
+.rpd-btn-secondary:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.rpd-btn-danger {
+  height: 32px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover);
+}
+
+.rpd-btn-danger:hover:not(:disabled) {
+  background-color: var(--danger-fill);
+  color: var(--on-danger);
+}

@@ -606,6 +606,21 @@ export type FieldType =
   | 'url'
   | 'email';
 
+export type TableViewKind = 'grid' | 'kanban' | 'calendar' | 'gallery';
+
+export interface TableViewConfig {
+  id: string;
+  name: string;
+  kind: TableViewKind;
+  group_by_field?: string | null;
+  date_field?: string | null;
+  cover_field?: string | null;
+  sort_field?: string | null;
+  sort_dir?: string | null;
+  filter_field?: string | null;
+  filter_value?: string | null;
+}
+
 export interface TableSummary {
   id: TableId;
   org_id: OrgId;
@@ -616,6 +631,7 @@ export interface TableSummary {
   icon: string;
   record_count: number;
   field_count: number;
+  views?: TableViewConfig[];
   created_by?: UserId | null;
   created_at: string;
   updated_at: string;
@@ -666,12 +682,14 @@ export interface CreateTableRequest {
   description?: string | null;
   icon?: string | null;
   fields?: CreateFieldRequest[] | null;
+  views?: TableViewConfig[];
 }
 
 export interface UpdateTableRequest {
   name?: string | null;
   description?: string | null;
   icon?: string | null;
+  views?: TableViewConfig[];
 }
 
 export interface TableRecordView {
@@ -679,6 +697,7 @@ export interface TableRecordView {
   table_id: TableId;
   space_id: SpaceId;
   data: Record<string, unknown>;
+  body_markdown?: string;
   created_by?: UserId | null;
   updated_by?: UserId | null;
   created_at: string;
@@ -687,10 +706,26 @@ export interface TableRecordView {
 
 export interface CreateRecordRequest {
   data: Record<string, unknown>;
+  body_markdown?: string;
 }
 
 export interface UpdateRecordRequest {
   data: Record<string, unknown>;
+  body_markdown?: string;
+}
+
+export interface RecordMarkdownProjection {
+  record_id: RecordId;
+  filename: string;
+  source_uri: string;
+  markdown: string;
+}
+
+export interface TableObsidianExportResponse {
+  table_id: TableId;
+  table_slug: string;
+  table_name: string;
+  files: RecordMarkdownProjection[];
 }
 
 export interface QueryRecordsParams {

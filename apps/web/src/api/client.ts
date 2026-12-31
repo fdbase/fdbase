@@ -21,6 +21,8 @@ import type {
   PluginSummary,
   PublicOidcProvider,
   PublicShareContent,
+  RecordId,
+  RecordMarkdownProjection,
   SendMessageRequest,
   SessionId,
   SessionSummary,
@@ -30,6 +32,8 @@ import type {
   SkillSummary,
   SpaceId,
   SystemEvent,
+  TableId,
+  TableObsidianExportResponse,
   UpdateMcpServerRequest,
   UpdatePluginStateRequest,
   UpdateSkillRequest,
@@ -1107,6 +1111,37 @@ export function scanSkill(
   });
 }
 
+/* ==========================================================================
+   Tables Obsidian Lossless Markdown Projection (ADR-0002)
+   ========================================================================== */
+
+export function exportTableObsidianMarkdown(
+  tableId: TableId,
+  signal?: AbortSignal,
+): Promise<TableObsidianExportResponse> {
+  return apiFetch<TableObsidianExportResponse>(
+    `/api/v1/tables/${encodeURIComponent(tableId)}/export/obsidian`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
+export function getRecordMarkdown(
+  tableId: TableId,
+  recordId: RecordId,
+  signal?: AbortSignal,
+): Promise<RecordMarkdownProjection> {
+  return apiFetch<RecordMarkdownProjection>(
+    `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/markdown`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
 export const apiClient = {
   listPlugins,
   updatePluginState,
@@ -1137,4 +1172,6 @@ export const apiClient = {
   updateSkill,
   deleteSkill,
   scanSkill,
+  exportTableObsidianMarkdown,
+  getRecordMarkdown,
 };

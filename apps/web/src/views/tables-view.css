@@ -364,9 +364,44 @@
 .tables-topbar-left {
   display: flex;
   align-items: center;
-  gap: var(--space-8);
+  gap: var(--space-10);
   flex: 1 1 80px;
   min-width: 64px;
+}
+
+/* Segmented Multi-View Switcher (Tone UI #9 fixed tab layout) */
+.tables-view-switcher {
+  display: inline-grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  flex-shrink: 0;
+}
+
+.tables-view-tab {
+  height: 26px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.tables-view-tab:hover {
+  color: var(--text);
+}
+
+.tables-view-tab.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
 }
 
 .tables-topbar-title-col {
