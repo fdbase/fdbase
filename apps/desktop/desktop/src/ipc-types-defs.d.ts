@@ -838,12 +838,23 @@ export interface PtySpawnInputIPC {
 }
 export type ShimHitlDecisionIPC = "allow" | "allow_once" | "allow_always" | "deny";
 export type ShimSignalIPC = "SIGINT" | "SIGTERM" | "SIGKILL";
+export interface WorkbenchContextIPC {
+  readonly embeddedWebAvailable: boolean; readonly activeServerId: string | null;
+  readonly apiBaseUrl: string; readonly mode: "embedded" | "remote" | "shell";
+}
+export interface ShimSpawnInputIPC {
+  readonly command: string; readonly args?: readonly string[];
+  readonly cwd: string; readonly sessionId?: string;
+}
 export interface ShimSessionInfoIPC {
   readonly sessionId: string; readonly engine?: string; readonly pid?: number; readonly cwd?: string;
   readonly status: string; readonly pendingHitlCount?: number;
   readonly createdAt?: string; readonly updatedAt?: string;
 }
 export interface FDBaseHarnessBridgeMethods {
+  readonly openEmbeddedWorkbench?: (serverId?: string) => Promise<boolean>;
+  readonly getWorkbenchContext?: () => Promise<WorkbenchContextIPC>;
+  readonly spawnShimSession?: (input: ShimSpawnInputIPC) => Promise<ShimSessionInfoIPC>;
   readonly getHarnessRegistry?: () => Promise<HarnessRegistrySnapshotIPC>;
   readonly listTrustedFolders?: () => Promise<readonly TrustedFolderEntryIPC[]>;
   readonly grantFolderTrust?: (input: GrantFolderTrustInputIPC) => Promise<TrustedFolderEntryIPC>;

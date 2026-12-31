@@ -61,7 +61,8 @@ export const REMOTE_IPC_CHANNELS = Object.freeze({
   WORKTREE_LIST: "fdb:worktree:list", WORKTREE_DIFF: "fdb:worktree:diff",
   WORKTREE_CLEANUP: "fdb:worktree:cleanup", PTY_SPAWN: "fdb:pty:spawn", PTY_LIST: "fdb:pty:list",
   PTY_WRITE: "fdb:pty:write", PTY_RESIZE: "fdb:pty:resize", PTY_CLOSE: "fdb:pty:close",
-  SHIM_LIST: "fdb:shim:list", SHIM_RESOLVE_HITL: "fdb:shim:hitl:resolve",
+  WORKBENCH_OPEN: "fdb:workbench:open", WORKBENCH_CONTEXT: "fdb:workbench:context",
+  SHIM_SPAWN: "fdb:shim:spawn", SHIM_LIST: "fdb:shim:list", SHIM_RESOLVE_HITL: "fdb:shim:hitl:resolve",
   SHIM_SIGNAL: "fdb:shim:signal", FALLBACK_GET_STATUS: "fdb:fallback:status:get",
   FALLBACK_SET_PROFILES: "fdb:fallback:profiles:set", FALLBACK_CLEAR_HEALTH: "fdb:fallback:health:clear",
   USAGE_GET_LIMITS: "fdb:usage:limits:get", USAGE_RECORD: "fdb:usage:record",
@@ -243,6 +244,11 @@ export function createRemotePreloadBridge(
     resizePty: (id: string, cols: number, rows: number) => safe(() => inv<boolean>(C.PTY_RESIZE,
       reqStr(id, "sessionId"), cols, rows)),
     closePty: byStr<boolean>(C.PTY_CLOSE, "sessionId"),
+    openEmbeddedWorkbench: (serverId?: string) => inv<boolean>(C.WORKBENCH_OPEN, optStr(serverId)),
+    getWorkbenchContext: g<T.WorkbenchContextIPC>(C.WORKBENCH_CONTEXT),
+    spawnShimSession: (i: T.ShimSpawnInputIPC) => safe(() => inv<T.ShimSessionInfoIPC>(C.SHIM_SPAWN, def({
+      command: reqStr(i?.command, "command"), args: sArr(i?.args),
+      cwd: reqStr(i?.cwd, "cwd"), sessionId: optStr(i?.sessionId) }))),
     listShimSessions: g<readonly T.ShimSessionInfoIPC[]>(C.SHIM_LIST),
     resolveShimHitl: (id: string, reqId: string, d: T.ShimHitlDecisionIPC) => safe(() => inv<boolean>(
       C.SHIM_RESOLVE_HITL, reqStr(id, "sessionId"), reqStr(reqId, "requestId"), reqStr(d, "decision"))),

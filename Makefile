@@ -9,7 +9,7 @@ SMOKE_URL ?= http://127.0.0.1:8080
 .PHONY: help dev-db dev-db-down dev-server dev-web smart-fast fast check \
         lint-repo lint-arch test-tools test-plugins test-desktop test-ios \
         test-android test-site eval hooks seed-worktree \
-        build-web build-rust build-all docker-build docker-up docker-down \
+        build-web build-rust build-all build-desktop docker-build docker-up docker-down \
         smoke soak openapi clean
 
 help:
@@ -35,6 +35,7 @@ help:
 	@echo "  make build-web     Build production frontend bundle (apps/web/dist)"
 	@echo "  make build-rust    Build release Rust binaries (server/)"
 	@echo "  make build-all     Build apps/web/dist and embed into release Rust binaries"
+	@echo "  make build-desktop Build apps/web/dist, release fdbase-edge, and apps/desktop/desktop"
 	@echo "  make docker-build  Build production Docker image ($(DOCKER_IMAGE))"
 	@echo "  make docker-up     Start production Docker Compose stack"
 	@echo "  make docker-down   Stop production Docker Compose stack"
@@ -115,6 +116,9 @@ build-rust:
 
 build-all: build-web
 	cd server && cargo build --release -p fdbased --features embed-web && cargo build --release --bin fdbase-updater-bin --bin fdbase-cli
+
+build-desktop:
+	$(MAKE) build-web && (cd apps/desktop/edge && cargo build --release --bin fdbase-edge) && pnpm --dir apps/desktop/desktop run build
 
 docker-build:
 	docker build -f deploy/Dockerfile -t $(DOCKER_IMAGE) .

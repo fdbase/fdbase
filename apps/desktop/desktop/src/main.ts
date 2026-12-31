@@ -106,7 +106,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
   private win: BaseWindow | null = null; private shellView: WebContentsView | null = null;
   private shellViewLoaded = false; private pendingShellRoute: T.ShellRouteEventIPC | null = null;
   private chromeView: WebContentsView | null = null; private qcWin: BrowserWindow | null = null;
-  private actView: WebContentsView | null = null; private activeViewMode: "shell" | "server" = "shell";
+  private workbenchView: WebContentsView | null = null; private workbenchServerId: string | null = null;
+  private actView: WebContentsView | null = null; private activeViewMode: "shell" | "server" | "embedded" = "shell";
   private pendingPair: T.PendingPairState | null = null; private offlineState: T.OfflineShellState | null = null;
   private compSnap: T.ComputeNodeSnapshot = { state: "stopped", enabled: false, maxSlots: 4, activeSlots: 0 };
   private isQuitting = false; private shutdownDone = false; private quitPromptInFlight = false;
@@ -178,8 +179,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     if (!this.edge.isRunning && this.edgeStartupPromise) await this.edgeStartupPromise; return this.runningEdge; }
   private liveWc(view?: WebContentsView | null): WebContentsLike | undefined {
     const wc = view?.webContents as WebContentsLike | undefined; return wc && !wc.isDestroyed?.() ? wc : undefined; }
-  private actWc(): WebContentsLike | undefined { const a = this.getActiveServer();
-    return a ? this.liveWc(this.srvViews.get(a.id)) : undefined; }
+  private actWc(): WebContentsLike | undefined {
+    if (this.activeViewMode === "embedded") return this.liveWc(this.workbenchView);
+    const a = this.getActiveServer(); return a ? this.liveWc(this.srvViews.get(a.id)) : undefined; }
   private targetServerWc(id: unknown): WebContentsLike | undefined {
     const s = optStr(id); return s ? this.liveWc(this.srvViews.get(s)) : this.actWc(); }
   private sendTo(v: WebContentsView | null | undefined, ch: string, p: unknown) { this.liveWc(v)?.send(ch, p); }
@@ -265,7 +267,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         ?.setTitleBarOverlay?.(winOverlay(dark));
       this.pushChr(); });
     this.ensureBaseWindow(); const active = this.getActiveServer();
-    const initialViewReady = active ? this.activateServerView(active) : Promise.resolve(this.openShell("/"));
+    const initialViewReady = process.env["FDBASE_DESKTOP_EMBEDDED_WEB"] === "1" && this.hasEmbeddedWebBundle()
+      ? this.openEmbeddedWorkbench(active?.id)
+      : active ? this.activateServerView(active) : Promise.resolve(this.openShell("/"));
     this.installAppMenu(); this.tray.init(this.buildTrayState()); this.syncQuickCaptureShortcut();
     if (this.edge) this.edgeStartupPromise = this.startEdgeSidecarInBackground(); await initialViewReady;
     const startupLink = extractFDBDeepLinkFromArgv(process.argv);
@@ -344,7 +348,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
   private setUpdateState(patch: Partial<T.DesktopUpdateState>) {
     this.upd = { ...this.upd, ...patch, currentVersion: this.appVer(),
       autoUpdateEnabled: this.pf.autoUpdateEnabled !== false, offlineMode: this.isOfflineUpdateMode() };
-    for (const v of [this.shellView, this.chromeView, ...this.srvViews.values()]) {
+    for (const v of [this.shellView, this.chromeView, this.workbenchView, ...this.srvViews.values()]) {
       this.sendTo(v, SHELL_IPC_CHANNELS.EVENT_UPDATE_STATE, this.upd); } this.tray.update(this.buildTrayState()); }
   private setUpdateError(err?: unknown) {
     this.setUpdateState({ status: "error", errorCode: "UPDATE_FAILED", rawDetail: errMsg(err ?? ""),
@@ -583,13 +587,47 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         activeMatchOrdinal: Number(r.activeMatchOrdinal ?? 0), finalUpdate: Boolean(r.finalUpdate) }); });
     this.srvViews.set(server.id, view); this.evictOverflowServerViews(server.id); void wc.loadURL(server.url);
     return view; }
-  private attachView(view: WebContentsView, mode: "shell" | "server") { const win = this.ensureBaseWindow();
+  private disposeWorkbenchView() { const view = this.workbenchView; if (!view) return;
+    this.workbenchView = null; this.workbenchServerId = null;
+    if (this.actView === view && this.win && !this.win.isDestroyed()) {
+      this.removeChildViewSafe(this.win, view); this.actView = null; }
+    try { (view.webContents as WebContentsLike).close?.(); } catch { /* ignore */ } }
+  async openEmbeddedWorkbench(serverId?: string): Promise<boolean> {
+    if (!this.hasEmbeddedWebBundle()) return false;
+    const srv = serverId ? this.findServer(serverId) : this.getActiveServer();
+    if (serverId && !srv) throw ipcErr("SERVER_NOT_FOUND", serverId);
+    if (srv && this.st.activeServerId !== srv.id) { this.st.activeServerId = srv.id; this.saveState(); }
+    const targetId = srv?.id ?? "local"; this.offlineState = null;
+    let view = this.workbenchView;
+    if (view && (!this.liveWc(view) || this.workbenchServerId !== targetId)) {
+      this.disposeWorkbenchView(); view = null; }
+    let created = false;
+    if (!view) { created = true;
+      const preload = this.opts.remotePreloadPath ?? path.join(moduleDir(), "preload-remote.cjs");
+      view = new this.el.WebContentsView({ webPreferences: buildSecureWebPreferences(preload,
+        serverPartitionForId(targetId)) });
+      const wc = view.webContents as WebContentsLike; this.hardenWebContents(wc, isWorkbenchAppOrigin, view);
+      for (const ev of ["did-start-loading", "did-stop-loading", "did-navigate", "did-navigate-in-page"]) {
+        wc.on(ev, () => this.pushChr()); }
+      wc.on("did-finish-load", () => { this.pushChr(); this.pushTopChromeState(); });
+      this.workbenchView = view; this.workbenchServerId = targetId; }
+    this.attachView(view, "embedded"); this.win?.setTitle(srv ? this.serverTitle(srv) : "FDBase");
+    const wc = this.liveWc(view), cur = wc?.getURL?.() ?? "";
+    if (wc && (created || !isWorkbenchAppOrigin(cur))) await wc.loadURL(`${WORKBENCH_APP_ORIGIN}/`);
+    this.applyUpdateFeedUrl(); this.tray.update(this.buildTrayState()); return true; }
+  getWorkbenchContext(): T.WorkbenchContextIPC { const a = this.getActiveServer();
+    const mode: T.WorkbenchContextIPC["mode"] = this.activeViewMode === "embedded" ? "embedded"
+      : this.activeViewMode === "server" ? "remote" : "shell";
+    return { embeddedWebAvailable: this.hasEmbeddedWebBundle(), activeServerId: a?.id ?? null,
+      apiBaseUrl: a?.url ?? DEFAULT_LOCAL_SERVER_URL, mode }; }
+  private attachView(view: WebContentsView, mode: "shell" | "server" | "embedded") {
+    const win = this.ensureBaseWindow();
     if (this.actView && this.actView !== view) { this.removeChildViewSafe(win, this.actView); }
     if (this.actView !== view) { win.contentView.addChildView(view); this.actView = view; }
     this.activeViewMode = mode; this.syncViewBounds(); this.pushChr(); }
   private syncViewBounds() { if (!this.win || this.win.isDestroyed() || !this.actView) return;
     const b = this.win.getContentBounds();
-    const chrome = this.activeViewMode === "server" && this.pf.showTopChrome === true ? this.ensureChromeView() : null;
+    const chrome = this.activeViewMode !== "shell" && this.pf.showTopChrome === true ? this.ensureChromeView() : null;
     if (chrome) { try { this.win.contentView.addChildView(chrome); } catch { /* attached */ } }
     else if (this.chromeView) { this.removeChildViewSafe(this.win, this.chromeView); }
     const top = chrome ? TOP_CHROME_HEIGHT : 0;
@@ -612,13 +650,13 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     const a = this.getActiveServer(); if (!a) return false;
     await this.activateServerView(a, forceReload || Boolean(this.offlineState)); return true; }
   private stopActiveFindInPage() { this.actWc()?.stopFindInPage?.("clearSelection"); }
-  private triggerFindInPage() { if (this.activeViewMode !== "server" || !this.actWc()) return;
+  private triggerFindInPage() { if (this.activeViewMode === "shell" || !this.actWc()) return;
     const cwc = this.pf.showTopChrome === true ? this.liveWc(this.chromeView) : undefined;
     if (cwc) { cwc.send(SHELL_IPC_CHANNELS.EVENT_OPEN_FIND, {}); cwc.focus?.(); }
     else { this.actWc()?.send(REMOTE_IPC_CHANNELS.EVENT_OS_COMMAND, { command: "focus-search" });
       this.actWc()?.focus?.(); } }
   private openShell(route: T.ShellRoutePath, tab?: string, toggle?: boolean, modal?: "feedback") {
-    if (this.activeViewMode === "server") this.stopActiveFindInPage();
+    if (this.activeViewMode !== "shell") this.stopActiveFindInPage();
     const canToggle = Boolean(toggle && this.activeViewMode === "shell");
     const hadLiveShell = Boolean(this.liveWc(this.shellView)), v = this.ensureShellView(); this.attachView(v, "shell");
     const payload = defObj({ path: route, tab, toggle: canToggle ? true : undefined, modal }) as T.ShellRouteEventIPC;
@@ -1172,6 +1210,18 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     hr(C.PTY_RESIZE, async (id, cols, rows) => (await this.requireEdge().resizePty(safeId(id, "sessionId"),
       safeDim(cols, 1, 500, "cols"), safeDim(rows, 1, 200, "rows"))).ok);
     hr(C.PTY_CLOSE, async (id) => (await this.requireEdge().closePty(safeId(id, "sessionId"))).deleted);
+    hr(C.WORKBENCH_OPEN, (id) => this.openEmbeddedWorkbench(
+      id !== undefined ? reqCleanStr(id, 128, "serverId") : undefined));
+    hr(C.WORKBENCH_CONTEXT, () => this.getWorkbenchContext());
+    hr(C.SHIM_SPAWN, (raw) => { if (!isPlainObj(raw)) throw bad("shim_spawn");
+      const cmd = reqCleanStr(raw["command"], 1024, "command"), cwd = safePath(raw["cwd"], "cwd");
+      const rawArgs = raw["args"];
+      const badArg = (a: unknown) => typeof a !== "string" || a.length > 8192 || a.includes("\0");
+      if (rawArgs !== undefined && (!Array.isArray(rawArgs) || rawArgs.length > 64 || rawArgs.some(badArg)))
+        throw bad("args");
+      const inp = defObj({ command: cmd, cwd, args: rawArgs as string[] | undefined,
+        sessionId: raw["sessionId"] !== undefined ? safeId(raw["sessionId"], "sessionId") : undefined });
+      return this.requireEdge().requestJson<T.ShimSessionInfoIPC>("POST", "/shim/spawn", inp); });
     hr(C.SHIM_LIST, async () => (await this.requireEdge().listShimSessions()).sessions);
     hr(C.SHIM_RESOLVE_HITL, async (id, reqId, d) => {
       if (typeof d !== "string" || !VALID_SHIM_DECISIONS.has(d as T.ShimHitlDecisionIPC)) throw bad("decision");
@@ -1580,10 +1630,11 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     return { hasTopChrome: h, showTopChrome: h, isFullScreen: this.isFullScreenWindow(),
       titleBarInset: this.resolveTitleBarInset() }; };
   private pushTopChromeState() { const p = this.topChromePayload();
-    for (const v of this.srvViews.values()) this.sendTo(v, REMOTE_IPC_CHANNELS.EVENT_TOP_CHROME_STATE, p); }
+    for (const v of [this.workbenchView, ...this.srvViews.values()]) {
+      this.sendTo(v, REMOTE_IPC_CHANNELS.EVENT_TOP_CHROME_STATE, p); } }
   private async dispatchOsCommand(command: T.DesktopOsCommand): Promise<boolean> {
     if (!OS_COMMANDS.has(command)) return false; this.showMainWindow();
-    if (this.activeViewMode !== "server") { const a = this.getActiveServer();
+    if (this.activeViewMode === "shell") { const a = this.getActiveServer();
       if (!a) return false; await this.activateServerView(a); }
     const wc = this.actWc(); if (!wc) return false;
     wc.send(REMOTE_IPC_CHANNELS.EVENT_OS_COMMAND, { command }); return true; }
