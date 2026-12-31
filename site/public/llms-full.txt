@@ -19,7 +19,7 @@
 - **Registry Snapshot Synced At**: `2026-12-31T00:00:00Z`
 - **Dual Onboarding Modes**: **Personal (`opc`)** — quiet solo AI workbench with controlled single-owner self-approval and lightweight local storage; **Team & Enterprise (`enterprise`)** — full multi-member RBAC/ACL, mandatory dual-person HITL approvals, S3/HA/K8s. Personal workspaces upgrade in-place to Enterprise with zero data migration.
 - **Data Sovereignty Guarantee**: All 14 Obsidian-style Core Plugins and all external sidecars can be toggled or uninstalled independently at runtime — **uninstalling never runs `DROP TABLE` or `DROP SCHEMA`** so historical data is preserved losslessly.
-- **Licensing**: Core & Clients (`server/`, `apps/web/`, `apps/desktop/`, `apps/ios/`, `apps/android/`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (`plugins/`, `fdbase-plugin-sdk`, 3 pure-Rust sidecars, 4 templates, 3 OKLCH themes, and signed `registry/`): pure **Apache License 2.0**.
+- **Licensing**: Core & Clients (`server/`, `apps/web/`, `apps/NSH/`, `apps/ios/`, `apps/android/`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (`plugins/`, `fdbase-plugin-sdk`, 3 pure-Rust sidecars, 4 templates, 3 OKLCH themes, and signed `registry/`): pure **Apache License 2.0**.
 
 ## 2. Five-Layer Clean Architecture
 
@@ -90,7 +90,7 @@
 | :--- | :--- | :--- |
 | `server/` | FDBase Open Source License | Pure-Rust microkernel (`fdbased`), 14 Obsidian-style Core Plugins, L1/L2 open protocols, `fdbase-cli`, `fdbase-conformance` |
 | `apps/web/` | FDBase Open Source License | Tone UI v1.3 Web Studio & Workbench |
-| `apps/desktop/` | FDBase Open Source License | Cross-platform Electron thin shell (`< 3,000 LOC`) + native Rust `edge/` daemon (`~9.1 MiB`) |
+| `apps/NSH/` | FDBase Open Source License | Longbridge NSH native desktop client + zero-IPC in-process Rust `fdbase-nshm` & `edge/` |
 | `apps/ios/` | FDBase Open Source License | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
 | `apps/android/` | FDBase Open Source License | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore) client with native 14+9 L1 Tone IR |
 | `plugins/` | Pure Apache License 2.0 | `fdbase-plugin-sdk`, 3 pure-Rust sidecars, 4 declarative templates, 3 OKLCH themes, Ed25519-signed `registry/index.json` |

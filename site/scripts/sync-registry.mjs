@@ -1219,7 +1219,7 @@ ${presetLines}
 
 ## Unified 6-in-1 Pure-Rust Monorepo
 
-- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing \`server/\` (pure-Rust microkernel \`fdbased\` + ${CORE_PLUGINS.length} Obsidian-style Core Plugins + L1/L2 protocols), \`apps/web/\` (Web Studio), \`apps/desktop/\` (Electron thin shell + Rust \`edge/\` daemon), \`apps/ios/\` (Swift 6 + SwiftUI), \`apps/android/\` (Kotlin 2 + Jetpack Compose), \`plugins/\` (pure Apache-2.0 \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, signed \`registry/index.json\`), and \`site/\` (\`https://fdbase.com\`).
+- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing \`server/\` (pure-Rust microkernel \`fdbased\` + ${CORE_PLUGINS.length} Obsidian-style Core Plugins + L1/L2 protocols), \`apps/web/\` (Web Studio), \`apps/NSH/\` (Longbridge NSH native desktop + zero-IPC Rust \`fdbase-nshm\` & \`edge/\`), \`apps/ios/\` (Swift 6 + SwiftUI), \`apps/android/\` (Kotlin 2 + Jetpack Compose), \`plugins/\` (pure Apache-2.0 \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, signed \`registry/index.json\`), and \`site/\` (\`https://fdbase.com\`).
 
 ## Verified Extensions Index (${snapshot.entries.length} Curated — Ed25519 Signed)
 
@@ -1341,7 +1341,7 @@ function generateLlmsFullTxt(snapshot) {
 - **Registry Snapshot Synced At**: \`${snapshot.generatedAt}\`
 - **Dual Onboarding Modes**: **Personal (\`opc\`)** — quiet solo AI workbench with controlled single-owner self-approval and lightweight local storage; **Team & Enterprise (\`enterprise\`)** — full multi-member RBAC/ACL, mandatory dual-person HITL approvals, S3/HA/K8s. Personal workspaces upgrade in-place to Enterprise with zero data migration.
 - **Data Sovereignty Guarantee**: All ${CORE_PLUGINS.length} Obsidian-style Core Plugins and all external sidecars can be toggled or uninstalled independently at runtime — **uninstalling never runs \`DROP TABLE\` or \`DROP SCHEMA\`** so historical data is preserved losslessly.
-- **Licensing**: Core & Clients (\`server/\`, \`apps/web/\`, \`apps/desktop/\`, \`apps/ios/\`, \`apps/android/\`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (\`plugins/\`, \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, and signed \`registry/\`): pure **Apache License 2.0**.
+- **Licensing**: Core & Clients (\`server/\`, \`apps/web/\`, \`apps/NSH/\`, \`apps/ios/\`, \`apps/android/\`): **FDBase Open Source License**; SDKs, Open Protocols & Official Plugins (\`plugins/\`, \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} templates, ${themes.length} OKLCH themes, and signed \`registry/\`): pure **Apache License 2.0**.
 
 ## 2. Five-Layer Clean Architecture
 
@@ -1365,7 +1365,7 @@ ${presets.map(formatPresetBlock).join("\n\n")}
 | :--- | :--- | :--- |
 | \`server/\` | FDBase Open Source License | Pure-Rust microkernel (\`fdbased\`), ${CORE_PLUGINS.length} Obsidian-style Core Plugins, L1/L2 open protocols, \`fdbase-cli\`, \`fdbase-conformance\` |
 | \`apps/web/\` | FDBase Open Source License | Tone UI v1.3 Web Studio & Workbench |
-| \`apps/desktop/\` | FDBase Open Source License | Cross-platform Electron thin shell (\`< 3,000 LOC\`) + native Rust \`edge/\` daemon (\`~9.1 MiB\`) |
+| \`apps/NSH/\` | FDBase Open Source License | Longbridge NSH native desktop client + zero-IPC in-process Rust \`fdbase-nshm\` & \`edge/\` |
 | \`apps/ios/\` | FDBase Open Source License | Pure-native iOS (Swift 6 + SwiftUI, Keychain) client with native 14+9 L1 Tone IR |
 | \`apps/android/\` | FDBase Open Source License | Pure-native Android (Kotlin 2 + Jetpack Compose, API 36, Tink+Keystore) client with native 14+9 L1 Tone IR |
 | \`plugins/\` | Pure Apache License 2.0 | \`fdbase-plugin-sdk\`, ${plugins.length} pure-Rust sidecars, ${templates.length} declarative templates, ${themes.length} OKLCH themes, Ed25519-signed \`registry/index.json\` |

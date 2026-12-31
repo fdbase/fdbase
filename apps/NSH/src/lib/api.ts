@@ -1,0 +1,1174 @@
+/**
+ * Typed HTTP + SSE client aligned 1:1 with the real FDBase Rust server OpenAPI 3.1 contract
+ * (`/api/v1/kb/folders`, `/api/v1/kb/documents`, `/api/v1/kb/upload`, `/api/v1/tables`,
+ * `/api/v1/spaces/{id}/memory`, `/api/v1/conversations`, `/api/v1/approvals`, `/api/v1/search`).
+ */
+import { nativeBridge } from "./native";
+import { t } from "./i18n";
+import type {
+  ApprovalItem,
+  BootstrapPayload,
+  BotItem,
+  ChatMessage,
+  ChatStreamEvent,
+  ConversationItem,
+  KbNode,
+  MemoryEntry,
+  PluginItem,
+  RecordMarkdownProjection,
+  SearchHit,
+  SpaceItem,
+  SystemEvent,
+  TableField,
+  TableFieldType,
+  TableObsidianExportResponse,
+  TableRecord,
+  TableSchema,
+  UnifiedExtensionCatalogResponse,
+  UnifiedExtensionEntry,
+} from "./types";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface ApiClientConfig {
+  getOrigin: () => string;
+  getToken: () => string | null;
+  onUnauthorized?: () => void;
+}
+
+let clientConfig: ApiClientConfig = {
+  getOrigin: () => "http://127.0.0.1:8787",
+  getToken: () => null,
+};
+
+export function configureApiClient(cfg: ApiClientConfig): void {
+  clientConfig = cfg;
+}
+
+export function getApiOrigin(): string {
+  return clientConfig.getOrigin().replace(/\/$/, "");
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < len ? bytes[i + 1] : 0;
+    const c = i + 2 < len ? bytes[i + 2] : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += alphabet[(triple >> 18) & 0x3f];
+    out += alphabet[(triple >> 12) & 0x3f];
+    out += i + 1 < len ? alphabet[(triple >> 6) & 0x3f] : "=";
+    out += i + 2 < len ? alphabet[triple & 0x3f] : "=";
+  }
+  return out;
+}
+
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const starMatch = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (starMatch?.[1]) {
+    try {
+      return decodeURIComponent(starMatch[1].trim());
+    } catch {
+      return starMatch[1].trim();
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";]+)"?/i.exec(header);
+  return plainMatch?.[1]?.trim() ?? null;
+}
+
+export interface DownloadedKbFile {
+  bytes: Uint8Array;
+  base64: string;
+  mimeType: string;
+  filename: string | null;
+  dataUrl: string;
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  opts?: { signal?: AbortSignal; headers?: Record<string, string>; rawBody?: BodyInit },
+): Promise<T> {
+  const origin = getApiOrigin();
+  const token = clientConfig.getToken();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(body !== undefined && !opts?.rawBody ? { "Content-Type": "application/json" } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(opts?.headers ?? {}),
+  };
+
+  const res = await fetch(`${origin}${path}`, {
+    method,
+    headers,
+    body: opts?.rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined),
+    signal: opts?.signal,
+  });
+
+  if (res.status === 401) {
+    clientConfig.onUnauthorized?.();
+    throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+  }
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    let code: string | undefined;
+    try {
+      const errJson = (await res.json()) as { error?: string; message?: string; code?: string };
+      msg = errJson.message ?? errJson.error ?? msg;
+      code = errJson.code;
+    } catch {
+      // keep status text
+    }
+    throw new ApiError(res.status, msg, code);
+  }
+  if (res.status === 204) return undefined as unknown as T;
+  return (await res.json()) as T;
+}
+
+/* ── Server DTO Normalizers ───────────────────────────────────────────── */
+
+interface ServerFolder {
+  id: string;
+  space_id: string;
+  parent_id?: string | null;
+  name: string;
+  created_at?: string;
+  updated_at: string;
+}
+
+interface ServerDocument {
+  id: string;
+  space_id: string;
+  folder_id?: string | null;
+  title: string;
+  kind?: "markdown" | "file" | string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  excerpt?: string;
+  content_md?: string;
+  version?: number;
+  created_at?: string;
+  updated_at: string;
+}
+
+interface ServerTableSummary {
+  id: string;
+  space_id: string;
+  slug?: string;
+  name: string;
+  description?: string | null;
+  record_count?: number;
+  field_count?: number;
+  updated_at: string;
+}
+
+interface ServerTableField {
+  id: string;
+  key: string;
+  name: string;
+  field_type: string;
+  required?: boolean;
+  options_json?: Record<string, unknown>;
+  width_px?: number;
+}
+
+interface ServerTableDetail {
+  table: ServerTableSummary;
+  fields: ServerTableField[];
+}
+
+interface ServerTableRecord {
+  id: string;
+  table_id: string;
+  data?: Record<string, unknown>;
+  cells?: Record<string, unknown>;
+  body_markdown?: string;
+  created_at?: string;
+  updated_at: string;
+}
+
+interface ServerMemoryEntry {
+  id: string;
+  space_id: string;
+  kind?: string;
+  category?: string;
+  content: string;
+  source_uri?: string | null;
+  source_label?: string | null;
+  tags?: string[];
+  pinned?: boolean;
+  created_at?: string;
+  updated_at: string;
+}
+
+function mapFolderToKbNode(folder: ServerFolder): KbNode {
+  return {
+    id: folder.id,
+    space_id: folder.space_id,
+    parent_id: folder.parent_id ?? null,
+    title: folder.name,
+    kind: "folder",
+    created_at: folder.created_at,
+    updated_at: folder.updated_at,
+  };
+}
+
+function mapDocToKbNode(doc: ServerDocument): KbNode {
+  const isFile = doc.kind === "file" || (doc.mime_type != null && doc.mime_type !== "text/markdown" && doc.kind !== "markdown");
+  return {
+    id: doc.id,
+    space_id: doc.space_id,
+    parent_id: doc.folder_id ?? null,
+    folder_id: doc.folder_id ?? null,
+    title: doc.title,
+    kind: isFile ? "file" : "page",
+    content_markdown: doc.content_md,
+    excerpt: doc.excerpt,
+    mime_type: doc.mime_type ?? null,
+    size_bytes: doc.size_bytes ?? null,
+    version: doc.version,
+    created_at: doc.created_at,
+    updated_at: doc.updated_at,
+  };
+}
+
+function toServerFieldType(raw: string): TableFieldType {
+  switch (raw) {
+    case "number":
+    case "boolean":
+    case "date":
+    case "select":
+    case "multi_select":
+    case "url":
+    case "email":
+      return raw;
+    case "checkbox":
+      return "boolean";
+    case "person":
+      return "text";
+    default:
+      return "text";
+  }
+}
+
+function mapFieldType(raw: string): TableFieldType {
+  return toServerFieldType(raw);
+}
+
+function mapServerField(f: ServerTableField): TableField {
+  const rawOpts = f.options_json?.options;
+  const options = Array.isArray(rawOpts)
+    ? rawOpts.map((o) => (typeof o === "string" ? o : String((o as { label?: string; value?: string })?.label ?? o)))
+    : undefined;
+  return {
+    id: f.id,
+    key: f.key,
+    name: f.name,
+    type: mapFieldType(f.field_type),
+    width: f.width_px || 150,
+    required: f.required,
+    options,
+  };
+}
+
+function mapTableDetail(detail: ServerTableDetail): TableSchema {
+  return {
+    id: detail.table.id,
+    space_id: detail.table.space_id,
+    slug: detail.table.slug,
+    name: detail.table.name,
+    description: detail.table.description ?? null,
+    fields: (detail.fields ?? []).map(mapServerField),
+    record_count: detail.table.record_count,
+    field_count: detail.table.field_count,
+    updated_at: detail.table.updated_at,
+  };
+}
+
+function mapTableRecord(rec: ServerTableRecord): TableRecord {
+  const raw = (rec.data ?? rec.cells ?? {}) as TableRecord["cells"];
+  return {
+    id: rec.id,
+    table_id: rec.table_id,
+    cells: raw,
+    body_markdown: rec.body_markdown ?? "",
+    created_at: rec.created_at,
+    updated_at: rec.updated_at,
+  };
+}
+
+function mapMemoryKindToCategory(kind?: string): MemoryEntry["category"] {
+  switch (kind) {
+    case "fact":
+    case "preference":
+    case "decision":
+    case "procedure":
+      return kind;
+    default:
+      return "context";
+  }
+}
+
+function mapCategoryToMemoryKind(cat?: MemoryEntry["category"]): "fact" | "preference" | "decision" | "procedure" | "episode" {
+  switch (cat) {
+    case "fact":
+    case "preference":
+    case "decision":
+    case "procedure":
+      return cat;
+    default:
+      return "episode";
+  }
+}
+
+function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
+  const tags = Array.isArray(raw.tags) ? raw.tags : [];
+  return {
+    id: raw.id,
+    space_id: raw.space_id,
+    category: mapMemoryKindToCategory(raw.kind ?? raw.category),
+    kind: (raw.kind as MemoryEntry["kind"]) ?? mapCategoryToMemoryKind(raw.category as MemoryEntry["category"]),
+    content: raw.content,
+    pinned: raw.pinned ?? tags.includes("pinned"),
+    source: raw.source_label ?? raw.source_uri ?? null,
+    source_uri: raw.source_uri ?? null,
+    source_label: raw.source_label ?? null,
+    tags,
+    created_at: raw.created_at,
+    updated_at: raw.updated_at,
+  };
+}
+
+/* ── SSE Stream Parser ────────────────────────────────────────────────── */
+
+async function consumeSse(
+  response: Response,
+  onData: (eventType: string, data: string, id?: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "message";
+  let currentId: string | undefined;
+  let dataLines: string[] = [];
+
+  const flush = () => {
+    if (dataLines.length > 0) {
+      onData(currentEvent, dataLines.join("\n"), currentId);
+      dataLines = [];
+      currentEvent = "message";
+    }
+  };
+
+  try {
+    while (!signal?.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          flush();
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim();
+        } else if (line.startsWith("id:")) {
+          currentId = line.slice(3).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+    }
+    flush();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export const apiClient = {
+  get: <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, { signal }),
+  post: <T>(path: string, body?: unknown, signal?: AbortSignal) => request<T>("POST", path, body, { signal }),
+  patch: <T>(path: string, body?: unknown, signal?: AbortSignal) => request<T>("PATCH", path, body, { signal }),
+  put: <T>(path: string, body?: unknown, signal?: AbortSignal) => request<T>("PUT", path, body, { signal }),
+  del: <T>(path: string, signal?: AbortSignal) => request<T>("DELETE", path, undefined, { signal }),
+
+  /* ── Shell, Spaces & Auth ─────────────────────────────────────────── */
+  getMe: () => request<{ user: Record<string, unknown>; org?: { id: string; name: string } | null }>("GET", "/api/v1/auth/me"),
+
+  getBootstrap: async (): Promise<BootstrapPayload> => {
+    try {
+      const raw = await request<Record<string, unknown>>("GET", "/api/v1/shell/bootstrap");
+      const rawUser = (raw.user ?? {}) as Record<string, unknown>;
+      const spacesList = (Array.isArray(raw.spaces) ? raw.spaces : []) as SpaceItem[];
+      return {
+        user: {
+          id: String(rawUser.id ?? "local"),
+          email: String(rawUser.email ?? ""),
+          name: String(rawUser.display_name ?? rawUser.name ?? rawUser.email ?? "User"),
+          avatar_url: (rawUser.avatar_url as string | null) ?? null,
+          role: rawUser.role ? String(rawUser.role) : undefined,
+        },
+        org: (raw.org as BootstrapPayload["org"]) ?? null,
+        spaces: spacesList,
+        default_space_id: (raw.default_space_id as string | null) ?? spacesList[0]?.id ?? null,
+        enabled_plugins: Array.isArray(raw.enabled_plugins) ? (raw.enabled_plugins as string[]) : undefined,
+        server_version: raw.server_version ? String(raw.server_version) : undefined,
+      };
+    } catch {
+      const [me, spacesList] = await Promise.all([
+        request<{ user: Record<string, unknown>; org?: { id: string; name: string } | null }>("GET", "/api/v1/auth/me"),
+        request<SpaceItem[]>("GET", "/api/v1/spaces"),
+      ]);
+      const rawUser = me.user ?? {};
+      return {
+        user: {
+          id: String(rawUser.id ?? "local"),
+          email: String(rawUser.email ?? ""),
+          name: String(rawUser.display_name ?? rawUser.name ?? rawUser.email ?? "User"),
+          avatar_url: (rawUser.avatar_url as string | null) ?? null,
+          role: rawUser.role ? String(rawUser.role) : undefined,
+        },
+        org: me.org ?? null,
+        spaces: Array.isArray(spacesList) ? spacesList : [],
+        default_space_id: Array.isArray(spacesList) ? spacesList[0]?.id ?? null : null,
+      };
+    }
+  },
+
+  listSpaces: () => request<SpaceItem[]>("GET", "/api/v1/spaces"),
+
+  createSpace: (body: { name: string; slug?: string; description?: string; accent_color?: string }) =>
+    request<SpaceItem>("POST", "/api/v1/spaces", body),
+
+  loginWithPassword: (email: string, password: string) =>
+    request<{ token: string; user: Record<string, unknown> }>("POST", "/api/v1/auth/login", {
+      email,
+      password,
+    }),
+
+  redeemPairCode: (code: string) =>
+    request<{ token: string; user: Record<string, unknown> }>("POST", "/api/v1/auth/pair-codes/redeem", {
+      code,
+    }),
+
+  /* ── Search (`/api/v1/search`) ────────────────────────────────────── */
+  search: async (q: string, spaceId?: string, signal?: AbortSignal): Promise<{ items: SearchHit[] }> => {
+    const params = new URLSearchParams({ q });
+    if (spaceId) params.set("space_id", spaceId);
+    const res = await request<{ hits?: Record<string, unknown>[]; items?: SearchHit[] }>(
+      "GET",
+      `/api/v1/search?${params.toString()}`,
+      undefined,
+      { signal },
+    );
+    if (Array.isArray(res.items)) return { items: res.items };
+    const mapped: SearchHit[] = (res.hits ?? []).map((h) => {
+      const kindRaw = String(h.kind ?? "document");
+      const kind: SearchHit["kind"] =
+        kindRaw === "table" || kindRaw === "record"
+          ? "table"
+          : kindRaw === "conversation" || kindRaw === "message"
+            ? "conversation"
+            : kindRaw === "memory"
+              ? "memory"
+              : kindRaw === "file"
+                ? "file"
+                : "page";
+      const route =
+        kind === "table"
+          ? "tables"
+          : kind === "conversation"
+            ? "agent"
+            : kind === "memory"
+              ? "memory"
+              : kind === "file"
+                ? "files"
+                : "pages";
+      const id = String(h.id ?? h.document_id ?? h.table_id ?? h.conversation_id ?? "");
+      return {
+        id,
+        title: String(h.title ?? h.name ?? id),
+        subtitle: h.excerpt ? String(h.excerpt) : undefined,
+        kind,
+        route,
+        params:
+          route === "pages"
+            ? { pageId: id }
+            : route === "tables"
+              ? { tableId: id }
+              : route === "agent"
+                ? { conversationId: id }
+                : {},
+      };
+    });
+    return { items: mapped };
+  },
+
+  /* ── Knowledge Base (`/api/v1/kb/{folders,documents,upload,search}`) ─ */
+  listKbFolders: (spaceId: string) =>
+    request<ServerFolder[]>("GET", `/api/v1/kb/folders?space_id=${encodeURIComponent(spaceId)}`),
+
+  createKbFolder: (spaceId: string, name: string, parentId?: string | null) =>
+    request<ServerFolder>("POST", "/api/v1/kb/folders", {
+      space_id: spaceId,
+      name,
+      ...(parentId ? { parent_id: parentId } : {}),
+    }).then(mapFolderToKbNode),
+
+  updateKbFolder: (folderId: string, body: { name?: string; parent_id?: string | null }) =>
+    request<ServerFolder>("PATCH", `/api/v1/kb/folders/${encodeURIComponent(folderId)}`, body).then(
+      mapFolderToKbNode,
+    ),
+
+  deleteKbFolder: (folderId: string) =>
+    request<void>("DELETE", `/api/v1/kb/folders/${encodeURIComponent(folderId)}`),
+
+  listKbDocuments: (spaceId: string, folderId?: string) => {
+    const params = new URLSearchParams({ space_id: spaceId });
+    if (folderId) params.set("folder_id", folderId);
+    return request<ServerDocument[]>("GET", `/api/v1/kb/documents?${params.toString()}`).then((docs) =>
+      docs.map(mapDocToKbNode),
+    );
+  },
+
+  /** Fetches real folders + documents in parallel and returns a unified `KbNode[]` list. */
+  listKbTree: async (spaceId: string): Promise<{ nodes: KbNode[] }> => {
+    const [folders, docs] = await Promise.all([
+      request<ServerFolder[]>("GET", `/api/v1/kb/folders?space_id=${encodeURIComponent(spaceId)}`).catch(() => []),
+      request<ServerDocument[]>("GET", `/api/v1/kb/documents?space_id=${encodeURIComponent(spaceId)}`).catch(() => []),
+    ]);
+    return {
+      nodes: [...folders.map(mapFolderToKbNode), ...docs.map(mapDocToKbNode)],
+    };
+  },
+
+  getKbNode: (docId: string) =>
+    request<ServerDocument>("GET", `/api/v1/kb/documents/${encodeURIComponent(docId)}`).then(mapDocToKbNode),
+
+  createKbNode: (
+    spaceId: string,
+    body: { title: string; kind: KbNode["kind"]; parent_id?: string | null; content_markdown?: string },
+  ) => {
+    if (body.kind === "folder") {
+      return request<ServerFolder>("POST", "/api/v1/kb/folders", {
+        space_id: spaceId,
+        name: body.title,
+        ...(body.parent_id ? { parent_id: body.parent_id } : {}),
+      }).then(mapFolderToKbNode);
+    }
+    return request<ServerDocument>("POST", "/api/v1/kb/documents", {
+      space_id: spaceId,
+      title: body.title,
+      content_md: body.content_markdown ?? "",
+      ...(body.parent_id ? { folder_id: body.parent_id } : {}),
+    }).then(mapDocToKbNode);
+  },
+
+  saveKbPage: (docId: string, body: { title?: string; content_markdown?: string; folder_id?: string | null; pinned?: boolean }) =>
+    request<ServerDocument>("PATCH", `/api/v1/kb/documents/${encodeURIComponent(docId)}`, {
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      ...(body.content_markdown !== undefined ? { content_md: body.content_markdown } : {}),
+      ...(body.folder_id !== undefined ? { folder_id: body.folder_id } : {}),
+    }).then(mapDocToKbNode),
+
+  deleteKbNode: (id: string, kind: KbNode["kind"] = "page") =>
+    kind === "folder"
+      ? request<void>("DELETE", `/api/v1/kb/folders/${encodeURIComponent(id)}`)
+      : request<void>("DELETE", `/api/v1/kb/documents/${encodeURIComponent(id)}`),
+
+  uploadKbFile: (spaceId: string, file: File, folderId?: string | null) => {
+    const form = new FormData();
+    form.append("space_id", spaceId);
+    if (folderId) form.append("folder_id", folderId);
+    form.append("file", file);
+    return request<ServerDocument>("POST", "/api/v1/kb/upload", undefined, { rawBody: form }).then(
+      mapDocToKbNode,
+    );
+  },
+
+  /** Uploads a real local file path picked via macOS `FileDialog.openFile()` via native `fdbase-native` multipart upload. */
+  uploadKbLocalFile: async (
+    spaceId: string,
+    filePath: string,
+    folderId?: string | null,
+    opts?: { serverId?: string; filename?: string; mimeType?: string },
+  ): Promise<KbNode> => {
+    const raw = await nativeBridge.uploadLocalFile({
+      baseUrl: getApiOrigin(),
+      serverId: opts?.serverId,
+      token: clientConfig.getToken() ?? undefined,
+      spaceId,
+      folderId: folderId ?? null,
+      filePath,
+      filename: opts?.filename,
+      mimeType: opts?.mimeType,
+    });
+    return mapDocToKbNode(raw as unknown as ServerDocument);
+  },
+
+  getKbDownloadUrl: (docId: string) =>
+    `${getApiOrigin()}/api/v1/kb/documents/${encodeURIComponent(docId)}/download`,
+
+  /** Authenticated binary download for a KB document (sends Bearer token, handles 401 cleanly). */
+  downloadKbFile: async (docId: string, signal?: AbortSignal): Promise<DownloadedKbFile> => {
+    const origin = getApiOrigin();
+    const token = clientConfig.getToken();
+    const res = await fetch(`${origin}/api/v1/kb/documents/${encodeURIComponent(docId)}/download`, {
+      method: "GET",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      signal,
+    });
+    if (res.status === 401) {
+      clientConfig.onUnauthorized?.();
+      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+    }
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const errJson = (await res.json()) as { error?: string; message?: string };
+        msg = errJson.message ?? errJson.error ?? msg;
+      } catch {
+        // keep status text
+      }
+      throw new ApiError(res.status, msg);
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const rawMime = res.headers.get("content-type")?.split(";")[0]?.trim();
+    const mimeType = rawMime && rawMime.length > 0 ? rawMime : "application/octet-stream";
+    const filename = parseContentDispositionFilename(res.headers.get("content-disposition"));
+    const base64 = bytesToBase64(bytes);
+    return {
+      bytes,
+      base64,
+      mimeType,
+      filename,
+      dataUrl: `data:${mimeType};base64,${base64}`,
+    };
+  },
+
+  /** Authenticated data URL helper for KB image/file previews so `<Image>` never hits 401. */
+  fetchKbFileDataUrl: async (
+    docId: string,
+    mimeTypeHint?: string,
+    signal?: AbortSignal,
+  ): Promise<string> => {
+    const file = await apiClient.downloadKbFile(docId, signal);
+    const effectiveMime =
+      file.mimeType && file.mimeType !== "application/octet-stream"
+        ? file.mimeType
+        : (mimeTypeHint ?? file.mimeType);
+    return `data:${effectiveMime};base64,${file.base64}`;
+  },
+
+  /** Authenticated UTF-8 text download helper for KB markdown/code files. */
+  fetchKbFileText: async (docId: string, signal?: AbortSignal): Promise<string> => {
+    const file = await apiClient.downloadKbFile(docId, signal);
+    return new TextDecoder().decode(file.bytes);
+  },
+
+  /* ── Structured Tables (`/api/v1/tables/*`) ───────────────────────── */
+  listTables: async (spaceId: string): Promise<{ tables: TableSchema[] }> => {
+    const raw = await request<ServerTableSummary[] | { tables: ServerTableSummary[] }>(
+      "GET",
+      `/api/v1/tables?space_id=${encodeURIComponent(spaceId)}`,
+    );
+    const list = Array.isArray(raw) ? raw : raw.tables ?? [];
+    const detailed = await Promise.all(
+      list.map((t) =>
+        request<ServerTableDetail>("GET", `/api/v1/tables/${encodeURIComponent(t.id)}`)
+          .then(mapTableDetail)
+          .catch(
+            (): TableSchema => ({
+              id: t.id,
+              space_id: t.space_id,
+              slug: t.slug,
+              name: t.name,
+              description: t.description ?? null,
+              fields: [],
+              record_count: t.record_count,
+              field_count: t.field_count,
+              updated_at: t.updated_at,
+            }),
+          ),
+      ),
+    );
+    return { tables: detailed };
+  },
+
+  getTable: (tableId: string) =>
+    request<ServerTableDetail>("GET", `/api/v1/tables/${encodeURIComponent(tableId)}`).then(mapTableDetail),
+
+  createTable: (
+    spaceId: string,
+    body: {
+      name: string;
+      description?: string;
+      fields?: {
+        key: string;
+        name: string;
+        field_type: TableFieldType | "checkbox" | "person";
+        options_json?: Record<string, unknown>;
+      }[];
+    },
+  ) =>
+    request<ServerTableDetail>("POST", "/api/v1/tables", {
+      space_id: spaceId,
+      name: body.name,
+      ...(body.description !== undefined ? { description: body.description } : {}),
+      ...(body.fields
+        ? {
+            fields: body.fields.map((f) => ({
+              ...f,
+              field_type: toServerFieldType(f.field_type),
+            })),
+          }
+        : {}),
+    }).then(mapTableDetail),
+
+  updateTable: (tableId: string, body: { name?: string; description?: string }) =>
+    request<ServerTableSummary>("PATCH", `/api/v1/tables/${encodeURIComponent(tableId)}`, body),
+
+  deleteTable: (tableId: string) =>
+    request<void>("DELETE", `/api/v1/tables/${encodeURIComponent(tableId)}`),
+
+  createTableField: (
+    tableId: string,
+    body: {
+      key: string;
+      name: string;
+      field_type: TableFieldType | "checkbox" | "person";
+      required?: boolean;
+      options_json?: Record<string, unknown>;
+      width_px?: number;
+    },
+  ) =>
+    request<ServerTableField>(
+      "POST",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/fields`,
+      { ...body, field_type: toServerFieldType(body.field_type) },
+    ).then(mapServerField),
+
+  updateTableField: (
+    tableId: string,
+    fieldId: string,
+    body: {
+      name?: string;
+      field_type?: TableFieldType | "checkbox" | "person";
+      required?: boolean;
+      options_json?: Record<string, unknown>;
+      width_px?: number;
+    },
+  ) =>
+    request<ServerTableField>(
+      "PATCH",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
+      {
+        ...body,
+        ...(body.field_type !== undefined
+          ? { field_type: toServerFieldType(body.field_type) }
+          : {}),
+      },
+    ).then(mapServerField),
+
+  deleteTableField: (tableId: string, fieldId: string) =>
+    request<void>(
+      "DELETE",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
+    ),
+
+  listTableRecords: async (
+    tableId: string,
+    params?: { q?: string; filter_field?: string; filter_value?: string; sort_field?: string; sort_dir?: "asc" | "desc"; limit?: number; offset?: number },
+  ): Promise<{ records: TableRecord[]; total: number }> => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.filter_field) qs.set("filter_field", params.filter_field);
+    if (params?.filter_value) qs.set("filter_value", params.filter_value);
+    if (params?.sort_field) qs.set("sort_field", params.sort_field);
+    if (params?.sort_dir) qs.set("sort_dir", params.sort_dir);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.offset) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await request<{ records?: ServerTableRecord[]; total?: number }>(
+      "GET",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records${suffix}`,
+    );
+    const records = (res.records ?? []).map(mapTableRecord);
+    return { records, total: res.total ?? records.length };
+  },
+
+  createTableRecord: (tableId: string, body: { cells?: TableRecord["cells"]; data?: Record<string, unknown>; body_markdown?: string }) =>
+    request<ServerTableRecord>("POST", `/api/v1/tables/${encodeURIComponent(tableId)}/records`, {
+      data: body.data ?? body.cells ?? {},
+      ...(body.body_markdown !== undefined ? { body_markdown: body.body_markdown } : {}),
+    }).then(mapTableRecord),
+
+  updateTableRecord: (
+    tableId: string,
+    recordId: string,
+    body: { cells?: TableRecord["cells"]; data?: Record<string, unknown>; body_markdown?: string },
+  ) =>
+    request<ServerTableRecord>(
+      "PATCH",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
+      {
+        ...(body.data !== undefined || body.cells !== undefined ? { data: body.data ?? body.cells } : {}),
+        ...(body.body_markdown !== undefined ? { body_markdown: body.body_markdown } : {}),
+      },
+    ).then(mapTableRecord),
+
+  deleteTableRecord: (tableId: string, recordId: string) =>
+    request<void>(
+      "DELETE",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
+    ),
+
+  /** Lossless Obsidian Markdown + YAML Frontmatter export bundle for an entire table (OpenAPI). */
+  exportTableObsidian: (tableId: string, signal?: AbortSignal) =>
+    request<TableObsidianExportResponse>(
+      "GET",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/export/obsidian`,
+      undefined,
+      { signal },
+    ),
+
+  /** Lossless Obsidian Markdown + YAML Frontmatter projection for a single table record (OpenAPI). */
+  exportRecordMarkdown: (tableId: string, recordId: string, signal?: AbortSignal) =>
+    request<RecordMarkdownProjection>(
+      "GET",
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/markdown`,
+      undefined,
+      { signal },
+    ),
+
+  /* ── MemoryHub (`/api/v1/spaces/{id}/memory/*`) ───────────────────── */
+  listMemory: async (spaceId: string, kind?: string): Promise<{ entries: MemoryEntry[] }> => {
+    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+    const raw = await request<ServerMemoryEntry[] | { entries: ServerMemoryEntry[] }>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory${qs}`,
+    );
+    const list = Array.isArray(raw) ? raw : raw.entries ?? [];
+    return { entries: list.map(mapMemoryEntry) };
+  },
+
+  recallMemory: async (spaceId: string, query: string, limit = 20): Promise<{ entries: MemoryEntry[] }> => {
+    const raw = await request<ServerMemoryEntry[] | { hits?: { entry?: ServerMemoryEntry }[] }>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/recall`,
+      { query, limit },
+    );
+    if (Array.isArray(raw)) return { entries: raw.map(mapMemoryEntry) };
+    const entries = (raw.hits ?? [])
+      .map((h) => h.entry)
+      .filter((e): e is ServerMemoryEntry => Boolean(e))
+      .map(mapMemoryEntry);
+    return { entries };
+  },
+
+  createMemory: (
+    spaceId: string,
+    body: { category?: MemoryEntry["category"]; kind?: MemoryEntry["kind"]; content: string; pinned?: boolean; source_uri?: string; source_label?: string; tags?: string[] },
+  ) => {
+    const rawUri = body.source_uri?.trim() ?? "";
+    const isValidFdbUri = /^fdb:\/\/[^/]+\/[^/]+\/[^/]+/i.test(rawUri);
+    const isValidExternalUri = /^(mcp|https?|external):\/\/\S+/i.test(rawUri);
+    const hasValidUri = isValidFdbUri || isValidExternalUri;
+    const sourceUri = hasValidUri ? rawUri : `fdb://${spaceId}/manual/${Date.now()}`;
+    const sourceLabel =
+      body.source_label?.trim() ||
+      (!hasValidUri && rawUri && !rawUri.startsWith("fdb://") ? rawUri : t("common.manualEntry"));
+    return request<ServerMemoryEntry>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/ingest`,
+      {
+        kind: body.kind ?? mapCategoryToMemoryKind(body.category),
+        content: body.content,
+        source_uri: sourceUri,
+        source_label: sourceLabel,
+        tags: body.tags ?? (body.pinned ? ["pinned"] : []),
+      },
+    ).then(mapMemoryEntry);
+  },
+
+  updateMemory: (
+    spaceId: string,
+    entryId: string,
+    body: Partial<Pick<MemoryEntry, "content" | "category" | "kind" | "pinned" | "tags">>,
+  ) => {
+    let nextTags = body.tags !== undefined ? [...body.tags] : undefined;
+    if (body.pinned !== undefined) {
+      const base = (nextTags ?? []).filter((tag) => tag !== "pinned");
+      nextTags = body.pinned ? [...base, "pinned"] : base;
+    }
+    return request<ServerMemoryEntry>(
+      "PATCH",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
+      {
+        ...(body.content !== undefined ? { content: body.content } : {}),
+        ...(body.kind !== undefined || body.category !== undefined
+          ? { kind: body.kind ?? mapCategoryToMemoryKind(body.category) }
+          : {}),
+        ...(body.pinned !== undefined ? { pinned: body.pinned } : {}),
+        ...(nextTags !== undefined ? { tags: nextTags } : {}),
+      },
+    ).then(mapMemoryEntry);
+  },
+
+  deleteMemory: (spaceId: string, entryId: string) =>
+    request<void>(
+      "DELETE",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
+    ),
+
+  /* ── Conversations, Bots, Approvals & Plugins ─────────────────────── */
+  listConversations: async (spaceId: string): Promise<{ conversations: ConversationItem[] }> => {
+    const raw = await request<Record<string, unknown>[] | { conversations: ConversationItem[] }>(
+      "GET",
+      `/api/v1/conversations?space_id=${encodeURIComponent(spaceId)}`,
+    );
+    if (!Array.isArray(raw)) return { conversations: raw.conversations ?? [] };
+    return {
+      conversations: raw.map((c) => ({
+        id: String(c.id ?? ""),
+        space_id: String(c.space_id ?? spaceId),
+        title: String(c.title ?? t("common.unnamedConversation")),
+        bot_id: (c.bot_id as string | null) ?? null,
+        unread: Boolean(c.unread),
+        needs_approval: Number(c.pending_approval_count ?? 0) > 0,
+        failed: Boolean(c.failed),
+        updated_at: String(c.last_message_at ?? c.updated_at ?? c.created_at ?? ""),
+      })),
+    };
+  },
+
+  createConversation: (spaceId: string, body: { title?: string; bot_id?: string | null }) =>
+    request<ConversationItem>("POST", "/api/v1/conversations", { space_id: spaceId, ...body }),
+
+  updateConversation: (conversationId: string, body: { title?: string }) =>
+    request<ConversationItem>("PATCH", `/api/v1/conversations/${encodeURIComponent(conversationId)}`, body),
+
+  deleteConversation: (conversationId: string) =>
+    request<void>("DELETE", `/api/v1/conversations/${encodeURIComponent(conversationId)}`),
+
+  listMessages: async (conversationId: string): Promise<{ messages: ChatMessage[] }> => {
+    const raw = await request<Record<string, unknown>[] | { messages: ChatMessage[] }>(
+      "GET",
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
+    );
+    if (!Array.isArray(raw)) return { messages: raw.messages ?? [] };
+    return {
+      messages: raw.map((m) => ({
+        id: String(m.id ?? ""),
+        conversation_id: String(m.conversation_id ?? conversationId),
+        role: (m.role as ChatMessage["role"]) ?? "assistant",
+        content: String(m.content ?? ""),
+        bot_name: m.author_name ? String(m.author_name) : undefined,
+        created_at: String(m.created_at ?? ""),
+      })),
+    };
+  },
+
+  stopConversation: (conversationId: string) =>
+    request<void>("POST", `/api/v1/conversations/${encodeURIComponent(conversationId)}/stop`),
+
+  listBots: async (spaceId: string): Promise<{ bots: BotItem[] }> => {
+    const raw = await request<BotItem[] | { bots: BotItem[] }>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots`,
+    );
+    return { bots: Array.isArray(raw) ? raw : raw.bots ?? [] };
+  },
+
+  listApprovals: async (spaceId: string): Promise<{ approvals: ApprovalItem[] }> => {
+    const raw = await request<Record<string, unknown>[] | { approvals: ApprovalItem[] }>(
+      "GET",
+      `/api/v1/approvals?space_id=${encodeURIComponent(spaceId)}`,
+    );
+    if (!Array.isArray(raw)) return { approvals: raw.approvals ?? [] };
+    return {
+      approvals: raw.map((a) => ({
+        id: String(a.id ?? ""),
+        conversation_id: a.conversation_id ? String(a.conversation_id) : undefined,
+        title: String(a.title ?? a.action_kind ?? t("common.actionApproval")),
+        tool_name: String(a.action_kind ?? a.tool_name ?? ""),
+        payload_preview:
+          typeof a.summary === "string" && a.summary
+            ? a.summary
+            : JSON.stringify(a.payload_json ?? {}),
+        risk_level: (a.risk_level as ApprovalItem["risk_level"]) ?? "medium",
+        status: (a.status as ApprovalItem["status"]) ?? "pending",
+        created_at: String(a.created_at ?? ""),
+      })),
+    };
+  },
+
+  decideApproval: (approvalId: string, decision: "approved" | "rejected", note?: string) =>
+    request<ApprovalItem>("POST", `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+      decision,
+      note,
+    }),
+
+  listPlugins: async (spaceId?: string): Promise<{ plugins: PluginItem[] }> => {
+    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<PluginItem[] | { plugins?: PluginItem[]; items?: PluginItem[] }>(
+      "GET",
+      `/api/v1/plugins${q}`,
+    );
+    if (Array.isArray(raw)) return { plugins: raw };
+    return { plugins: raw.plugins ?? raw.items ?? [] };
+  },
+
+  togglePlugin: (pluginId: string, enabled: boolean, spaceId?: string) =>
+    request<PluginItem>("PATCH", "/api/v1/plugins", {
+      plugin_id: pluginId,
+      enabled,
+      ...(spaceId ? { space_id: spaceId } : {}),
+    }),
+
+  getExtensionCatalog: async (spaceId?: string): Promise<UnifiedExtensionCatalogResponse> => {
+    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<{
+      items?: UnifiedExtensionEntry[];
+      entries?: UnifiedExtensionEntry[];
+      admin_visible_g3_included?: boolean;
+    }>("GET", `/api/v1/extensions/catalog${q}`);
+    return {
+      entries: Array.isArray(raw.entries)
+        ? raw.entries
+        : Array.isArray(raw.items)
+          ? raw.items
+          : [],
+      admin_visible_g3_included: raw.admin_visible_g3_included,
+    };
+  },
+
+  /* ── Streaming Chat Turn SSE ──────────────────────────────────────── */
+  async streamChat(
+    conversationId: string,
+    payload: { content: string; bot_id?: string | null; mentions?: string[] },
+    onEvent: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const origin = getApiOrigin();
+    const token = clientConfig.getToken();
+    const res = await fetch(`${origin}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`, {
+      method: "POST",
+      headers: {
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      throw new ApiError(res.status, `Stream failed (HTTP ${res.status})`);
+    }
+    await consumeSse(
+      res,
+      (eventType, data) => {
+        try {
+          const parsed = JSON.parse(data) as Record<string, unknown>;
+          onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
+        } catch {
+          // ignore malformed keepalive frame
+        }
+      },
+      signal,
+    );
+  },
+
+  /* ── System Event Stream SSE (backoff 1s→2s→5s→10s) ───────────────── */
+  subscribeSystemEvents(
+    spaceId: string,
+    onEvent: (ev: SystemEvent) => void,
+    onResync?: () => void,
+  ): () => void {
+    let closed = false;
+    let sinceRev = 0;
+    let attempt = 0;
+    let controller: AbortController | null = null;
+    const delays = [1000, 2000, 5000, 10000];
+
+    const loop = async () => {
+      while (!closed) {
+        controller = new AbortController();
+        try {
+          const origin = getApiOrigin();
+          const token = clientConfig.getToken();
+          const url = `${origin}/api/v1/events/stream?since=${sinceRev}&space_id=${encodeURIComponent(spaceId)}`;
+          const res = await fetch(url, {
+            method: "GET",
+            headers: {
+              Accept: "text/event-stream",
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            signal: controller.signal,
+          });
+          if (res.status === 401) {
+            clientConfig.onUnauthorized?.();
+            return;
+          }
+          if (res.ok) {
+            attempt = 0;
+            await consumeSse(
+              res,
+              (eventType, data, id) => {
+                if (id) {
+                  const parsedRev = Number(id);
+                  if (Number.isFinite(parsedRev) && parsedRev > sinceRev) sinceRev = parsedRev;
+                }
+                try {
+                  const parsed = JSON.parse(data) as SystemEvent;
+                  if (typeof parsed.rev === "number" && parsed.rev > sinceRev) sinceRev = parsed.rev;
+                  if (parsed.type === "resync_required") {
+                    onResync?.();
+                  } else {
+                    onEvent({ ...parsed, type: parsed.type ?? (eventType as SystemEvent["type"]) });
+                  }
+                } catch {
+                  // ignore heartbeat
+                }
+              },
+              controller.signal,
+            );
+          }
+        } catch {
+          // retry with backoff unless closed
+        }
+        if (closed) break;
+        const delay = delays[Math.min(attempt, delays.length - 1)];
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    };
+
+    void loop();
+    return () => {
+      closed = true;
+      controller?.abort();
+    };
+  },
+};

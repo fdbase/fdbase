@@ -1,0 +1,593 @@
+/**
+ * PluginDetailView — Full Plugin Marketplace detail page for any built-in Core module,
+ * official Registry extension/template/theme, dynamic MCP/Skill, or local CLI Harness.
+ */
+import { Clipboard, type JSX, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { t } from "../../lib/i18n";
+import { formatPackageBytes, type PluginMarketGroup, type StorePluginItem } from "../../lib/pluginCatalog";
+import { pushToast } from "../../lib/store";
+import { PluginIcon, ToneBadge, ToneButton, ToneIcon } from "../../ui";
+import { AGENT_MOTION, G2 } from "../agent/motionPresets";
+
+export interface PluginDetailViewProps {
+  item: StorePluginItem;
+  allItems: StorePluginItem[];
+  onBack: () => void;
+  onSelectPlugin: (item: StorePluginItem) => void;
+  onToggle?: (item: StorePluginItem, enabled: boolean) => void;
+  onOpenRoute?: (item: StorePluginItem) => void;
+}
+
+function marketGroupLabel(group: PluginMarketGroup): string {
+  switch (group) {
+    case "apps":
+      return t("settings.plugins.group.apps");
+    case "docs_data":
+      return t("settings.plugins.group.docsData");
+    case "dev_auto":
+      return t("settings.plugins.group.devAuto");
+    case "templates_themes":
+      return t("settings.plugins.group.templatesThemes");
+  }
+}
+
+export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
+  const copied = signal(false);
+
+  const copyCommand = async (cmd: string) => {
+    try {
+      await Clipboard.write({ text: cmd });
+    } catch {
+      // headless / unsupported clipboard fallback
+    }
+    copied.set(true);
+    pushToast({
+      title: t("settings.plugins.toast.copied"),
+      severity: "success",
+    });
+    setTimeout(() => copied.set(false), 1800);
+  };
+
+  const relatedItems = (): StorePluginItem[] => {
+    const slugs = props.item.relatedSlugs ?? [];
+    if (slugs.length === 0) return [];
+    const resolved: StorePluginItem[] = [];
+    for (const s of slugs) {
+      const hit = props.allItems.find(
+        (candidate) =>
+          (candidate.slug === s || candidate.id === s) && candidate.id !== props.item.id,
+      );
+      if (hit) resolved.push(hit);
+    }
+    return resolved.slice(0, 3);
+  };
+
+  const canOpenWorkspace = () => Boolean(props.item.enabled && props.item.openRoute);
+
+  return (
+    <View testID="plugin-detail-view" class="gap-6 pb-8">
+      {/* Top Breadcrumb Bar */}
+      <View class="flex-row items-center justify-between">
+        <View class="flex-row items-center gap-2">
+          <Button
+            testID="plugin-detail-back"
+            accessibilityLabel={t("settings.plugins.action.backToStore")}
+            style={AGENT_MOTION.hover}
+            onPress={() => props.onBack()}
+            class="flex-row items-center gap-1.5 px-2.5 h-8 rounded-[8px] bg-tint-field hover:bg-tint-strong"
+          >
+            <ToneIcon name="chevron-left" size={14} class="tint-foreground" />
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.plugins.action.backToStore")}
+            </Text>
+          </Button>
+          <Text class="text-xs text-ink-tertiary">/</Text>
+          <Text class="text-xs text-ink-secondary">{marketGroupLabel(props.item.marketGroup)}</Text>
+        </View>
+      </View>
+
+      {/* Hero Header */}
+      <View class="flex-row items-start justify-between gap-5">
+        <View class="flex-1 min-w-0 flex-row items-start gap-4">
+          <PluginIcon
+            id={props.item.id}
+            slug={props.item.slug}
+            moduleId={props.item.moduleId}
+            iconKey={props.item.iconKey}
+            category={props.item.kind}
+            size="lg"
+          />
+          <View class="flex-1 min-w-0 gap-1">
+            <View class="flex-row items-center gap-2 flex-wrap">
+              <Text testID="plugin-detail-title" class="text-2xl font-semibold text-foreground">
+                {props.item.title}
+              </Text>
+              <If when={props.item.status === "connected"}>
+                <ToneBadge label={t("settings.plugins.status.connected")} tone="success" />
+              </If>
+            </View>
+            <Text class="text-sm text-ink-secondary">{props.item.tagline}</Text>
+            <Text testID="plugin-detail-developer" class="text-xs text-ink-tertiary pt-0.5">
+              {(() => {
+                const dev = props.item.developer;
+                const origin = props.item.originLabel ?? "";
+                const suffix = origin.startsWith(`${dev} · `)
+                  ? origin.slice(dev.length + 3)
+                  : origin === dev
+                    ? ""
+                    : origin;
+                const base = t("settings.plugins.detail.developerLine", { developer: dev });
+                return suffix ? `${base} · ${suffix}` : base;
+              })()}
+            </Text>
+          </View>
+        </View>
+
+        {/* Right Action CTAs */}
+        <View class="shrink-0 flex-row items-center gap-2 pt-1">
+          <If when={canOpenWorkspace()}>
+            <ToneButton
+              variant="primary"
+              testID="plugin-detail-open-btn"
+              label={t("common.open")}
+              onPress={() => props.onOpenRoute?.(props.item)}
+            />
+          </If>
+
+          <If when={props.item.toggleable}>
+            <ToneButton
+              variant={canOpenWorkspace() ? "secondary" : props.item.enabled ? "secondary" : "primary"}
+              testID="plugin-detail-toggle-btn"
+              label={
+                props.item.enabled
+                  ? t("settings.plugins.action.disable")
+                  : t("settings.plugins.action.enable")
+              }
+              onPress={() => props.onToggle?.(props.item, !props.item.enabled)}
+            />
+          </If>
+
+          <If when={!props.item.toggleable && !canOpenWorkspace() && Boolean(props.item.installCommand)}>
+            <ToneButton
+              variant="primary"
+              testID="plugin-detail-copy-btn"
+              label={
+                copied()
+                  ? t("settings.plugins.action.copied")
+                  : props.item.kind === "harness"
+                    ? t("settings.plugins.action.copyCommand")
+                    : t("settings.plugins.action.copyInstall")
+              }
+              onPress={() => void copyCommand(props.item.installCommand!)}
+            />
+          </If>
+        </View>
+      </View>
+
+      {/* 4-Column Specs Strip: Developer / Version / Runtime / Security */}
+      <View
+        style={G2}
+        class="rounded-[14px] bg-surface border border-border flex-row overflow-hidden"
+      >
+        <View class="flex-1 px-4 py-3 border-r border-border gap-1">
+          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specDeveloper")}</Text>
+          <Text testID="plugin-detail-spec-developer" class="text-sm font-medium text-foreground truncate">
+            {props.item.developer}
+          </Text>
+        </View>
+        <View class="flex-1 px-4 py-3 border-r border-border gap-1">
+          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specVersion")}</Text>
+          <Text class="text-sm font-medium text-foreground tabular-nums truncate">
+            {props.item.version}
+          </Text>
+        </View>
+        <View class="flex-1 px-4 py-3 border-r border-border gap-1">
+          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specRuntime")}</Text>
+          <Text class="text-sm font-medium text-foreground truncate">
+            {props.item.runtimeLabel}
+          </Text>
+        </View>
+        <View class="flex-1 px-4 py-3 gap-1">
+          <Text class="text-xs text-ink-tertiary">{t("settings.plugins.detail.specSecurity")}</Text>
+          <Text class="text-sm font-medium text-foreground truncate">
+            {props.item.securityLabel}
+          </Text>
+        </View>
+      </View>
+
+      {/* Overview */}
+      <View class="gap-2">
+        <Text class="text-base font-semibold text-foreground">
+          {t("settings.plugins.detail.overview")}
+        </Text>
+        <Text class="text-sm text-ink-secondary leading-relaxed">{props.item.summary}</Text>
+      </View>
+
+      {/* Core Module: Highlights, Capabilities & Space Scope */}
+      <If when={props.item.kind === "core"}>
+        <View class="gap-5">
+          <If when={Boolean(props.item.highlights && props.item.highlights.length > 0)}>
+            <View class="gap-2.5">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.plugins.detail.highlights")}
+              </Text>
+              <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2.5">
+                <Each of={props.item.highlights ?? []} key={(h) => h}>
+                  {(bullet) => (
+                    <View class="flex-row items-start gap-2.5">
+                      <View class="pt-0.5">
+                        <ToneIcon name="check" size={14} class="tint-ink-secondary" />
+                      </View>
+                      <Text class="flex-1 text-sm text-foreground">{bullet()}</Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+
+          <If
+            when={Boolean(
+              (props.item.capabilities && props.item.capabilities.length > 0) ||
+                (props.item.uiSlots && props.item.uiSlots.length > 0),
+            )}
+          >
+            <View class="gap-2.5">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.plugins.detail.slotsAndCaps")}
+              </Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Each of={props.item.capabilities ?? []} key={(c) => `cap:${c}`}>
+                  {(cap) => <ToneBadge label={cap()} tone="neutral" />}
+                </Each>
+                <Each of={props.item.uiSlots ?? []} key={(s) => `slot:${s}`}>
+                  {(slot) => <ToneBadge label={slot()} tone="accent" />}
+                </Each>
+              </View>
+            </View>
+          </If>
+
+          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-1.5">
+            <Text class="text-xs font-medium text-foreground">
+              {t("settings.plugins.detail.supplyChain")}
+            </Text>
+            <If when={Boolean(props.item.securityNote)}>
+              <Text class="text-xs text-ink-secondary">{props.item.securityNote}</Text>
+            </If>
+            <Text class="text-xs text-ink-tertiary">
+              {t("settings.plugins.detail.spaceScopeNote")}
+            </Text>
+          </View>
+        </View>
+      </If>
+
+      {/* Sidecar Extension: Exposed Tools, Resources/Scopes, Vault Secrets */}
+      <If when={props.item.kind === "plugin"}>
+        <View class="gap-5">
+          <If when={Boolean(props.item.tools && props.item.tools.length > 0)}>
+            <View testID="plugin-detail-tools" class="gap-2.5">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.plugins.detail.tools")}
+              </Text>
+              <View
+                style={G2}
+                class="rounded-[14px] bg-surface border border-border overflow-hidden"
+              >
+                <Each of={props.item.tools ?? []} key={(tool) => tool.name}>
+                  {(tool, idx) => (
+                    <View
+                      class={`px-4 py-3 gap-1 ${idx() < (props.item.tools?.length ?? 0) - 1 ? "border-b border-border" : ""}`}
+                    >
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="text-sm font-mono font-medium text-foreground">
+                          {tool().name}
+                        </Text>
+                        <ToneBadge
+                          label={
+                            tool().risk === "write_requires_approval"
+                              ? t("settings.plugins.detail.riskApproval")
+                              : t("settings.plugins.detail.riskReadOnly")
+                          }
+                          tone={tool().risk === "write_requires_approval" ? "warning" : "neutral"}
+                        />
+                      </View>
+                      <Text class="text-xs text-ink-secondary">{tool().description}</Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+
+          <If
+            when={Boolean(
+              props.item.resourceEnvelope ||
+                (props.item.scopes && props.item.scopes.length > 0) ||
+                (props.item.publicRoutes && props.item.publicRoutes.length > 0),
+            )}
+          >
+            <View class="gap-2.5">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.plugins.detail.runtimeAndScopes")}
+              </Text>
+              <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2.5">
+                <If when={Boolean(props.item.resourceEnvelope)}>
+                  <View class="flex-row items-center justify-between gap-4">
+                    <Text class="text-xs text-ink-tertiary">
+                      {t("settings.plugins.detail.resourceEnvelope")}
+                    </Text>
+                    <Text class="text-xs font-mono text-foreground tabular-nums">
+                      {props.item.resourceEnvelope}
+                    </Text>
+                  </View>
+                </If>
+                <If when={Boolean(props.item.scopes && props.item.scopes.length > 0)}>
+                  <View class="flex-row items-center justify-between gap-4">
+                    <Text class="text-xs text-ink-tertiary">
+                      {t("settings.plugins.detail.scopes")}
+                    </Text>
+                    <Text class="text-xs font-mono text-foreground">
+                      {(props.item.scopes ?? []).join(", ")}
+                    </Text>
+                  </View>
+                </If>
+                <If when={Boolean(props.item.publicRoutes && props.item.publicRoutes.length > 0)}>
+                  <View class="flex-row items-center justify-between gap-4">
+                    <Text class="text-xs text-ink-tertiary">
+                      {t("settings.plugins.detail.publicRoutes")}
+                    </Text>
+                    <Text class="text-xs font-mono text-foreground">
+                      {(props.item.publicRoutes ?? []).join(", ")}
+                    </Text>
+                  </View>
+                </If>
+              </View>
+            </View>
+          </If>
+
+          <View class="gap-2.5">
+            <Text class="text-base font-semibold text-foreground">
+              {t("settings.plugins.detail.vaultSecrets")}
+            </Text>
+            <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2">
+              <If
+                when={Boolean(props.item.vaultSecrets && props.item.vaultSecrets.length > 0)}
+                else={
+                  <Text class="text-xs text-ink-secondary">
+                    {t("settings.plugins.detail.noVaultSecrets")}
+                  </Text>
+                }
+              >
+                <Each of={props.item.vaultSecrets ?? []} key={(s) => s.key}>
+                  {(sec) => (
+                    <View class="gap-0.5">
+                      <Text class="text-xs font-mono font-medium text-foreground">
+                        {sec().key} · {sec().label}
+                      </Text>
+                      <Text class="text-xs text-ink-secondary">{sec().description}</Text>
+                    </View>
+                  )}
+                </Each>
+              </If>
+            </View>
+          </View>
+        </View>
+      </If>
+
+      {/* Declarative Template: Included Data Models & L5 Guarantees */}
+      <If when={props.item.kind === "template"}>
+        <View class="gap-4">
+          <If when={Boolean(props.item.dataModels && props.item.dataModels.length > 0)}>
+            <View testID="plugin-detail-models" class="gap-2.5">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.plugins.detail.dataModels")}
+              </Text>
+              <View class="flex-row gap-3">
+                <Each of={props.item.dataModels ?? []} key={(m) => m.tableName}>
+                  {(model) => (
+                    <View
+                      style={G2}
+                      class="flex-1 min-w-0 rounded-[14px] bg-surface border border-border p-3.5 gap-1"
+                    >
+                      <Text class="text-sm font-semibold text-foreground truncate">
+                        {model().label}
+                      </Text>
+                      <Text class="text-xs font-mono text-ink-tertiary truncate">
+                        {model().tableName}
+                      </Text>
+                      <Text class="text-xs text-ink-secondary tabular-nums pt-1">
+                        {t("settings.plugins.detail.fieldCount", { count: model().fieldCount })}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+
+          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4">
+            <Text class="text-xs text-ink-secondary leading-relaxed">
+              {t("settings.plugins.detail.templateGuarantee")}
+            </Text>
+          </View>
+        </View>
+      </If>
+
+      {/* Tone Theme: 5-Color Visual Palette Strip */}
+      <If when={props.item.kind === "theme"}>
+        <View class="gap-4">
+          <If when={Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)}>
+            <View testID="plugin-detail-palette" class="gap-2.5">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.plugins.detail.palettePreview")}
+              </Text>
+              <View class="flex-row gap-2.5">
+                <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
+                  {(swatch) => (
+                    <View
+                      style={G2}
+                      class="flex-1 min-w-0 rounded-[12px] bg-surface border border-border overflow-hidden"
+                    >
+                      <View
+                        style={{ backgroundColor: swatch().hex, height: 48 }}
+                        class="w-full border-b border-border"
+                      />
+                      <View class="p-2.5 gap-0.5">
+                        <Text class="text-xs font-medium text-foreground truncate">
+                          {swatch().label}
+                        </Text>
+                        <Text class="text-xs font-mono text-ink-tertiary truncate">
+                          {swatch().token}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+
+          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4">
+            <Text class="text-xs text-ink-secondary leading-relaxed">
+              {t("settings.plugins.detail.themeGuarantee")}
+            </Text>
+          </View>
+        </View>
+      </If>
+
+      {/* Local CLI Harness Info */}
+      <If when={props.item.kind === "harness"}>
+        <View class="gap-3">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.detail.harnessInfo")}
+          </Text>
+          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2.5">
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">
+                {t("settings.plugins.detail.harnessCommand")}
+              </Text>
+              <Text class="text-xs font-mono text-foreground">{props.item.harnessCommand}</Text>
+            </View>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">
+                {t("settings.plugins.detail.harnessProtocol")}
+              </Text>
+              <Text class="text-xs font-mono text-foreground">
+                {props.item.harnessTier ?? "L1"} ACP
+              </Text>
+            </View>
+            <If when={Boolean(props.item.securityNote)}>
+              <Text class="text-xs text-ink-secondary pt-1">{props.item.securityNote}</Text>
+            </If>
+            <Text class="text-xs text-ink-tertiary">
+              {t("settings.plugins.detail.harnessUsage")}
+            </Text>
+          </View>
+        </View>
+      </If>
+
+      {/* Quick CLI Install Command Box */}
+      <If when={Boolean(props.item.installCommand) && props.item.kind !== "harness"}>
+        <View testID="plugin-detail-install-box" class="gap-2.5">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.detail.quickInstall")}
+          </Text>
+          <View
+            style={G2}
+            class="rounded-[12px] bg-surface border border-border px-4 py-3 flex-row items-center justify-between gap-3"
+          >
+            <Text class="flex-1 text-sm font-mono text-foreground">
+              {props.item.installCommand}
+            </Text>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              label={
+                copied()
+                  ? t("settings.plugins.action.copied")
+                  : t("settings.plugins.action.copyCommand")
+              }
+              onPress={() => void copyCommand(props.item.installCommand!)}
+            />
+          </View>
+        </View>
+      </If>
+
+      {/* Supply Chain Verification (for Official Registry entries) */}
+      <If when={Boolean(props.item.supplyChain)}>
+        <View class="gap-2.5">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.detail.supplyChain")}
+          </Text>
+          <View style={G2} class="rounded-[14px] bg-surface border border-border p-4 gap-2">
+            <If when={Boolean(props.item.securityNote)}>
+              <Text class="text-xs text-ink-secondary">{props.item.securityNote}</Text>
+            </If>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">
+                {t("settings.plugins.detail.signature")}
+              </Text>
+              <Text class="text-xs font-mono text-foreground">
+                {props.item.supplyChain!.signature}
+              </Text>
+            </View>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">
+                {t("settings.plugins.detail.packageSize")}
+              </Text>
+              <Text class="text-xs font-mono text-foreground tabular-nums">
+                {formatPackageBytes(props.item.supplyChain!.sizeBytes)}
+              </Text>
+            </View>
+            <View class="flex-row items-center justify-between gap-4">
+              <Text class="text-xs text-ink-tertiary">SHA-256</Text>
+              <Text class="text-xs font-mono text-ink-secondary truncate">
+                {props.item.supplyChain!.sha256.slice(0, 24)}…
+              </Text>
+            </View>
+          </View>
+        </View>
+      </If>
+
+      {/* Related Plugins */}
+      <If when={relatedItems().length > 0}>
+        <View class="gap-2.5">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.detail.related")}
+          </Text>
+          <View class="flex-row gap-3">
+            <Each of={relatedItems()} key={(r) => r.id}>
+              {(rel) => (
+                <Button
+                  testID={`plugin-related-${rel().slug}`}
+                  accessibilityLabel={rel().title}
+                  style={{ ...G2, ...AGENT_MOTION.hover }}
+                  onPress={() => props.onSelectPlugin(rel())}
+                  class="flex-1 min-w-0 rounded-[14px] bg-surface border border-border hover:bg-tint-field p-3 flex-row items-center gap-3"
+                >
+                  <PluginIcon
+                    id={rel().id}
+                    slug={rel().slug}
+                    moduleId={rel().moduleId}
+                    iconKey={rel().iconKey}
+                    category={rel().kind}
+                    size="sm"
+                  />
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-sm font-medium text-foreground truncate">
+                      {rel().title}
+                    </Text>
+                    <Text class="text-xs text-ink-tertiary truncate">
+                      {rel().runtimeLabel}
+                    </Text>
+                  </View>
+                </Button>
+              )}
+            </Each>
+          </View>
+        </View>
+      </If>
+    </View>
+  );
+}

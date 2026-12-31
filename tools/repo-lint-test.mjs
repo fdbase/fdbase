@@ -54,7 +54,7 @@ test('no-raw-hex rejects hex colors outside apps/web/src/styles/theme.css and sk
   assert.equal(okUrlFrag.length, 0);
 
   // Other apps and site have their own constitution checks
-  assert.equal(checkNoRawHex('apps/desktop/desktop/src/App.css', '.x { color: #123456; }').length, 0);
+  assert.equal(checkNoRawHex('apps/NSH/src/App.css', '.x { color: #123456; }').length, 0);
   assert.equal(checkNoRawHex('site/src/App.css', '.x { color: #123456; }').length, 0);
 });
 
@@ -404,7 +404,7 @@ test('no-repo-screenshots blocks stray screenshots and allows whitelisted asset 
     'site/public/screenshots/hub-ai-light.webp',
     'apps/ios/App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png',
     'apps/android/app/src/test/snapshots/images/feature_hub_light.png',
-    'apps/desktop/desktop/src/launcher/brand-hero-light.jpg',
+    'apps/NSH/assets/icon.png',
     'assets/banner.jpg',
     'server/crates/fdbase-core/src/lib.rs',
   ]) {

@@ -1,0 +1,706 @@
+//! In-process native `edge-audio` facade with PIPL compliance enforcement & spool management.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use edge_audio::capture::CaptureMode;
+use edge_audio::spool::{SaveSpooledAudioParams, SpooledAudioEntry};
+use edge_audio::{
+    AudioEngine, RecordingConsentMode, StartCaptureRequest, StopCaptureResult,
+    compliance_notice_text,
+};
+use edge_core::desktop_ops::{
+    attach_server_auth_and_origin, build_same_origin_http_client, is_same_server_origin,
+    lookup_server_bearer_async,
+};
+use edge_core::ipc::IpcAppState;
+
+/// Metadata captured when starting a recording session so `stop_capture` can persist the
+/// finalized audio file into `edge-audio`'s offline spool with full context.
+#[derive(Debug, Clone)]
+pub struct ActiveCaptureMeta {
+    pub server_id: String,
+    pub title: String,
+    pub space_slug: Option<String>,
+    pub capture_mode: CaptureMode,
+    pub consent_mode: RecordingConsentMode,
+}
+
+/// UI-friendly audio device entry matching `apps/NSH/src/lib/types.ts#AudioDevice`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NshAudioDevice {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub is_default: bool,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+/// Maps `edge-audio`'s raw device kind (`"input"` | `"system_loopback"`) to the desktop UI kind
+/// while preserving `"system_loopback"` instead of collapsing all devices to `"mic"`.
+pub fn normalize_device_kind(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "input" | "mic" => "mic".to_string(),
+        "system_loopback" | "system" | "loopback" => "system_loopback".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// UI-friendly audio status matching `apps/NSH/src/lib/types.ts#AudioStatus`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NshAudioStatus {
+    pub recording: bool,
+    pub active: bool,
+    pub mode: Option<CaptureMode>,
+    pub consent_mode: Option<String>,
+    pub enable_cross_meeting_voiceprint: bool,
+    pub duration_sec: u64,
+    pub spool_pending_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    pub tcc_permission_suspected: bool,
+}
+
+/// UI-friendly spool item matching `apps/NSH/src/lib/types.ts#AudioSpoolItem`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NshAudioSpoolItem {
+    pub id: String,
+    pub server_id: String,
+    pub title: String,
+    pub created_at: String,
+    pub size_bytes: u64,
+    pub status: &'static str,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NshAudioStartInput {
+    pub server_id: Option<String>,
+    pub title: Option<String>,
+    pub space_slug: Option<String>,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    pub mode: Option<String>,
+    pub capture_mode: Option<String>,
+    pub consent_mode: Option<String>,
+    #[serde(default)]
+    pub encode_flac: bool,
+    #[serde(default)]
+    pub enable_cross_meeting_voiceprint: bool,
+    pub target_process_bundle_id: Option<String>,
+}
+
+pub async fn list_devices(audio: Arc<AudioEngine>) -> Result<Vec<NshAudioDevice>, String> {
+    let raw = tokio::task::spawn_blocking(move || audio.list_devices())
+        .await
+        .map_err(|e| format!("audio device task failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(raw
+        .into_iter()
+        .map(|d| NshAudioDevice {
+            id: d.id,
+            name: d.name,
+            kind: normalize_device_kind(&d.kind),
+            is_default: d.is_default,
+            sample_rate: d.sample_rate,
+            channels: d.channels,
+        })
+        .collect())
+}
+
+pub async fn status(audio: &Arc<AudioEngine>, state: &Arc<IpcAppState>) -> NshAudioStatus {
+    status_for_server(audio, state, None).await
+}
+
+pub async fn status_for_server(
+    audio: &Arc<AudioEngine>,
+    state: &Arc<IpcAppState>,
+    preferred_server_id: Option<&str>,
+) -> NshAudioStatus {
+    let snap = audio.status().await;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let duration_sec = snap
+        .started_at_ms
+        .map(|s| now_ms.saturating_sub(s) / 1000)
+        .unwrap_or(0);
+    let active_sid = preferred_server_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| snap.server_id.clone())
+        .or_else(|| {
+            state
+                .servers
+                .try_read()
+                .ok()
+                .and_then(|s| s.first().map(|x| x.id.clone()))
+        })
+        .or_else(|| Some("local".to_string()));
+    let spool_pending_count = if let Some(sid) = active_sid {
+        let a = audio.clone();
+        tokio::task::spawn_blocking(move || a.spool().list(&sid).map(|v| v.len()).unwrap_or(0))
+            .await
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let consent_mode = snap.consent_mode.map(|c| match c {
+        RecordingConsentMode::ExplicitBanner => "explicit_banner".to_string(),
+        RecordingConsentMode::AnnouncedNotice => "announced".to_string(),
+        RecordingConsentMode::LocalPrivate => "local_private".to_string(),
+    });
+    NshAudioStatus {
+        recording: snap.active,
+        active: snap.active,
+        mode: snap.capture_mode,
+        consent_mode,
+        enable_cross_meeting_voiceprint: false,
+        duration_sec,
+        spool_pending_count,
+        session_id: snap.session_id,
+        server_id: snap.server_id,
+        tcc_permission_suspected: snap.tcc_permission_suspected,
+    }
+}
+
+pub async fn start_capture(
+    audio: &Arc<AudioEngine>,
+    state: &Arc<IpcAppState>,
+    meta_slot: &tokio::sync::Mutex<Option<ActiveCaptureMeta>>,
+    input: NshAudioStartInput,
+) -> Result<NshAudioStatus, (&'static str, String)> {
+    if input.enable_cross_meeting_voiceprint {
+        return Err((
+            "PERMISSION_DENIED",
+            "enableCrossMeetingVoiceprint is hard-locked to false (PIPL compliance redline)"
+                .to_string(),
+        ));
+    }
+
+    let consent_raw = input
+        .consent_mode
+        .as_deref()
+        .unwrap_or("explicit_banner")
+        .trim()
+        .to_ascii_lowercase();
+    let consent_mode = match consent_raw.as_str() {
+        "explicit_banner" => RecordingConsentMode::ExplicitBanner,
+        "announced" | "announced_notice" => RecordingConsentMode::AnnouncedNotice,
+        "local_private" => RecordingConsentMode::LocalPrivate,
+        other => {
+            return Err((
+                "INVALID_INPUT",
+                format!("unsupported PIPL consentMode '{other}'"),
+            ));
+        }
+    };
+
+    let mode_raw = input
+        .mode
+        .as_deref()
+        .or(input.capture_mode.as_deref())
+        .unwrap_or("mic")
+        .trim()
+        .to_ascii_lowercase();
+    let capture_mode = match mode_raw.as_str() {
+        "system_and_mic" | "systemandmic" | "dual" => CaptureMode::SystemAndMic,
+        _ => CaptureMode::Mic,
+    };
+
+    let server_id = match input.server_id.filter(|s| !s.trim().is_empty()) {
+        Some(sid) => sid,
+        None => state
+            .servers
+            .read()
+            .await
+            .first()
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| "local".to_string()),
+    };
+
+    let title = input
+        .title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Meeting Recording".to_string());
+    let space_slug = input.space_slug.clone();
+
+    let req = StartCaptureRequest {
+        server_id: server_id.clone(),
+        title: title.clone(),
+        space_slug: space_slug.clone(),
+        device_name: input.device_name.or(input.device_id),
+        capture_mode,
+        encode_flac: input.encode_flac,
+        consent_mode,
+        enable_cross_meeting_voiceprint: false,
+        target_process_bundle_id: input.target_process_bundle_id,
+        chunk_target_ms: None,
+        chunk_max_ms: None,
+    };
+
+    audio
+        .start_capture(req)
+        .await
+        .map_err(|e| ("AUDIO_UNAVAILABLE", e.to_string()))?;
+    *meta_slot.lock().await = Some(ActiveCaptureMeta {
+        server_id: server_id.clone(),
+        title,
+        space_slug,
+        capture_mode,
+        consent_mode,
+    });
+    Ok(status_for_server(audio, state, Some(&server_id)).await)
+}
+
+/// Persists a finalized [`StopCaptureResult`] into `edge-audio`'s offline disk spool so
+/// `audioSpoolList` / `audioSpoolRetry` / `audioSpoolDelete` work end-to-end.
+pub async fn persist_stop_result_to_spool(
+    audio: &Arc<AudioEngine>,
+    stop_res: &StopCaptureResult,
+    meta: &ActiveCaptureMeta,
+) -> Result<Option<SpooledAudioEntry>, (&'static str, String)> {
+    let (mime_type, audio_path) = match stop_res
+        .flac_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(flac) => ("audio/flac", flac.to_string()),
+        None => ("audio/wav", stop_res.wav_path.clone()),
+    };
+
+    if audio_path.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let bytes = tokio::fs::read(&audio_path).await.map_err(|e| {
+        (
+            "AUDIO_SPOOL_ERROR",
+            format!("failed reading finalized recording '{audio_path}': {e}"),
+        )
+    })?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+
+    let audio_ref = audio.clone();
+    let server_id = meta.server_id.clone();
+    let title = meta.title.clone();
+    let space_slug = meta.space_slug.clone();
+    let capture_mode = meta.capture_mode;
+    let channel_layout = stop_res.channel_layout;
+    let duration_ms = Some(stop_res.duration_ms);
+    let mime = mime_type.to_string();
+
+    let entry = tokio::task::spawn_blocking(move || {
+        audio_ref.spool().save_bytes_with_layout(
+            SaveSpooledAudioParams {
+                server_id: &server_id,
+                title: &title,
+                space_slug,
+                mime_type: &mime,
+                bytes: &bytes,
+                duration_ms,
+                capture_mode,
+            },
+            Some(channel_layout),
+        )
+    })
+    .await
+    .map_err(|e| ("AUDIO_SPOOL_ERROR", format!("spool save join failed: {e}")))?
+    .map_err(|e| ("AUDIO_SPOOL_ERROR", e.to_string()))?;
+
+    Ok(Some(entry))
+}
+
+pub async fn stop_capture(
+    audio: &Arc<AudioEngine>,
+    state: &Arc<IpcAppState>,
+    meta_slot: &tokio::sync::Mutex<Option<ActiveCaptureMeta>>,
+) -> Result<NshAudioStatus, (&'static str, String)> {
+    let pre_snap = audio.status().await;
+    let captured_meta = meta_slot.lock().await.take();
+    let stop_res = audio
+        .stop_capture()
+        .await
+        .map_err(|e| ("AUDIO_UNAVAILABLE", e.to_string()))?;
+
+    let fallback_server_id = pre_snap
+        .server_id
+        .clone()
+        .or_else(|| {
+            state
+                .servers
+                .try_read()
+                .ok()
+                .and_then(|s| s.first().map(|x| x.id.clone()))
+        })
+        .unwrap_or_else(|| "local".to_string());
+
+    let effective_meta = captured_meta.unwrap_or(ActiveCaptureMeta {
+        server_id: fallback_server_id,
+        title: "Meeting Recording".to_string(),
+        space_slug: None,
+        capture_mode: pre_snap.capture_mode.unwrap_or(CaptureMode::Mic),
+        consent_mode: stop_res.consent_mode,
+    });
+
+    persist_stop_result_to_spool(audio, &stop_res, &effective_meta).await?;
+    Ok(status_for_server(audio, state, Some(&effective_meta.server_id)).await)
+}
+
+pub async fn spool_list(
+    audio: Arc<AudioEngine>,
+    server_id: String,
+) -> Result<Vec<NshAudioSpoolItem>, String> {
+    let entries = tokio::task::spawn_blocking(move || audio.spool().list(&server_id))
+        .await
+        .map_err(|e| format!("spool list task failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(entries
+        .into_iter()
+        .map(|e| NshAudioSpoolItem {
+            id: e.id,
+            server_id: e.server_id,
+            title: e.title,
+            created_at: e.created_at,
+            size_bytes: e.size_bytes,
+            status: "pending",
+            error: None,
+        })
+        .collect())
+}
+
+pub async fn spool_delete(
+    audio: Arc<AudioEngine>,
+    server_id: String,
+    id: String,
+) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || audio.spool().delete(&server_id, &id))
+        .await
+        .map_err(|e| format!("spool delete task failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+/// Retries uploading a spooled meeting recording to the server's `workspace-meetings` plugin
+/// endpoint and deletes the local spool entry ONLY after server acceptance.
+pub async fn spool_retry(
+    audio: Arc<AudioEngine>,
+    state: Arc<IpcAppState>,
+    server_id: String,
+    id: String,
+) -> Result<(), (&'static str, String)> {
+    let server = {
+        let guard = state.servers.read().await;
+        guard
+            .iter()
+            .find(|s| s.id == server_id)
+            .cloned()
+            .ok_or_else(|| {
+                (
+                    "SERVER_NOT_FOUND",
+                    format!("server '{server_id}' not found"),
+                )
+            })?
+    };
+
+    let audio_for_path = audio.clone();
+    let sid_clone = server_id.clone();
+    let id_clone = id.clone();
+    let (entry, audio_path) = tokio::task::spawn_blocking(move || {
+        audio_for_path
+            .spool()
+            .resolve_audio_path(&sid_clone, &id_clone)
+    })
+    .await
+    .map_err(|e| ("UPLOAD_FAILED", format!("spool resolve join failed: {e}")))?
+    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+
+    let bearer = lookup_server_bearer_async(&state.credentials, &server.id).await;
+    let client = build_same_origin_http_client(
+        &server.url,
+        server.pinned_cert_spki_sha256.as_deref(),
+        std::time::Duration::from_secs(120),
+    )
+    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+
+    let slug = entry
+        .space_slug
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let base = server.url.trim_end_matches('/');
+    let create_url = format!("{base}/api/v1/ext/routes/workspace-meetings/meetings");
+    let create_resp = attach_server_auth_and_origin(
+        client
+            .post(&create_url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&serde_json::json!({
+                "space_slug": slug,
+                "title": entry.title,
+                "source": "desktop_mic",
+                "consent_ack": true,
+                "consent_mode": entry
+                    .consent_mode
+                    .unwrap_or(RecordingConsentMode::ExplicitBanner)
+                    .as_str(),
+                "enable_cross_meeting_voiceprint": false,
+                "audio_filename": entry.filename,
+                "audio_mime_type": entry.mime_type,
+                "audio_size_bytes": entry.size_bytes,
+            })),
+        &server.url,
+        bearer.as_deref(),
+        None,
+        true,
+    )
+    .send()
+    .await
+    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+
+    if !is_same_server_origin(create_resp.url().as_str(), &server.url) {
+        return Err((
+            "ORIGIN_MISMATCH",
+            "redirect escaped server origin".to_string(),
+        ));
+    }
+    if create_resp.status().as_u16() == 404 {
+        return Err((
+            "PLUGIN_NOT_INSTALLED",
+            "workspace-meetings plugin not installed on target server".to_string(),
+        ));
+    }
+    if !create_resp.status().is_success() {
+        return Err((
+            "UPLOAD_FAILED",
+            format!("HTTP {}", create_resp.status().as_u16()),
+        ));
+    }
+
+    let created: serde_json::Value = create_resp
+        .json()
+        .await
+        .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+    let meeting_id = created
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            (
+                "UPLOAD_FAILED",
+                "missing meeting id in server response".to_string(),
+            )
+        })?
+        .to_string();
+
+    let encoded_mid: String = url::form_urlencoded::byte_serialize(meeting_id.as_bytes()).collect();
+    let rel_path = format!("meetings/{meeting_id}/{}", entry.filename);
+    let ticket_url =
+        format!("{base}/api/v1/ext/routes/workspace-meetings/meetings/{encoded_mid}/audio/ticket");
+    let ticket_resp = attach_server_auth_and_origin(
+        client
+            .post(&ticket_url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&serde_json::json!({
+                "operation": "audio_upload",
+                "rel_path": rel_path,
+                "mime_type": entry.mime_type,
+            })),
+        &server.url,
+        bearer.as_deref(),
+        None,
+        true,
+    )
+    .send()
+    .await
+    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+
+    if !ticket_resp.status().is_success() {
+        return Err((
+            "UPLOAD_FAILED",
+            format!("ticket HTTP {}", ticket_resp.status().as_u16()),
+        ));
+    }
+    let ticket_json: serde_json::Value = ticket_resp
+        .json()
+        .await
+        .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+    let stream_path = ticket_json
+        .get("stream_url")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .or_else(|| {
+            ticket_json.get("ticket").and_then(|v| v.as_str()).map(|t| {
+                let enc: String = url::form_urlencoded::byte_serialize(t.as_bytes()).collect();
+                format!("/api/v1/ext/vfs-stream/{enc}")
+            })
+        })
+        .ok_or_else(|| {
+            (
+                "UPLOAD_FAILED",
+                "missing stream_url in audio upload ticket".to_string(),
+            )
+        })?;
+
+    let upload_url = if stream_path.starts_with("http://") || stream_path.starts_with("https://") {
+        stream_path
+    } else {
+        format!("{base}/{}", stream_path.trim_start_matches('/'))
+    };
+    if !is_same_server_origin(&upload_url, &server.url) {
+        return Err((
+            "ORIGIN_MISMATCH",
+            "upload URL escaped server origin".to_string(),
+        ));
+    }
+
+    let bytes = tokio::fs::read(&audio_path).await.map_err(|e| {
+        (
+            "UPLOAD_FAILED",
+            format!("failed to read spooled audio: {e}"),
+        )
+    })?;
+    let put_resp = attach_server_auth_and_origin(
+        client
+            .put(&upload_url)
+            .header(reqwest::header::CONTENT_TYPE, &entry.mime_type)
+            .body(bytes),
+        &server.url,
+        bearer.as_deref(),
+        None,
+        true,
+    )
+    .send()
+    .await
+    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+    if !put_resp.status().is_success() {
+        return Err((
+            "UPLOAD_FAILED",
+            format!("stream upload HTTP {}", put_resp.status().as_u16()),
+        ));
+    }
+
+    let transcribe_url =
+        format!("{base}/api/v1/ext/routes/workspace-meetings/meetings/{encoded_mid}/transcribe");
+    let tx_resp = attach_server_auth_and_origin(
+        client
+            .post(&transcribe_url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&serde_json::json!({
+                "audio_rel_path": rel_path,
+                "enable_cross_meeting_voiceprint": false,
+            })),
+        &server.url,
+        bearer.as_deref(),
+        None,
+        true,
+    )
+    .send()
+    .await
+    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
+    if !tx_resp.status().is_success() {
+        return Err((
+            "UPLOAD_FAILED",
+            format!("transcribe HTTP {}", tx_resp.status().as_u16()),
+        ));
+    }
+
+    let _ = spool_delete(audio, server_id, id).await;
+    Ok(())
+}
+
+/// Returns the PIPL-compliant meeting recording notice in Chinese or English.
+pub fn pipl_notice(locale: &str) -> &'static str {
+    compliance_notice_text(locale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edge_audio::AudioChannelLayout;
+    use tempfile::tempdir;
+
+    #[test]
+    fn normalize_device_kind_preserves_system_loopback_and_mic() {
+        assert_eq!(normalize_device_kind("input"), "mic");
+        assert_eq!(normalize_device_kind("mic"), "mic");
+        assert_eq!(normalize_device_kind(""), "mic");
+        assert_eq!(normalize_device_kind("system_loopback"), "system_loopback");
+        assert_eq!(normalize_device_kind("SYSTEM_LOOPBACK"), "system_loopback");
+        assert_eq!(normalize_device_kind("dual"), "dual");
+    }
+
+    #[tokio::test]
+    async fn persist_stop_result_to_spool_saves_lists_and_deletes() {
+        let dir = tempdir().expect("tempdir");
+        let rec_dir = dir.path().join("recordings");
+        let engine = AudioEngine::new(&rec_dir).expect("audio engine");
+
+        let wav_path = rec_dir.join("cap-test-session.wav");
+        let wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x01\x00\x02\x00";
+        std::fs::write(&wav_path, wav_bytes).expect("write wav");
+
+        let stop_res = StopCaptureResult {
+            session_id: "cap-test-session".to_string(),
+            wav_path: wav_path.to_string_lossy().to_string(),
+            flac_path: None,
+            channel_layout: AudioChannelLayout::DualTrackLr,
+            consent_mode: RecordingConsentMode::ExplicitBanner,
+            enable_cross_meeting_voiceprint: false,
+            segments: Vec::new(),
+            duration_ms: 4_200,
+            size_bytes: wav_bytes.len() as u64,
+            tcc_permission_suspected: false,
+        };
+        let meta = ActiveCaptureMeta {
+            server_id: "local".to_string(),
+            title: "Weekly Design Sync".to_string(),
+            space_slug: Some("eng".to_string()),
+            capture_mode: CaptureMode::SystemAndMic,
+            consent_mode: RecordingConsentMode::ExplicitBanner,
+        };
+
+        let saved = persist_stop_result_to_spool(&engine, &stop_res, &meta)
+            .await
+            .expect("persist to spool")
+            .expect("spooled entry");
+        assert_eq!(saved.server_id, "local");
+        assert_eq!(saved.title, "Weekly Design Sync");
+        assert_eq!(saved.size_bytes, wav_bytes.len() as u64);
+        assert!(!saved.enable_cross_meeting_voiceprint);
+
+        let listed = spool_list(engine.clone(), "local".to_string())
+            .await
+            .expect("spool list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, saved.id);
+        assert_eq!(listed[0].title, "Weekly Design Sync");
+        assert_eq!(listed[0].size_bytes, wav_bytes.len() as u64);
+        assert_eq!(listed[0].status, "pending");
+
+        let deleted = spool_delete(engine.clone(), "local".to_string(), saved.id)
+            .await
+            .expect("spool delete");
+        assert!(deleted);
+
+        let after_del = spool_list(engine, "local".to_string())
+            .await
+            .expect("spool list after delete");
+        assert!(after_del.is_empty());
+    }
+}

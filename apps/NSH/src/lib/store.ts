@@ -1,0 +1,1171 @@
+/**
+ * Centralized reactive app state for FDBase NSH Desktop.
+ * - Auto-boots bundled local `fdbase local` + PG17 on launch and binds its dynamic loopback URL.
+ * - Persists non-secret UI preferences (`route`, `space`, `appearance`, `sidebar`) via NSH `Storage`.
+ * - Subscribes to both zero-IPC `fdbase-native` EdgeEvents and `/api/v1/events/stream` SSE.
+ */
+import { batch, computed, setColorScheme, signal, Storage } from "nsh";
+import { ToastManager } from "nsh/base";
+import { animateLayout } from "../ui/motion";
+import { apiClient, configureApiClient } from "./api";
+import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
+import { nativeBridge } from "./native";
+import type {
+  AppearanceMode,
+  BootState,
+  ComputeNodeStatus,
+  DesktopPrefs,
+  EdgeEventEnvelope,
+  LocalServerStatus,
+  NotificationDot,
+  NotificationItem,
+  RouteParams,
+  ServerProfile,
+  SidebarMode,
+  SpaceItem,
+  ToastRecord,
+  UserProfile,
+  WorkbenchRoute,
+} from "./types";
+
+interface HistoryEntry {
+  route: WorkbenchRoute;
+  params: RouteParams;
+}
+
+export interface PendingPairLink {
+  origin: string;
+  code?: string | null;
+  fingerprint?: string | null;
+}
+
+const PREF_APPEARANCE = "fdbase.pref.appearance";
+const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
+const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";
+const PREF_SPACE = "fdbase.pref.activeSpaceId";
+const PREF_ROUTE = "fdbase.pref.activeRoute";
+
+const VALID_ROUTES = new Set<WorkbenchRoute>([
+  "home",
+  "pages",
+  "tables",
+  "files",
+  "memory",
+  "agent",
+  "plugins",
+  "settings",
+]);
+
+const DEFAULT_LOCAL_SERVER_NAMES = new Set(["", "我的本机", "Local Machine", "This Mac"]);
+const DEFAULT_PERSONAL_SPACE_NAMES = new Set(["", "个人空间", "Personal Space"]);
+
+function localizeServer(s: ServerProfile): ServerProfile {
+  if (s.id === "local" && DEFAULT_LOCAL_SERVER_NAMES.has(s.name)) {
+    return { ...s, name: t("common.localMachine") };
+  }
+  return s;
+}
+
+function localizeSpace(sp: SpaceItem): SpaceItem {
+  if (sp.id === "default" && DEFAULT_PERSONAL_SPACE_NAMES.has(sp.name)) {
+    return { ...sp, name: t("common.personalSpace") };
+  }
+  return sp;
+}
+
+function localizeUser(u: UserProfile): UserProfile {
+  if (u.id === "local-owner" && DEFAULT_LOCAL_SERVER_NAMES.has(u.name)) {
+    return { ...u, name: t("common.localMachine") };
+  }
+  return u;
+}
+
+/* ── Navigation & Shell Chrome Signals ────────────────────────────────── */
+
+const historyStack = signal<HistoryEntry[]>([{ route: "home", params: {} }]);
+const historyIndex = signal<number>(0);
+
+export const activeEntry = computed<HistoryEntry>(
+  () => historyStack()[historyIndex()] ?? { route: "home", params: {} },
+);
+export const activeRoute = computed<WorkbenchRoute>(() => activeEntry().route);
+export const activeRouteParams = computed<RouteParams>(() => activeEntry().params);
+export const canGoBack = computed<boolean>(() => historyIndex() > 0);
+export const canGoForward = computed<boolean>(() => historyIndex() < historyStack().length - 1);
+
+export const zenMode = signal<boolean>(false);
+export const sidebarMode = signal<SidebarMode>("expanded");
+export const sidebarCollapsed = computed<boolean>(() => sidebarMode() === "hidden");
+export const inspectorOpen = signal<boolean>(false);
+export const commandPaletteOpen = signal<boolean>(false);
+export const quickCaptureOpen = signal<boolean>(false);
+export const notificationsOpen = signal<boolean>(false);
+export const quitConfirmOpen = signal<boolean>(false);
+
+/** Pending `fdb://pair` payload received via deep link for onboarding/settings pre-fill. */
+export const pendingPairLink = signal<PendingPairLink | null>(null);
+
+/** Live compute node status pushed by `compute_node_state` EdgeEvents. */
+export const computeNodeState = signal<ComputeNodeStatus | null>(null);
+
+/** Monotonic counter bumped whenever backend data should refresh (e.g. after boot or SSE resync). */
+export const dataRefreshTick = signal<number>(0);
+
+export function triggerDataRefresh(): void {
+  dataRefreshTick.update((n) => n + 1);
+}
+
+/** Contextual `⌘N` signal observed by active views to open their primary creation flow. */
+export const newItemRequest = signal<{ route: WorkbenchRoute; seq: number }>({
+  route: "home",
+  seq: 0,
+});
+
+export function requestNewItem(route: WorkbenchRoute = activeRoute()): void {
+  newItemRequest.update((prev) => ({ route, seq: prev.seq + 1 }));
+}
+
+export function toggleInspector(): void {
+  animateLayout(200);
+  inspectorOpen.update((v) => !v);
+}
+
+export function navigate(route: WorkbenchRoute, params: RouteParams = {}): void {
+  batch(() => {
+    const stack = historyStack().slice(0, historyIndex() + 1);
+    const current = stack[stack.length - 1];
+    if (current && current.route === route && JSON.stringify(current.params) === JSON.stringify(params)) {
+      return;
+    }
+    const nextStack = [...stack, { route, params }].slice(-64);
+    historyStack.set(nextStack);
+    historyIndex.set(nextStack.length - 1);
+  });
+  void Storage.setItem(PREF_ROUTE, route).catch(() => undefined);
+  void nativeBridge.appStatePatch({ activeRoute: route }).catch(() => undefined);
+}
+
+export function goBack(): void {
+  if (historyIndex() > 0) historyIndex.update((i) => i - 1);
+}
+
+export function goForward(): void {
+  if (historyIndex() < historyStack().length - 1) historyIndex.update((i) => i + 1);
+}
+
+const SIDEBAR_CYCLE: Record<SidebarMode, SidebarMode> = {
+  expanded: "rail",
+  rail: "hidden",
+  hidden: "expanded",
+};
+
+export function setSidebarMode(next: SidebarMode): void {
+  if (sidebarMode() === next) return;
+  animateLayout(180);
+  sidebarMode.set(next);
+  const isHidden = next === "hidden";
+  void Storage.setItem(PREF_SIDEBAR_MODE, next).catch(() => undefined);
+  void Storage.setItem(PREF_SIDEBAR, isHidden ? "1" : "0").catch(() => undefined);
+  void nativeBridge.appStatePatch({ sidebarCollapsed: isHidden }).catch(() => undefined);
+}
+
+export function cycleSidebarMode(): void {
+  setSidebarMode(SIDEBAR_CYCLE[sidebarMode()]);
+}
+
+export function toggleSidebarCollapsed(): void {
+  cycleSidebarMode();
+}
+
+/* ── Boot, Servers, Auth & Workspace Signals ──────────────────────────── */
+
+export const bootState = signal<BootState>("ready");
+export const bootError = signal<string | null>(null);
+export const localServerStatus = signal<LocalServerStatus>({
+  phase: "stopped",
+  url: null,
+  dataDir: "",
+  pgBinDir: null,
+  bundledAvailable: false,
+  error: null,
+});
+
+const rawServers = signal<ServerProfile[]>([
+  {
+    id: "local",
+    name: "",
+    origin: "http://127.0.0.1:8787",
+    isLocal: true,
+    hasToken: true,
+    allowLocalCli: true,
+    allowLocalLlm: true,
+    allowComputeNode: true,
+  },
+]);
+const localizedServers = computed<ServerProfile[]>(() => rawServers().map(localizeServer));
+export const servers = Object.assign(() => localizedServers(), {
+  set: (next: ServerProfile[]) => rawServers.set(next),
+  update: (fn: (prev: ServerProfile[]) => ServerProfile[]) =>
+    rawServers.update((prev) => fn(prev.map(localizeServer))),
+});
+
+export const activeServerId = signal<string>("local");
+export const activeServer = computed<ServerProfile | null>(
+  () => servers().find((s) => s.id === activeServerId()) ?? servers()[0] ?? null,
+);
+export const authToken = signal<string | null>(null);
+export const backendConnected = computed<boolean>(() => Boolean(authToken()));
+
+const rawCurrentUser = signal<UserProfile>({
+  id: "local-owner",
+  email: "local@fdbase.local",
+  name: "",
+});
+const localizedCurrentUser = computed<UserProfile>(() => localizeUser(rawCurrentUser()));
+export const currentUser = Object.assign(() => localizedCurrentUser(), {
+  set: (next: UserProfile) => rawCurrentUser.set(next),
+  update: (fn: (prev: UserProfile) => UserProfile) =>
+    rawCurrentUser.update((prev) => fn(localizeUser(prev))),
+});
+
+const rawSpaces = signal<SpaceItem[]>([
+  {
+    id: "default",
+    name: "",
+    slug: "personal",
+    enabled_plugins: ["core.chat", "core.kb", "core.tables", "core.bots", "core.meetings"],
+  },
+]);
+const localizedSpaces = computed<SpaceItem[]>(() => rawSpaces().map(localizeSpace));
+export const spaces = Object.assign(() => localizedSpaces(), {
+  set: (next: SpaceItem[]) => rawSpaces.set(next),
+  update: (fn: (prev: SpaceItem[]) => SpaceItem[]) =>
+    rawSpaces.update((prev) => fn(prev.map(localizeSpace))),
+});
+
+export const activeSpaceId = signal<string>("default");
+export const activeSpace = computed<SpaceItem>(
+  () => spaces().find((s) => s.id === activeSpaceId()) ?? spaces()[0],
+);
+
+export function selectSpace(spaceId: string): void {
+  activeSpaceId.set(spaceId);
+  void Storage.setItem(PREF_SPACE, spaceId).catch(() => undefined);
+  void nativeBridge.appStatePatch({ activeSpaceId: spaceId }).catch(() => undefined);
+  restartSystemEventStream(spaceId);
+  void syncPendingApprovals(spaceId);
+  triggerDataRefresh();
+}
+
+export async function createSpace(name: string): Promise<SpaceItem | null> {
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  const created = await apiClient.createSpace({ name: trimmed });
+  spaces.update((list) => (list.some((s) => s.id === created.id) ? list : [...list, created]));
+  selectSpace(created.id);
+  return created;
+}
+
+/* ── Appearance, Recording & Notifications ("Three Dots") ─────────────── */
+
+export const appearanceMode = signal<AppearanceMode>("system");
+
+export function setAppearanceMode(mode: AppearanceMode): void {
+  appearanceMode.set(mode);
+  setColorScheme(mode);
+  void Storage.setItem(PREF_APPEARANCE, mode).catch(() => undefined);
+  void nativeBridge.appStatePatch({ appearanceMode: mode }).catch(() => undefined);
+}
+
+export const activeRecording = signal<boolean>(false);
+export const recordingSeconds = signal<number>(0);
+
+export const notifications = signal<NotificationItem[]>([]);
+
+export const notificationDot = computed<NotificationDot>(() => {
+  const list = notifications().filter((n) => !n.read);
+  if (list.some((n) => n.severity === "needs-you")) return "needs-you";
+  if (list.some((n) => n.severity === "failed")) return "failed";
+  if (list.length > 0) return "unread";
+  return "none";
+});
+
+export const pendingApprovalsCount = computed<number>(
+  () => notifications().filter((n) => !n.read && n.category === "approvals").length,
+);
+
+export function pushNotification(item: Omit<NotificationItem, "id" | "read" | "createdAt">): void {
+  if (item.approvalId) {
+    const exists = notifications().some(
+      (n) => !n.read && n.category === "approvals" && n.approvalId === item.approvalId,
+    );
+    if (exists) return;
+  }
+  const next: NotificationItem = {
+    ...item,
+    id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    read: false,
+    createdAt: new Date().toISOString(),
+  };
+  notifications.update((list) => [next, ...list].slice(0, 60));
+}
+
+export function clearApprovalNotification(approvalId?: string | null): void {
+  const cleanId = approvalId?.trim();
+  if (!cleanId) return;
+  notifications.update((list) =>
+    list.filter(
+      (n) =>
+        !(
+          n.category === "approvals" &&
+          (n.approvalId === cleanId || n.id === cleanId)
+        ),
+    ),
+  );
+}
+
+export function markNotificationRead(id: string): void {
+  notifications.update((list) => list.map((n) => (n.id === id ? { ...n, read: true } : n)));
+}
+
+export function markAllNotificationsRead(): void {
+  notifications.update((list) =>
+    list.map((n) => (n.severity === "needs-you" ? n : { ...n, read: true })),
+  );
+}
+
+export async function syncPendingApprovals(spaceId: string): Promise<void> {
+  if (!authToken() || !spaceId) return;
+  try {
+    const { approvals } = await apiClient.listApprovals(spaceId);
+    const pending = approvals.filter((a) => a.status === "pending");
+    const pendingIds = new Set(pending.map((a) => a.id));
+    notifications.update((list) => {
+      // Remove stale server approval items that are no longer pending; keep local permission prompts (no server match) intact if prefixed with req-
+      const kept = list.filter((n) => {
+        if (n.category !== "approvals" || !n.approvalId) return true;
+        if (n.approvalId.startsWith("local-perm:")) return true;
+        return pendingIds.has(n.approvalId);
+      });
+      const existingIds = new Set(
+        kept.filter((n) => n.category === "approvals" && n.approvalId).map((n) => n.approvalId!),
+      );
+      const additions: NotificationItem[] = pending
+        .filter((a) => !existingIds.has(a.id))
+        .map((a) => ({
+          id: `ntf-approval-${a.id}`,
+          approvalId: a.id,
+          title: a.title || t("common.pendingApproval"),
+          body: a.payload_preview || a.tool_name,
+          severity: "needs-you",
+          category: "approvals",
+          read: false,
+          createdAt: a.created_at || new Date().toISOString(),
+          route: "agent",
+          params: a.conversation_id ? { conversationId: a.conversation_id } : {},
+        }));
+      return [...additions, ...kept].slice(0, 60);
+    });
+  } catch {
+    // ignore if approvals endpoint is temporarily unavailable
+  }
+}
+
+/* ── Headless ToastManager Integration (JS Map preserves onAction fns) ── */
+
+export const toastManager = new ToastManager();
+const toastActions = new Map<string, () => void>();
+export const visibleToasts = signal<
+  { id: string; record: ToastRecord; status: "starting" | "present" | "ending" }[]
+>([]);
+export const toastPaused = signal<boolean>(false);
+
+let toastTickTimer: ReturnType<typeof setInterval> | null = null;
+
+function syncToasts(): void {
+  const entries = toastManager.visible(4);
+  const activeIds = new Set(toastManager.entries().map((e) => e.id));
+  for (const key of toastActions.keys()) {
+    if (!activeIds.has(key)) toastActions.delete(key);
+  }
+  visibleToasts.set(
+    entries.map((e) => {
+      const serialized = e.value as ToastRecord;
+      const onAction = toastActions.get(e.id);
+      return {
+        id: e.id,
+        record: onAction ? { ...serialized, onAction } : serialized,
+        status: e.status as "starting" | "present" | "ending",
+      };
+    }),
+  );
+  if (toastManager.isEmpty() && toastTickTimer) {
+    clearInterval(toastTickTimer);
+    toastTickTimer = null;
+  }
+}
+
+function ensureToastTimer(): void {
+  if (toastTickTimer) return;
+  toastTickTimer = setInterval(() => {
+    toastManager.advance(toastPaused());
+    syncToasts();
+  }, 150);
+}
+
+export function pushToast(record: Omit<ToastRecord, "id"> & { id?: string }): string {
+  const id = record.id ?? `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  if (record.onAction) {
+    toastActions.set(id, record.onAction);
+  }
+  const { onAction: _fn, ...serializable } = record;
+  toastManager.push(id, { ...serializable, id }, { timeout: record.timeout ?? 4200 });
+  syncToasts();
+  ensureToastTimer();
+  return id;
+}
+
+export function dismissToast(id: string): void {
+  toastActions.delete(id);
+  toastManager.dismiss(id);
+  syncToasts();
+}
+
+export function toastUndo(title: string, onUndo: () => void, description?: string): string {
+  return pushToast({
+    title,
+    description,
+    severity: "neutral",
+    actionLabel: t("common.undo"),
+    onAction: onUndo,
+    timeout: 6000,
+  });
+}
+
+/* ── Edge Event Fan-Out & System SSE Stream ───────────────────────────── */
+
+type EdgeListener = (ev: EdgeEventEnvelope) => void;
+const edgeSubscribers = new Map<string, Set<EdgeListener>>();
+let stopSystemSse: (() => void) | null = null;
+
+function restartSystemEventStream(spaceId: string): void {
+  if (stopSystemSse) {
+    stopSystemSse();
+    stopSystemSse = null;
+  }
+  if (!authToken() || !spaceId) return;
+  stopSystemSse = apiClient.subscribeSystemEvents(
+    spaceId,
+    (ev) => {
+      if (ev.type === "approval_created") {
+        const approvalId = String(ev.payload?.approval_id ?? ev.payload?.id ?? "");
+        const convId = ev.payload?.conversation_id ? String(ev.payload.conversation_id) : undefined;
+        pushNotification({
+          approvalId: approvalId || undefined,
+          title: String(ev.payload?.title ?? t("common.pendingApproval")),
+          body: String(ev.payload?.summary ?? ""),
+          severity: "needs-you",
+          category: "approvals",
+          route: "agent",
+          params: convId ? { conversationId: convId } : {},
+        });
+      } else if (ev.type === "approval_decided") {
+        const approvalId = String(ev.payload?.approval_id ?? ev.payload?.id ?? "");
+        if (approvalId) {
+          clearApprovalNotification(approvalId);
+        } else {
+          void syncPendingApprovals(spaceId);
+        }
+      }
+      if (
+        ev.type === "approval_created" ||
+        ev.type === "approval_decided" ||
+        ev.type === "conversation_updated"
+      ) {
+        triggerDataRefresh();
+      }
+    },
+    () => {
+      void hydrateBootstrapData();
+    },
+  );
+}
+
+export function subscribeEdgeEvent(eventType: string, listener: EdgeListener): () => void {
+  let set = edgeSubscribers.get(eventType);
+  if (!set) {
+    set = new Set();
+    edgeSubscribers.set(eventType, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+  };
+}
+
+function handleCoreEdgeEvent(ev: EdgeEventEnvelope): void {
+  const payload = ev.payload ?? {};
+  switch (ev.event_type) {
+    case "audio.status": {
+      const rec = Boolean(payload.recording);
+      activeRecording.set(rec);
+      if (typeof payload.durationSec === "number") {
+        recordingSeconds.set(payload.durationSec);
+      }
+      break;
+    }
+    case "permission.requested": {
+      const reqId = payload.requestId ? `local-perm:${String(payload.requestId)}` : undefined;
+      pushNotification({
+        approvalId: reqId,
+        title: String(payload.title ?? t("common.agentPermissionRequest")),
+        body: String(payload.tool_name ?? payload.toolName ?? ""),
+        severity: "needs-you",
+        category: "approvals",
+        route: "agent",
+      });
+      break;
+    }
+    case "oidc_auth_result": {
+      const ok = Boolean(payload.ok);
+      const serverId = typeof payload.serverId === "string" ? payload.serverId : activeServerId();
+      if (ok && serverId) {
+        void (async () => {
+          try {
+            const [secret, srvList] = await Promise.all([
+              nativeBridge.vaultGetSecret(`server:${serverId}:token`),
+              nativeBridge.serversList().catch(() => servers()),
+            ]);
+            if (srvList.length > 0) {
+              const hasLocal = srvList.some((s) => s.id === "local" || s.isLocal);
+              servers.set(
+                hasLocal
+                  ? srvList.map((s) => (s.id === serverId ? { ...s, hasToken: true } : s))
+                  : [
+                      {
+                        id: "local",
+                        name: "",
+                        origin: localServerStatus().url ?? "http://127.0.0.1:8787",
+                        isLocal: true,
+                        hasToken: true,
+                        allowLocalCli: true,
+                        allowLocalLlm: true,
+                        allowComputeNode: true,
+                      },
+                      ...srvList.map((s) => (s.id === serverId ? { ...s, hasToken: true } : s)),
+                    ],
+              );
+            }
+            activeServerId.set(serverId);
+            if (secret) {
+              authToken.set(secret);
+              bootError.set(null);
+              await hydrateBootstrapData();
+              pushToast({ title: t("onboarding.oidcSuccess"), severity: "success" });
+            } else {
+              bootError.set(t("onboarding.oidcFailed"));
+              pushToast({ title: t("onboarding.oidcFailed"), severity: "danger" });
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            bootError.set(msg);
+            pushToast({
+              title: t("onboarding.oidcFailed"),
+              description: msg,
+              severity: "danger",
+            });
+          }
+        })();
+      } else {
+        const detail =
+          (typeof payload.rawDetail === "string" && payload.rawDetail) ||
+          (typeof payload.errorCode === "string" && payload.errorCode) ||
+          undefined;
+        bootError.set(detail ?? t("onboarding.oidcFailed"));
+        pushToast({
+          title: t("onboarding.oidcFailed"),
+          description: detail,
+          severity: "warning",
+        });
+      }
+      break;
+    }
+    case "meeting_detected": {
+      // PIPL compliance: NEVER auto-start recording; surface a non-intrusive notification prompt only.
+      const hasUnreadMeeting = notifications().some(
+        (n) => !n.read && n.category === "meetings",
+      );
+      if (!hasUnreadMeeting) {
+        const appName =
+          typeof payload.appName === "string" && payload.appName
+            ? payload.appName
+            : typeof payload.title === "string" && payload.title
+              ? payload.title
+              : "";
+        pushNotification({
+          title: appName
+            ? `${t("notif.meetingDetectedTitle")} · ${appName}`
+            : t("notif.meetingDetectedTitle"),
+          body: t("notif.meetingDetectedBody"),
+          severity: "unread",
+          category: "meetings",
+          route: "settings",
+          params: { settingsSection: "audio" },
+        });
+      }
+      break;
+    }
+    case "local_server_state": {
+      const prev = localServerStatus();
+      const phase =
+        payload.phase === "stopped" ||
+        payload.phase === "starting" ||
+        payload.phase === "running" ||
+        payload.phase === "error"
+          ? payload.phase
+          : prev.phase;
+      const url =
+        typeof payload.url === "string"
+          ? payload.url
+          : typeof payload.baseUrl === "string"
+            ? payload.baseUrl
+            : payload.url === null
+              ? null
+              : prev.url;
+      const errMsg =
+        typeof payload.error === "string"
+          ? payload.error
+          : payload.error === null
+            ? null
+            : prev.error;
+      localServerStatus.set({
+        ...prev,
+        phase,
+        url,
+        baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : url,
+        dataDir: typeof payload.dataDir === "string" ? payload.dataDir : prev.dataDir,
+        pgBinDir:
+          typeof payload.pgBinDir === "string" || payload.pgBinDir === null
+            ? (payload.pgBinDir as string | null)
+            : prev.pgBinDir,
+        bundledAvailable:
+          typeof payload.bundledAvailable === "boolean"
+            ? payload.bundledAvailable
+            : prev.bundledAvailable,
+        error: errMsg,
+      });
+      if (phase === "running" && url) {
+        updateLocalServerOrigin(url);
+      } else if (phase === "error" && activeServer()?.isLocal) {
+        bootError.set(errMsg ?? t("onboarding.localFailedTitle"));
+        if (!authToken()) {
+          bootState.set("local_failed");
+        }
+      }
+      break;
+    }
+    case "compute_node_state": {
+      const prev = computeNodeState();
+      const caps = Array.isArray(payload.capabilities)
+        ? (payload.capabilities as string[])
+        : prev?.capabilities ?? [];
+      const wsState = typeof payload.wsState === "string" ? payload.wsState : prev?.wsState;
+      computeNodeState.set({
+        bound: typeof payload.bound === "boolean" ? payload.bound : (prev?.bound ?? false),
+        enabled: typeof payload.enabled === "boolean" ? payload.enabled : (prev?.enabled ?? false),
+        connected:
+          typeof payload.connected === "boolean"
+            ? payload.connected
+            : wsState === "connected"
+              ? true
+              : (prev?.connected ?? false),
+        wsState,
+        nodeSlug:
+          typeof payload.nodeSlug === "string" || payload.nodeSlug === null
+            ? (payload.nodeSlug as string | null)
+            : prev?.nodeSlug,
+        serverId:
+          typeof payload.serverId === "string" || payload.serverId === null
+            ? (payload.serverId as string | null)
+            : prev?.serverId,
+        capabilities: caps,
+        activeJobs:
+          typeof payload.activeJobs === "number"
+            ? payload.activeJobs
+            : typeof payload.activeSlots === "number"
+              ? payload.activeSlots
+              : (prev?.activeJobs ?? 0),
+      });
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+export function dispatchEdgeEvent(ev: EdgeEventEnvelope): void {
+  handleCoreEdgeEvent(ev);
+  const exact = edgeSubscribers.get(ev.event_type);
+  if (exact) {
+    for (const fn of exact) fn(ev);
+  }
+  const wildcard = edgeSubscribers.get("*");
+  if (wildcard) {
+    for (const fn of wildcard) fn(ev);
+  }
+}
+
+/** Handles validated `fdb://` deep links (called by `main.tsx` and clickable `fdb://` links). */
+export function openDeepLink(rawUri: string): void {
+  let verdict;
+  try {
+    verdict = nativeBridge.validateDeepLink(rawUri);
+  } catch (err) {
+    pushToast({
+      title: t("deeplink.blocked"),
+      description: err instanceof Error ? err.message : String(err),
+      severity: "warning",
+    });
+    return;
+  }
+  if (!verdict.valid) {
+    pushToast({ title: t("deeplink.blocked"), description: verdict.error, severity: "warning" });
+    return;
+  }
+
+  if (verdict.kind === "auth-callback") {
+    const parsedCb =
+      verdict.parsed?.kind === "auth-callback" ? verdict.parsed.authCallback : null;
+    let origin = parsedCb?.origin ?? verdict.route ?? "";
+    let code = parsedCb?.code ?? "";
+    if (!origin || !code) {
+      const qIdx = rawUri.indexOf("?");
+      if (qIdx >= 0) {
+        const qs = new URLSearchParams(rawUri.slice(qIdx + 1));
+        origin = origin || qs.get("origin") || "";
+        code = code || qs.get("code") || "";
+      }
+    }
+    if (!origin || !code) {
+      pushToast({ title: t("deeplink.blocked"), severity: "warning" });
+      return;
+    }
+    void nativeBridge
+      .oidcCompleteCallback(origin, code)
+      .then((res) => {
+        if (!res.ok) {
+          pushToast({
+            title: t("onboarding.oidcFailed"),
+            description: res.rawDetail ?? res.errorCode ?? undefined,
+            severity: "danger",
+          });
+        }
+      })
+      .catch((err) => {
+        pushToast({
+          title: t("onboarding.oidcFailed"),
+          description: err instanceof Error ? err.message : String(err),
+          severity: "danger",
+        });
+      });
+    return;
+  }
+
+  if (verdict.kind === "pair") {
+    const parsedPair = verdict.parsed?.kind === "pair" ? verdict.parsed.pair : null;
+    let origin = parsedPair?.origin ?? verdict.route ?? "";
+    let code = parsedPair?.code ?? null;
+    let fingerprint = parsedPair?.fingerprint ?? null;
+    if (!parsedPair) {
+      const qIdx = rawUri.indexOf("?");
+      if (qIdx >= 0) {
+        const qs = new URLSearchParams(rawUri.slice(qIdx + 1));
+        origin = origin || qs.get("origin") || "";
+        code = code ?? qs.get("code");
+        fingerprint = fingerprint ?? qs.get("fp");
+      }
+    }
+    if (origin) {
+      pendingPairLink.set({ origin, code, fingerprint });
+    }
+    if (bootState() === "ready") {
+      navigate("settings", { settingsSection: "servers" });
+    } else {
+      bootState.set("onboarding");
+    }
+    return;
+  }
+
+  const res = verdict.parsed?.kind === "resource" ? verdict.parsed.resource : null;
+  const route = verdict.route ?? res?.routePath ?? "";
+  const anchor = res?.anchor ?? (route.includes("#") ? route.split("#")[1] : undefined);
+  const cleanRoute = route.split("#")[0];
+
+  if (res?.space) {
+    const matchedSpace = spaces().find(
+      (sp) => sp.slug === res.space || sp.id === res.space,
+    );
+    if (matchedSpace && matchedSpace.id !== activeSpaceId()) {
+      selectSpace(matchedSpace.id);
+    }
+  }
+
+  const tablesMatch = /\/tables\/([^/?#]+)/.exec(cleanRoute);
+  const convMatch = /\/conversations\/([^/?#]+)/.exec(cleanRoute);
+  const pagesMatch = /\/pages\/([^/?#]+)/.exec(cleanRoute);
+  const filesMatch = /\/files\/([^/?#]+)/.exec(cleanRoute);
+
+  if (res?.provider === "tables" || res?.kind === "table" || tablesMatch) {
+    const tableId = res?.id ?? (tablesMatch ? decodeURIComponent(tablesMatch[1]) : undefined);
+    navigate("tables", { ...(tableId ? { tableId } : {}), ...(anchor ? { anchor } : {}) });
+    return;
+  }
+  if (
+    res?.provider === "conversations" ||
+    res?.provider === "chat" ||
+    res?.kind === "conversation" ||
+    convMatch
+  ) {
+    const conversationId = res?.id ?? (convMatch ? decodeURIComponent(convMatch[1]) : undefined);
+    navigate("agent", {
+      ...(conversationId ? { conversationId } : {}),
+      ...(anchor ? { anchor } : {}),
+    });
+    return;
+  }
+  if (res?.provider === "files" || res?.kind === "file" || filesMatch) {
+    const fileId = res?.id ?? (filesMatch ? decodeURIComponent(filesMatch[1]) : undefined);
+    navigate("files", { ...(fileId ? { fileId } : {}), ...(anchor ? { anchor } : {}) });
+    return;
+  }
+  if (res?.provider === "memory" || res?.kind === "memory" || cleanRoute.includes("/memory")) {
+    navigate("memory", anchor ? { anchor } : {});
+    return;
+  }
+
+  const pageId =
+    res?.id ??
+    (pagesMatch ? decodeURIComponent(pagesMatch[1]) : undefined);
+  navigate("pages", { ...(pageId ? { pageId } : {}), ...(anchor ? { anchor } : {}) });
+}
+
+function updateLocalServerOrigin(url: string): void {
+  servers.update((list) => {
+    const hasLocal = list.some((s) => s.id === "local" || s.isLocal);
+    if (!hasLocal) {
+      return [
+        {
+          id: "local",
+          name: "",
+          origin: url,
+          isLocal: true,
+          hasToken: true,
+          allowLocalCli: true,
+          allowLocalLlm: true,
+          allowComputeNode: true,
+        },
+        ...list,
+      ];
+    }
+    return list.map((s) => (s.id === "local" || s.isLocal ? { ...s, origin: url } : s));
+  });
+}
+
+async function restorePersistedPreferences(): Promise<DesktopPrefs> {
+  try {
+    const [prefs, savedAppearance, savedSidebarMode, savedSidebar, savedRoute, savedLocale] =
+      await Promise.all([
+        nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
+        Storage.getItem(PREF_APPEARANCE).catch(() => null),
+        Storage.getItem(PREF_SIDEBAR_MODE).catch(() => null),
+        Storage.getItem(PREF_SIDEBAR).catch(() => null),
+        Storage.getItem(PREF_ROUTE).catch(() => null),
+        Storage.getItem(PREF_LOCALE).catch(() => null),
+      ]);
+    const mode = prefs.appearanceMode ?? savedAppearance;
+    if (mode === "light" || mode === "dark" || mode === "system") {
+      appearanceMode.set(mode);
+      setColorScheme(mode);
+    }
+    applyPersistedLocale(prefs.locale ?? savedLocale);
+    if (
+      savedSidebarMode === "expanded" ||
+      savedSidebarMode === "rail" ||
+      savedSidebarMode === "hidden"
+    ) {
+      sidebarMode.set(savedSidebarMode);
+    } else if (prefs.sidebarCollapsed === true || savedSidebar === "1") {
+      sidebarMode.set("hidden");
+    }
+    const route = prefs.activeRoute ?? savedRoute;
+    if (route && VALID_ROUTES.has(route as WorkbenchRoute)) {
+      historyStack.set([{ route: route as WorkbenchRoute, params: {} }]);
+      historyIndex.set(0);
+    }
+    return prefs;
+  } catch {
+    return {};
+  }
+}
+
+export async function hydrateBootstrapData(): Promise<void> {
+  if (!authToken()) return;
+  try {
+    const [boot, savedSpaceId] = await Promise.all([
+      apiClient.getBootstrap(),
+      Storage.getItem(PREF_SPACE).catch(() => null),
+    ]);
+    batch(() => {
+      currentUser.set(boot.user);
+      if (boot.spaces.length > 0) {
+        spaces.set(boot.spaces);
+        const preferred =
+          savedSpaceId && boot.spaces.some((sp) => sp.id === savedSpaceId)
+            ? savedSpaceId
+            : boot.default_space_id ?? boot.spaces[0].id;
+        activeSpaceId.set(preferred);
+      }
+      bootState.set("ready");
+      bootError.set(null);
+    });
+    restartSystemEventStream(activeSpaceId());
+    void syncPendingApprovals(activeSpaceId());
+    triggerDataRefresh();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    bootError.set(msg);
+    if (activeServer()?.isLocal) {
+      bootState.set("local_failed");
+    } else {
+      bootState.set("onboarding");
+    }
+  }
+}
+
+/**
+ * Configures API client, restores persisted preferences, starts `fdbase-native` event pump,
+ * and auto-boots the embedded local `fdbase local` + PG17 runtime when available.
+ */
+export function initAppSession(): () => void {
+  configureApiClient({
+    getOrigin: () => {
+      const srv = activeServer();
+      if (srv?.isLocal && localServerStatus().url) {
+        return localServerStatus().url!;
+      }
+      return srv?.origin ?? "http://127.0.0.1:8787";
+    },
+    getToken: () => authToken(),
+    onUnauthorized: () => {
+      authToken.set(null);
+      if (activeServer()?.isLocal) {
+        void nativeBridge
+          .localServerExchangeSession()
+          .then((sess) => {
+            if (sess.token) {
+              authToken.set(sess.token);
+              void hydrateBootstrapData();
+            } else {
+              bootState.set("local_failed");
+            }
+          })
+          .catch((err) => {
+            bootError.set(err instanceof Error ? err.message : String(err));
+            bootState.set("local_failed");
+          });
+      } else {
+        bootState.set("onboarding");
+      }
+    },
+  });
+
+  let stopEdge: () => void = () => {};
+  try {
+    stopEdge = nativeBridge.onEvent((ev) => {
+      dispatchEdgeEvent(ev);
+    });
+  } catch (err) {
+    bootError.set(err instanceof Error ? err.message : String(err));
+  }
+
+  void (async () => {
+    const prefs = await restorePersistedPreferences();
+    await hydrateServersAndBootstrap(prefs.activeServerId ?? undefined);
+  })();
+
+  return () => {
+    stopEdge();
+    if (stopSystemSse) {
+      stopSystemSse();
+      stopSystemSse = null;
+    }
+    if (toastTickTimer) {
+      clearInterval(toastTickTimer);
+      toastTickTimer = null;
+    }
+  };
+}
+
+export async function hydrateServersAndBootstrap(preferredServerId?: string): Promise<void> {
+  bootState.set("booting");
+  bootError.set(null);
+  try {
+    const [srvList, initialLocal] = await Promise.all([
+      nativeBridge.serversList(),
+      nativeBridge.localServerStatus(),
+    ]);
+
+    let localStatus = initialLocal;
+    localServerStatus.set(localStatus);
+
+    if (srvList.length > 0) {
+      const hasLocal = srvList.some((s) => s.id === "local" || s.isLocal);
+      servers.set(
+        hasLocal
+          ? srvList
+          : [
+              {
+                id: "local",
+                name: "",
+                origin: localStatus.url ?? "http://127.0.0.1:8787",
+                isLocal: true,
+                hasToken: true,
+                allowLocalCli: true,
+                allowLocalLlm: true,
+                allowComputeNode: true,
+              },
+              ...srvList,
+            ],
+      );
+    }
+
+    const desiredId = preferredServerId ?? activeServerId();
+    const targetServer = servers().find((s) => s.id === desiredId) ?? servers()[0];
+
+    if (targetServer && !targetServer.isLocal) {
+      activeServerId.set(targetServer.id);
+      const secret = await nativeBridge
+        .vaultGetSecret(`server:${targetServer.id}:token`)
+        .catch(() => null);
+      if (secret) {
+        authToken.set(secret);
+        await hydrateBootstrapData();
+      } else {
+        authToken.set(null);
+        bootState.set("onboarding");
+      }
+      return;
+    }
+
+    // Auto-boot embedded local PG17 + fdbase local via single idempotent localServerEnsureReady
+    if (localStatus.phase !== "running" && localStatus.bundledAvailable) {
+      localServerStatus.set({ ...localStatus, phase: "starting" });
+      try {
+        const ensured = await nativeBridge.localServerEnsureReady({ readyTimeoutMs: 25000 });
+        localStatus = ensured;
+        localServerStatus.set(ensured);
+        if (ensured.token) {
+          authToken.set(ensured.token);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        localServerStatus.set({ ...localStatus, phase: "error", error: msg });
+        bootError.set(msg);
+        bootState.set("local_failed");
+        return;
+      }
+    }
+
+    if (localStatus.phase === "error") {
+      bootError.set(localStatus.error ?? t("onboarding.localFailedTitle"));
+      bootState.set("local_failed");
+      return;
+    }
+
+    const liveUrl = localStatus.url ?? localStatus.baseUrl;
+    if (localStatus.phase === "running" && liveUrl) {
+      updateLocalServerOrigin(liveUrl);
+      if (!authToken()) {
+        try {
+          const session = await nativeBridge.localServerExchangeSession();
+          if (session.token) {
+            authToken.set(session.token);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          bootError.set(msg);
+          bootState.set("local_failed");
+          return;
+        }
+      }
+    }
+
+    if (authToken()) {
+      await hydrateBootstrapData();
+    } else if (localStatus.bundledAvailable) {
+      bootError.set(localStatus.error ?? t("onboarding.localFailedTitle"));
+      bootState.set("local_failed");
+    } else {
+      bootState.set("onboarding");
+    }
+  } catch (err) {
+    bootError.set(err instanceof Error ? err.message : String(err));
+    bootState.set("local_failed");
+  }
+}
+
+export async function switchServer(serverId: string): Promise<void> {
+  const target = servers().find((s) => s.id === serverId);
+  if (!target) return;
+  activeServerId.set(serverId);
+  void nativeBridge.appStatePatch({ activeServerId: serverId }).catch(() => undefined);
+  if (target.isLocal) {
+    bootState.set("booting");
+    bootError.set(null);
+    try {
+      const ensured = await nativeBridge.localServerEnsureReady({ readyTimeoutMs: 25000 });
+      localServerStatus.set(ensured);
+      const liveUrl = ensured.url ?? ensured.baseUrl;
+      if (liveUrl) updateLocalServerOrigin(liveUrl);
+      if (ensured.token) {
+        authToken.set(ensured.token);
+      } else {
+        const session = await nativeBridge.localServerExchangeSession();
+        if (session.token) authToken.set(session.token);
+      }
+      await hydrateBootstrapData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      bootError.set(msg);
+      bootState.set("local_failed");
+    }
+    return;
+  }
+
+  const secret = await nativeBridge.vaultGetSecret(`server:${serverId}:token`);
+  authToken.set(secret);
+  if (secret) {
+    await hydrateBootstrapData();
+  } else {
+    bootState.set("onboarding");
+  }
+}
+
+/**
+ * Closes open SSE streams, stops the bundled local server + PG17, and shuts down
+ * all in-process `fdbase-native` subsystems cleanly before app exit.
+ * Bounded to 3s so quitting the desktop window never hangs.
+ */
+export async function prepareAppShutdown(): Promise<void> {
+  if (stopSystemSse) {
+    stopSystemSse();
+    stopSystemSse = null;
+  }
+  await Promise.race([
+    (async () => {
+      await nativeBridge.localServerStop().catch(() => undefined);
+      await nativeBridge.shutdown().catch(() => undefined);
+    })(),
+    new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+  ]);
+}

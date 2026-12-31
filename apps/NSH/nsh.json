@@ -1,0 +1,45 @@
+{
+  "name": "FDBase",
+  "id": "com.fdbase.desktop",
+  "version": "1.0.0",
+  "build": 1,
+  "entry": "src/main.tsx",
+  "icon": "assets/AppIcon.icon",
+  "theme": "theme.json",
+  "appearance": "system",
+  "schemes": ["fdb"],
+  "window": {
+    "title": "FDBase",
+    "defaultSize": { "width": 1360, "height": 860 },
+    "minSize": { "width": 960, "height": 620 },
+    "titleBar": { "style": "hidden", "height": 46 },
+    "restoreBounds": true,
+    "smoothWheel": true
+  },
+  "application": {
+    "quitMode": "platform"
+  },
+  "tailwind": {
+    "shadow": {
+      "tone-s": "0 2px 16px rgba(0, 0, 0, 0.24)",
+      "tone-m": "0 8px 28px rgba(0, 0, 0, 0.36)",
+      "tone-l": "0 18px 48px rgba(0, 0, 0, 0.50)"
+    },
+    "ease": {
+      "tone": [0.22, 1, 0.36, 1]
+    }
+  },
+  "macos": {
+    "infoPlist": {
+      "ATSApplicationFontsPath": "Fonts",
+      "NSMicrophoneUsageDescription": "FDBase uses your microphone for meeting recording and local voice dictation.",
+      "NSAudioCaptureUsageDescription": "FDBase captures system audio for dual-track meeting recording when explicitly enabled.",
+      "NSBonjourServices": ["_fdbase._tcp"]
+    }
+  },
+  "dependencies": {
+    "fdbase-nshm": {
+      "path": "crates/fdbase-nshm"
+    }
+  }
+}

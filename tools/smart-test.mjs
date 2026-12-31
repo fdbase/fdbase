@@ -132,7 +132,7 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
     }
     if (file.startsWith('apps/web/')) {
       hasWeb = true;
-    } else if (file.startsWith('apps/desktop/')) {
+    } else if (file.startsWith('apps/NSH/')) {
       hasDesktop = true;
     } else if (file.startsWith('apps/ios/')) {
       hasIos = true;
@@ -250,7 +250,7 @@ export function planGates(changedFiles, { toolTestFiles = null } = {}) {
     gates.push({
       name: 'desktop-fast',
       cmd: 'make',
-      args: ['-C', 'apps/desktop', 'fast'],
+      args: ['-C', 'apps/NSH', 'fast'],
     });
   }
 

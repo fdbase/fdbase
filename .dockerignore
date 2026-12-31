@@ -4,7 +4,7 @@
 .env*
 data/
 backups/
-apps/desktop
+apps/NSH
 apps/ios
 apps/android
 site/

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "fdbase-nshm",
+      "version": "0.3.0",
+      "path": "crates/fdbase-nshm",
+      "module": "fdbase-native"
+    }
+  ]
+}

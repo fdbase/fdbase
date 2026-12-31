@@ -653,16 +653,39 @@ where
         .unwrap_or_else(|| PathBuf::from(DEFAULT_MIGRATIONS_DIR))
 }
 
+struct IgnoreBrokenPipeStderr;
+
+impl std::io::Write for IgnoreBrokenPipeStderr {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match std::io::stderr().write(buf) {
+            Ok(n) => Ok(n),
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(buf.len()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match std::io::stderr().flush() {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    let _ = tracing_subscriber::fmt()
+        .with_writer(|| IgnoreBrokenPipeStderr)
+        .with_env_filter(filter)
+        .try_init();
 }
 
 pub(crate) fn spawn_shutdown_signal_listener(shutdown: CancellationToken) {
     tokio::spawn(async move {
         wait_for_shutdown_signal().await;
-        tracing::info!("shutdown signal received, draining server");
         shutdown.cancel();
+        tracing::info!("shutdown signal received, draining server");
     });
 }
 

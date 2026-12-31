@@ -11,7 +11,7 @@ body:
         - server / Core Plugins
         - plugins / MCP / Skills / Fit-Out
         - apps/web
-        - apps/desktop
+        - apps/NSH
         - apps/ios / apps/android
         - deploy / ops
         - docs / DX

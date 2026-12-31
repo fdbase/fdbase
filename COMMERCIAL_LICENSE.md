@@ -1,7 +1,7 @@
 # FDBase Commercial Licensing Guide / FDBase 商业授权说明
 
 > **许可方（Licensor）**：**FDBase**  
-> **适用范围**：FDBase 统一 Monorepo 核心服务端与多端客户端（`server/`、`apps/web/`、`apps/desktop/`、`apps/ios/`、`apps/android/`）  
+> **适用范围**：FDBase 统一 Monorepo 核心服务端与多端客户端（`server/`、`apps/web/`、`apps/NSH/`、`apps/ios/`、`apps/android/`）  
 > **官方授权联系**：`business@fdbase.com` · `https://fdbase.com`
 
 ---
@@ -31,7 +31,7 @@ FDBase 采用分层开源许可模式（**FDBase Open Source License**，基于 
 | 目录 / 仓库 | 适用协议 | 说明 |
 | :--- | :--- | :--- |
 | `server/`（除 `crates/fdbase-proto/` 外） | **FDBase Open Source License** | Apache License 2.0 + 附加商业条款 |
-| `apps/web/`、`apps/desktop/`、`apps/ios/`、`apps/android/` | **FDBase Open Source License** | 全端客户端（仅在「关于 / 帮助」与 `NOTICE` 保留出处） |
+| `apps/web/`、`apps/NSH/`、`apps/ios/`、`apps/android/` | **FDBase Open Source License** | 全端客户端（仅在「关于 / 帮助」与 `NOTICE` 保留出处） |
 | `server/crates/fdbase-proto/` | **Apache License 2.0** | 共享协议与 Wire 契约 |
 | `plugins/`（含 `crates/fdbase-plugin-sdk`、社区插件、`templates/`、`themes/`、`registry/`） | **Apache License 2.0** | 扩展生态与 SDK，无附加限制 |
 | `docs/openapi.json` 与 `.fdbpkg` 规范 | **Apache License 2.0** | 开放 API 契约与扩展规范 |
@@ -56,7 +56,7 @@ FDBase 采用分层开源许可模式（**FDBase Open Source License**，基于 
 
 ## English Summary
 
-FDBase (`server/` and `apps/{web,desktop,ios,android}/`) is licensed under the **FDBase Open Source License** (Apache License 2.0 with Additional Conditions).
+FDBase (`server/` and `apps/{web,NSH,ios,android}/`) is licensed under the **FDBase Open Source License** (Apache License 2.0 with Additional Conditions).
 
 - **Free to use**: Personal use (including portable local instances), single-organization internal deployments (unlimited users and Spaces), connecting one client to multiple single-tenant instances, full UI branding customization (only quiet attribution in the **About / Help** dialog and `NOTICE`), single-customer consulting/deployment, vertical industry ISV single-tenant delivery, and open-source or proprietary extensions built on the **pure Apache-2.0** SDK and ecosystem (`server/crates/fdbase-proto/`, `plugins/`, `docs/openapi.json`, `.fdbpkg` spec).
 - **Commercial license required for**: Multi-tenant SaaS/PaaS commercial hosting, mass OEM hardware/software appliance pre-installation, repackaging as a standalone general-purpose AI/ontology/low-code platform, deep white-labeling removing About/`NOTICE` attribution or custom-branded app store builds, and official proprietary vertical `.fdbpkg` packages (`fdbase-fitouts`) & vendor SLAs.

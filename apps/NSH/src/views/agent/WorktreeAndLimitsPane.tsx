@@ -1,0 +1,282 @@
+/**
+ * WorktreeInspectorPane — Real Git Worktree list/create/switch/open-in-terminal/remove
+ * with native folder selection and ToneDialog confirmation.
+ */
+import { type JSX, Scroll, signal, Text, View } from "nsh";
+import { FileDialog } from "nsh/desktop";
+import { t } from "../../lib/i18n";
+import { nativeBridge } from "../../lib/native";
+import { EngineIcon, ToneBadge, ToneButton, ToneDialog, ToneEmpty, ToneInput } from "../../ui";
+import type { AgentWorkbenchStore } from "./agentState";
+import { G2 } from "./motionPresets";
+import type { FallbackProfile, UsageLimitInfo, WorktreeInfo } from "../../lib/types";
+
+function formatUsageDisplay(usage: UsageLimitInfo): string {
+  const used =
+    usage.usedTokens ?? (usage.totalInputTokens ?? 0) + (usage.totalOutputTokens ?? 0);
+  if (usage.limitTokens != null && usage.limitTokens > 0) {
+    const pct =
+      usage.utilizationPct != null ? ` (${Math.round(usage.utilizationPct)}%)` : "";
+    return `${used} / ${usage.limitTokens}${pct}`;
+  }
+  if (usage.utilizationPct != null) {
+    return `${Math.round(usage.utilizationPct)}%`;
+  }
+  return `${used}`;
+}
+
+function resolveFallbackStatus(profile: FallbackProfile): {
+  label: string;
+  tone: "neutral" | "success" | "warning" | "danger";
+} {
+  if (profile.enabled === false) {
+    return { label: t("agent.worktree.fallbackDisabled"), tone: "neutral" };
+  }
+  if (profile.healthState === "auth_blocked") {
+    return { label: t("agent.worktree.fallbackBlocked"), tone: "danger" };
+  }
+  if (
+    profile.healthState === "quota_cooldown" ||
+    (profile.healthy === false && profile.isAvailable !== true)
+  ) {
+    const secs = profile.cooldownRemainingSecs;
+    return {
+      label:
+        secs != null && secs > 0
+          ? `${t("agent.worktree.fallbackCooldown")} ${secs}s`
+          : t("agent.worktree.fallbackCooldown"),
+      tone: "warning",
+    };
+  }
+  return { label: t("agent.worktree.fallbackHealthy"), tone: "success" };
+}
+
+export interface WorktreeInspectorPaneProps {
+  store: AgentWorkbenchStore;
+  onOpenDiff?: () => void;
+  onOpenTerminal?: (worktreePath: string) => void;
+}
+
+export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.Element {
+  const repoInput = signal(props.store.repoRoot());
+  const newThreadId = signal("");
+  const cleanupTarget = signal<WorktreeInfo | null>(null);
+
+  const pickRepoFolder = async () => {
+    try {
+      const picked = await FileDialog.openFolder();
+      if (picked) {
+        await nativeBridge.trustGrant(picked, "standard").catch(() => undefined);
+        repoInput.set(picked);
+        props.store.repoRoot.set(picked);
+        await Promise.all([props.store.loadWorktrees(), props.store.loadDiff(null, null)]);
+      }
+    } catch {
+      // ignore cancelled or unavailable dialog
+    }
+  };
+
+  const handleCreate = async () => {
+    const id = newThreadId().trim();
+    if (!id) return;
+    const root = repoInput().trim();
+    if (root) props.store.repoRoot.set(root);
+    await props.store.createWorktree(id);
+    newThreadId.set("");
+  };
+
+  return (
+    <View class="flex-1 bg-background flex-col min-h-0">
+      <Scroll class="flex-1" contentClass="p-3 gap-3">
+        <View style={G2} class="rounded-[16px] bg-surface p-3 gap-2.5">
+          <View class="flex-row items-end gap-1.5">
+            <ToneInput
+              label={t("agent.worktree.repoDir")}
+              value={repoInput()}
+              placeholder="/path/to/repo"
+              testID="worktree-repo-input"
+              class="flex-1"
+              onChange={(v) => repoInput.set(v)}
+              onCommittedChange={(v) => {
+                props.store.repoRoot.set(v.trim());
+                void props.store.loadWorktrees();
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              label={t("common.select")}
+              onPress={() => void pickRepoFolder()}
+            />
+          </View>
+
+          <View class="flex-row items-end gap-1.5">
+            <ToneInput
+              label={t("agent.worktree.new")}
+              value={newThreadId()}
+              placeholder={t("agent.worktree.branchPlaceholder")}
+              testID="worktree-thread-input"
+              class="flex-1"
+              onChange={(v) => newThreadId.set(v)}
+              onSubmit={() => void handleCreate()}
+            />
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              label={t("common.create")}
+              testID="worktree-create-btn"
+              onPress={() => void handleCreate()}
+            />
+          </View>
+        </View>
+
+        <If
+          when={props.store.worktrees().length > 0}
+          else={<ToneEmpty title={t("agent.worktree.empty")} />}
+        >
+          <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+            <Each of={props.store.worktrees()} key={(wt) => wt.threadId}>
+              {(wt, idx) => (
+                <View
+                  class={`px-3 py-2.5 gap-2 ${idx() < props.store.worktrees().length - 1 ? "border-b border-border" : ""}`}
+                >
+                  <View class="flex-row items-center justify-between gap-2">
+                    <View class="flex-1 min-w-0 gap-0.5">
+                      <Text class="text-sm font-medium text-foreground truncate">
+                        {wt().branch}
+                      </Text>
+                      <Text class="text-xs font-mono text-ink-tertiary truncate">
+                        {wt().worktreePath}
+                      </Text>
+                    </View>
+                    <If when={Boolean(wt().dirty)}>
+                      <ToneBadge label={t("agent.worktree.dirty")} tone="warning" />
+                    </If>
+                  </View>
+                  <View class="flex-row items-center justify-end gap-1.5">
+                    <ToneButton
+                      variant="secondary"
+                      size="sm"
+                      label={t("agent.worktree.viewDiff")}
+                      onPress={() => {
+                        void props.store.loadDiff(wt().threadId, null);
+                        props.onOpenDiff?.();
+                      }}
+                    />
+                    <ToneButton
+                      variant="secondary"
+                      size="sm"
+                      label={t("agent.worktree.openTerminal")}
+                      testID={`worktree-open-term-${wt().threadId}`}
+                      onPress={() => {
+                        props.store.openWorktreeInTerminal(wt().worktreePath);
+                        props.onOpenTerminal?.(wt().worktreePath);
+                      }}
+                    />
+                    <ToneButton
+                      variant="ghost"
+                      size="sm"
+                      label={t("common.remove")}
+                      onPress={() => cleanupTarget.set(wt())}
+                    />
+                  </View>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+
+        <If when={props.store.usageLimits().length > 0}>
+          <View testID="worktree-usage-limits-card" style={G2} class="rounded-[16px] bg-surface p-3 gap-2">
+            <Text class="text-xs font-medium text-ink-secondary">{t("agent.worktree.quota")}</Text>
+            <Each
+              of={props.store.usageLimits()}
+              key={(u) => `${u.provider}-${u.profileId ?? u.windowLabel ?? "default"}`}
+            >
+              {(usage) => (
+                <View
+                  testID={`usage-limit-${usage().provider}`}
+                  class="flex-row items-center justify-between gap-2"
+                >
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                    <EngineIcon engineId={usage().provider} size={14} />
+                    <Text class="text-xs text-foreground truncate">{usage().provider}</Text>
+                    <If when={Boolean(usage().windowLabel)}>
+                      <Text class="text-xs text-ink-tertiary truncate">
+                        {usage().windowLabel}
+                      </Text>
+                    </If>
+                  </View>
+                  <Text class="text-xs text-ink-secondary tabular-nums shrink-0">
+                    {formatUsageDisplay(usage())}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+
+        <If when={props.store.fallbackProfiles().length > 0}>
+          <View testID="worktree-fallback-card" style={G2} class="rounded-[16px] bg-surface p-3 gap-2">
+            <Text class="text-xs font-medium text-ink-secondary">{t("agent.worktree.fallback")}</Text>
+            <Each of={props.store.fallbackProfiles()} key={(p) => p.id}>
+              {(profile) => {
+                const badge = () => resolveFallbackStatus(profile());
+                const label = () =>
+                  profile().label ||
+                  profile().name ||
+                  profile().engine ||
+                  profile().provider ||
+                  profile().id;
+                return (
+                  <View
+                    testID={`fallback-profile-${profile().id}`}
+                    class="flex-row items-center justify-between gap-2"
+                  >
+                    <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                      <EngineIcon
+                        engineId={profile().engine ?? profile().provider ?? "space:default"}
+                        size={14}
+                      />
+                      <Text class="text-xs font-medium text-foreground truncate">{label()}</Text>
+                      <If when={Boolean(profile().model)}>
+                        <Text class="text-xs font-mono text-ink-tertiary truncate">
+                          {profile().model}
+                        </Text>
+                      </If>
+                    </View>
+                    <ToneBadge label={badge().label} tone={badge().tone} />
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
+        </If>
+      </Scroll>
+
+      <ToneDialog
+        open={Boolean(cleanupTarget())}
+        role="alertdialog"
+        title={t("agent.worktree.removeTitle")}
+        description={t("agent.worktree.removeDesc", { branch: cleanupTarget()?.branch ?? "" })}
+        onClose={() => cleanupTarget.set(null)}
+        footer={
+          <>
+            <ToneButton variant="ghost" label={t("common.cancel")} onPress={() => cleanupTarget.set(null)} />
+            <ToneButton
+              variant="danger"
+              label={t("agent.worktree.confirmRemove")}
+              onPress={() => {
+                const target = cleanupTarget();
+                cleanupTarget.set(null);
+                if (target) {
+                  void props.store.cleanupWorktree(target.threadId, Boolean(target.dirty));
+                }
+              }}
+            />
+          </>
+        }
+      />
+    </View>
+  );
+}

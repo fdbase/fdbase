@@ -26,6 +26,6 @@
 - **标准 PNG**：`fdbase-icon-dark-1024.png`、`fdbase-icon-light-1024.png`、`fdbase-icon-512.png`、`fdbase-icon-192.png`。
 - **Web (`apps/web/`)**：`public/favicon.svg` 同步自 `brand/fdbase-favicon.svg`；`WindowBar.tsx` 内联纯黑白 `16×16` S1 Mark（`fill="currentColor"`）。
 - **Site (`site/`)**：`public/favicon.svg` 与 `public/fdbase-icon-512.png` 同步自 `brand/`；`FdbaseMark.tsx` 使用纯黑白 `var(--tone-ink)`。
-- **Desktop (`apps/desktop/`)**：`desktop/scripts/gen-icons.mjs` 读取 `brand/fdbase-icon-dark-1024.png` 并生成 `icon.png`、`icon.icns` 及 `trayTemplate{,@2x}.png`；`launcher/index.html` 内联 S1 Mark。
+- **Desktop (`apps/NSH/`)**：`assets/` 从 `brand/` 同步 `icon.png`、`trayTemplate{,@2x}.png` 与 `mark-{light,dark}.svg`，在 `nsh.json` 中配置原生应用图标与托盘资产。
 - **iOS (`apps/ios/`)**：`AppIcon.appiconset/AppIcon-{Dark,Light,Tinted}.png` 为满幅无外框 `1024×1024` 不透明 PNG，由系统自动裁切圆角。
 - **Android (`apps/android/`)**：`ic_launcher_foreground.xml`（`108×108` 安全区 `24..84`）与 `ic_splash_mark.xml`（`48×48` 居中 `9..39`）使用精确 VectorDrawable 路径。

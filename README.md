@@ -54,7 +54,7 @@ FDBase runs **one unified Rust + PostgreSQL 17 engine** for both **Personal** an
 
 | Surface | Role | Capabilities & Scope |
 | :--- | :--- | :--- |
-| **Desktop** (`apps/desktop/`) | **Full-feature flagship & local compute hub** | Local-bundled Electron client; can run its own **Docker-free portable PostgreSQL 17 local instance** alongside connecting to **multiple remote instances** in one window; reuses local **Agent / CLI Harnesses**, heavy local compute, **offline speech-to-text**, system audio capture, and folder sync. |
+| **Desktop** (`apps/NSH/`) | **Full-feature native flagship & local compute hub** | Native Longbridge NSH client with zero-IPC in-process Rust `fdbase-nshm` (`edge-core` + `edge-audio`); runs its own **Docker-free portable PostgreSQL 17 local instance** alongside connecting to **multiple remote instances** in one window; reuses local **Agent / CLI Harnesses**, heavy local compute, **offline speech-to-text**, system audio capture, and folder sync. |
 | **Mobile** (`apps/ios/`, `apps/android/`) | **Pocket command & capture client** | Native SwiftUI & Jetpack Compose apps with **voice-to-text / audio recorder**, instant approvals, and multi-instance support—connects to **remote enterprise servers or your local desktop instance** (no local CLI harness needed). |
 | **Web** (`apps/web/`, embedded in `fdbased`) | **Zero-install remote portal per instance** | Every running instance (cloud server or local desktop instance) ships a built-in browser portal sharing the same high-craft React 19 UI—covering full server workspace, admin, and public sharing within browser capabilities. |
 
@@ -72,7 +72,7 @@ fdbase/
 │                    # templates, themes, and TUF-Lite signed registry
 ├── apps/
 │   ├── web/         # Embedded React 19 + @base-ui/react + pure CSS workspace UI
-│   ├── desktop/     # Electron desktop shell + Rust edge-core local sidecar
+│   ├── NSH/         # Longbridge NSH native desktop client + zero-IPC Rust fdbase-nshm & edge/
 │   ├── ios/         # Pure-native Swift 6 + SwiftUI iOS client
 │   └── android/     # Pure-native Kotlin 2 + Jetpack Compose Android client
 ├── site/            # Product website and Cloudflare R2 release distribution worker
@@ -154,7 +154,7 @@ make lint-repo      # Deterministic repository lint (tools/repo-lint.mjs)
 make lint-arch      # SQL table ownership, expand-only migrations, file-size ratchet
 make test-tools     # Node & Python unit tests for repository tooling
 make test-plugins   # plugins/ Rust workspace fmt, clippy, and unit tests
-make test-desktop   # apps/desktop/ fast verification suite
+make test-desktop   # apps/NSH/ native desktop fast verification suite
 make test-ios       # apps/ios/ fast verification suite
 make test-android   # apps/android/ fast verification suite
 make test-site      # site/ fast verification suite
@@ -179,7 +179,7 @@ Read the repository guides before opening a pull request:
 
 FDBase uses a layered licensing model:
 
-- **Core & Clients** (`server/`, `apps/{web,desktop,ios,android}/`): Licensed under the **FDBase Open Source License** ([`LICENSE`](LICENSE)), based on Apache License 2.0 with additional commercial terms for multi-tenant hosting, competitive platform repackaging, and hardware OEM pre-installation. Personal use, single-organization self-hosting, single-client delivery, and vertical industry single-tenant deployments are free of charge. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md).
+- **Core & Clients** (`server/`, `apps/{web,NSH,ios,android}/`): Licensed under the **FDBase Open Source License** ([`LICENSE`](LICENSE)), based on Apache License 2.0 with additional commercial terms for multi-tenant hosting, competitive platform repackaging, and hardware OEM pre-installation. Personal use, single-organization self-hosting, single-client delivery, and vertical industry single-tenant deployments are free of charge. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md).
 - **Protocol, SDK & Plugin Ecosystem** (`server/crates/fdbase-proto/`, `plugins/`, `docs/openapi.json`, `.fdbpkg` spec): Licensed under the pure **Apache License 2.0**.
 - **Website & Release Gateway** (`site/`): All Rights Reserved (see [`site/LICENSE`](site/LICENSE)).
 - **Contributions & Attribution**: Pull requests are governed by [`CLA.md`](CLA.md). See [`TRADEMARK.md`](TRADEMARK.md), [`NOTICE`](NOTICE), and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for trademark and attribution details.

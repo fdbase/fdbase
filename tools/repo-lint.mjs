@@ -36,9 +36,8 @@ const ALLOWED_SCREENSHOT_PREFIXES = [
   'brand/',
   'apps/web/public/',
   'apps/web/e2e/__snapshots__/',
-  'apps/desktop/desktop/src/launcher/',
-  'apps/desktop/desktop/assets/',
-  'apps/desktop/desktop/build/',
+  'apps/NSH/assets/',
+  'apps/NSH/build/',
   'apps/ios/App/Resources/',
   'apps/ios/Tests/',
   'apps/android/app/src/test/snapshots/',
@@ -164,7 +163,8 @@ function isExcludedFromDiffSize(relPath) {
   }
   if (
     p.startsWith('apps/web/dist/') ||
-    p.startsWith('apps/desktop/desktop/dist/') ||
+    p.startsWith('apps/NSH/.nsh/') ||
+    p.startsWith('apps/NSH/build/') ||
     p.startsWith('site/dist/') ||
     p.endsWith('.min.js') ||
     p.endsWith('.map')
@@ -224,6 +224,7 @@ function listFilesViaFs(rootDir) {
     'dist',
     '.build',
     '.gradle',
+    '.nsh',
     '.gemini-task',
     '.gemini-swarm',
   ]);

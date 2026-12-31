@@ -1,7 +1,8 @@
 **/target/
 **/node_modules/
 apps/web/dist/
-apps/desktop/desktop/dist/
+apps/NSH/.nsh/
+apps/NSH/build/
 apps/ios/.build/
 apps/android/.gradle/
 apps/android/**/build/

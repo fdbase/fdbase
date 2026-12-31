@@ -116,7 +116,7 @@ For commercial licensing (multi-tenant SaaS, OEM appliances, deep white-label
 2. 平台重新包装、硬件 OEM 预装与版权出处
    - 界面定制：您可自由定制登录页、顶栏、侧边栏、页脚及对外阅读门户中的组织名称、
      Logo 与外观主题，无需在主界面展示“Powered by FDBase”标识。
-   - 版权出处保留：使用或分发 FDBase 官方界面（`apps/web/`、`apps/desktop/`、
+   - 版权出处保留：使用或分发 FDBase 官方界面（`apps/web/`、`apps/NSH/`、
      `apps/ios/`、`apps/android/`）时，须在软件的「关于 / 帮助（About）」页面及
      随附的 `NOTICE` 文件中保留原始开源出处与版权声明。若您仅将 `fdbased` 作为
      无头后端并通过 OpenAPI 3.1 / MCP 接入完全自研前端，则不受界面“关于”展示

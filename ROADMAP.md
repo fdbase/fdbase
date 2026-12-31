@@ -4,7 +4,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 
 # FDBase 长期架构与演进总路线图（`ROADMAP.md` · L1）
 
-> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [桌面端架构 ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · [工作区与插件宪法 ADR-0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md)
+> **导航**：[文档总览（docs/README.md）](docs/README.md) · [决策流水表（docs/DECISIONS.md）](docs/DECISIONS.md) · [当前状态快照（docs/STATUS.md）](docs/STATUS.md) · [桌面端架构 ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · [工作区与插件宪法 ADR-0002](docs/adr/0002-unified-workspace-and-plugin-constitution.md) · [NSH 原生桌面架构 ADR-0003](docs/adr/0003-nsh-native-desktop-architecture.md)
 > **文档定位**：`fdbase`（`github.com/fdbase/fdbase`）的长期架构总纲（SSOT）。`v1.0.0` 已完成 6 合 1 纯 Rust Monorepo 统一交付，后续所有演进均基于本仓主干持续推进。
 > **核心理念**：**极简不可变 Rust 微核 × Obsidian 分层插件模型（可开关 Core Plugins + 隔离 Community Plugins）× Tone UI 像素级工作台 × 持续热更新管道。**
 
@@ -14,7 +14,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 
 | 维度 | `v1.0.0` 已验证基线 |
 | :--- | :--- |
-| 仓库形态 | 6 合 1 纯 Rust Monorepo（`server/`、`plugins/`、`apps/{web,desktop,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`） |
+| 仓库形态 | 6 合 1 纯 Rust Monorepo（`server/`、`plugins/`、`apps/{web,NSH,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`） |
 | 核心引擎与插件 | 单一 `fdbased` + PostgreSQL 17（支持 `--features embed-web` 内嵌前端）、14 个可开关 Core Plugins（原 `core.rag` 已移除交由插件化记忆演进）、纯 Rust 精选外部插件 |
 | OpenAPI 3.1 契约 | `docs/openapi.json` 自动导出 **159 paths / 348 schemas**，离线经 `arch_boundary` 与 `fdbase-conformance openapi` 校验 |
 | 质量与安全门禁 | Clippy / TypeScript / Stylelint / `repo-lint` 零告警；L3 SQL 所有权隔离、`migrate-lint`、`file-size-ratchet` 全量生效 |
@@ -34,7 +34,7 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 ```mermaid
 flowchart TB
     subgraph Clients["多端客户层（统一消费单一 Rust 核心 API / SSE）"]
-        DESKTOP["桌面端（apps/desktop/：内嵌 React 19 UI + 本机 fdbase-edge）"]
+        DESKTOP["桌面端（apps/NSH/：Longbridge NSH 原生 UI + 进程内 fdbase-nshm/edge）"]
         WEB["网页端（apps/web/：每实例自带免安装远程入口）"]
         MOBILE["移动端（apps/ios/ & apps/android/：纯原生随身指挥台与采集端）"]
     end
@@ -75,7 +75,7 @@ flowchart TB
 ## 3. `v1.x` 演进主线
 
 - [ ] **主线一：桌面端自举闭环（`ADR-0001` Phase 1）**
-  - `apps/desktop/` 内嵌打包 `apps/web/`，完成 UDS / Named Pipe 安全 IPC 收口并同步更新桌面端薄壳护栏；
+  - `apps/NSH/` 基于 Longbridge NSH 与进程内零 IPC `fdbase-nshm` 原生架构取代旧版 Electron 壳（见 [ADR-0003](docs/adr/0003-nsh-native-desktop-architecture.md)）；
   - 落地纯 Rust 三层 Harness 漏斗（L1 原生 `claude`/`codex`/`pi` + L2 `acp_stdio.rs` 与 ACP Registry 自动发现 + L3 Worktree 内置 PTY 兜底）；
   - 落地 Git Worktree Threads 并发隔离、`agent-shim` 进程保活与 Folder Trust 边界。
 - [ ] **主线二：多 Bot 协作与多机算力（`ADR-0001` Phase 2）**
@@ -95,7 +95,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 
 | 端侧 | 核心定位 | 重点能力与职责边界 |
 | :--- | :--- | :--- |
-| **桌面端**（`apps/desktop/`） | **全功能旗舰 & 本机算力中枢（核心打磨重点）** | • 本地打包真桌面客户端（告别网址套壳两层皮）；<br>• 支持免 Docker 便携 PG17 本机实例，同时支持一端连接多个远端企业/客户实例（默认物理隔离、按 `instance_id` 显式授权协作）；<br>• 充分发挥本机能力：多 Agent / CLI Harness、重度本地计算、本机离线语音转文字、系统双轨会议录音、本地目录同步与托盘常驻。 |
+| **桌面端**（`apps/NSH/`） | **全功能原生旗舰 & 本机算力中枢（核心打磨重点）** | • Longbridge NSH 纯原生桌面客户端 + 进程内零 IPC `fdbase-nshm`（告别 Electron 壳与跨进程 IPC 跳数）；<br>• 支持免 Docker 便携 PG17 本机实例，同时支持一端连接多个远端企业/客户实例（默认物理隔离、按 `instance_id` 显式授权协作）；<br>• 充分发挥本机能力：多 Agent / CLI Harness、重度本地计算、本机离线语音转文字、系统双轨会议录音、本地目录同步与托盘常驻。 |
 | **移动端**（`apps/ios/`、`apps/android/`） | **随身指挥台 & 采集终端** | • 纯原生 SwiftUI / Jetpack Compose，专注语音转文字、AI 录音笔、随时拍传、对话派活与 HITL 审批推送；<br>• 无本地 Harness，作为轻量多实例客户端直连远端服务端或桌面端本机实例。 |
 | **网页端**（`apps/web/`，内嵌于每个 `fdbased`） | **每个实例自带的免安装远程入口** | • 每个运行中的实例均可通过浏览器远程访问完整工作台、管理后台与外部只读分享门户；<br>• 与桌面端共享同一套 React 19 + `@base-ui/react` UI，在浏览器物理边界内完整好用，不承担本地 Harness 与便携数据库职责。 |
 
@@ -103,10 +103,10 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 
 ## 5. 桌面端多 Harness 融合与自举开发战略（`ADR-0001`）
 
-为让 `apps/desktop/` 尽快进入 **Self-Hosting / Dogfooding** 并与 FDBase 的 PG17 底座及 Obsidian 插件模型深度融合，桌面端架构锁定 [ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md)：
+为让 `apps/NSH/` 尽快进入 **Self-Hosting / Dogfooding** 并与 FDBase 的 PG17 底座及 Obsidian 插件模型深度融合，桌面端架构锁定 [ADR-0001](docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) 与 [ADR-0003](docs/adr/0003-nsh-native-desktop-architecture.md)：
 
-- **桌面端一体化收口**：`apps/desktop/` 本地打包承载 `apps/web/` React 19 UI，通过 UDS / Named Pipe 直连本机 `fdbase-edge`（兼容便携 PG17 与远端 `fdbased`），坚守 PG17 单真源。
-- **纯 Rust「三层 Harness 兼容漏斗」**：依托 `apps/desktop/edge/crates/edge-core/src/harness/`（零 Python/Node 外部网关）——**L1** 原生直连 `claude`（`stream-json` + `permission-prompt-tool stdio`）、`codex`（`app-server` v2）与 `pi`（`pi_rpc`）；**L2** 扩展纯 Rust `acp_stdio.rs` + ACP Registry 覆盖长尾 Agent；**L3** 以 Worktree 内置 PTY 终端兜底；所有本地适配器统一归一化为 `LocalHarnessEvent`，与服务端内建 ReAct Agent 互补。
+- **NSH 原生桌面与零 IPC 融合**：`apps/NSH/` 基于 Longbridge NSH 构建原生工作台，通过进程内 `crates/fdbase-nshm` 直连 `edge-core`/`edge-audio`（兼容便携 PG17 与远端 `fdbased`），坚守 PG17 单真源。
+- **纯 Rust「三层 Harness 兼容漏斗」**：依托 `apps/NSH/edge/crates/edge-core/src/harness/`（零 Python/Node 外部网关）——**L1** 原生直连 `claude`（`stream-json` + `permission-prompt-tool stdio`）、`codex`（`app-server` v2）与 `pi`（`pi_rpc`）；**L2** 扩展纯 Rust `acp_stdio.rs` + ACP Registry 覆盖长尾 Agent；**L3** 以 Worktree 内置 PTY 终端兜底；所有本地适配器统一归一化为 `LocalHarnessEvent`，与服务端内建 ReAct Agent 互补。
 - **4 项运行时可靠性原语（`fdbase-edge` / `fdbase-node`）**：`agent-shim` 重启保活、Git Worktree Threads 并发隔离、跨 Agent / 跨配置 Fallback 链（区分额度冷却与瞬时 429）、Session 级进程树清理 + 无调用 Usage Limits 采集 + SSH 远端 `fdbase-node` 纳管。
 - **`core.bots` 编排与桌面 UI Extension Slots**：以可开关 Core Plugin `core.bots`（`fdbase-mod-bots`）承载 Named Bots、群聊 `@mention`/`@all` 与 `team` MCP，复用 L1 权限/审批/`?since=rev` 四端同步，并同步开放桌面端 UI 扩展槽位。
 

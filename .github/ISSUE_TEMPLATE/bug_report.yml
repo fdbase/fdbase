@@ -15,7 +15,7 @@ body:
         - server (Rust core / API / PG17)
         - plugins (SDK / Wire v2 sidecars)
         - apps/web (React workspace UI)
-        - apps/desktop (Electron + edge-core)
+        - apps/NSH (Longbridge NSH Native + edge-core)
         - apps/ios (SwiftUI)
         - apps/android (Jetpack Compose)
         - deploy / install.sh / Docker / Helm

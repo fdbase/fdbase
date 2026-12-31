@@ -742,15 +742,30 @@ pub async fn serve_with_listener(state: AppState, listener: TcpListener) -> Resu
 
     tracing::info!(addr = %local_addr, "fdbase-server listening");
 
-    let serve_result = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown.clone().cancelled_owned())
-        .await
-        .map_err(|err| AppError::Internal(format!("http server error: {err}")));
+    let shutdown_for_srv = shutdown.clone();
+    let state_for_shutdown = state.clone();
+    let graceful_fut = axum::serve(listener, router).with_graceful_shutdown(async move {
+        shutdown_for_srv.cancelled().await;
+        // Cancel all active chat/SSE/WS streams immediately so axum graceful drain does not stall.
+        state_for_shutdown.cancel_all_streams().await;
+    });
 
-    // Cancel any remaining in-flight SSE streams and wait for TaskTracker to drain cleanly.
+    let drain_shutdown = shutdown.clone();
+    let serve_result = tokio::select! {
+        res = graceful_fut => res.map_err(|err| AppError::Internal(format!("http server error: {err}"))),
+        () = async move {
+            drain_shutdown.cancelled().await;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        } => {
+            tracing::warn!("http server graceful drain timed out after 2s; forcing shutdown");
+            Ok(())
+        }
+    };
+
+    // Ensure any remaining in-flight streams and tracked tasks drain within a strict 1s ceiling.
     state.cancel_all_streams().await;
     state.tracker.close();
-    state.tracker.wait().await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), state.tracker.wait()).await;
 
     if let Some(services) = state.services.as_ref() {
         services.modules.shutdown_lifo(&shutdown)?;

@@ -169,12 +169,12 @@ pub(crate) async fn run_local(args: LocalArgs) -> Result<(), AppError> {
     };
     let ready_line = serde_json::to_string(&ready)
         .map_err(|err| AppError::Internal(format!("failed serializing ready event: {err}")))?;
-    println!("{ready_line}");
+    let _ = writeln!(std::io::stdout(), "{ready_line}");
     let _ = std::io::stdout().flush();
 
     let serve_res = fdbase_server::serve_with_listener(state, listener).await;
     shutdown.cancel();
-    let _ = refinery_worker.await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), refinery_worker).await;
     if let Some(pg) = managed_pg {
         pg.shutdown().await;
     }
@@ -343,8 +343,8 @@ fn spawn_parent_pid_watcher(parent_pid: u32, shutdown: CancellationToken) {
                 () = shutdown.cancelled() => break,
                 () = tokio::time::sleep(Duration::from_secs(1)) => {
                     if !is_process_alive(parent_pid) {
-                        tracing::info!(parent_pid, "parent process exited; shutting down fdbase local");
                         shutdown.cancel();
+                        tracing::info!(parent_pid, "parent process exited; shutting down fdbase local");
                         break;
                     }
                 }
@@ -362,8 +362,8 @@ fn spawn_stdin_eof_watcher(shutdown: CancellationToken) {
             buf.clear();
             match handle.read_line(&mut buf) {
                 Ok(0) | Err(_) => {
-                    tracing::info!("stdin closed (EOF); shutting down fdbase local");
                     shutdown.cancel();
+                    tracing::info!("stdin closed (EOF); shutting down fdbase local");
                     break;
                 }
                 Ok(_) => {}

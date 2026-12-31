@@ -4,10 +4,10 @@ description: Read when designing or changing the desktop app, local CLI harness 
 
 # ADR-0001: 桌面端多 Harness 兼容与 Codync 对齐 × 插件化融合架构
 
-- **状态**：Accepted
+- **状态**：Accepted（Electron 壳层部分已由 [ADR-0003](0003-nsh-native-desktop-architecture.md) 与 [DECISIONS.md](../DECISIONS.md) `#15` 演进取代，桌面端现位于 `apps/NSH/`；三层纯 Rust Harness、`agent-shim`、Worktree、Fallback、`core.bots` 与插件 UI 槽位设计持续有效）
 - **日期**：2026-12-31
-- **适用范围**：`apps/desktop/`、`apps/web/`、`server/crates/`（`core.bots`）、`plugins/`
-- **关联文档**：[ROADMAP.md](../../ROADMAP.md)、[AGENTS.md](../../AGENTS.md)
+- **适用范围**：`apps/NSH/`（原 `apps/desktop/`）、`apps/web/`、`server/crates/`（`core.bots`）、`plugins/`
+- **关联文档**：[ROADMAP.md](../../ROADMAP.md)、[AGENTS.md](../../AGENTS.md)、[ADR-0003](0003-nsh-native-desktop-architecture.md)
 
 ## 1. 背景与目标
 

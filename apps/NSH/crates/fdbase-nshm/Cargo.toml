@@ -1,0 +1,47 @@
+[package]
+name = "fdbase-nshm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Zero-IPC Longbridge NSH native Rust module embedding edge-core, edge-audio, local fdbase/PG17 supervision, OIDC loopback PKCE, and cap-std workspace handles"
+
+[lints]
+workspace = true
+
+[dependencies]
+nsh-core.workspace = true
+cap-std.workspace = true
+
+edge-core = { path = "../../edge/crates/edge-core" }
+edge-audio = { path = "../../edge/crates/edge-audio" }
+
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+
+axum.workspace = true
+http-body-util.workspace = true
+tower.workspace = true
+reqwest.workspace = true
+
+process-wrap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+url.workspace = true
+zeroize.workspace = true
+rand.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hex.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

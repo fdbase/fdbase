@@ -111,7 +111,7 @@ test('monorepo subprojects (plugins, desktop, ios, android, site) route to scope
   assert.equal(pluginGates[1].cwd, 'plugins');
 
   assert.deepEqual(
-    planGates(['apps/desktop/desktop/src/main.ts']).map((g) => g.name),
+    planGates(['apps/NSH/src/main.tsx']).map((g) => g.name),
     ['repo-lint', 'desktop-fast'],
   );
   assert.deepEqual(

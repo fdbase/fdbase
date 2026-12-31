@@ -1,0 +1,88 @@
+import { expect, open, test } from "nsh/test";
+import {
+  applyPersistedLocale,
+  localePreference,
+  localeTransitionSeq,
+  resolvedBcp47,
+  resolvedLocale,
+  resolveLocaleFromTag,
+  setLocalePreference,
+  SUPPORTED_LOCALES,
+  t,
+} from "./index";
+
+test("resolves BCP 47 locale tags and falls back cleanly for unknown locales", () => {
+  expect(SUPPORTED_LOCALES.map((l) => l.id)).toEqual(["zh-CN", "en"]);
+  expect(resolveLocaleFromTag("zh-Hans-CN")).toBe("zh-CN");
+  expect(resolveLocaleFromTag("zh_SG")).toBe("zh-CN");
+  expect(resolveLocaleFromTag("en-US")).toBe("en");
+  expect(resolveLocaleFromTag("en-GB")).toBe("en");
+  expect(resolveLocaleFromTag("ja-JP")).toBe("en");
+  expect(resolveLocaleFromTag("")).toBe("en");
+});
+
+test("switches locale reactively, interpolates params, and maps legacy persisted tags", () => {
+  setLocalePreference("zh-CN", false);
+  expect(resolvedLocale()).toBe("zh-CN");
+  expect(resolvedBcp47()).toBe("zh-CN");
+  expect(t("nav.pages")).toBe("文档");
+  expect(t("settings.plugins.enabledSummary", { enabled: 3, total: 15 })).toBe("已启用 3 / 15");
+
+  setLocalePreference("en", false);
+  expect(resolvedLocale()).toBe("en");
+  expect(resolvedBcp47()).toBe("en-US");
+  expect(t("nav.pages")).toBe("Pages");
+  expect(t("settings.plugins.enabledSummary", { enabled: 3, total: 15 })).toBe("3 / 15 enabled");
+
+  const seqBefore = localeTransitionSeq();
+  setLocalePreference("zh-CN", true);
+  setLocalePreference("en", true);
+  expect(localeTransitionSeq()).toBeGreaterThan(seqBefore);
+  const seqAfter = localeTransitionSeq();
+  setLocalePreference("en", true);
+  expect(localeTransitionSeq()).toBe(seqAfter);
+
+  applyPersistedLocale("en-US");
+  expect(localePreference()).toBe("en");
+  applyPersistedLocale("system");
+  expect(localePreference()).toBe("system");
+});
+
+test("follows device locale in headless UI and updates Shell live between en and zh-CN", async () => {
+  const appEn = await open("../../shell/ShellTestHarness.tsx", {
+    width: 1280,
+    height: 800,
+    locale: "en-US",
+  });
+  expect(appEn.texts()).toContain("Pages");
+  expect(appEn.texts()).toContain("Tables");
+  expect(appEn.texts()).not.toContain("数据表");
+
+  const appZh = await open("../../shell/ShellTestHarness.tsx", {
+    width: 1280,
+    height: 800,
+    locale: "zh-Hans-CN",
+  });
+  expect(appZh.texts()).toContain("文档");
+  expect(appZh.texts()).toContain("数据表");
+});
+
+test("switches language live from Settings language selector without reload", async () => {
+  const app = await open("../../views/agent/AgentTestHarness.tsx", {
+    width: 1360,
+    height: 860,
+    locale: "zh-Hans-CN",
+  });
+  await app.press("id:harness-tab-settings");
+  await app.waitFor("id:settings-view");
+  expect(app.texts()).toContain("通用与外观");
+  expect(app.texts()).toContain("语言");
+
+  await app.press("id:language-select");
+  await app.waitFor("text:English");
+  await app.press("text:English");
+
+  await app.waitFor("text:General & Appearance");
+  expect(app.texts()).toContain("Language");
+  expect(app.texts()).toContain("Trusted Folders");
+});

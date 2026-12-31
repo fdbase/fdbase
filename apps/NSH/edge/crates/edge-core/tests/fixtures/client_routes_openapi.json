@@ -1,0 +1,171 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FDBase Desktop & Edge Sidecar Client Route Contract (fdbase native)",
+    "version": "1.1.0",
+    "description": "Pinned OpenAPI 3.1 subset of fdbase server /api/v1/* routes called by FDBase Desktop (Electron) and fdbase-edge (Rust). Validated on every PR by scripts/check-client-routes-openapi.py."
+  },
+  "x-forbidden-paths": [
+    "/api/v1/auth/oidc/desktop/exchange"
+  ],
+  "paths": {
+    "/api/v1/capabilities": {
+      "get": { "operationId": "getCapabilities", "summary": "Server capabilities, min_client_version, and enabled plugins handshake" }
+    },
+    "/api/v1/shell/bootstrap": {
+      "get": { "operationId": "getShellBootstrap", "summary": "Unified authenticated desktop shell bootstrap (user, org, spaces, capabilities, plugins)" }
+    },
+    "/api/v1/spaces": {
+      "get": { "operationId": "listSpaces", "summary": "List visible workspace spaces for space_id resolution" }
+    },
+    "/api/v1/plugins": {
+      "get": { "operationId": "listPlugins", "summary": "Discover enabled Core Plugins and workspace capabilities" }
+    },
+    "/api/v1/local/bootstrap-session": {
+      "post": { "operationId": "bootstrapLocalSession", "summary": "Exchange one-time local bootstrap token for authenticated session JWT, user, and org" }
+    },
+    "/api/v1/auth/pair-codes": {
+      "post": { "operationId": "createPairCode", "summary": "Mint single-use SHA-256-hashed fdb://pair code" }
+    },
+    "/api/v1/auth/pair-codes/redeem": {
+      "post": { "operationId": "redeemPairCode", "summary": "Redeem fdb://pair code for desktop bearer token" }
+    },
+    "/api/v1/auth/web-ticket": {
+      "post": { "operationId": "mintWebSessionTicket", "summary": "Mint one-time web session ticket from desktop bearer token" }
+    },
+    "/api/v1/auth/web-ticket/redeem": {
+      "post": { "operationId": "redeemWebSessionTicket", "summary": "Redeem one-time web session ticket for HttpOnly session cookie" }
+    },
+    "/api/v1/conversations": {
+      "post": { "operationId": "createConversation", "summary": "Create a native fdbase conversation for Desktop Quick Ask" }
+    },
+    "/api/v1/conversations/{id}/messages/stream": {
+      "post": { "operationId": "streamConversationMessage", "summary": "Send message and consume native POST SSE ChatStreamEvent stream" }
+    },
+    "/api/v1/conversations/{id}/stop": {
+      "post": { "operationId": "stopConversationStream", "summary": "Cancel an in-flight conversation stream before steering" }
+    },
+    "/api/v1/approvals/{id}/decide": {
+      "post": { "operationId": "decideApproval", "summary": "Submit inline HITL approval or rejection decision" }
+    },
+    "/api/v1/kb/upload": {
+      "post": { "operationId": "uploadKbFile", "summary": "Upload binary or UTF-8 file via multipart/form-data to Knowledge Base" }
+    },
+    "/api/v1/kb/documents": {
+      "get": { "operationId": "listKbDocuments", "summary": "List Knowledge Base documents scoped by space_id" },
+      "post": { "operationId": "createKbDocument", "summary": "Create a Markdown Knowledge Base document (Quick Capture)" }
+    },
+    "/api/v1/kb/documents/{id}": {
+      "delete": { "operationId": "deleteKbDocument", "summary": "Delete a synced Knowledge Base document by ID" }
+    },
+    "/api/v1/compute-nodes/heartbeat": {
+      "post": { "operationId": "heartbeatComputeNode", "summary": "Renew local compute-node lease and report host capabilities" }
+    },
+    "/api/v1/compute-nodes/{slug}/ws": {
+      "get": { "operationId": "connectComputeNodeWs", "summary": "Establish outbound mTLS/Bearer Reverse WebSocket for local compute node" }
+    },
+    "/api/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Legacy server health probe fallback when /api/v1/capabilities is unavailable",
+        "deprecated": true
+      }
+    },
+    "/api/v1/auth/oidc/providers": {
+      "get": { "operationId": "listPublicOidcProviders", "summary": "List enabled public OIDC login providers for desktop sign-in" }
+    },
+    "/api/v1/auth/oidc/{provider}/login": {
+      "get": {
+        "operationId": "startOidcLogin",
+        "summary": "Transitional enterprise OIDC PKCE loopback login",
+        "deprecated": true
+      }
+    },
+    "/api/v1/auth/desktop/exchange": {
+      "post": {
+        "operationId": "exchangeDesktopOidcCode",
+        "summary": "Transitional OIDC PKCE authorization code exchange for desktop bearer token",
+        "deprecated": true
+      }
+    },
+    "/api/v1/auth/pair-codes/preview": {
+      "post": {
+        "operationId": "previewPairCode",
+        "summary": "Transitional preview of fdb://pair code metadata",
+        "deprecated": true
+      }
+    },
+    "/api/v1/auth/web-ticket/exchange": {
+      "post": {
+        "operationId": "exchangeWebSessionTicket",
+        "summary": "Legacy fallback to exchange web session ticket when /redeem returns 404/405",
+        "deprecated": true
+      }
+    },
+    "/api/v1/extensions/ui-manifest": {
+      "get": {
+        "operationId": "getUiManifest",
+        "summary": "Legacy fallback UI manifest discovery when /api/v1/capabilities and /api/v1/plugins are absent",
+        "deprecated": true
+      }
+    },
+    "/api/v1/shell/assets/{id}": {
+      "get": {
+        "operationId": "getShellAsset",
+        "summary": "Transitional cached shell wallpaper or catalog asset with ETag revalidation",
+        "deprecated": true
+      }
+    },
+    "/api/v1/ext/routes/workspace-meetings/meetings": {
+      "post": { "operationId": "createWorkspaceMeeting", "summary": "Create workspace-meetings record" }
+    },
+    "/api/v1/ext/routes/workspace-meetings/meetings/{id}/audio/ticket": {
+      "post": { "operationId": "issueMeetingAudioUploadTicket", "summary": "Mint scoped VFS stream ticket for meeting audio upload" }
+    },
+    "/api/v1/ext/routes/workspace-meetings/meetings/{id}/transcribe": {
+      "post": { "operationId": "transcribeWorkspaceMeeting", "summary": "Trigger ASR transcription for uploaded meeting audio segment" }
+    },
+    "/api/v1/ext/vfs-stream/{ticket}": {
+      "put": {
+        "operationId": "uploadVfsStreamByTicket",
+        "summary": "Transitional scoped VFS stream ticket upload endpoint",
+        "deprecated": true
+      }
+    },
+    "/api/v1/spaces/{slug}/files/scoped-ticket": {
+      "post": {
+        "operationId": "issueSpaceScopedTicket",
+        "summary": "Legacy fallback to mint scoped VFS ticket for plugin upload",
+        "deprecated": true
+      }
+    },
+    "/api/v1/spaces/{slug}/meetings/transcribe": {
+      "post": {
+        "operationId": "legacyTranscribeMeeting",
+        "summary": "Legacy pre-Stage-3 builtin meetings multipart transcribe endpoint",
+        "deprecated": true
+      }
+    },
+    "/api/v1/compute-nodes": {
+      "get": {
+        "operationId": "listComputeNodes",
+        "summary": "Compute-node path prefix base constant",
+        "deprecated": true
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/runs/{run_id}/sync": {
+      "post": {
+        "operationId": "syncConversationRun",
+        "summary": "Legacy pre-Stage-2 fallback to replay spooled local harness run events for a conversation",
+        "deprecated": true
+      }
+    },
+    "/api/v1/agent/runs/{run_id}/sync": {
+      "post": {
+        "operationId": "syncHeadlessAgentRun",
+        "summary": "Transitional replay of spooled headless local harness run events",
+        "deprecated": true
+      }
+    }
+  }
+}

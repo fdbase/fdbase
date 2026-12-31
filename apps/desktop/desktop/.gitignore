@@ -1,6 +1,0 @@
-dist/
-node_modules/
-release/
-*.tsbuildinfo
-build/pg17/
-build/.pg17-cache/

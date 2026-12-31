@@ -54,7 +54,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态共用 **同�
 
 | 端侧 | 核心定位 | 能力与职责范围 |
 | :--- | :--- | :--- |
-| **桌面端** (`apps/desktop/`) | **全功能旗舰 & 本机算力中枢（核心主力）** | 本地打包的原生体验桌面客户端；支持开启**免 Docker 便携 PostgreSQL 17 本机实例**，并可在一个窗口中同时连接**多个远端实例**；充分复用本机 **Agent / CLI Harness**、重度本地计算、**本机离线语音转文字**、系统双轨会议录音与本地目录同步。 |
+| **桌面端** (`apps/NSH/`) | **全功能原生旗舰 & 本机算力中枢（核心主力）** | 基于 Longbridge NSH 与进程内零 IPC Rust `fdbase-nshm` 的原生桌面客户端；支持开启**免 Docker 便携 PostgreSQL 17 本机实例**，并可在一个窗口中同时连接**多个远端实例**；充分复用本机 **Agent / CLI Harness**、重度本地计算、**本机离线语音转文字**、系统双轨会议录音与本地目录同步。 |
 | **移动端** (`apps/ios/`, `apps/android/`) | **随身指挥台 & 采集终端** | 原生 SwiftUI 与 Jetpack Compose 应用，专注**语音转文字 / AI 录音笔**、随手拍传、即时 HITL 审批与多实例切换——既可连接**远端企业服务端**，也可直连**桌面端开启的本机实例**（无需本地 Harness）。 |
 | **网页端** (`apps/web/`，内嵌于每个 `fdbased`) | **每个实例自带的免安装远程入口** | 每一个运行中的实例（云端服务器或桌面端本机实例）均自带浏览器远程访问入口，与桌面端共享同一套高品质 React 19 界面，在浏览器物理能力边界内完整覆盖工作台、运维后台与外部只读分享。 |
 
@@ -69,7 +69,7 @@ fdbase/
 ├── plugins/         # 纯 Rust fdbase-plugin-sdk + 7 款精选开源插件、模板、主题与 TUF-Lite 签名索引
 ├── apps/
 │   ├── web/         # 内嵌 React 19 + @base-ui/react + 纯 CSS 工作台界面
-│   ├── desktop/     # Electron 桌面客户端 + Rust edge-core 本地算力守护进程
+│   ├── NSH/         # Longbridge NSH 原生桌面客户端 + 进程内零 IPC Rust fdbase-nshm 与 edge/
 │   ├── ios/         # 纯原生 Swift 6 + SwiftUI iOS 客户端
 │   └── android/     # 纯原生 Kotlin 2 + Jetpack Compose Android 客户端
 ├── site/            # 官方网站与 Cloudflare R2 发布分发网关
@@ -151,7 +151,7 @@ make lint-repo      # 全仓确定性规范门禁（tools/repo-lint.mjs）
 make lint-arch      # SQL 表归属隔离、只增迁移检查、文件行数棘轮
 make test-tools     # 仓库工具脚本单测（Node & Python）
 make test-plugins   # plugins/ Rust 工作区 fmt、clippy 与单测
-make test-desktop   # apps/desktop/ 快速校验套件
+make test-desktop   # apps/NSH/ 原生桌面端快速校验套件
 make test-ios       # apps/ios/ 快速校验套件
 make test-android   # apps/android/ 快速校验套件
 make test-site      # site/ 快速校验套件
@@ -174,7 +174,7 @@ make test-site      # site/ 快速校验套件
 
 FDBase 采用分层许可模型：
 
-- **核心与多端客户端**（`server/`、`apps/{web,desktop,ios,android}/`）：适用 **FDBase Open Source License**（[`LICENSE`](LICENSE)），基于 Apache License 2.0 并附带多租户商业托管、通用竞品包装与硬件 OEM 预装的商业授权条款。个人使用、单一组织内部私有化部署、单客户交付及垂直行业单租户方案均免费使用，详见 [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)。
+- **核心与多端客户端**（`server/`、`apps/{web,NSH,ios,android}/`）：适用 **FDBase Open Source License**（[`LICENSE`](LICENSE)），基于 Apache License 2.0 并附带多租户商业托管、通用竞品包装与硬件 OEM 预装的商业授权条款。个人使用、单一组织内部私有化部署、单客户交付及垂直行业单租户方案均免费使用，详见 [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)。
 - **协议、SDK 与插件生态**（`server/crates/fdbase-proto/`、`plugins/`、`docs/openapi.json`、`.fdbpkg` 规范）：适用纯 **Apache License 2.0**。
 - **官网与分发网关**（`site/`）：保留所有权利（见 [`site/LICENSE`](site/LICENSE)）。
 - **贡献与署名**：主动提交 Pull Request 适用 [`CLA.md`](CLA.md)；商标与第三方致谢见 [`TRADEMARK.md`](TRADEMARK.md)、[`NOTICE`](NOTICE) 与 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

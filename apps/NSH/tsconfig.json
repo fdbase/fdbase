@@ -1,0 +1,4 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
+}

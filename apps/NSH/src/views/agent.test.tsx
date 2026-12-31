@@ -1,0 +1,504 @@
+/**
+ * Headless `nsh/test` suite for AgentWorkbenchView & SettingsView.
+ * Covers `local_run_event` unpacking, `local_run_fallback`, no fake thread ID on failure,
+ * keyboard listener cleanup, voice dictation closure, Worktree/UsageLimits/Fallback rendering,
+ * PIPL compliance hard-locks, CJK git file diff selection, and worktree-to-terminal handoff.
+ */
+import { describe, expect, open, test } from "nsh/test";
+import { configureApiClient } from "../lib/api";
+import { setNativeBridgeForTest } from "../lib/native";
+import {
+  appendMentionToken,
+  applyEdgeEventToMessages,
+  createAgentWorkbenchStore,
+  extractMentions,
+  mergeConversationMessages,
+} from "./agent/agentState";
+import { buildPiplAudioStartRequest } from "./settings/AudioSettingsPane";
+
+describe("Agent Workbench pure reducers & store invariants", () => {
+  test("extracts @mention and @all handles cleanly", () => {
+    const prompt = appendMentionToken(appendMentionToken("请协作检查", "architect"), "all");
+    expect(prompt).toContain("@architect");
+    expect(prompt).toContain("@all");
+    expect(extractMentions(prompt)).toEqual(["architect", "all"]);
+  });
+
+  test("unpacks local_run_event (text_delta, thinking_delta, tool_call, tool_result, permission_request, diff_patch, usage, done)", () => {
+    const s1 = applyEdgeEventToMessages(
+      [],
+      [],
+      {
+        seq: 1,
+        event_type: "local_run_event",
+        ts_ms: 1000,
+        payload: {
+          runId: "r-local-1",
+          type: "thinking_delta",
+          text: "先检查文件结构",
+        },
+      },
+      "conv-1",
+    );
+    expect(s1.messages.length).toBe(1);
+    expect(s1.messages[0].thinking).toBe("先检查文件结构");
+    expect(s1.finished).toBe(false);
+
+    const s2 = applyEdgeEventToMessages(
+      s1.messages,
+      s1.permissions,
+      {
+        seq: 2,
+        event_type: "local_run_event",
+        ts_ms: 1001,
+        payload: {
+          runId: "r-local-1",
+          type: "text_delta",
+          text: "你好，正在分析代码…",
+        },
+      },
+      "conv-1",
+    );
+    expect(s2.messages[0].content).toBe("你好，正在分析代码…");
+
+    const s3 = applyEdgeEventToMessages(
+      s2.messages,
+      s2.permissions,
+      {
+        seq: 3,
+        event_type: "local_run_event",
+        ts_ms: 1002,
+        payload: {
+          runId: "r-local-1",
+          type: "tool_call",
+          toolCallId: "tc-1",
+          toolName: "workspace.read_file",
+        },
+      },
+      "conv-1",
+    );
+    expect(s3.messages[0].tool_calls?.length).toBe(1);
+    expect(s3.messages[0].tool_calls?.[0].status).toBe("running");
+
+    // tool_result must NOT crash (tItem/t shadowing fixed) and must format structured output
+    const s4 = applyEdgeEventToMessages(
+      s3.messages,
+      s3.permissions,
+      {
+        seq: 4,
+        event_type: "local_run_event",
+        ts_ms: 1003,
+        payload: {
+          runId: "r-local-1",
+          type: "tool_result",
+          toolCallId: "tc-1",
+          toolName: "workspace.read_file",
+          output: { ok: true, lines: 42 },
+          isError: false,
+        },
+      },
+      "conv-1",
+    );
+    expect(s4.messages[0].tool_calls?.[0].status).toBe("completed");
+    expect(s4.messages[0].tool_calls?.[0].output).toContain('"lines": 42');
+
+    const s5 = applyEdgeEventToMessages(
+      s4.messages,
+      s4.permissions,
+      {
+        seq: 5,
+        event_type: "local_run_event",
+        ts_ms: 1004,
+        payload: {
+          runId: "r-local-1",
+          type: "permission_request",
+          requestId: "req-1",
+          toolName: "workspace.write",
+          title: "允许写入 README.md",
+          input: { path: "README.md" },
+        },
+      },
+      "conv-1",
+    );
+    expect(s5.permissions.length).toBe(1);
+    expect(s5.permissions[0].requestId).toBe("req-1");
+    expect(s5.permissions[0].payloadPreview).toContain("README.md");
+
+    const s6 = applyEdgeEventToMessages(
+      s5.messages,
+      s5.permissions,
+      {
+        seq: 6,
+        event_type: "local_run_event",
+        ts_ms: 1005,
+        payload: {
+          runId: "r-local-1",
+          type: "diff_patch",
+          path: "README.md",
+          diff: "+hello",
+        },
+      },
+      "conv-1",
+    );
+    expect(s6.diffPatch).toBe("+hello");
+
+    const s7 = applyEdgeEventToMessages(
+      s6.messages,
+      s6.permissions,
+      {
+        seq: 7,
+        event_type: "local_run_event",
+        ts_ms: 1006,
+        payload: {
+          runId: "r-local-1",
+          type: "usage",
+          usage: { inputTokens: 100, outputTokens: 50 },
+        },
+      },
+      "conv-1",
+    );
+    expect(s7.usageUpdated).toBe(true);
+    expect(s7.finished).toBe(false);
+
+    const s8 = applyEdgeEventToMessages(
+      s7.messages,
+      s7.permissions,
+      {
+        seq: 8,
+        event_type: "local_run_event",
+        ts_ms: 1007,
+        payload: {
+          runId: "r-local-1",
+          type: "done",
+          stopReason: "end_turn",
+        },
+      },
+      "conv-1",
+    );
+    expect(s8.finished).toBe(true);
+    expect(s8.messages[0].streaming).toBe(false);
+  });
+
+  test("handles local_run_event error and local_run_fallback cleanly", () => {
+    const fb = applyEdgeEventToMessages(
+      [],
+      [],
+      {
+        seq: 10,
+        event_type: "local_run_fallback",
+        ts_ms: 2000,
+        payload: {
+          runId: "r-2",
+          fromEngine: "claude",
+          toEngine: "codex",
+          reason: "quota_exceeded",
+        },
+      },
+      "conv-1",
+    );
+    expect(fb.fallbackNotice?.fromEngine).toBe("claude");
+    expect(fb.fallbackNotice?.toEngine).toBe("codex");
+    expect(fb.finished).toBe(false);
+
+    const errRes = applyEdgeEventToMessages(
+      [],
+      [],
+      {
+        seq: 11,
+        event_type: "local_run_event",
+        ts_ms: 2001,
+        payload: {
+          runId: "r-2",
+          type: "error",
+          code: "CLI_FAILED",
+          message: "process exited with code 1",
+        },
+      },
+      "conv-1",
+    );
+    expect(errRes.finished).toBe(true);
+    expect(errRes.messages[0].streaming).toBe(false);
+    expect(errRes.messages[0].content).toContain("process exited with code 1");
+  });
+
+  test("merges server and persisted local harness messages without duplicates", () => {
+    const merged = mergeConversationMessages(
+      [
+        {
+          id: "m-1",
+          conversation_id: "c-1",
+          role: "user",
+          content: "server msg",
+          created_at: "2026-01-01T00:00:01Z",
+        },
+      ],
+      [
+        {
+          id: "m-1",
+          conversation_id: "c-1",
+          role: "user",
+          content: "server msg",
+          created_at: "2026-01-01T00:00:01Z",
+        },
+        {
+          id: "local-2",
+          conversation_id: "c-1",
+          role: "assistant",
+          content: "local harness reply",
+          created_at: "2026-01-01T00:00:02Z",
+        },
+      ],
+    );
+    expect(merged.length).toBe(2);
+    expect(merged[1].id).toBe("local-2");
+  });
+
+  test("createNewThread surfaces error instead of creating fake thread-${Date.now()} ID", async () => {
+    configureApiClient({
+      getOrigin: () => "http://127.0.0.1:1",
+      getToken: () => "test-token",
+    });
+    const store = createAgentWorkbenchStore();
+    const created = await store.createNewThread("不应该创建假线程");
+    expect(created).toBeNull();
+    expect(store.conversations().some((c) => c.id.startsWith("thread-"))).toBe(false);
+    expect(store.activeConversationId().startsWith("thread-")).toBe(false);
+    expect(Boolean(store.threadError())).toBe(true);
+    store.dispose();
+  });
+
+  test("viewing worktree diff does not overwrite activeWorktreeThreadId used by runStart", async () => {
+    const capturedRunReqs: Record<string, unknown>[] = [];
+    const capturedCreateReqs: Record<string, unknown>[] = [];
+    setNativeBridgeForTest({
+      worktreeCreate: async (req) => {
+        capturedCreateReqs.push(req as unknown as Record<string, unknown>);
+        return {
+          threadId: req.threadId,
+          repoRoot: req.repoRoot,
+          worktreePath: `${req.repoRoot}/.worktrees/${req.threadId}`,
+          branch: `agent/${req.threadId}`,
+          baseRef: req.baseRef ?? null,
+          dirty: false,
+        };
+      },
+      worktreeDiff: async () => ({
+        patch: "+diff",
+        stats: { filesChanged: 1, added: 1, deleted: 0 },
+      }),
+      runStart: async (req) => {
+        capturedRunReqs.push(req as unknown as Record<string, unknown>);
+        return { runId: "run-wt-1" };
+      },
+    });
+    const store = createAgentWorkbenchStore();
+    store.repoRoot.set("/workspace/demo");
+    store.activeConversationId.set("conv-real-1");
+    store.selectedEngineId.set("harness:claude");
+
+    await store.createWorktree("wt-primary", "main");
+    expect(capturedCreateReqs[0]?.baseRef).toBe("main");
+    expect(store.activeWorktreeThreadId()).toBe("wt-primary");
+
+    // Inspecting another worktree's diff must NOT clobber activeWorktreeThreadId
+    await store.loadDiff("wt-other", null);
+    expect(store.diffThreadId()).toBe("wt-other");
+    expect(store.activeWorktreeThreadId()).toBe("wt-primary");
+
+    await store.sendPrompt("检查代码");
+    expect(capturedRunReqs[0]?.threadId).toBe("wt-primary");
+    expect(capturedRunReqs[0]?.serverId).toBe("local");
+    store.dispose();
+    setNativeBridgeForTest(null);
+  });
+
+  test("persists local harness transcript across conversation switches", async () => {
+    configureApiClient({
+      getOrigin: () => "http://127.0.0.1:1",
+      getToken: () => "test-token",
+    });
+    setNativeBridgeForTest({
+      runStart: async () => ({ runId: "run-persist-1" }),
+    });
+    const store = createAgentWorkbenchStore();
+    store.repoRoot.set("/workspace/demo");
+    store.activeConversationId.set("conv-local-a");
+    store.selectedEngineId.set("harness:claude");
+
+    await store.sendPrompt("hello local harness");
+    store.handleEdgeEvent({
+      seq: 1,
+      event_type: "local_run_event",
+      ts_ms: 1000,
+      payload: { runId: "run-persist-1", type: "text_delta", text: "persisted answer" },
+    });
+    store.handleEdgeEvent({
+      seq: 2,
+      event_type: "local_run_event",
+      ts_ms: 1001,
+      payload: { runId: "run-persist-1", type: "done" },
+    });
+    expect(store.messages().some((m) => m.content.includes("persisted answer"))).toBe(true);
+
+    // Switch away to another thread, then switch back -> local transcript must remain intact
+    await store.selectConversation("conv-local-b");
+    expect(store.messages().length).toBe(0);
+    await store.selectConversation("conv-local-a");
+    expect(store.messages().some((m) => m.content.includes("persisted answer"))).toBe(true);
+
+    store.dispose();
+    setNativeBridgeForTest(null);
+  });
+
+  test("enforces PIPL compliance hard-lock on audioStart payload", () => {
+    const req = buildPiplAudioStartRequest({
+      mode: "system_and_mic",
+      consentMode: "explicit_banner",
+      deviceId: "mic-1",
+    });
+    expect(req.enableCrossMeetingVoiceprint).toBe(false);
+    expect(req.consentMode).toBe("explicit_banner");
+  });
+});
+
+describe("AgentWorkbenchView & SettingsView headless UI", () => {
+  test("renders AgentWorkbenchView, Worktree usageLimits & fallbackProfiles, cleans up keymap bindings, handles voice & HITL", async () => {
+    const app = await open("./agent/AgentTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+    });
+    await app.waitFor("id:agent-workbench-view");
+
+    // Inspector starts CLOSED by default (shared store.inspectorOpen)
+    expect(app.shows("id:agent-inspector-pane")).toBe(false);
+
+    // Open & close @mention and Engine pickers repeatedly (verifying keymap.bind cleanup leaves 0 leaked listeners)
+    expect(app.texts()).toContain("keybinds:0");
+    await app.press("id:agent-mention-trigger");
+    await app.waitFor("id:agent-mention-picker");
+    await app.waitUntil(() => app.texts().includes("keybinds:4"));
+    await app.press("id:agent-mention-trigger");
+    expect(app.shows("id:agent-mention-picker")).toBe(false);
+    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+
+    await app.press("id:agent-mention-trigger");
+    await app.waitFor("id:agent-mention-picker");
+    await app.waitUntil(() => app.texts().includes("keybinds:4"));
+    await app.press("id:agent-mention-trigger");
+    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+
+    await app.press("id:agent-engine-trigger");
+    await app.waitFor("id:agent-engine-picker");
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
+    await app.press("id:engine-opt-claude");
+    expect(app.shows("id:agent-engine-picker")).toBe(false);
+    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+
+    // Open @mention picker and insert @all
+    await app.press("id:agent-mention-trigger");
+    await app.waitFor("id:agent-mention-picker");
+    await app.press("id:mention-all-btn");
+    expect(app.shows("id:agent-mention-picker")).toBe(false);
+    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+
+    // Toggle thread sidebar search open & closed cleanly (verifying ThreadSidebarPane keymap cleanup)
+    await app.press("id:agent-thread-search-toggle");
+    await app.waitFor("id:agent-thread-search");
+    await app.waitUntil(() => app.texts().includes("keybinds:1"));
+    await app.press("id:agent-thread-search-toggle");
+    expect(app.shows("id:agent-thread-search")).toBe(false);
+    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+
+    // Voice dictation when unavailable surfaces warning notice instead of silently recording
+    await app.press("id:agent-voice-toggle");
+    await app.waitFor("text:未检测到本机语音转写引擎，请先安装本地 ASR CLI");
+
+    // When ASR becomes available & transcript arrives, voiceDictationDispatch inserts prompt
+    await app.press("id:harness-toggle-voice-avail");
+    await app.press("id:harness-emit-voice");
+    await app.waitUntil(() => app.texts().includes("log:voiceDispatch:请检查工作树差异"));
+
+    // Open right Inspector via shared toggle -> Diff shows CJK filename chip
+    await app.press("id:harness-toggle-inspector");
+    await app.waitFor("id:agent-inspector-pane");
+    await app.waitFor("text:中文说明.md");
+    await app.press("text:中文说明.md");
+    await app.waitUntil(() => app.texts().includes("log:gitDiff:中文说明.md"));
+
+    // Switch to Worktrees -> verifies usageLimits (zero undefined) & fallbackProfiles rendering
+    await app.press("id:inspector-tab-worktrees");
+    await app.waitFor("id:worktree-usage-limits-card");
+    await app.waitFor("id:worktree-fallback-card");
+    const wtTexts = app.texts().join(" ");
+    expect(wtTexts).toContain("42000 / 100000");
+    expect(wtTexts).toContain("12000");
+    expect(wtTexts).not.toContain("undefined");
+    expect(wtTexts).toContain("Primary Neon");
+    expect(wtTexts).toContain("可用");
+    expect(wtTexts).toContain("Backup Claude");
+    expect(wtTexts).toContain("冷却中 45s");
+
+    // Open worktree directly in Terminal -> auto-spawns PTY in worktree cwd
+    await app.waitFor("id:worktree-open-term-feat-ui");
+    await app.press("id:worktree-open-term-feat-ui");
+    await app.waitUntil(() =>
+      app.texts().includes("log:ptySpawn:/workspace/demo/.worktrees/feat-ui"),
+    );
+
+    // Close inspector
+    await app.press("id:inspector-close-btn");
+    expect(app.shows("id:agent-inspector-pane")).toBe(false);
+
+    // Trigger simulated local_run_event permission_request and approve once
+    await app.press("id:harness-emit-perm");
+    await app.waitFor("id:hitl-card-req-42");
+    await app.press("id:hitl-once-req-42");
+    await app.waitUntil(() => app.texts().includes("log:perm:req-42:approve_once"));
+    expect(app.texts()).toContain("log:perm:req-42:approve_once");
+  });
+
+  test("navigates Codync SettingsView Appearance, Trust Finder reveal, PIPL audio, and Diagnostics copy", async () => {
+    const app = await open("./agent/AgentTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+    });
+    await app.press("id:harness-tab-settings");
+    await app.waitFor("id:settings-view");
+
+    // Default section is 通用与外观 with compact segmented control
+    await app.press("id:appearance-mode-dark");
+    await app.press("id:appearance-mode-system");
+
+    // Trust folders -> reveal in Finder
+    await app.press("id:settings-nav-trust");
+    await app.waitFor("id:trust-reveal-/workspace/demo");
+    await app.press("id:trust-reveal-/workspace/demo");
+    await app.waitUntil(() => app.texts().includes("log:reveal:/workspace/demo"));
+
+    // Open 会议录音 & verify PIPL hard-lock
+    await app.press("id:settings-nav-audio");
+    await app.waitFor("id:pipl-compliance-notice");
+    expect(app.texts().join(" ")).toContain("跨会议声纹已关闭");
+
+    // Acknowledge PIPL consent and start recording -> verifies enableCrossMeetingVoiceprint=false
+    await app.press("id:pipl-consent-switch");
+    await app.press("id:audio-start-btn");
+    await app.waitUntil(() =>
+      app.texts().includes("log:audioStart:mic:explicit_banner:vp=false"),
+    );
+
+    // Add Tencent Meeting watch folder preset
+    await app.press("id:watch-tencent-preset-btn");
+    await app.waitUntil(() =>
+      app.texts().some((line) => line.startsWith("log:watchAdd:")),
+    );
+
+    // Diagnostics -> copy redacted snapshot with `已复制` feedback
+    await app.press("id:settings-nav-diagnostics");
+    await app.waitFor("id:diag-copy-btn");
+    await app.press("id:diag-copy-btn");
+    await app.waitFor("text:已复制");
+  });
+});

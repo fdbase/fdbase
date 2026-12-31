@@ -22,7 +22,7 @@ help:
 	@echo "  make lint-arch     Run architecture boundary lints (sql-ownership, migrate, file-size-ratchet)"
 	@echo "  make test-tools    Run Node and Python unit tests for repo tooling"
 	@echo "  make test-plugins  Run plugins/ Rust workspace fmt, clippy, and tests"
-	@echo "  make test-desktop  Run apps/desktop/ fast verification suite"
+	@echo "  make test-desktop  Run apps/NSH/ native desktop fast verification suite"
 	@echo "  make test-ios      Run apps/ios/ fast verification suite"
 	@echo "  make test-android  Run apps/android/ fast verification suite"
 	@echo "  make test-site     Run site/ fast verification suite"
@@ -35,7 +35,7 @@ help:
 	@echo "  make build-web     Build production frontend bundle (apps/web/dist)"
 	@echo "  make build-rust    Build release Rust binaries (server/: fdbase, fdbased, updater, cli)"
 	@echo "  make build-all     Build apps/web/dist and embed into release Rust binaries"
-	@echo "  make build-desktop Build apps/web/dist, release fdbase + fdbase-edge, and apps/desktop/desktop"
+	@echo "  make build-desktop Build apps/web/dist, release fdbase, and apps/NSH native bundle"
 	@echo "  make install-desktop Build, package arm64 macOS FDBase.app with portable PG17, and install to /Applications/FDBase.app"
 	@echo "  make docker-build  Build production Docker image ($(DOCKER_IMAGE))"
 	@echo "  make docker-up     Start production Docker Compose stack"
@@ -78,7 +78,7 @@ test-plugins:
 	$(MAKE) -C plugins fast
 
 test-desktop:
-	$(MAKE) -C apps/desktop fast
+	$(MAKE) -C apps/NSH fast
 
 test-ios:
 	$(MAKE) -C apps/ios fast
@@ -119,16 +119,10 @@ build-all: build-web
 	cd server && cargo build --release -p fdbased --bin fdbase --bin fdbased --features embed-web && cargo build --release --bin fdbase-updater-bin --bin fdbase-cli
 
 build-desktop:
-	$(MAKE) build-web && (cd server && cargo build --release -p fdbased --bin fdbase --features embed-web) && (cd apps/desktop/edge && cargo build --release --bin fdbase-edge) && pnpm --dir apps/desktop/desktop run build
+	$(MAKE) build-web && (cd server && cargo build --release -p fdbased --bin fdbase --features embed-web) && $(MAKE) -C apps/NSH build
 
 install-desktop: build-desktop
-	node apps/desktop/desktop/scripts/prepare-portable-pg.mjs --platform darwin --arch arm64
-	cd apps/desktop/desktop && CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --config electron-builder.yml --mac --arm64 --dir --publish never
-	@APP_BUNDLE="apps/desktop/desktop/release/mac-arm64/FDBase.app"; \
-	if [ ! -d "$$APP_BUNDLE" ]; then echo "error: FDBase.app not found at $$APP_BUNDLE" >&2; exit 1; fi; \
-	pkill -x FDBase 2>/dev/null || true; sleep 1; \
-	rm -rf /Applications/FDBase.app && ditto "$$APP_BUNDLE" /Applications/FDBase.app && xattr -dr com.apple.quarantine /Applications/FDBase.app 2>/dev/null || true; \
-	echo "Installed /Applications/FDBase.app"
+	$(MAKE) -C apps/NSH install
 
 docker-build:
 	docker build -f deploy/Dockerfile -t $(DOCKER_IMAGE) .

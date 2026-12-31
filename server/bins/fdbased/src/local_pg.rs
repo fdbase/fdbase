@@ -178,7 +178,8 @@ impl ManagedPg {
         })
     }
 
-    /// Performs PostgreSQL Fast Shutdown (`SIGTERM` on Unix, bounded by 8s) to prevent WAL corruption.
+    /// Performs PostgreSQL Fast Shutdown (`SIGINT` on Unix, matching `pg_ctl -m fast stop`,
+    /// bounded by 8s) so active/idle pool connections never stall shutdown and WAL flushes cleanly.
     pub async fn shutdown(mut self) {
         if let Some(mut child) = self.child.take() {
             graceful_stop_child(&mut child).await;
@@ -191,7 +192,7 @@ impl Drop for ManagedPg {
         if let Some(mut child) = self.child.take() {
             #[cfg(unix)]
             if let Some(pid) = child.id() {
-                let _ = send_unix_signal(pid, "-TERM");
+                let _ = send_unix_signal(pid, "-INT");
                 return;
             }
             let _ = child.start_kill();
@@ -339,8 +340,15 @@ fn exe_name(base: &str) -> String {
     }
 }
 
-/// Inspects `pgdata/postmaster.pid`. Refuses startup if the recorded PID is alive and belongs to
-/// a `postgres` process; cleans up the stale lock file only after confirming the PID is dead.
+/// Inspects `pgdata/postmaster.pid` (invoked ONLY AFTER `acquire_exclusive_lock` proved no live
+/// `fdbase local` owns this `data_dir`).
+///
+/// - If the recorded PID is dead or not a `postgres` process: removes the stale `postmaster.pid`.
+/// - If the recorded PID is an orphaned `postgres` belonging specifically to THIS `pgdata`
+///   (e.g. left behind after `kill -9` on `fdbase local` or power loss): sends PostgreSQL Fast
+///   Shutdown (`SIGINT`) and waits up to 5s for clean WAL flush/exit before escalating to `SIGKILL`
+///   and removing any leftover `postmaster.pid`.
+/// - If the recorded PID belongs to an unrelated `postgres` on a different `pgdata`: refuses safely.
 pub(crate) fn cleanup_stale_postmaster_pid(pgdata: &Path) -> Result<(), AppError> {
     let pid_file = pgdata.join("postmaster.pid");
     if !pid_file.is_file() {
@@ -355,24 +363,85 @@ pub(crate) fn cleanup_stale_postmaster_pid(pgdata: &Path) -> Result<(), AppError
     if let Ok(pid) = first_line.parse::<u32>()
         && is_live_postgres_process(pid)
     {
-        return Err(AppError::Conflict(format!(
-            "live postgres process (pid={pid}) is already using '{}'; refusing to remove postmaster.pid",
-            pgdata.display()
-        )));
+        if is_postgres_process_for_pgdata(pid, pgdata) {
+            tracing::warn!(
+                pid,
+                pgdata = %pgdata.display(),
+                "terminating orphaned postgres process from crashed fdbase local via SIGINT fast shutdown"
+            );
+            #[cfg(unix)]
+            {
+                let _ = send_unix_signal(pid, "-INT");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline && is_process_alive(pid) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if is_process_alive(pid) {
+                    let _ = send_unix_signal(pid, "-KILL");
+                    let kill_deadline = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < kill_deadline && is_process_alive(pid) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+            if is_live_postgres_process(pid) {
+                return Err(AppError::Conflict(format!(
+                    "orphaned postgres process (pid={pid}) in '{}' could not be terminated",
+                    pgdata.display()
+                )));
+            }
+        } else {
+            return Err(AppError::Conflict(format!(
+                "live postgres process (pid={pid}) is already using '{}'; refusing to remove postmaster.pid",
+                pgdata.display()
+            )));
+        }
     }
 
-    tracing::warn!(
-        path = %pid_file.display(),
-        recorded_pid = %first_line,
-        "removing stale postmaster.pid after confirming process is not a live postgres instance"
-    );
-    fs::remove_file(&pid_file).map_err(|err| {
-        AppError::Internal(format!(
-            "failed removing stale '{}': {err}",
-            pid_file.display()
-        ))
-    })?;
+    if pid_file.is_file() {
+        tracing::warn!(
+            path = %pid_file.display(),
+            recorded_pid = %first_line,
+            "removing stale postmaster.pid after confirming process is no longer alive"
+        );
+        fs::remove_file(&pid_file).map_err(|err| {
+            AppError::Internal(format!(
+                "failed removing stale '{}': {err}",
+                pid_file.display()
+            ))
+        })?;
+    }
     Ok(())
+}
+
+fn is_postgres_process_for_pgdata(pid: u32, pgdata: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let output = match std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "args="])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(o) if o.status.success() => o,
+            _ => return false,
+        };
+        let args = String::from_utf8_lossy(&output.stdout);
+        let raw = pgdata.to_string_lossy();
+        if args.contains(raw.as_ref()) {
+            return true;
+        }
+        if let Ok(canon) = fs::canonicalize(pgdata)
+            && args.contains(canon.to_string_lossy().as_ref())
+        {
+            return true;
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, pgdata);
+        false
+    }
 }
 
 /// Returns `true` if `pid` is alive on the host OS.
@@ -714,12 +783,13 @@ async fn ensure_fdbase_database(admin_url: &str) -> Result<(), AppError> {
 async fn graceful_stop_child(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        let _ = send_unix_signal(pid, "-TERM");
+        // PostgreSQL Fast Shutdown is SIGINT (SIGTERM is Smart Shutdown and waits forever for idle clients).
+        let _ = send_unix_signal(pid, "-INT");
         let deadline = Instant::now() + PG_FAST_SHUTDOWN_TIMEOUT;
         while Instant::now() < deadline {
             match child.try_wait() {
                 Ok(Some(_)) => return,
-                Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Ok(None) => tokio::time::sleep(Duration::from_millis(50)).await,
                 Err(_) => break,
             }
         }

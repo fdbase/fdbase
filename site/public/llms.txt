@@ -60,7 +60,7 @@ FDBase unifies Personal AI Knowledge & Workspace capabilities with Enterprise Da
 
 ## Unified 6-in-1 Pure-Rust Monorepo
 
-- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing `server/` (pure-Rust microkernel `fdbased` + 14 Obsidian-style Core Plugins + L1/L2 protocols), `apps/web/` (Web Studio), `apps/desktop/` (Electron thin shell + Rust `edge/` daemon), `apps/ios/` (Swift 6 + SwiftUI), `apps/android/` (Kotlin 2 + Jetpack Compose), `plugins/` (pure Apache-2.0 `fdbase-plugin-sdk`, 3 pure-Rust sidecars, 4 templates, 3 OKLCH themes, signed `registry/index.json`), and `site/` (`https://fdbase.com`).
+- [fdbase/fdbase](https://github.com/fdbase/fdbase): Unified 6-in-1 monorepo housing `server/` (pure-Rust microkernel `fdbased` + 14 Obsidian-style Core Plugins + L1/L2 protocols), `apps/web/` (Web Studio), `apps/NSH/` (Longbridge NSH native desktop + zero-IPC Rust `fdbase-nshm` & `edge/`), `apps/ios/` (Swift 6 + SwiftUI), `apps/android/` (Kotlin 2 + Jetpack Compose), `plugins/` (pure Apache-2.0 `fdbase-plugin-sdk`, 3 pure-Rust sidecars, 4 templates, 3 OKLCH themes, signed `registry/index.json`), and `site/` (`https://fdbase.com`).
 
 ## Verified Extensions Index (10 Curated — Ed25519 Signed)
 

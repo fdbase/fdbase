@@ -1,0 +1,878 @@
+/**
+ * Shared domain types for FDBase NSH Desktop.
+ * Mirrors backend OpenAPI 3.1 contracts and `fdbase-native` Rust `nshm` bridge.
+ */
+
+export type WorkbenchRoute =
+  | "home"
+  | "pages"
+  | "tables"
+  | "files"
+  | "memory"
+  | "agent"
+  | "plugins"
+  | "settings";
+
+export interface RouteParams {
+  pageId?: string;
+  tableId?: string;
+  fileId?: string;
+  conversationId?: string;
+  initialPrompt?: string;
+  settingsSection?: SettingsSection;
+  anchor?: string;
+}
+
+export type SettingsSection =
+  | "servers"
+  | "compute"
+  | "trust"
+  | "audio"
+  | "plugins"
+  | "appearance"
+  | "diagnostics";
+
+export type BootState = "booting" | "ready" | "onboarding" | "local_failed";
+
+export type AppearanceMode = "system" | "light" | "dark";
+export type SidebarMode = "expanded" | "rail" | "hidden";
+
+export type NotificationDot = "none" | "unread" | "failed" | "needs-you";
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  name: string;
+  avatar_url?: string | null;
+  role?: string;
+}
+
+export interface SpaceItem {
+  id: string;
+  name: string;
+  slug?: string;
+  icon?: string | null;
+  role?: string;
+  enabled_plugins?: string[];
+}
+
+export interface BootstrapPayload {
+  user: UserProfile;
+  org?: { id: string; name: string } | null;
+  spaces: SpaceItem[];
+  default_space_id?: string | null;
+  enabled_plugins?: string[];
+  server_version?: string;
+}
+
+/* ── Server & Local Portable PG17 ─────────────────────────────────────── */
+
+export type LocalServerPhase = "stopped" | "starting" | "running" | "error";
+
+export interface LocalServerStatus {
+  phase: LocalServerPhase;
+  ready?: boolean;
+  url?: string | null;
+  baseUrl?: string | null;
+  dataDir: string;
+  pgBinDir?: string | null;
+  bundledAvailable: boolean;
+  error?: string | null;
+  token?: string | null;
+  user?: Record<string, unknown> | null;
+  org?: Record<string, unknown> | null;
+}
+
+export interface GitFileStatusEntry {
+  path: string;
+  status: string;
+}
+
+export interface GitStatusInfo {
+  isGitRepo: boolean;
+  repoRoot: string;
+  branch?: string | null;
+  headSha?: string | null;
+  ahead: number;
+  behind: number;
+  dirty: boolean;
+  staged: (string | GitFileStatusEntry)[];
+  unstaged: (string | GitFileStatusEntry)[];
+  untracked: string[];
+}
+
+export interface GitDiffResult {
+  repoRoot: string;
+  patch: string;
+  stats?: { filesChanged: number; added: number; deleted: number };
+  truncated?: boolean;
+}
+
+export interface GitCommitInfo {
+  sha: string;
+  shortSha: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
+export interface DesktopPrefs {
+  activeServerId?: string | null;
+  activeSpaceId?: string | null;
+  appearanceMode?: AppearanceMode | null;
+  sidebarCollapsed?: boolean | null;
+  activeRoute?: WorkbenchRoute | null;
+  lastRepoRoot?: string | null;
+  locale?: string | null;
+  recentItems?: { id: string; title: string; route: WorkbenchRoute }[];
+  extra?: Record<string, unknown>;
+}
+
+export interface ServerProfile {
+  id: string;
+  name: string;
+  origin: string;
+  isLocal?: boolean;
+  pinnedSpkiSha256?: string | null;
+  lastConnectedAt?: string | null;
+  hasToken?: boolean;
+  allowLocalCli?: boolean;
+  allowLocalLlm?: boolean;
+  allowComputeNode?: boolean;
+}
+
+export interface ServerProbeResult {
+  reachable: boolean;
+  healthy?: boolean;
+  origin: string;
+  version?: string | null;
+  skew?: "compatible" | "soft_update_recommended" | "hard_blocked" | null;
+  brandName?: string | null;
+  minDesktopVersion?: string | null;
+  hardBlockBelow?: string | null;
+  oidcProviders?: { slug: string; name: string }[];
+  latencyMs?: number | null;
+  errorCode?: string | null;
+  error?: string | null;
+}
+
+export interface ServerCertInspection {
+  origin?: string;
+  hostname?: string;
+  port?: number;
+  subject: string;
+  issuer: string;
+  subjectAltName?: string | null;
+  validFrom: string;
+  validTo: string;
+  notBefore?: string;
+  notAfter?: string;
+  fingerprint256?: string;
+  spkiSha256: string;
+  selfSigned: boolean;
+  hostnameMatch?: boolean;
+}
+
+export type CertInfo = ServerCertInspection;
+
+export interface DiscoveredLanService {
+  fullname: string;
+  hostname: string;
+  port: number;
+  addresses: string[];
+  url: string;
+  properties?: Record<string, string>;
+  name?: string;
+  host?: string;
+  origin?: string;
+}
+
+export type LanService = DiscoveredLanService;
+
+export interface ParsedPairDeepLink {
+  raw: string;
+  origin: string;
+  code?: string | null;
+  fingerprint?: string | null;
+}
+
+export interface ParsedAuthCallbackDeepLink {
+  raw: string;
+  origin: string;
+  code: string;
+}
+
+export interface ParsedResourceDeepLink {
+  raw: string;
+  canonicalUri: string;
+  space: string;
+  provider: string;
+  kind: string;
+  id: string;
+  anchor?: string | null;
+  routePath: string;
+}
+
+export type ClassifiedDeepLink =
+  | { kind: "pair"; pair: ParsedPairDeepLink }
+  | { kind: "auth-callback"; authCallback: ParsedAuthCallbackDeepLink }
+  | { kind: "resource"; resource: ParsedResourceDeepLink };
+
+export interface DeepLinkValidationResult {
+  valid: boolean;
+  kind?: "pair" | "auth-callback" | "resource";
+  route?: string;
+  parsed?: ClassifiedDeepLink;
+  errorCode?: string;
+  error?: string;
+}
+
+export interface OidcStartResult {
+  serverId: string;
+  origin: string;
+  loginUrl: string;
+  loopbackPort: number;
+  codeChallenge: string;
+}
+
+export interface OidcLoginResult {
+  ok: boolean;
+  serverId: string;
+  errorCode?: string | null;
+  rawDetail?: string | null;
+}
+
+/* ── Knowledge Base, Pages, Files, Tables, Memory ─────────────────────── */
+
+export type KbNodeKind = "folder" | "page" | "file" | "table";
+
+export interface KbNode {
+  id: string;
+  space_id: string;
+  parent_id?: string | null;
+  folder_id?: string | null;
+  title: string;
+  kind: KbNodeKind;
+  slug?: string;
+  content_markdown?: string;
+  excerpt?: string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  version?: number;
+  pinned?: boolean;
+  updated_at: string;
+  created_at?: string;
+  children?: KbNode[];
+}
+
+export type TableViewMode = "grid" | "kanban" | "gallery" | "calendar";
+
+export type TableFieldType =
+  | "text"
+  | "number"
+  | "boolean"
+  | "date"
+  | "select"
+  | "multi_select"
+  | "url"
+  | "email";
+
+export interface TableField {
+  id?: string;
+  key: string;
+  name: string;
+  type: TableFieldType;
+  width?: number;
+  options?: string[];
+  required?: boolean;
+}
+
+export interface TableSchema {
+  id: string;
+  space_id: string;
+  name: string;
+  slug?: string;
+  description?: string | null;
+  fields: TableField[];
+  default_view?: TableViewMode;
+  record_count?: number;
+  field_count?: number;
+  updated_at: string;
+}
+
+export interface TableRecord {
+  id: string;
+  table_id: string;
+  title?: string;
+  cells: Record<string, string | number | boolean | string[] | null>;
+  body_markdown?: string;
+  updated_at: string;
+  created_at?: string;
+}
+
+export interface RecordMarkdownProjection {
+  record_id: string;
+  filename: string;
+  source_uri: string;
+  markdown: string;
+}
+
+export interface TableObsidianExportResponse {
+  table_id: string;
+  table_slug: string;
+  table_name: string;
+  files: RecordMarkdownProjection[];
+}
+
+export interface MemoryEntry {
+  id: string;
+  space_id: string;
+  category: "fact" | "preference" | "decision" | "context" | "procedure";
+  kind?: "fact" | "preference" | "decision" | "procedure" | "episode";
+  content: string;
+  pinned?: boolean;
+  source?: string | null;
+  source_uri?: string | null;
+  source_label?: string | null;
+  tags?: string[];
+  updated_at: string;
+  created_at?: string;
+}
+
+/* ── Chat, Agent Harness, Approvals, Bots, PTY, Worktree ──────────────── */
+
+export interface BotItem {
+  id: string;
+  slug: string;
+  name: string;
+  role?: string;
+  model?: string;
+  online?: boolean;
+}
+
+export interface ConversationItem {
+  id: string;
+  space_id: string;
+  title: string;
+  bot_id?: string | null;
+  unread?: boolean;
+  needs_approval?: boolean;
+  failed?: boolean;
+  updated_at: string;
+}
+
+export interface ChatToolCall {
+  id: string;
+  name: string;
+  status: "running" | "completed" | "failed";
+  summary?: string;
+  output?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  thinking?: string;
+  bot_name?: string;
+  streaming?: boolean;
+  tool_calls?: ChatToolCall[];
+  approval?: ApprovalItem | null;
+  created_at: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  conversation_id?: string;
+  run_id?: string;
+  title: string;
+  tool_name: string;
+  payload_preview: string;
+  risk_level?: "low" | "medium" | "high";
+  status: "pending" | "approved" | "rejected";
+  created_at: string;
+}
+
+export type ChatStreamEvent =
+  | { type: "message_started"; message_id: string }
+  | { type: "delta"; text: string; thinking?: string }
+  | { type: "tool_started"; tool: ChatToolCall }
+  | { type: "tool_completed"; tool: ChatToolCall }
+  | { type: "approval_required"; approval: ApprovalItem }
+  | { type: "completed"; message?: ChatMessage; usage?: Record<string, number> }
+  | { type: "cancelled" }
+  | { type: "error"; message: string };
+
+export interface SystemEvent {
+  rev: number;
+  type:
+    | "approval_created"
+    | "approval_decided"
+    | "conversation_updated"
+    | "collab_activity"
+    | "removed"
+    | "resync_required"
+    | "update_available"
+    | "heartbeat";
+  space_id?: string;
+  payload?: Record<string, unknown>;
+}
+
+/* ── Edge Native Subsystems (Zero-IPC fdbase-native) ──────────────────── */
+
+export interface EdgeEventEnvelope {
+  seq: number;
+  event_type: string;
+  ts_ms: number;
+  payload: Record<string, unknown>;
+}
+
+export type FolderTrustLevel = "read_only" | "standard" | "full_agent";
+
+export interface TrustedFolder {
+  path: string;
+  level: FolderTrustLevel;
+  label?: string | null;
+  addedAt?: string;
+}
+
+export interface WorktreeInfo {
+  threadId: string;
+  repoRoot: string;
+  worktreePath: string;
+  branch: string;
+  headCommit?: string | null;
+  baseRef?: string | null;
+  createdAt?: string | null;
+  locked?: boolean;
+  prunable?: boolean;
+  isMain?: boolean;
+  dirty?: boolean;
+  ahead?: number;
+  behind?: number;
+}
+
+export interface WorktreeDiffFile {
+  path: string;
+  status: string;
+  insertions: number;
+  deletions: number;
+  diff?: string;
+  truncated?: boolean;
+}
+
+export interface WorktreeDiffResult {
+  patch: string;
+  stats?: { filesChanged?: number; added: number; deleted: number };
+  files?: WorktreeDiffFile[];
+  truncated?: boolean;
+  branch?: string | null;
+  baseRef?: string | null;
+}
+
+export interface RunStartRequest {
+  agentId?: string;
+  engine?: string;
+  prompt: string;
+  cwd: string;
+  threadId?: string;
+  conversationId?: string;
+  serverId?: string;
+  model?: string;
+  profileId?: string;
+  enableFallback?: boolean;
+  requireFolderTrust?: boolean;
+  args?: string[];
+}
+
+export interface HarnessAgentInfo {
+  id: string;
+  name: string;
+  tier: "L1" | "L2" | "L3";
+  command: string;
+  available: boolean;
+  version?: string | null;
+}
+
+export interface HarnessAgentUpsertInput {
+  id: string;
+  name: string;
+  command: string;
+  args?: string[];
+  tier?: "L1" | "L2" | "L3";
+  env?: Record<string, string>;
+}
+
+export interface FallbackProfile {
+  id: string;
+  name?: string;
+  label?: string;
+  provider?: string;
+  engine?: string;
+  model?: string | null;
+  billingMode?: string | null;
+  priority: number;
+  enabled?: boolean;
+  healthy?: boolean;
+  isAvailable?: boolean;
+  healthState?: "healthy" | "quota_cooldown" | "auth_blocked";
+  cooldownUntil?: string | null;
+  cooldownRemainingSecs?: number | null;
+  healthReason?: string | null;
+}
+
+export interface UsageWindowInfo {
+  windowName: string;
+  windowSeconds: number;
+  usedTokens: number;
+  limitTokens?: number | null;
+  usedRequests: number;
+  limitRequests?: number | null;
+  utilizationPct?: number | null;
+  resetAt?: string | null;
+}
+
+export interface UsageLimitSnapshot {
+  provider: string;
+  profileId?: string | null;
+  available?: boolean;
+  source?: string;
+  usedTokens: number;
+  limitTokens?: number | null;
+  windowLabel?: string;
+  utilizationPct?: number | null;
+  resetAt?: string | null;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  totalCacheReadTokens?: number;
+  totalCostUsd?: number | null;
+  collectedAt?: string;
+  stale?: boolean;
+  windows?: UsageWindowInfo[];
+}
+
+export type UsageLimitInfo = UsageLimitSnapshot;
+
+export interface LocalCapabilities {
+  localFiles: boolean;
+  browserAutomation: boolean;
+  localCliAgents: boolean;
+  localModelBridge: boolean;
+}
+
+export interface ComputeNodeStatus {
+  bound: boolean;
+  enabled: boolean;
+  connected: boolean;
+  wsState?: string;
+  nodeSlug?: string | null;
+  serverId?: string | null;
+  capabilities: string[];
+  localCapabilities?: LocalCapabilities;
+  activeJobs: number;
+}
+
+export interface SshNodeInfo {
+  id: string;
+  label: string;
+  name: string;
+  host: string;
+  port: number;
+  user?: string | null;
+  identityFile?: string | null;
+  remoteSocketPath?: string;
+  strictHostKey?: string;
+  tags?: string[];
+  reachable?: boolean;
+  remoteOs?: string | null;
+  remoteArch?: string | null;
+  nodeInstalled?: boolean;
+  nodeVersion?: string | null;
+  latencyMs?: number | null;
+  error?: string | null;
+}
+
+export interface SshNodeUpsertInput {
+  id?: string;
+  label?: string;
+  name?: string;
+  host: string;
+  port?: number;
+  user?: string | null;
+  identityFile?: string | null;
+  remoteSocketPath?: string;
+  strictHostKey?: string;
+  tags?: string[];
+}
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+  kind: "mic" | "system_loopback" | "system" | "dual";
+  isDefault?: boolean;
+  sampleRate?: number;
+  channels?: number;
+}
+
+export interface AudioStatus {
+  recording: boolean;
+  mode?: "mic" | "system_and_mic" | null;
+  consentMode?: "explicit_banner" | "announced" | null;
+  enableCrossMeetingVoiceprint: false;
+  durationSec: number;
+  levelDb?: number;
+  spoolPendingCount: number;
+}
+
+export interface AudioSpoolItem {
+  id: string;
+  serverId: string;
+  title?: string;
+  createdAt: string;
+  sizeBytes: number;
+  status: "pending" | "uploading" | "failed";
+  error?: string | null;
+}
+
+export type WatchFolderSyncMode = "all_files" | "audio_import";
+
+export interface WatchFolderAddInput {
+  localDir?: string;
+  localPath?: string;
+  path?: string;
+  syncMode?: WatchFolderSyncMode;
+  mode?: WatchFolderSyncMode;
+  serverId?: string;
+  spaceSlug?: string;
+  remotePrefix?: string;
+  enabled?: boolean;
+  preset?: string;
+}
+
+export interface WatchFolderInfo {
+  id: string;
+  serverId?: string;
+  localDir: string;
+  path?: string;
+  spaceSlug?: string;
+  remotePrefix?: string;
+  syncMode: WatchFolderSyncMode;
+  mode?: WatchFolderSyncMode;
+  enabled: boolean;
+  createdAt?: string;
+  lastSyncedAt?: string | null;
+  syncedCount?: number;
+  conflictCount?: number;
+  lastError?: string | null;
+  watching?: boolean;
+  preset?: string | null;
+}
+
+export interface WatchFolderPreset {
+  id: string;
+  label: string;
+  localDir: string;
+  exists: boolean;
+  defaultRemotePrefix: string;
+  syncMode: WatchFolderSyncMode;
+  stabilityWindowMs: number;
+}
+
+export interface WatchFolderSyncResult {
+  folderId: string;
+  serverId?: string | null;
+  ok: boolean;
+  uploaded: number;
+  deleted?: number;
+  skipped: number;
+  failed: number;
+  deferredUnstable?: number;
+}
+
+export interface DesktopSnapshot {
+  ok: boolean;
+  generatedAt: string;
+  appVersion: string;
+  sidecarVersion: string;
+  latencyMs: number;
+  compute: {
+    enabled: boolean;
+    bound: boolean;
+    state: string;
+    wsState: string;
+    activeSlots: number;
+    maxSlots: number;
+  };
+  localModels: {
+    engines: number;
+    healthyEngines: number;
+    modelsCount: number;
+    discoveredAt?: string | null;
+  };
+  watchFolders: {
+    total: number;
+    enabled: number;
+    syncedCount: number;
+    conflictCount: number;
+    lastSyncedAt?: string | null;
+  };
+  audioCapture: {
+    spooledCount: number;
+    spooledBytes: number;
+  };
+  assetCache: {
+    entryCount: number;
+    totalBytes: number;
+    maxBytes: number;
+  };
+  dropIngest: {
+    activeJobs: number;
+    queuedFiles: number;
+    completedFiles: number;
+    failedFiles: number;
+  };
+}
+
+export interface DiagnosticsPreferences {
+  installId: string;
+  crashReportingEnabled: boolean;
+  telemetryEnabled: boolean;
+  offlineMode: boolean;
+  ingestUrl: string;
+  lastTelemetrySentAt?: string | null;
+}
+
+export interface ShimSessionInfo {
+  session_id: string;
+  pid: number;
+  socket_path: string;
+  spool_path?: string | null;
+  state: string;
+  exit_code?: number | null;
+  latest_seq: number;
+  last_acked_seq: number;
+  pending_hitl_count: number;
+}
+
+export interface VoiceDictationStatus {
+  available: boolean;
+  engineId: string;
+  models: string[];
+  readyForDispatch: boolean;
+}
+
+export interface VoiceDictationDispatchRequest {
+  transcript: string;
+  cwd: string;
+  engine?: string;
+  threadId?: string;
+  model?: string;
+}
+
+export interface VoiceDictationDispatchResult {
+  accepted: boolean;
+  engine: string;
+  cwd: string;
+  prompt: string;
+  threadId?: string | null;
+  model?: string | null;
+}
+
+export interface PluginItem {
+  id: string;
+  module_id?: string;
+  name: string;
+  description: string;
+  category?: string;
+  driver?: "builtin" | "sidecar" | "mcp" | "skill" | "harness" | "wasm";
+  tier?: "G0" | "G1" | "G2" | "G3";
+  default_enabled?: boolean;
+  org_enabled?: boolean;
+  space_override?: boolean | null;
+  enabled: boolean;
+  version?: string;
+}
+
+export interface UnifiedExtensionEntry {
+  id: string;
+  name: string;
+  description: string;
+  grade: "G0" | "G1" | "G2" | "G3" | string;
+  driver: "skill" | "mcp" | "harness" | "sidecar" | "wasm" | "builtin" | string;
+  capabilities: string[];
+  ui_slots: string[];
+  enabled: boolean;
+  status: "active" | "connected" | "available" | "disabled" | string;
+  source: "core" | "wire" | "mcp" | "skill" | "harness" | string;
+  network_policy: "none" | "allowlist" | "unrestricted" | string;
+  version?: string;
+}
+
+export interface UnifiedExtensionCatalogResponse {
+  entries: UnifiedExtensionEntry[];
+  admin_visible_g3_included?: boolean;
+}
+
+export interface SearchHit {
+  id: string;
+  title: string;
+  subtitle?: string;
+  kind: "page" | "table" | "file" | "conversation" | "memory" | "action";
+  route: WorkbenchRoute;
+  params?: RouteParams;
+  uri?: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  body?: string;
+  severity: "needs-you" | "failed" | "unread";
+  category: "approvals" | "agent" | "meetings" | "watch_folder";
+  approvalId?: string;
+  read: boolean;
+  createdAt: string;
+  route?: WorkbenchRoute;
+  params?: RouteParams;
+}
+
+export type QuickCaptureMode = "note" | "agent" | "task";
+
+export type ToastSeverity = "neutral" | "success" | "warning" | "danger";
+
+export interface ToastRecord {
+  id: string;
+  title: string;
+  description?: string;
+  severity?: ToastSeverity;
+  actionLabel?: string;
+  onAction?: () => void;
+  timeout?: number;
+}
+
+export interface WorkspaceDirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  sizeBytes: number;
+  modifiedAt?: string | null;
+}
+
+export interface LocalFileUploadRequest {
+  baseUrl?: string;
+  serverId?: string;
+  token?: string;
+  spaceId: string;
+  folderId?: string | null;
+  filePath: string;
+  filename?: string;
+  mimeType?: string;
+}
+
+export interface LocalFileBase64Result {
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  base64: string;
+}
