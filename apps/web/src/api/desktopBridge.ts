@@ -229,6 +229,7 @@ interface RawDesktopBridge {
   readonly invoke?: (channel: string, ...args: unknown[]) => Promise<unknown>;
   readonly getWorkbenchContext?: () => Promise<WorkbenchContext | null>;
   readonly getLocalInstanceStatus?: () => Promise<unknown>;
+  readonly getLocalStatus?: () => Promise<unknown>;
   readonly startLocalInstance?: () => Promise<unknown>;
   readonly exchangeLocalSession?: () => Promise<unknown>;
   readonly bootstrapLocalSession?: () => Promise<unknown>;
@@ -238,6 +239,7 @@ interface RawDesktopBridge {
   readonly switchWorkbenchServer?: (serverId: string) => Promise<unknown>;
   readonly openEmbeddedWorkbench?: (serverId?: string) => Promise<unknown>;
   readonly openWorkspaceLauncher?: () => Promise<boolean>;
+  readonly openLauncher?: () => Promise<boolean>;
   readonly openServerLauncher?: () => Promise<boolean>;
   readonly showServerSwitcher?: () => Promise<boolean>;
   readonly getHarnessRegistry?: () => Promise<HarnessRegistrySnapshot>;
@@ -343,9 +345,11 @@ function normalizeLocalInstanceStatus(raw: unknown): LocalInstanceStatus | null 
   const apiBaseUrl =
     typeof rec.apiBaseUrl === 'string' && rec.apiBaseUrl.trim().length > 0
       ? rec.apiBaseUrl.trim()
-      : port
-        ? `http://127.0.0.1:${port}`
-        : undefined;
+      : typeof rec.url === 'string' && rec.url.trim().length > 0
+        ? rec.url.trim()
+        : port
+          ? `http://127.0.0.1:${port}`
+          : undefined;
   return {
     state,
     apiBaseUrl,
@@ -375,7 +379,9 @@ export async function getWorkbenchContext(): Promise<WorkbenchContext | null> {
 }
 
 export async function getLocalInstanceStatus(): Promise<LocalInstanceStatus | null> {
-  const fn = resolveBridgeMethod('getLocalInstanceStatus');
+  const fn =
+    resolveBridgeMethod('getLocalInstanceStatus') ??
+    resolveBridgeMethod('getLocalStatus');
   try {
     const raw = fn ? await fn() : await invokeChannel('fdb:local:status');
     return normalizeLocalInstanceStatus(raw);
@@ -485,6 +491,7 @@ export async function switchWorkspace(serverId: string): Promise<boolean> {
 export async function openWorkspaceLauncher(): Promise<boolean> {
   const fn =
     resolveBridgeMethod('openWorkspaceLauncher') ??
+    resolveBridgeMethod('openLauncher') ??
     resolveBridgeMethod('openServerLauncher') ??
     resolveBridgeMethod('showServerSwitcher');
   try {
