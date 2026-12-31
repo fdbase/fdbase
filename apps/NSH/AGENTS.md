@@ -4,7 +4,7 @@ description: Read before modifying apps/NSH/ (Longbridge NSH native desktop app,
 
 # FDBase NSH Native Desktop — 工程宪法
 
-> 目录地图：[CODEBASE_MAP.md](CODEBASE_MAP.md) · 架构决策：[ADR-0003](../../docs/adr/0003-nsh-native-desktop-architecture.md) · 多 Harness 设计：[ADR-0001](../../docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · 视觉规范：[visual-language.md](../../docs/design/visual-language.md)
+> 目录地图：[CODEBASE_MAP.md](CODEBASE_MAP.md) · 架构决策：[ADR-0003](../../docs/adr/0003-nsh-native-desktop-architecture.md) · 小组件画布与主页：[ADR-0004](../../docs/adr/0004-composable-widget-canvas-and-home.md) · 多 Harness 设计：[ADR-0001](../../docs/adr/0001-desktop-agent-harness-and-plugin-convergence.md) · 视觉规范：[visual-language.md](../../docs/design/visual-language.md)
 
 ## 1. 架构边界与安全护栏
 1. **零 IPC 进程内融合**：`crates/fdbase-nshm`（`#[native_module("fdbase-native")]`）直接进程内嵌入 `edge-core` 与 `edge-audio`，严禁重新引入 Electron、Node 运行时中间层或无必要的 HTTP/UDS 桥接跳数；保留 `edge/crates/fdbase-node` 无头 CLI 与 `compute_node_wire_golden.json` 100% Wire Parity。
