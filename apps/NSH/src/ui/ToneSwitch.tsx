@@ -2,7 +2,7 @@
  * ToneSwitch — Native NSH Switch with Apple-grade horizontal thumb slide,
  * subtle press stretch (`active:scale-x-125`), and WCAG AAA Light/Dark contrast.
  */
-import { type JSX } from "nsh";
+import { type JSX, View } from "nsh";
 import { Switch } from "nsh/base";
 
 export type ToneSwitchSize = "sm" | "md";
@@ -26,8 +26,14 @@ export function ToneSwitch(props: ToneSwitchProps): JSX.Element {
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
       hitSlop={6}
-      trackClass={`${isSm() ? "w-9 h-5" : "w-10 h-6"} rounded-full bg-tint-strong checked:bg-primary p-0.5 transition-colors duration-150 shrink-0`}
-      thumbClass={`${isSm() ? "w-4 h-4" : "w-5 h-5"} rounded-full bg-white dark:bg-foreground checked:bg-primary-foreground shadow-tone-s checked:translate-x-4 origin-left checked:origin-right active:scale-x-125 transition-transform duration-150`}
+      trackClass={`${isSm() ? "w-9 h-5" : "w-10 h-6"} rounded-full p-0.5 transition-colors duration-150 shrink-0 ${props.checked ? "bg-primary" : "bg-tint-strong"}`}
+      thumbClass={`${isSm() ? "w-4 h-4" : "w-5 h-5"} rounded-full shadow-tone-s origin-left checked:origin-right checked:translate-x-4 active:scale-x-125 transition-transform duration-150 ${props.checked ? "bg-primary-foreground" : "bg-white"}`}
+      thumb={
+        <View
+          testID={props.testID ? `${props.testID}-thumb` : undefined}
+          class={`w-full h-full rounded-full ${props.checked ? "bg-primary-foreground" : "bg-white"}`}
+        />
+      }
       onChange={({ checked }) => props.onChange(checked)}
     />
   );

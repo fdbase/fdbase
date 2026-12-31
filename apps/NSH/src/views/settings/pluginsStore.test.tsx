@@ -262,4 +262,28 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-card-ext-webhook-ingest");
     expect(app.texts()).toContain("通用签名 Webhook 接入");
   });
+
+  test("keeps ToneSwitch thumb high-contrast against white checked track in dark mode", async () => {
+    const app = await open("./PluginsStoreTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      colorScheme: "dark",
+      network: buildStoreNetwork(),
+    });
+
+    await app.waitFor("id:plugin-switch-core.kb");
+    await app.waitFor("id:plugin-switch-core.collab");
+
+    const onThumbStyle = app.viewStyle("id:plugin-switch-core.kb-thumb");
+    const offThumbStyle = app.viewStyle("id:plugin-switch-core.collab-thumb");
+    const onA11y = app.accessibility("id:plugin-switch-core.kb");
+    const offA11y = app.accessibility("id:plugin-switch-core.collab");
+    expect(onA11y?.checked).toBe("true");
+    expect(offA11y?.checked).toBe("false");
+    // In dark mode: checked track is white (#ffffffff), so thumb MUST be dark (#000000ff),
+    // while unchecked track is translucent dark gray so thumb is pure white (#ffffffff).
+    expect(onThumbStyle?.backgroundColor).toBe("#000000ff");
+    expect(offThumbStyle?.backgroundColor).toBe("#ffffffff");
+  });
 });
