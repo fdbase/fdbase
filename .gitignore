@@ -11,8 +11,8 @@ site/.wrangler/
 .env.local
 .gemini-swarm/
 .gemini-task/
-data/
-backups/
+/data/
+/backups/
 .DS_Store
 __pycache__/
 *.pyc
