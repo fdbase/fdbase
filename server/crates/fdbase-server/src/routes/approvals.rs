@@ -8,7 +8,7 @@ use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest, Decid
 use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::{
     AppError, ApprovalDecision, ApprovalId, ApprovalStatus, ConnectorSyncRunId, ErrorBody,
-    OntologyActionRunId, SpaceId, SpaceRole, WorkflowRunId, WorkflowStepRunId,
+    OntologyActionRunId, SpaceId, SpaceRole, ToolExecutionOutput, WorkflowRunId, WorkflowStepRunId,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -226,7 +226,7 @@ pub async fn decide_approval(
     if approval.status == ApprovalStatus::Approved
         && let Some((tool_name, arguments, ceiling)) = prepared_tool
     {
-        let output = services
+        let output = match services
             .tools
             .execute_with_ceiling(
                 &tool_name,
@@ -236,7 +236,25 @@ pub async fn decide_approval(
                 ceiling,
                 true,
             )
-            .await?;
+            .await
+        {
+            Ok(out) => out,
+            Err(err @ AppError::Forbidden(_)) => return Err(err.into()),
+            Err(err) => {
+                tracing::warn!(
+                    approval_id = %approval.id,
+                    tool_name = %tool_name,
+                    error = %err,
+                    "approved tool execution failed with runtime/parameter error; wrapping as failed ToolExecutionOutput for chat resumption"
+                );
+                ToolExecutionOutput {
+                    tool_name: tool_name.clone(),
+                    ok: false,
+                    summary: format!("工具 `{tool_name}` 执行失败：{err}"),
+                    result_json: serde_json::json!({ "error": err.to_string() }),
+                }
+            }
+        };
 
         let approval_id_str = approval.id.to_string();
         let _ = services

@@ -28,9 +28,10 @@ use crate::bridge::{
 };
 use crate::domain::{
     build_cancelled_metadata, build_completed_metadata, build_failed_metadata,
-    build_suspended_metadata, clamp_message_limit, normalize_agent_color, normalize_agent_name,
-    normalize_create_title, normalize_optional_str, resolve_preview,
-    resolve_updated_model_override, validate_message_content, validate_updated_title,
+    build_suspended_metadata, clamp_message_limit, format_pending_approval_message,
+    normalize_agent_color, normalize_agent_name, normalize_create_title, normalize_optional_str,
+    resolve_preview, resolve_updated_model_override, validate_message_content,
+    validate_updated_title,
 };
 use crate::react::{self, ReactOutcome, ReactParams};
 use crate::repo::ChatRepo;
@@ -510,10 +511,7 @@ impl ChatService {
                         assistant_msg.id,
                         susp.approval_req,
                         |approval| {
-                            let text = format!(
-                                "等待审批后继续执行 `{}`：{}",
-                                susp.descriptor.name, approval.title
-                            );
+                            let text = format_pending_approval_message(&susp.descriptor.name);
                             let metadata = build_suspended_metadata(
                                 approval,
                                 &susp.descriptor,

@@ -441,6 +441,27 @@ fn sop_graph_validation_rejects_cycles_isolated_nodes_forbidden_and_unauthorized
         .ok_or("expected unauthorized tool rejection")?;
     assert_eq!(err.http_status(), 400);
 
+    // 6. Using `edges` instead of `wires` returns a clear 400 message.
+    let edges_instead_of_wires = json!({
+        "sop_name": "Wrong Edges Field",
+        "nodes": [
+            { "step": 1, "title": "A", "kind": "step", "suggested_tools": ["kb_search_documents"] },
+            { "step": 2, "title": "B", "kind": "step", "suggested_tools": ["tables_list"] }
+        ],
+        "edges": [
+            { "from_step": 1, "to_step": 2 }
+        ]
+    });
+    let err = validate_sop_graph_json(&edges_instead_of_wires, Some(&allowed))
+        .err()
+        .ok_or("expected edges-instead-of-wires rejection")?;
+    assert_eq!(err.http_status(), 400);
+    assert!(
+        err.to_string()
+            .contains("sop_graph_json uses 'wires' instead of 'edges'"),
+        "unexpected error message: {err}"
+    );
+
     Ok(())
 }
 
@@ -1064,6 +1085,19 @@ async fn pg17_e2e_bot_trigger_sop_graph_rejects_invalid_400_and_runs_dag_with_fa
                     { "step": 1, "title": "WriteRow", "kind": "step", "suggested_tools": ["tables_create_row"] }
                 ],
                 "wires": []
+            }),
+        ),
+        (
+            "edges_instead_of_wires",
+            json!({
+                "sop_name": "WrongEdgesKey",
+                "nodes": [
+                    { "step": 1, "title": "A", "kind": "step", "suggested_tools": ["kb_search_documents"] },
+                    { "step": 2, "title": "B", "kind": "step", "suggested_tools": ["tables_list"] }
+                ],
+                "edges": [
+                    { "from_step": 1, "to_step": 2 }
+                ]
             }),
         ),
     ] {

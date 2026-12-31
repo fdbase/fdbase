@@ -81,11 +81,18 @@ impl ToolTraceStep {
             tool_name: tool_name.to_string(),
             status: "pending_approval".to_string(),
             arguments: Some(arguments),
-            summary: Some(format!("等待审批后继续执行 {tool_name}")),
+            summary: Some(format_pending_approval_message(tool_name)),
             duration_ms: None,
             output: None,
         }
     }
+}
+
+/// Formats a Markdown-safe pending-approval message with the tool name wrapped in inline code
+/// backticks so underscores are never parsed as emphasis and no redundant English title is added.
+#[must_use]
+pub(crate) fn format_pending_approval_message(tool_name: &str) -> String {
+    format!("等待审批确认后继续执行 `{tool_name}`")
 }
 
 /// Parsed high-risk HITL approval trigger extracted from a user message.
@@ -623,7 +630,11 @@ pub(crate) fn build_resume_plan(
             "[HITL Approval Decision: APPROVED & EXECUTED]\nThe reviewer approved '{}' and tool '{}' finished (ok: {}, summary: {}).\nResult JSON: {}\nProvide a concise, helpful final response confirming the outcome to the user.",
             approval.title, output.tool_name, output.ok, output.summary, result_str
         );
-        let fallback = format!("已批准并执行 `{}`：{}", output.tool_name, output.summary);
+        let fallback = if output.ok {
+            format!("已批准并执行 `{}`：{}", output.tool_name, output.summary)
+        } else {
+            output.summary.clone()
+        };
         let step = ToolTraceStep {
             id: approval
                 .payload_json
@@ -729,5 +740,20 @@ mod tests {
         assert_eq!(total.context_window, Some(200_000));
         assert_eq!(total.to_token_usage().total_tokens, 50);
         assert_eq!(total.to_token_usage().context_window, Some(200_000));
+    }
+
+    #[test]
+    fn pending_approval_message_wraps_tool_name_in_backticks_without_redundancy() {
+        let msg = format_pending_approval_message("calendar_create_event");
+        assert_eq!(msg, "等待审批确认后继续执行 `calendar_create_event`");
+        assert!(!msg.contains("Execute tool:"));
+        assert_eq!(msg.matches("calendar_create_event").count(), 1);
+
+        let step = ToolTraceStep::pending_approval(
+            "call_1".to_string(),
+            "calendar_create_event",
+            json!({ "title": "Standup" }),
+        );
+        assert_eq!(step.summary.as_deref(), Some(msg.as_str()));
     }
 }

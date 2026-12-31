@@ -907,6 +907,128 @@ async fn pg17_e2e_zeroclaw_chat_malformed_xml_repair_and_hitl_suspend_resume()
 }
 
 #[tokio::test]
+async fn pg17_e2e_zeroclaw_hitl_approve_tool_param_error_returns_200_and_resumes_chat()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _guard = PG_TEST_LOCK.lock().await;
+    let Some((state, app, db, tmp_dir)) = build_pg_app().await? else {
+        return Ok(());
+    };
+    let owner = seed_isolated_org_and_login(&app, &db, "zc-hitl-err-e2e").await?;
+
+    let fake_llm = spawn_fake_openai_server(vec![
+        // Turn 1: LLM calls write tool `table_create_record` with an invalid `table_id`
+        sse_tool_call_turn(
+            "call_bad_write_1",
+            "table_create_record",
+            &json!({ "table_id": "not-a-valid-uuid", "data": { "title": "Bad Param" } }),
+        ),
+        // Turn 2: post-approval resume receives `ok: false` error output and explains cleanly
+        sse_text_turn("工具参数 `table_id` 无效，请提供正确的多维表 ID 后重试。"),
+    ])
+    .await?;
+
+    let _provider: ProviderSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/providers",
+        Some(&owner.token),
+        Some(&CreateProviderRequest {
+            name: "Fake HITL Error LLM".to_string(),
+            kind: ProviderKind::Ollama,
+            base_url: fake_llm.base_url.clone(),
+            api_key: Some("sk-fake".to_string()),
+            default_model: "zeroclaw-test".to_string(),
+            models: Some(vec!["zeroclaw-test".to_string()]),
+            is_default: Some(true),
+            enabled: Some(true),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    let conv: ConversationSummary = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/conversations",
+        Some(&owner.token),
+        Some(&CreateConversationRequest {
+            space_id: owner.space_id,
+            title: Some("HITL Tool Param Error Resume".to_string()),
+            agent_name: None,
+            agent_color: None,
+            provider_id: None,
+            model_override: None,
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+
+    let events = send_chat_stream(
+        &app,
+        &owner.token,
+        conv.id,
+        "Create a record with invalid table_id",
+    )
+    .await?;
+    let approval = events
+        .iter()
+        .find_map(|e| match e {
+            ChatStreamEvent::ApprovalRequired { approval } => Some(approval.clone()),
+            _ => None,
+        })
+        .ok_or("expected ApprovalRequired event for table_create_record")?;
+    assert_eq!(approval.action_kind, "tool.table_create_record");
+
+    // Approve -> tool execution returns BadRequest, which must be wrapped as ok=false output
+    // so decide_approval still returns 200 OK and triggers resume_after_approval.
+    let decided: ApprovalSummary = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/approvals/{}/decide", approval.id),
+        Some(&owner.token),
+        Some(&DecideApprovalRequest {
+            decision: ApprovalDecision::Approve,
+            note: Some("Proceed".to_string()),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(decided.status, ApprovalStatus::Approved);
+
+    let msgs: Vec<MessageView> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("/api/v1/conversations/{}/messages", conv.id),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    let last_msg = msgs.last().ok_or("expected resumed assistant message")?;
+    assert_eq!(last_msg.role, MessageRole::Assistant);
+    assert!(
+        last_msg.content.contains("table_id"),
+        "expected resumed assistant reply explaining error, got: {}",
+        last_msg.content
+    );
+    assert_eq!(
+        last_msg.metadata_json["react_state"],
+        "resumed_after_approval"
+    );
+    assert_eq!(last_msg.metadata_json["tool_trace"][0]["status"], "failed");
+    assert_eq!(last_msg.metadata_json["tool_calls"][0]["ok"], false);
+
+    // Verify resume LLM turn actually received the wrapped failure context
+    let reqs = fake_llm.recorded_requests.lock().await;
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1]["messages"].to_string().contains("ok: false"));
+
+    state.shutdown.cancel();
+    cleanup_tenant(&db, &owner, &tmp_dir).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn pg17_e2e_zeroclaw_bots_rbac_hitl_and_all_fanout_summary()
 -> Result<(), Box<dyn std::error::Error>> {
     let _guard = PG_TEST_LOCK.lock().await;

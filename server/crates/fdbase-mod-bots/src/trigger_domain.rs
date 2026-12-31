@@ -565,6 +565,12 @@ pub fn validate_sop_graph_json(
         }
     }
 
+    if obj.contains_key("edges") && !obj.contains_key("wires") {
+        return Err(AppError::BadRequest(
+            "sop_graph_json uses 'wires' instead of 'edges'".into(),
+        ));
+    }
+
     let empty_wires = Vec::new();
     let wires = match obj.get("wires") {
         None => &empty_wires,
@@ -837,5 +843,24 @@ mod tests {
         let p3 = render_trigger_prompt("ops", "Ingest Alert", "Check file", Some("doc-42.pdf"));
         assert!(p3.starts_with("@ops "));
         assert!(p3.contains("doc-42.pdf"));
+    }
+
+    #[test]
+    fn validate_sop_graph_json_rejects_edges_instead_of_wires() {
+        let payload = serde_json::json!({
+            "nodes": [
+                { "step": 1, "title": "First", "kind": "step" },
+                { "step": 2, "title": "Second", "kind": "step" }
+            ],
+            "edges": [
+                { "from_step": 1, "to_step": 2 }
+            ]
+        });
+        let err = validate_sop_graph_json(&payload, None).err();
+        assert!(matches!(err, Some(AppError::BadRequest(_))));
+        assert_eq!(
+            err.map(|e| e.to_string()).as_deref(),
+            Some("bad request: sop_graph_json uses 'wires' instead of 'edges'")
+        );
     }
 }
