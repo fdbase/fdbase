@@ -69,6 +69,17 @@ fn make_ipc_state(
         folder_trust: Arc::new(FolderTrustStore::open(dir).unwrap()),
         pty_manager: Arc::new(PtyManager::new()),
         shim_registry: Arc::new(ShimRegistry::new()),
+        fallback_router: Arc::new(RwLock::new(
+            edge_core::fallback::FallbackRouter::open(
+                dir,
+                Vec::new(),
+                edge_core::fallback::FallbackPolicy::default(),
+            )
+            .unwrap(),
+        )),
+        usage_ledger: Arc::new(edge_core::usage_limits::UsageLedger::new(dir)),
+        usage_collector: Arc::new(edge_core::usage_limits::UsageLimitsCollector::new(dir)),
+        ssh_nodes: Arc::new(edge_core::ssh_node::SshNodeRegistry::open(dir).unwrap()),
         events_tx,
         event_replay: Arc::new(EdgeEventReplayRing::default()),
     })

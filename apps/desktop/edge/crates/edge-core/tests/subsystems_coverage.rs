@@ -455,6 +455,19 @@ async fn ipc_full_routes_auth_headers_persistence_and_shutdown() {
         folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
         pty_manager: Arc::new(PtyManager::new()),
         shim_registry: Arc::new(ShimRegistry::new()),
+        fallback_router: Arc::new(RwLock::new(
+            edge_core::fallback::FallbackRouter::open(
+                dir.path(),
+                Vec::new(),
+                edge_core::fallback::FallbackPolicy::default(),
+            )
+            .unwrap(),
+        )),
+        usage_ledger: Arc::new(edge_core::usage_limits::UsageLedger::new(dir.path())),
+        usage_collector: Arc::new(edge_core::usage_limits::UsageLimitsCollector::new(
+            dir.path(),
+        )),
+        ssh_nodes: Arc::new(edge_core::ssh_node::SshNodeRegistry::open(dir.path()).unwrap()),
         events_tx,
         event_replay: Arc::new(EdgeEventReplayRing::default()),
     });

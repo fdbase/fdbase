@@ -62,9 +62,13 @@ use crate::diagnostics::{
     SubmitCrashInput, TelemetryFlushRequest,
 };
 use crate::discovery::{
-    cached_local_intelligence_snapshot, discover_lan_fdbase_services,
-    discover_local_intelligence_with_options, home_dir_fallback, resolve_binary_in_path,
+    LOCAL_ASR_CLI_BINARY, LOCAL_ASR_ENGINE_ID, cached_local_intelligence_snapshot,
+    discover_lan_fdbase_services, discover_local_intelligence_with_options, home_dir_fallback,
+    resolve_binary_in_path,
 };
+use crate::fallback::{FallbackProfile, FallbackRouter};
+use crate::ssh_node::{SshNodeManager, SshNodeRegistry, SshNodeTarget, validate_ssh_target};
+use crate::usage_limits::{UsageLedger, UsageLedgerRecord, UsageLimitsCollector};
 use base64::Engine as _;
 
 use crate::agent_shim::{ShimRegistry, ShimSignalKind};
@@ -657,6 +661,10 @@ pub struct IpcAppState {
     pub folder_trust: Arc<FolderTrustStore>,
     pub pty_manager: Arc<PtyManager>,
     pub shim_registry: Arc<ShimRegistry>,
+    pub fallback_router: Arc<RwLock<FallbackRouter>>,
+    pub usage_ledger: Arc<UsageLedger>,
+    pub usage_collector: Arc<UsageLimitsCollector>,
+    pub ssh_nodes: Arc<SshNodeRegistry>,
     pub events_tx: broadcast::Sender<EdgeEvent>,
     pub event_replay: Arc<EdgeEventReplayRing>,
 }
@@ -927,6 +935,25 @@ pub fn build_ipc_router(state: Arc<IpcAppState>, audio_router: Option<Router>) -
             post(handle_shim_resolve_hitl),
         )
         .route("/shim/{session_id}/signal", post(handle_shim_signal))
+        .route("/fallback/status", get(handle_fallback_status))
+        .route("/fallback/profiles", post(handle_fallback_set_profiles))
+        .route("/fallback/clear-health", post(handle_fallback_clear_health))
+        .route("/usage/limits", get(handle_usage_limits))
+        .route("/usage/record", post(handle_usage_record))
+        .route(
+            "/ssh/nodes",
+            get(handle_ssh_list_nodes).post(handle_ssh_upsert_node),
+        )
+        .route("/ssh/nodes/{id}", delete(handle_ssh_delete_node))
+        .route("/ssh/nodes/{id}/probe", post(handle_ssh_probe_node))
+        .route(
+            "/voice/dictation/status",
+            get(handle_voice_dictation_status),
+        )
+        .route(
+            "/voice/dictation/dispatch",
+            post(handle_voice_dictation_dispatch),
+        )
         .route("/events", get(handle_events_sse))
         .with_state(state.clone());
 
@@ -4762,10 +4789,437 @@ async fn handle_shim_signal(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum SetFallbackProfilesRequest {
+    Wrapped { profiles: Vec<FallbackProfile> },
+    List(Vec<FallbackProfile>),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClearFallbackHealthRequest {
+    #[serde(alias = "profile_id")]
+    profile_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordUsageRequest {
+    #[serde(default, alias = "ts_ms")]
+    ts_ms: Option<i64>,
+    provider: String,
+    #[serde(default, alias = "profile_id")]
+    profile_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default, alias = "billing_mode")]
+    billing_mode: Option<String>,
+    #[serde(default, alias = "input_tokens")]
+    input_tokens: u64,
+    #[serde(default, alias = "output_tokens")]
+    output_tokens: u64,
+    #[serde(default, alias = "cache_read_tokens")]
+    cache_read_tokens: u64,
+    #[serde(default, alias = "cache_write_tokens")]
+    cache_write_tokens: u64,
+    #[serde(default, alias = "cost_usd")]
+    cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SshProbeRequest {
+    #[serde(default, alias = "timeout_ms")]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceDictationDispatchRequest {
+    transcript: String,
+    cwd: String,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default, alias = "thread_id")]
+    thread_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+const MAX_VOICE_TRANSCRIPT_BYTES: usize = 32 * 1024;
+
+fn contains_secret_like_token(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "sk-ant-",
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "bearer ",
+        "api_key=",
+        "apikey=",
+        "token=",
+        "password=",
+        "secret=",
+    ];
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+fn validate_fallback_profiles(profiles: &[FallbackProfile]) -> Result<(), String> {
+    let mut seen_ids = std::collections::HashSet::with_capacity(profiles.len());
+    for (idx, profile) in profiles.iter().enumerate() {
+        let id = profile.id.trim();
+        if id.is_empty() || id.len() > 64 || id.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(format!("profile[{idx}] has invalid or empty id"));
+        }
+        if !seen_ids.insert(id.to_string()) {
+            return Err(format!("duplicate fallback profile id '{id}'"));
+        }
+        let engine = profile.engine.trim();
+        if engine.is_empty() || engine.len() > 64 || engine.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(format!("profile '{id}' has invalid or empty engine"));
+        }
+        let label = profile.label.trim();
+        if label.is_empty() || label.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(format!("profile '{id}' has invalid or empty label"));
+        }
+        if let Ok(serialized) = serde_json::to_string(profile)
+            && contains_secret_like_token(&serialized)
+        {
+            return Err(format!(
+                "profile '{id}' must not contain raw secrets or credentials"
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn handle_fallback_status(State(state): State<Arc<IpcAppState>>) -> Response {
+    let guard = state.fallback_router.read().await;
+    let now = Utc::now();
+    let profiles = guard.status_snapshot(now);
+    let primary_profile_id = guard.select_primary(now).map(|p| p.id.clone());
+    Json(serde_json::json!({
+        "profiles": profiles,
+        "primaryProfileId": primary_profile_id,
+    }))
+    .into_response()
+}
+
+async fn handle_fallback_set_profiles(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<SetFallbackProfilesRequest>,
+) -> Response {
+    let profiles = match req {
+        SetFallbackProfilesRequest::Wrapped { profiles } => profiles,
+        SetFallbackProfilesRequest::List(profiles) => profiles,
+    };
+    if let Err(msg) = validate_fallback_profiles(&profiles) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response();
+    }
+    let now = Utc::now();
+    let (snapshot, primary_profile_id) = {
+        let mut guard = state.fallback_router.write().await;
+        let store = guard.store().clone();
+        let policy = guard.policy().clone();
+        *guard = FallbackRouter::new(profiles, store, policy);
+        (
+            guard.status_snapshot(now),
+            guard.select_primary(now).map(|p| p.id.clone()),
+        )
+    };
+    Json(serde_json::json!({
+        "profiles": snapshot,
+        "primaryProfileId": primary_profile_id,
+    }))
+    .into_response()
+}
+
+async fn handle_fallback_clear_health(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<ClearFallbackHealthRequest>,
+) -> Response {
+    let profile_id = req.profile_id.trim().to_string();
+    if profile_id.is_empty() || profile_id.len() > 64 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "profileId must be a non-empty string" })),
+        )
+            .into_response();
+    }
+    let res = {
+        let guard = state.fallback_router.read().await;
+        guard.clear_profile_health(&profile_id)
+    };
+    match res {
+        Ok(cleared) => Json(serde_json::json!({ "cleared": cleared })).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_usage_limits(State(state): State<Arc<IpcAppState>>) -> Response {
+    let collector = state.usage_collector.clone();
+    match tokio::task::spawn_blocking(move || {
+        let home = home_dir_fallback();
+        collector.collect_all(home.as_deref(), Utc::now())
+    })
+    .await
+    {
+        Ok(providers) => Json(serde_json::json!({ "providers": providers })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("usage collection failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_usage_record(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<RecordUsageRequest>,
+) -> Response {
+    let provider = req.provider.trim().to_string();
+    if provider.is_empty() || provider.len() > 64 || provider.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "provider must be a non-empty valid identifier" })),
+        )
+            .into_response();
+    }
+    if let Some(cost) = req.cost_usd
+        && (!cost.is_finite() || cost < 0.0)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "costUsd must be a finite non-negative number" })),
+        )
+            .into_response();
+    }
+    let record = UsageLedgerRecord {
+        ts_ms: req.ts_ms.unwrap_or_else(|| Utc::now().timestamp_millis()),
+        provider,
+        profile_id: req.profile_id,
+        model: req.model,
+        billing_mode: req.billing_mode,
+        input_tokens: req.input_tokens,
+        output_tokens: req.output_tokens,
+        cache_read_tokens: req.cache_read_tokens,
+        cache_write_tokens: req.cache_write_tokens,
+        cost_usd: req.cost_usd,
+    };
+    let ledger = state.usage_ledger.clone();
+    match tokio::task::spawn_blocking(move || ledger.record(&record)).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "recorded": true })).into_response(),
+        Ok(Err(err)) => phase1_edge_error_response(err),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("usage record task failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_ssh_list_nodes(State(state): State<Arc<IpcAppState>>) -> Response {
+    let nodes = state.ssh_nodes.list();
+    Json(serde_json::json!({ "nodes": nodes })).into_response()
+}
+
+async fn handle_ssh_upsert_node(
+    State(state): State<Arc<IpcAppState>>,
+    Json(target): Json<SshNodeTarget>,
+) -> Response {
+    if let Err(err) = validate_ssh_target(&target) {
+        return phase1_edge_error_response(err);
+    }
+    let registry = state.ssh_nodes.clone();
+    match tokio::task::spawn_blocking(move || registry.upsert(target)).await {
+        Ok(Ok(saved)) => Json(saved).into_response(),
+        Ok(Err(err)) => phase1_edge_error_response(err),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("ssh node upsert task failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_ssh_delete_node(
+    State(state): State<Arc<IpcAppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let registry = state.ssh_nodes.clone();
+    match tokio::task::spawn_blocking(move || registry.remove(&id)).await {
+        Ok(Ok(removed)) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Ok(Err(err)) => phase1_edge_error_response(err),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("ssh node remove task failed: {err}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_ssh_probe_node(
+    State(state): State<Arc<IpcAppState>>,
+    AxumPath(id): AxumPath<String>,
+    body: bytes::Bytes,
+) -> Response {
+    let Some(target) = state.ssh_nodes.get(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("ssh node '{id}' not found") })),
+        )
+            .into_response();
+    };
+    let probe_req: SshProbeRequest = if body.is_empty() {
+        SshProbeRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("invalid probe request: {err}") })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let timeout = Duration::from_millis(probe_req.timeout_ms.unwrap_or(10_000).clamp(500, 30_000));
+    let manager = SshNodeManager::new();
+    match manager.probe_node(&target, None, timeout).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => phase1_edge_error_response(err),
+    }
+}
+
+async fn handle_voice_dictation_status() -> Response {
+    let (available, engine_id, models) = match cached_local_intelligence_snapshot()
+        .await
+        .and_then(|snap| snap.local_asr)
+    {
+        Some(asr) => (asr.available, asr.engine, asr.models),
+        None => {
+            let found = tokio::task::spawn_blocking(|| {
+                resolve_binary_in_path(LOCAL_ASR_CLI_BINARY).is_some()
+            })
+            .await
+            .unwrap_or(false);
+            (found, LOCAL_ASR_ENGINE_ID.to_string(), Vec::new())
+        }
+    };
+    Json(serde_json::json!({
+        "available": available,
+        "engineId": engine_id,
+        "models": models,
+        "readyForDispatch": true,
+    }))
+    .into_response()
+}
+
+async fn handle_voice_dictation_dispatch(
+    State(state): State<Arc<IpcAppState>>,
+    Json(req): Json<VoiceDictationDispatchRequest>,
+) -> Response {
+    if req.transcript.len() > MAX_VOICE_TRANSCRIPT_BYTES {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("transcript exceeds maximum size of {MAX_VOICE_TRANSCRIPT_BYTES} bytes")
+            })),
+        )
+            .into_response();
+    }
+    let prompt: String = req
+        .transcript
+        .trim()
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .collect();
+    if prompt.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "transcript must not be empty" })),
+        )
+            .into_response();
+    }
+    let cwd = req.cwd.trim().to_string();
+    if cwd.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "cwd must not be empty" })),
+        )
+            .into_response();
+    }
+    if let Err(err) = state
+        .folder_trust
+        .check_access(std::path::Path::new(&cwd), FolderTrustLevel::Standard)
+    {
+        return phase1_edge_error_response(err);
+    }
+    let engine = match req
+        .engine
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(explicit) => {
+            if explicit.len() > 64
+                || !explicit
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "engine must be a valid identifier" })),
+                )
+                    .into_response();
+            }
+            explicit.to_string()
+        }
+        None => {
+            let guard = state.fallback_router.read().await;
+            guard
+                .select_primary(Utc::now())
+                .map(|p| p.engine.clone())
+                .unwrap_or_else(|| "claude".to_string())
+        }
+    };
+    let mut payload = serde_json::json!({
+        "accepted": true,
+        "engine": engine,
+        "cwd": cwd,
+        "prompt": prompt,
+        "threadId": req.thread_id,
+    });
+    if let Some(model) = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "model".to_string(),
+            serde_json::Value::String(model.to_string()),
+        );
+    }
+    state.emit_event("voice_dictation_dispatched", payload.clone());
+    Json(payload).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::credentials::EncryptedFileCredentialStore;
+    use crate::fallback::FallbackPolicy;
     use crate::watch_folder::{BoxFuture, UploadPayload, WatchUploader};
     use http_body_util::BodyExt;
     use std::io::Cursor;
@@ -4840,6 +5294,12 @@ mod tests {
             folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
             pty_manager: Arc::new(PtyManager::new()),
             shim_registry: Arc::new(ShimRegistry::new()),
+            fallback_router: Arc::new(RwLock::new(
+                FallbackRouter::open(dir.path(), Vec::new(), FallbackPolicy::default()).unwrap(),
+            )),
+            usage_ledger: Arc::new(UsageLedger::new(dir.path())),
+            usage_collector: Arc::new(UsageLimitsCollector::new(dir.path())),
+            ssh_nodes: Arc::new(SshNodeRegistry::open(dir.path()).unwrap()),
             events_tx: events_tx.clone(),
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -4925,6 +5385,12 @@ mod tests {
             folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
             pty_manager: Arc::new(PtyManager::new()),
             shim_registry: Arc::new(ShimRegistry::new()),
+            fallback_router: Arc::new(RwLock::new(
+                FallbackRouter::open(dir.path(), Vec::new(), FallbackPolicy::default()).unwrap(),
+            )),
+            usage_ledger: Arc::new(UsageLedger::new(dir.path())),
+            usage_collector: Arc::new(UsageLimitsCollector::new(dir.path())),
+            ssh_nodes: Arc::new(SshNodeRegistry::open(dir.path()).unwrap()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -5081,6 +5547,12 @@ mod tests {
             folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
             pty_manager: Arc::new(PtyManager::new()),
             shim_registry: Arc::new(ShimRegistry::new()),
+            fallback_router: Arc::new(RwLock::new(
+                FallbackRouter::open(dir.path(), Vec::new(), FallbackPolicy::default()).unwrap(),
+            )),
+            usage_ledger: Arc::new(UsageLedger::new(dir.path())),
+            usage_collector: Arc::new(UsageLimitsCollector::new(dir.path())),
+            ssh_nodes: Arc::new(SshNodeRegistry::open(dir.path()).unwrap()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -5252,6 +5724,12 @@ mod tests {
             folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
             pty_manager: Arc::new(PtyManager::new()),
             shim_registry: Arc::new(ShimRegistry::new()),
+            fallback_router: Arc::new(RwLock::new(
+                FallbackRouter::open(dir.path(), Vec::new(), FallbackPolicy::default()).unwrap(),
+            )),
+            usage_ledger: Arc::new(UsageLedger::new(dir.path())),
+            usage_collector: Arc::new(UsageLimitsCollector::new(dir.path())),
+            ssh_nodes: Arc::new(SshNodeRegistry::open(dir.path()).unwrap()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::default()),
         });
@@ -5427,6 +5905,12 @@ mod tests {
             folder_trust: Arc::new(FolderTrustStore::open(dir.path()).unwrap()),
             pty_manager: Arc::new(PtyManager::new()),
             shim_registry: Arc::new(ShimRegistry::new()),
+            fallback_router: Arc::new(RwLock::new(
+                FallbackRouter::open(dir.path(), Vec::new(), FallbackPolicy::default()).unwrap(),
+            )),
+            usage_ledger: Arc::new(UsageLedger::new(dir.path())),
+            usage_collector: Arc::new(UsageLimitsCollector::new(dir.path())),
+            ssh_nodes: Arc::new(SshNodeRegistry::open(dir.path()).unwrap()),
             events_tx,
             event_replay: Arc::new(EdgeEventReplayRing::new(16)),
         });

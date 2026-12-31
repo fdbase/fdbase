@@ -72,6 +72,17 @@ fn make_phase1_test_router(
         folder_trust: Arc::new(FolderTrustStore::open(data_dir).unwrap()),
         pty_manager: Arc::new(PtyManager::new()),
         shim_registry: Arc::new(ShimRegistry::new()),
+        fallback_router: Arc::new(RwLock::new(
+            edge_core::fallback::FallbackRouter::open(
+                data_dir,
+                Vec::new(),
+                edge_core::fallback::FallbackPolicy::default(),
+            )
+            .unwrap(),
+        )),
+        usage_ledger: Arc::new(edge_core::usage_limits::UsageLedger::new(data_dir)),
+        usage_collector: Arc::new(edge_core::usage_limits::UsageLimitsCollector::new(data_dir)),
+        ssh_nodes: Arc::new(edge_core::ssh_node::SshNodeRegistry::open(data_dir).unwrap()),
         events_tx,
         event_replay: Arc::new(EdgeEventReplayRing::default()),
     });
