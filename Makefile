@@ -119,14 +119,16 @@ build-all: build-web
 	cd server && cargo build --release -p fdbased --bin fdbase --bin fdbased --features embed-web && cargo build --release --bin fdbase-updater-bin --bin fdbase-cli
 
 build-desktop:
-	$(MAKE) build-web && (cd server && cargo build --release --bin fdbase) && (cd apps/desktop/edge && cargo build --release --bin fdbase-edge) && pnpm --dir apps/desktop/desktop run build
+	$(MAKE) build-web && (cd server && cargo build --release -p fdbased --bin fdbase --features embed-web) && (cd apps/desktop/edge && cargo build --release --bin fdbase-edge) && pnpm --dir apps/desktop/desktop run build
 
 install-desktop: build-desktop
-	@if [ -x apps/desktop/scripts/prepare-pg17.sh ]; then bash apps/desktop/scripts/prepare-pg17.sh; fi
-	pnpm --dir apps/desktop/desktop run package:mac
-	@APP_BUNDLE="$$(find apps/desktop/desktop/release -maxdepth 3 -name 'FDBase.app' -type d | head -n 1)"; \
-	if [ -z "$$APP_BUNDLE" ]; then echo "error: FDBase.app not found under apps/desktop/desktop/release" >&2; exit 1; fi; \
-	rm -rf /Applications/FDBase.app && ditto "$$APP_BUNDLE" /Applications/FDBase.app && echo "Installed /Applications/FDBase.app"
+	node apps/desktop/desktop/scripts/prepare-portable-pg.mjs --platform darwin --arch arm64
+	cd apps/desktop/desktop && CSC_IDENTITY_AUTO_DISCOVERY=false pnpm exec electron-builder --config electron-builder.yml --mac --arm64 --dir --publish never
+	@APP_BUNDLE="apps/desktop/desktop/release/mac-arm64/FDBase.app"; \
+	if [ ! -d "$$APP_BUNDLE" ]; then echo "error: FDBase.app not found at $$APP_BUNDLE" >&2; exit 1; fi; \
+	pkill -x FDBase 2>/dev/null || true; sleep 1; \
+	rm -rf /Applications/FDBase.app && ditto "$$APP_BUNDLE" /Applications/FDBase.app && xattr -dr com.apple.quarantine /Applications/FDBase.app 2>/dev/null || true; \
+	echo "Installed /Applications/FDBase.app"
 
 docker-build:
 	docker build -f deploy/Dockerfile -t $(DOCKER_IMAGE) .

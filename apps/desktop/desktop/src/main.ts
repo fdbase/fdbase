@@ -109,6 +109,8 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
   private shellViewLoaded = false; private pendingShellRoute: T.ShellRouteEventIPC | null = null;
   private chromeView: WebContentsView | null = null; private qcWin: BrowserWindow | null = null;
   private workbenchView: WebContentsView | null = null; private workbenchServerId: string | null = null;
+  private shellProtoHandler: ((req: Request) => Response) | null = null;
+  private readonly protoPartitions = new Set<string>();
   private actView: WebContentsView | null = null; private activeViewMode: "shell" | "server" | "embedded" = "shell";
   private pendingPair: T.PendingPairState | null = null; private offlineState: T.OfflineShellState | null = null;
   private compSnap: T.ComputeNodeSnapshot = { state: "stopped", enabled: false, maxSlots: 4, activeSlots: 0 };
@@ -615,9 +617,9 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
       this.disposeWorkbenchView(); view = null; }
     let created = false;
     if (!view) { created = true;
+      const part = serverPartitionForId(targetId); this.ensurePartitionShellProtocol(part);
       const preload = this.opts.remotePreloadPath ?? path.join(moduleDir(), "preload-remote.cjs");
-      view = new this.el.WebContentsView({ webPreferences: buildSecureWebPreferences(preload,
-        serverPartitionForId(targetId)) });
+      view = new this.el.WebContentsView({ webPreferences: buildSecureWebPreferences(preload, part) });
       const wc = view.webContents as WebContentsLike; this.hardenWebContents(wc, isWorkbenchAppOrigin, view);
       for (const ev of ["did-start-loading", "did-stop-loading", "did-navigate", "did-navigate-in-page"]) {
         wc.on(ev, () => this.pushChr()); }
@@ -666,7 +668,7 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
     this.activeViewMode = mode; this.syncViewBounds(); this.pushChr(); }
   private syncViewBounds() { if (!this.win || this.win.isDestroyed() || !this.actView) return;
     const b = this.win.getContentBounds();
-    const chrome = this.activeViewMode !== "shell" && this.pf.showTopChrome === true ? this.ensureChromeView() : null;
+    const chrome = this.activeViewMode === "server" && this.pf.showTopChrome === true ? this.ensureChromeView() : null;
     if (chrome) { try { this.win.contentView.addChildView(chrome); } catch { /* attached */ } }
     else if (this.chromeView) { this.removeChildViewSafe(this.win, this.chromeView); }
     const top = chrome ? TOP_CHROME_HEIGHT : 0;
@@ -875,10 +877,14 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
         "Content-Type": MIME_TYPES[path.extname(realFile).toLowerCase()] ?? "application/octet-stream",
         "Content-Security-Policy": SHELL_CSP_HEADER, "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin" } });
-    }; this.el.protocol?.handle?.(SHELL_APP_SCHEME, handler);
+    }; this.shellProtoHandler = handler; this.el.protocol?.handle?.(SHELL_APP_SCHEME, handler);
+    this.ensurePartitionShellProtocol(SHELL_PARTITION);
     const shellSession = this.el.session?.fromPartition(SHELL_PARTITION);
-    shellSession?.protocol?.handle?.(SHELL_APP_SCHEME, handler);
     lockPartitionDenyAll(shellSession); lockPartitionDenyAll(this.el.session?.defaultSession); }
+  private ensurePartitionShellProtocol(partition: string) {
+    if (!this.shellProtoHandler || this.protoPartitions.has(partition)) return;
+    this.protoPartitions.add(partition);
+    this.el.session?.fromPartition(partition)?.protocol?.handle?.(SHELL_APP_SCHEME, this.shellProtoHandler); }
   private assertMainFrame(ev: T.IpcMainInvokeEventLike) {
     if (ev.sender?.mainFrame !== undefined && (!ev.senderFrame || ev.senderFrame !== ev.sender.mainFrame)) {
       throw new Error("IPC restricted to main frame"); } }
@@ -1516,6 +1522,10 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
   async switchServer(serverId: string): Promise<T.ServerSummary> { const srv = this.requireServer(serverId);
     this.stopActiveFindInPage(); const p = this.st.activeServerId; this.st.activeServerId = srv.id; this.saveState();
     if (p && p !== srv.id) void this.runningEdge?.quickAsk?.("clear", { serverId: p })?.catch?.(() => {});
+    const canLocal = Boolean(this.localInst)
+      && (Boolean(this.opts.localInstanceSupervisor) || Boolean(this.el.app.isPackaged));
+    if (srv.id === "local" && canLocal) { await this.startLocalInstanceAndOpen();
+      return this.requireServer("local"); }
     await this.activateServerView(srv); return srv; }
   private finalizeProbeMetadata(url: string, res: T.ServerProbeResult): T.ServerProbeResult {
     const feedOpts = { allowLoopbackHttp: this.allowLoopbackFeed() };
@@ -1674,11 +1684,13 @@ export class FDBaseDesktopApp { private readonly el: ElectronRuntimeLike;
   private pushChr() { const s = this.buildChromeState();
     for (const v of [this.chromeView, this.shellView]) this.sendTo(v, SHELL_IPC_CHANNELS.EVENT_CHROME_STATE, s); }
   private resolveTitleBarInset(): T.TitleBarInset {
-    if (this.isFullScreenWindow() || this.pf.showTopChrome === true) return { left: 0, right: 0, height: 0 };
+    const showChrome = this.activeViewMode === "server" && this.pf.showTopChrome === true;
+    if (this.isFullScreenWindow() || showChrome) return { left: 0, right: 0, height: 0 };
     if (process.platform === "darwin") return { left: 78, right: 0, height: TOP_CHROME_HEIGHT };
     if (process.platform === "win32") return { left: 0, right: 138, height: TOP_CHROME_HEIGHT };
     return { left: 0, right: 0, height: 0 }; }
-  private topChromePayload = (): T.TopChromeStateEventIPC => { const h = this.pf.showTopChrome === true;
+  private topChromePayload = (): T.TopChromeStateEventIPC => {
+    const h = this.activeViewMode === "server" && this.pf.showTopChrome === true;
     return { hasTopChrome: h, showTopChrome: h, isFullScreen: this.isFullScreenWindow(),
       titleBarInset: this.resolveTitleBarInset() }; };
   private pushTopChromeState() { const p = this.topChromePayload();
