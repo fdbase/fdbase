@@ -810,6 +810,13 @@ export const zhCN = {
   "settings.compute.reachable": "可达",
   "settings.compute.unreachable": "不可达",
   "settings.compute.probe": "探测",
+
+  /* ── Bots Autonomous Duty Triggers ───────────────────────────────── */
+  "bots.triggers.title": "值班触发",
+  "bots.triggers.onDuty": "值班中",
+  "bots.triggers.new": "新建触发器",
+  "bots.triggers.runNow": "立即试跑",
+  "bots.triggers.recentRuns": "最近记录",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

@@ -7,6 +7,9 @@ import type {
   BotPluginBindingInput,
   BotSummary,
   BotThreadSummary,
+  BotTriggerDto,
+  BotTriggerEventType,
+  BotTriggerKind,
 } from "../../lib/types";
 
 export interface BotRolePreset {
@@ -239,4 +242,151 @@ export function taskStatusTone(status: string): "neutral" | "accent" | "warning"
     default:
       return "neutral";
   }
+}
+
+/* ── Autonomous Duty Triggers (Parity with Web BotTriggersPanel) ─────── */
+
+export interface BotTriggerPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly name: string;
+  readonly kind: BotTriggerKind;
+  readonly cronExpr: string;
+  readonly eventType: BotTriggerEventType | null;
+  readonly promptTemplate: string;
+}
+
+export const BOT_TRIGGER_PRESETS: readonly BotTriggerPreset[] = [
+  {
+    id: "daily-brief",
+    label: "每日早报 0 9 * * *",
+    name: "每日早报",
+    kind: "cron",
+    cronExpr: "0 9 * * *",
+    eventType: null,
+    promptTemplate: "汇总过去 24 小时空间内新增文档、关键进展与待跟进事项，输出简洁早报。",
+  },
+  {
+    id: "hourly-patrol",
+    label: "每小时巡检 0 * * * *",
+    name: "每小时巡检",
+    kind: "cron",
+    cronExpr: "0 * * * *",
+    eventType: null,
+    promptTemplate: "巡检当前空间的任务进度与数据表异常，仅在发现风险或阻塞时给出提醒。",
+  },
+  {
+    id: "file-ingested",
+    label: "新文件入库自动整理",
+    name: "新文件入库自动整理",
+    kind: "event",
+    cronExpr: "",
+    eventType: "file.ingested",
+    promptTemplate: "提炼新入库文件的核心要点与待办行动项，并归档为结构化摘要。",
+  },
+  {
+    id: "webhook-intake",
+    label: "Webhook 入库处理",
+    name: "Webhook 入库处理",
+    kind: "event",
+    cronExpr: "",
+    eventType: "webhook.received",
+    promptTemplate: "解析收到的外部 Webhook 载荷，判断优先级并生成后续处理建议。",
+  },
+];
+
+export const BOT_TRIGGER_KIND_OPTIONS: readonly BotTriggerKind[] = [
+  "cron",
+  "event",
+  "manual",
+];
+
+export const BOT_TRIGGER_EVENT_OPTIONS: readonly BotTriggerEventType[] = [
+  "file.ingested",
+  "table.row_created",
+  "webhook.received",
+  "page.updated",
+];
+
+export const BOT_TRIGGER_EVENT_LABELS: Record<BotTriggerEventType, string> = {
+  "file.ingested": "新文件入库",
+  "table.row_created": "数据表新增行",
+  "webhook.received": "Webhook 到达",
+  "page.updated": "文档页面更新",
+};
+
+export function triggerKindLabel(kind: BotTriggerKind): string {
+  if (kind === "cron") return "定时";
+  if (kind === "event") return "事件";
+  return "手动";
+}
+
+export function triggerStatusDotClass(status: string): string {
+  switch (status.toLowerCase()) {
+    case "failed":
+      return "bg-destructive";
+    case "running":
+      return "bg-warning";
+    case "succeeded":
+    case "completed":
+      return "bg-added";
+    default:
+      return "bg-ink-tertiary";
+  }
+}
+
+export function triggerStatusLabel(status: string): string {
+  switch (status.toLowerCase()) {
+    case "running":
+      return "运行中";
+    case "succeeded":
+    case "completed":
+      return "上次成功";
+    case "failed":
+      return "上次失败";
+    default:
+      return "尚未运行";
+  }
+}
+
+const CRON_FIELD_RE = /^(\*|(\d+(-\d+)?)(,\d+(-\d+)?)*)(\/\d+)?$/;
+
+export function validateCronExpr(expr: string): {
+  readonly valid: boolean;
+  readonly reason?: string;
+} {
+  const trimmed = expr.trim();
+  if (!trimmed) {
+    return { valid: false, reason: "请输入 5 段 Cron 表达式（分 时 日 月 周）" };
+  }
+  const parts = trimmed.split(/\s+/);
+  if (parts.length !== 5) {
+    return { valid: false, reason: "Cron 表达式需为 5 段，例如 0 9 * * *" };
+  }
+  for (const part of parts) {
+    if (!CRON_FIELD_RE.test(part)) {
+      return { valid: false, reason: `无效的 Cron 字段「${part}」` };
+    }
+  }
+  return { valid: true };
+}
+
+export function formatTriggerDateTime(iso?: string | null): string {
+  if (!iso) return "未记录";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "未记录";
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+export function hasActiveDutyTrigger(
+  triggers: readonly BotTriggerDto[],
+  botId: string,
+): boolean {
+  return triggers.some(
+    (tr) => tr.bot_id === botId && tr.enabled && (tr.kind === "cron" || tr.kind === "event"),
+  );
 }

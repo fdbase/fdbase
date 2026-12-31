@@ -480,6 +480,85 @@ export interface CreateBotTeamTaskRequest {
   payload?: unknown;
 }
 
+export type BotTriggerKind = "cron" | "event" | "manual";
+
+export type BotTriggerEventType =
+  | "file.ingested"
+  | "table.row_created"
+  | "webhook.received"
+  | "page.updated";
+
+export type BotTriggerStatus = "idle" | "running" | "succeeded" | "failed";
+
+export interface BotTriggerDto {
+  id: string;
+  org_id: string;
+  space_id: string;
+  bot_id: string;
+  thread_id?: string | null;
+  name: string;
+  kind: BotTriggerKind;
+  cron_expr?: string | null;
+  event_type?: BotTriggerEventType | null;
+  prompt_template: string;
+  enabled: boolean;
+  require_hitl: boolean;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_status: BotTriggerStatus;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateBotTriggerRequest {
+  name: string;
+  kind: BotTriggerKind;
+  cron_expr?: string | null;
+  event_type?: BotTriggerEventType | null;
+  prompt_template: string;
+  thread_id?: string | null;
+  enabled?: boolean | null;
+  require_hitl?: boolean | null;
+}
+
+export interface UpdateBotTriggerRequest {
+  name?: string | null;
+  cron_expr?: string | null;
+  event_type?: BotTriggerEventType | null;
+  prompt_template?: string | null;
+  thread_id?: string | null;
+  enabled?: boolean | null;
+  require_hitl?: boolean | null;
+}
+
+export interface BotTriggerRunDto {
+  id: string;
+  org_id: string;
+  space_id: string;
+  trigger_id: string;
+  bot_id: string;
+  thread_id?: string | null;
+  status: BotTriggerStatus;
+  trigger_source: string;
+  summary: string;
+  error_message?: string | null;
+  output_message_id?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface RunBotTriggerRequest {
+  input_context?: string | null;
+  source?: string | null;
+}
+
+export interface RunBotTriggerResponse {
+  trigger: BotTriggerDto;
+  run: BotTriggerRunDto;
+  posted_messages: BotThreadMessage[];
+}
+
 export interface ConversationItem {
   id: string;
   space_id: string;

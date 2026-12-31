@@ -14,17 +14,22 @@ import type {
   BotTeamTask,
   BotThreadMessage,
   BotThreadSummary,
+  BotTriggerDto,
+  BotTriggerRunDto,
   ChatMessage,
   ChatStreamEvent,
   ConversationItem,
   CreateBotRequest,
   CreateBotTeamTaskRequest,
   CreateBotThreadRequest,
+  CreateBotTriggerRequest,
   KbNode,
   MemoryEntry,
   PluginItem,
   PostBotThreadMessageResponse,
   RecordMarkdownProjection,
+  RunBotTriggerRequest,
+  RunBotTriggerResponse,
   SearchHit,
   SpaceItem,
   SystemEvent,
@@ -36,6 +41,7 @@ import type {
   UnifiedExtensionCatalogResponse,
   UnifiedExtensionEntry,
   UpdateBotRequest,
+  UpdateBotTriggerRequest,
 } from "./types";
 
 export class ApiError extends Error {
@@ -1076,6 +1082,49 @@ export const apiClient = {
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/team-tasks`,
       body,
     ),
+
+  listBotTriggers: (spaceId: string, botId?: string) => {
+    const qs = botId ? `?bot_id=${encodeURIComponent(botId)}` : "";
+    return request<BotTriggerDto[]>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/triggers${qs}`,
+    );
+  },
+
+  createBotTrigger: (spaceId: string, botId: string, req: CreateBotTriggerRequest) =>
+    request<BotTriggerDto>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}/triggers`,
+      req,
+    ),
+
+  updateBotTrigger: (spaceId: string, triggerId: string, req: UpdateBotTriggerRequest) =>
+    request<BotTriggerDto>(
+      "PATCH",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/triggers/${encodeURIComponent(triggerId)}`,
+      req,
+    ),
+
+  deleteBotTrigger: (spaceId: string, triggerId: string) =>
+    request<void>(
+      "DELETE",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/triggers/${encodeURIComponent(triggerId)}`,
+    ),
+
+  runBotTrigger: (spaceId: string, triggerId: string, req?: RunBotTriggerRequest) =>
+    request<RunBotTriggerResponse>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/triggers/${encodeURIComponent(triggerId)}/run`,
+      req ?? {},
+    ),
+
+  listBotTriggerRuns: (spaceId: string, triggerId: string, limit?: number) => {
+    const qs = limit !== undefined ? `?limit=${encodeURIComponent(String(limit))}` : "";
+    return request<BotTriggerRunDto[]>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/triggers/${encodeURIComponent(triggerId)}/runs${qs}`,
+    );
+  },
 
   listApprovals: async (spaceId: string): Promise<{ approvals: ApprovalItem[] }> => {
     const raw = await request<Record<string, unknown>[] | { approvals: ApprovalItem[] }>(

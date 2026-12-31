@@ -22,8 +22,12 @@ import type {
   BotTeamTask,
   BotThreadMessage,
   BotThreadSummary,
+  BotTriggerDto,
+  BotTriggerRunDto,
   CreateBotRequest,
   CreateBotThreadRequest,
+  CreateBotTriggerRequest,
+  RunBotTriggerResponse,
   UpdateBotRequest,
 } from "../lib/types";
 import {
@@ -36,12 +40,13 @@ import {
   ToneInput,
 } from "../ui";
 import { CreateBotDialog, CreateRoomDialog } from "./bots/BotsDialogs";
-import { BotsDrawer, type BotsDrawerMode } from "./bots/BotsDrawer";
+import { BotsDrawer, type BotsDrawerMode, type BotsDrawerTab } from "./bots/BotsDrawer";
 import {
   extractAtMentionQuery,
   filterBotsForMention,
   findDirectThreadForBot,
   formatShortTime,
+  hasActiveDutyTrigger,
   insertAtMention,
 } from "./bots/botsData";
 
@@ -52,11 +57,16 @@ export function BotsView(): JSX.Element {
   const threadPreviews = signal<Record<string, string>>({});
   const teamTasks = signal<BotTeamTask[]>([]);
   const activeBindings = signal<BotPluginBinding[]>([]);
+  const triggers = signal<BotTriggerDto[]>([]);
+  const runsByTriggerId = signal<Record<string, BotTriggerRunDto[]>>({});
 
   const loading = signal(false);
   const loadError = signal<string | null>(null);
   const messagesLoading = signal(false);
   const bindingsLoading = signal(false);
+  const loadingRunsId = signal<string | null>(null);
+  const runningTriggerId = signal<string | null>(null);
+  const triggerSaving = signal(false);
   const sending = signal(false);
 
   const activeThreadId = signal<string | null>(null);
@@ -170,16 +180,18 @@ export function BotsView(): JSX.Element {
     loading.set(true);
     loadError.set(null);
     try {
-      const [botsRes, threadsList, tasksList] = await Promise.all([
+      const [botsRes, threadsList, tasksList, triggersList] = await Promise.all([
         apiClient.listBots(spaceId),
         apiClient.listBotThreads(spaceId),
         apiClient.listBotTeamTasks(spaceId).catch(() => [] as BotTeamTask[]),
+        apiClient.listBotTriggers(spaceId).catch(() => [] as BotTriggerDto[]),
       ]);
       const nextBots = botsRes.bots ?? [];
       const nextThreads = Array.isArray(threadsList) ? threadsList : [];
       bots.set(nextBots);
       threads.set(nextThreads);
       teamTasks.set(Array.isArray(tasksList) ? tasksList : []);
+      triggers.set(Array.isArray(triggersList) ? triggersList : []);
 
       const currentThreadId = activeThreadId();
       const validCurrent =
@@ -351,16 +363,27 @@ export function BotsView(): JSX.Element {
     mentionPickerForced.set(false);
   };
 
-  const handleOpenDrawer = (mode: "settings" | "tasks") => {
+  const handleOpenDrawer = (mode: BotsDrawerTab) => {
     drawerMode.set(mode);
+    const spaceId = activeSpaceId();
     if (mode === "settings") {
       const bot = selectedBot();
       if (bot) {
         selectedBotId.set(bot.id);
         void loadBindings(bot.id);
       }
+    } else if (mode === "triggers") {
+      const bot = selectedBot();
+      if (bot) {
+        selectedBotId.set(bot.id);
+      }
+      if (spaceId) {
+        void apiClient
+          .listBotTriggers(spaceId)
+          .then((list) => triggers.set(Array.isArray(list) ? list : []))
+          .catch(() => undefined);
+      }
     } else if (mode === "tasks") {
-      const spaceId = activeSpaceId();
       if (spaceId) {
         void apiClient
           .listBotTeamTasks(spaceId)
@@ -420,6 +443,144 @@ export function BotsView(): JSX.Element {
         description: err instanceof Error ? err.message : String(err),
         severity: "danger",
       });
+    }
+  };
+
+  const handleCreateTrigger = async (
+    botId: string,
+    req: CreateBotTriggerRequest,
+  ): Promise<boolean> => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) return false;
+    triggerSaving.set(true);
+    try {
+      const created = await apiClient.createBotTrigger(spaceId, botId, req);
+      triggers.update((prev) => [created, ...prev]);
+      pushToast({ title: `已创建触发器：${created.name}`, severity: "success" });
+      return true;
+    } catch (err) {
+      pushToast({
+        title: "创建触发器失败",
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+      return false;
+    } finally {
+      triggerSaving.set(false);
+    }
+  };
+
+  const handleToggleTrigger = async (triggerId: string, enabled: boolean) => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) return;
+    triggerSaving.set(true);
+    try {
+      const updated = await apiClient.updateBotTrigger(spaceId, triggerId, { enabled });
+      triggers.update((prev) => prev.map((tr) => (tr.id === updated.id ? updated : tr)));
+      pushToast({
+        title: enabled ? `已启用触发器：${updated.name}` : `已停用触发器：${updated.name}`,
+        severity: "neutral",
+      });
+    } catch (err) {
+      pushToast({
+        title: "更新触发器失败",
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      triggerSaving.set(false);
+    }
+  };
+
+  const handleDeleteTrigger = async (triggerId: string) => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) return;
+    triggerSaving.set(true);
+    try {
+      await apiClient.deleteBotTrigger(spaceId, triggerId);
+      triggers.update((prev) => prev.filter((tr) => tr.id !== triggerId));
+      pushToast({ title: "已删除触发器", severity: "neutral" });
+    } catch (err) {
+      pushToast({
+        title: "删除触发器失败",
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      triggerSaving.set(false);
+    }
+  };
+
+  const handleLoadTriggerRuns = async (triggerId: string) => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) return;
+    loadingRunsId.set(triggerId);
+    try {
+      const list = await apiClient.listBotTriggerRuns(spaceId, triggerId, 20);
+      runsByTriggerId.update((prev) => ({
+        ...prev,
+        [triggerId]: Array.isArray(list) ? list : [],
+      }));
+    } catch {
+      runsByTriggerId.update((prev) => ({ ...prev, [triggerId]: [] }));
+    } finally {
+      if (loadingRunsId() === triggerId) {
+        loadingRunsId.set(null);
+      }
+    }
+  };
+
+  const handleRunTrigger = async (triggerId: string): Promise<RunBotTriggerResponse | null> => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) return null;
+    runningTriggerId.set(triggerId);
+    try {
+      const res = await apiClient.runBotTrigger(spaceId, triggerId, { source: "manual" });
+      triggers.update((prev) =>
+        prev.map((tr) => (tr.id === res.trigger.id ? res.trigger : tr)),
+      );
+      runsByTriggerId.update((prev) => {
+        const existing = prev[triggerId] ?? [];
+        const deduped = existing.filter((r) => r.id !== res.run.id);
+        return { ...prev, [triggerId]: [res.run, ...deduped] };
+      });
+
+      const posted = res.posted_messages ?? [];
+      if (posted.length > 0) {
+        const latest = posted[posted.length - 1];
+        const targetThreadId = latest.thread_id;
+        threadPreviews.update((prev) => ({ ...prev, [targetThreadId]: latest.content }));
+        if (activeThreadId() === targetThreadId) {
+          messages.update((prev) => {
+            const seen = new Set(prev.map((m) => m.id));
+            const fresh = posted.filter((m) => !seen.has(m.id));
+            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+          });
+        } else if (!activeThreadId()) {
+          activeThreadId.set(targetThreadId);
+          messages.set(posted);
+        }
+      } else if (res.run.thread_id && activeThreadId() === res.run.thread_id) {
+        await loadMessages(res.run.thread_id);
+      }
+
+      pushToast({
+        title: `已试跑触发器：${res.trigger.name}`,
+        description: posted.length > 0 ? "产出消息已同步至对话流" : res.run.summary,
+        severity: res.run.status === "failed" ? "danger" : "success",
+      });
+      return res;
+    } catch (err) {
+      pushToast({
+        title: "试跑触发器失败",
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+      return null;
+    } finally {
+      if (runningTriggerId() === triggerId) {
+        runningTriggerId.set(null);
+      }
     }
   };
 
@@ -549,6 +710,7 @@ export function BotsView(): JSX.Element {
                 <Each of={filteredBots()} key={(b) => b.id}>
                   {(bot) => {
                     const isFocused = () => selectedBot()?.id === bot().id;
+                    const isOnDuty = () => hasActiveDutyTrigger(triggers(), bot().id);
                     return (
                       <Button
                         selected={isFocused()}
@@ -574,9 +736,19 @@ export function BotsView(): JSX.Element {
                           </View>
                           <ToneBadge label={bot().harness_engine} tone="neutral" />
                         </View>
-                        <Text class="text-xs text-ink-tertiary truncate w-full">
-                          {`@${bot().slug}`}
-                        </Text>
+                        <View class="w-full flex-row items-center justify-between gap-2">
+                          <Text class="text-xs text-ink-tertiary truncate flex-1">
+                            {`@${bot().slug}`}
+                          </Text>
+                          <If when={isOnDuty()}>
+                            <Text
+                              testID={`bots-duty-${bot().id}`}
+                              class="text-[11px] font-medium text-added shrink-0"
+                            >
+                              值班中
+                            </Text>
+                          </If>
+                        </View>
                       </Button>
                     );
                   }}
@@ -612,6 +784,14 @@ export function BotsView(): JSX.Element {
               selected={drawerMode() === "settings"}
               testID="bots-open-settings-btn"
               onPress={() => handleOpenDrawer("settings")}
+            />
+            <ToneButton
+              size="sm"
+              variant="secondary"
+              label="值班触发"
+              selected={drawerMode() === "triggers"}
+              testID="bots-open-triggers-btn"
+              onPress={() => handleOpenDrawer("triggers")}
             />
             <ToneButton
               size="sm"
@@ -791,10 +971,21 @@ export function BotsView(): JSX.Element {
         bindings={activeBindings()}
         bindingsLoading={bindingsLoading()}
         tasks={teamTasks()}
+        triggers={triggers()}
+        runsByTriggerId={runsByTriggerId()}
+        loadingRunsId={loadingRunsId()}
+        runningTriggerId={runningTriggerId()}
+        triggerSaving={triggerSaving()}
         activeThreadId={activeThreadId()}
+        onChangeMode={handleOpenDrawer}
         onSelectBot={handleSelectDrawerBot}
         onSaveBotAndBindings={handleSaveBotAndBindings}
         onCreateTeamTask={handleCreateTeamTask}
+        onCreateTrigger={handleCreateTrigger}
+        onToggleTrigger={handleToggleTrigger}
+        onDeleteTrigger={handleDeleteTrigger}
+        onRunTrigger={handleRunTrigger}
+        onLoadTriggerRuns={handleLoadTriggerRuns}
         onClose={() => drawerMode.set(null)}
       />
 

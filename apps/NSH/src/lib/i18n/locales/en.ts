@@ -811,4 +811,11 @@ export const en: MessageCatalog = {
   "settings.compute.reachable": "Reachable",
   "settings.compute.unreachable": "Unreachable",
   "settings.compute.probe": "Probe",
+
+  /* ── Bots Autonomous Duty Triggers ───────────────────────────────── */
+  "bots.triggers.title": "Duty Triggers",
+  "bots.triggers.onDuty": "On Duty",
+  "bots.triggers.new": "New Trigger",
+  "bots.triggers.runNow": "Run Now",
+  "bots.triggers.recentRuns": "Recent Runs",
 };

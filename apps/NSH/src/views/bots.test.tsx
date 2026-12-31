@@ -5,15 +5,25 @@
  * 30s bot creation, RBAC permissions drawer saving, and `team-tasks` display.
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
-import type { BotPluginBinding, BotSummary, BotThreadSummary } from "../lib/types";
+import type {
+  BotPluginBinding,
+  BotSummary,
+  BotThreadSummary,
+  BotTriggerDto,
+} from "../lib/types";
 import {
   BOT_CAPABILITY_MATRIX,
+  BOT_TRIGGER_EVENT_LABELS,
+  BOT_TRIGGER_PRESETS,
   buildCapabilityDraft,
   extractAtMentionQuery,
   filterBotsForMention,
   findDirectThreadForBot,
+  formatTriggerDateTime,
+  hasActiveDutyTrigger,
   insertAtMention,
   toBindingInputs,
+  validateCronExpr,
 } from "./bots/botsData";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
@@ -282,6 +292,145 @@ function buildBotsNetwork(): Record<string, StubResponse> {
       },
       201,
     ),
+    "GET */api/v1/spaces/default/bots/triggers": jsonResp([
+      {
+        id: "trig-existing",
+        org_id: "org-1",
+        space_id: "default",
+        bot_id: "bot-data",
+        thread_id: "th-direct-data",
+        name: "每小时台账巡检",
+        kind: "cron",
+        cron_expr: "0 * * * *",
+        event_type: null,
+        prompt_template: "巡检台账异常",
+        enabled: true,
+        require_hitl: false,
+        last_run_at: "2026-04-02T09:00:00.000Z",
+        next_run_at: "2026-04-02T11:00:00.000Z",
+        last_status: "succeeded",
+        created_by: "user-1",
+        created_at: "2026-04-02T08:00:00.000Z",
+        updated_at: "2026-04-02T09:00:00.000Z",
+      },
+    ]),
+    "POST */api/v1/spaces/default/bots/bot-dev/triggers": jsonResp(
+      {
+        id: "trig-daily",
+        org_id: "org-1",
+        space_id: "default",
+        bot_id: "bot-dev",
+        thread_id: "th-release",
+        name: "每日早报",
+        kind: "cron",
+        cron_expr: "0 9 * * *",
+        event_type: null,
+        prompt_template: "汇总过去 24 小时空间内新增文档、关键进展与待跟进事项，输出简洁早报。",
+        enabled: true,
+        require_hitl: false,
+        last_run_at: null,
+        next_run_at: "2026-04-03T09:00:00.000Z",
+        last_status: "idle",
+        created_by: "user-1",
+        created_at: "2026-04-02T10:30:00.000Z",
+        updated_at: "2026-04-02T10:30:00.000Z",
+      },
+      201,
+    ),
+    "PATCH */api/v1/spaces/default/bots/triggers/trig-daily": jsonResp({
+      id: "trig-daily",
+      org_id: "org-1",
+      space_id: "default",
+      bot_id: "bot-dev",
+      thread_id: "th-release",
+      name: "每日早报",
+      kind: "cron",
+      cron_expr: "0 9 * * *",
+      event_type: null,
+      prompt_template: "汇总过去 24 小时空间内新增文档、关键进展与待跟进事项，输出简洁早报。",
+      enabled: false,
+      require_hitl: false,
+      last_run_at: null,
+      next_run_at: null,
+      last_status: "idle",
+      created_by: "user-1",
+      created_at: "2026-04-02T10:30:00.000Z",
+      updated_at: "2026-04-02T10:31:00.000Z",
+    }),
+    "DELETE */api/v1/spaces/default/bots/triggers/trig-daily": {
+      status: 204,
+      headers: {},
+      body: "",
+    },
+    "POST */api/v1/spaces/default/bots/triggers/trig-daily/run": jsonResp({
+      trigger: {
+        id: "trig-daily",
+        org_id: "org-1",
+        space_id: "default",
+        bot_id: "bot-dev",
+        thread_id: "th-release",
+        name: "每日早报",
+        kind: "cron",
+        cron_expr: "0 9 * * *",
+        event_type: null,
+        prompt_template: "汇总过去 24 小时空间内新增文档、关键进展与待跟进事项，输出简洁早报。",
+        enabled: false,
+        require_hitl: false,
+        last_run_at: "2026-04-02T10:35:00.000Z",
+        next_run_at: null,
+        last_status: "succeeded",
+        created_by: "user-1",
+        created_at: "2026-04-02T10:30:00.000Z",
+        updated_at: "2026-04-02T10:35:00.000Z",
+      },
+      run: {
+        id: "run-1",
+        org_id: "org-1",
+        space_id: "default",
+        trigger_id: "trig-daily",
+        bot_id: "bot-dev",
+        thread_id: "th-release",
+        status: "succeeded",
+        trigger_source: "manual",
+        summary: "已生成今日空间早报并同步到发布群",
+        error_message: null,
+        output_message_id: "msg-trig-1",
+        started_at: "2026-04-02T10:35:00.000Z",
+        finished_at: "2026-04-02T10:35:02.000Z",
+      },
+      posted_messages: [
+        {
+          id: "msg-trig-1",
+          org_id: "org-1",
+          thread_id: "th-release",
+          sender_type: "bot",
+          sender_user_id: null,
+          sender_bot_id: "bot-dev",
+          content: "【每日早报】过去 24 小时新增 3 篇文档，所有门禁绿色通过。",
+          mentioned_bot_slugs: [],
+          is_summary: false,
+          rev: 5,
+          created_at: "2026-04-02T10:35:02.000Z",
+        },
+      ],
+    }),
+    "GET */api/v1/spaces/default/bots/triggers/trig-daily/runs*": jsonResp([
+      {
+        id: "run-1",
+        org_id: "org-1",
+        space_id: "default",
+        trigger_id: "trig-daily",
+        bot_id: "bot-dev",
+        thread_id: "th-release",
+        status: "succeeded",
+        trigger_source: "manual",
+        summary: "已生成今日空间早报并同步到发布群",
+        error_message: null,
+        output_message_id: "msg-trig-1",
+        started_at: "2026-04-02T10:35:00.000Z",
+        finished_at: "2026-04-02T10:35:02.000Z",
+      },
+    ]),
   };
 }
 
@@ -336,6 +485,82 @@ describe("botsData pure helpers", () => {
   test("locates existing 1:1 direct thread for a bot", () => {
     expect(findDirectThreadForBot(SAMPLE_THREADS, "bot-data")?.id).toBe("th-direct-data");
     expect(findDirectThreadForBot(SAMPLE_THREADS, "bot-dev")).toBeUndefined();
+  });
+
+  test("exposes 4 trigger presets, event labels, and validates 5-field cron expressions", () => {
+    expect(BOT_TRIGGER_PRESETS.length).toBe(4);
+    expect(BOT_TRIGGER_PRESETS.map((p) => p.id)).toEqual([
+      "daily-brief",
+      "hourly-patrol",
+      "file-ingested",
+      "webhook-intake",
+    ]);
+    expect(BOT_TRIGGER_PRESETS[0].cronExpr).toBe("0 9 * * *");
+    expect(BOT_TRIGGER_PRESETS[1].cronExpr).toBe("0 * * * *");
+    expect(BOT_TRIGGER_PRESETS[2].eventType).toBe("file.ingested");
+    expect(BOT_TRIGGER_PRESETS[3].eventType).toBe("webhook.received");
+    expect(BOT_TRIGGER_EVENT_LABELS["file.ingested"]).toBe("新文件入库");
+    expect(BOT_TRIGGER_EVENT_LABELS["webhook.received"]).toBe("Webhook 到达");
+
+    // Valid cron expressions
+    expect(validateCronExpr("0 9 * * *").valid).toBe(true);
+    expect(validateCronExpr("0 * * * *").valid).toBe(true);
+    expect(validateCronExpr("*/15 9-18 * * 1-5").valid).toBe(true);
+    expect(validateCronExpr("0,30 8,20 1 * *").valid).toBe(true);
+
+    // Invalid cron expressions
+    expect(validateCronExpr("").valid).toBe(false);
+    expect(validateCronExpr("0 9 * *").valid).toBe(false);
+    expect(validateCronExpr("0 9 * * * *").valid).toBe(false);
+    expect(validateCronExpr("0 9 foo * *").valid).toBe(false);
+
+    expect(formatTriggerDateTime(null)).toBe("未记录");
+    expect(formatTriggerDateTime("not-a-date")).toBe("未记录");
+
+    const sampleTriggers: BotTriggerDto[] = [
+      {
+        id: "t1",
+        org_id: "org-1",
+        space_id: "default",
+        bot_id: "bot-data",
+        thread_id: null,
+        name: "每小时巡检",
+        kind: "cron",
+        cron_expr: "0 * * * *",
+        event_type: null,
+        prompt_template: "巡检",
+        enabled: true,
+        require_hitl: false,
+        last_run_at: null,
+        next_run_at: null,
+        last_status: "idle",
+        created_by: "user-1",
+        created_at: "2026-04-02T00:00:00Z",
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+      {
+        id: "t2",
+        org_id: "org-1",
+        space_id: "default",
+        bot_id: "bot-dev",
+        thread_id: null,
+        name: "手动试跑",
+        kind: "manual",
+        cron_expr: null,
+        event_type: null,
+        prompt_template: "手动",
+        enabled: true,
+        require_hitl: false,
+        last_run_at: null,
+        next_run_at: null,
+        last_status: "idle",
+        created_by: "user-1",
+        created_at: "2026-04-02T00:00:00Z",
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+    ];
+    expect(hasActiveDutyTrigger(sampleTriggers, "bot-data")).toBe(true);
+    expect(hasActiveDutyTrigger(sampleTriggers, "bot-dev")).toBe(false);
   });
 });
 
@@ -437,5 +662,47 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-task-item-task-1");
     expect(app.texts()).toContain("核对 Q2 指标台账差异");
     expect(app.texts()).toContain("正在比对 12 条台账记录");
+  });
+
+  test("manages autonomous duty triggers: roster badge, preset create, toggle, run now & message sync", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-bot-bot-data");
+
+    // Roster shows restrained duty indicator for bot-data (has enabled cron trigger)
+    await app.waitFor("id:bots-duty-bot-data");
+    expect(app.texts()).toContain("值班中");
+
+    // Open Triggers drawer via top header shortcut
+    await app.press("id:bots-open-triggers-btn");
+    await app.waitFor("id:bots-triggers-drawer");
+
+    // Open collapsible 30s create form and apply 'daily-brief' preset
+    await app.press("id:bots-trigger-new-btn");
+    await app.waitFor("id:bots-trigger-create-form");
+    await app.press("id:bots-trigger-preset-daily-brief");
+    await app.press("id:bots-trigger-create-submit");
+
+    // New trigger card appears and bot-dev now shows on-duty indicator in roster
+    await app.waitFor("id:bots-trigger-card-trig-daily");
+    await app.waitFor("id:bots-duty-bot-dev");
+    expect(app.texts()).toContain("每日早报");
+    expect(app.texts()).toContain("0 9 * * *");
+
+    // Toggle enabled switch (PATCH /triggers/trig-daily)
+    await app.press("id:bots-trigger-toggle-trig-daily");
+    await app.waitFor("text:已停用触发器：每日早报");
+
+    // Run trigger now (POST /triggers/trig-daily/run) -> run history & chat message sync
+    await app.press("id:bots-trigger-run-trig-daily");
+    await app.waitFor("id:bots-trigger-run-row-run-1");
+    await app.waitFor("id:bots-msg-msg-trig-1");
+    expect(app.texts()).toContain("已生成今日空间早报并同步到发布群");
+    expect(app.texts()).toContain("【每日早报】过去 24 小时新增 3 篇文档，所有门禁绿色通过。");
   });
 });
