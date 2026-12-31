@@ -113,8 +113,7 @@
   background-color: var(--group);
 }
 
-.bots-input,
-.bots-select {
+.bots-input {
   width: 100%;
   height: 32px;
   padding: 0 var(--space-10);
@@ -126,14 +125,21 @@
   transition: background-color var(--hover);
 }
 
-.bots-select {
-  width: auto;
-}
-
-.bots-input:focus,
-.bots-select:focus {
+.bots-input:focus {
   background-color: var(--field-strong);
   outline: none;
+}
+
+.bots-engine-select {
+  width: 100%;
+  height: 32px;
+  font-size: var(--text-caption);
+}
+
+.bots-role-select {
+  min-width: 84px;
+  height: 30px;
+  font-size: var(--text-caption);
 }
 
 .bots-form-actions {

@@ -30,7 +30,13 @@ import {
 import { humanizeApiError } from '../api/client';
 import { isDesktopRuntime } from '../api/desktopBridge';
 import { CodyncAvatar } from '../components/codync-avatar';
+import { Select } from '../primitives';
 import { useAppState } from '../state/app-store';
+import {
+  loadEnabledLocalHarnesses,
+  subscribeLocalHarnessPrefsChanged,
+  type EnabledLocalHarness,
+} from './chat-local-harness';
 import './bots-matrix-view.css';
 
 type RightTab = 'permissions' | 'threads';
@@ -94,10 +100,51 @@ export function BotsMatrixView() {
   const [botName, setBotName] = useState('');
   const [botHandle, setBotHandle] = useState('');
   const [botModel, setBotModel] = useState('');
+  const [localHarnesses, setLocalHarnesses] = useState<
+    readonly EnabledLocalHarness[]
+  >([]);
 
   // Thread composer
   const [newThreadTitle, setNewThreadTitle] = useState('');
   const [composerText, setComposerText] = useState('');
+
+  useEffect(() => {
+    if (!desktop) return;
+    let cancelled = false;
+    const syncHarnesses = () => {
+      void loadEnabledLocalHarnesses()
+        .then(({ agents }) => {
+          if (!cancelled) setLocalHarnesses(agents);
+        })
+        .catch(() => {});
+    };
+    syncHarnesses();
+    const unsub = subscribeLocalHarnessPrefsChanged(syncHarnesses);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [desktop]);
+
+  const botEngineOptions = useMemo(
+    () => [
+      { value: '', label: '默认内置模型' },
+      ...localHarnesses.map((h) => ({
+        value: h.id,
+        label: h.isDefault ? `${h.label}（本机默认）` : `${h.label}（本机）`,
+      })),
+    ],
+    [localHarnesses],
+  );
+
+  const roleOptions = useMemo(
+    () => [
+      { value: 'read', label: '只读' },
+      { value: 'write', label: '读写' },
+      { value: 'admin', label: '管理' },
+    ],
+    [],
+  );
 
   const selectedBot = useMemo(
     () => bots.find((b) => b.id === selectedBotId) ?? null,
@@ -438,14 +485,12 @@ export function BotsMatrixView() {
               aria-label="助手短标识"
               disabled={saving}
             />
-            <input
-              type="text"
-              className="bots-input"
+            <Select
+              ariaLabel="选择执行引擎"
+              className="bots-engine-select"
               value={botModel}
-              onChange={(e) => setBotModel(e.target.value)}
-              onKeyDown={handleCreateBotKeyDown}
-              placeholder="推荐模型（可选）"
-              aria-label="推荐模型"
+              onChange={setBotModel}
+              options={botEngineOptions}
               disabled={saving}
             />
             <div className="bots-form-actions">
@@ -622,23 +667,20 @@ export function BotsMatrixView() {
                         </div>
 
                         <div className="bots-matrix-controls">
-                          <select
-                            className="bots-select"
+                          <Select
+                            ariaLabel={`${copy.label}权限级别`}
+                            className="bots-role-select"
                             value={role}
                             disabled={saving || !enabled}
-                            aria-label={`${copy.label}权限级别`}
-                            onChange={(e) =>
+                            options={roleOptions}
+                            onChange={(nextVal) =>
                               void handleUpsertBinding(plugin.id, {
                                 enabled,
-                                role: e.target.value as BotBindingRole,
+                                role: nextVal as BotBindingRole,
                                 require_hitl: requireHitl,
                               })
                             }
-                          >
-                            <option value="read">只读</option>
-                            <option value="write">读写</option>
-                            <option value="admin">管理</option>
-                          </select>
+                          />
 
                           <button
                             type="button"

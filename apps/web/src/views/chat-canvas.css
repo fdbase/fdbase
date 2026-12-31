@@ -1038,21 +1038,183 @@
   align-items: center;
 }
 
-.composer-model-select {
+.composer-select {
   height: 28px;
-  max-width: 210px;
+  max-width: 196px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-caption);
+}
+
+.composer-cwd-pill {
+  height: 28px;
+  max-width: 176px;
   padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
   background-color: var(--field);
   color: var(--secondary);
   font-size: var(--text-caption);
-  cursor: pointer;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
   transition: background-color var(--hover), color var(--hover);
 }
 
-.composer-model-select:hover {
+.composer-cwd-pill:hover,
+.composer-cwd-pill.is-active {
   background-color: var(--field-strong);
   color: var(--text);
+}
+
+.composer-cwd-menu {
+  width: 280px;
+  padding: var(--space-6);
+  border-radius: var(--radius-l);
+  border: 1px solid var(--outline);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  z-index: 65;
+  transition: opacity var(--morph), transform var(--morph);
+  transform-origin: var(--transform-origin);
+}
+
+.composer-cwd-menu[data-starting-style],
+.composer-cwd-menu[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.composer-cwd-header {
+  padding: var(--space-4) var(--space-10);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.composer-cwd-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.composer-cwd-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-s);
+  color: var(--text);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.composer-cwd-option:hover {
+  background-color: var(--field);
+}
+
+.composer-cwd-option.is-selected {
+  background-color: var(--field-strong);
+}
+
+.composer-cwd-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.composer-cwd-option-name {
+  font-size: var(--text-callout);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.composer-cwd-option-path {
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.composer-cwd-empty {
+  padding: var(--space-10);
+  text-align: center;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.composer-cwd-divider {
+  height: 1px;
+  background-color: var(--border);
+  margin: var(--space-2) var(--space-6);
+}
+
+/* Local Harness inline thinking, fallback notice & permission preview */
+.chat-local-fallback-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+  color: var(--attention);
+  font-size: var(--text-caption);
+}
+
+.chat-local-thinking {
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.chat-local-thinking-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-10);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  text-align: left;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.chat-local-thinking-trigger:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.chat-local-thinking-body {
+  margin: 0;
+  padding: var(--space-8) var(--space-12) var(--space-10);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-caption);
+  line-height: var(--leading-body);
+  color: var(--secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-local-perm-pre {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  line-height: 1.5;
+  color: var(--secondary);
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .composer-voice-btn {
