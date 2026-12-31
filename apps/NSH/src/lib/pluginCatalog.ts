@@ -7,7 +7,7 @@
  * - Live merge with `/api/v1/plugins`, `/api/v1/extensions/catalog`, and local CLI Harnesses.
  */
 import type { PluginIconKey } from "../ui/PluginIcon";
-import type { LocaleId } from "./i18n";
+import type { LocaleId, MessageKey } from "./i18n";
 import type { HarnessAgentInfo, PluginItem, UnifiedExtensionEntry, WorkbenchRoute } from "./types";
 
 export interface LocalizedText {
@@ -19,7 +19,40 @@ export function pickLocalized(text: LocalizedText, locale: LocaleId): string {
   return locale === "zh-CN" ? text["zh-CN"] || text.en : text.en || text["zh-CN"];
 }
 
-export type PluginMarketGroup = "apps" | "docs_data" | "dev_auto" | "templates_themes";
+export type PluginMarketGroup =
+  | "ai_agents"
+  | "knowledge_docs"
+  | "data_extraction"
+  | "team_collab"
+  | "integration_auto"
+  | "dev_tools"
+  | "local_engines"
+  | "templates"
+  | "themes";
+
+export const PLUGIN_MARKET_GROUP_ORDER: readonly PluginMarketGroup[] = [
+  "ai_agents",
+  "knowledge_docs",
+  "data_extraction",
+  "team_collab",
+  "integration_auto",
+  "dev_tools",
+  "local_engines",
+  "templates",
+  "themes",
+] as const;
+
+export const PLUGIN_MARKET_GROUP_LABEL_KEY: Record<PluginMarketGroup, MessageKey> = {
+  ai_agents: "settings.plugins.group.aiAgents",
+  knowledge_docs: "settings.plugins.group.knowledgeDocs",
+  data_extraction: "settings.plugins.group.dataExtraction",
+  team_collab: "settings.plugins.group.teamCollab",
+  integration_auto: "settings.plugins.group.integrationAuto",
+  dev_tools: "settings.plugins.group.devTools",
+  local_engines: "settings.plugins.group.localEngines",
+  templates: "settings.plugins.group.templates",
+  themes: "settings.plugins.group.themes",
+};
 
 export interface CorePluginMeta {
   id: string;
@@ -98,7 +131,6 @@ export type StorePluginCategory =
   | "all"
   | "core"
   | "plugin"
-  | "templates_themes"
   | "template"
   | "theme"
   | "harness";
@@ -152,9 +184,9 @@ export const CORE_PLUGIN_META: readonly CorePluginMeta[] = [
     moduleId: "chat",
     iconKey: "core-chat",
     category: "workspace",
-        marketGroup: "apps",
+    marketGroup: "ai_agents",
     openRoute: "agent",
-defaultEnabled: true,
+    defaultEnabled: true,
     title: { en: "AI Chat & Agent Hub", "zh-CN": "AI 助手与对话编排" },
     tagline: {
       en: "Streaming AI conversations, tool invocation, and public #channel guardrails.",
@@ -181,9 +213,9 @@ defaultEnabled: true,
     moduleId: "kb",
     iconKey: "core-kb",
     category: "knowledge",
-        marketGroup: "apps",
+    marketGroup: "knowledge_docs",
     openRoute: "pages",
-defaultEnabled: true,
+    defaultEnabled: true,
     title: { en: "Knowledge Base", "zh-CN": "AI 知识馆" },
     tagline: {
       en: "Space-scoped document spaces, block editing, and PG17 ACL isolation.",
@@ -210,9 +242,9 @@ defaultEnabled: true,
     moduleId: "tables",
     iconKey: "core-tables",
     category: "data",
-        marketGroup: "apps",
+    marketGroup: "data_extraction",
     openRoute: "tables",
-defaultEnabled: true,
+    defaultEnabled: true,
     title: { en: "Multidimensional Tables", "zh-CN": "多维业务表" },
     tagline: {
       en: "Strongly-typed business tables, 4 views, and role-level field masking.",
@@ -239,8 +271,8 @@ defaultEnabled: true,
     moduleId: "calendar",
     iconKey: "core-calendar",
     category: "workspace",
-        marketGroup: "apps",
-defaultEnabled: true,
+    marketGroup: "team_collab",
+    defaultEnabled: true,
     title: { en: "Calendar & Deadlines", "zh-CN": "日历与节点提醒" },
     tagline: {
       en: "Unified team scheduling, statutory P0 deadlines, and milestone alerts.",
@@ -267,8 +299,8 @@ defaultEnabled: true,
     moduleId: "meetings",
     iconKey: "core-meetings",
     category: "workspace",
-        marketGroup: "apps",
-defaultEnabled: true,
+    marketGroup: "ai_agents",
+    defaultEnabled: true,
     title: { en: "AI Meetings", "zh-CN": "AI 会议纪要" },
     tagline: {
       en: "Structured meeting transcripts, action items, and PIPL-compliant capture.",
@@ -295,9 +327,9 @@ defaultEnabled: true,
     moduleId: "projects",
     iconKey: "core-projects",
     category: "workspace",
-        marketGroup: "apps",
+    marketGroup: "team_collab",
     openRoute: "tables",
-defaultEnabled: true,
+    defaultEnabled: true,
     title: { en: "Projects & Milestones", "zh-CN": "项目与里程碑" },
     tagline: {
       en: "Sprint boards, Gantt schedules, dependency tracking, and delivery gates.",
@@ -324,8 +356,8 @@ defaultEnabled: true,
     moduleId: "collab",
     iconKey: "core-collab",
     category: "workspace",
-        marketGroup: "apps",
-defaultEnabled: true,
+    marketGroup: "team_collab",
+    defaultEnabled: true,
     title: { en: "Collaboration & Reviews", "zh-CN": "协同评论与批注" },
     tagline: {
       en: "Inline comments, @mentions, review threads, and live activity alerts.",
@@ -352,9 +384,9 @@ defaultEnabled: true,
     moduleId: "refinery",
     iconKey: "core-refinery",
     category: "knowledge",
-        marketGroup: "docs_data",
+    marketGroup: "knowledge_docs",
     openRoute: "files",
-defaultEnabled: true,
+    defaultEnabled: true,
     title: { en: "Document Refinery", "zh-CN": "文档精炼引擎" },
     tagline: {
       en: "Built-in chunking, metadata extraction, and normalized DocIr pipelines.",
@@ -381,8 +413,8 @@ defaultEnabled: true,
     moduleId: "gitkb",
     iconKey: "core-gitkb",
     category: "knowledge",
-        marketGroup: "dev_auto",
-defaultEnabled: true,
+    marketGroup: "dev_tools",
+    defaultEnabled: true,
     title: { en: "Git Knowledge Sync", "zh-CN": "Git 知识库同步" },
     tagline: {
       en: "Two-way Markdown & docs synchronization with Git repositories.",
@@ -409,8 +441,8 @@ defaultEnabled: true,
     moduleId: "workflows",
     iconKey: "core-workflows",
     category: "automation",
-        marketGroup: "dev_auto",
-defaultEnabled: true,
+    marketGroup: "integration_auto",
+    defaultEnabled: true,
     title: { en: "Automation Workflows", "zh-CN": "自动化工作流" },
     tagline: {
       en: "Event-driven DAG workflows with deterministic HITL approval checkpoints.",
@@ -437,9 +469,9 @@ defaultEnabled: true,
     moduleId: "ontology",
     iconKey: "core-ontology",
     category: "enterprise",
-        marketGroup: "docs_data",
+    marketGroup: "data_extraction",
     openRoute: "memory",
-defaultEnabled: true,
+    defaultEnabled: true,
     title: { en: "Enterprise Ontology", "zh-CN": "企业数据本体" },
     tagline: {
       en: "Semantic object types, Kinetic writeback actions, and Fit-Out overlays.",
@@ -466,8 +498,8 @@ defaultEnabled: true,
     moduleId: "connectors",
     iconKey: "core-connectors",
     category: "integration",
-        marketGroup: "docs_data",
-defaultEnabled: true,
+    marketGroup: "integration_auto",
+    defaultEnabled: true,
     title: { en: "External Connectors", "zh-CN": "外部连接器框架" },
     tagline: {
       en: "Incremental cursor sync, ACL mirroring, and egress-audited runtime.",
@@ -494,8 +526,8 @@ defaultEnabled: true,
     moduleId: "channels",
     iconKey: "core-channels",
     category: "integration",
-        marketGroup: "docs_data",
-defaultEnabled: true,
+    marketGroup: "integration_auto",
+    defaultEnabled: true,
     title: { en: "IM Channels Gateway", "zh-CN": "IM 消息通道网关" },
     tagline: {
       en: "Unified routing for MCP, SKILL.md, and IM/Email channel adapters.",
@@ -522,8 +554,8 @@ defaultEnabled: true,
     moduleId: "devstudio",
     iconKey: "core-devstudio",
     category: "developer",
-        marketGroup: "dev_auto",
-defaultEnabled: true,
+    marketGroup: "dev_tools",
+    defaultEnabled: true,
     title: { en: "Developer Studio & MCP", "zh-CN": "开发者工坊与 MCP" },
     tagline: {
       en: "Wire v2 JSON-RPC 2.0 plugin bridge, Wasmtime sandbox, and MCP tools.",
@@ -550,9 +582,9 @@ defaultEnabled: true,
     moduleId: "bots",
     iconKey: "core-bots",
     category: "workspace",
-        marketGroup: "dev_auto",
+    marketGroup: "ai_agents",
     openRoute: "agent",
-defaultEnabled: true,
+    defaultEnabled: true,
     title: { en: "Multi-Agent & Bots", "zh-CN": "多智能体与机器人" },
     tagline: {
       en: "Role-specialized space bots, system prompts, and delegated agent runs.",
@@ -1089,17 +1121,21 @@ function resolveHarnessDeveloper(agent: HarnessAgentInfo, locale: LocaleId): str
 }
 
 function resolveRegistryMarketGroup(entry: OfficialRegistryEntry): PluginMarketGroup {
-  if (entry.species === "template" || entry.species === "theme") {
-    return "templates_themes";
-  }
-  if (
-    entry.slug === "ext-office-refinery" ||
-    entry.slug === "ext-matrix-extractor" ||
-    entry.slug === "ext-webhook-ingest"
-  ) {
-    return "docs_data";
-  }
-  return "dev_auto";
+  if (entry.species === "template") return "templates";
+  if (entry.species === "theme") return "themes";
+  if (entry.slug === "ext-office-refinery") return "knowledge_docs";
+  if (entry.slug === "ext-matrix-extractor") return "data_extraction";
+  if (entry.slug === "ext-webhook-ingest") return "integration_auto";
+  return "dev_tools";
+}
+
+function resolveDynamicMarketGroup(driver: string, id?: string): PluginMarketGroup {
+  const norm = driver.trim().toLowerCase();
+  const lowerId = (id ?? "").trim().toLowerCase();
+  if (norm === "skill" || lowerId.startsWith("skill.")) return "ai_agents";
+  if (norm === "mcp" || lowerId.startsWith("mcp.")) return "integration_auto";
+  if (norm === "harness") return "local_engines";
+  return "dev_tools";
 }
 
 export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePluginItem[] {
@@ -1268,7 +1304,7 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       id: ext.id,
       slug: ext.id,
       kind: "plugin",
-      marketGroup: "dev_auto",
+      marketGroup: resolveDynamicMarketGroup(ext.driver, ext.id),
       developer: ext.source === "wire" || ext.source === "mcp" ? (isZh ? "社区贡献" : "Community") : (isZh ? "FDBase 官方" : "FDBase Official"),
       iconKey: null,
       title: ext.name || ext.id,
@@ -1304,7 +1340,7 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       id: bp.id,
       slug: bp.id,
       kind,
-      marketGroup: kind === "core" ? "apps" : "dev_auto",
+      marketGroup: resolveDynamicMarketGroup(driver, bp.id),
       developer: isZh ? "社区贡献" : "Community",
       iconKey: null,
       moduleId: bp.module_id,
@@ -1344,7 +1380,7 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       id: `harness:${agent.id}`,
       slug: `harness:${agent.id}`,
       kind: "harness",
-      marketGroup: "dev_auto",
+      marketGroup: "local_engines",
       developer: resolveHarnessDeveloper(agent, locale),
       openRoute: "agent",
       iconKey: null,

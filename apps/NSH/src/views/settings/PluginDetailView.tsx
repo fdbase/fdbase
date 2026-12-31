@@ -5,7 +5,12 @@
 import { Clipboard, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
-import { formatPackageBytes, type PluginMarketGroup, type StorePluginItem } from "../../lib/pluginCatalog";
+import {
+  formatPackageBytes,
+  PLUGIN_MARKET_GROUP_LABEL_KEY,
+  type PluginMarketGroup,
+  type StorePluginItem,
+} from "../../lib/pluginCatalog";
 import { pushToast } from "../../lib/store";
 import { PluginIcon, ToneBadge, ToneButton, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
@@ -20,16 +25,7 @@ export interface PluginDetailViewProps {
 }
 
 function marketGroupLabel(group: PluginMarketGroup): string {
-  switch (group) {
-    case "apps":
-      return t("settings.plugins.group.apps");
-    case "docs_data":
-      return t("settings.plugins.group.docsData");
-    case "dev_auto":
-      return t("settings.plugins.group.devAuto");
-    case "templates_themes":
-      return t("settings.plugins.group.templatesThemes");
-  }
+  return t(PLUGIN_MARKET_GROUP_LABEL_KEY[group]);
 }
 
 export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
@@ -83,7 +79,9 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </Text>
           </Button>
           <Text class="text-xs text-ink-tertiary">/</Text>
-          <Text class="text-xs text-ink-secondary">{marketGroupLabel(props.item.marketGroup)}</Text>
+          <Text testID="plugin-detail-breadcrumb-group" class="text-xs text-ink-secondary">
+            {marketGroupLabel(props.item.marketGroup)}
+          </Text>
         </View>
       </View>
 

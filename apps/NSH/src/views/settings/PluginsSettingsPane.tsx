@@ -11,10 +11,13 @@
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { apiClient } from "../../lib/api";
-import { resolvedLocale, t } from "../../lib/i18n";
+import { type MessageKey, resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
   mergePluginStoreCatalog,
+  PLUGIN_MARKET_GROUP_LABEL_KEY,
+  PLUGIN_MARKET_GROUP_ORDER,
+  type PluginMarketGroup,
   type StorePluginCategory,
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
@@ -34,6 +37,13 @@ interface CardPairRow {
 interface FilterTabItem {
   value: StorePluginCategory;
   label: string;
+}
+
+interface GroupedPluginSection {
+  group: PluginMarketGroup;
+  testId: string;
+  titleKey: MessageKey;
+  items: StorePluginItem[];
 }
 
 function pairItemsIntoRows(list: StorePluginItem[]): CardPairRow[] {
@@ -96,19 +106,6 @@ export function PluginsSettingsPane(): JSX.Element {
       ).length,
   );
 
-  const appsGroupItems = computed(() =>
-    activeScopeItems().filter((i) => i.marketGroup === "apps"),
-  );
-  const docsDataGroupItems = computed(() =>
-    activeScopeItems().filter((i) => i.marketGroup === "docs_data"),
-  );
-  const devAutoGroupItems = computed(() =>
-    activeScopeItems().filter((i) => i.marketGroup === "dev_auto"),
-  );
-  const templatesThemesGroupItems = computed(() =>
-    activeScopeItems().filter((i) => i.marketGroup === "templates_themes"),
-  );
-
   const categoryTabs = computed<FilterTabItem[]>(() => {
     const items = activeScopeItems();
     const isManage = manageMode();
@@ -121,39 +118,49 @@ export function PluginsSettingsPane(): JSX.Element {
       },
     ];
     if (items.some((i) => i.kind === "core")) {
-      tabs.push({ value: "core", label: t("settings.plugins.tab.coreShort") });
+      tabs.push({ value: "core", label: t("settings.plugins.tab.core") });
     }
     if (items.some((i) => i.kind === "plugin")) {
-      tabs.push({ value: "plugin", label: t("settings.plugins.tab.pluginShort") });
+      tabs.push({ value: "plugin", label: t("settings.plugins.tab.plugin") });
     }
-    if (!isManage && items.some((i) => i.kind === "template" || i.kind === "theme")) {
-      tabs.push({
-        value: "templates_themes",
-        label: t("settings.plugins.tab.templatesThemes"),
-      });
+    if (items.some((i) => i.kind === "template")) {
+      tabs.push({ value: "template", label: t("settings.plugins.tab.template") });
+    }
+    if (items.some((i) => i.kind === "theme")) {
+      tabs.push({ value: "theme", label: t("settings.plugins.tab.theme") });
     }
     if (items.some((i) => i.kind === "harness")) {
-      tabs.push({ value: "harness", label: t("settings.plugins.tab.harnessShort") });
+      tabs.push({ value: "harness", label: t("settings.plugins.tab.harness") });
     }
     return tabs;
   });
-
-  const isSectionedOverview = computed(
-    () => category() === "all" && searchQuery().trim().length === 0,
-  );
 
   const filteredItems = computed<StorePluginItem[]>(() => {
     const cat = category();
     const q = searchQuery().trim().toLowerCase();
     return activeScopeItems().filter((item) => {
-      if (cat === "templates_themes") {
-        if (item.kind !== "template" && item.kind !== "theme") return false;
-      } else if (cat !== "all" && item.kind !== cat) {
+      if (cat !== "all" && item.kind !== cat) {
         return false;
       }
       if (q.length > 0 && !item.searchHaystack.includes(q)) return false;
       return true;
     });
+  });
+
+  const groupedSections = computed<GroupedPluginSection[]>(() => {
+    const items = filteredItems();
+    const sections: GroupedPluginSection[] = [];
+    for (const group of PLUGIN_MARKET_GROUP_ORDER) {
+      const groupItems = items.filter((item) => item.marketGroup === group);
+      if (groupItems.length === 0) continue;
+      sections.push({
+        group,
+        testId: `plugins-section-${group}`,
+        titleKey: PLUGIN_MARKET_GROUP_LABEL_KEY[group],
+        items: groupItems,
+      });
+    }
+    return sections;
   });
 
   const loadAll = async () => {
@@ -290,16 +297,7 @@ export function PluginsSettingsPane(): JSX.Element {
     </View>
   );
 
-  const renderGroupSection = (testId: string, title: string, list: () => StorePluginItem[]) => (
-    <If when={list().length > 0}>
-      <View testID={testId} class="gap-1">
-        <View class="pb-2.5 border-b border-border mb-2">
-          <Text class="text-sm font-medium text-ink-secondary">{title}</Text>
-        </View>
-        {renderCardGrid(list)}
-      </View>
-    </If>
-  );
+
 
   return (
     <View testID="plugins-store-pane" class="gap-6 pb-8">
@@ -522,46 +520,34 @@ export function PluginsSettingsPane(): JSX.Element {
               </View>
             </View>
 
-            {/* Sectioned Marketplace Overview (All + No Search) */}
+            {/* Unified Grouped Marketplace List (preserves business groups across tabs, search & manage mode) */}
             <If
-              when={isSectionedOverview()}
+              when={groupedSections().length > 0}
               else={
-                <If
-                  when={filteredItems().length > 0}
-                  else={
-                    <ToneEmpty
-                      title={t("settings.plugins.emptyFiltered")}
-                      description={t("settings.plugins.emptyFilteredDesc")}
-                      actionLabel={t("settings.plugins.clearFilters")}
-                      onAction={clearFilters}
-                    />
-                  }
-                >
-                  {renderCardGrid(() => filteredItems())}
-                </If>
+                <ToneEmpty
+                  title={t("settings.plugins.emptyFiltered")}
+                  description={t("settings.plugins.emptyFilteredDesc")}
+                  actionLabel={t("settings.plugins.clearFilters")}
+                  onAction={clearFilters}
+                />
               }
             >
               <View class="gap-7 pt-1">
-                {renderGroupSection(
-                  "plugins-section-apps",
-                  t("settings.plugins.group.apps"),
-                  () => appsGroupItems(),
-                )}
-                {renderGroupSection(
-                  "plugins-section-docs-data",
-                  t("settings.plugins.group.docsData"),
-                  () => docsDataGroupItems(),
-                )}
-                {renderGroupSection(
-                  "plugins-section-dev-auto",
-                  t("settings.plugins.group.devAuto"),
-                  () => devAutoGroupItems(),
-                )}
-                {renderGroupSection(
-                  "plugins-section-templates-themes",
-                  t("settings.plugins.group.templatesThemes"),
-                  () => templatesThemesGroupItems(),
-                )}
+                <Each of={groupedSections()} key={(section) => section.group}>
+                  {(section) => (
+                    <View testID={`plugins-section-${section().group}`} class="gap-1">
+                      <View class="flex-row items-baseline gap-2 pb-2.5 border-b border-border mb-2">
+                        <Text class="text-sm font-medium text-ink-secondary">
+                          {t(section().titleKey)}
+                        </Text>
+                        <Text class="text-xs text-ink-tertiary tabular-nums">
+                          {section().items.length}
+                        </Text>
+                      </View>
+                      {renderCardGrid(() => section().items)}
+                    </View>
+                  )}
+                </Each>
               </View>
             </If>
           </View>
