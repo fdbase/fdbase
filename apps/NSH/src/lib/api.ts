@@ -357,19 +357,25 @@ function mapMemoryKindToCategory(kind?: string): MemoryEntry["category"] {
     case "preference":
     case "decision":
     case "procedure":
+    case "episode":
       return kind;
+    case "context":
     default:
-      return "context";
+      return "episode";
   }
 }
 
-function mapCategoryToMemoryKind(cat?: MemoryEntry["category"]): "fact" | "preference" | "decision" | "procedure" | "episode" {
+function mapCategoryToMemoryKind(
+  cat?: MemoryEntry["category"] | "context",
+): "fact" | "preference" | "decision" | "procedure" | "episode" {
   switch (cat) {
     case "fact":
     case "preference":
     case "decision":
     case "procedure":
+    case "episode":
       return cat;
+    case "context":
     default:
       return "episode";
   }
@@ -377,11 +383,12 @@ function mapCategoryToMemoryKind(cat?: MemoryEntry["category"]): "fact" | "prefe
 
 function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
   const tags = Array.isArray(raw.tags) ? raw.tags : [];
+  const normalizedKind = mapMemoryKindToCategory(raw.kind ?? raw.category);
   return {
     id: raw.id,
     space_id: raw.space_id,
-    category: mapMemoryKindToCategory(raw.kind ?? raw.category),
-    kind: (raw.kind as MemoryEntry["kind"]) ?? mapCategoryToMemoryKind(raw.category as MemoryEntry["category"]),
+    category: normalizedKind,
+    kind: normalizedKind,
     content: raw.content,
     pinned: raw.pinned ?? tags.includes("pinned"),
     source: raw.source_label ?? raw.source_uri ?? null,
@@ -1002,7 +1009,15 @@ export const apiClient = {
 
   createMemory: (
     spaceId: string,
-    body: { category?: MemoryEntry["category"]; kind?: MemoryEntry["kind"]; content: string; pinned?: boolean; source_uri?: string; source_label?: string; tags?: string[] },
+    body: {
+      category?: MemoryEntry["category"] | "context";
+      kind?: MemoryEntry["kind"];
+      content: string;
+      pinned?: boolean;
+      source_uri?: string;
+      source_label?: string;
+      tags?: string[];
+    },
   ) => {
     const rawUri = body.source_uri?.trim() ?? "";
     const isValidFdbUri = /^fdb:\/\/[^/]+\/[^/]+\/[^/]+/i.test(rawUri);
@@ -1028,7 +1043,9 @@ export const apiClient = {
   updateMemory: (
     spaceId: string,
     entryId: string,
-    body: Partial<Pick<MemoryEntry, "content" | "category" | "kind" | "pinned" | "tags">>,
+    body: Omit<Partial<Pick<MemoryEntry, "content" | "category" | "kind" | "pinned" | "tags">>, "category"> & {
+      category?: MemoryEntry["category"] | "context";
+    },
   ) => {
     let nextTags = body.tags !== undefined ? [...body.tags] : undefined;
     if (body.pinned !== undefined) {

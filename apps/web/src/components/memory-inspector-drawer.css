@@ -451,6 +451,7 @@
 
 .mem-provenance-pill {
   max-width: 100%;
+  min-height: 24px;
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
@@ -458,8 +459,8 @@
   border-radius: var(--radius-xs);
   background-color: var(--field);
   color: var(--secondary);
-  font-size: var(--badge-text);
-  transition: background-color var(--hover), color var(--hover);
+  font-size: var(--text-caption);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
 
 .mem-provenance-pill:hover {
@@ -467,15 +468,45 @@
   color: var(--text);
 }
 
+.mem-provenance-pill.is-link {
+  color: var(--text);
+}
+
+.mem-provenance-pill:active {
+  transform: scale(0.98);
+}
+
+.mem-provenance-copy-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.mem-provenance-copy-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-provenance-copy-btn:active {
+  transform: scale(0.96);
+}
+
 .mem-provenance-uri {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 240px;
+  max-width: 220px;
 }
 
 .mem-source-label {
-  font-size: var(--badge-text);
+  font-size: var(--text-caption);
   color: var(--tertiary);
 }
 

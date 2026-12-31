@@ -1,8 +1,10 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import {
+  ArrowUpRight,
   Check,
   Copy,
   Edit3,
+  ExternalLink,
   Plus,
   Search,
   ShieldCheck,
@@ -24,6 +26,7 @@ export interface MemoryInspectorDrawerProps {
   onOpenChange: (open: boolean) => void;
   spaceId: SpaceId | null;
   spaceName?: string;
+  onNavigateFdbUri?: (sourceUri: string) => void;
 }
 
 type InspectorTab = 'entries' | 'config';
@@ -72,11 +75,64 @@ function formatMemoryTime(iso: string): string {
   return `${mo}-${dd} ${hh}:${mm}`;
 }
 
+type SourceUriAction =
+  | { kind: 'fdb' }
+  | { kind: 'http'; url: string }
+  | { kind: 'copy' };
+
+function hasUnsafeUriChars(value: string): boolean {
+  if (/[\\<>"';`]/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function classifySourceUri(
+  rawUri: string,
+  hasFdbNavigator: boolean,
+): SourceUriAction {
+  const trimmed = rawUri.trim();
+  if (hasFdbNavigator && trimmed.startsWith('fdb://')) {
+    const lower = trimmed.toLowerCase();
+    const unsafe =
+      hasUnsafeUriChars(trimmed) ||
+      lower.includes('%2e') ||
+      lower.includes('%2f') ||
+      lower.includes('%5c') ||
+      lower.includes('..');
+    if (!unsafe) {
+      const [pathPart] = trimmed.slice('fdb://'.length).split('#', 2);
+      const segs = pathPart.split('/').filter(Boolean);
+      const isManual =
+        segs.length >= 2 && segs[1].toLowerCase() === 'manual';
+      if (segs.length >= 3 && !isManual) {
+        return { kind: 'fdb' };
+      }
+    }
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return { kind: 'http', url: parsed.toString() };
+      }
+    } catch {
+      // Fall back to copy for malformed URLs.
+    }
+  }
+  return { kind: 'copy' };
+}
+
 export function MemoryInspectorDrawer({
   open,
   onOpenChange,
   spaceId,
   spaceName,
+  onNavigateFdbUri,
 }: MemoryInspectorDrawerProps) {
   const hub = useMemoryHub({ open, spaceId });
 
@@ -604,33 +660,157 @@ export function MemoryInspectorDrawer({
                       )}
 
                       {/* Mandatory fdb:// Provenance Pill */}
-                      <div className="mem-provenance-row">
-                        <button
-                          type="button"
-                          className="mem-provenance-pill"
-                          title={`点击复制溯源门牌：${entry.source_uri}`}
-                          onClick={() =>
-                            void handleCopyProvenance(
-                              entry.id,
-                              entry.source_uri,
-                            )
-                          }
-                        >
-                          <span className="mem-provenance-uri mem-mono">
-                            {entry.source_uri}
-                          </span>
-                          {copiedId === entry.id ? (
-                            <Check size={11} strokeWidth={2} />
-                          ) : (
-                            <Copy size={11} strokeWidth={1.8} />
-                          )}
-                        </button>
-                        {entry.source_label ? (
-                          <span className="mem-source-label">
-                            {entry.source_label}
-                          </span>
-                        ) : null}
-                      </div>
+                      {(() => {
+                        const uriAction = classifySourceUri(
+                          entry.source_uri,
+                          Boolean(onNavigateFdbUri),
+                        );
+                        return (
+                          <div className="mem-provenance-row">
+                            {uriAction.kind === 'fdb' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="mem-provenance-pill is-link tone-focus"
+                                  title={`跳转到来源：${entry.source_uri}`}
+                                  aria-label={`跳转到来源 ${entry.source_uri}`}
+                                  onClick={() =>
+                                    onNavigateFdbUri?.(entry.source_uri)
+                                  }
+                                >
+                                  <span className="mem-provenance-uri mem-mono">
+                                    {entry.source_uri}
+                                  </span>
+                                  <ArrowUpRight
+                                    size={12}
+                                    strokeWidth={1.9}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="mem-provenance-copy-btn tone-focus"
+                                  aria-label="复制来源链接"
+                                  title={
+                                    copiedId === entry.id
+                                      ? '已复制'
+                                      : '复制来源链接'
+                                  }
+                                  onClick={() =>
+                                    void handleCopyProvenance(
+                                      entry.id,
+                                      entry.source_uri,
+                                    )
+                                  }
+                                >
+                                  {copiedId === entry.id ? (
+                                    <Check
+                                      size={12}
+                                      strokeWidth={2}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Copy
+                                      size={12}
+                                      strokeWidth={1.8}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </button>
+                              </>
+                            ) : uriAction.kind === 'http' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="mem-provenance-pill is-link tone-focus"
+                                  title={`在新标签页打开：${entry.source_uri}`}
+                                  aria-label={`在新标签页打开 ${entry.source_uri}`}
+                                  onClick={() =>
+                                    window.open(
+                                      uriAction.url,
+                                      '_blank',
+                                      'noopener,noreferrer',
+                                    )
+                                  }
+                                >
+                                  <span className="mem-provenance-uri mem-mono">
+                                    {entry.source_uri}
+                                  </span>
+                                  <ExternalLink
+                                    size={12}
+                                    strokeWidth={1.8}
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="mem-provenance-copy-btn tone-focus"
+                                  aria-label="复制来源链接"
+                                  title={
+                                    copiedId === entry.id
+                                      ? '已复制'
+                                      : '复制来源链接'
+                                  }
+                                  onClick={() =>
+                                    void handleCopyProvenance(
+                                      entry.id,
+                                      entry.source_uri,
+                                    )
+                                  }
+                                >
+                                  {copiedId === entry.id ? (
+                                    <Check
+                                      size={12}
+                                      strokeWidth={2}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <Copy
+                                      size={12}
+                                      strokeWidth={1.8}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="mem-provenance-pill tone-focus"
+                                title={`点击复制溯源门牌：${entry.source_uri}`}
+                                onClick={() =>
+                                  void handleCopyProvenance(
+                                    entry.id,
+                                    entry.source_uri,
+                                  )
+                                }
+                              >
+                                <span className="mem-provenance-uri mem-mono">
+                                  {entry.source_uri}
+                                </span>
+                                {copiedId === entry.id ? (
+                                  <Check
+                                    size={12}
+                                    strokeWidth={2}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Copy
+                                    size={12}
+                                    strokeWidth={1.8}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </button>
+                            )}
+                            {entry.source_label ? (
+                              <span className="mem-source-label">
+                                {entry.source_label}
+                              </span>
+                            ) : null}
+                          </div>
+                        );
+                      })()}
 
                       {entry.tags.length > 0 && !isEditing ? (
                         <div className="mem-tags-row">

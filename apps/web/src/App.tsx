@@ -108,6 +108,131 @@ const CORE_PLUGIN_SECTIONS: NavSection[] = [
 
 const MAX_NAV_HISTORY = 50;
 
+interface FdbUriNavigationTarget {
+  spaceSegment: string;
+  section: NavSection;
+  documentId?: DocumentId;
+  tableId?: TableId;
+  conversationId?: ConversationId;
+  approvalId?: ApprovalId;
+}
+
+function hasUnsafeUriChars(value: string): boolean {
+  if (/[\\<>"';`]/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null {
+  const trimmed = rawUri.trim();
+  if (!trimmed.startsWith('fdb://')) return null;
+  if (hasUnsafeUriChars(trimmed)) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes('%2e') ||
+    lower.includes('%2f') ||
+    lower.includes('%5c') ||
+    lower.includes('..')
+  ) {
+    return null;
+  }
+
+  const [pathPart] = trimmed.slice('fdb://'.length).split('#', 2);
+  const segs = pathPart.split('/').filter(Boolean);
+  if (segs.length < 3) return null;
+
+  const spaceSegment = segs[0];
+  const provider = segs[1].toLowerCase();
+  const kind = (segs.length >= 4 ? segs[2] : segs[1]).toLowerCase();
+  const rawId = (segs.length >= 4 ? segs.slice(3) : segs.slice(2)).join('/');
+  const cleanId = rawId.replace(/^\/+|\/+$/g, '');
+  if (!cleanId) return null;
+  if (provider === 'manual' || kind === 'manual') return null;
+
+  if (
+    provider === 'kb' ||
+    provider === 'doc' ||
+    provider === 'docs' ||
+    provider === 'page' ||
+    provider === 'pages' ||
+    provider === 'file' ||
+    provider === 'files' ||
+    kind === 'kb' ||
+    kind === 'doc' ||
+    kind === 'page' ||
+    kind === 'document' ||
+    kind === 'file'
+  ) {
+    return {
+      spaceSegment,
+      section: 'kb',
+      documentId: cleanId as DocumentId,
+    };
+  }
+  if (
+    provider === 'table' ||
+    provider === 'tables' ||
+    kind === 'table' ||
+    kind === 'record'
+  ) {
+    return {
+      spaceSegment,
+      section: 'tables',
+      tableId: cleanId.split('/')[0] as TableId,
+    };
+  }
+  if (
+    provider === 'chat' ||
+    provider === 'conversation' ||
+    provider === 'conversations' ||
+    provider === 'agent' ||
+    kind === 'chat' ||
+    kind === 'conversation'
+  ) {
+    return {
+      spaceSegment,
+      section: 'chat',
+      conversationId: cleanId as ConversationId,
+    };
+  }
+  if (provider === 'meeting' || provider === 'meetings' || kind === 'meeting') {
+    return { spaceSegment, section: 'meetings' };
+  }
+  if (provider === 'project' || provider === 'projects' || kind === 'project') {
+    return { spaceSegment, section: 'projects' };
+  }
+  if (provider === 'calendar' || kind === 'calendar') {
+    return { spaceSegment, section: 'calendar' };
+  }
+  if (provider === 'bot' || provider === 'bots' || kind === 'bot') {
+    return { spaceSegment, section: 'bots' };
+  }
+  if (
+    provider === 'workflow' ||
+    provider === 'workflows' ||
+    kind === 'workflow'
+  ) {
+    return { spaceSegment, section: 'workflows' };
+  }
+  if (
+    provider === 'approval' ||
+    provider === 'approvals' ||
+    kind === 'approval'
+  ) {
+    return {
+      spaceSegment,
+      section: 'approvals',
+      approvalId: cleanId as ApprovalId,
+    };
+  }
+  return null;
+}
+
 interface NavHistoryEntry {
   section: NavSection;
   conversationId: ConversationId | null;
@@ -569,6 +694,45 @@ function WorkspaceApp() {
     [fallbackSection, handleNavigateSection, isSectionEnabled],
   );
 
+  const handleNavigateFdbUri = useCallback(
+    (sourceUri: string) => {
+      const target = resolveFdbUriNavigation(sourceUri);
+      if (!target) return;
+
+      const matchedSpace = spaces.find(
+        (s) => s.id === target.spaceSegment || s.slug === target.spaceSegment,
+      );
+      if (matchedSpace) {
+        setActiveSpaceId(matchedSpace.id);
+      }
+
+      if (target.section === 'kb' && target.documentId) {
+        handleOpenDocument(target.documentId);
+      } else if (target.section === 'tables' && target.tableId) {
+        handleOpenTable(target.tableId);
+      } else if (target.section === 'chat' && target.conversationId) {
+        handleSelectConversationWithHistory(
+          target.conversationId,
+          matchedSpace?.id,
+        );
+      } else {
+        if (target.section === 'approvals' && target.approvalId) {
+          setSelectedApprovalId(target.approvalId);
+        }
+        handleNavigateSection(target.section);
+      }
+      setOverlay({ kind: 'none' });
+    },
+    [
+      handleNavigateSection,
+      handleOpenDocument,
+      handleOpenTable,
+      handleSelectConversationWithHistory,
+      setActiveSpaceId,
+      spaces,
+    ],
+  );
+
   if (bootState === 'loading' || bootState === 'local_starting') {
     return (
       <div className="app-boot-loading" role="status" aria-live="polite">
@@ -928,6 +1092,7 @@ function WorkspaceApp() {
               spaceName={
                 activeSpaceId ? spaceNameMap.get(activeSpaceId) : undefined
               }
+              onNavigateFdbUri={handleNavigateFdbUri}
             />
           </Suspense>
         ) : null}

@@ -1,6 +1,6 @@
 /**
  * MemoryView — Clean, real MemoryHub wired to `/api/v1/spaces/{space_id}/memory/*`.
- * Native sliding `Tabs` category switcher (`全部 / 事实 / 偏好 / 决策 / 流程 / 事件`),
+ * Native sliding `Tabs` category switcher (`全部 / 事实 / 偏好 / 决策 / 流程 / 情景`),
  * CJK IME-guarded recall search (`Enter` recalls, `Esc` clears), inline edit, pin toggle,
  * and reversible delete with Undo toast.
  */
@@ -42,7 +42,7 @@ const CATEGORY_SPECS: ReadonlyArray<{ value: MemoryEntry["category"]; labelKey: 
   { value: "preference", labelKey: "memory.cat.preference" },
   { value: "decision", labelKey: "memory.cat.decision" },
   { value: "procedure", labelKey: "memory.cat.procedure" },
-  { value: "context", labelKey: "memory.cat.context" },
+  { value: "episode", labelKey: "memory.cat.episode" },
 ];
 
 const CATEGORY_LABEL_KEYS: Record<MemoryEntry["category"], MessageKey> = {
@@ -50,7 +50,7 @@ const CATEGORY_LABEL_KEYS: Record<MemoryEntry["category"], MessageKey> = {
   preference: "memory.cat.preference",
   decision: "memory.cat.decision",
   procedure: "memory.cat.procedure",
-  context: "memory.cat.context",
+  episode: "memory.cat.episode",
 };
 
 function memoryCategoryLabel(category: MemoryEntry["category"] | undefined): string {

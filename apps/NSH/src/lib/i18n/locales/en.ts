@@ -529,7 +529,7 @@ export const en: MessageCatalog = {
   "memory.cat.preference": "Preference",
   "memory.cat.decision": "Decision",
   "memory.cat.procedure": "Procedure",
-  "memory.cat.context": "Event",
+  "memory.cat.episode": "Episode",
   "memory.enterContent": "Enter memory content",
   "memory.deletedToast": "Memory deleted",
   "memory.filterA11y": "Filter memory by category",

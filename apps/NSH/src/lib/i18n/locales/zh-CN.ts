@@ -528,7 +528,7 @@ export const zhCN = {
   "memory.cat.preference": "偏好",
   "memory.cat.decision": "决策",
   "memory.cat.procedure": "流程",
-  "memory.cat.context": "事件",
+  "memory.cat.episode": "情景",
   "memory.enterContent": "请输入内容",
   "memory.deletedToast": "已删除记忆",
   "memory.filterA11y": "记忆分类筛选",

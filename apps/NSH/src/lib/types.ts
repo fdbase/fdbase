@@ -398,11 +398,13 @@ export interface TableObsidianExportResponse {
   files: RecordMarkdownProjection[];
 }
 
+export type MemoryKind = "fact" | "preference" | "decision" | "procedure" | "episode";
+
 export interface MemoryEntry {
   id: string;
   space_id: string;
-  category: "fact" | "preference" | "decision" | "context" | "procedure";
-  kind?: "fact" | "preference" | "decision" | "procedure" | "episode";
+  category: MemoryKind;
+  kind?: MemoryKind;
   content: string;
   pinned?: boolean;
   source?: string | null;
