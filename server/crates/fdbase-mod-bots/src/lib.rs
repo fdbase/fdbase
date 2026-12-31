@@ -22,7 +22,10 @@ pub use fdbase_proto::dto::bots::{
     PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
     UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
-pub use service::BotsService;
+pub use service::{
+    BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, BotsService,
+    SyntheticBotReplyExecutor,
+};
 
 use fdbase_proto::{FdbModule, ModuleMeta};
 

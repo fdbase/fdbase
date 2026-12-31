@@ -1,6 +1,7 @@
 //! Production Axum 0.8 HTTP + SSE server for FDBase Rust.
 
 pub mod auth;
+pub mod bot_executor;
 pub mod compat_state;
 pub mod error;
 pub mod middleware;
@@ -42,7 +43,7 @@ use tower_http::trace::TraceLayer;
 pub use auth::{AuthPrincipal, AuthToken};
 pub use error::{ApiError, ApiResult};
 pub use openapi::{ApiDoc, openapi_spec};
-pub use state::{AppState, CoreChatBridge, RuntimeServices, ServerState};
+pub use state::{AppState, CoreChatBridge, GatewayBotReplyExecutor, RuntimeServices, ServerState};
 
 const FALLBACK_SPA_HTML: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>FDBase</title></head><body><main><h1>FDBase</h1><p>Frontend assets (<code>web/dist</code>) are not built yet.</p></main></body></html>";
 

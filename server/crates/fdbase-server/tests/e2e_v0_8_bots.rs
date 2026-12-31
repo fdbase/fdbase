@@ -1,0 +1,404 @@
+//! Real PostgreSQL 17 HTTP E2E suite for Core Plugin `core.bots` (`fdbase-mod-bots`):
+//! 1. Disabled `core.bots` rejects `/api/v1/spaces/{id}/bots` cleanly.
+//! 2. Enable `core.bots`, create 2 Named Bots (`architect`, `reviewer`), configure
+//!    `bot_plugin_bindings` (`core.kb` read + `core.projects` write with `hitl_required: true`),
+//!    and verify `GET /bots/{id}/bindings` and RBAC evaluation.
+//! 3. Create a persistent thread, post `@all 请给出评审意见`, verify `201 Created` returns
+//!    user message + 2 concurrent bot replies + 1 automatic summary message + incremented `rev`,
+//!    and verify `GET /messages?since_rev=<prev>` returns only delta messages.
+//! 4. Create & transition a `team` task (`pending -> in_progress -> completed`), verify invalid
+//!    state transition is rejected with `400 Bad Request`, and verify `team_delegate_task` MCP
+//!    tool enforces Bot x Plugin RBAC and annotates `hitl_required`.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{
+    PG_TEST_LOCK, build_pg_app, cleanup_tenant, seed_isolated_org_and_login, send_json, send_status,
+};
+use fdbase_ext::{ToolAccessLevel, ToolScopeCeiling};
+use fdbase_proto::dto::bots::{
+    BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
+    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, CreateBotRequest,
+    CreateBotTeamTaskRequest, CreateBotThreadRequest, EvaluateBotPluginAccessRequest,
+    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
+    UpdateBotTeamTaskRequest,
+};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_BOTS, PluginSummary, UpdatePluginStateRequest};
+use fdbase_proto::{AppError, Principal, Role, SessionId};
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std::error::Error>> {
+    let _guard = PG_TEST_LOCK.lock().await;
+    let Some((state, app, db, tmp_dir)) = build_pg_app().await? else {
+        return Ok(());
+    };
+
+    let owner = seed_isolated_org_and_login(&app, &db, "e2e-v08-bots").await?;
+    let bots_base = format!("/api/v1/spaces/{}/bots", owner.space_id);
+
+    // 1. Disable `core.bots` for this space and verify `/api/v1/spaces/{id}/bots` is rejected.
+    let disabled_plugin: PluginSummary = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/plugins",
+        Some(&owner.token),
+        Some(&UpdatePluginStateRequest {
+            plugin_id: CORE_PLUGIN_BOTS.to_string(),
+            space_id: Some(owner.space_id),
+            enabled: Some(false),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(!disabled_plugin.enabled);
+
+    let (disabled_status, disabled_body) =
+        send_status::<()>(&app, Method::GET, &bots_base, Some(&owner.token), None).await?;
+    assert_eq!(
+        disabled_status,
+        StatusCode::NOT_FOUND,
+        "disabled core.bots must reject GET {bots_base} with 404, got {disabled_status}: {}",
+        String::from_utf8_lossy(&disabled_body)
+    );
+
+    // 2. Enable `core.bots`, create 2 Named Bots (`architect`, `reviewer`), configure bindings,
+    //    and verify `GET /bots/{id}/bindings`.
+    let enabled_plugin: PluginSummary = send_json(
+        &app,
+        Method::PATCH,
+        "/api/v1/plugins",
+        Some(&owner.token),
+        Some(&UpdatePluginStateRequest {
+            plugin_id: CORE_PLUGIN_BOTS.to_string(),
+            space_id: Some(owner.space_id),
+            enabled: Some(true),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(enabled_plugin.enabled);
+
+    let architect: BotSummary = send_json(
+        &app,
+        Method::POST,
+        &bots_base,
+        Some(&owner.token),
+        Some(&CreateBotRequest {
+            slug: "architect".to_string(),
+            name: "System Architect".to_string(),
+            description: Some("Reviews system architecture and RFCs".to_string()),
+            avatar_emoji: Some("🏛️".to_string()),
+            system_prompt: Some("You are a pragmatic distributed systems architect.".to_string()),
+            harness_engine: Some("react".to_string()),
+            model: Some("gpt-4o-mini".to_string()),
+            enabled: Some(true),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(architect.slug, "architect");
+
+    let reviewer: BotSummary = send_json(
+        &app,
+        Method::POST,
+        &bots_base,
+        Some(&owner.token),
+        Some(&CreateBotRequest {
+            slug: "reviewer".to_string(),
+            name: "Code Reviewer".to_string(),
+            description: Some("Audits code quality, tests, and invariants".to_string()),
+            avatar_emoji: Some("🔍".to_string()),
+            system_prompt: Some("You are a strict Rust code reviewer.".to_string()),
+            harness_engine: Some("react".to_string()),
+            model: Some("gpt-4o-mini".to_string()),
+            enabled: Some(true),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(reviewer.slug, "reviewer");
+
+    let bindings_url = format!("{bots_base}/{}/bindings", architect.id);
+    let set_bindings: Vec<BotPluginBindingDto> = send_json(
+        &app,
+        Method::PUT,
+        &bindings_url,
+        Some(&owner.token),
+        Some(&SetBotPluginBindingsRequest {
+            bindings: vec![
+                BotPluginBindingInput {
+                    plugin_id: "core.kb".to_string(),
+                    plugin_driver: "core".to_string(),
+                    allowed_capabilities: vec!["read".to_string()],
+                    required_role: Some("member".to_string()),
+                    hitl_required: Some(false),
+                    enabled: Some(true),
+                },
+                BotPluginBindingInput {
+                    plugin_id: "core.projects".to_string(),
+                    plugin_driver: "core".to_string(),
+                    allowed_capabilities: vec!["write".to_string()],
+                    required_role: Some("admin".to_string()),
+                    hitl_required: Some(true),
+                    enabled: Some(true),
+                },
+            ],
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(set_bindings.len(), 2);
+
+    let fetched_bindings: Vec<BotPluginBindingDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &bindings_url,
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(fetched_bindings.len(), 2);
+    let kb_binding = fetched_bindings
+        .iter()
+        .find(|b| b.plugin_id == "core.kb")
+        .ok_or("missing core.kb binding")?;
+    assert_eq!(kb_binding.allowed_capabilities, vec!["read"]);
+    assert!(!kb_binding.hitl_required);
+    let proj_binding = fetched_bindings
+        .iter()
+        .find(|b| b.plugin_id == "core.projects")
+        .ok_or("missing core.projects binding")?;
+    assert_eq!(proj_binding.allowed_capabilities, vec!["write"]);
+    assert!(proj_binding.hitl_required);
+
+    let eval_allowed: BotPluginAccessDecision = send_json(
+        &app,
+        Method::POST,
+        &format!("{bindings_url}/evaluate"),
+        Some(&owner.token),
+        Some(&EvaluateBotPluginAccessRequest {
+            plugin_id: "core.projects".to_string(),
+            capability: "write".to_string(),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert!(eval_allowed.allowed);
+    assert!(eval_allowed.hitl_required);
+
+    // 3. Create a persistent thread, post `@all 请给出评审意见`, verify concurrent bot replies +
+    //    automatic summary + incremented `rev`, and verify `?since_rev=` delta sync.
+    let threads_url = format!("{bots_base}/threads");
+    let thread: BotThreadSummary = send_json(
+        &app,
+        Method::POST,
+        &threads_url,
+        Some(&owner.token),
+        Some(&CreateBotThreadRequest {
+            title: "ADR-0001 Wave 5 Architecture Review".to_string(),
+            participant_bot_ids: vec![architect.id, reviewer.id],
+            summarizer_bot_id: Some(reviewer.id),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    let initial_rev = thread.rev;
+
+    let messages_url = format!("{threads_url}/{}/messages", thread.id);
+    let post_resp: PostBotThreadMessageResponse = send_json(
+        &app,
+        Method::POST,
+        &messages_url,
+        Some(&owner.token),
+        Some(&PostBotThreadMessageRequest {
+            content: "@all 请给出评审意见".to_string(),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(post_resp.user_message.sender_type, "user");
+    assert_eq!(post_resp.dispatched_bot_replies.len(), 2);
+    let summary_msg = post_resp
+        .summary_message
+        .as_ref()
+        .ok_or("expected automatic summary message when 2+ bots reply")?;
+    assert!(summary_msg.is_summary);
+    assert_eq!(summary_msg.sender_bot_id, Some(reviewer.id));
+    assert_eq!(post_resp.rev, initial_rev + 4);
+
+    let prev_rev = post_resp.rev;
+    let followup_resp: PostBotThreadMessageResponse = send_json(
+        &app,
+        Method::POST,
+        &messages_url,
+        Some(&owner.token),
+        Some(&PostBotThreadMessageRequest {
+            content: "@architect 请补充接口兼容性风险".to_string(),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(followup_resp.dispatched_bot_replies.len(), 1);
+    assert!(followup_resp.summary_message.is_none());
+    assert_eq!(followup_resp.rev, prev_rev + 2);
+
+    let delta_messages: Vec<BotThreadMessageDto> = send_json::<(), _>(
+        &app,
+        Method::GET,
+        &format!("{messages_url}?since_rev={prev_rev}"),
+        Some(&owner.token),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(delta_messages.len(), 2);
+    assert!(delta_messages.iter().all(|m| m.rev > prev_rev));
+    assert_eq!(delta_messages[0].id, followup_resp.user_message.id);
+    assert_eq!(
+        delta_messages[1].id,
+        followup_resp.dispatched_bot_replies[0].id
+    );
+
+    // 4. Create & transition a `team` task (`pending -> in_progress -> completed`) and verify
+    //    invalid state transition (`completed -> in_progress`) is rejected with `400`.
+    let tasks_url = format!("{bots_base}/team-tasks");
+    let task: BotTeamTaskDto = send_json(
+        &app,
+        Method::POST,
+        &tasks_url,
+        Some(&owner.token),
+        Some(&CreateBotTeamTaskRequest {
+            thread_id: Some(thread.id),
+            from_bot_id: Some(architect.id),
+            to_bot_id: reviewer.id,
+            title: "Verify PG17 E2E invariants".to_string(),
+            payload: Some(json!({ "scope": "core.bots" })),
+        }),
+        StatusCode::CREATED,
+    )
+    .await?;
+    assert_eq!(task.status, "pending");
+
+    let task_url = format!("{tasks_url}/{}", task.id);
+    let in_progress: BotTeamTaskDto = send_json(
+        &app,
+        Method::PATCH,
+        &task_url,
+        Some(&owner.token),
+        Some(&UpdateBotTeamTaskRequest {
+            status: Some("in_progress".to_string()),
+            result_text: None,
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(in_progress.status, "in_progress");
+
+    let completed: BotTeamTaskDto = send_json(
+        &app,
+        Method::PATCH,
+        &task_url,
+        Some(&owner.token),
+        Some(&UpdateBotTeamTaskRequest {
+            status: Some("completed".to_string()),
+            result_text: Some("All invariants verified.".to_string()),
+        }),
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(completed.status, "completed");
+    assert_eq!(
+        completed.result_text.as_deref(),
+        Some("All invariants verified.")
+    );
+
+    let (invalid_status, invalid_body) = send_status(
+        &app,
+        Method::PATCH,
+        &task_url,
+        Some(&owner.token),
+        Some(&UpdateBotTeamTaskRequest {
+            status: Some("in_progress".to_string()),
+            result_text: None,
+        }),
+    )
+    .await?;
+    assert_eq!(
+        invalid_status,
+        StatusCode::BAD_REQUEST,
+        "invalid transition completed -> in_progress must return 400, got {invalid_status}: {}",
+        String::from_utf8_lossy(&invalid_body)
+    );
+
+    // 5. Verify `team_delegate_task` MCP tool enforces Bot x Plugin RBAC and annotates HITL.
+    let services = state.require_services()?;
+    let owner_principal = Principal {
+        user_id: owner.user_id,
+        org_id: owner.org_id,
+        role: Role::Owner,
+        email: owner.email.clone(),
+        display_name: "Owner".to_string(),
+        session_id: SessionId::new(),
+    };
+    let ceiling = ToolScopeCeiling::new(true, ToolAccessLevel::Allow, ToolAccessLevel::Allow);
+
+    // Authorized delegation with HITL binding succeeds and annotates `hitl_required: true`.
+    let allowed_out = services
+        .tools
+        .execute_with_ceiling(
+            "team_delegate_task",
+            &owner_principal,
+            owner.space_id,
+            json!({
+                "to_bot_id": architect.id,
+                "from_bot_id": reviewer.id,
+                "thread_id": thread.id,
+                "title": "Update project milestone",
+                "required_plugin": "core.projects",
+                "required_capability": "write"
+            }),
+            ceiling,
+            true,
+        )
+        .await?;
+    assert!(allowed_out.ok);
+    assert_eq!(
+        allowed_out
+            .result_json
+            .get("hitl_required")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert!(allowed_out.summary.contains("HITL"));
+
+    // Unauthorized capability (`delete` on `core.projects`) is rejected with Forbidden.
+    let denied_res = services
+        .tools
+        .execute_with_ceiling(
+            "team_delegate_task",
+            &owner_principal,
+            owner.space_id,
+            json!({
+                "to_bot_id": architect.id,
+                "title": "Delete project",
+                "payload": {
+                    "required_plugin": "core.projects",
+                    "required_capability": "delete"
+                }
+            }),
+            ceiling,
+            true,
+        )
+        .await;
+    assert!(
+        matches!(denied_res, Err(AppError::Forbidden(_))),
+        "unauthorized delegation must return AppError::Forbidden, got {denied_res:?}"
+    );
+
+    state.shutdown.cancel();
+    cleanup_tenant(&db, &owner, &tmp_dir).await;
+    Ok(())
+}

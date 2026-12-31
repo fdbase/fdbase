@@ -3,6 +3,9 @@
 //! concurrent fanout + deterministic final summarizer, and built-in `team` collaborative tasks.
 
 use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::bots::{
@@ -11,7 +14,7 @@ use fdbase_proto::dto::bots::{
     PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
     UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
-use fdbase_proto::{AppError, Principal, SpaceId};
+use fdbase_proto::{AppError, OrgId, Principal, SpaceId};
 use serde_json::json;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -28,17 +31,97 @@ use crate::repo::{
     UpdateBotParams,
 };
 
-/// Production PG17 service for `core.bots`.
+const MAX_RECENT_HISTORY_MESSAGES: usize = 20;
+
+/// Boxed pinned future returned by [`BotReplyExecutor`] methods (avoids `async-trait`).
+pub type BotReplyFuture<'a> = Pin<Box<dyn Future<Output = Result<String, AppError>> + Send + 'a>>;
+
+/// Context passed to [`BotReplyExecutor::generate_bot_reply`] for a single targeted bot.
 #[derive(Debug, Clone)]
+pub struct BotReplyContext {
+    pub org_id: OrgId,
+    pub space_id: SpaceId,
+    pub bot: BotSummary,
+    pub user_prompt: String,
+    pub recent_history: Vec<BotThreadMessageDto>,
+    pub allowed_plugins: Vec<BotPluginBindingDto>,
+}
+
+/// Context passed to [`BotReplyExecutor::generate_summary`] when 2+ bots respond in a thread.
+#[derive(Debug, Clone)]
+pub struct BotSummaryContext {
+    pub org_id: OrgId,
+    pub space_id: SpaceId,
+    pub summarizer: BotSummary,
+    pub user_prompt: String,
+    pub bot_replies: Vec<(BotSummary, String)>,
+}
+
+/// Decoupled execution boundary for generating named bot replies and multi-bot summaries.
+///
+/// Implemented in `fdbase-server` to bridge to live org LLM providers while keeping
+/// `fdbase-mod-bots` strictly isolated from `fdbase-core` (`no-cross-mod-dep`).
+pub trait BotReplyExecutor: Send + Sync {
+    fn generate_bot_reply<'a>(&'a self, ctx: BotReplyContext) -> BotReplyFuture<'a>;
+
+    fn generate_summary<'a>(&'a self, ctx: BotSummaryContext) -> BotReplyFuture<'a>;
+}
+
+/// Clean deterministic fallback executor used when no live LLM provider is configured.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SyntheticBotReplyExecutor;
+
+impl BotReplyExecutor for SyntheticBotReplyExecutor {
+    fn generate_bot_reply<'a>(&'a self, ctx: BotReplyContext) -> BotReplyFuture<'a> {
+        Box::pin(async move { Ok(synthesize_bot_reply(&ctx.bot, &ctx.user_prompt)) })
+    }
+
+    fn generate_summary<'a>(&'a self, ctx: BotSummaryContext) -> BotReplyFuture<'a> {
+        Box::pin(async move {
+            Ok(synthesize_summary(
+                &ctx.summarizer,
+                &ctx.user_prompt,
+                &ctx.bot_replies,
+            ))
+        })
+    }
+}
+
+/// Production PG17 service for `core.bots`.
+#[derive(Clone)]
 pub struct BotsService {
     repo: BotsRepo,
+    executor: Arc<dyn BotReplyExecutor>,
+}
+
+impl std::fmt::Debug for BotsService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BotsService")
+            .field("repo", &self.repo)
+            .finish_non_exhaustive()
+    }
 }
 
 impl BotsService {
     #[must_use]
-    pub const fn new(db: DbPool) -> Self {
+    pub fn new(db: DbPool) -> Self {
+        Self::with_executor(db, Arc::new(SyntheticBotReplyExecutor))
+    }
+
+    #[must_use]
+    pub fn with_executor(db: DbPool, executor: Arc<dyn BotReplyExecutor>) -> Self {
         Self {
             repo: BotsRepo::new(db),
+            executor,
+        }
+    }
+
+    /// Returns a cloned service sharing the same repository but wired to a custom executor.
+    #[must_use]
+    pub fn with_executor_override(&self, executor: Arc<dyn BotReplyExecutor>) -> Self {
+        Self {
+            repo: self.repo.clone(),
+            executor,
         }
     }
 
@@ -381,13 +464,43 @@ impl BotsService {
 
         let plan = extract_mentions(&content, &candidate_bots, thread.summarizer_bot_id);
 
+        let mut recent_history = self
+            .repo
+            .list_messages(principal.org_id, thread_id, None)
+            .await?;
+        if recent_history.len() > MAX_RECENT_HISTORY_MESSAGES {
+            let drain_count = recent_history
+                .len()
+                .saturating_sub(MAX_RECENT_HISTORY_MESSAGES);
+            recent_history.drain(..drain_count);
+        }
+
         // Concurrent reply generation across all targeted bots, preserving deterministic order.
-        let mut join_set: JoinSet<(usize, BotSummary, String)> = JoinSet::new();
+        let mut join_set: JoinSet<Result<(usize, BotSummary, String), AppError>> = JoinSet::new();
         for (idx, bot) in plan.target_bots.iter().cloned().enumerate() {
+            let repo = self.repo.clone();
+            let executor = Arc::clone(&self.executor);
+            let org_id = principal.org_id;
             let prompt_content = content.clone();
+            let history_snapshot = recent_history.clone();
             join_set.spawn(async move {
-                let reply = synthesize_bot_reply(&bot, &prompt_content);
-                (idx, bot, reply)
+                let allowed_plugins = repo
+                    .list_plugin_bindings(org_id, bot.id)
+                    .await?
+                    .into_iter()
+                    .filter(|b| b.enabled)
+                    .collect();
+                let reply = executor
+                    .generate_bot_reply(BotReplyContext {
+                        org_id,
+                        space_id,
+                        bot: bot.clone(),
+                        user_prompt: prompt_content,
+                        recent_history: history_snapshot,
+                        allowed_plugins,
+                    })
+                    .await?;
+                Ok((idx, bot, reply))
             });
         }
 
@@ -396,7 +509,7 @@ impl BotsService {
         while let Some(res) = join_set.join_next().await {
             let item = res.map_err(|err| {
                 AppError::Internal(format!("concurrent bot dispatch task failed: {err}"))
-            })?;
+            })??;
             ordered_replies.push(item);
         }
         ordered_replies.sort_by_key(|(idx, _, _)| *idx);
@@ -427,7 +540,20 @@ impl BotsService {
         }
 
         let has_summary = if let Some(summarizer) = plan.summarizer_bot.as_ref() {
-            let summary_text = synthesize_summary(summarizer, &content, &ordered_replies);
+            let bot_replies: Vec<(BotSummary, String)> = ordered_replies
+                .iter()
+                .map(|(_, bot, reply)| (bot.clone(), reply.clone()))
+                .collect();
+            let summary_text = self
+                .executor
+                .generate_summary(BotSummaryContext {
+                    org_id: principal.org_id,
+                    space_id,
+                    summarizer: summarizer.clone(),
+                    user_prompt: content.clone(),
+                    bot_replies,
+                })
+                .await?;
             batch.push(InsertMessageParams {
                 org_id: principal.org_id,
                 thread_id,
@@ -590,11 +716,11 @@ fn synthesize_bot_reply(bot: &BotSummary, user_content: &str) -> String {
 fn synthesize_summary(
     summarizer: &BotSummary,
     user_content: &str,
-    replies: &[(usize, BotSummary, String)],
+    replies: &[(BotSummary, String)],
 ) -> String {
     let responders: Vec<String> = replies
         .iter()
-        .map(|(_, bot, _)| format!("@{}", bot.slug))
+        .map(|(bot, _)| format!("@{}", bot.slug))
         .collect();
     let preview: String = user_content.chars().take(120).collect();
     format!(
@@ -604,4 +730,68 @@ fn synthesize_summary(
         responders.join(", "),
         preview
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use fdbase_proto::UserId;
+
+    use super::*;
+
+    fn sample_bot(slug: &str, name: &str, prompt: &str) -> BotSummary {
+        let now = Utc::now();
+        BotSummary {
+            id: Uuid::new_v4(),
+            org_id: OrgId::new(),
+            space_id: SpaceId::new(),
+            slug: slug.to_string(),
+            name: name.to_string(),
+            description: String::new(),
+            avatar_emoji: None,
+            system_prompt: prompt.to_string(),
+            harness_engine: "react".to_string(),
+            model: Some("gpt-4o-mini".to_string()),
+            enabled: true,
+            created_by: UserId::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn synthetic_executor_produces_deterministic_reply_and_summary() {
+        let executor = SyntheticBotReplyExecutor;
+        let arch = sample_bot("architect", "Architect", "Design clean Rust systems");
+        let rev = sample_bot("reviewer", "Reviewer", "");
+
+        let reply = executor
+            .generate_bot_reply(BotReplyContext {
+                org_id: arch.org_id,
+                space_id: arch.space_id,
+                bot: arch.clone(),
+                user_prompt: "@all review architecture".to_string(),
+                recent_history: Vec::new(),
+                allowed_plugins: Vec::new(),
+            })
+            .await;
+        assert!(reply.is_ok());
+        let reply_text = reply.unwrap_or_default();
+        assert!(reply_text.contains("@architect"));
+        assert!(reply_text.contains("Design clean Rust systems"));
+
+        let summary = executor
+            .generate_summary(BotSummaryContext {
+                org_id: arch.org_id,
+                space_id: arch.space_id,
+                summarizer: rev.clone(),
+                user_prompt: "@all review architecture".to_string(),
+                bot_replies: vec![(arch, reply_text), (rev, "Looks solid".to_string())],
+            })
+            .await;
+        assert!(summary.is_ok());
+        let summary_text = summary.unwrap_or_default();
+        assert!(summary_text.contains("[Summary by @reviewer]"));
+        assert!(summary_text.contains("@architect, @reviewer"));
+    }
 }

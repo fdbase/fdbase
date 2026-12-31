@@ -43,6 +43,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
+pub use crate::bot_executor::GatewayBotReplyExecutor;
+
 use crate::compat_state::CompatRuntimeState;
 use crate::search::build_default_search_hub;
 use crate::tools::build_default_tool_registry;
@@ -499,6 +501,9 @@ impl AppState {
         blobs: BlobStore,
         shutdown: CancellationToken,
     ) -> Self {
+        let bots = Arc::new(
+            bots.with_executor_override(Arc::new(GatewayBotReplyExecutor::new(Arc::clone(&core)))),
+        );
         let mcp = Arc::new(McpService::new(core.db.clone(), core.secrets.clone()));
         let memory = Arc::new(MemoryHub::new(
             core.db.pool().clone(),
