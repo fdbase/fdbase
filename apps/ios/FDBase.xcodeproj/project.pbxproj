@@ -31,6 +31,7 @@
 		FDB000020000000000000003 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FDB000020000000000000004 /* FDBase.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FDBase.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FDB000020000000000000005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		FDB000020000000000000006 /* FDBase.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FDBase.entitlements; sourceTree = "<group>"; };
 		FDB000020000000000000010 /* FDBaseUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FDBaseUITests.swift; sourceTree = "<group>"; };
 		FDB000020000000000000011 /* FDBaseUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FDBaseUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -79,6 +80,7 @@
 				FDB000020000000000000002 /* Info.plist */,
 				FDB000020000000000000003 /* PrivacyInfo.xcprivacy */,
 				FDB000020000000000000005 /* Assets.xcassets */,
+				FDB000020000000000000006 /* FDBase.entitlements */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -280,6 +282,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/Resources/FDBase.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CURRENT_PROJECT_VERSION = 1;
@@ -308,6 +311,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/Resources/FDBase.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				"CODE_SIGN_IDENTITY[sdk=iphonesimulator*]" = "-";
 				CURRENT_PROJECT_VERSION = 1;

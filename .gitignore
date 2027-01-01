@@ -17,3 +17,11 @@ site/.wrangler/
 .DS_Store
 __pycache__/
 *.pyc
+.env.signing
+*.local.xcconfig
+*.p12
+*.cer
+*.p8
+*.mobileprovision
+apps/ios/.derived-data/
+apps/ios/build/

@@ -121,7 +121,11 @@ dmg: bundle-macos
 	shasum -a 256 build/release/FDBase-arm64.dmg
 
 sign-macos: bundle-macos
-	bash scripts/sign-and-notarize-macos.sh --app build/release/FDBase.app $(if $(filter 1,$(DRY_RUN)),--dry-run,)
+	bash scripts/sign-and-notarize-macos.sh --app build/release/FDBase.app $(if $(filter 1,$(DRY_RUN)),--dry-run,) $(if $(filter 1,$(SKIP_NOTARIZE)),--skip-notarize,)
 
-release-dmg: dmg
-	bash scripts/sign-and-notarize-macos.sh --app build/release/FDBase.app --dmg build/release/FDBase-arm64.dmg $(if $(filter 1,$(DRY_RUN)),--dry-run,)
+release-dmg: bundle-macos
+	bash scripts/sign-and-notarize-macos.sh --app build/release/FDBase.app --dmg build/release/FDBase-arm64.dmg --pack-dmg $(if $(filter 1,$(DRY_RUN)),--dry-run,) $(if $(filter 1,$(SKIP_NOTARIZE)),--skip-notarize,)
+	@if [ "$${DRY_RUN:-0}" != "1" ]; then \
+		ls -lh build/release/FDBase-arm64.dmg; \
+		shasum -a 256 build/release/FDBase-arm64.dmg; \
+	fi
