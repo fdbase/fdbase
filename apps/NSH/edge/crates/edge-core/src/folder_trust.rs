@@ -20,8 +20,13 @@ use crate::harness::sandbox::{SENSITIVE_HOME_RELATIVE_PATHS, expand_path_variant
 
 /// Persisted filename inside the edge data directory.
 pub const FOLDER_TRUST_FILENAME: &str = "folder-trust.json";
+/// Persisted workspace-scoped tool/command allowlist filename (`ZC-12`).
+pub const PERMISSION_RULES_FILENAME: &str = "permission-rules.json";
 
 const FOLDER_TRUST_SCHEMA_VERSION: u32 = 1;
+const PERMISSION_RULES_SCHEMA_VERSION: u32 = 1;
+const MAX_PERMISSION_RULES: usize = 512;
+const MAX_PERMISSION_PATTERN_LEN: usize = 256;
 
 /// OS system roots where granting trust on the root itself OR any descendant is always denied.
 const DENIED_SYSTEM_SUBTREE_ROOTS: &[&str] =
@@ -67,12 +72,46 @@ struct PersistedFolderTrust {
     entries: Vec<TrustedFolderEntry>,
 }
 
-/// Thread-safe, atomically persisted store of trusted workspace directories.
+/// Scope kind for a persisted workspace-level tool/command allowlist rule (`ZC-12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionRuleKind {
+    /// Exact local tool name match (e.g. `file_edit`, `file_write`).
+    Tool,
+    /// Safe shell command token prefix match for `run_shell` (e.g. `cargo test`, `git status`).
+    ShellPrefix,
+    /// Exact MCP tool match (e.g. `mcp:github:list_issues` or server-qualified tool name).
+    McpTool,
+}
+
+/// Persisted workspace-scoped permission allowlist entry (`<data_dir>/permission-rules.json`, `0600`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspacePermissionRule {
+    pub id: String,
+    pub workspace_path: PathBuf,
+    pub kind: PermissionRuleKind,
+    pub pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedPermissionRules {
+    version: u32,
+    rules: Vec<WorkspacePermissionRule>,
+}
+
+/// Thread-safe, atomically persisted store of trusted workspace directories and
+/// workspace-scoped tool/command allowlist rules.
 pub struct FolderTrustStore {
     file_path: PathBuf,
+    permission_rules_path: PathBuf,
     home_dir: Option<PathBuf>,
     edge_data_dir: PathBuf,
     entries: RwLock<BTreeMap<PathBuf, TrustedFolderEntry>>,
+    permission_rules: RwLock<Vec<WorkspacePermissionRule>>,
 }
 
 impl FolderTrustStore {
@@ -98,19 +137,28 @@ impl FolderTrustStore {
         let dir = data_dir.as_ref();
         ensure_private_dir(dir)?;
         let file_path = dir.join(FOLDER_TRUST_FILENAME);
+        let permission_rules_path = dir.join(PERMISSION_RULES_FILENAME);
         let store = Self {
             file_path,
+            permission_rules_path,
             home_dir,
             edge_data_dir,
             entries: RwLock::new(BTreeMap::new()),
+            permission_rules: RwLock::new(Vec::new()),
         };
         store.reload_from_disk()?;
+        store.reload_permission_rules_from_disk()?;
         Ok(store)
     }
 
     /// Returns the backing JSON file path (`<data_dir>/folder-trust.json`).
     pub fn store_path(&self) -> &Path {
         &self.file_path
+    }
+
+    /// Returns the backing JSON file path (`<data_dir>/permission-rules.json`).
+    pub fn permission_rules_path(&self) -> &Path {
+        &self.permission_rules_path
     }
 
     /// Grants (or updates) trust for `path` after canonicalization and denylist validation.
@@ -234,6 +282,175 @@ impl FolderTrustStore {
                 canonical.display()
             ),
         })
+    }
+
+    /// Lists persisted workspace-level tool/command allowlist rules, optionally filtered to
+    /// rules matching `workspace_path` or any of its ancestors.
+    pub fn list_permission_rules(
+        &self,
+        workspace_path: Option<&Path>,
+    ) -> Vec<WorkspacePermissionRule> {
+        let canonical_filter =
+            workspace_path.map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+        let rules = match self.permission_rules.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        match canonical_filter {
+            Some(target) => rules
+                .into_iter()
+                .filter(|r| target == r.workspace_path || target.starts_with(&r.workspace_path))
+                .collect(),
+            None => rules,
+        }
+    }
+
+    /// Persists a workspace-level tool or safe shell command prefix allowlist rule (`0600`).
+    pub fn add_permission_rule(
+        &self,
+        workspace_path: impl AsRef<Path>,
+        kind: PermissionRuleKind,
+        pattern: &str,
+        note: Option<String>,
+    ) -> EdgeResult<WorkspacePermissionRule> {
+        let canonical = canonicalize_existing_dir(workspace_path.as_ref())?;
+        self.assert_grant_allowed(&canonical)?;
+        let clean_pattern = normalize_permission_rule_pattern(kind, pattern)?;
+        let clean_note = note
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(256).collect());
+
+        let mut guard = self.permission_rules_write_lock()?;
+        if let Some(existing) = guard
+            .iter()
+            .find(|r| r.workspace_path == canonical && r.kind == kind && r.pattern == clean_pattern)
+        {
+            return Ok(existing.clone());
+        }
+        if guard.len() >= MAX_PERMISSION_RULES {
+            return Err(EdgeError::Harness {
+                code: "PERMISSION_RULE_LIMIT",
+                message: format!(
+                    "workspace permission rule limit exceeded ({MAX_PERMISSION_RULES})"
+                ),
+            });
+        }
+
+        let rule = WorkspacePermissionRule {
+            id: format!("rule-{}", Uuid::new_v4().simple()),
+            workspace_path: canonical,
+            kind,
+            pattern: clean_pattern,
+            note: clean_note,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        guard.push(rule.clone());
+        if let Err(err) = self.persist_permission_rules_locked(&guard) {
+            guard.pop();
+            return Err(err);
+        }
+        Ok(rule)
+    }
+
+    /// Removes a persisted workspace permission rule by ID.
+    pub fn remove_permission_rule(&self, rule_id: &str) -> EdgeResult<bool> {
+        let clean_id = rule_id.trim();
+        if clean_id.is_empty() {
+            return Ok(false);
+        }
+        let mut guard = self.permission_rules_write_lock()?;
+        let Some(pos) = guard.iter().position(|r| r.id == clean_id) else {
+            return Ok(false);
+        };
+        let removed = guard.remove(pos);
+        if let Err(err) = self.persist_permission_rules_locked(&guard) {
+            guard.insert(pos, removed);
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    /// Evaluates whether a tool invocation (`tool_name` + `input`) inside `workspace_path`
+    /// is covered by a persisted workspace allowlist rule.
+    pub fn matches_permission_rule(
+        &self,
+        workspace_path: &Path,
+        tool_name: &str,
+        input: &serde_json::Value,
+    ) -> bool {
+        let canonical =
+            std::fs::canonicalize(workspace_path).unwrap_or_else(|_| workspace_path.to_path_buf());
+        let rules = match self.permission_rules.read() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let shell_cmd = if tool_name == "run_shell" {
+            input
+                .get("command")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
+        rules.iter().any(|rule| {
+            if !(canonical == rule.workspace_path || canonical.starts_with(&rule.workspace_path)) {
+                return false;
+            }
+            match rule.kind {
+                PermissionRuleKind::Tool => rule.pattern == tool_name,
+                PermissionRuleKind::McpTool => rule.pattern == tool_name,
+                PermissionRuleKind::ShellPrefix => {
+                    shell_cmd.is_some_and(|cmd| shell_command_matches_prefix(cmd, &rule.pattern))
+                }
+            }
+        })
+    }
+
+    fn reload_permission_rules_from_disk(&self) -> EdgeResult<()> {
+        if !self.permission_rules_path.exists() {
+            return Ok(());
+        }
+        let raw = std::fs::read_to_string(&self.permission_rules_path)?;
+        if raw.trim().is_empty() {
+            return Ok(());
+        }
+        let persisted: PersistedPermissionRules = serde_json::from_str(&raw)?;
+        let mut guard = self.permission_rules_write_lock()?;
+        guard.clear();
+        for mut rule in persisted.rules {
+            if let Ok(canon) = std::fs::canonicalize(&rule.workspace_path) {
+                rule.workspace_path = canon;
+            }
+            if self.assert_grant_allowed(&rule.workspace_path).is_ok()
+                && normalize_permission_rule_pattern(rule.kind, &rule.pattern).is_ok()
+            {
+                guard.push(rule);
+            }
+        }
+        Ok(())
+    }
+
+    fn persist_permission_rules_locked(&self, rules: &[WorkspacePermissionRule]) -> EdgeResult<()> {
+        let payload = PersistedPermissionRules {
+            version: PERMISSION_RULES_SCHEMA_VERSION,
+            rules: rules.to_vec(),
+        };
+        let json = serde_json::to_vec_pretty(&payload)?;
+        atomic_write_private_file(&self.permission_rules_path, &json)
+    }
+
+    fn permission_rules_write_lock(
+        &self,
+    ) -> EdgeResult<std::sync::RwLockWriteGuard<'_, Vec<WorkspacePermissionRule>>> {
+        self.permission_rules
+            .write()
+            .map_err(|_| EdgeError::Harness {
+                code: "FOLDER_TRUST_LOCK_POISONED",
+                message: "permission rules store lock poisoned".to_string(),
+            })
     }
 
     fn reload_from_disk(&self) -> EdgeResult<()> {
@@ -372,6 +589,110 @@ impl FolderTrustStore {
 
         None
     }
+}
+
+fn normalize_permission_rule_pattern(kind: PermissionRuleKind, raw: &str) -> EdgeResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_PERMISSION_PATTERN_LEN
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(EdgeError::Harness {
+            code: "INVALID_PERMISSION_RULE",
+            message: "permission rule pattern must be a non-empty printable string (<= 256 bytes)"
+                .to_string(),
+        });
+    }
+    match kind {
+        PermissionRuleKind::Tool | PermissionRuleKind::McpTool => {
+            if trimmed == "*" || trimmed.contains(char::is_whitespace) {
+                return Err(EdgeError::Harness {
+                    code: "INVALID_PERMISSION_RULE",
+                    message: format!("disallowed tool permission pattern '{trimmed}'"),
+                });
+            }
+            Ok(trimmed.to_string())
+        }
+        PermissionRuleKind::ShellPrefix => {
+            if contains_shell_metacharacters(trimmed) {
+                return Err(EdgeError::Harness {
+                    code: "INVALID_PERMISSION_RULE",
+                    message: "shell prefix allowlist pattern must not contain shell operators"
+                        .to_string(),
+                });
+            }
+            let normalized: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+            let lower = normalized.to_ascii_lowercase();
+            let first_token = lower.split_whitespace().next().unwrap_or("");
+            if normalized.is_empty()
+                || normalized == "*"
+                || matches!(
+                    first_token,
+                    "rm" | "sudo"
+                        | "su"
+                        | "sh"
+                        | "bash"
+                        | "zsh"
+                        | "chmod"
+                        | "chown"
+                        | "dd"
+                        | "mkfs"
+                )
+            {
+                return Err(EdgeError::Harness {
+                    code: "INVALID_PERMISSION_RULE",
+                    message: format!(
+                        "refusing overly broad or destructive shell prefix allowlist '{normalized}'"
+                    ),
+                });
+            }
+            Ok(normalized)
+        }
+    }
+}
+
+fn contains_shell_metacharacters(cmd: &str) -> bool {
+    cmd.contains(';')
+        || cmd.contains("&&")
+        || cmd.contains("||")
+        || cmd.contains('|')
+        || cmd.contains('`')
+        || cmd.contains("$(")
+        || cmd.contains('\n')
+        || cmd.contains('\r')
+        || cmd.contains('>')
+        || cmd.contains('<')
+}
+
+/// Safely matches a shell command against an allowlisted command prefix, rejecting shell
+/// chaining/redirection metacharacters so `cargo test && rm -rf /` can never ride an allowlist.
+pub fn shell_command_matches_prefix(command: &str, prefix: &str) -> bool {
+    let trimmed_cmd = command.trim();
+    if trimmed_cmd.is_empty() || contains_shell_metacharacters(trimmed_cmd) {
+        return false;
+    }
+    let cmd_tokens: Vec<&str> = trimmed_cmd.split_whitespace().collect();
+    let prefix_tokens: Vec<&str> = prefix.split_whitespace().collect();
+    if prefix_tokens.is_empty() || cmd_tokens.len() < prefix_tokens.len() {
+        return false;
+    }
+    cmd_tokens[..prefix_tokens.len()] == prefix_tokens[..]
+}
+
+/// Extracts a safe 1-or-2 token shell prefix suitable for workspace allowlisting from a command.
+pub fn extract_safe_shell_prefix(command: &str) -> Option<String> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() || contains_shell_metacharacters(trimmed) {
+        return None;
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let first = *tokens.first()?;
+    let candidate = if tokens.len() >= 2 && !tokens[1].starts_with('-') {
+        format!("{first} {}", tokens[1])
+    } else {
+        first.to_string()
+    };
+    normalize_permission_rule_pattern(PermissionRuleKind::ShellPrefix, &candidate).ok()
 }
 
 fn canonicalize_existing_dir(path: &Path) -> EdgeResult<PathBuf> {
@@ -729,5 +1050,103 @@ mod tests {
         )
         .unwrap();
         assert!(reloaded_after.list().is_empty());
+    }
+
+    #[test]
+    fn workspace_permission_rules_persist_0600_match_safely_and_block_shell_chaining() {
+        let store_dir = tempdir().unwrap();
+        let fake_home = tempdir().unwrap();
+        let project = fake_home.path().join("proj-rules");
+        let sub = project.join("crates/app");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let store = FolderTrustStore::open_with_context(
+            store_dir.path(),
+            Some(fake_home.path().to_path_buf()),
+            store_dir.path().join("edge-data"),
+        )
+        .unwrap();
+
+        let rule_tool = store
+            .add_permission_rule(
+                &project,
+                PermissionRuleKind::Tool,
+                "file_edit",
+                Some("trusted edit".into()),
+            )
+            .unwrap();
+        let rule_shell = store
+            .add_permission_rule(
+                &project,
+                PermissionRuleKind::ShellPrefix,
+                "cargo test",
+                None,
+            )
+            .unwrap();
+
+        // Reject destructive or wildcard shell prefixes and chaining operators
+        assert!(
+            store
+                .add_permission_rule(&project, PermissionRuleKind::ShellPrefix, "rm -rf", None)
+                .is_err()
+        );
+        assert!(
+            store
+                .add_permission_rule(&project, PermissionRuleKind::ShellPrefix, "*", None)
+                .is_err()
+        );
+        assert!(
+            store
+                .add_permission_rule(
+                    &project,
+                    PermissionRuleKind::ShellPrefix,
+                    "cargo test && echo hi",
+                    None
+                )
+                .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(store.permission_rules_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "permission-rules.json must be 0600");
+        }
+
+        // Matches inside workspace and nested subdirectories
+        assert!(store.matches_permission_rule(&sub, "file_edit", &serde_json::json!({})));
+        assert!(!store.matches_permission_rule(&sub, "file_write", &serde_json::json!({})));
+        assert!(store.matches_permission_rule(
+            &sub,
+            "run_shell",
+            &serde_json::json!({ "command": "cargo test --lib" })
+        ));
+        // Chained shell command MUST NOT match the prefix rule!
+        assert!(!store.matches_permission_rule(
+            &sub,
+            "run_shell",
+            &serde_json::json!({ "command": "cargo test && rm -rf /tmp/x" })
+        ));
+        assert_eq!(
+            extract_safe_shell_prefix("cargo test --workspace").as_deref(),
+            Some("cargo test")
+        );
+        assert!(extract_safe_shell_prefix("rm -rf /tmp").is_none());
+
+        // Reload fresh store from disk and verify persistence + removal
+        let reloaded = FolderTrustStore::open_with_context(
+            store_dir.path(),
+            Some(fake_home.path().to_path_buf()),
+            store_dir.path().join("edge-data"),
+        )
+        .unwrap();
+        assert_eq!(reloaded.list_permission_rules(Some(&sub)).len(), 2);
+        assert!(reloaded.remove_permission_rule(&rule_tool.id).unwrap());
+        assert!(reloaded.remove_permission_rule(&rule_shell.id).unwrap());
+        assert!(reloaded.list_permission_rules(None).is_empty());
     }
 }

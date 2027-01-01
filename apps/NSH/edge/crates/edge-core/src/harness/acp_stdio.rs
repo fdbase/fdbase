@@ -235,6 +235,11 @@ impl AcpStdioAdapter {
         for (k, v) in &isolation.env_overrides {
             env.insert(k.clone(), v.clone());
         }
+        for (k, v) in
+            crate::tls::build_trusted_proxy_env(&crate::tls::get_active_network_proxy_config())
+        {
+            env.insert(k, v);
+        }
 
         let state_machine = Arc::new(Mutex::new(RunRaceStateMachine::new()));
         state_machine.lock().await.mark_starting()?;

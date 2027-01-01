@@ -80,6 +80,8 @@ pub struct LocalWorkspaceSandbox {
     pub(crate) home_dir: Option<PathBuf>,
     pub(crate) env: HashMap<String, String>,
     pub(crate) kill_grace: Duration,
+    pub(crate) plan_mode: bool,
+    pub(crate) bg_shell_dir: Option<PathBuf>,
 }
 
 impl LocalWorkspaceSandbox {
@@ -113,7 +115,29 @@ impl LocalWorkspaceSandbox {
             home_dir,
             env,
             kill_grace,
+            plan_mode: false,
+            bg_shell_dir: None,
         })
+    }
+
+    /// Configures read-only Plan mode confinement (defense-in-depth blocking writes and shell).
+    pub fn with_plan_mode(mut self, plan_mode: bool) -> Self {
+        self.plan_mode = plan_mode;
+        self
+    }
+
+    /// Configures the private directory used for disk-spooled background shell output logs.
+    pub fn with_bg_shell_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.bg_shell_dir = dir;
+        self
+    }
+
+    /// Injects internal trusted proxy/CA environment variables after caller env sanitization.
+    pub fn with_trusted_proxy_env(mut self, proxy_env: &HashMap<String, String>) -> Self {
+        for (k, v) in proxy_env {
+            self.env.insert(k.clone(), v.clone());
+        }
+        self
     }
 
     /// Returns the canonical workspace working directory.
@@ -249,6 +273,14 @@ impl LocalWorkspaceSandbox {
         input: &serde_json::Value,
         cancel_token: CancellationToken,
     ) -> EdgeResult<LocalToolExecution> {
+        if self.plan_mode && matches!(tool_name, "file_edit" | "file_write" | "run_shell") {
+            return Err(EdgeError::Sandbox {
+                code: "PLAN_MODE_READ_ONLY",
+                message: format!(
+                    "tool '{tool_name}' is blocked in Plan (read-only) mode; only inspection tools are permitted"
+                ),
+            });
+        }
         match tool_name {
             "file_read" => self.file_read(input),
             "file_search" => self.file_search(input),

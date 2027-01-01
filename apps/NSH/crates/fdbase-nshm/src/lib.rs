@@ -39,7 +39,9 @@ use crate::audio::NshAudioStartInput;
 use crate::deep_link::{ClassifiedDeepLink, classify_fdb_deep_link};
 use crate::events::spawn_event_pump;
 use crate::file_upload::UploadLocalFileRequest;
-use crate::git_ops::GitDiffOptions;
+use crate::git_ops::{
+    GitCheckpointCreateOptions, GitCheckpointRollbackRequest, GitDiffOptions, GitDiscardOptions,
+};
 use crate::local_server::LocalServerStartOptions;
 use crate::runtime::{
     InitEdgeOptions, LiveEdgeContext, NshEdgeRuntime, default_local_desktop_capabilities,
@@ -957,6 +959,176 @@ impl Edge {
 
     // ── Agent Harness, Runs, Fallback & Usage Limits ────────────────────────
 
+    /// Lists persisted workspace-level tool/command allowlist rules (`ZC-12`), optionally filtered
+    /// by `workspace_path`.
+    pub async fn trust_permission_rules_list(
+        workspace_path: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = match workspace_path.as_deref().map(str::trim) {
+                Some(p) if !p.is_empty() => {
+                    format!("/v1/trust/permission-rules?workspacePath={}", encode_seg(p))
+                }
+                _ => "/v1/trust/permission-rules".to_string(),
+            };
+            let res = ctx.dispatch_in_memory(Method::GET, &path, None).await?;
+            Ok(res
+                .get("rules")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())))
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Adds a persisted workspace-level tool or safe shell command prefix allowlist rule (`ZC-12`)
+    /// (`{ workspacePath, kind: "tool" | "shell_prefix" | "mcp_tool", pattern, note? }`).
+    pub async fn trust_permission_rules_add(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = parse_json_arg(&req_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/trust/permission-rules", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Removes a persisted workspace-level permission allowlist rule by ID (`ZC-12`).
+    pub async fn trust_permission_rules_remove(rule_id: String) -> Result<bool, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/trust/permission-rules/{}", encode_seg(&rule_id));
+            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        })
+        .await?;
+        Ok(val
+            .get("removed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
+    }
+
+    /// Inspects the single-source-of-truth effective runtime configuration (`EffectiveRuntimeSnapshot`)
+    /// for a local harness run without spawning a process (`ZC-32`). Returns redacted applied env,
+    /// explicitly blocked env keys, mounted MCP servers, MemoryHub bridge status, permission mode,
+    /// sandbox roots, `configEpoch`, and three-tier hot-reload `effectScopes`.
+    pub async fn harness_inspect_effective_runtime(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = parse_json_arg(&req_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            let default_sid = resolve_default_server_id(&ctx).await;
+            let payload = prepare_run_start_payload(raw, &default_sid);
+            ctx.dispatch_in_memory(Method::POST, "/v1/harness/inspect-runtime", Some(payload))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Returns SemVer floor diagnostics, Claude BYOK vs OAuth distinction, copyable remediation
+    /// commands, and own-memory isolation descriptors for local CLI/ACP harnesses (`ZC-23`).
+    pub async fn harness_diagnostics(force_refresh: Option<bool>) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let force = force_refresh.unwrap_or(false);
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/harness/diagnostics?forceRefresh={force}");
+            ctx.dispatch_in_memory(Method::GET, &path, None).await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Returns the persisted trusted local HTTP proxy, `NO_PROXY`, and custom CA bundle config (`ZC-23`).
+    pub async fn network_proxy_get() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            ctx.dispatch_in_memory(Method::GET, "/v1/network/proxy", None)
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Validates, persists (`0600`), and activates trusted HTTP proxy / `NO_PROXY` / custom CA
+    /// settings, bumping `configEpoch` and broadcasting `runtime_config_changed` (`ZC-23`/`ZC-32`).
+    pub async fn network_proxy_set(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = parse_json_arg(&req_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::PUT, "/v1/network/proxy", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Runs a Dry-Run local import conflict probe over local Ollama/LM Studio servers and
+    /// redacted environment variable previews without exposing full secrets (`ZC-28`).
+    pub async fn discovery_import_probe(req_json: Option<String>) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = match req_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => serde_json::json!({}),
+        };
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/discovery/import-probe", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Lists disk-spooled ZeroClaw background shell tasks (`ZC-28`).
+    pub async fn background_shell_list() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            let res = ctx
+                .dispatch_in_memory(Method::GET, "/v1/shells/background", None)
+                .await?;
+            Ok(res
+                .get("tasks")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())))
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Performs a bounded 8 KiB read-only tail read of a disk-spooled background shell log (`ZC-28`).
+    pub async fn background_shell_tail(
+        task_id: String,
+        max_bytes: Option<u32>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = match max_bytes {
+                Some(n) => format!(
+                    "/v1/shells/background/{}/tail?maxBytes={n}",
+                    encode_seg(&task_id)
+                ),
+                None => format!("/v1/shells/background/{}/tail", encode_seg(&task_id)),
+            };
+            ctx.dispatch_in_memory(Method::GET, &path, None).await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Cancels a running disk-spooled background shell task (`ZC-28`).
+    pub async fn background_shell_cancel(task_id: String) -> Result<bool, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/shells/background/{}/cancel", encode_seg(&task_id));
+            ctx.dispatch_in_memory(Method::POST, &path, None).await
+        })
+        .await?;
+        Ok(val
+            .get("cancelled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
+    }
+
     /// Returns the unified discovered local CLI/ACP harness agent registry as a JSON array.
     pub async fn harness_registry() -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
@@ -1046,7 +1218,8 @@ impl Edge {
         .await
     }
 
-    /// Resolves an inline HITL permission prompt (`approve_once` | `allow_workspace` | `deny`).
+    /// Resolves an inline HITL permission prompt (`approve_once` | `allow_session` | `allow_workspace` | `deny`)
+    /// with optional denial feedback `reason`/`note` injected into the next turn context (`ZC-12`).
     pub async fn run_respond_permission(req_json: String) -> Result<(), JsError> {
         let dirs = capture_nsh_dirs();
         let mut raw: Value = parse_json_arg(&req_json)?;
@@ -1060,7 +1233,8 @@ impl Edge {
         {
             let normalized = match dec {
                 "approve_once" => "allow_once",
-                "allow_workspace" => "allow_always",
+                "allow_workspace" => "allow_workspace",
+                "allow_session" => "allow_session",
                 other => other,
             };
             obj.insert(
@@ -1075,6 +1249,21 @@ impl Edge {
                 .map(|_| ())
         })
         .await
+    }
+
+    /// Clears cooldown/unhealthy status on a specific fallback router profile (`ZC-22`).
+    pub async fn fallback_clear_health(profile_id: String) -> Result<bool, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body = serde_json::json!({ "profileId": profile_id });
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/fallback/clear-health", Some(body))
+                .await
+        })
+        .await?;
+        Ok(val
+            .get("cleared")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
     }
 
     /// Returns the configured model/harness fallback router profiles normalized to flat camelCase
@@ -1472,6 +1661,140 @@ impl Edge {
         })
         .await?;
         to_json_string(&res)
+    }
+
+    /// Stages specific relative file paths (JSON string array) or all working-tree changes
+    /// inside a trusted (`standard`+) Git repository (`ZC-19`).
+    pub async fn git_stage(
+        repo_root: String,
+        paths_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let paths: Option<Vec<String>> = match paths_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => Some(parse_json_arg(s)?),
+            _ => None,
+        };
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_stage(&ctx.state.folder_trust, &repo_root, paths)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Unstages specific relative file paths (JSON string array) or all staged changes inside
+    /// a trusted (`standard`+) Git repository (`ZC-19`).
+    pub async fn git_unstage(
+        repo_root: String,
+        paths_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let paths: Option<Vec<String>> = match paths_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => Some(parse_json_arg(s)?),
+            _ => None,
+        };
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_unstage(&ctx.state.folder_trust, &repo_root, paths)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Discards unstaged changes (and optionally confirmed untracked files) in a trusted
+    /// (`standard`+) Git repository (`reqJson`: `{ paths?: string[], includeUntracked?: boolean }`) (`ZC-19`).
+    pub async fn git_discard(
+        repo_root: String,
+        req_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let opts: GitDiscardOptions = match req_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => GitDiscardOptions::default(),
+        };
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_discard(&ctx.state.folder_trust, &repo_root, opts)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Commits staged changes in a trusted (`standard`+) Git repository (`ZC-19`).
+    pub async fn git_commit(repo_root: String, message: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_commit(&ctx.state.folder_trust, &repo_root, &message)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Creates a non-destructive Turn-level workspace checkpoint snapshot without mutating
+    /// git history (`reqJson`: `{ label?: string, paths?: string[] }`) (`ZC-18`/`ZC-19`).
+    pub async fn git_checkpoint_create(
+        repo_root: String,
+        req_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let opts: GitCheckpointCreateOptions = match req_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => GitCheckpointCreateOptions::default(),
+        };
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_checkpoint_create(&ctx.state.folder_trust, &repo_root, opts)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Previews (`dryRun: true`) or rolls back a Turn-level workspace checkpoint while checking
+    /// for `HEAD` drift and external manual file edits (`ZC-18`/`ZC-19`).
+    pub async fn git_checkpoint_rollback(
+        repo_root: String,
+        req_json: String,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let req: GitCheckpointRollbackRequest = parse_json_arg(&req_json)?;
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_checkpoint_rollback(&ctx.state.folder_trust, &repo_root, req)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Audits managed and orphan leftover worktrees under `repo_root` with recursive disk byte
+    /// usage statistics (`ZC-24`).
+    pub async fn worktree_audit(repo_root: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/worktrees/audit?repoRoot={}", encode_seg(&repo_root));
+            ctx.dispatch_in_memory(Method::GET, &path, None).await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Prunes stale git worktree metadata and cleans unregistered orphan leftover worktree
+    /// directories while skipping any worktree held by active runs or PTYs (`ZC-24`).
+    pub async fn worktree_cleanup_orphans(repo_root: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body = serde_json::json!({ "repoRoot": repo_root });
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/worktrees/cleanup-orphans", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
     }
 
     /// Lists isolated agent Git worktrees for `repo_root`.
@@ -2046,6 +2369,78 @@ impl Edge {
         let dirs = capture_nsh_dirs();
         let val = with_ctx(dirs, |ctx| async move {
             ctx.dispatch_in_memory(Method::GET, "/v1/diagnostics/preferences", None)
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Patches diagnostics & telemetry preferences (`{ offlineMode?, telemetryEnabled?,
+    /// crashReportingEnabled?, ingestUrl? }`) via `PATCH /v1/diagnostics/preferences` (`ZC-22`).
+    pub async fn diagnostics_preferences_patch(patch_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = parse_json_arg(&patch_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::PATCH, "/v1/diagnostics/preferences", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Lists pending sanitized crash reports awaiting user review (`ZC-22`).
+    pub async fn diagnostics_pending_crashes() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            let res = ctx
+                .dispatch_in_memory(Method::GET, "/v1/diagnostics/crashes/pending", None)
+                .await?;
+            Ok(res
+                .get("crashes")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())))
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Submits a pending sanitized crash report by ID (`reqJson?`: `{ userNote?, contact? }`) (`ZC-22`).
+    pub async fn diagnostics_submit_crash(
+        crash_id: String,
+        req_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Option<Value> = match req_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => Some(parse_json_arg(s)?),
+            _ => None,
+        };
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/diagnostics/crashes/{}/submit", encode_seg(&crash_id));
+            ctx.dispatch_in_memory(Method::POST, &path, body).await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Dismisses and deletes a pending crash report by ID (`ZC-22`).
+    pub async fn diagnostics_dismiss_crash(crash_id: String) -> Result<bool, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/diagnostics/crashes/{}", encode_seg(&crash_id));
+            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        })
+        .await?;
+        Ok(val
+            .get("dismissed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
+    }
+
+    /// Rotates the anonymous diagnostics `installId` (`POST /v1/diagnostics/reset-id`) (`ZC-22`).
+    pub async fn diagnostics_reset_install_id() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/diagnostics/reset-id", None)
                 .await
         })
         .await?;

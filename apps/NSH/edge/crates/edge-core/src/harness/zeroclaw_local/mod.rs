@@ -27,10 +27,12 @@ mod sandbox_shell;
 mod sandbox_write;
 pub mod tools;
 
-pub use adapter::{LocalHarnessEventSink, LocalHitlApprovalHandler, ZeroClawLocalAdapter};
+pub use adapter::{
+    LocalHarnessEventSink, LocalHitlApprovalHandler, ZeroClawLocalAdapter, ZeroClawStartOptions,
+};
 pub use memory::{
     DEFAULT_MEMORY_LIMIT, DEFAULT_MEMORY_TIMEOUT_MS, SpaceMemoryConfig, SpaceMemoryHubProvider,
-    resolve_space_memory_provider,
+    resolve_space_memory_provider, resolve_space_memory_provider_with_status,
 };
 pub use provider::{
     DEFAULT_LLM_TIMEOUT_SECS, DEFAULT_SUMMARIZE_TIMEOUT_MS, EdgeHttpModelProvider, EdgeLlmBackend,
@@ -40,5 +42,10 @@ pub use sandbox::{
     DEFAULT_LOCAL_READ_BYTES, DEFAULT_SHELL_TIMEOUT_MS, LocalDiffPatch, LocalToolExecution,
     LocalWorkspaceSandbox, MAX_GREP_FILE_BYTES, MAX_LOCAL_READ_BYTES, MAX_LOCAL_WRITE_BYTES,
     MAX_SEARCH_FILES_SCANNED, MAX_SEARCH_RESULTS, MAX_SHELL_OUTPUT_BYTES, MAX_SHELL_TIMEOUT_MS,
+};
+pub use sandbox_shell::{
+    BACKGROUND_SHELL_TAIL_BYTES, BackgroundShellInfo, BackgroundShellTail,
+    MAX_BACKGROUND_SHELL_LOG_BYTES, cancel_background_shell, list_background_shells,
+    read_background_shell_tail, read_file_tail_utf8,
 };
 pub use tools::{LocalWorkspaceToolRegistry, local_coding_tool_specs};
