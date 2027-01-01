@@ -5,18 +5,20 @@
 //! via `options_json.semantic_type` or `options_json.kind`, while `multi_select` supports both
 //! rich `{ label, color }` options and legacy string `choices` / `options` arrays.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
+use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use fdbase_proto::dto::tables::TableFieldView;
 use fdbase_proto::{AppError, FieldType};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::formula::validate_formula_syntax;
 pub use crate::rollup::{
     RollupAgg, RollupOptions, compute_rollup, enrich_records_computed_fields, extract_relation_ids,
-    parse_rollup_options,
+    parse_rollup_options, topological_sort_formula_fields,
 };
 
 /// Unified field kind covering both legacy base [`FieldType`] variants and W20 strong field types.
@@ -250,29 +252,43 @@ pub fn validate_field_options(field_type: FieldType, options_json: &Value) -> Re
 }
 
 /// Extracts typed [`SelectOption`] entries from `options_json` (supports `options: [{label, color}]`,
-/// `options: ["..."]`, and legacy `choices: ["..."]`).
+/// `options: ["..."]`, legacy `choices: ["..."]`, and legacy `option_colors: { label: color }`).
 #[must_use]
 pub fn extract_select_options(options_json: &Value) -> Vec<SelectOption> {
+    let legacy_colors = options_json.get("option_colors").and_then(Value::as_object);
+    let lookup_legacy_color = |label: &str| -> Option<String> {
+        legacy_colors
+            .and_then(|map| map.get(label))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+    };
+
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     if let Some(arr) = options_json.get("options").and_then(Value::as_array) {
         for item in arr {
             if let Some(s) = item.as_str() {
-                if !s.trim().is_empty() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() && seen.insert(s.to_string()) {
                     out.push(SelectOption {
                         label: s.to_string(),
-                        color: None,
+                        color: lookup_legacy_color(s),
                     });
                 }
             } else if let Some(obj) = item.as_object()
                 && let Some(label) = obj.get("label").and_then(Value::as_str)
                 && !label.trim().is_empty()
+                && seen.insert(label.to_string())
             {
                 let color = obj
                     .get("color")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|c| !c.is_empty())
-                    .map(str::to_string);
+                    .map(str::to_string)
+                    .or_else(|| lookup_legacy_color(label));
                 out.push(SelectOption {
                     label: label.to_string(),
                     color,
@@ -286,15 +302,53 @@ pub fn extract_select_options(options_json: &Value) -> Vec<SelectOption> {
         for item in arr {
             if let Some(s) = item.as_str()
                 && !s.trim().is_empty()
+                && seen.insert(s.to_string())
             {
                 out.push(SelectOption {
                     label: s.to_string(),
-                    color: None,
+                    color: lookup_legacy_color(s),
                 });
             }
         }
     }
     out
+}
+
+/// Canonicalizes `select`/`multi_select` `options_json` into the unified write format
+/// `{"options":[{"label":"...","color":"..."}]}` while preserving all unrelated metadata keys.
+#[must_use]
+pub fn canonicalize_field_options(field_type: FieldType, options_json: Value) -> Value {
+    let strong_type = StrongFieldType::resolve(field_type, &options_json);
+    if !matches!(
+        strong_type,
+        StrongFieldType::Select | StrongFieldType::MultiSelect
+    ) {
+        return options_json;
+    }
+
+    let Some(mut map) = options_json.as_object().cloned() else {
+        return options_json;
+    };
+    let has_select_keys = map.contains_key("options")
+        || map.contains_key("choices")
+        || map.contains_key("option_colors");
+    if !has_select_keys {
+        return Value::Object(map);
+    }
+
+    let extracted = extract_select_options(&Value::Object(map.clone()));
+    let canonical_arr: Vec<Value> = extracted
+        .into_iter()
+        .map(|opt| match opt.color {
+            Some(color) => json!({ "label": opt.label, "color": color }),
+            None => json!({ "label": opt.label }),
+        })
+        .collect();
+
+    map.remove("choices");
+    map.remove("option_colors");
+    map.insert("options".to_string(), Value::Array(canonical_arr));
+    Value::Object(map)
 }
 
 /// Extracts [`RelationOptions`] when `target_table_id` (or legacy `relation_target`) is configured.
@@ -414,6 +468,22 @@ fn validate_select_options(obj: &Map<String, Value>) -> Result<(), AppError> {
             }
         }
     }
+    if let Some(colors) = obj.get("option_colors")
+        && !colors.is_null()
+    {
+        let Some(color_map) = colors.as_object() else {
+            return Err(AppError::BadRequest(
+                "options_json.option_colors must be a JSON object".into(),
+            ));
+        };
+        for (label, color_val) in color_map {
+            if !color_val.is_null() && color_val.as_str().map(str::trim).is_none_or(str::is_empty) {
+                return Err(AppError::BadRequest(format!(
+                    "options_json.option_colors['{label}'] must be a non-empty string"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -443,17 +513,74 @@ fn validate_relation_options(obj: &Map<String, Value>) -> Result<(), AppError> {
 // Cell Value Validation
 // ============================================================================
 
+/// Strictly validates an ISO-8601 calendar date (`YYYY-MM-DD`, or `YYYY-MM-DD[T ]HH:MM...`)
+/// against real calendar dates (rejecting impossible dates like `2026-02-30` or `2026-13-01`
+/// that would crash PostgreSQL `::date` casts).
+pub fn parse_strict_calendar_date(raw: &str, field_key: &str) -> Result<NaiveDate, AppError> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 10
+        || !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || bytes[4] != b'-'
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || bytes[7] != b'-'
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return Err(AppError::BadRequest(format!(
+            "field '{field_key}' expects a valid YYYY-MM-DD calendar date (got '{trimmed}')"
+        )));
+    }
+
+    let date = NaiveDate::parse_from_str(&trimmed[..10], "%Y-%m-%d").map_err(|_| {
+        AppError::BadRequest(format!(
+            "field '{field_key}' has invalid calendar date '{trimmed}'"
+        ))
+    })?;
+
+    if trimmed.len() > 10 {
+        let sep = bytes[10];
+        if !matches!(sep, b'T' | b't' | b' ') {
+            return Err(AppError::BadRequest(format!(
+                "field '{field_key}' has invalid ISO date/time format '{trimmed}'"
+            )));
+        }
+        let valid_ts = DateTime::parse_from_rfc3339(trimmed).is_ok()
+            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
+            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f").is_ok()
+            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M").is_ok()
+            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M").is_ok();
+        if !valid_ts {
+            return Err(AppError::BadRequest(format!(
+                "field '{field_key}' has invalid ISO timestamp '{trimmed}'"
+            )));
+        }
+    }
+
+    Ok(date)
+}
+
 /// Validates a non-null cell value against a [`TableFieldView`], supporting both base
 /// [`FieldType`]s and extended W20 strong field types.
 pub fn validate_strong_cell_value(field: &TableFieldView, value: &Value) -> Result<(), AppError> {
     let key = &field.key;
     match StrongFieldType::from_field(field) {
-        StrongFieldType::Text | StrongFieldType::Date => {
+        StrongFieldType::Text => {
             if !value.is_string() {
                 return Err(AppError::BadRequest(format!(
                     "field '{key}' expects a string ({})",
                     field.field_type
                 )));
+            }
+        }
+        StrongFieldType::Date => {
+            let s = value.as_str().ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "field '{key}' expects a YYYY-MM-DD date string ({})",
+                    field.field_type
+                ))
+            })?;
+            if !s.trim().is_empty() {
+                let _ = parse_strict_calendar_date(s, key)?;
             }
         }
         StrongFieldType::Number => {
@@ -531,13 +658,21 @@ pub fn validate_strong_cell_value(field: &TableFieldView, value: &Value) -> Resu
         StrongFieldType::DateRange => validate_date_range_cell(key, value)?,
         StrongFieldType::Member => validate_member_cell(key, &field.options_json, value)?,
         StrongFieldType::Relation => validate_relation_cell(key, value)?,
-        StrongFieldType::Rollup | StrongFieldType::Formula => {}
+        StrongFieldType::Rollup | StrongFieldType::Formula => {
+            return Err(AppError::BadRequest(format!(
+                "field '{key}' is a computed {} field and cannot be written directly",
+                StrongFieldType::from_field(field)
+            )));
+        }
     }
     Ok(())
 }
 
 fn validate_date_range_cell(key: &str, value: &Value) -> Result<(), AppError> {
-    if value.is_string() {
+    if let Some(s) = value.as_str() {
+        if !s.trim().is_empty() {
+            let _ = parse_strict_calendar_date(s, key)?;
+        }
         return Ok(());
     }
     let Some(obj) = value.as_object() else {
@@ -555,6 +690,7 @@ fn validate_date_range_cell(key: &str, value: &Value) -> Result<(), AppError> {
                 "field '{key}' date_range requires non-empty string 'start'"
             ))
         })?;
+    let start_date = parse_strict_calendar_date(start, key)?;
 
     if let Some(end_val) = obj.get("end")
         && !end_val.is_null()
@@ -562,20 +698,27 @@ fn validate_date_range_cell(key: &str, value: &Value) -> Result<(), AppError> {
         let end = end_val.as_str().map(str::trim).ok_or_else(|| {
             AppError::BadRequest(format!("field '{key}' date_range 'end' must be a string"))
         })?;
-        if !end.is_empty() && end < start {
-            return Err(AppError::BadRequest(format!(
-                "field '{key}' date_range 'end' ({end}) cannot be before 'start' ({start})"
-            )));
+        if !end.is_empty() {
+            let end_date = parse_strict_calendar_date(end, key)?;
+            if end_date < start_date {
+                return Err(AppError::BadRequest(format!(
+                    "field '{key}' date_range 'end' ({end}) cannot be before 'start' ({start})"
+                )));
+            }
         }
     }
 
     if let Some(rem) = obj.get("reminder_at")
         && !rem.is_null()
-        && !rem.is_string()
     {
-        return Err(AppError::BadRequest(format!(
-            "field '{key}' date_range 'reminder_at' must be a string"
-        )));
+        let rem_str = rem.as_str().map(str::trim).ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "field '{key}' date_range 'reminder_at' must be a string"
+            ))
+        })?;
+        if !rem_str.is_empty() {
+            let _ = parse_strict_calendar_date(rem_str, key)?;
+        }
     }
     Ok(())
 }
@@ -846,5 +989,82 @@ mod tests {
             computed_formula,
         ];
         assert!(crate::domain::validate_record_data(&fields, &json!({ "a": 5 }), true).is_ok());
+    }
+
+    #[test]
+    fn select_options_canonicalize_legacy_choices_and_option_colors() {
+        let legacy = json!({
+            "choices": ["Todo", "Doing", "Done"],
+            "option_colors": { "Todo": "gray", "Doing": "blue" },
+            "custom_meta": true
+        });
+        assert!(validate_field_options(FieldType::Select, &legacy).is_ok());
+        let extracted = extract_select_options(&legacy);
+        assert_eq!(extracted.len(), 3);
+        assert_eq!(extracted[0].color.as_deref(), Some("gray"));
+        assert_eq!(extracted[1].color.as_deref(), Some("blue"));
+        assert_eq!(extracted[2].color, None);
+
+        let canonical = canonicalize_field_options(FieldType::Select, legacy);
+        assert_eq!(
+            canonical,
+            json!({
+                "options": [
+                    { "label": "Todo", "color": "gray" },
+                    { "label": "Doing", "color": "blue" },
+                    { "label": "Done" }
+                ],
+                "custom_meta": true
+            })
+        );
+    }
+
+    #[test]
+    fn date_and_date_range_enforce_strict_calendar_dates_and_reject_computed_writes() {
+        let date_field = mk_field("due", "Due", FieldType::Date, json!({}));
+        assert!(validate_strong_cell_value(&date_field, &json!("2024-02-29")).is_ok());
+        assert!(validate_strong_cell_value(&date_field, &json!("2026-05-01T09:30:00Z")).is_ok());
+        assert!(validate_strong_cell_value(&date_field, &json!("")).is_ok());
+        assert!(validate_strong_cell_value(&date_field, &json!("2026-02-30")).is_err());
+        assert!(validate_strong_cell_value(&date_field, &json!("2025-02-29")).is_err());
+        assert!(validate_strong_cell_value(&date_field, &json!("2026-13-01")).is_err());
+        assert!(validate_strong_cell_value(&date_field, &json!("not-a-date")).is_err());
+
+        let range_field = mk_field(
+            "window",
+            "Window",
+            FieldType::Date,
+            json!({ "semantic_type": "date_range" }),
+        );
+        assert!(
+            validate_strong_cell_value(
+                &range_field,
+                &json!({ "start": "2026-02-30", "end": "2026-03-01" })
+            )
+            .is_err()
+        );
+        assert!(
+            validate_strong_cell_value(
+                &range_field,
+                &json!({ "start": "2026-05-01", "end": "2026-04-31" })
+            )
+            .is_err()
+        );
+
+        let formula_field = mk_field(
+            "total",
+            "Total",
+            FieldType::Text,
+            json!({ "semantic_type": "formula", "expression": "1 + 1" }),
+        );
+        assert!(validate_strong_cell_value(&formula_field, &json!(2)).is_err());
+
+        let rollup_field = mk_field(
+            "cnt",
+            "Count",
+            FieldType::Text,
+            json!({ "semantic_type": "rollup", "relation_field": "rel", "agg": "count" }),
+        );
+        assert!(validate_strong_cell_value(&rollup_field, &json!(5)).is_err());
     }
 }

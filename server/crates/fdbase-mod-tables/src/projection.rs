@@ -11,6 +11,8 @@ use fdbase_proto::dto::tables::{
 use fdbase_proto::{AppError, FieldType};
 use serde_json::{Map, Number, Value};
 
+use crate::fields::StrongFieldType;
+
 const RESERVED_METADATA_KEYS: &[&str] = &[
     "fdb_uri",
     "table_slug",
@@ -522,36 +524,24 @@ fn unescape_double_quoted(inner: &str) -> Result<String, AppError> {
 
 fn coerce_yaml_value(field: &TableFieldView, raw: ParsedYamlValue) -> Result<Value, AppError> {
     let key = &field.key;
-    match field.field_type {
-        FieldType::Text
-        | FieldType::Date
-        | FieldType::Select
-        | FieldType::Url
-        | FieldType::Email => match raw {
+    match StrongFieldType::from_field(field) {
+        StrongFieldType::Text
+        | StrongFieldType::Date
+        | StrongFieldType::Select
+        | StrongFieldType::Url
+        | StrongFieldType::Email => match raw {
             ParsedYamlValue::Scalar(s) => Ok(Value::String(s)),
             ParsedYamlValue::Sequence(_) => Err(AppError::BadRequest(format!(
                 "field '{key}' expects a scalar string, not a YAML sequence"
             ))),
         },
-        FieldType::Number => match raw {
-            ParsedYamlValue::Scalar(s) => {
-                let trimmed = s.trim();
-                if let Ok(int_val) = trimmed.parse::<i64>() {
-                    return Ok(Value::Number(Number::from(int_val)));
-                }
-                let float_val = trimmed.parse::<f64>().map_err(|_| {
-                    AppError::BadRequest(format!("field '{key}' expects a number, got '{s}'"))
-                })?;
-                let num = Number::from_f64(float_val).ok_or_else(|| {
-                    AppError::BadRequest(format!("field '{key}' number is not finite: '{s}'"))
-                })?;
-                Ok(Value::Number(num))
-            }
+        StrongFieldType::Number => match raw {
+            ParsedYamlValue::Scalar(s) => parse_yaml_number(key, &s),
             ParsedYamlValue::Sequence(_) => Err(AppError::BadRequest(format!(
                 "field '{key}' expects a number, not a YAML sequence"
             ))),
         },
-        FieldType::Boolean => match raw {
+        StrongFieldType::Boolean => match raw {
             ParsedYamlValue::Scalar(s) => match s.trim().to_ascii_lowercase().as_str() {
                 "true" => Ok(Value::Bool(true)),
                 "false" => Ok(Value::Bool(false)),
@@ -563,7 +553,7 @@ fn coerce_yaml_value(field: &TableFieldView, raw: ParsedYamlValue) -> Result<Val
                 "field '{key}' expects a boolean, not a YAML sequence"
             ))),
         },
-        FieldType::MultiSelect => match raw {
+        StrongFieldType::MultiSelect => match raw {
             ParsedYamlValue::Sequence(items) => {
                 Ok(Value::Array(items.into_iter().map(Value::String).collect()))
             }
@@ -572,7 +562,100 @@ fn coerce_yaml_value(field: &TableFieldView, raw: ParsedYamlValue) -> Result<Val
                 "field '{key}' expects a YAML list for multi_select, got '{s}'"
             ))),
         },
+        StrongFieldType::DateRange => match raw {
+            ParsedYamlValue::Scalar(s) => {
+                let trimmed = s.trim();
+                if trimmed.starts_with('{')
+                    && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
+                {
+                    return Ok(Value::Object(map));
+                }
+                Ok(Value::String(s))
+            }
+            ParsedYamlValue::Sequence(_) => Err(AppError::BadRequest(format!(
+                "field '{key}' date_range expects a date string or JSON object, not a YAML sequence"
+            ))),
+        },
+        StrongFieldType::Member | StrongFieldType::Relation => match raw {
+            ParsedYamlValue::Sequence(items) => {
+                let values = items
+                    .into_iter()
+                    .map(|item| parse_json_object_or_string(&item))
+                    .collect();
+                Ok(Value::Array(values))
+            }
+            ParsedYamlValue::Scalar(s) => {
+                let trimmed = s.trim();
+                if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                    && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+                {
+                    return Ok(parsed);
+                }
+                Ok(Value::String(s))
+            }
+        },
+        StrongFieldType::Rollup | StrongFieldType::Formula => match raw {
+            ParsedYamlValue::Sequence(items) => {
+                let values = items
+                    .into_iter()
+                    .map(|item| parse_computed_yaml_scalar(&item))
+                    .collect();
+                Ok(Value::Array(values))
+            }
+            ParsedYamlValue::Scalar(s) => Ok(parse_computed_yaml_scalar(&s)),
+        },
     }
+}
+
+fn parse_yaml_number(key: &str, raw: &str) -> Result<Value, AppError> {
+    let trimmed = raw.trim();
+    if let Ok(int_val) = trimmed.parse::<i64>() {
+        return Ok(Value::Number(Number::from(int_val)));
+    }
+    let float_val = trimmed.parse::<f64>().map_err(|_| {
+        AppError::BadRequest(format!("field '{key}' expects a number, got '{raw}'"))
+    })?;
+    let num = Number::from_f64(float_val).ok_or_else(|| {
+        AppError::BadRequest(format!("field '{key}' number is not finite: '{raw}'"))
+    })?;
+    Ok(Value::Number(num))
+}
+
+fn parse_json_object_or_string(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
+    {
+        return Value::Object(map);
+    }
+    Value::String(raw.to_string())
+}
+
+fn parse_computed_yaml_scalar(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed == "null" {
+        return Value::Null;
+    }
+    if trimmed == "true" {
+        return Value::Bool(true);
+    }
+    if trimmed == "false" {
+        return Value::Bool(false);
+    }
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+    {
+        return parsed;
+    }
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return Value::Number(Number::from(i));
+    }
+    if let Ok(f) = trimmed.parse::<f64>()
+        && let Some(num) = Number::from_f64(f)
+    {
+        return Value::Number(num);
+    }
+    Value::String(raw.to_string())
 }
 
 #[cfg(test)]
@@ -664,6 +747,7 @@ mod tests {
             space_id,
             data: original_data.clone(),
             body_markdown: original_body.to_string(),
+            version: 1,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -710,6 +794,7 @@ mod tests {
             space_id,
             data: original_data.clone(),
             body_markdown: String::new(),
+            version: 1,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -757,6 +842,91 @@ mod tests {
         assert_eq!(data["score"], 10);
         assert_eq!(data["done"], false);
         assert_eq!(body, "Body text");
+        Ok(())
+    }
+
+    #[test]
+    fn obsidian_projection_roundtrips_strong_field_types_and_computed_cells()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let space_id = SpaceId::new();
+        let table_id = TableId::new();
+        let record_id = RecordId::new();
+        let table = sample_table(space_id, table_id);
+
+        let mk_strong = |key: &str, ft: FieldType, opts: Value| TableFieldView {
+            id: FieldId::new(),
+            table_id,
+            org_id: OrgId::new(),
+            space_id,
+            key: key.to_string(),
+            name: key.to_string(),
+            field_type: ft,
+            required: false,
+            options_json: opts,
+            position: 0,
+            width_px: 180,
+            created_at: Utc::now(),
+        };
+
+        let fields = vec![
+            mk_strong("title", FieldType::Text, json!({})),
+            mk_strong(
+                "schedule",
+                FieldType::Date,
+                json!({ "semantic_type": "date_range" }),
+            ),
+            mk_strong(
+                "owners",
+                FieldType::Text,
+                json!({ "semantic_type": "member", "multiple": true }),
+            ),
+            mk_strong(
+                "projects",
+                FieldType::Text,
+                json!({ "semantic_type": "relation", "target_table_id": "tbl_p" }),
+            ),
+            mk_strong(
+                "total_hours",
+                FieldType::Text,
+                json!({
+                    "semantic_type": "rollup",
+                    "relation_field": "projects",
+                    "target_field": "hours",
+                    "agg": "sum"
+                }),
+            ),
+            mk_strong(
+                "cost",
+                FieldType::Text,
+                json!({ "semantic_type": "formula", "expression": "{total_hours} * 10" }),
+            ),
+        ];
+
+        let original_data = json!({
+            "title": "Strong Row",
+            "schedule": { "start": "2026-05-01", "end": "2026-05-10" },
+            "owners": ["usr_1", { "id": "usr_2", "name": "Alice" }],
+            "projects": ["rec_1", { "id": "rec_2", "label": "Core" }],
+            "total_hours": 12,
+            "cost": 120
+        });
+        let record = TableRecordView {
+            id: record_id,
+            table_id,
+            space_id,
+            data: original_data.clone(),
+            body_markdown: "Strong notes.".to_string(),
+            version: 2,
+            created_by: None,
+            updated_by: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+
+        let projected = render_record_obsidian_markdown(&table, &fields, &record);
+        let (parsed, body) = parse_record_obsidian_markdown(&projected.markdown, &fields)?;
+        assert_eq!(parsed, original_data);
+        assert_eq!(body, "Strong notes.");
         Ok(())
     }
 }

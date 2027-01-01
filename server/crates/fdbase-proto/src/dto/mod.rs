@@ -740,6 +740,7 @@ mod tests {
                     space_id,
                     data: json!({"name": "Acme"}),
                     body_markdown: String::new(),
+                    version: 1,
                     created_by: Some(user_id),
                     updated_by: None,
                     created_at: now,

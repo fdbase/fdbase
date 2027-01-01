@@ -20,30 +20,35 @@ pub use aggregate::{
 pub use domain::{MAX_BULK_IMPORT_ROWS, escape_csv_cell, render_csv, validate_record_data};
 pub use fdbase_proto::dto::tables::{
     AggregateFilter, AggregateFilterOp, AggregateGroupBy, AggregateMetric, AggregateMetricOp,
-    AggregateSort, AggregateSortDir, AggregateTimeBucket, BulkImportRecordsRequest,
-    BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest, CreateTableRequest,
-    QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection, TableAggregateRequest,
-    TableAggregateResponse, TableAggregateRow, TableDetail, TableFieldView,
-    TableObsidianExportResponse, TableRecordView, TableSummary, TableViewConfig, TableViewKind,
-    UpdateFieldRequest, UpdateRecordRequest, UpdateTableRequest,
+    AggregateSort, AggregateSortDir, AggregateTimeBucket, BatchDeleteRecordsRequest,
+    BatchDeleteRecordsResponse, BatchUpdateRecordItem, BatchUpdateRecordsRequest,
+    BatchUpdateRecordsResponse, BulkImportRecordsRequest, BulkImportRecordsResponse,
+    CreateFieldRequest, CreateRecordRequest, CreateTableRequest, QueryRecordsRequest,
+    QueryRecordsResponse, RecordMarkdownProjection, TableAggregateRequest, TableAggregateResponse,
+    TableAggregateRow, TableDetail, TableFieldView, TableObsidianExportResponse, TableRecordView,
+    TableSummary, TableViewConfig, TableViewKind, UpdateFieldRequest, UpdateRecordRequest,
+    UpdateTableRequest,
 };
 pub use fields::{
     DateRangeValue, FormulaOptions, RelationOptions, RollupAgg, RollupOptions, SelectOption,
-    StrongFieldType, compute_rollup, enrich_records_computed_fields, extract_relation_ids,
-    extract_select_options, parse_formula_options, parse_relation_options, parse_rollup_options,
+    StrongFieldType, canonicalize_field_options, compute_rollup, enrich_records_computed_fields,
+    extract_relation_ids, extract_select_options, parse_formula_options, parse_relation_options,
+    parse_rollup_options, parse_strict_calendar_date, topological_sort_formula_fields,
     validate_field_options, validate_strong_cell_value,
 };
 pub use formula::{
-    FormulaError, MAX_FORMULA_DEPTH, MAX_FORMULA_LEN, MAX_FORMULA_TOKENS, evaluate_formula,
-    evaluate_formula_lossy, validate_formula_syntax,
+    CompiledFormula, FormulaError, MAX_FORMULA_DEPTH, MAX_FORMULA_LEN, MAX_FORMULA_TOKENS,
+    compile_formula, evaluate_formula, evaluate_formula_display, evaluate_formula_lossy,
+    extract_formula_field_refs, validate_formula_syntax,
 };
 pub use projection::{parse_record_obsidian_markdown, render_record_obsidian_markdown};
 pub use query_eval::{
     FilterCondition, FilterGroup, FilterLogicOp, FilterNode, FilterOperator, GroupByConfig,
-    MAX_FILTER_CONDITIONS, MAX_FILTER_DEPTH, MAX_SORT_RULES, MAX_VIEWS_PER_TABLE, RecordGroup,
-    ResolvedViewQuery, SortDir, SortRule, apply_view_query, group_records,
-    legacy_filters_to_filter_group, matches_filter_group, resolve_saved_view_query,
-    validate_filter_group, validate_sort_rules, validate_views_json,
+    MAX_COMPUTED_SCAN_ROWS, MAX_FILTER_CONDITIONS, MAX_FILTER_DEPTH, MAX_SORT_RULES,
+    MAX_VIEWS_PER_TABLE, RecordGroup, ResolvedViewQuery, SortDir, SortRule, apply_view_query,
+    filter_group_referenced_fields, group_records, legacy_filters_to_filter_group,
+    matches_filter_group, prune_field_from_views_json, resolve_saved_view_query,
+    sort_rules_referenced_fields, validate_filter_group, validate_sort_rules, validate_views_json,
 };
 pub use service::TablesService;
 
@@ -262,6 +267,7 @@ mod tests {
                 "tags": ["P0", "Backend"]
             }),
             body_markdown: String::new(),
+            version: 1,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -436,6 +442,7 @@ mod tests {
                 UpdateRecordRequest {
                     data: json!({ "status": "已完成" }),
                     body_markdown: None,
+                    expected_version: Some(1),
                 },
             )
             .await?;
@@ -514,7 +521,148 @@ mod tests {
         let space_b_tables = service.list_tables(&principal, Some(space_b)).await?;
         assert!(space_b_tables.is_empty());
 
+        // 7. Optimistic concurrency: version incremented & stale version -> 409 Conflict
+        assert_eq!(rec1.version, 1);
+        assert_eq!(patched.version, 2);
+        let stale_err = service
+            .update_record(
+                &principal,
+                starter_table.table.id,
+                rec1.id,
+                UpdateRecordRequest {
+                    data: json!({ "title": "Stale overwrite" }),
+                    body_markdown: None,
+                    expected_version: Some(1),
+                },
+            )
+            .await;
+        assert!(matches!(stale_err, Err(AppError::Conflict(_))));
+
+        // 8. Single record fetch, batch update, batch delete, and SQL view query
+        let fetched_one = service
+            .get_record(&principal, starter_table.table.id, rec1.id)
+            .await?;
+        assert_eq!(fetched_one.version, 2);
+
+        let sql_view = service
+            .query_records_with_view(
+                &principal,
+                starter_table.table.id,
+                QueryRecordsRequest::default(),
+                Some(FilterGroup {
+                    op: FilterLogicOp::And,
+                    conditions: vec![FilterNode::Condition(FilterCondition {
+                        field: "status".to_string(),
+                        op: FilterOperator::Neq,
+                        value: Some(serde_json::Value::Null),
+                    })],
+                }),
+                Some(vec![SortRule {
+                    field: "fld_priority_score".to_string(),
+                    dir: SortDir::Desc,
+                }]),
+                None,
+            )
+            .await?;
+        assert_eq!(sql_view.total, 3);
+        assert!(!sql_view.truncated);
+
+        // 9. Cross-space relation IDOR must be rejected on create_field
+        let space_b_secret = service
+            .create_table(
+                &principal,
+                CreateTableRequest {
+                    space_id: space_b,
+                    name: "Secret B".to_string(),
+                    description: None,
+                    icon: None,
+                    fields: None,
+                    views: None,
+                },
+            )
+            .await?;
+        let idor_rel = service
+            .create_field(
+                &principal,
+                starter_table.table.id,
+                CreateFieldRequest {
+                    key: Some("cross_space_rel".to_string()),
+                    name: "Cross Space".to_string(),
+                    field_type: FieldType::Text,
+                    required: Some(false),
+                    options_json: Some(json!({
+                        "semantic_type": "relation",
+                        "target_table_id": space_b_secret.table.id.to_string()
+                    })),
+                    position: None,
+                    width_px: None,
+                },
+            )
+            .await;
+        assert!(matches!(idor_rel, Err(AppError::BadRequest(_))));
+
+        // 10. Delete field strips key from records & prunes views_json atomically
+        let _ = service
+            .update_table_views(
+                &principal,
+                starter_table.table.id,
+                json!([
+                    {
+                        "id": "v1",
+                        "name": "By Status",
+                        "kind": "kanban",
+                        "group_by": { "field": "status" },
+                        "sorts": [{ "field": "status", "dir": "asc" }]
+                    }
+                ]),
+            )
+            .await?;
+        service
+            .delete_field(&principal, starter_table.table.id, status_field.id)
+            .await?;
+        let after_del_rec = service
+            .get_record(&principal, starter_table.table.id, rec1.id)
+            .await?;
+        assert!(after_del_rec.data.get("status").is_none());
+        let after_del_tbl = service
+            .get_table_summary(&principal, starter_table.table.id)
+            .await?;
+        assert!(after_del_tbl.views_json[0].get("group_by").is_none());
+        assert_eq!(after_del_tbl.views_json[0]["sorts"], json!([]));
+
+        // Batch update & delete
+        let batch_up = service
+            .update_records_batch(
+                &principal,
+                starter_table.table.id,
+                BatchUpdateRecordsRequest {
+                    records: vec![BatchUpdateRecordItem {
+                        record_id: rec1.id,
+                        data: json!({ "title": "Batch Updated" }),
+                        body_markdown: None,
+                        expected_version: Some(after_del_rec.version),
+                    }],
+                },
+            )
+            .await?;
+        assert_eq!(batch_up.records.len(), 1);
+        assert_eq!(batch_up.records[0].version, after_del_rec.version + 1);
+
+        let batch_del = service
+            .delete_records_batch(
+                &principal,
+                starter_table.table.id,
+                BatchDeleteRecordsRequest {
+                    record_ids: vec![rec1.id],
+                },
+            )
+            .await?;
+        assert_eq!(batch_del.deleted, 1);
+
         // Cleanup
+        service
+            .delete_table(&principal, space_b_secret.table.id)
+            .await?;
         service
             .delete_table(&principal, starter_table.table.id)
             .await?;
