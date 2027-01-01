@@ -246,57 +246,50 @@ export function UpdaterSection(): JSX.Element {
 
   const progressPct = () => resolveUpdaterProgressPct(status().phase);
   const effectiveError = () => localError() || status().error;
+  const showPhaseBadge = () => status().phase !== "idle";
 
   return (
-    <View testID="updater-section" class="gap-2.5">
-      <View class="flex-row items-center justify-between px-1">
-        <Text class="text-sm font-semibold text-foreground">
-          {isEn() ? "In-App Incremental Updates" : "应用内自动增量更新"}
-        </Text>
-        <View testID="updater-phase-badge">
-          <ToneBadge label={phaseBadge().label} tone={phaseBadge().tone} />
-        </View>
-      </View>
-
-      <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
-        {/* Current version + check button */}
-        <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3">
-          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-            <SettingsRowIconBadge name="refresh-cw" />
-            <View class="flex-1 min-w-0 gap-0.5">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-medium text-foreground">
-                  {isEn() ? "Current Version" : "当前版本"}
-                </Text>
-                <Text
-                  testID="updater-current-version"
-                  class="text-xs font-mono tabular-nums text-ink-secondary"
-                >
-                  {`v${status().currentVersion}`}
-                </Text>
-                <If when={Boolean(status().channel)}>
-                  <ToneBadge label={status().channel ?? "stable"} tone="neutral" />
-                </If>
-              </View>
-              <If when={Boolean(status().lastCheckedAt)}>
-                <Text class="text-xs text-ink-tertiary tabular-nums">
-                  {isEn()
-                    ? `Last checked: ${status().lastCheckedAt}`
-                    : `上次检查：${status().lastCheckedAt}`}
-                </Text>
+    <View testID="updater-section" style={G2} class="rounded-[12px] bg-surface overflow-hidden">
+      {/* Software updates row */}
+      <View class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-3">
+        <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+          <SettingsRowIconBadge name="refresh-cw" />
+          <View class="flex-1 min-w-0 gap-0.5">
+            <View class="flex-row items-center gap-2 flex-wrap">
+              <Text class="text-sm font-medium text-foreground">
+                {isEn() ? "Software Updates" : "软件更新"}
+              </Text>
+              <Text
+                testID="updater-current-version"
+                class="text-xs font-mono tabular-nums text-ink-secondary"
+              >
+                {`v${status().currentVersion}`}
+              </Text>
+              <If when={showPhaseBadge()}>
+                <View testID="updater-phase-badge">
+                  <ToneBadge label={phaseBadge().label} tone={phaseBadge().tone} />
+                </View>
               </If>
             </View>
+            <If when={Boolean(status().lastCheckedAt)}>
+              <Text class="text-xs text-ink-tertiary tabular-nums">
+                {isEn()
+                  ? `Last checked: ${status().lastCheckedAt}`
+                  : `上次检查：${status().lastCheckedAt}`}
+              </Text>
+            </If>
           </View>
-          <ToneButton
-            variant="secondary"
-            size="sm"
-            label={isEn() ? "Check for Updates" : "检查更新"}
-            busy={checking()}
-            disabled={downloading() || restarting()}
-            testID="updater-check-btn"
-            onPress={() => void handleCheckUpdates()}
-          />
         </View>
+        <ToneButton
+          variant="secondary"
+          size="sm"
+          label={isEn() ? "Check for Updates" : "检查更新"}
+          busy={checking()}
+          disabled={downloading() || restarting()}
+          testID="updater-check-btn"
+          onPress={() => void handleCheckUpdates()}
+        />
+      </View>
 
         {/* Available / Downloading / Verified / Ready-to-restart release card */}
         <If when={showReleaseCard()}>
@@ -413,7 +406,6 @@ export function UpdaterSection(): JSX.Element {
             </Text>
           </View>
         </If>
-      </View>
     </View>
   );
 }
