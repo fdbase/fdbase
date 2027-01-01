@@ -17,6 +17,7 @@ import type {
 } from "../../lib/types";
 import { MOTION, ToneButton, ToneIcon } from "../../ui";
 import { getRecordTitle } from "../workspace/workspaceData";
+import { TableFeishuFieldEditor } from "./TableFeishuFieldEditors";
 import {
   type DateRangeValue,
   type ExtendedFieldKind,
@@ -56,10 +57,15 @@ export function isPopoverCellKind(kind: ExtendedFieldKind): boolean {
   return (
     kind === "select" ||
     kind === "multi_select" ||
+    kind === "stage" ||
     kind === "date" ||
     kind === "date_range" ||
     kind === "member" ||
-    kind === "relation"
+    kind === "relation" ||
+    kind === "bi_relation" ||
+    kind === "location" ||
+    kind === "attachment" ||
+    kind === "group"
   );
 }
 
@@ -135,7 +141,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
         busyOption.set(false);
       }
     }
-    if (props.kind === "select") {
+    if (props.kind === "select" || props.kind === "stage") {
       props.onCommit(opt, "stay");
       return;
     }
@@ -191,7 +197,7 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
     return siblings[0] ?? null;
   });
 
-  if (props.kind === "relation" && targetTable()) {
+  if ((props.kind === "relation" || props.kind === "bi_relation") && targetTable()) {
     props.onEnsureRelatedRecords?.(targetTable()!.id);
   }
 
@@ -260,8 +266,8 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
       trigger={props.trigger}
     >
       <View class="gap-2" testID={`tables-cell-popover-${props.field.key}`}>
-        {/* Select & Multi-select Popover */}
-        <If when={props.kind === "select" || props.kind === "multi_select"}>
+        {/* Select, Stage & Multi-select Popover */}
+        <If when={props.kind === "select" || props.kind === "multi_select" || props.kind === "stage"}>
           <Input
             testID={`tables-cell-popover-search-${props.field.key}`}
             value={searchDraft()}
@@ -465,8 +471,8 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
           </View>
         </If>
 
-        {/* Relation Popover */}
-        <If when={props.kind === "relation"}>
+        {/* Relation & Bi-Relation Popover */}
+        <If when={props.kind === "relation" || props.kind === "bi_relation"}>
           <If
             when={Boolean(targetTable())}
             else={<Text class="text-xs text-ink-tertiary p-1">{copy().noTargetTable}</Text>}
@@ -514,6 +520,28 @@ export function TableCellPopoverEditor(props: TableCellPopoverEditorProps): JSX.
               onPress={() => props.onCommit(null, "stay")}
             />
             <ToneButton label={t("common.close")} variant="secondary" size="sm" onPress={props.onCancel} />
+          </View>
+        </If>
+        {/* Location, Attachment & Group Popover */}
+        <If when={props.kind === "location" || props.kind === "attachment" || props.kind === "group"}>
+          <TableFeishuFieldEditor
+            kind={props.kind}
+            spaceId={props.spaceId}
+            field={props.field}
+            record={props.record}
+            value={rawVal()}
+            meta={props.meta}
+            spaceMembers={props.spaceMembers}
+            onValueChange={(_k, val) => props.onCommit(val, "stay")}
+          />
+          <View class="flex-row items-center justify-between pt-1 border-t border-border">
+            <ToneButton
+              label={copy().clear}
+              variant="ghost"
+              size="sm"
+              onPress={() => props.onCommit(null, "stay")}
+            />
+            <ToneButton label={copy().done} variant="secondary" size="sm" onPress={props.onCancel} />
           </View>
         </If>
       </View>

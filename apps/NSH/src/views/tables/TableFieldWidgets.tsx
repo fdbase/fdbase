@@ -1,14 +1,5 @@
 /**
- * TableFieldWidgets (W20) — Compact cell badges & interactive strong-typed field editors.
- *
- * Pure contract helpers live in `./tableContract.ts` and formula/rollup evaluation lives in
- * `./tableFormulaEngine.ts` (re-exported here for backward compatibility).
- *
- * - `multi_select`: Restrained Tone UI palette badges + searchable tag picker Popover + dynamic option creation (`PATCH /fields/{id}` first)
- * - `date_range`: Canonical `{ start, end?, reminder_at? }` write + legacy string read
- * - `member`: Canonical `user_id` (or `user_id[]`) write + display-name lookup via `spaceMembers`
- * - `relation`: Canonical `{ id, label }[]` write + legacy `"Title|fdb://..."` read
- * - `rollup` / `formula`: O(1) lookup from pre-computed `computedCellMap` (zero 3x recompute) + real error tooltip/display
+ * TableFieldWidgets — Compact cell badges & interactive strong-typed field editors.
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
@@ -49,11 +40,14 @@ import {
   evaluateRollupValue,
 } from "./tableFormulaEngine";
 
-// Backward-compatible re-exports for existing consumers and tests
+import {
+  isFeishuRichCellKind,
+  TableFeishuCellBadge,
+} from "./TableFeishuCellBadges";
+import { TableFeishuFieldEditor } from "./TableFeishuFieldEditors";
+
 export * from "./tableContract";
 export * from "./tableFormulaEngine";
-
-/* ── Bilingual Widget Copy ───────────────────────────────────────────── */
 
 function widgetCopy() {
   const zh = resolvedLocale() === "zh-CN";
@@ -77,8 +71,6 @@ function widgetCopy() {
   };
 }
 
-/* ── Compact Cell Display Widget (Grid Cells & Cards) ────────────────── */
-
 export interface TableFieldCellBadgeProps {
   field: TableField;
   record: TableRecord;
@@ -89,6 +81,9 @@ export interface TableFieldCellBadgeProps {
   spaceMembers?: readonly SpaceMemberOption[];
   computedCellMap?: ReadonlyMap<string, ComputedCellCacheEntry>;
   onOpenRelation?: (link: RelationLinkItem) => void;
+  onQuickSaveCell?: (record: TableRecord, field: TableField, nextVal: TableCellValue) => void;
+  onTriggerButton?: (record: TableRecord, field: TableField) => Promise<void> | void;
+  onAiFillCell?: (record: TableRecord, field: TableField) => Promise<void> | void;
 }
 
 export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Element {
@@ -106,7 +101,9 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
 
   return (
     <View class="flex-1 flex-row items-center gap-1 min-w-0 overflow-hidden">
-      {/* Multi-select with restrained Tone UI palette badges */}
+      <If when={isFeishuRichCellKind(kind())}>
+        <TableFeishuCellBadge kind={kind()} field={props.field} record={props.record} meta={props.meta} siblingTables={props.siblingTables} relatedRecordsByTable={props.relatedRecordsByTable} spaceMembers={props.spaceMembers} onQuickSaveCell={props.onQuickSaveCell} onTriggerButton={props.onTriggerButton} onAiFillCell={props.onAiFillCell} />
+      </If>
       <If when={kind() === "multi_select"}>
         <View class="flex-1 flex-row items-center gap-1 min-w-0 overflow-hidden">
           <Each
@@ -203,21 +200,9 @@ export function TableFieldCellBadge(props: TableFieldCellBadgeProps): JSX.Elemen
               </View>
             )}
           </Each>
-          <If
-            when={
-              parseRelationEntries(rawVal(), {
-                targetTableId: props.meta?.relationTarget ?? props.field.relation_target,
-                relatedRecordsByTable: props.relatedRecordsByTable,
-              }).length > 2
-            }
-          >
+          <If when={parseRelationEntries(rawVal(), { targetTableId: props.meta?.relationTarget ?? props.field.relation_target, relatedRecordsByTable: props.relatedRecordsByTable }).length > 2}>
             <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
-              {`+${
-                parseRelationEntries(rawVal(), {
-                  targetTableId: props.meta?.relationTarget ?? props.field.relation_target,
-                  relatedRecordsByTable: props.relatedRecordsByTable,
-                }).length - 2
-              }`}
+              {`+${parseRelationEntries(rawVal(), { targetTableId: props.meta?.relationTarget ?? props.field.relation_target, relatedRecordsByTable: props.relatedRecordsByTable }).length - 2}`}
             </Text>
           </If>
         </View>
@@ -301,10 +286,11 @@ export interface TableFieldWidgetEditorProps {
   spaceMembers?: readonly SpaceMemberOption[];
   computedCellMap?: ReadonlyMap<string, ComputedCellCacheEntry>;
   onEnsureRelatedRecords?: (tableId: string) => void;
-  /** Called before assigning a newly typed option in `select`/`multi_select` so backend `PATCH /fields/{id}` registers it first. */
   onEnsureFieldOption?: (field: TableField, optionLabel: string) => Promise<boolean>;
   onValueChange: (fieldKey: string, value: TableCellValue) => void;
   onOpenRelation?: (link: RelationLinkItem) => void;
+  onTriggerButton?: (record: TableRecord, field: TableField) => Promise<void> | void;
+  onAiFillCell?: (record: TableRecord, field: TableField) => Promise<void> | void;
 }
 
 export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.Element {
@@ -718,8 +704,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
         </View>
       </If>
 
-      {/* 4. Cross-Table Relation Record Selector (writes clean `{ id, label }[]`) */}
-      <If when={kind() === "relation"}>
+      <If when={kind() === "relation" || kind() === "bi_relation"}>
         <View class="gap-1.5">
           <View class="flex-row flex-wrap items-center gap-1.5">
             <Each
@@ -890,7 +875,9 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
         })()}
       </If>
 
-      {/* 7. Core fallback fields: boolean, select */}
+      <If when={isFeishuRichCellKind(kind()) && kind() !== "bi_relation"}>
+        <TableFeishuFieldEditor kind={kind()} spaceId={props.spaceId} field={props.field} record={props.record} value={props.value} meta={props.meta} spaceMembers={props.spaceMembers} onValueChange={props.onValueChange} onTriggerButton={props.onTriggerButton} onAiFillCell={props.onAiFillCell} />
+      </If>
       <If when={kind() === "boolean"}>
         <ToneButton
           label={Boolean(props.value) ? t("common.yes") : t("common.no")}

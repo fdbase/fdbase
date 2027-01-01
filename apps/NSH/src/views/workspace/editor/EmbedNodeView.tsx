@@ -27,7 +27,7 @@ export interface FdbEmbedSpec {
 export interface EmbedTableSavedView {
   id: string;
   name: string;
-  type?: "grid" | "kanban" | "gallery" | "calendar" | "dashboard";
+  type?: "grid" | "kanban" | "gallery" | "calendar" | "gantt" | "form" | "dashboard";
 }
 
 export interface EmbedTableColumn {

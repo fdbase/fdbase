@@ -17,10 +17,20 @@ import type { RelationLinkItem } from "../workspace/workspaceData";
 import {
   type DateRangeValue,
   type ExtendedFieldMeta,
-  isReadOnlyFieldKind,
+  isComputedOrSystemField,
   resolveExtendedFieldKind,
   type SpaceMemberOption,
 } from "./tableFieldTypes";
+import {
+  computeProgressPercent,
+  formatCurrencyValue,
+  formatIsoTimestampShort,
+  formatLocationValue,
+  parseAttachmentItems,
+  parseGroupEntries,
+  parseLookupValues,
+  parseRatingValue,
+} from "./tableFeishuCodecs";
 
 export interface ParsedRelationItem extends RelationLinkItem {
   recordId?: string | null;
@@ -403,13 +413,39 @@ export function formatStrongCellValue(
   if (kind === "number" && typeof raw === "number") {
     return Number.isFinite(raw) ? raw.toLocaleString(resolvedBcp47()) : "";
   }
+  if (kind === "currency") return formatCurrencyValue(raw, opts?.meta);
+  if (kind === "progress") return computeProgressPercent(raw, opts?.meta).label;
+  if (kind === "rating") {
+    const { score, max } = parseRatingValue(raw, opts?.meta);
+    return score > 0 ? `${score}/${max}` : "";
+  }
+  if (kind === "location") return formatLocationValue(raw);
+  if (kind === "attachment") {
+    return parseAttachmentItems(raw)
+      .map((a) => a.name)
+      .join(" · ");
+  }
+  if (kind === "group") {
+    return parseGroupEntries(raw)
+      .map((g) => g.name || g.id)
+      .join(" · ");
+  }
+  if (kind === "lookup") return parseLookupValues(raw).join(" · ");
+  if (kind === "created_time" || kind === "updated_time") {
+    return formatIsoTimestampShort(String(raw));
+  }
+  if (kind === "created_by" || kind === "updated_by") {
+    const id = String(raw).trim();
+    return opts?.spaceMembers?.find((m) => m.id === id)?.name ?? id;
+  }
+  if (kind === "button") return opts?.meta?.button?.label ?? "";
   if (kind === "date_range") return formatDateRangeValue(parseDateRangeValue(raw));
   if (kind === "member") {
     return parseMemberEntries(raw)
       .map((e) => resolveMemberDisplayName(e, opts?.spaceMembers))
       .join(" · ");
   }
-  if (kind === "relation") {
+  if (kind === "relation" || kind === "bi_relation") {
     return parseRelationEntries(raw, {
       targetTableId: opts?.meta?.relationTarget ?? field.relation_target,
       relatedRecordsByTable: opts?.relatedRecordsByTable,
@@ -419,7 +455,7 @@ export function formatStrongCellValue(
       .join(" · ");
   }
   if (kind === "multi_select") return normalizeMultiSelectValues(raw).join(" · ");
-  if (kind === "select") {
+  if (kind === "select" || kind === "stage") {
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       const obj = raw as Record<string, unknown>;
       return String(obj.label ?? obj.value ?? obj.name ?? "");
@@ -458,7 +494,11 @@ export function cellValueToEditableText(
     if (kind === "date_range") return formatDateRangeValue(parseDateRangeValue(raw));
     if (kind === "multi_select") return normalizeMultiSelectValues(raw).join(", ");
     if (kind === "member") return parseMemberValues(raw).join(", ");
-    if (kind === "relation") return parseRelationEntries(raw).map((l) => l.raw).join(", ");
+    if (kind === "relation" || kind === "bi_relation") return parseRelationEntries(raw).map((l) => l.raw).join(", ");
+    if (kind === "location") return formatLocationValue(raw);
+    if (kind === "attachment") return parseAttachmentItems(raw).map((a) => a.name).join(", ");
+    if (kind === "group") return parseGroupEntries(raw).map((g) => g.name || g.id).join(", ");
+    if (kind === "lookup") return parseLookupValues(raw).join(", ");
   }
   if (Array.isArray(raw)) {
     return raw
@@ -482,9 +522,9 @@ export function cellValueToEditableText(
 }
 
 /**
- * Strips read-only computed (`formula`/`rollup`) keys from a PATCH `data` payload,
- * and when `baselineCells` is provided emits ONLY keys whose value actually changed
- * so backend `merge_and_validate_record` never sees untouched legacy or computed keys.
+ * Strips read-only computed, system-managed, and button (`rollup`, `formula`, `lookup`,
+ * `created_time`, `updated_time`, `created_by`, `updated_by`, `auto_number`, `button`) keys
+ * from a PATCH `data` payload, and when `baselineCells` is provided emits ONLY changed keys.
  */
 export function sanitizePartialRecordPatch(
   cells: Readonly<Record<string, unknown>> | undefined,
@@ -496,7 +536,7 @@ export function sanitizePartialRecordPatch(
   const computedKeys = new Set<string>();
   for (const field of fields) {
     const kind = resolveExtendedFieldKind(field, fieldMetaByKey?.[field.key]);
-    if (isReadOnlyFieldKind(kind)) computedKeys.add(field.key);
+    if (isComputedOrSystemField(kind)) computedKeys.add(field.key);
   }
   const out: TableRecord["cells"] = {};
   for (const [key, val] of Object.entries(cells)) {

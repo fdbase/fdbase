@@ -1,15 +1,5 @@
 /**
  * RowAsPageModal (W23) — Row-as-Page 3-Mode Viewer (Side Peek / Center Modal / Full Page).
- *
- * Modes:
- * - `peek` (`panel-right`): Right-side drawer sheet (`ToneSheet`)
- * - `center` (`columns-2`): Centered modal card (`Dialog`)
- * - `full` (`maximize-2`): Full-canvas document view with 46px breadcrumb bar back to table
- *
- * Features:
- * - Collapsible AND reorderable property section above the linked page notes
- * - Full W20 strong-typed field editors (`multi_select`, `date_range`, `member`, `relation`, `rollup`, `formula`)
- * - Preserves all existing `tables-row-*` and `tables-relation-chip-*` testIDs
  */
 import { cleanup, computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, RichEditor, type RichEditorSession } from "nsh/base";
@@ -20,6 +10,7 @@ import {
   getRecordTitle,
   type RelationLinkItem,
 } from "../workspace/workspaceData";
+import { isFeishuRichCellKind } from "./TableFeishuCellBadges";
 import type { ComputedCellCacheEntry } from "./tableFormulaEngine";
 import {
   type ExtendedFieldMeta,
@@ -63,6 +54,8 @@ export interface RowAsPageModalProps {
   onDelete: () => void;
   onCopyMarkdown: () => void;
   onOpenRelation: (link: RelationLinkItem) => void;
+  onTriggerButton?: (record: TableRecord, field: TableField) => Promise<void> | void;
+  onAiFillCell?: (record: TableRecord, field: TableField) => Promise<void> | void;
   onComposingChange: (composing: boolean) => void;
 }
 
@@ -81,6 +74,8 @@ function RowPropertyFieldInput(props: {
   onEnsureFieldOption?: (field: TableField, optionLabel: string) => Promise<boolean>;
   onValueChange: (key: string, value: TableCellValue) => void;
   onOpenRelation: (link: RelationLinkItem) => void;
+  onTriggerButton?: (record: TableRecord, field: TableField) => Promise<void> | void;
+  onAiFillCell?: (record: TableRecord, field: TableField) => Promise<void> | void;
 }): JSX.Element {
   const kind = computed(() => resolveExtendedFieldKind(props.field, props.meta));
   const textValue = signal<string>(rawCellToEditableText(props.value));
@@ -99,6 +94,7 @@ function RowPropertyFieldInput(props: {
     return (
       k === "multi_select" || k === "date_range" || k === "member" ||
       k === "relation" || k === "rollup" || k === "formula" || k === "boolean" ||
+      isFeishuRichCellKind(k) ||
       (k === "select" && (props.field.options?.length ?? 0) > 0)
     );
   };
@@ -133,6 +129,8 @@ function RowPropertyFieldInput(props: {
         onEnsureFieldOption={props.onEnsureFieldOption}
         onValueChange={props.onValueChange}
         onOpenRelation={props.onOpenRelation}
+        onTriggerButton={props.onTriggerButton}
+        onAiFillCell={props.onAiFillCell}
       />
     </If>
   );
@@ -422,6 +420,8 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                         props.onClose();
                         props.onOpenRelation(link);
                       }}
+                      onTriggerButton={props.onTriggerButton}
+                      onAiFillCell={props.onAiFillCell}
                     />
                   </View>
                 )}

@@ -18,11 +18,16 @@ import {
   extendedFieldTypeLabel,
   extendedFieldTypeSelectItems,
   getTagToneSpec,
+  isRelationLikeFieldKind,
   resolveExtendedFieldKind,
   type RollupAggregateOp,
   type SelectOptionItem,
   TAG_PALETTE,
 } from "./tableContract";
+import {
+  type FeishuFieldDraftState,
+  TableFieldExtraConfig,
+} from "./TableFieldExtraConfig";
 import { evaluateFormulaExpression } from "./tableFormulaEngine";
 
 export interface TableFieldModalProps {
@@ -42,6 +47,7 @@ export interface TableFieldModalProps {
   newFieldRollupTargetKey: string;
   newFieldRollupOp: RollupAggregateOp;
   newFieldFormulaExpr: string;
+  feishuDraft: FeishuFieldDraftState;
   fieldError: string | null;
   savingField: boolean;
   onClose: () => void;
@@ -57,6 +63,7 @@ export interface TableFieldModalProps {
   onFieldRollupTargetKeyChange: (v: string) => void;
   onFieldRollupOpChange: (v: RollupAggregateOp) => void;
   onFieldFormulaExprChange: (v: string) => void;
+  onPatchFeishuDraft: (patch: Partial<FeishuFieldDraftState>) => void;
   onConfirmSaveField: () => void;
 }
 
@@ -186,8 +193,8 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
         />
       </View>
 
-      {/* Option Add / Rename / Color Palette Picker */}
-      <If when={props.newFieldType === "select" || props.newFieldType === "multi_select"}>
+      {/* Option Add / Rename / Color Palette Picker (select, multi_select, stage) */}
+      <If when={props.newFieldType === "select" || props.newFieldType === "multi_select" || props.newFieldType === "stage"}>
         <View class="gap-2 rounded-[10px] border border-border bg-surface/60 p-2.5" testID="tables-field-options-palette">
           <Text class="text-xs font-medium text-ink-secondary">
             {zh() ? "选项与色板配置" : "Options & Palette"}
@@ -296,7 +303,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
         />
       </If>
 
-      <If when={props.newFieldType === "relation"}>
+      <If when={props.newFieldType === "relation" || props.newFieldType === "bi_relation"}>
         <View class="gap-1">
           <If when={props.siblingTables.length > 0}>
             <StyledSelect
@@ -325,7 +332,7 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
             items={[
               { value: "", title: zh() ? "选择关联字段…" : "Select relation field…" },
               ...(props.activeTable?.fields ?? [])
-                .filter((f) => resolveExtendedFieldKind(f, props.fieldMetaByKey[f.key]) === "relation")
+                .filter((f) => isRelationLikeFieldKind(resolveExtendedFieldKind(f, props.fieldMetaByKey[f.key])))
                 .map((f) => ({ value: f.key, title: f.name })),
             ]}
             value={props.newFieldRollupRelationKey}
@@ -410,6 +417,14 @@ export function TableFieldModal(props: TableFieldModalProps): JSX.Element {
           </If>
         </View>
       </If>
+      {/* Feishu Extended Field Options (currency, progress, rating, barcode, bi_relation, lookup, auto_number, button, ai_field) */}
+      <TableFieldExtraConfig
+        kind={props.newFieldType}
+        activeTable={props.activeTable}
+        fieldMetaByKey={props.fieldMetaByKey}
+        draft={props.feishuDraft}
+        onPatchDraft={props.onPatchFeishuDraft}
+      />
     </ToneDialog>
   );
 }

@@ -19,6 +19,7 @@ import {
   type SpaceMemberOption,
 } from "./tableContract";
 import type { ComputedCellCacheEntry } from "./tableFormulaEngine";
+import { isFeishuRichCellKind } from "./TableFeishuCellBadges";
 import { TableFieldCellBadge } from "./TableFieldWidgets";
 import {
   type GridCellCoord,
@@ -186,6 +187,8 @@ export interface TableGridCellEditorProps {
   ) => void;
   onCancelEdit: (row: number, col: number) => void;
   onToggleBoolean: (record: TableRecord, field: TableField, nextVal: boolean) => void;
+  onTriggerButton?: (record: TableRecord, field: TableField) => Promise<void> | void;
+  onAiFillCell?: (record: TableRecord, field: TableField) => Promise<void> | void;
   onEnsureRelatedRecords?: (tableId: string) => void;
   onEnsureFieldOption?: (field: TableField, optionLabel: string) => Promise<boolean>;
   onOpenRowPage: (record: TableRecord) => void;
@@ -276,7 +279,8 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
       k === "member" ||
       k === "relation" ||
       k === "rollup" ||
-      k === "formula"
+      k === "formula" ||
+      isFeishuRichCellKind(k)
     );
   };
 
@@ -334,6 +338,9 @@ export function TableGridCellEditor(props: TableGridCellEditorProps): JSX.Elemen
           spaceMembers={props.spaceMembers}
           computedCellMap={props.computedCellMap}
           onOpenRelation={props.onOpenRelation}
+          onQuickSaveCell={(r, f, nextVal) => props.onCommitEdit(r, f, nextVal, "stay")}
+          onTriggerButton={props.onTriggerButton}
+          onAiFillCell={props.onAiFillCell}
         />
       </If>
 

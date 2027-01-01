@@ -4,7 +4,16 @@
  */
 import type { WidgetAppearance, WidgetPrimitiveSpec, WidgetSize } from "./types";
 
-export type TableViewMode = "grid" | "kanban" | "gallery" | "calendar" | "dashboard";
+export type TableViewMode =
+  | "grid"
+  | "kanban"
+  | "gallery"
+  | "calendar"
+  | "gantt"
+  | "form"
+  | "dashboard";
+
+export type TableViewKind = TableViewMode;
 
 export type TableFieldType =
   | "text"
@@ -17,7 +26,29 @@ export type TableFieldType =
   | "email"
   | "relation";
 
-export type TableSemanticFieldType = "date_range" | "member" | "rollup" | "formula";
+export type TableSemanticFieldType =
+  | "date_range"
+  | "member"
+  | "rollup"
+  | "formula"
+  | "currency"
+  | "progress"
+  | "rating"
+  | "phone"
+  | "barcode"
+  | "location"
+  | "attachment"
+  | "stage"
+  | "group"
+  | "bi_relation"
+  | "lookup"
+  | "created_time"
+  | "updated_time"
+  | "created_by"
+  | "updated_by"
+  | "auto_number"
+  | "button"
+  | "ai_field";
 
 export interface TableDateRangeValue {
   start: string;
@@ -35,6 +66,26 @@ export interface TableMemberRef {
   name?: string;
 }
 
+export interface TableLocationValue {
+  address: string;
+  lat?: number | null;
+  lng?: number | null;
+  name?: string | null;
+}
+
+export interface TableAttachmentItem {
+  file_id?: string | null;
+  name: string;
+  url: string;
+  mime_type?: string | null;
+  size?: number | null;
+}
+
+export interface TableGroupRef {
+  id: string;
+  name?: string;
+}
+
 export type TableCellValue =
   | string
   | number
@@ -44,6 +95,10 @@ export type TableCellValue =
   | TableDateRangeValue
   | TableMemberRef
   | TableMemberRef[]
+  | TableLocationValue
+  | TableAttachmentItem[]
+  | TableGroupRef
+  | TableGroupRef[]
   | Record<string, unknown>
   | null;
 
@@ -62,6 +117,57 @@ export interface TableField {
   relation_target?: string | null;
 }
 
+export interface TableFormConfig {
+  title?: string;
+  description?: string;
+  submit_label?: string;
+  success_message?: string;
+  allow_public_submit?: boolean;
+  visible_field_keys?: string[];
+  required_field_keys?: string[];
+}
+
+export type TableDashboardBiWidgetType =
+  | "kpi"
+  | "bar"
+  | "horizontal_bar"
+  | "line"
+  | "area"
+  | "pie"
+  | "donut"
+  | "funnel"
+  | "scatter"
+  | "combo"
+  | "wordcloud"
+  | "progress"
+  | "text"
+  | "view_embed";
+
+export interface TableDashboardBiWidgetConfig {
+  id: string;
+  type: TableDashboardBiWidgetType;
+  title: string;
+  span?: 1 | 2;
+  group_by?: string | null;
+  time_bucket?: "day" | "week" | "month" | null;
+  agg_op?: "count" | "sum" | "avg" | "min" | "max";
+  metric_field?: string | null;
+  secondary_agg_op?: "count" | "sum" | "avg" | "min" | "max";
+  secondary_metric_field?: string | null;
+  x_field?: string | null;
+  y_field?: string | null;
+  label_field?: string | null;
+  text_field?: string | null;
+  target_value?: number | null;
+  note_markdown?: string | null;
+  embed_view_id?: string | null;
+  embed_view_mode?: TableViewMode | null;
+}
+
+export interface TableDashboardConfig {
+  widgets: TableDashboardBiWidgetConfig[];
+}
+
 export interface TableSavedView {
   id: string;
   name: string;
@@ -71,6 +177,15 @@ export interface TableSavedView {
   searchQuery?: string;
   sortKey?: string | null;
   sortDirection?: "ascending" | "descending" | null;
+  end_date_field?: string | null;
+  cover_field?: string | null;
+  hierarchy_enabled?: boolean;
+  locked?: boolean;
+  owner_user_id?: string | null;
+  hidden_fields?: string[];
+  field_widths?: Record<string, number>;
+  form_config?: TableFormConfig | null;
+  dashboard_config?: TableDashboardConfig | null;
 }
 
 export interface TableSchema {
@@ -91,10 +206,14 @@ export interface TableRecord {
   id: string;
   table_id: string;
   title?: string;
-  /** Runtime values may also hold structured W20 objects (`TableDateRangeValue`, `TableRelationRef[]`) via `TableCellValue`. */
+  /** Runtime values may also hold structured objects (`TableDateRangeValue`, `TableRelationRef[]`, `TableAttachmentItem[]`, `TableLocationValue`) via `TableCellValue`. */
   cells: Record<string, string | number | boolean | string[] | null>;
   body_markdown?: string;
   version?: number;
+  row_seq?: number | null;
+  parent_record_id?: string | null;
+  created_by?: string | null;
+  updated_by?: string | null;
   updated_at: string;
   created_at?: string;
 }
@@ -124,6 +243,17 @@ export interface TableAggregateFilter {
   value: unknown;
 }
 
+export interface TableAggregateScatterPoint {
+  x: number;
+  y: number;
+  label?: string | null;
+}
+
+export interface TableAggregateWordFrequency {
+  word: string;
+  count: number;
+}
+
 export interface TableAggregateRequest {
   filters?: TableAggregateFilter[];
   group_by?: TableAggregateGroupBy | null;
@@ -137,12 +267,56 @@ export interface TableAggregateRequest {
     dir?: "asc" | "desc";
   } | null;
   limit?: number;
+  mode?: "grouped" | "wordcloud" | "scatter";
+  x_field?: string | null;
+  y_field?: string | null;
+  label_field?: string | null;
+  text_field?: string | null;
 }
 
 export interface TableAggregateResponse {
   table_id: string;
   rows: { group: unknown; metrics: Record<string, unknown> }[];
   total_groups: number;
+  scatter_points?: TableAggregateScatterPoint[];
+  word_frequencies?: TableAggregateWordFrequency[];
+}
+
+export interface TriggerTableButtonResponse {
+  ok: boolean;
+  action_type: string;
+  resolved_url?: string | null;
+  run_id?: string | null;
+  status_code?: number | null;
+  record?: TableRecord | null;
+  message?: string | null;
+}
+
+export interface AiFillRecordResponse {
+  record: TableRecord;
+  field_key: string;
+  value: unknown;
+}
+
+export interface BatchAiFillFailure {
+  record_id: string;
+  error: string;
+}
+
+export interface BatchAiFillResponse {
+  field_key: string;
+  updated: TableRecord[];
+  failed: BatchAiFillFailure[];
+}
+
+export interface CreatedTableShareLinkResponse {
+  share_token: string;
+  share_path: string;
+  summary?: {
+    id: string;
+    title: string;
+    token_prefix?: string;
+  };
 }
 
 export interface CanvasWidgetSourceItem {

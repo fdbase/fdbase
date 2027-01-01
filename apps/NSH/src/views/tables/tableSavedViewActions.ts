@@ -4,8 +4,14 @@
  */
 import type { DataTableSort } from "nsh/base";
 import { t } from "../../lib/i18n";
-import { activeSpaceId, pushToast } from "../../lib/store";
-import type { TableSavedView, TableSchema, TableViewMode } from "../../lib/types";
+import { activeSpaceId, currentUser, pushToast } from "../../lib/store";
+import type {
+  TableDashboardConfig,
+  TableFormConfig,
+  TableSavedView,
+  TableSchema,
+  TableViewMode,
+} from "../../lib/types";
 import { animateLayout } from "../../ui";
 import type {
   TableFilterGroup,
@@ -37,6 +43,12 @@ export interface TableSavedViewDeps {
   groupByConfig: SignalBox<TableGroupByConfig | null>;
   kanbanGroupByField: SignalBox<string | null>;
   calendarDateField: SignalBox<string | null>;
+  ganttEndDateField: SignalBox<string | null>;
+  hierarchyEnabled: SignalBox<boolean>;
+  viewLocked: SignalBox<boolean>;
+  viewOwnerUserId: SignalBox<string | null>;
+  activeFormConfig: SignalBox<TableFormConfig | null>;
+  activeDashboardConfig: SignalBox<TableDashboardConfig | null>;
   frozenColumnKeys: SignalBox<string[]>;
   hiddenColumnKeys: SignalBox<string[]>;
   tableSort: SignalBox<DataTableSort | null>;
@@ -65,10 +77,17 @@ export function createTableSavedViewActions(deps: TableSavedViewDeps) {
     deps.groupByConfig.set(sv.group_by ?? null);
     deps.kanbanGroupByField.set(sv.kanban_group_by ?? null);
     deps.calendarDateField.set(sv.calendar_date_field ?? null);
+    deps.ganttEndDateField.set(sv.end_date_field ?? null);
+    deps.hierarchyEnabled.set(Boolean(sv.hierarchy_enabled));
+    deps.viewLocked.set(Boolean(sv.locked));
+    deps.viewOwnerUserId.set(sv.owner_user_id ?? null);
+    deps.activeFormConfig.set(sv.form_config ?? null);
+    deps.activeDashboardConfig.set(sv.dashboard_config ?? null);
     if (sv.frozen_columns) deps.frozenColumnKeys.set(sv.frozen_columns);
     const tbl = deps.activeTable();
-    if (sv.hidden_columns && tbl) {
-      deps.hiddenColumnKeys.set(sanitizeHiddenColumnKeys(tbl.fields, sv.hidden_columns));
+    const hiddenSource = sv.hidden_fields ?? sv.hidden_columns;
+    if (hiddenSource && tbl) {
+      deps.hiddenColumnKeys.set(sanitizeHiddenColumnKeys(tbl.fields, hiddenSource));
     }
     const primarySort = sv.sorts?.[0];
     deps.tableSort.set(
@@ -107,6 +126,12 @@ export function createTableSavedViewActions(deps: TableSavedViewDeps) {
     deps.groupByConfig.set(null);
     deps.kanbanGroupByField.set(null);
     deps.calendarDateField.set(null);
+    deps.ganttEndDateField.set(null);
+    deps.hierarchyEnabled.set(false);
+    deps.viewLocked.set(false);
+    deps.viewOwnerUserId.set(null);
+    deps.activeFormConfig.set(null);
+    deps.activeDashboardConfig.set(null);
     deps.tableSort.set(null);
   };
 
@@ -133,9 +158,66 @@ export function createTableSavedViewActions(deps: TableSavedViewDeps) {
       group_by: deps.groupByConfig(),
       frozen_columns: deps.frozenColumnKeys(),
       hidden_columns: deps.hiddenColumnKeys(),
+      hidden_fields: deps.hiddenColumnKeys(),
+      hierarchy_enabled: deps.hierarchyEnabled(),
+      locked: deps.viewLocked(),
+      ...(deps.viewOwnerUserId() ? { owner_user_id: deps.viewOwnerUserId() } : {}),
       ...(deps.kanbanGroupByField() ? { kanban_group_by: deps.kanbanGroupByField() } : {}),
       ...(deps.calendarDateField() ? { calendar_date_field: deps.calendarDateField() } : {}),
+      ...(deps.ganttEndDateField() ? { end_date_field: deps.ganttEndDateField() } : {}),
+      ...(deps.activeFormConfig() ? { form_config: deps.activeFormConfig() } : {}),
+      ...(deps.activeDashboardConfig() ? { dashboard_config: deps.activeDashboardConfig() } : {}),
     };
+  };
+
+  const upsertActiveViewPatch = async (patch: Partial<ExtendedTableSavedView>) => {
+    const tbl = deps.activeTable();
+    if (!tbl) return;
+    const activeId = deps.activeSavedViewId();
+    const existing = activeId ? deps.savedViews().find((v) => v.id === activeId) : null;
+    if (existing) {
+      const updated = { ...buildCurrentViewPayload(existing.id, existing.name), ...patch };
+      const next = deps.savedViews().map((v) => (v.id === existing.id ? updated : v));
+      await deps.persistSavedViews(activeSpaceId(), tbl.id, next);
+      return;
+    }
+    const created: ExtendedTableSavedView = {
+      ...buildCurrentViewPayload(`sv-${Date.now().toString(36)}`, tbl.name),
+      ...patch,
+    };
+    const next = [...deps.savedViews(), created];
+    deps.activeSavedViewId.set(created.id);
+    await deps.persistSavedViews(activeSpaceId(), tbl.id, next);
+  };
+
+  const handleToggleViewLock = () => {
+    const next = !deps.viewLocked();
+    deps.viewLocked.set(next);
+    void upsertActiveViewPatch({ locked: next });
+  };
+
+  const handleTogglePersonalView = () => {
+    const nextOwner = deps.viewOwnerUserId() ? null : (currentUser().id || "local-user");
+    deps.viewOwnerUserId.set(nextOwner);
+    void upsertActiveViewPatch({ owner_user_id: nextOwner });
+  };
+
+  const handleToggleHierarchy = () => {
+    const next = !deps.hierarchyEnabled();
+    deps.hierarchyEnabled.set(next);
+    if (deps.activeSavedViewId()) {
+      void upsertActiveViewPatch({ hierarchy_enabled: next });
+    }
+  };
+
+  const handleSaveFormConfig = async (next: TableFormConfig) => {
+    deps.activeFormConfig.set(next);
+    await upsertActiveViewPatch({ viewMode: "form", kind: "form", form_config: next });
+  };
+
+  const handleSaveDashboardConfig = async (next: TableDashboardConfig) => {
+    deps.activeDashboardConfig.set(next);
+    await upsertActiveViewPatch({ viewMode: "dashboard", kind: "dashboard", dashboard_config: next });
   };
 
   const handlePersistCurrentAdvancedView = () => {
@@ -193,5 +275,10 @@ export function createTableSavedViewActions(deps: TableSavedViewDeps) {
     handlePersistCurrentAdvancedView,
     handleConfirmSaveView,
     handleDeleteSavedView,
+    handleToggleViewLock,
+    handleTogglePersonalView,
+    handleToggleHierarchy,
+    handleSaveFormConfig,
+    handleSaveDashboardConfig,
   };
 }

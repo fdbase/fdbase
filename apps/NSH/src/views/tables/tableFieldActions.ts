@@ -21,6 +21,12 @@ import {
   type SelectOptionItem,
   toServerCompatibleFieldType,
 } from "./tableContract";
+import {
+  applyFeishuDraftToMeta,
+  createDefaultFeishuFieldDraft,
+  draftFromFieldMeta,
+  type FeishuFieldDraftState,
+} from "./TableFieldExtraConfig";
 import type { SignalRW } from "./tableRowDrawerActions";
 
 export interface TableFieldActionsDeps {
@@ -42,6 +48,7 @@ export interface TableFieldActionsDeps {
   newFieldRollupTargetKey: SignalRW<string>;
   newFieldRollupOp: SignalRW<RollupAggregateOp>;
   newFieldFormulaExpr: SignalRW<string>;
+  feishuFieldDraft: SignalRW<FeishuFieldDraftState>;
   fieldError: SignalRW<string | null>;
   savingField: SignalRW<boolean>;
   deleteFieldTarget: SignalRW<TableField | null>;
@@ -122,6 +129,7 @@ export function createTableFieldActions(deps: TableFieldActionsDeps) {
     deps.newFieldRollupTargetKey.set("");
     deps.newFieldRollupOp.set("count");
     deps.newFieldFormulaExpr.set("");
+    deps.feishuFieldDraft.set(createDefaultFeishuFieldDraft());
     deps.fieldError.set(null);
   };
 
@@ -150,6 +158,7 @@ export function createTableFieldActions(deps: TableFieldActionsDeps) {
     deps.newFieldRollupTargetKey.set(meta?.rollup?.targetFieldKey ?? "");
     deps.newFieldRollupOp.set(meta?.rollup?.op ?? "count");
     deps.newFieldFormulaExpr.set(meta?.formula?.expression ?? "");
+    deps.feishuFieldDraft.set(draftFromFieldMeta(meta));
     deps.fieldError.set(null);
     deps.fieldDialogOpen.set(true);
   };
@@ -180,7 +189,7 @@ export function createTableFieldActions(deps: TableFieldActionsDeps) {
       .map((it) => ({ label: it.label.trim(), color: it.color }))
       .filter((it) => Boolean(it.label));
     const relTarget = deps.newFieldRelationTarget().trim();
-    const nextMeta: ExtendedFieldMeta = {
+    const baseMeta: ExtendedFieldMeta = {
       semanticType: kind,
       ...(cleanedOptionItems.length > 0
         ? {
@@ -188,7 +197,9 @@ export function createTableFieldActions(deps: TableFieldActionsDeps) {
             options: cleanedOptionItems.map((i) => i.label),
           }
         : {}),
-      ...(kind === "relation" && relTarget ? { relationTarget: relTarget } : {}),
+      ...((kind === "relation" || kind === "bi_relation") && relTarget
+        ? { relationTarget: relTarget }
+        : {}),
       ...(kind === "date_range" ? { reminderEnabled: deps.newFieldReminderEnabled() } : {}),
       ...(kind === "member" ? { allowMultipleMembers: deps.newFieldAllowMultipleMembers() } : {}),
       ...(kind === "rollup" && deps.newFieldRollupRelationKey()
@@ -204,6 +215,7 @@ export function createTableFieldActions(deps: TableFieldActionsDeps) {
         ? { formula: { expression: deps.newFieldFormulaExpr().trim() } }
         : {}),
     };
+    const nextMeta = applyFeishuDraftToMeta(kind, deps.feishuFieldDraft(), baseMeta);
 
     const editId = deps.editingFieldId();
     const existingField = editId ? tbl.fields.find((f) => f.id === editId) : undefined;
@@ -257,7 +269,7 @@ export function createTableFieldActions(deps: TableFieldActionsDeps) {
           [created.key]: { ...nextMeta, ...(extracted ?? {}) },
         });
       }
-      if (kind === "relation" && relTarget) {
+      if ((kind === "relation" || kind === "bi_relation") && relTarget) {
         deps.ensureRelatedRecords(relTarget);
       }
       resetFieldDialogDraft();
