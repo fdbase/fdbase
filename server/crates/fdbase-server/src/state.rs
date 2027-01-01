@@ -244,6 +244,7 @@ impl AppState {
             tracing::error!(error = %err, "failed registering canvas agent tools");
         }
         let compat = Arc::new(CompatRuntimeState::new());
+        bot_executor.attach_compat_state(Arc::clone(&compat));
         if let Err(err) =
             register_node_dispatch_tools(&tools, Arc::clone(&compat), Some(Arc::clone(&core)))
         {

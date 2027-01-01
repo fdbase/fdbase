@@ -18,21 +18,23 @@ use fdbase_mod_bots::{
 use fdbase_mod_kb::KbService;
 use fdbase_mod_projects::ProjectsService;
 use fdbase_mod_tables::TablesService;
-use fdbase_proto::dto::bots::BotPluginBindingDto;
+use fdbase_proto::dto::bots::{BotPluginBindingDto, LocalHarnessBinding};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::memory::{MemoryRecallHit, MemoryRecallRequest};
 use fdbase_proto::{OrgId, Principal, Role, SessionId, SpaceId, UserId};
 use rand::RngCore;
 use rand::rngs::OsRng;
+use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::bot_tools::{
-    BotToolServices, BotToolTraceEntry, build_bot_tool_descriptors, execute_bot_tool,
+    BotToolServices, BotToolTraceEntry, build_bot_tool_descriptors_for_bot, execute_bot_tool,
     running_summary_for_tool,
 };
 use crate::chat_bridge::format_space_skills_prompt;
+use crate::compat_state::CompatRuntimeState;
 use crate::zeroclaw_bridge::{
     BotExecutionEngine, resolve_bot_execution_engine, run_bot_zeroclaw_completion,
 };
@@ -53,6 +55,178 @@ const BOT_MEMORY_RECALL_LIMIT: i64 = 6;
 /// events in real time, and prepends a structured `tool_trace` block whenever tools were invoked.
 /// When no enabled LLM provider is available, gracefully falls back to [`SyntheticBotReplyExecutor`]
 /// with zero crash.
+/// Resolved runtime routing status for a named bot's optional [`LocalHarnessBinding`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalHarnessRoutingStatus {
+    /// Bot has no local harness binding; runs purely on the cloud harness.
+    CloudOnly,
+    /// Bot has a local harness binding and its target compute node is online (or unbound default).
+    LocalReady {
+        harness: String,
+        node_slug: Option<String>,
+        workspace_dir: Option<String>,
+        fallback_to_cloud: bool,
+    },
+    /// Target compute node is offline, but `fallback_to_cloud` is enabled.
+    FallbackToCloud {
+        harness: String,
+        node_slug: String,
+        workspace_dir: Option<String>,
+        reason: String,
+    },
+    /// Target compute node is offline and `fallback_to_cloud` is disabled.
+    LocalUnavailable {
+        harness: String,
+        node_slug: String,
+        reason: String,
+    },
+}
+
+impl LocalHarnessRoutingStatus {
+    /// Canonical machine-readable routing mode label.
+    #[must_use]
+    pub const fn routing_mode(&self) -> &'static str {
+        match self {
+            Self::CloudOnly => "cloud_only",
+            Self::LocalReady { .. } => "local_ready",
+            Self::FallbackToCloud { .. } => "fallback_to_cloud",
+            Self::LocalUnavailable { .. } => "local_unavailable",
+        }
+    }
+
+    /// Whether the target compute node is currently online and connected over Reverse WS.
+    #[must_use]
+    pub const fn node_online(&self) -> bool {
+        matches!(self, Self::LocalReady { node_slug: Some(_), .. })
+    }
+
+    /// Human-readable status explanation suitable for API responses and chat notices.
+    #[must_use]
+    pub fn status_message(&self) -> String {
+        match self {
+            Self::CloudOnly => "未绑定本地算力节点，当前运行在云端默认 Harness。".to_string(),
+            Self::LocalReady {
+                harness,
+                node_slug: Some(slug),
+                ..
+            } => format!(
+                "本地算力节点「{slug}」在线，已就绪通过 node_run_task ({harness}) 经 L1 HITL 审批下发本地执行。"
+            ),
+            Self::LocalReady {
+                harness,
+                node_slug: None,
+                ..
+            } => format!(
+                "已配置本地 Harness 偏好 ({harness})，调用 node_run_task 时将要求指定在线算力节点并经 L1 HITL 审批。"
+            ),
+            Self::FallbackToCloud {
+                harness,
+                node_slug,
+                reason,
+                ..
+            } => format!(
+                "本地算力节点「{node_slug}」({harness}) 当前离线（{reason}），已启用 fallback_to_cloud，自动降级为云端执行。"
+            ),
+            Self::LocalUnavailable {
+                harness,
+                node_slug,
+                reason,
+            } => format!(
+                "本地算力节点「{node_slug}」({harness}) 当前离线（{reason}），且未开启 fallback_to_cloud，已暂停执行以避免静默降级。"
+            ),
+        }
+    }
+}
+
+/// Evaluates a bot's [`LocalHarnessBinding`] against live Reverse WebSocket node presence.
+pub async fn resolve_local_harness_routing(
+    binding: Option<&LocalHarnessBinding>,
+    compat: Option<&CompatRuntimeState>,
+    org_id: OrgId,
+) -> LocalHarnessRoutingStatus {
+    let Some(binding) = binding else {
+        return LocalHarnessRoutingStatus::CloudOnly;
+    };
+    let harness = binding.harness.as_str().to_string();
+    let Some(node_slug) = binding.compute_node_id.clone() else {
+        return LocalHarnessRoutingStatus::LocalReady {
+            harness,
+            node_slug: None,
+            workspace_dir: binding.workspace_dir.clone(),
+            fallback_to_cloud: binding.fallback_to_cloud,
+        };
+    };
+
+    let online = match compat {
+        Some(c) => c.is_node_ws_connected(org_id, &node_slug).await,
+        None => false,
+    };
+    if online {
+        return LocalHarnessRoutingStatus::LocalReady {
+            harness,
+            node_slug: Some(node_slug),
+            workspace_dir: binding.workspace_dir.clone(),
+            fallback_to_cloud: binding.fallback_to_cloud,
+        };
+    }
+
+    let reason = "未检测到在线 Reverse WebSocket 连接".to_string();
+    if binding.fallback_to_cloud {
+        LocalHarnessRoutingStatus::FallbackToCloud {
+            harness,
+            node_slug,
+            workspace_dir: binding.workspace_dir.clone(),
+            reason,
+        }
+    } else {
+        LocalHarnessRoutingStatus::LocalUnavailable {
+            harness,
+            node_slug,
+            reason,
+        }
+    }
+}
+
+/// Formats a structured status notice block when a bot's local compute node is offline.
+#[must_use]
+pub fn format_local_harness_status_notice(status: &LocalHarnessRoutingStatus) -> Option<String> {
+    match status {
+        LocalHarnessRoutingStatus::CloudOnly | LocalHarnessRoutingStatus::LocalReady { .. } => None,
+        LocalHarnessRoutingStatus::FallbackToCloud {
+            harness, node_slug, ..
+        } => {
+            let payload = json!({
+                "routing_mode": status.routing_mode(),
+                "harness": harness,
+                "compute_node_id": node_slug,
+                "node_online": false,
+                "fallback_to_cloud": true,
+                "message": status.status_message(),
+            });
+            Some(format!(
+                "```harness_status\n{payload}\n```\n\n> {}",
+                status.status_message()
+            ))
+        }
+        LocalHarnessRoutingStatus::LocalUnavailable {
+            harness, node_slug, ..
+        } => {
+            let payload = json!({
+                "routing_mode": status.routing_mode(),
+                "harness": harness,
+                "compute_node_id": node_slug,
+                "node_online": false,
+                "fallback_to_cloud": false,
+                "message": status.status_message(),
+            });
+            Some(format!(
+                "```harness_status\n{payload}\n```\n\n{}",
+                status.status_message()
+            ))
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GatewayBotReplyExecutor {
     core: Arc<CoreServices>,
@@ -61,6 +235,7 @@ pub struct GatewayBotReplyExecutor {
     nonce_salt: [u8; 32],
     tools: BotToolServices,
     tool_registry: Arc<OnceLock<Arc<ToolRegistry>>>,
+    compat: Arc<OnceLock<Arc<CompatRuntimeState>>>,
 }
 
 impl GatewayBotReplyExecutor {
@@ -82,6 +257,7 @@ impl GatewayBotReplyExecutor {
             nonce_salt,
             tools: BotToolServices::new(kb, tables, projects),
             tool_registry: Arc::new(OnceLock::new()),
+            compat: Arc::new(OnceLock::new()),
         }
     }
 
@@ -89,6 +265,12 @@ impl GatewayBotReplyExecutor {
     /// invoke any RBAC-authorized FDBase space plugin tools (never host shell/filesystem tools).
     pub fn attach_tool_registry(&self, registry: Arc<ToolRegistry>) {
         let _ = self.tool_registry.set(registry);
+    }
+
+    /// Attaches the shared [`CompatRuntimeState`] so bot execution can check live Reverse WS
+    /// presence for bound local compute nodes.
+    pub fn attach_compat_state(&self, compat: Arc<CompatRuntimeState>) {
+        let _ = self.compat.set(compat);
     }
 
     fn service_principal(org_id: OrgId, user_id: UserId) -> Principal {
@@ -172,6 +354,23 @@ impl GatewayBotReplyExecutor {
                     hitl
                 ));
             }
+        }
+        if let Some(binding) = ctx.bot.local_harness_binding.as_ref() {
+            base_instructions.push_str(&format!(
+                "\n\nLocal compute-node harness binding:\n- preferred_harness: {}\n- compute_node_id: {}\n- workspace_dir: {}\n- fallback_to_cloud: {}\nUse the `node_run_task` tool to delegate local codebase or filesystem work to the bound compute node; all local node tasks strictly require Space RBAC and L1 HITL approval and never execute on the cloud server host.",
+                binding.harness.as_str(),
+                binding
+                    .compute_node_id
+                    .as_deref()
+                    .map(|s| sanitize_untrusted_data(s, None))
+                    .unwrap_or_else(|| "(unspecified)".to_string()),
+                binding
+                    .workspace_dir
+                    .as_deref()
+                    .map(|s| sanitize_untrusted_data(s, None))
+                    .unwrap_or_else(|| "(node default)".to_string()),
+                binding.fallback_to_cloud
+            ));
         }
         builder.system_instructions(base_instructions);
         builder.system_instructions(
@@ -485,7 +684,10 @@ impl GatewayBotReplyExecutor {
         mut messages: Vec<GatewayChatMessage>,
     ) -> Option<String> {
         let provider_id = Self::resolve_enabled_provider(core, principal).await?;
-        let tool_descriptors = build_bot_tool_descriptors(&ctx.allowed_plugins);
+        let tool_descriptors = build_bot_tool_descriptors_for_bot(
+            &ctx.allowed_plugins,
+            ctx.bot.local_harness_binding.as_ref(),
+        );
         let mut trace_entries: Vec<BotToolTraceEntry> = Vec::new();
         let mut final_text = String::new();
 
@@ -642,7 +844,41 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
         let nonce_salt = self.nonce_salt;
         let tools = self.tools.clone();
         let tool_registry = self.tool_registry.get().cloned();
+        let compat = self.compat.get().cloned();
         Box::pin(async move {
+            let routing_status = resolve_local_harness_routing(
+                ctx.bot.local_harness_binding.as_ref(),
+                compat.as_deref(),
+                ctx.org_id,
+            )
+            .await;
+            if let LocalHarnessRoutingStatus::LocalUnavailable { .. } = &routing_status {
+                let notice = format_local_harness_status_notice(&routing_status)
+                    .unwrap_or_else(|| routing_status.status_message());
+                core.events.publish(SystemEvent::BotReplyDelta {
+                    org_id: ctx.org_id,
+                    space_id: ctx.space_id,
+                    thread_id: ctx.thread_id,
+                    bot_id: ctx.bot.id,
+                    bot_slug: ctx.bot.slug.clone(),
+                    bot_name: ctx.bot.name.clone(),
+                    delta: notice.clone(),
+                    done: false,
+                });
+                core.events.publish(SystemEvent::BotReplyDelta {
+                    org_id: ctx.org_id,
+                    space_id: ctx.space_id,
+                    thread_id: ctx.thread_id,
+                    bot_id: ctx.bot.id,
+                    bot_slug: ctx.bot.slug.clone(),
+                    bot_name: ctx.bot.name.clone(),
+                    delta: String::new(),
+                    done: true,
+                });
+                return Ok(notice);
+            }
+            let fallback_notice = format_local_harness_status_notice(&routing_status);
+
             let principal = Self::service_principal(ctx.org_id, ctx.bot.created_by);
             let recalled_hits = Self::recall_space_memories(&core, &memory, &principal, &ctx).await;
             // ADR-0006: Freeze the `<system>` prompt nonce per `(org_id, space_id, thread_id, bot.id)`
@@ -720,11 +956,14 @@ impl BotReplyExecutor for GatewayBotReplyExecutor {
                 }
             };
 
-            if let Some(reply) = maybe_reply {
-                return Ok(reply);
+            let reply = match maybe_reply {
+                Some(r) => r,
+                None => SyntheticBotReplyExecutor.generate_bot_reply(ctx).await?,
+            };
+            if let Some(notice) = fallback_notice {
+                return Ok(format!("{notice}\n\n{reply}"));
             }
-
-            SyntheticBotReplyExecutor.generate_bot_reply(ctx).await
+            Ok(reply)
         })
     }
 
@@ -861,6 +1100,7 @@ mod tests {
                 avatar_emoji: None,
                 system_prompt: "Focus on PG17 invariants.".to_string(),
                 harness_engine: "react".to_string(),
+                local_harness_binding: None,
                 model: Some("gpt-4o".to_string()),
                 enabled: true,
                 created_by: UserId::new(),
@@ -943,5 +1183,112 @@ mod tests {
         assert!(rendered.contains("\"approval_id\":null"));
         assert!(rendered.contains(&format!("\"approval_id\":\"{approval_id}\"")));
         assert!(rendered.ends_with("```\n\n已完成汇总。"));
+    }
+
+    #[tokio::test]
+    async fn local_harness_routing_status_handles_cloud_only_offline_fallback_and_unavailable() {
+        use fdbase_proto::dto::bots::LocalHarnessKind;
+
+        let org_id = OrgId::new();
+        let compat = CompatRuntimeState::default();
+
+        // No binding -> CloudOnly
+        assert_eq!(
+            resolve_local_harness_routing(None, Some(&compat), org_id).await,
+            LocalHarnessRoutingStatus::CloudOnly
+        );
+
+        // Binding without specific node_slug -> LocalReady (node chosen at call time)
+        let unbound_node = LocalHarnessBinding {
+            harness: LocalHarnessKind::Codex,
+            compute_node_id: None,
+            workspace_dir: Some("repo".to_string()),
+            fallback_to_cloud: true,
+        };
+        let unbound_status =
+            resolve_local_harness_routing(Some(&unbound_node), Some(&compat), org_id).await;
+        assert_eq!(unbound_status.routing_mode(), "local_ready");
+        assert!(!unbound_status.node_online());
+        assert!(format_local_harness_status_notice(&unbound_status).is_none());
+
+        // Offline node with fallback_to_cloud=true -> FallbackToCloud + structured notice
+        let fallback_binding = LocalHarnessBinding {
+            harness: LocalHarnessKind::Claude,
+            compute_node_id: Some("mac-studio".to_string()),
+            workspace_dir: Some("apps/web".to_string()),
+            fallback_to_cloud: true,
+        };
+        let fallback_status =
+            resolve_local_harness_routing(Some(&fallback_binding), Some(&compat), org_id).await;
+        assert_eq!(fallback_status.routing_mode(), "fallback_to_cloud");
+        assert!(!fallback_status.node_online());
+        let notice = format_local_harness_status_notice(&fallback_status).unwrap_or_default();
+        assert!(notice.contains("```harness_status"));
+        assert!(notice.contains("\"fallback_to_cloud\":true"));
+        assert!(notice.contains("mac-studio"));
+
+        // Offline node with fallback_to_cloud=false -> LocalUnavailable + structured notice
+        let strict_binding = LocalHarnessBinding {
+            harness: LocalHarnessKind::Pi,
+            compute_node_id: Some("gpu-rig".to_string()),
+            workspace_dir: None,
+            fallback_to_cloud: false,
+        };
+        let strict_status =
+            resolve_local_harness_routing(Some(&strict_binding), Some(&compat), org_id).await;
+        assert_eq!(strict_status.routing_mode(), "local_unavailable");
+        let strict_notice = format_local_harness_status_notice(&strict_status).unwrap_or_default();
+        assert!(strict_notice.contains("\"fallback_to_cloud\":false"));
+        assert!(strict_notice.contains("gpu-rig"));
+    }
+
+    #[test]
+    fn bot_system_prompt_injects_local_harness_binding_preferences() {
+        use fdbase_proto::dto::bots::LocalHarnessKind;
+
+        let org_id = OrgId::new();
+        let space_id = SpaceId::new();
+        let now = Utc::now();
+        let ctx = BotReplyContext {
+            org_id,
+            space_id,
+            thread_id: Uuid::new_v4(),
+            bot: BotSummary {
+                id: Uuid::new_v4(),
+                org_id,
+                space_id,
+                slug: "coder".to_string(),
+                name: "Local Coder".to_string(),
+                description: String::new(),
+                avatar_emoji: None,
+                system_prompt: "Write clean Rust.".to_string(),
+                harness_engine: "claude".to_string(),
+                local_harness_binding: Some(LocalHarnessBinding {
+                    harness: LocalHarnessKind::Claude,
+                    compute_node_id: Some("mac-studio".to_string()),
+                    workspace_dir: Some("services/api".to_string()),
+                    fallback_to_cloud: true,
+                }),
+                model: None,
+                enabled: true,
+                created_by: UserId::new(),
+                created_at: now,
+                updated_at: now,
+            },
+            user_prompt: "Run tests locally".to_string(),
+            recent_history: Vec::new(),
+            allowed_plugins: Vec::new(),
+            reasoning_effort: None,
+            sop_graph_json: None,
+        };
+
+        let nonce = PromptNonce::from_fixed("0123456789abcdef0123456789abcdef");
+        let rendered =
+            GatewayBotReplyExecutor::build_bot_system_prompt_with_memories(&ctx, &[], nonce);
+        assert!(rendered.contains("preferred_harness: claude"));
+        assert!(rendered.contains("compute_node_id: mac-studio"));
+        assert!(rendered.contains("workspace_dir: services/api"));
+        assert!(rendered.contains("node_run_task"));
+        assert!(rendered.contains("L1 HITL"));
     }
 }

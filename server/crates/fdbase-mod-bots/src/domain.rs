@@ -6,7 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use fdbase_proto::dto::bots::{BotPluginAccessDecision, BotPluginBindingDto, BotSummary};
+use fdbase_proto::dto::bots::{
+    BotPluginAccessDecision, BotPluginBindingDto, BotSummary, LocalHarnessBinding,
+};
 use fdbase_proto::{AppError, Role};
 use uuid::Uuid;
 
@@ -27,6 +29,16 @@ pub const MAX_MESSAGE_CHARS: usize = 32_000;
 pub const MAX_RESULT_CHARS: usize = 32_000;
 pub const MAX_BINDINGS_PER_BOT: usize = 64;
 pub const MAX_CAPABILITIES_PER_BINDING: usize = 64;
+
+/// Reserved `bot_plugin_bindings.plugin_id` key used to persist a bot's [`LocalHarnessBinding`]
+/// in the existing `allowed_capabilities` JSONB column without requiring a SQL migration.
+pub const LOCAL_HARNESS_BINDING_PLUGIN_ID: &str = "__local_harness_binding__";
+
+/// Maximum byte length of a compute node slug/identifier.
+pub const MAX_COMPUTE_NODE_ID_LEN: usize = 64;
+
+/// Maximum byte length of a preferred local workspace directory.
+pub const MAX_WORKSPACE_DIR_BYTES: usize = 1024;
 
 /// Default built-in harness engine for named bots (ADR-0007).
 pub const DEFAULT_HARNESS_ENGINE: &str = "zeroclaw";
@@ -186,6 +198,101 @@ pub fn sanitize_capabilities(raw: &[String]) -> Result<Vec<String>, AppError> {
         }
     }
     Ok(out)
+}
+
+/// Validates and normalizes a [`LocalHarnessBinding`] configuration.
+///
+/// - `compute_node_id` (when provided) must be `1..=64` ASCII `[a-z0-9][a-z0-9-_]*`.
+/// - `workspace_dir` (when provided) must be `<= 1024` bytes, contain no control characters,
+///   and contain no `..` path traversal segments.
+pub fn validate_local_harness_binding(
+    binding: &LocalHarnessBinding,
+) -> Result<LocalHarnessBinding, AppError> {
+    let compute_node_id = match binding.compute_node_id.as_deref() {
+        None => None,
+        Some(raw) => {
+            let normalized = raw.trim().to_ascii_lowercase();
+            if normalized.is_empty() {
+                None
+            } else {
+                let bytes = normalized.as_bytes();
+                if bytes.len() > MAX_COMPUTE_NODE_ID_LEN
+                    || !bytes
+                        .first()
+                        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    || !bytes.iter().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_'
+                    })
+                {
+                    return Err(AppError::BadRequest(format!(
+                        "invalid compute_node_id '{normalized}'; must match ^[a-z0-9][a-z0-9-_]{{0,{}}}$",
+                        MAX_COMPUTE_NODE_ID_LEN - 1
+                    )));
+                }
+                Some(normalized)
+            }
+        }
+    };
+
+    let workspace_dir = match binding.workspace_dir.as_deref() {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                if trimmed.len() > MAX_WORKSPACE_DIR_BYTES {
+                    return Err(AppError::BadRequest(format!(
+                        "workspace_dir exceeds maximum length of {MAX_WORKSPACE_DIR_BYTES} bytes"
+                    )));
+                }
+                if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                    return Err(AppError::BadRequest(
+                        "workspace_dir contains disallowed control characters".into(),
+                    ));
+                }
+                if trimmed
+                    .split(['/', '\\'])
+                    .filter(|seg| !seg.is_empty())
+                    .any(|seg| seg == "..")
+                {
+                    return Err(AppError::BadRequest(
+                        "workspace_dir must not contain '..' path traversal segments".into(),
+                    ));
+                }
+                Some(trimmed.to_string())
+            }
+        }
+    };
+
+    Ok(LocalHarnessBinding {
+        harness: binding.harness,
+        compute_node_id,
+        workspace_dir,
+        fallback_to_cloud: binding.fallback_to_cloud,
+    })
+}
+
+/// Deserializes a persisted JSONB value into [`LocalHarnessBinding`], returning `None` for
+/// missing/null/legacy-array rows so old database rows remain 100% backward compatible.
+#[must_use]
+pub fn parse_local_harness_binding_json(
+    raw: Option<serde_json::Value>,
+) -> Option<LocalHarnessBinding> {
+    let value = raw?;
+    if !value.is_object() {
+        return None;
+    }
+    serde_json::from_value::<LocalHarnessBinding>(value).ok()
+}
+
+/// Validates and serializes a [`LocalHarnessBinding`] into JSONB for safe persistence.
+pub fn encode_local_harness_binding_json(
+    binding: &LocalHarnessBinding,
+) -> Result<serde_json::Value, AppError> {
+    let validated = validate_local_harness_binding(binding)?;
+    serde_json::to_value(&validated)
+        .map_err(|err| AppError::Internal(format!("serialize local_harness_binding: {err}")))
 }
 
 /// Resolved `@mention` / `@all` routing plan for a thread message.
@@ -490,6 +597,7 @@ mod tests {
             avatar_emoji: None,
             system_prompt: String::new(),
             harness_engine: "react".to_string(),
+            local_harness_binding: None,
             model: None,
             enabled,
             created_by: UserId::new(),
@@ -729,5 +837,119 @@ mod tests {
         assert!(validate_team_task_transition("cancelled", "pending").is_err());
         assert!(validate_team_task_transition("failed", "completed").is_err());
         assert!(validate_team_task_transition("pending", "bogus").is_err());
+    }
+
+    #[test]
+    fn local_harness_binding_validation_normalizes_and_rejects_unsafe_inputs() {
+        use fdbase_proto::dto::bots::LocalHarnessKind;
+
+        let valid = LocalHarnessBinding {
+            harness: LocalHarnessKind::Claude,
+            compute_node_id: Some("  Desktop-Mac_01  ".to_string()),
+            workspace_dir: Some("  projects/fdbase  ".to_string()),
+            fallback_to_cloud: true,
+        };
+        let normalized = validate_local_harness_binding(&valid);
+        assert_eq!(
+            normalized.ok(),
+            Some(LocalHarnessBinding {
+                harness: LocalHarnessKind::Claude,
+                compute_node_id: Some("desktop-mac_01".to_string()),
+                workspace_dir: Some("projects/fdbase".to_string()),
+                fallback_to_cloud: true,
+            })
+        );
+
+        // Blank optional fields collapse to None
+        let blank_opts = LocalHarnessBinding {
+            harness: LocalHarnessKind::Codex,
+            compute_node_id: Some("   ".to_string()),
+            workspace_dir: Some("   ".to_string()),
+            fallback_to_cloud: false,
+        };
+        let normalized_blank = validate_local_harness_binding(&blank_opts);
+        assert_eq!(
+            normalized_blank.ok(),
+            Some(LocalHarnessBinding {
+                harness: LocalHarnessKind::Codex,
+                compute_node_id: None,
+                workspace_dir: None,
+                fallback_to_cloud: false,
+            })
+        );
+
+        // Invalid node slug rejected
+        let bad_slug = LocalHarnessBinding {
+            harness: LocalHarnessKind::Pi,
+            compute_node_id: Some("-bad slug!".to_string()),
+            workspace_dir: None,
+            fallback_to_cloud: true,
+        };
+        assert!(validate_local_harness_binding(&bad_slug).is_err());
+
+        // Path traversal in workspace_dir rejected
+        let traversal = LocalHarnessBinding {
+            harness: LocalHarnessKind::Acp,
+            compute_node_id: Some("node-1".to_string()),
+            workspace_dir: Some("../etc/passwd".to_string()),
+            fallback_to_cloud: true,
+        };
+        assert!(validate_local_harness_binding(&traversal).is_err());
+
+        // Control characters in workspace_dir rejected
+        let ctrl_dir = LocalHarnessBinding {
+            harness: LocalHarnessKind::Zeroclaw,
+            compute_node_id: Some("node-1".to_string()),
+            workspace_dir: Some("repo\0evil".to_string()),
+            fallback_to_cloud: true,
+        };
+        assert!(validate_local_harness_binding(&ctrl_dir).is_err());
+    }
+
+    #[test]
+    fn local_harness_binding_serde_and_legacy_jsonb_backward_compatibility() {
+        use fdbase_proto::dto::bots::{CreateBotRequest, LocalHarnessKind};
+        use serde_json::json;
+
+        // Legacy JSONB rows (None, null, empty array) parse cleanly to None
+        assert!(parse_local_harness_binding_json(None).is_none());
+        assert!(parse_local_harness_binding_json(Some(json!(null))).is_none());
+        assert!(parse_local_harness_binding_json(Some(json!([]))).is_none());
+
+        // Minimal JSON object defaults fallback_to_cloud to true
+        let parsed = parse_local_harness_binding_json(Some(json!({
+            "harness": "claude",
+            "compute_node_id": "mac-mini"
+        })));
+        assert_eq!(
+            parsed,
+            Some(LocalHarnessBinding {
+                harness: LocalHarnessKind::Claude,
+                compute_node_id: Some("mac-mini".to_string()),
+                workspace_dir: None,
+                fallback_to_cloud: true,
+            })
+        );
+
+        // Round-trip encode -> parse preserves fields
+        let binding = LocalHarnessBinding {
+            harness: LocalHarnessKind::Codex,
+            compute_node_id: Some("workstation-01".to_string()),
+            workspace_dir: Some("src/backend".to_string()),
+            fallback_to_cloud: false,
+        };
+        let encoded = encode_local_harness_binding_json(&binding).ok();
+        assert_eq!(parse_local_harness_binding_json(encoded), Some(binding));
+
+        // Legacy CreateBotRequest payload without local_harness_binding deserializes cleanly
+        let legacy_req: Result<CreateBotRequest, _> = serde_json::from_value(json!({
+            "slug": "legacy-bot",
+            "name": "Legacy Bot"
+        }));
+        assert!(legacy_req.is_ok());
+        assert_eq!(
+            legacy_req.ok().and_then(|r| r.local_harness_binding),
+            None
+        );
     }
 }
