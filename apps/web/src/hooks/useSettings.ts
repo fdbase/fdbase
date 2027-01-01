@@ -6,11 +6,8 @@ import {
 import { apiClient, humanizeApiError } from '../api/client';
 import {
   checkUpdates,
-  createMember,
   createProvider,
-  createSpace,
   deleteProvider,
-  deleteSpace,
   fetchProviderModels,
   fetchSettings,
   fetchUsage,
@@ -19,22 +16,16 @@ import {
   listMembers,
   listProviders,
   listSpaceMembers,
-  listSpaces,
   listTables,
   listUpdateJobs,
-  removeSpaceMember,
   testProvider,
-  updateMember,
   updateProvider,
   updateSettings,
-  updateSpace,
-  upsertSpaceMember,
 } from '../api/endpoints';
 import type {
   ApiTokenScope,
   ApiTokenSummary,
   AuditLogEntry,
-  DocumentSummary,
   ModelRoleAssignments,
   ModelRoleTarget,
   ModelRoleValue,
@@ -43,16 +34,11 @@ import type {
   ProviderKind,
   ProviderSummary,
   ProviderTestResponse,
-  Role,
   SessionSummary,
   ShareLinkSummary,
-  ShareResourceKind,
   SpaceId,
-  SpaceMemberSummary,
   SpaceRole,
-  SpaceSummary,
   SystemSettingsView,
-  TableSummary,
   UpdateCheckResponse,
   UpdateJobSummary,
   UsageSummary,
@@ -65,194 +51,52 @@ import {
   type PluginScope,
   type ThemePreference,
 } from '../state/app-store';
+import {
+  AUDIT_PAGE_SIZE,
+  copyTextToClipboard,
+  type FetchedModelsState,
+  type LiveSettingsSection,
+  type ModelRoleFormState,
+  type OidcFormState,
+  type PluginActionState,
+  type ProviderEditorState,
+  type ProvidersAsyncPhase,
+  type RevealedShareBanner,
+  type RevealedTokenBanner,
+  type SecurityActionState,
+  type SecurityConfirmTarget,
+  type SecurityDialogMode,
+  type SettingsFeedback,
+  type ShareFormState,
+  type ShareResourcesState,
+  type TokenFormState,
+} from './settings/types';
 
-/* ==========================================================================
-   Shared Types & Helpers
-   ========================================================================== */
-
-export type LiveSettingsSection =
-  | 'spaces'
-  | 'plugins'
-  | 'members'
-  | 'security'
-  | 'providers'
-  | 'approvals'
-  | 'audit'
-  | 'general';
-
-export const AUDIT_PAGE_SIZE = 20;
-
-export type SettingsFeedback =
-  | { kind: 'none' }
-  | { kind: 'error'; message: string }
-  | { kind: 'notice'; message: string };
-
-export type SettingsAsyncState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'saving' }
-  | { status: 'deleting' }
-  | { status: 'busy'; targetId?: string };
-
-export type PluginActionState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'updating'; pluginId: string }
-  | { status: 'error'; message: string }
-  | { status: 'notice'; message: string };
-
-export type SecurityActionState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'busy' }
-  | { status: 'error'; message: string }
-  | { status: 'notice'; message: string };
-
-export type SecurityDialogMode =
-  | 'none'
-  | 'create_token'
-  | 'create_share'
-  | 'create_oidc';
-
-export type SecurityConfirmTarget =
-  | { kind: 'session'; item: SessionSummary }
-  | { kind: 'token_rotate'; item: ApiTokenSummary }
-  | { kind: 'token_revoke'; item: ApiTokenSummary }
-  | { kind: 'share_revoke'; item: ShareLinkSummary }
-  | { kind: 'oidc_delete'; item: OidcProviderSummary };
-
-export interface RevealedTokenBanner {
-  name: string;
-  token: string;
-  mode: 'created' | 'rotated';
-  copied: boolean;
-}
-
-export interface RevealedShareBanner {
-  title: string;
-  url: string;
-  copied: boolean;
-}
-
-export interface SpaceEditorState {
-  mode: 'closed' | 'create' | 'edit';
-  editingSpace: SpaceSummary | null;
-  name: string;
-  slug: string;
-  description: string;
-}
-
-export interface SpaceMembersDialogState {
-  space: SpaceSummary | null;
-  phase: 'idle' | 'loading' | 'saving';
-  members: SpaceMemberSummary[];
-  selectedUserId: string;
-  selectedRole: SpaceRole;
-  removeTarget: SpaceMemberSummary | null;
-}
-
-export interface InviteMemberDialogState {
-  mode: 'closed' | 'open';
-  email: string;
-  displayName: string;
-  password: string;
-  role: Role;
-}
-
-export interface ProviderEditorState {
-  mode: 'closed' | 'create' | 'edit';
-  editingProvider: ProviderSummary | null;
-  name: string;
-  kind: ProviderKind;
-  baseUrl: string;
-  defaultModel: string;
-  modelsText: string;
-  apiKey: string;
-  isDefault: boolean;
-  enabled: boolean;
-}
-
-export type ProvidersAsyncPhase =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'saving' }
-  | { status: 'deleting' }
-  | { status: 'testing'; providerId: string }
-  | { status: 'fetching_models'; providerId: string }
-  | { status: 'toggling'; providerId: string }
-  | { status: 'saving_roles' };
-
-export interface FetchedModelsState {
-  models: string[];
-  selected: string[];
-  resolvedUrl: string | null;
-  latencyMs: number | null;
-}
-
-export interface ModelRoleFormState {
-  default: string;
-  title: string;
-  compact: string;
-  subagent: string;
-}
-
-export interface ShareResourcesState {
-  phase: 'idle' | 'loading';
-  docs: DocumentSummary[];
-  tables: TableSummary[];
-  error: string | null;
-}
-
-export interface ShareFormState {
-  spaceId: SpaceId;
-  resourceKind: ShareResourceKind;
-  resourceId: string;
-  title: string;
-  passcode: string;
-  expiresPreset: '24' | '168' | '720' | 'never';
-}
-
-export interface TokenFormState {
-  name: string;
-  scopePreset: 'read' | 'read_write';
-  expiresDays: string;
-}
-
-export interface OidcFormState {
-  slug: string;
-  displayName: string;
-  issuerUrl: string;
-  clientId: string;
-  clientSecret: string;
-  autoProvision: boolean;
-}
-
-const ROLE_LABELS: Record<Role, string> = {
-  owner: '所有者',
-  admin: '管理员',
-  member: '成员',
-};
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-    const helper = document.createElement('textarea');
-    helper.value = text;
-    helper.setAttribute('readonly', '');
-    helper.style.position = 'fixed';
-    helper.style.opacity = '0';
-    document.body.appendChild(helper);
-    helper.select();
-    document.execCommand('copy');
-    document.body.removeChild(helper);
-    return true;
-  } catch {
-    return false;
-  }
-}
+export {
+  AUDIT_PAGE_SIZE,
+  type FetchedModelsState,
+  type InviteMemberDialogState,
+  type LiveSettingsSection,
+  type ModelRoleFormState,
+  type OidcFormState,
+  type PluginActionState,
+  type ProviderEditorState,
+  type ProvidersAsyncPhase,
+  type RevealedShareBanner,
+  type RevealedTokenBanner,
+  type SecurityActionState,
+  type SecurityConfirmTarget,
+  type SecurityDialogMode,
+  type SettingsAsyncState,
+  type SettingsFeedback,
+  type ShareFormState,
+  type ShareResourcesState,
+  type SpaceEditorState,
+  type SpaceMembersDialogState,
+  type TokenFormState,
+} from './settings/types';
+export { useSettingsSpaces } from './settings/useSettingsSpaces';
+export { useSettingsMembers } from './settings/useSettingsMembers';
 
 /* ==========================================================================
    Main Shell Hook: useSettings
@@ -316,436 +160,6 @@ export function useSettings({
     handleSelectSection,
     handleOpenWhatsNew,
     handleWhatsNewOpenChange,
-  };
-}
-
-/* ==========================================================================
-   Domain Hook 1: useSettingsSpaces
-   ========================================================================== */
-
-const EMPTY_SPACE_EDITOR: SpaceEditorState = {
-  mode: 'closed',
-  editingSpace: null,
-  name: '',
-  slug: '',
-  description: '',
-};
-
-const EMPTY_SPACE_MEMBERS: SpaceMembersDialogState = {
-  space: null,
-  phase: 'idle',
-  members: [],
-  selectedUserId: '',
-  selectedRole: 'editor',
-  removeTarget: null,
-};
-
-export function useSettingsSpaces() {
-  const { refreshSpaces } = useAppActions();
-  const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
-  const [orgMembers, setOrgMembers] = useState<UserSummary[]>([]);
-  const [phase, setPhase] = useState<SettingsAsyncState>({ status: 'loading' });
-  const [feedback, setFeedback] = useState<SettingsFeedback>({ kind: 'none' });
-  const [editor, setEditor] = useState<SpaceEditorState>(EMPTY_SPACE_EDITOR);
-  const [deleteTarget, setDeleteTarget] = useState<SpaceSummary | null>(null);
-  const [membersDialog, setMembersDialog] =
-    useState<SpaceMembersDialogState>(EMPTY_SPACE_MEMBERS);
-
-  const loadData = useCallback(async (signal?: AbortSignal) => {
-    setPhase({ status: 'loading' });
-    setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
-    try {
-      const [spaceList, memberList] = await Promise.all([
-        listSpaces(signal),
-        listMembers(signal).catch(() => []),
-      ]);
-      if (signal?.aborted) return;
-      setSpaces(spaceList);
-      setOrgMembers(memberList);
-      setPhase({ status: 'idle' });
-    } catch (err) {
-      if (signal?.aborted) return;
-      setFeedback({ kind: 'error', message: humanizeApiError(err) });
-      setPhase({ status: 'idle' });
-    }
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadData(controller.signal);
-    return () => controller.abort();
-  }, [loadData]);
-
-  const openCreateDialog = useCallback(() => {
-    setEditor({
-      mode: 'create',
-      editingSpace: null,
-      name: '',
-      slug: '',
-      description: '',
-    });
-  }, []);
-
-  const openEditDialog = useCallback((space: SpaceSummary) => {
-    setEditor({
-      mode: 'edit',
-      editingSpace: space,
-      name: space.name,
-      slug: space.slug,
-      description: space.description,
-    });
-  }, []);
-
-  const setEditorOpen = useCallback((open: boolean) => {
-    if (!open) setEditor(EMPTY_SPACE_EDITOR);
-  }, []);
-
-  const updateEditorField = useCallback(
-    (field: 'name' | 'slug' | 'description', value: string) => {
-      setEditor((prev) => ({ ...prev, [field]: value }));
-    },
-    [],
-  );
-
-  const handleSaveSpace = useCallback(
-    async (event: FormEvent) => {
-      event.preventDefault();
-      const trimmedName = editor.name.trim();
-      if (!trimmedName) return;
-
-      setPhase({ status: 'saving' });
-      setFeedback({ kind: 'none' });
-      try {
-        if (editor.editingSpace) {
-          await updateSpace(editor.editingSpace.id, {
-            name: trimmedName,
-            description: editor.description.trim(),
-          });
-          setFeedback({
-            kind: 'notice',
-            message: `已更新空间「${trimmedName}」。`,
-          });
-        } else {
-          await createSpace({
-            name: trimmedName,
-            slug: editor.slug.trim() || null,
-            description: editor.description.trim() || null,
-          });
-          setFeedback({
-            kind: 'notice',
-            message: `已创建空间「${trimmedName}」。`,
-          });
-        }
-        setEditor(EMPTY_SPACE_EDITOR);
-        await Promise.all([loadData(), refreshSpaces()]);
-      } catch (err) {
-        setFeedback({ kind: 'error', message: humanizeApiError(err) });
-      } finally {
-        setPhase({ status: 'idle' });
-      }
-    },
-    [editor, loadData, refreshSpaces],
-  );
-
-  const handleConfirmDelete = useCallback(async () => {
-    if (!deleteTarget) return;
-    setPhase({ status: 'deleting' });
-    setFeedback({ kind: 'none' });
-    try {
-      await deleteSpace(deleteTarget.id);
-      setFeedback({
-        kind: 'notice',
-        message: `已删除空间「${deleteTarget.name}」。`,
-      });
-      setDeleteTarget(null);
-      await Promise.all([loadData(), refreshSpaces()]);
-    } catch (err) {
-      setFeedback({ kind: 'error', message: humanizeApiError(err) });
-    } finally {
-      setPhase({ status: 'idle' });
-    }
-  }, [deleteTarget, loadData, refreshSpaces]);
-
-  const openMembersDialog = useCallback(async (space: SpaceSummary) => {
-    setMembersDialog({
-      space,
-      phase: 'loading',
-      members: [],
-      selectedUserId: '',
-      selectedRole: 'editor',
-      removeTarget: null,
-    });
-    try {
-      const list = await listSpaceMembers(space.id);
-      setMembersDialog((prev) =>
-        prev.space?.id === space.id
-          ? { ...prev, members: list, phase: 'idle' }
-          : prev,
-      );
-    } catch (err) {
-      setFeedback({ kind: 'error', message: humanizeApiError(err) });
-      setMembersDialog((prev) =>
-        prev.space?.id === space.id ? { ...prev, phase: 'idle' } : prev,
-      );
-    }
-  }, []);
-
-  const closeMembersDialog = useCallback(() => {
-    setMembersDialog(EMPTY_SPACE_MEMBERS);
-  }, []);
-
-  const setSelectedUserId = useCallback((userId: string) => {
-    setMembersDialog((prev) => ({ ...prev, selectedUserId: userId }));
-  }, []);
-
-  const setSelectedSpaceRole = useCallback((role: SpaceRole) => {
-    setMembersDialog((prev) => ({ ...prev, selectedRole: role }));
-  }, []);
-
-  const setRemoveMemberTarget = useCallback(
-    (target: SpaceMemberSummary | null) => {
-      setMembersDialog((prev) => ({ ...prev, removeTarget: target }));
-    },
-    [],
-  );
-
-  const handleUpsertSpaceMember = useCallback(
-    async (event: FormEvent) => {
-      event.preventDefault();
-      const targetSpace = membersDialog.space;
-      if (!targetSpace || !membersDialog.selectedUserId) return;
-      setMembersDialog((prev) => ({ ...prev, phase: 'saving' }));
-      setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
-      try {
-        await upsertSpaceMember(targetSpace.id, {
-          user_id: membersDialog.selectedUserId,
-          role: membersDialog.selectedRole,
-        });
-        const updated = await listSpaceMembers(targetSpace.id);
-        setMembersDialog((prev) => ({
-          ...prev,
-          members: updated,
-          selectedUserId: '',
-          phase: 'idle',
-        }));
-      } catch (err) {
-        setFeedback({ kind: 'error', message: humanizeApiError(err) });
-        setMembersDialog((prev) => ({ ...prev, phase: 'idle' }));
-      }
-    },
-    [membersDialog.selectedRole, membersDialog.selectedUserId, membersDialog.space],
-  );
-
-  const handleChangeMemberRole = useCallback(
-    async (member: SpaceMemberSummary, nextRole: SpaceRole) => {
-      const targetSpace = membersDialog.space;
-      if (!targetSpace) return;
-      setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
-      try {
-        await upsertSpaceMember(targetSpace.id, {
-          user_id: member.user_id,
-          role: nextRole,
-        });
-        const updated = await listSpaceMembers(targetSpace.id);
-        setMembersDialog((prev) => ({ ...prev, members: updated }));
-      } catch (err) {
-        setFeedback({ kind: 'error', message: humanizeApiError(err) });
-      }
-    },
-    [membersDialog.space],
-  );
-
-  const handleConfirmRemoveSpaceMember = useCallback(async () => {
-    const targetSpace = membersDialog.space;
-    const removeTarget = membersDialog.removeTarget;
-    if (!targetSpace || !removeTarget) return;
-    setMembersDialog((prev) => ({ ...prev, phase: 'saving' }));
-    setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
-    try {
-      await removeSpaceMember(targetSpace.id, removeTarget.user_id);
-      const updated = await listSpaceMembers(targetSpace.id);
-      setMembersDialog((prev) => ({
-        ...prev,
-        members: updated,
-        removeTarget: null,
-        phase: 'idle',
-      }));
-    } catch (err) {
-      setFeedback({ kind: 'error', message: humanizeApiError(err) });
-      setMembersDialog((prev) => ({ ...prev, phase: 'idle' }));
-    }
-  }, [membersDialog.removeTarget, membersDialog.space]);
-
-  return {
-    spaces,
-    orgMembers,
-    phase,
-    feedback,
-    editor,
-    deleteTarget,
-    membersDialog,
-    loadData,
-    openCreateDialog,
-    openEditDialog,
-    setEditorOpen,
-    updateEditorField,
-    handleSaveSpace,
-    setDeleteTarget,
-    handleConfirmDelete,
-    openMembersDialog,
-    closeMembersDialog,
-    setSelectedUserId,
-    setSelectedSpaceRole,
-    setRemoveMemberTarget,
-    handleUpsertSpaceMember,
-    handleChangeMemberRole,
-    handleConfirmRemoveSpaceMember,
-  };
-}
-
-/* ==========================================================================
-   Domain Hook 2: useSettingsMembers
-   ========================================================================== */
-
-const EMPTY_INVITE_DIALOG: InviteMemberDialogState = {
-  mode: 'closed',
-  email: '',
-  displayName: '',
-  password: '',
-  role: 'member',
-};
-
-export function useSettingsMembers() {
-  const [members, setMembers] = useState<UserSummary[]>([]);
-  const [phase, setPhase] = useState<SettingsAsyncState>({ status: 'loading' });
-  const [feedback, setFeedback] = useState<SettingsFeedback>({ kind: 'none' });
-  const [inviteDialog, setInviteDialog] =
-    useState<InviteMemberDialogState>(EMPTY_INVITE_DIALOG);
-
-  const loadMembers = useCallback(async (signal?: AbortSignal) => {
-    setPhase({ status: 'loading' });
-    setFeedback((prev) => (prev.kind === 'error' ? { kind: 'none' } : prev));
-    try {
-      const list = await listMembers(signal);
-      if (signal?.aborted) return;
-      setMembers(list);
-      setPhase({ status: 'idle' });
-    } catch (err) {
-      if (signal?.aborted) return;
-      setFeedback({ kind: 'error', message: humanizeApiError(err) });
-      setPhase({ status: 'idle' });
-    }
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadMembers(controller.signal);
-    return () => controller.abort();
-  }, [loadMembers]);
-
-  const setInviteOpen = useCallback((open: boolean) => {
-    if (open) {
-      setInviteDialog((prev) => ({ ...prev, mode: 'open' }));
-    } else {
-      setInviteDialog((prev) => ({ ...prev, mode: 'closed' }));
-    }
-  }, []);
-
-  const updateInviteField = useCallback(
-    (field: 'email' | 'displayName' | 'password', value: string) => {
-      setInviteDialog((prev) => ({ ...prev, [field]: value }));
-    },
-    [],
-  );
-
-  const setInviteRole = useCallback((role: Role) => {
-    setInviteDialog((prev) => ({ ...prev, role }));
-  }, []);
-
-  const handleCreateMember = useCallback(
-    async (event: FormEvent) => {
-      event.preventDefault();
-      if (
-        !inviteDialog.email.trim() ||
-        !inviteDialog.displayName.trim() ||
-        !inviteDialog.password
-      ) {
-        return;
-      }
-      setPhase({ status: 'saving' });
-      setFeedback({ kind: 'none' });
-      try {
-        const created = await createMember({
-          email: inviteDialog.email.trim(),
-          display_name: inviteDialog.displayName.trim(),
-          password: inviteDialog.password,
-          role: inviteDialog.role,
-        });
-        setInviteDialog(EMPTY_INVITE_DIALOG);
-        setFeedback({
-          kind: 'notice',
-          message: `已添加成员「${created.display_name}」。`,
-        });
-        await loadMembers();
-      } catch (err) {
-        setFeedback({ kind: 'error', message: humanizeApiError(err) });
-        setPhase({ status: 'idle' });
-      }
-    },
-    [inviteDialog, loadMembers],
-  );
-
-  const handleRoleChange = useCallback(
-    async (member: UserSummary, nextRole: Role) => {
-      setPhase({ status: 'busy', targetId: member.id });
-      setFeedback({ kind: 'none' });
-      try {
-        await updateMember(member.id, { role: nextRole });
-        setFeedback({
-          kind: 'notice',
-          message: `已将「${member.display_name}」角色调整为${ROLE_LABELS[nextRole]}。`,
-        });
-        await loadMembers();
-      } catch (err) {
-        setFeedback({ kind: 'error', message: humanizeApiError(err) });
-        setPhase({ status: 'idle' });
-      }
-    },
-    [loadMembers],
-  );
-
-  const handleToggleStatus = useCallback(
-    async (member: UserSummary) => {
-      const nextStatus = member.status === 'active' ? 'disabled' : 'active';
-      setPhase({ status: 'busy', targetId: member.id });
-      setFeedback({ kind: 'none' });
-      try {
-        await updateMember(member.id, { status: nextStatus });
-        setFeedback({
-          kind: 'notice',
-          message: `已${nextStatus === 'active' ? '启用' : '停用'}账号「${member.display_name}」。`,
-        });
-        await loadMembers();
-      } catch (err) {
-        setFeedback({ kind: 'error', message: humanizeApiError(err) });
-        setPhase({ status: 'idle' });
-      }
-    },
-    [loadMembers],
-  );
-
-  return {
-    members,
-    phase,
-    feedback,
-    inviteDialog,
-    loadMembers,
-    setInviteOpen,
-    updateInviteField,
-    setInviteRole,
-    handleCreateMember,
-    handleRoleChange,
-    handleToggleStatus,
   };
 }
 

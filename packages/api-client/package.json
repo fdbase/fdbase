@@ -1,0 +1,24 @@
+{
+  "name": "@fdbase/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Single-source OpenAPI 3.1 TypeScript DTO and path contracts generated from docs/openapi.json.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./schemas": {
+      "types": "./src/generated/schemas.ts",
+      "default": "./src/generated/schemas.ts"
+    },
+    "./paths": {
+      "types": "./src/generated/paths.ts",
+      "default": "./src/generated/paths.ts"
+    }
+  },
+  "sideEffects": false
+}
