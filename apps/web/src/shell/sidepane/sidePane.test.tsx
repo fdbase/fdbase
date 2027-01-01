@@ -1,4 +1,4 @@
-import { act, type ReactNode } from 'react';
+import { act, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginSummary } from '../../api/types';
@@ -761,8 +761,16 @@ describe('Global Companion Side Pane — Component Behavior (IME, Auto-Suspend, 
     });
 
     let ctx: SidePaneContextValue | null = null;
+    let mountCount = 0;
+    let unmountCount = 0;
     function Probe() {
       ctx = useSidePane();
+      useEffect(() => {
+        mountCount += 1;
+        return () => {
+          unmountCount += 1;
+        };
+      }, []);
       return null;
     }
 
@@ -805,6 +813,8 @@ describe('Global Companion Side Pane — Component Behavior (IME, Auto-Suspend, 
       );
     });
 
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
     expect(ctx!.state.tabs).toHaveLength(0);
     expect(ctx!.isRenderedOpen).toBe(false);
     const spaceBRaw = store.get('fdbase.sidepane.v1.space-B');
@@ -815,6 +825,26 @@ describe('Global Companion Side Pane — Component Behavior (IME, Auto-Suspend, 
     expect(spaceARaw).toBeDefined();
     expect(JSON.parse(spaceARaw!).tabs).toHaveLength(1);
     expect(JSON.parse(spaceARaw!).tabs[0].uri).toBe('fdb://space-A/kb/doc-a');
+
+    // Switch back to space-A -> still zero remounts and space-A tabs intact!
+    await act(async () => {
+      root!.render(
+        <SidePaneProvider
+          activeSpaceId="space-A"
+          activeSection="chat"
+          activeConversationId="conv-1"
+          isLocalRuntime={false}
+          navigation={{}}
+        >
+          <Probe />
+        </SidePaneProvider>,
+      );
+    });
+
+    expect(mountCount).toBe(1);
+    expect(unmountCount).toBe(0);
+    expect(ctx!.state.tabs).toHaveLength(1);
+    expect(ctx!.state.tabs[0].uri).toBe('fdb://space-A/kb/doc-a');
   });
 
   it('streams deltas into new SidePaneAgentChatTab without wiping the optimistic assistant bubble', async () => {

@@ -71,7 +71,32 @@ export interface SidePaneProviderProps {
   readonly children: ReactNode;
 }
 
-function SidePaneSpaceSession({
+interface SpaceStateBucket {
+  readonly spaceId: SpaceId | null;
+  readonly state: SidePaneSpaceState;
+}
+
+type BucketAction =
+  | {
+      type: 'sync_space';
+      spaceId: SpaceId | null;
+      state: SidePaneSpaceState;
+    }
+  | Exclude<SidePaneAction, { type: 'load_space' }>;
+
+function sidePaneBucketReducer(
+  bucket: SpaceStateBucket,
+  action: BucketAction,
+): SpaceStateBucket {
+  if (action.type === 'sync_space') {
+    return { spaceId: action.spaceId, state: action.state };
+  }
+  const nextState = sidePaneReducer(bucket.state, action);
+  if (nextState === bucket.state) return bucket;
+  return { spaceId: bucket.spaceId, state: nextState };
+}
+
+export function SidePaneProvider({
   activeSpaceId,
   activeSection,
   activeConversationId,
@@ -79,15 +104,35 @@ function SidePaneSpaceSession({
   navigation,
   children,
 }: SidePaneProviderProps) {
-  const [state, dispatch] = useReducer(
-    sidePaneReducer,
+  const [bucket, dispatch] = useReducer(
+    sidePaneBucketReducer,
     activeSpaceId,
-    readStoredSpaceSidePaneState,
+    (initialSpaceId): SpaceStateBucket => ({
+      spaceId: initialSpaceId,
+      state: readStoredSpaceSidePaneState(initialSpaceId),
+    }),
+  );
+
+  const isSpaceSynced = bucket.spaceId === activeSpaceId;
+  const state = useMemo(
+    () =>
+      isSpaceSynced ? bucket.state : readStoredSpaceSidePaneState(activeSpaceId),
+    [activeSpaceId, bucket.state, isSpaceSynced],
   );
 
   useEffect(() => {
-    writeStoredSpaceSidePaneState(activeSpaceId, state);
-  }, [activeSpaceId, state]);
+    if (bucket.spaceId === activeSpaceId) return;
+    dispatch({
+      type: 'sync_space',
+      spaceId: activeSpaceId,
+      state: readStoredSpaceSidePaneState(activeSpaceId),
+    });
+  }, [activeSpaceId, bucket.spaceId]);
+
+  useEffect(() => {
+    if (bucket.spaceId !== activeSpaceId) return;
+    writeStoredSpaceSidePaneState(activeSpaceId, bucket.state);
+  }, [activeSpaceId, bucket]);
 
   const suspended = SIDE_PANE_SUSPENDED_SECTIONS.has(activeSection);
   const visibleTabs = useMemo(
@@ -246,15 +291,6 @@ function SidePaneSpaceSession({
     <SidePaneContext.Provider value={value}>
       {children}
     </SidePaneContext.Provider>
-  );
-}
-
-export function SidePaneProvider(props: SidePaneProviderProps) {
-  return (
-    <SidePaneSpaceSession
-      key={props.activeSpaceId ?? '__none__'}
-      {...props}
-    />
   );
 }
 
