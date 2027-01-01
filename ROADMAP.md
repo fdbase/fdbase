@@ -15,14 +15,14 @@ description: 规划功能、核对已交付基线、确认多端边界或做架�
 | 维度 | `v1.0.0` 已验证基线 |
 | :--- | :--- |
 | 仓库形态 | 6 合 1 纯 Rust Monorepo（`server/`、`plugins/`、`apps/{web,NSH,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`） |
-| 核心引擎与插件 | 单一 `fdbased` + PostgreSQL 17（支持 `--features embed-web` 内嵌前端）、14 个可开关 Core Plugins（原 `core.rag` 已移除交由插件化记忆演进）、纯 Rust 精选外部插件 |
-| OpenAPI 3.1 契约 | `docs/openapi.json` 自动导出 **159 paths / 348 schemas**，离线经 `arch_boundary` 与 `fdbase-conformance openapi` 校验 |
+| 核心引擎与插件 | 单一 `fdbased` + PostgreSQL 17（支持 `--features embed-web` 内嵌前端）、精简收敛至 **7 个可开关 Core Plugins**（见 [DECISIONS.md #21](docs/DECISIONS.md)）、内置 Local Harness 与 `MemoryHub`、`fdbase-plugin-sdk` 与声明式模板/主题 |
+| OpenAPI 3.1 契约 | `docs/openapi.json` 自动导出，离线经 `arch_boundary` 与 `fdbase-conformance openapi` 校验 |
 | 质量与安全门禁 | Clippy / TypeScript / Stylelint / `repo-lint` 零告警；L3 SQL 所有权隔离、`migrate-lint`、`file-size-ratchet` 全量生效 |
 
 ### `v1.0.0` 已完成里程碑
 
 - [x] **L0/L1 不可变微核与安全底座**：`fdbase-proto`、`fdbase-platform`（PG17 双 DSN、`schema_meta` 防降级锁、`object_store`、AES-256-GCM Vault、SSRF 硬化 `netsec`）、`fdbase-core`（Argon2id + HS256 JWT、OIDC PKCE、RBAC、Spaces、LLM Gateway、HITL Approvals、Audit、Settings）、`fdbase-updater`（Ed25519 验签 + `pg_dump` + 原子回滚）。
-- [x] **14 个可开关 Core Plugins 与核心闭环**：`core.chat`、`core.kb`、`core.tables`、Calendar、Meetings、Projects、Collab、Refinery、GitKB、Workflows、Enterprise Ontology（OSP/PSP）、Connectors/Channels/DevStudio 等按空间动态开关。
+- [x] **7 个精简核心插件收敛（[DECISIONS.md #21](docs/DECISIONS.md)）**：`core.chat`、`core.bots`、`core.workspace`（吸收原 `core.kb` 目录树 + Markdown 文档 + 基础文件）、`core.tables`、`core.meetings`、`core.workflows`、`core.calendar` 按空间动态开关；原 8 个非核心模块已物理裁剪，`MemoryHub` 内置后台整理设置吸收原 Dreamer 独立插件。
 - [x] **增量同步、Agent 循环与扩展生态**：单调 `?since=<rev>` SSE 事件总线、随机 `Nonce` 隔离的 XML `PromptBuilder` 与多步 ReAct + HITL 持久化、PG17 `SKIP LOCKED` 队列、双向 MCP（3 次失败 1h 熔断）、Wire v2 外部插件总线、Wasmtime v29 沙箱、Space `SKILL.md` 胶囊与 RFC 7396 `fitout`/`overlay`。
 - [x] **视觉 SSOT 与前端工程化**：`docs/design/` 90/9/1 灰阶与 Three Dots 通知纪律、React 19 + `@base-ui/react` + 纯 CSS 工作台、ESLint 白名单归零、中文 IME `isComposing` 全量防护、15 分钟混合 SSE 长稳压测。
 - [x] **多端协议与生产部署**：`GET /api/v1/capabilities` 与 `shell/bootstrap` 握手、7 份移动端黄金契约、8 种生产部署拓扑（Docker Compose、HA + Caddy、Personal、Workspace + RustFS、1Panel、CasaOS、systemd、Helm、OEM cloud-init）与 `deploy/install.sh`。
@@ -43,10 +43,10 @@ flowchart TB
         K["fdbase-core / fdbase-server / fdbase-updater / fdbase-platform\nAuth · RBAC · Spaces · Vault · LLM Gateway · HITL Approvals · Audit · Rev SSE"]
     end
 
-    subgraph CorePlugins["可开关 Core Plugins（内置按空间启停，彼此零互引）"]
-        P1["core.chat / core.kb / core.tables"]
-        P2["core.projects / core.gitkb / core.workflows ..."]
-        P3["v1.x 新增：core.bots（Named Bots · 群聊 · team MCP）"]
+    subgraph CorePlugins["7 个精简可开关 Core Plugins（内置按空间启停，彼此零互引）"]
+        P1["core.chat / core.bots / core.workspace"]
+        P2["core.tables / core.meetings / core.workflows / core.calendar"]
+        P3["内置平台能力：Local Harness · MemoryHub"]
     end
 
     subgraph Community["隔离 Community Plugins（L2 fdbase-ext 托管）"]
@@ -81,10 +81,10 @@ flowchart TB
   - 确立 `core.chat` 与 `core.bots` 为互不依赖的同级 Core Plugins，前端保留独立双顶层入口、底层共享对话基座；
   - `core.bots` 落地 Named Bots、群聊 `@mention`/`@all`、8 项能力权限矩阵、7×24 Cron/事件触发器守护进程、ReAct 多步工具调用与内联 HITL 审批；
   - 完成 ZCode（Apache-2.0）风格流式对话基座双端（Web + NSH）移植：Rust Gateway 透传 `reasoning_content`/`thinking_delta` 与 `reasoning_effort`、`GET /api/v1/gateway/models` 能力目录、rAF delta 合并与智能滚底、实时流式思考折叠卡、连续读/搜工具折叠组、统一单框 Composer（Provider 分组模型选择器 + 思考档位联动 + 上下文用量 + 消息排队）。
-- [x] **主线三：双容器工作台与记忆底座（`ADR-0002` / `ADR-0004` / `ADR-0005` / `ADR-0006`）**
-  - 落地 `ManifestV2` 宪法、官方主仓插件边界收拢与 3 个零厂商纯 Rust 硬核数据引擎（`ext-office-refinery`、`ext-matrix-extractor`、`ext-webhook-ingest`）；
-  - 落地可编排 Bento 主页桌面（`core.home` + 8 个 Core Plugin 小组件 + 双向 Wire 同步）与 Notion 级统一知识工作区（`core.workspace`、`workspace_nodes`、页头封面/图标、Row-as-Page、Saved Views、Obsidian 投影）；
-  - 落地 `MemoryHub` 热冷分层（`hot_index` / `cold_note`、Prompt Cache 冻结开场、`<warm_patch>` 增量提示、版本回滚、本地 Harness `own_memory` 隔离），后续 P2 排期任务（M1–M8）与长期演进见 [MEMORY_EVOLUTION_PLAYBOOK.md](docs/MEMORY_EVOLUTION_PLAYBOOK.md)。
+- [x] **主线三：双容器工作台、记忆底座与插件大瘦身（`ADR-0002` / `ADR-0004` / `ADR-0005` / `ADR-0006` / `DECISIONS #21`）**
+  - 落地 `ManifestV2` 宪法与激进插件精简：收敛至 **7 个 Core Plugins**（`core.chat`、`core.bots`、`core.workspace`、`core.tables`、`core.meetings`、`core.workflows`、`core.calendar`），主仓 `plugins/` 仅沉淀 `fdbase-plugin-sdk`、声明式模板/主题、脚手架与轻量示例；
+  - 落地可编排 Bento 主页桌面与 Notion 级统一知识工作区（`core.workspace` 统一承载目录树、Markdown 文档与基础文件、页头封面/图标、Row-as-Page、Saved Views）；
+  - 落地 `MemoryHub` 热冷分层（`hot_index` / `cold_note`、Prompt Cache 冻结开场、`<warm_patch>` 增量提示、内置后台整理开关、版本回滚、本地 Harness `own_memory` 隔离），后续演进见 [MEMORY_EVOLUTION_PLAYBOOK.md](docs/MEMORY_EVOLUTION_PLAYBOOK.md)。
 - [x] **主线四：内置纯 Rust 默认 Agent 与云端/本机协同（`ADR-0007`）**
   - **Phase 1（已完成）**：Monorepo 收编去 SQLite 精简版 ZeroClaw（`fdbase-agent-zeroclaw`）并固化 `no-sqlite-dep` 门禁，统一接管云端 `core.chat`/`core.bots`（Workspace Sandbox，零宿主机 Shell）与本机 `apps/NSH`/`edge-core`（零外部 CLI 依赖默认本地 Coding Harness，6 个 `cap-std` 受控工具）；
   - **Phase 2（已完成，`Z-01`–`Z-06`，详述见 [ADR-0007 §4](docs/adr/0007-builtin-zeroclaw-default-agent.md)）**：落地 Space `SKILL.md` 缓存冻结注入与 `core.bots` `SopGraph` DAG 编排、本机 `zeroclaw_local` 接通 Space `MemoryHub`（含 `<warm_patch>` 与离线降级）、Web/NSH 默认内置 ZeroClaw 切换与 `fdbase.svg` 图标、云端 `node_run_task`（RBAC + HITL）安全委托本机算力、双端真实 LLM `summarize()` 压缩与 `<system>`/工具对无损保护、`zeroclaw_local/` 12 子模块（`<= 600` 行）拆分与 `fdbased` Release 单二进制体积基线（`22.7 MiB`）。
@@ -122,7 +122,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 - **统一工作区树 × 三层渐进披露**：每个 Space 仅保留一棵统一树（Page / Table + Row-as-Page / File 双面卡片），拒绝割裂“文件柜”，以 Obsidian `Markdown + YAML Frontmatter` 作为无损投影层；按日常工作层 / 业务搭建层 / 基础设施层三层披露（S3/OSS 等仅管理员可见）。
 - **三大支柱 × 统一插件模型**：围绕企业基础数据、Agent 交互与插件化记忆，统一 1 套插件身份 × 5 大能力槽（`data`/`tools`/`agent`/`memory`/`ui`）× 5 种运行载体（`skill`/`mcp`/`harness`/`sidecar`/`wasm`/`builtin`）；`MemoryHub` 守牢 Space RBAC、溯源与用户可查可删权。
 - **6 大 UI 槽位与 G0–G3 分级**：前端提供声明式 UI JSON 与隔离沙箱画布（`iframe`/`WebView` + `@fdbase/ui-bridge`）两档自由度，严禁第三方 JS 直接注入宿主 React DOM；按 G0–G3 分级治理稳定性与可见性。
-- **官方主仓边界**：开源主仓仅维护零第三方厂商绑定的通用硬核引擎（`ext-office-refinery`、`ext-matrix-extractor`、`ext-webhook-ingest`）与 SDK/底座；飞书、企微、邮件等第三方 SaaS 通道交由标准 MCP、`SKILL.md` 或社区按需插件承接。
+- **官方主仓边界（经 [DECISIONS.md #21](docs/DECISIONS.md) 进一步收紧）**：开源主仓仅维护 `fdbase-plugin-sdk`、声明式模板/主题、插件脚手架与 7 个精简 Core Plugins；重型文档解析、垂直矩阵提取与第三方 SaaS 通道均交由标准 MCP、`SKILL.md` 或独立社区插件承接。
 
 ---
 
@@ -154,12 +154,12 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
   - **Meetings 离线录音→纪要→待办闭环**：`MeetingsView` 串联 `edge-audio` 离线听写与 PIPL 合规双轨录音，落地「一键开录 → 结构化纪要存 Page → 自动抽取待办入 Table → 提炼沉淀入 MemoryHub」端到端原生界面；
   - **独立 Approvals 审批中心 & 6 大 UI 扩展槽位**：`ApprovalsView` 统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限审批；`ExtensionSlotHost` 覆盖 `home_widget` / `sidebar_panel` / `chat_toolbar` / `detail_inspector` / `settings_section` / `command_palette` 声明式安全插槽并接入导航壳；
   - **外部认证浏览器能力解耦接入**：外部参考插件 `ext-auth-browser`（迁入 `plugins/examples/`）以纯 Rust MCP stdio 独立解耦，内核零捆绑重型浏览器自动化。
-- [x] **P1-3 · 外部即时触达与移动端战略聚焦（已完成）**
-  - **`core.channels` 离线触达与移动审批**：坚持 [DECISIONS.md #13](docs/DECISIONS.md) 官方主仓边界，外部参考插件 `ext-channel-im-bridge`（迁入 `plugins/examples/`）以纯 Rust Wire v2 Sidecar 跑通高频 IM 审批卡片双向回调；
+- [x] **P1-3 · 移动端战略聚焦与外部通道解耦（已完成）**
+  - **外部 IM / 渠道统一走 MCP / `SKILL.md` / 社区插件**：坚持 [DECISIONS.md #13 & #21](docs/DECISIONS.md) 官方主仓极简边界，不在主仓维护独立 `core.channels` 或第三方 IM 桥接；
   - **移动端聚焦 iOS、战略暂缓 Android**：[`apps/ios/`](apps/ios/) 补齐 `FeatureBots`（Bot 群聊、值班推送与流式思考/模型切换，6/6 测试全绿），形成 **macOS NSH + Web + iOS** 三端主力闭环；[`apps/android/`](apps/android/) 保持架构占位与 Tone Tokens 同步。
 - [x] **P1-4 · 记忆演化与 100x 知识工作区闭环（关联 [MEMORY_EVOLUTION_PLAYBOOK.md](docs/MEMORY_EVOLUTION_PLAYBOOK.md) & [WORKSPACE_NOTION_POLISH_TASKS.md](docs/WORKSPACE_NOTION_POLISH_TASKS.md)，已完成）**
-  - **Memory Evolution（Dreamer + 内联记忆体验）**：落地 `fdbase-mod-memory-dreamer` 夜间整合与批量 HITL 提案审批、对话流内联记忆引用/一键沉淀/静默记账折叠，以及多端（Web / NSH / iOS / Android）Memory 视图与契约同步；
-  - **100x 统一工作区打磨**：落地块级工作区编辑器、AND/OR 组合筛选、表格公式与汇总字段、页面版本历史、回收站与 Obsidian 记忆投影。
+  - **Memory Evolution（内置整理开关 + 内联记忆体验）**：后台整理与批量 HITL 提案审批收归 `MemoryHub` 内置设置，打通对话流内联记忆引用/一键沉淀/静默记账折叠，以及多端（Web / NSH / iOS / Android）Memory 视图与契约同步；
+  - **100x 统一工作区打磨**：`core.workspace` 统一承载目录树、块级 Markdown 编辑器与基础文件，配合 AND/OR 组合筛选、表格公式与汇总字段、页面版本历史与回收站。
 
 ### P2 · 对外开放准备：60 秒开箱、正式分发与工程去债
 

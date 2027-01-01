@@ -248,7 +248,7 @@ fdbase update verify \\
         title: "fdbase-conformance 扩展安全与出网审计",
         caption: "在安装第三方或自研 .fdbpkg 前校验归档确定性、Manifest 边界与 egressDomains 声明。",
         command: `# Audit package manifest, SHA-256 integrity, and egressDomains allowlist
-fdbase-conformance verify ./ext-office-refinery-1.0.0.fdbpkg \\
+fdbase-conformance verify ./my-plugin-1.0.0.fdbpkg \\
   --strict-egress \\
   --require-signed`,
       },
@@ -408,7 +408,7 @@ fdbase update verify \\
         title: "fdbase-conformance package & egress allowlist audit",
         caption: "Audit archive determinism, manifest schema, signature trust, and declared egressDomains before install.",
         command: `# Audit package manifest, SHA-256 integrity, and egressDomains allowlist
-fdbase-conformance verify ./ext-office-refinery-1.0.0.fdbpkg \\
+fdbase-conformance verify ./my-plugin-1.0.0.fdbpkg \\
   --strict-egress \\
   --require-signed`,
       },

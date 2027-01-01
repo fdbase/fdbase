@@ -684,17 +684,18 @@ test('lintRepo full-repo mode catches cross-module SQL and bare DROP COLUMN migr
   }
 });
 
-test('lintRepo full-repo mode enforces ADR-0002 official-plugin-boundary', () => {
+test('lintRepo full-repo mode enforces ADR-0002 / DECISIONS #21 official-plugin-boundary', () => {
   const dir = makeTempDir();
   try {
-    writeFile(dir, 'plugins/plugins/ext-office-refinery/Cargo.toml', '[package]\nname = "ext-office-refinery"\n');
+    writeFile(dir, 'plugins/plugins/custom-sidecar/Cargo.toml', '[package]\nname = "custom-sidecar"\n');
     writeFile(dir, 'plugins/plugins/channel-feishu/Cargo.toml', '[package]\nname = "channel-feishu"\n');
 
     const findings = lintRepo({ rootDir: dir, staged: false });
-    const hit = findings.find((f) => f.rule === 'official-plugin-boundary');
-    assert.ok(hit, `expected official-plugin-boundary finding, got: ${JSON.stringify(findings)}`);
-    assert.equal(hit.file, 'plugins/plugins/channel-feishu');
-    assert.match(hit.message, /ADR-0002/);
+    const hits = findings.filter((f) => f.rule === 'official-plugin-boundary');
+    assert.equal(hits.length, 2, `expected 2 official-plugin-boundary findings, got: ${JSON.stringify(findings)}`);
+    const files = hits.map((h) => h.file).sort();
+    assert.deepEqual(files, ['plugins/plugins/channel-feishu', 'plugins/plugins/custom-sidecar']);
+    assert.match(hits[0].message, /DECISIONS\.md #21/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -25,7 +25,7 @@ FDBase 已通过 [ADR-0001](0001-desktop-agent-harness-and-plugin-convergence.md
 
 | 运行环境 | 物理宿体 | 面向的“世界”与注入工具 | 核心职责与安全边界 |
 | :--- | :--- | :--- | :--- |
-| **云端默认模式（Workspace Sandbox）** | 直接运行在 **`fdbased` 进程内**（零 Docker 依赖、毫秒级启动） | 仅注入当前 `(org_id, space_id)` 授权的 FDBase 资产工具（`core.kb`、`core.tables`、`core.projects`、`core.meetings`、`core.calendar`、`core.gitkb`、`core.workflows`、`core.bots`、`canvas`、`MemoryHub`）、已启用外部 MCP 与进程内 Wasmtime 轻量工具 | 管好 FDBase 自身全套知识、数据、记忆、多 Bot 协作与 24×7 Cron/Webhook 自动化，撑起 Web/iOS/Android 全端开箱即用；**严禁注册任何宿主机 Shell / 文件系统写工具**，彻底守住多租户与 Vault 隔离 |
+| **云端默认模式（Workspace Sandbox）** | 直接运行在 **`fdbased` 进程内**（零 Docker 依赖、毫秒级启动） | 仅注入当前 `(org_id, space_id)` 授权的 FDBase 资产工具（`core.workspace`、`core.tables`、`core.meetings`、`core.calendar`、`core.workflows`、`core.bots`、`canvas`、`MemoryHub`）、已启用外部 MCP 与进程内 Wasmtime 轻量工具 | 管好 FDBase 自身全套知识、数据、记忆、多 Bot 协作与 24×7 Cron/Webhook 自动化，撑起 Web/iOS/Android 全端开箱即用；**严禁注册任何宿主机 Shell / 文件系统写工具**，彻底守住多租户与 Vault 隔离 |
 | **本地算力模式（Local Sandbox）** | 运行在 **用户本机 `apps/NSH`** 或 **自有开发机 `fdbase-node`** | 复用同一内核，额外挂载受 `cap-std` 目录能力句柄与 `FolderTrustStore` 约束的本地文件读写、Unified Diff、搜索与受控 Shell / Git Worktree 工具 | 承接本地代码改造、编译测试与系统工具链任务，让桌面端零外部 CLI 安装即可开箱写代码；高阶用户仍可随时无缝切换至 L1 `claude`/`codex`/`pi` 或 L2 ACP 外部 Harness |
 
 > **关于独立 Docker / 容器沙盒的克制边界**：现阶段不将 Docker 设为 FDBase 服务端前置依赖。纯云端无桌面场景下的 Python 数据分析（Code Interpreter）、无头浏览器或云端代码编译测试，未来按需以**可选外部 Tool Provider / 伴生 `fdbase-sandbox` 容器**接入 `ToolRegistry`，零侵入内置 Agent 内核。

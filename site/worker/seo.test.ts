@@ -211,10 +211,10 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
       expectedJsonLdName: "FDBase Extensions Directory",
     },
     {
-      path: "/extensions/ext-office-refinery",
-      expectedTitle: /<title>Office 文档解析与生成引擎 \(Office Refinery\) — FDBase Extensions<\/title>/,
-      expectedCanonical: `${SITE_ORIGIN}/extensions/ext-office-refinery`,
-      expectedJsonLdName: "Office Refinery",
+      path: "/extensions/crm-pipeline",
+      expectedTitle: /<title>CRM 销售商机管道 \(CRM Sales Pipeline\) — FDBase Extensions<\/title>/,
+      expectedCanonical: `${SITE_ORIGIN}/extensions/crm-pipeline`,
+      expectedJsonLdName: "CRM Sales Pipeline",
     },
     {
       path: "/download",
@@ -252,30 +252,42 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
     assert.equal(jsonLd.url, tc.expectedCanonical);
   }
 
-  // Verify extension-specific enrichment on /extensions/ext-office-refinery
-  const officeRes = await worker.fetch(
-    new Request(`${SITE_ORIGIN}/extensions/ext-office-refinery`),
+  // Verify extension-specific enrichment on /extensions/crm-pipeline
+  const crmRes = await worker.fetch(
+    new Request(`${SITE_ORIGIN}/extensions/crm-pipeline`),
     env,
   );
-  const officeHtml = await officeRes.text();
+  const crmHtml = await crmRes.text();
   assert.ok(
-    officeHtml.includes("Zero external network egress."),
+    crmHtml.includes("Zero external network egress."),
     "Expected zero-egress note in extension SEO description",
   );
-  const officeJsonLd = extractJsonLd(officeHtml);
-  const officeEntry = REGISTRY_SNAPSHOT.entries.find((e) => e.slug === "ext-office-refinery");
-  assert.ok(officeEntry, "Expected ext-office-refinery in REGISTRY_SNAPSHOT");
-  assert.equal(officeJsonLd.identifier, "ext-office-refinery");
-  assert.equal(officeJsonLd.softwareVersion, officeEntry.version);
-  assert.equal(officeJsonLd.codeRepository, officeEntry.repository);
+  const crmJsonLd = extractJsonLd(crmHtml);
+  const crmEntry = REGISTRY_SNAPSHOT.entries.find((e) => e.slug === "crm-pipeline");
+  assert.ok(crmEntry, "Expected crm-pipeline in REGISTRY_SNAPSHOT");
+  assert.equal(crmJsonLd.identifier, crmEntry.id);
+  assert.equal(crmJsonLd.softwareVersion, crmEntry.version);
+  assert.equal(crmJsonLd.codeRepository, crmEntry.repository);
 
-  // Verify the 10 curated entries (3 zero-vendor pure-Rust sidecar engines + 4 templates + 3 OKLCH themes) + 14 Core Plugins
-  assert.equal(CORE_PLUGINS.length, 14, "Expected 14 Obsidian-style Core Plugins");
-  assert.equal(REGISTRY_SNAPSHOT.entries.length, 10, "Expected 10 curated registry entries");
+  // Verify the 7 curated entries (4 zero-code templates + 3 OKLCH themes) + 7 lean Core Plugins
+  assert.equal(CORE_PLUGINS.length, 7, "Expected 7 lean Obsidian-style Core Plugins");
+  assert.deepEqual(
+    CORE_PLUGINS.map((cp) => cp.id),
+    [
+      "core.chat",
+      "core.bots",
+      "core.workspace",
+      "core.tables",
+      "core.meetings",
+      "core.workflows",
+      "core.calendar",
+    ],
+  );
+  assert.equal(REGISTRY_SNAPSHOT.entries.length, 7, "Expected 7 curated registry entries");
   assert.equal(
     REGISTRY_SNAPSHOT.entries.filter((e) => e.species === "plugin").length,
-    3,
-    "Expected 3 curated zero-vendor pure-Rust sidecar engines",
+    0,
+    "Expected 0 bundled sidecar plugins in pruned official registry",
   );
   assert.equal(
     REGISTRY_SNAPSHOT.entries.filter((e) => e.species === "template").length,
@@ -293,12 +305,20 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
       "personal-ai-starter",
       "personal-workspace",
       "enterprise-collab-suite",
-      "enterprise-ontology-fde",
+      "enterprise-fde-suite",
     ],
   );
 
-  // Retired 3rd-party SaaS sidecars (ADR-0002) must not appear in official snapshot and must return 404
-  for (const retiredSlug of ["channel-feishu", "channel-wecom", "channel-email", "ext-conn-feishu"]) {
+  // Retired sidecars & 3rd-party SaaS channels (ADR-0002 / DECISIONS #21) must not appear in official snapshot and must return 404
+  for (const retiredSlug of [
+    "channel-feishu",
+    "channel-wecom",
+    "channel-email",
+    "ext-conn-feishu",
+    "ext-office-refinery",
+    "ext-matrix-extractor",
+    "ext-webhook-ingest",
+  ]) {
     assert.equal(
       REGISTRY_SNAPSHOT.entries.find((e) => e.slug === retiredSlug),
       undefined,
@@ -309,31 +329,6 @@ test("injects route-specific title, canonical URL, OG/Twitter tags, and Software
       env,
     );
     assert.equal(retiredRes.status, 404, `Expected HTTP 404 for retired slug ${retiredSlug}`);
-  }
-
-  // Verify all 3 curated zero-vendor pure-Rust sidecar engines render cleanly with SEO metadata
-  const pureRustPlugins = [
-    { slug: "ext-office-refinery", offline: true },
-    { slug: "ext-matrix-extractor", offline: true },
-    { slug: "ext-webhook-ingest", offline: true },
-  ];
-  for (const item of pureRustPlugins) {
-    const entry = REGISTRY_SNAPSHOT.entries.find((e) => e.slug === item.slug);
-    assert.ok(entry, `Expected ${item.slug} in REGISTRY_SNAPSHOT`);
-    assert.equal(entry.tier, "sidecar");
-    assert.equal(entry.status, "published");
-    assert.equal(entry.repository, "https://github.com/fdbase/fdbase");
-    const res = await worker.fetch(new Request(`https://fdbase.com/extensions/${item.slug}`), env);
-    assert.equal(res.status, 200);
-    const html = await res.text();
-    const expectedTitle = `${entry.name["zh-CN"]} (${entry.name.en}) — FDBase Extensions`.replaceAll("&", "&amp;");
-    assert.ok(html.includes(`<title>${expectedTitle}</title>`), `title mismatch for ${item.slug}`);
-    if (item.offline) {
-      assert.ok(html.includes("Zero external network egress."), `offline egress note missing for ${item.slug}`);
-    }
-    const jsonLd = extractJsonLd(html);
-    assert.equal(jsonLd.identifier, entry.id);
-    assert.equal(jsonLd.softwareVersion, entry.version);
   }
 
   // Verify the 4 templates and 3 OKLCH themes

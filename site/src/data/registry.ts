@@ -93,25 +93,39 @@ export const CORE_PLUGINS: ReadonlyArray<CorePluginInfo> = [
     "defaultEnabled": true,
     "name": {
       "en": "AI Chat & Agent Hub",
-      "zh-CN": "AI 助手与对话编排"
+      "zh-CN": "对话工作台"
     },
     "description": {
-      "en": "SSE streaming AI conversations, tool invocation, and public #channel guardrails.",
-      "zh-CN": "原生 SSE 流式对话、工具调用编排与公开群聊防越权护栏。"
+      "en": "SSE streaming AI conversations, built-in ZeroClaw agent tool loops, and public #channel guardrails.",
+      "zh-CN": "原生 SSE 流式对话、内置默认 Agent 工具编排与公开群聊防越权护栏。"
     }
   },
   {
-    "id": "core.kb",
-    "moduleId": "kb",
+    "id": "core.bots",
+    "moduleId": "bots",
+    "category": "workspace",
+    "defaultEnabled": true,
+    "name": {
+      "en": "Multi-Bot Collaboration",
+      "zh-CN": "多 Bot 协作"
+    },
+    "description": {
+      "en": "Named Bots, group @mention/@all orchestration, scheduled triggers, and HITL-gated local harness delegation.",
+      "zh-CN": "命名值班 Bot、群聊 @mention/@all 协同、定时触发器与受 HITL 保护的本机算力委托。"
+    }
+  },
+  {
+    "id": "core.workspace",
+    "moduleId": "workspace",
     "category": "knowledge",
     "defaultEnabled": true,
     "name": {
-      "en": "Knowledge Base",
-      "zh-CN": "AI 知识馆"
+      "en": "Knowledge Workspace",
+      "zh-CN": "知识工作区"
     },
     "description": {
-      "en": "Space-scoped document spaces, Markdown/block editing, and PG17 ACL isolation.",
-      "zh-CN": "基于空间隔离的企业知识库、富块编辑与 PostgreSQL 17 原生权限控制。"
+      "en": "Unified space tree combining Markdown pages, basic file storage, backlinks, and PG17 ACL isolation.",
+      "zh-CN": "统一空间目录树、Markdown 富文档编辑、基础文件存储、双链与 PostgreSQL 17 原生权限隔离。"
     }
   },
   {
@@ -121,25 +135,11 @@ export const CORE_PLUGINS: ReadonlyArray<CorePluginInfo> = [
     "defaultEnabled": true,
     "name": {
       "en": "Multidimensional Tables",
-      "zh-CN": "多维业务表"
+      "zh-CN": "多维表格"
     },
     "description": {
-      "en": "Strongly-typed business tables, views, formulas, and OSP/PSP field masking.",
-      "zh-CN": "强类型结构化多维表、多视图切换与角色级 OSP/PSP 字段剥敏。"
-    }
-  },
-  {
-    "id": "core.calendar",
-    "moduleId": "calendar",
-    "category": "workspace",
-    "defaultEnabled": true,
-    "name": {
-      "en": "Calendar & Deadlines",
-      "zh-CN": "日历与节点提醒"
-    },
-    "description": {
-      "en": "Unified team scheduling, statutory P0 deadlines, and milestone reminders.",
-      "zh-CN": "统一日程排期、P0 关键节点预警与跨空间里程碑联动。"
+      "en": "Strongly-typed business tables, Row-as-Page, multi-views, formulas, and role-scoped field masking.",
+      "zh-CN": "强类型结构化多维表、Row-as-Page、多视图切换、公式汇总与角色级字段权限控制。"
     }
   },
   {
@@ -149,67 +149,11 @@ export const CORE_PLUGINS: ReadonlyArray<CorePluginInfo> = [
     "defaultEnabled": true,
     "name": {
       "en": "AI Meetings",
-      "zh-CN": "AI 会议纪要"
+      "zh-CN": "会议录音与纪要"
     },
     "description": {
-      "en": "Structured meeting transcripts, action items, and permission-scoped summaries.",
-      "zh-CN": "会议纪要沉淀、待办自动抽取与遵循空间权限的摘要检索。"
-    }
-  },
-  {
-    "id": "core.projects",
-    "moduleId": "projects",
-    "category": "workspace",
-    "defaultEnabled": true,
-    "name": {
-      "en": "Projects & Milestones",
-      "zh-CN": "项目与里程碑"
-    },
-    "description": {
-      "en": "Sprint boards, Gantt schedules, dependency tracking, and delivery gates.",
-      "zh-CN": "项目看板、甘特排期、依赖追踪与交付门禁管理。"
-    }
-  },
-  {
-    "id": "core.collab",
-    "moduleId": "collab",
-    "category": "workspace",
-    "defaultEnabled": true,
-    "name": {
-      "en": "Collaboration & Reviews",
-      "zh-CN": "协同评论与批注"
-    },
-    "description": {
-      "en": "Inline comments, @mentions, review threads, and change notifications.",
-      "zh-CN": "行内批注、@提及、评审讨论串与实时变更提醒。"
-    }
-  },
-  {
-    "id": "core.refinery",
-    "moduleId": "refinery",
-    "category": "knowledge",
-    "defaultEnabled": true,
-    "name": {
-      "en": "Document Refinery",
-      "zh-CN": "文档精炼引擎"
-    },
-    "description": {
-      "en": "Built-in document chunking, metadata extraction, and normalized DocIr pipelines.",
-      "zh-CN": "内置文档切分、元数据提取与标准化 DocIr 精炼流水线。"
-    }
-  },
-  {
-    "id": "core.gitkb",
-    "moduleId": "gitkb",
-    "category": "knowledge",
-    "defaultEnabled": true,
-    "name": {
-      "en": "Git Knowledge Sync",
-      "zh-CN": "Git 知识库同步"
-    },
-    "description": {
-      "en": "Two-way Markdown & docs synchronization with Git repositories.",
-      "zh-CN": "与 Git 代码仓库双向同步 Markdown 工程文档与变更历史。"
+      "en": "Local dual-track meeting recording, offline transcription, structured notes, and action-item extraction.",
+      "zh-CN": "本地双轨会议录音、离线转写、结构化纪要沉淀与待办自动抽取。"
     }
   },
   {
@@ -219,67 +163,25 @@ export const CORE_PLUGINS: ReadonlyArray<CorePluginInfo> = [
     "defaultEnabled": true,
     "name": {
       "en": "Automation Workflows",
-      "zh-CN": "自动化工作流"
+      "zh-CN": "工作流引擎"
     },
     "description": {
-      "en": "Event-driven DAG workflows with deterministic HITL approval checkpoints.",
-      "zh-CN": "事件驱动自动化 DAG 编排与不可绕过的 HITL 人工审批节点。"
+      "en": "Event-driven DAG workflows with deterministic HITL approval checkpoints and MCP / Wire v2 actions.",
+      "zh-CN": "事件驱动自动化 DAG 编排、不可绕过的 HITL 人工审批节点与 MCP / Wire v2 动作触发。"
     }
   },
   {
-    "id": "core.ontology",
-    "moduleId": "ontology",
-    "category": "enterprise",
+    "id": "core.calendar",
+    "moduleId": "calendar",
+    "category": "workspace",
     "defaultEnabled": true,
     "name": {
-      "en": "Enterprise Ontology",
-      "zh-CN": "企业数据本体"
+      "en": "Calendar & Deadlines",
+      "zh-CN": "日程日历"
     },
     "description": {
-      "en": "Semantic object types, Kinetic writeback actions, and RFC 7396 Fit-Out overlays.",
-      "zh-CN": "语义对象建模、Kinetic 受控写回动作与 RFC 7396 精装三层叠加。"
-    }
-  },
-  {
-    "id": "core.connectors",
-    "moduleId": "connectors",
-    "category": "integration",
-    "defaultEnabled": true,
-    "name": {
-      "en": "External Connectors",
-      "zh-CN": "外部连接器框架"
-    },
-    "description": {
-      "en": "Incremental cursor sync, ACL mirroring, and egress-audited connector runtime.",
-      "zh-CN": "增量游标同步、源系统权限镜像与严格出网白名单托管。"
-    }
-  },
-  {
-    "id": "core.channels",
-    "moduleId": "channels",
-    "category": "integration",
-    "defaultEnabled": true,
-    "name": {
-      "en": "IM Channels Gateway",
-      "zh-CN": "IM 消息通道网关"
-    },
-    "description": {
-      "en": "Unified inbound/outbound routing for MCP, SKILL.md, and community IM/Email channel adapters with interactive HITL cards.",
-      "zh-CN": "支持 MCP、SKILL.md 与社区 IM/邮件通道适配器的统一消息路由与交互式审批卡片回调。"
-    }
-  },
-  {
-    "id": "core.devstudio",
-    "moduleId": "devstudio",
-    "category": "developer",
-    "defaultEnabled": true,
-    "name": {
-      "en": "Developer Studio & MCP",
-      "zh-CN": "开发者工坊与 MCP"
-    },
-    "description": {
-      "en": "Wire v2 JSON-RPC 2.0 plugin bridge, Wasmtime sandbox, MCP tools, and OSDK.",
-      "zh-CN": "Wire v2 JSON-RPC 2.0 插件桥、Wasmtime 沙盒、MCP 工具与 OSDK。"
+      "en": "Unified team scheduling, statutory P0 deadlines, ICS feeds, and milestone reminders.",
+      "zh-CN": "统一日程排期、P0 关键节点预警、ICS 订阅与跨空间里程碑联动。"
     }
   }
 ];
@@ -288,123 +190,6 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
   "generatedAt": "2026-12-31T00:00:00Z",
   "source": "https://fdbase.com/registry/index.json",
   "entries": [
-    {
-      "schemaVersion": "fdbase.ext/v2",
-      "species": "plugin",
-      "id": "ext-office-refinery",
-      "slug": "ext-office-refinery",
-      "version": "1.0.0",
-      "minHostVersion": "1.0.0",
-      "tier": "sidecar",
-      "status": "published",
-      "certification": "official",
-      "category": "office",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/fdbase/fdbase",
-      "platforms": [
-        "web",
-        "desktop",
-        "mobile"
-      ],
-      "capabilities": [
-        "tools",
-        "http"
-      ],
-      "name": {
-        "en": "Office Refinery",
-        "zh-CN": "Office 文档解析与生成引擎"
-      },
-      "description": {
-        "en": "Pure-Rust zero-egress sidecar for structured DOCX/XLSX/PPTX/PDF parsing into DocIr and offline OOXML DOCX/XLSX generation.",
-        "zh-CN": "纯 Rust 零外网出站 Office 文档边车：将 DOCX/XLSX/PPTX/PDF 解析为结构化 DocIr，并支持离线生成标准 OOXML DOCX 与 XLSX 文档。"
-      },
-      "egressDomains": [],
-      "artifacts": {
-        "fdbpkg": {
-          "url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-office-refinery-v1.0.0/ext-office-refinery-1.0.0.fdbpkg",
-          "sha256": "63e2bc460a537b825f9421d62a27328404c73b85b152afb221d9b6b3e723c0d7",
-          "sizeBytes": 3120000
-        }
-      }
-    },
-    {
-      "schemaVersion": "fdbase.ext/v2",
-      "species": "plugin",
-      "id": "ext-matrix-extractor",
-      "slug": "ext-matrix-extractor",
-      "version": "1.0.0",
-      "minHostVersion": "1.0.0",
-      "tier": "sidecar",
-      "status": "published",
-      "certification": "official",
-      "category": "extraction",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/fdbase/fdbase",
-      "platforms": [
-        "web",
-        "desktop",
-        "mobile"
-      ],
-      "capabilities": [
-        "tools",
-        "http"
-      ],
-      "name": {
-        "en": "Batch Document Matrix Extractor",
-        "zh-CN": "批量合同与单据结构化矩阵提取器"
-      },
-      "description": {
-        "en": "High-throughput concurrent Rust sidecar extracting typed fields from bilingual EN/ZH contracts, invoices, PI/B/L, and quotations with exact source provenance and missing required field diagnostics.",
-        "zh-CN": "高性能纯 Rust 并发提取引擎，从中英双语合同、发票、形式发票（PI）、提单（B/L）和报价单中批量抽取结构化字段，为每个单元格附带精确来源溯源并输出必填项缺失诊断。"
-      },
-      "egressDomains": [],
-      "artifacts": {
-        "fdbpkg": {
-          "url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-matrix-extractor-v1.0.0/ext-matrix-extractor-1.0.0.fdbpkg",
-          "sha256": "e9cbdead66efba94957427821a2e94e898b6cf4615107ffe1999e111a8785ae4",
-          "sizeBytes": 2890000
-        }
-      }
-    },
-    {
-      "schemaVersion": "fdbase.ext/v2",
-      "species": "plugin",
-      "id": "ext-webhook-ingest",
-      "slug": "ext-webhook-ingest",
-      "version": "1.0.0",
-      "minHostVersion": "1.0.0",
-      "tier": "sidecar",
-      "status": "published",
-      "certification": "official",
-      "category": "automation",
-      "license": "Apache-2.0",
-      "repository": "https://github.com/fdbase/fdbase",
-      "platforms": [
-        "web",
-        "desktop",
-        "mobile"
-      ],
-      "capabilities": [
-        "tools",
-        "http"
-      ],
-      "name": {
-        "en": "Webhook Ingest",
-        "zh-CN": "通用签名 Webhook 接入"
-      },
-      "description": {
-        "en": "High-throughput pure-Rust signed webhook ingestion, declarative dotted-path field transformation, and workflow trigger sidecar with constant-time HMAC-SHA256 verification and replay protection.",
-        "zh-CN": "高性能纯 Rust 签名 Webhook 接入、声明式点路径字段映射与工作流触发 Sidecar，内置常量时间 HMAC-SHA256 验签、防重放与回环保护。"
-      },
-      "egressDomains": [],
-      "artifacts": {
-        "fdbpkg": {
-          "url": "https://github.com/fdbase/fdbase-plugins/releases/download/ext-webhook-ingest-v1.0.0/ext-webhook-ingest-1.0.0.fdbpkg",
-          "sha256": "eaa4f32cf56824c37aeeb5340f256b282da90cad17fe47e2769c2ff96bb2780b",
-          "sizeBytes": 2240000
-        }
-      }
-    },
     {
       "schemaVersion": "fdbase.asset/v1",
       "species": "template",
@@ -434,13 +219,15 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-webhook-ingest"
+        "core.workspace",
+        "core.tables",
+        "core.workflows"
       ],
       "artifacts": {
         "fdbpkg": {
           "url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-crm-pipeline-1.0.0.json",
-          "sha256": "18232aba86f5aa46c091cf9c12ba2b82bc7156ddc19f54fcc078146e792e5402",
-          "sizeBytes": 3847
+          "sha256": "46cbb4779c99b4aecdebb95205aabec11c06d74645c1214a551aba19dcb4bc3b",
+          "sizeBytes": 3621
         }
       }
     },
@@ -468,18 +255,21 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "研发迭代与交付管理"
       },
       "description": {
-        "en": "Agile sprint planning, issue triage, milestone tracking, CI webhook ingestion, and release gate approvals.",
-        "zh-CN": "敏捷迭代规划、缺陷分诊、里程碑追踪、CI Webhook 接入与发布门禁审批零代码模板。"
+        "en": "Agile sprint planning, issue triage, milestone tracking, and release gate approvals built on Multidimensional Tables and Workflows.",
+        "zh-CN": "基于多维表格与工作流的敏捷迭代规划、缺陷分诊、里程碑追踪与发布门禁审批零代码模板。"
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-webhook-ingest"
+        "core.workspace",
+        "core.tables",
+        "core.workflows",
+        "core.calendar"
       ],
       "artifacts": {
         "fdbpkg": {
           "url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-project-sprint-1.0.0.json",
-          "sha256": "41fb89fd6d2d1242285ab9da29c77dc03ea8117e5b0e6973d29281514c0ae2c1",
-          "sizeBytes": 3888
+          "sha256": "53c9824ca95ac289c9d006aa5a5da6bbcfc8b23ab111c825be0618b8dfcb551d",
+          "sizeBytes": 3665
         }
       }
     },
@@ -507,18 +297,20 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "活水知识库与文档运营"
       },
       "description": {
-        "en": "Structured enterprise knowledge governance template combining pure-Rust Office parsing, MCP external doc sync, freshness audits, and glossary management.",
-        "zh-CN": "结构化企业知识治理模板：融合 Office 文档解析、外部文档 MCP 同步、时效巡检与术语词典。"
+        "en": "Structured enterprise knowledge governance template combining Knowledge Workspace Markdown pages, MCP external doc sync, freshness audits, and glossary management.",
+        "zh-CN": "结构化企业知识治理模板：基于知识工作区 Markdown 文档、外部文档 MCP 同步、时效巡检与术语词典。"
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-office-refinery"
+        "core.workspace",
+        "core.tables",
+        "core.workflows"
       ],
       "artifacts": {
         "fdbpkg": {
           "url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-kb-wiki-ops-1.0.0.json",
-          "sha256": "821739e6ac44dd9c1aec858b0854d312156ffd3e660b15fe1ae2f74135bc8653",
-          "sizeBytes": 3135
+          "sha256": "c643da31daa733cf34afcd1c6241f441da60e36b75f2e24b7331288835b8b59c",
+          "sizeBytes": 2819
         }
       }
     },
@@ -546,18 +338,20 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "财务采购与分层审批"
       },
       "description": {
-        "en": "Purchase requests, vendor ledger, structured invoice extraction via Matrix Extractor, and tiered HITL finance approvals.",
-        "zh-CN": "采购申请、供应商台账、Matrix Extractor 发票结构化提取与分层财务 HITL 审批零代码模板。"
+        "en": "Purchase requests, vendor ledger, structured invoice tables, and tiered HITL finance approvals.",
+        "zh-CN": "采购申请、供应商台账、发票结构化多维表与分层财务 HITL 审批零代码模板。"
       },
       "egressDomains": [],
       "requiresPlugins": [
-        "ext-matrix-extractor"
+        "core.workspace",
+        "core.tables",
+        "core.workflows"
       ],
       "artifacts": {
         "fdbpkg": {
           "url": "https://github.com/fdbase/fdbase-plugins/releases/download/assets-v1.0.0/template-finance-approval-1.0.0.json",
-          "sha256": "86dabed45328276172f312270c4b55d8908f65a5477c64be864a2cc5ed61f414",
-          "sizeBytes": 4063
+          "sha256": "367a38c3f221ead45cdf7c5f00befd10e29bff7eeb56d55bf3c74d95f8aa2be4",
+          "sizeBytes": 3794
         }
       }
     },
@@ -690,23 +484,21 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
       "mode": "opc",
       "name": {
         "en": "Personal AI Starter",
-        "zh-CN": "个人 AI 知识馆（极简起步）"
+        "zh-CN": "个人 AI 工作区（极简起步）"
       },
       "description": {
-        "en": "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Base, Tables, and Developer Studio.",
-        "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启 AI 助手、知识馆、多维表与 MCP 开发者工坊，零团队噪音。"
+        "en": "Minimal quiet solo workspace powered by the Rust microkernel with AI Chat, Knowledge Workspace, and Multidimensional Tables.",
+        "zh-CN": "基于 Rust 微核的单人极简静默工作台：开启对话工作台、知识工作区与多维表格，零团队噪音。"
       },
       "builtin_modules": {
         "enable": [
           "chat",
-          "kb",
-          "tables",
-          "devstudio"
+          "workspace",
+          "tables"
         ],
         "disable": [
-          "collab",
-          "channels",
-          "ontology"
+          "bots",
+          "workflows"
         ]
       },
       "plugins": [],
@@ -723,30 +515,22 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "个人全能工作台"
       },
       "description": {
-        "en": "Full solo AI workbench enabling 10 built-in Core Plugins plus the pure-Rust Office Refinery sidecar and Living KB template.",
-        "zh-CN": "面向创作者与独立开发者的全能工作台：开启 10 项内置核心插件，联动纯 Rust Office 文档引擎与活水知识库模板。"
+        "en": "Full solo AI workbench enabling all 7 lean Core Plugins plus built-in MemoryHub, Local Harness, and the Living KB template.",
+        "zh-CN": "面向创作者与独立开发者的全能工作台：开启全部 7 项精简核心插件，搭配内置记忆中枢、本机算力节点与活水知识库模板。"
       },
       "builtin_modules": {
         "enable": [
           "chat",
-          "kb",
+          "bots",
+          "workspace",
           "tables",
-          "calendar",
           "meetings",
-          "projects",
-          "refinery",
-          "gitkb",
           "workflows",
-          "devstudio"
+          "calendar"
         ],
-        "disable": [
-          "collab",
-          "channels"
-        ]
+        "disable": []
       },
-      "plugins": [
-        "ext-office-refinery"
-      ],
+      "plugins": [],
       "templates": [
         "kb-wiki-ops"
       ],
@@ -762,29 +546,22 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
         "zh-CN": "企业团队协作台"
       },
       "description": {
-        "en": "Team-ready enterprise workspace pairing 11 built-in Core Plugins with pure-Rust Office Refinery & Webhook Ingest engines plus Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP or community adapters).",
-        "zh-CN": "开箱即用的企业团队协作底座：内置 11 项核心插件，联动纯 Rust Office 精炼与签名 Webhook 引擎及研发迭代与知识库模板（飞书/企微/邮件可通过 MCP 或社区适配器接入）。"
+        "en": "Team-ready enterprise workspace pairing all 7 lean Core Plugins with Sprint & Wiki templates (connect Feishu/WeCom/Email via MCP, SKILL.md, or community Wire v2 adapters).",
+        "zh-CN": "开箱即用的企业团队协作底座：开启全部 7 项精简核心插件，搭配研发迭代与知识库模板（飞书/企微/邮件可通过标准 MCP、SKILL.md 或社区适配器接入）。"
       },
       "builtin_modules": {
         "enable": [
           "chat",
-          "kb",
+          "bots",
+          "workspace",
           "tables",
-          "calendar",
           "meetings",
-          "projects",
-          "collab",
-          "refinery",
           "workflows",
-          "channels",
-          "devstudio"
+          "calendar"
         ],
         "disable": []
       },
-      "plugins": [
-        "ext-office-refinery",
-        "ext-webhook-ingest"
-      ],
+      "plugins": [],
       "templates": [
         "project-sprint",
         "kb-wiki-ops"
@@ -793,38 +570,30 @@ export const REGISTRY_SNAPSHOT: RegistrySnapshot = {
     },
     {
       "schemaVersion": "fdbase.registry.preset/v1",
-      "id": "enterprise-ontology-fde",
+      "id": "enterprise-fde-suite",
       "version": "1.0.0",
       "mode": "enterprise",
       "name": {
-        "en": "Enterprise Ontology & FDE Base",
-        "zh-CN": "企业数据本体与 FDE 交付底座"
+        "en": "Enterprise FDE Delivery Base",
+        "zh-CN": "企业 FDE 交付底座"
       },
       "description": {
-        "en": "Forward-Deployed Engineering foundation combining Enterprise Ontology, Connectors, pure-Rust Matrix Extractor, Webhook Ingest, CRM Pipeline, and Finance Approval templates.",
-        "zh-CN": "面向企业数据本体与 FDE 现场交付的专业底座：开启本体引擎、连接器与工作流，集成矩阵提取、签名 Webhook、CRM 与财务审批模板。"
+        "en": "Forward-Deployed Engineering foundation combining all 7 lean Core Plugins, HITL Workflows, CRM Pipeline, and Finance Approval templates.",
+        "zh-CN": "面向 FDE 现场交付的专业底座：开启全部 7 项精简核心插件与 HITL 审批工作流，内置 CRM 商机管道与财务审批模板。"
       },
       "builtin_modules": {
         "enable": [
           "chat",
-          "kb",
+          "bots",
+          "workspace",
           "tables",
-          "collab",
-          "refinery",
-          "gitkb",
+          "meetings",
           "workflows",
-          "ontology",
-          "connectors",
-          "channels",
-          "devstudio"
+          "calendar"
         ],
         "disable": []
       },
-      "plugins": [
-        "ext-office-refinery",
-        "ext-matrix-extractor",
-        "ext-webhook-ingest"
-      ],
+      "plugins": [],
       "templates": [
         "crm-pipeline",
         "finance-approval"

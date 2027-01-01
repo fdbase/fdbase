@@ -120,24 +120,24 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
         version: `v${BUILD_SOFTWARE_VERSION}`,
         date: "2026-12-31",
         tag: "Latest",
-        title: `纯 Rust 安全微核、${CORE_PLUGIN_COUNT} 项 Obsidian 式核心插件与 ${TOTAL_PACKAGES} 款精选生态`,
+        title: `纯 Rust 安全微核、${CORE_PLUGIN_COUNT} 项精简 Obsidian 式核心插件与 ${TOTAL_PACKAGES} 款精选生态`,
         summary:
-          `全面切换至单二进制 Rust 微核（Axum + SQLx + Tokio + Wasmtime），内置 ${CORE_PLUGIN_COUNT} 项可独立开关的核心插件，并发布 ${PLUGIN_COUNT} 款纯 Rust Wire v2 边车插件、${TEMPLATE_COUNT} 套零代码模板与 ${THEME_COUNT} 套 OKLCH 主题。`,
+          `聚焦单二进制 Rust 微核（Axum + SQLx + Tokio + Wasmtime），将内置核心插件精简收敛至 ${CORE_PLUGIN_COUNT} 项，搭配内置本地算力节点与 MemoryHub，并发布 ${TEMPLATE_COUNT} 套零代码模板、${THEME_COUNT} 套 OKLCH 主题与纯 Rust fdbase-plugin-sdk。`,
         highlights: [
           {
             scope: "fdbase/fdbase (Rust)",
             detail:
-              `单二进制 Rust 安全微核落地，内置 ${CORE_PLUGIN_COUNT} 项 Obsidian 式核心插件（core.chat 至 core.devstudio），原生支持 POST SSE 流式对话与 ?since=<rev> 事件同步。`,
+              `单二进制 Rust 安全微核落地，收敛至 ${CORE_PLUGIN_COUNT} 项精简 Obsidian 式核心插件（core.chat 至 core.calendar），原生支持 POST SSE 流式对话、内置 ZeroClaw 默认 Agent 与 ?since=<rev> 事件同步。`,
           },
           {
             scope: "fdbase/fdbase (plugins/)",
             detail:
-              `发布 ${TOTAL_PACKAGES} 款 Ed25519 签名精选包：${PLUGIN_COUNT} 款纯 Rust Wire v2 边车（飞书/企微/邮件通道、飞书连接器、Office 解析、矩阵提取、Webhook 接入）+ ${TEMPLATE_COUNT} 套模板 + ${THEME_COUNT} 套 OKLCH 主题。`,
+              `发布 ${TOTAL_PACKAGES} 款 Ed25519 签名精选包（${TEMPLATE_COUNT} 套声明式模板 + ${THEME_COUNT} 套 OKLCH 主题）与纯 Rust Wire v2 fdbase-plugin-sdk 及插件脚手架。`,
           },
           {
             scope: "fdbase/site & CI",
             detail:
-              "官网边缘 Worker 全面移除硬编码版本、动态同步发布清单与 14 款精选生态，并落地物理密钥隔离的 Cloudflare Build/Deploy 流水线。",
+              `官网边缘 Worker 全面移除硬编码版本、动态同步发布清单与 ${TOTAL_PACKAGES} 款精选生态，并落地物理密钥隔离的 Cloudflare Build/Deploy 流水线。`,
           },
         ],
         links: [
@@ -313,24 +313,24 @@ const CHANGELOG_COPY: Record<Locale, ChangelogCopy> = {
         version: `v${BUILD_SOFTWARE_VERSION}`,
         date: "2026-12-31",
         tag: "Latest",
-        title: `Pure-Rust Microkernel, ${CORE_PLUGIN_COUNT} Obsidian-Style Core Plugins & ${TOTAL_PACKAGES} Curated Packages`,
+        title: `Pure-Rust Microkernel, ${CORE_PLUGIN_COUNT} Lean Obsidian-Style Core Plugins & ${TOTAL_PACKAGES} Curated Packages`,
         summary:
-          `Cut over to the single-binary Rust microkernel (Axum + SQLx + Tokio + Wasmtime) with ${CORE_PLUGIN_COUNT} toggleable built-in Core Plugins, ${PLUGIN_COUNT} pure-Rust Wire v2 sidecar plugins, ${TEMPLATE_COUNT} declarative templates, and ${THEME_COUNT} OKLCH themes.`,
+          `Converged on the single-binary Rust microkernel (Axum + SQLx + Tokio + Wasmtime) with ${CORE_PLUGIN_COUNT} lean toggleable built-in Core Plugins, built-in Local Harness and MemoryHub, ${TEMPLATE_COUNT} declarative templates, ${THEME_COUNT} OKLCH themes, and the pure-Rust fdbase-plugin-sdk.`,
         highlights: [
           {
             scope: "fdbase/fdbase (Rust)",
             detail:
-              `Shipped the single-binary Rust security microkernel with ${CORE_PLUGIN_COUNT} Obsidian-style Core Plugins (core.chat through core.devstudio), native POST SSE streaming, and ?since=<rev> event streams.`,
+              `Shipped the single-binary Rust security microkernel with ${CORE_PLUGIN_COUNT} lean Obsidian-style Core Plugins (core.chat through core.calendar), built-in ZeroClaw default agent, native POST SSE streaming, and ?since=<rev> event streams.`,
           },
           {
             scope: "fdbase/fdbase (plugins/)",
             detail:
-              `Published ${TOTAL_PACKAGES} curated Ed25519-signed entries (${PLUGIN_COUNT} pure-Rust Wire v2 sidecars, ${TEMPLATE_COUNT} zero-code templates, ${THEME_COUNT} OKLCH themes).`,
+              `Published ${TOTAL_PACKAGES} curated Ed25519-signed entries (${TEMPLATE_COUNT} zero-code templates, ${THEME_COUNT} OKLCH themes) alongside pure-Rust fdbase-plugin-sdk and the starter-plugin scaffold.`,
           },
           {
             scope: "fdbase/site & CI",
             detail:
-              "Eliminated hardcoded versions in the edge worker, synced the curated Rust registry catalog, and rolled out physically secret-isolated Cloudflare Build/Deploy CI.",
+              "Eliminated hardcoded versions in the edge worker, synced the curated registry catalog, and rolled out physically secret-isolated Cloudflare Build/Deploy CI.",
           },
         ],
         links: [
