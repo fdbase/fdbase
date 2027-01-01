@@ -1,5 +1,19 @@
 import type { DateRangeValue, TableFieldView } from '../../api/types';
-import { isComputedField, resolveStrongFieldType } from './tableFieldsContract';
+import {
+  formatCurrencyValue,
+  formatSystemTimestamp,
+  parseAttachmentList,
+  parseLocationValue,
+  parseProgressPercent,
+  parseRatingConfig,
+} from './tableCellFeishuCodecs';
+import {
+  isComputedField,
+  READ_ONLY_STRONG_TYPES,
+  resolveStrongFieldType,
+} from './tableFieldsContract';
+
+export * from './tableCellFeishuCodecs';
 
 export interface RelationPill {
   id: string;
@@ -104,8 +118,7 @@ export function extractMemberPills(
     if (typeof item === 'string') {
       const id = item.trim();
       if (!id) continue;
-      const label =
-        memberNameMap?.get(id) ?? (id.length > 16 ? `${id.slice(0, 8)}…` : id);
+      const label = memberNameMap?.get(id) ?? (id.length > 16 ? `${id.slice(0, 8)}…` : id);
       pills.push({ id, label });
     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
       const obj = item as Record<string, unknown>;
@@ -129,23 +142,18 @@ export function extractMemberPills(
 export function safeDisplayUnknown(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
   if (typeof raw === 'string') return raw;
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw.toLocaleString('zh-CN') : '';
-  }
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw.toLocaleString('zh-CN') : '';
   if (typeof raw === 'boolean') return raw ? '是' : '否';
-  if (Array.isArray(raw)) {
-    return raw.map((item) => safeDisplayUnknown(item)).filter(Boolean).join(' · ');
-  }
+  if (Array.isArray(raw)) return raw.map((i) => safeDisplayUnknown(i)).filter(Boolean).join(' · ');
   if (typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
     if (typeof obj.start === 'string') {
       const dr = parseDateRangeValue(obj);
       if (dr) return dr.end ? `${dr.start} ~ ${dr.end}` : dr.start;
     }
+    if (typeof obj.address === 'string' && obj.address.trim()) return obj.address.trim();
     for (const k of ['label', 'name', 'display_name', 'title', 'id'] as const) {
-      if (typeof obj[k] === 'string' && (obj[k] as string).trim()) {
-        return (obj[k] as string).trim();
-      }
+      if (typeof obj[k] === 'string' && (obj[k] as string).trim()) return (obj[k] as string).trim();
     }
     try {
       return JSON.stringify(obj);
@@ -161,19 +169,43 @@ export function formatCellDisplay(
   raw: unknown,
   memberNameMap?: ReadonlyMap<string, string>,
 ): string {
-  if (raw === undefined || raw === null || raw === '') return '';
   const strong = resolveStrongFieldType(field);
+  if (strong === 'button') {
+    return typeof field.options_json?.label === 'string' && field.options_json.label.trim()
+      ? field.options_json.label.trim()
+      : '执行';
+  }
+  if (raw === undefined || raw === null || raw === '') return '';
   if (strong === 'boolean') return raw ? '是' : '否';
+  if (strong === 'currency') return formatCurrencyValue(raw, field.options_json);
+  if (strong === 'progress') {
+    const p = parseProgressPercent(raw, field.options_json);
+    return p ? (p.showPercent ? `${p.percent}%` : String(p.value)) : safeDisplayUnknown(raw);
+  }
+  if (strong === 'rating') {
+    const { max } = parseRatingConfig(field.options_json);
+    const n = Math.max(0, Math.min(max, Math.round(Number(raw) || 0)));
+    return `${n} / ${max}`;
+  }
+  if (strong === 'location') {
+    const loc = parseLocationValue(raw);
+    if (!loc) return '';
+    if (loc.address) return loc.address;
+    if (loc.lat != null && loc.lng != null) return `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`;
+    return '';
+  }
+  if (strong === 'attachment') return parseAttachmentList(raw).map((a) => a.name).join(' · ');
   if (strong === 'date_range') {
     const dr = parseDateRangeValue(raw);
     return dr ? (dr.end ? `${dr.start} ~ ${dr.end}` : dr.start) : safeDisplayUnknown(raw);
   }
-  if (strong === 'member') {
+  if (strong === 'member' || strong === 'created_by' || strong === 'updated_by') {
     return extractMemberPills(raw, memberNameMap).map((p) => p.label).join(' · ');
   }
-  if (strong === 'relation') {
+  if (strong === 'relation' || strong === 'bi_relation') {
     return extractRelationPills(raw).map((p) => p.label).join(' · ');
   }
+  if (strong === 'created_time' || strong === 'updated_time') return formatSystemTimestamp(raw);
   return safeDisplayUnknown(raw);
 }
 
@@ -186,41 +218,40 @@ export function coerceCellValue(
   raw: unknown,
 ): CoerceCellResult {
   const strong = resolveStrongFieldType(field);
-  if (strong === 'formula' || strong === 'rollup') {
-    return { ok: true, value: undefined, skip: true };
-  }
+  if (READ_ONLY_STRONG_TYPES.has(strong)) return { ok: true, value: undefined, skip: true };
   if (raw === undefined || raw === null) return { ok: true, value: null };
   if (strong === 'boolean') {
     if (typeof raw === 'boolean') return { ok: true, value: raw };
     const s = String(raw).trim().toLowerCase();
     return { ok: true, value: s === 'true' || s === '1' || s === 'yes' || s === '是' };
   }
-  if (strong === 'number') {
-    if (typeof raw === 'number') {
-      return Number.isFinite(raw)
-        ? { ok: true, value: raw }
-        : { ok: false, error: `「${field.name}」请输入有效数字` };
+  if (strong === 'number' || strong === 'currency' || strong === 'progress' || strong === 'rating') {
+    let n: number;
+    if (typeof raw === 'number') n = raw;
+    else {
+      const s = String(raw).trim().replace(/^[¥$€£,\s]+|[,%\s]+$/g, '');
+      if (!s) return { ok: true, value: null };
+      n = Number(s.replace(/,/g, ''));
     }
-    const s = String(raw).trim();
-    if (!s) return { ok: true, value: null };
-    const n = Number(s);
-    return Number.isFinite(n)
-      ? { ok: true, value: n }
-      : { ok: false, error: `「${field.name}」请输入有效数字` };
+    if (!Number.isFinite(n)) return { ok: false, error: `「${field.name}」请输入有效数字` };
+    if (strong === 'rating') {
+      const { max } = parseRatingConfig(field.options_json);
+      return { ok: true, value: Math.max(0, Math.min(max, Math.round(n))) };
+    }
+    return { ok: true, value: n };
+  }
+  if (strong === 'location') return { ok: true, value: parseLocationValue(raw) };
+  if (strong === 'attachment') {
+    const list = parseAttachmentList(raw);
+    return { ok: true, value: Array.isArray(raw) ? list : list.length > 0 ? list : null };
   }
   if (strong === 'date_range') {
     if (typeof raw === 'string' && !raw.trim()) return { ok: true, value: null };
     const parsed = parseDateRangeValue(raw);
     if (!parsed) return { ok: true, value: null };
-    if (!isValidIsoDate(parsed.start)) {
-      return { ok: false, error: `「${field.name}」开始日期格式需为 YYYY-MM-DD` };
-    }
-    if (parsed.end && !isValidIsoDate(parsed.end)) {
-      return { ok: false, error: `「${field.name}」结束日期格式需为 YYYY-MM-DD` };
-    }
-    if (parsed.end && parsed.end < parsed.start) {
-      return { ok: false, error: `「${field.name}」结束日期不能早于开始日期` };
-    }
+    if (!isValidIsoDate(parsed.start)) return { ok: false, error: `「${field.name}」开始日期格式需为 YYYY-MM-DD` };
+    if (parsed.end && !isValidIsoDate(parsed.end)) return { ok: false, error: `「${field.name}」结束日期格式需为 YYYY-MM-DD` };
+    if (parsed.end && parsed.end < parsed.start) return { ok: false, error: `「${field.name}」结束日期不能早于开始日期` };
     const out: DateRangeValue = { start: parsed.start };
     if (parsed.end) out.end = parsed.end;
     if (parsed.reminder_at) out.reminder_at = parsed.reminder_at;
@@ -235,24 +266,21 @@ export function coerceCellValue(
       : { ok: false, error: `「${field.name}」日期格式需为 YYYY-MM-DD` };
   }
   if (strong === 'multi_select') {
-    if (Array.isArray(raw)) {
-      return { ok: true, value: raw.map((v) => safeDisplayUnknown(v).trim()).filter(Boolean) };
-    }
+    if (Array.isArray(raw)) return { ok: true, value: raw.map((v) => safeDisplayUnknown(v).trim()).filter(Boolean) };
     const s = String(raw).trim();
     return { ok: true, value: s ? s.split(/[,，;|]/).map((i) => i.trim()).filter(Boolean) : [] };
   }
-  if (strong === 'member' || strong === 'relation') {
+  if (strong === 'member' || strong === 'relation' || strong === 'bi_relation') {
     if (typeof raw === 'object' || Array.isArray(raw)) return { ok: true, value: raw };
     const s = String(raw).trim();
     if (!s) return { ok: true, value: null };
     const multiple =
-      strong === 'relation'
+      strong === 'relation' || strong === 'bi_relation'
         ? field.options_json?.multiple !== false
         : Boolean(field.options_json?.multiple);
-    if (multiple && /[,，]/.test(s)) {
-      return { ok: true, value: s.split(/[,，]/).map((i) => i.trim()).filter(Boolean) };
-    }
-    return { ok: true, value: s };
+    return multiple && /[,，]/.test(s)
+      ? { ok: true, value: s.split(/[,，]/).map((i) => i.trim()).filter(Boolean) }
+      : { ok: true, value: s };
   }
   if (typeof raw === 'object') return { ok: true, value: raw };
   const str = String(raw).trim();
@@ -278,12 +306,16 @@ export function buildRecordWritePayload(
 
 export function isSafeExternalHref(
   raw: string,
-  kind: 'url' | 'email',
+  kind: 'url' | 'email' | 'phone',
 ): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (kind === 'email') {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? `mailto:${trimmed}` : null;
+  }
+  if (kind === 'phone') {
+    const cleaned = trimmed.replace(/[\s()-]/g, '');
+    return /^\+?[0-9]{4,20}$/.test(cleaned) ? `tel:${cleaned}` : null;
   }
   return /^https?:\/\//i.test(trimmed) ? trimmed : null;
 }

@@ -1,10 +1,21 @@
 import type { NavSection } from '../shell/NavRail';
 
 const PUBLIC_SHARE_PATH_RE = /^\/share\/([^/]+)$/;
+const PUBLIC_FORM_SHARE_PATH_RE = /^\/share\/([^/]+)\/form$/;
 const SPACE_PATH_RE = /^\/spaces\/([^/]+)(?:\/|$)/;
 
 export function matchRouteSpaceSegment(pathname: string): string | null {
   const match = SPACE_PATH_RE.exec(pathname);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+export function matchPublicFormShareToken(pathname: string): string | null {
+  const match = PUBLIC_FORM_SHARE_PATH_RE.exec(pathname);
   if (!match?.[1]) return null;
   try {
     return decodeURIComponent(match[1]);

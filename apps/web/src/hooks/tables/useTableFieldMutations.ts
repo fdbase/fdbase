@@ -15,7 +15,7 @@ import {
 } from '../../api/endpoints';
 import type {
   FieldId,
-  FieldType,
+  StrongFieldType,
   TableFieldView,
   TableId,
 } from '../../api/types';
@@ -24,6 +24,9 @@ import {
   MIN_COL_WIDTH,
   getFieldChoices,
   mergeFieldOptionsJson,
+  resolveStrongFieldType,
+  toBaseFieldType,
+  type FieldOptionsDraftPatch,
 } from './tableContract';
 import type {
   TableQueryState,
@@ -42,6 +45,50 @@ export interface UseTableFieldMutationsOptions {
   setModal: Dispatch<SetStateAction<TablesModalState>>;
   setCanvasError: (message: string | null) => void;
   refreshTableAndRoster: () => Promise<void>;
+}
+
+function extractOptionsPatchFromField(field: TableFieldView): FieldOptionsDraftPatch {
+  const opts = field.options_json ?? {};
+  const str = (k: string) => (typeof opts[k] === 'string' ? (opts[k] as string) : undefined);
+  const num = (k: string) => (typeof opts[k] === 'number' ? (opts[k] as number) : undefined);
+  const bool = (k: string) => (typeof opts[k] === 'boolean' ? (opts[k] as boolean) : undefined);
+  const sourceFields = Array.isArray(opts.source_fields)
+    ? opts.source_fields.filter((x): x is string => typeof x === 'string')
+    : undefined;
+
+  return {
+    choices: getFieldChoices(field).join(', '),
+    currency_code: str('currency_code'),
+    precision: num('precision'),
+    min: num('min'),
+    max: num('max'),
+    show_percent: bool('show_percent'),
+    icon: str('icon'),
+    format: str('format'),
+    target_table_id: str('target_table_id'),
+    reverse_field_key: str('reverse_field_key'),
+    display_field: str('display_field'),
+    multiple: bool('multiple'),
+    relation_field: str('relation_field'),
+    target_field: str('target_field'),
+    agg: str('agg'),
+    expression: str('expression'),
+    prefix: str('prefix'),
+    suffix: str('suffix'),
+    digits: num('digits'),
+    include_date: bool('include_date'),
+    label: str('label'),
+    color: str('color'),
+    action_type: str('action_type'),
+    workflow_id: str('workflow_id'),
+    webhook_url: str('webhook_url'),
+    url_template: str('url_template'),
+    target_field_key: str('target_field_key'),
+    prompt: str('prompt'),
+    source_fields: sourceFields,
+    auto_run: bool('auto_run'),
+    output_format: str('output_format'),
+  };
 }
 
 export function useTableFieldMutations({
@@ -72,8 +119,22 @@ export function useTableFieldMutations({
       kind: 'field',
       mode: { kind: 'create' },
       name: '',
-      fieldType: 'text',
-      choices: '',
+      strongType: 'text',
+      optionsPatch: {
+        choices: '',
+        currency_code: 'CNY',
+        precision: 2,
+        min: 0,
+        max: 100,
+        show_percent: true,
+        icon: 'star',
+        format: 'code128',
+        digits: 4,
+        include_date: false,
+        action_type: 'open_url',
+        output_format: 'text',
+        agg: 'count',
+      },
       required: false,
       phase: 'idle',
       error: null,
@@ -83,12 +144,13 @@ export function useTableFieldMutations({
   const openEditFieldDialog = useCallback(
     (field: TableFieldView) => {
       setPopover({ kind: 'none' });
+      const strongType = resolveStrongFieldType(field);
       setModal({
         kind: 'field',
         mode: { kind: 'edit', field },
         name: field.name,
-        fieldType: field.field_type,
-        choices: getFieldChoices(field).join(', '),
+        strongType,
+        optionsPatch: extractOptionsPatchFromField(field),
         required: field.required,
         phase: 'idle',
         error: null,
@@ -98,8 +160,26 @@ export function useTableFieldMutations({
   );
 
   const updateFieldDialog = useCallback(
-    (patch: Partial<{ name: string; fieldType: FieldType; choices: string; required: boolean }>) => {
-      setModal((prev) => (prev.kind === 'field' ? { ...prev, ...patch } : prev));
+    (
+      patch: Partial<{
+        name: string;
+        strongType: StrongFieldType;
+        optionsPatch: FieldOptionsDraftPatch;
+        required: boolean;
+      }>,
+    ) => {
+      setModal((prev) => {
+        if (prev.kind !== 'field') return prev;
+        return {
+          ...prev,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.strongType !== undefined ? { strongType: patch.strongType } : {}),
+          ...(patch.required !== undefined ? { required: patch.required } : {}),
+          ...(patch.optionsPatch !== undefined
+            ? { optionsPatch: { ...prev.optionsPatch, ...patch.optionsPatch } }
+            : {}),
+        };
+      });
     },
     [setModal],
   );
@@ -107,20 +187,30 @@ export function useTableFieldMutations({
   const handleSaveFieldSubmit = useCallback(
     async (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      if (!selectedTableId || modal.kind !== 'field' || !modal.name.trim() || modal.phase === 'submitting') {
+      if (
+        !selectedTableId ||
+        modal.kind !== 'field' ||
+        !modal.name.trim() ||
+        modal.phase === 'submitting'
+      ) {
         return;
       }
-      const { mode, name, fieldType, choices, required } = modal;
+      const { mode, name, strongType, optionsPatch, required } = modal;
       setModal((prev) =>
         prev.kind === 'field' ? { ...prev, phase: 'submitting', error: null } : prev,
       );
       try {
         const existingOptions = mode.kind === 'edit' ? mode.field.options_json : undefined;
-        const mergedOptions = mergeFieldOptionsJson(existingOptions, fieldType, choices);
+        const baseFieldType = toBaseFieldType(strongType);
+        const mergedOptions = mergeFieldOptionsJson(
+          existingOptions,
+          strongType,
+          optionsPatch,
+        );
         if (mode.kind === 'create') {
           await createTableField(selectedTableId, {
             name: name.trim(),
-            field_type: fieldType,
+            field_type: baseFieldType,
             required,
             options_json: mergedOptions,
             width_px: 180,
@@ -128,7 +218,7 @@ export function useTableFieldMutations({
         } else {
           await updateTableField(selectedTableId, mode.field.id, {
             name: name.trim(),
-            field_type: fieldType,
+            field_type: baseFieldType,
             required,
             options_json: mergedOptions,
           });

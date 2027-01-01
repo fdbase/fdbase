@@ -56,13 +56,16 @@ export function TableGalleryView({
     () =>
       fields.filter((f) => {
         const strong = resolveStrongFieldType(f);
-        return strong === 'url' || strong === 'text';
+        return strong === 'attachment' || strong === 'url' || strong === 'text';
       }),
     [fields],
   );
 
   const effectiveCoverKey =
-    coverField || fields.find((f) => resolveStrongFieldType(f) === 'url')?.key || '';
+    coverField ||
+    fields.find((f) => resolveStrongFieldType(f) === 'attachment')?.key ||
+    fields.find((f) => resolveStrongFieldType(f) === 'url')?.key ||
+    '';
   const firstTextKey = fields.find((f) => resolveStrongFieldType(f) === 'text')?.key;
   const galleryFields = fields
     .filter((f) => f.key !== firstTextKey && f.key !== effectiveCoverKey)

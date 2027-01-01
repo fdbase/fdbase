@@ -1,25 +1,41 @@
 import type {
+  FormViewConfig,
+  SpaceMemberSummary,
   TableFieldView,
   TableRecordView,
+  TableSummary,
   TableViewKind,
 } from '../../api/types';
 import { TableCalendarView } from './TableCalendarView';
+import { TableFormView } from './TableFormView';
 import { TableGalleryView } from './TableGalleryView';
+import { TableGanttView } from './TableGanttView';
 import { TableKanbanView } from './TableKanbanView';
 import './table-multi-views.css';
 
 export interface TableMultiViewsProps {
   viewKind: Exclude<TableViewKind, 'grid' | 'dashboard'>;
+  table: TableSummary;
+  activeViewId: string | null;
   fields: TableFieldView[];
   records: TableRecordView[];
   loading: boolean;
+  spaceMembers: SpaceMemberSummary[];
   memberNameMap: ReadonlyMap<string, string>;
   groupByField: string;
   onChangeGroupByField: (fieldKey: string) => void;
   dateField: string;
   onChangeDateField: (fieldKey: string) => void;
+  endDateField: string;
+  onChangeEndDateField: (fieldKey: string) => void;
   coverField: string;
   onChangeCoverField: (fieldKey: string) => void;
+  formConfig: FormViewConfig | null;
+  savingViews: boolean;
+  onSaveFormConfig: (next: FormViewConfig) => Promise<boolean>;
+  onRecordCreated: () => Promise<void>;
+  onNotify: (msg: string) => void;
+  onError: (msg: string) => void;
   onOpenRecord: (record: TableRecordView) => void;
   onMoveKanbanCard: (
     record: TableRecordView,
@@ -34,20 +50,49 @@ export interface TableMultiViewsProps {
 
 export function TableMultiViews({
   viewKind,
+  table,
+  activeViewId,
   fields,
   records,
   loading,
+  spaceMembers,
   memberNameMap,
   groupByField,
   onChangeGroupByField,
   dateField,
   onChangeDateField,
+  endDateField,
+  onChangeEndDateField,
   coverField,
   onChangeCoverField,
+  formConfig,
+  savingViews,
+  onSaveFormConfig,
+  onRecordCreated,
+  onNotify,
+  onError,
   onOpenRecord,
   onMoveKanbanCard,
   onQuickAddInColumn,
 }: TableMultiViewsProps) {
+  if (viewKind === 'form') {
+    return (
+      <TableFormView
+        table={table}
+        fields={fields}
+        activeViewId={activeViewId}
+        formConfig={formConfig}
+        savingViews={savingViews}
+        spaceMembers={spaceMembers}
+        memberNameMap={memberNameMap}
+        onSaveFormConfig={onSaveFormConfig}
+        onRecordCreated={onRecordCreated}
+        onNotify={onNotify}
+        onError={onError}
+      />
+    );
+  }
+
   if (loading && records.length === 0) {
     return (
       <div className="tmv-empty" role="status">
@@ -79,6 +124,21 @@ export function TableMultiViews({
         memberNameMap={memberNameMap}
         dateField={dateField}
         onChangeDateField={onChangeDateField}
+        onOpenRecord={onOpenRecord}
+      />
+    );
+  }
+
+  if (viewKind === 'gantt') {
+    return (
+      <TableGanttView
+        fields={fields}
+        records={records}
+        memberNameMap={memberNameMap}
+        dateField={dateField}
+        onChangeDateField={onChangeDateField}
+        endDateField={endDateField}
+        onChangeEndDateField={onChangeEndDateField}
         onOpenRecord={onOpenRecord}
       />
     );

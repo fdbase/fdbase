@@ -1,23 +1,34 @@
-import type { FormEvent } from 'react';
+import { useMemo, type FormEvent } from 'react';
 import { X } from 'lucide-react';
-import type { FieldType } from '../../api/types';
+import type {
+  StrongFieldType,
+  TableFieldView,
+  TableSummary,
+} from '../../api/types';
 import {
+  FIELD_TYPE_GROUP_LABELS,
   FIELD_TYPE_OPTIONS,
-  getStrongFieldLabel,
-  resolveStrongFieldType,
+  READ_ONLY_STRONG_TYPES,
+  toBaseFieldType,
+  type FieldOptionsDraftPatch,
+  type FieldTypeGroupKey,
 } from '../../hooks/tables/tableContract';
 import type { TablesModalState } from '../../hooks/useTables';
 import { guardFormImeEnter } from '../../lib/ime';
-import { Dialog, Select } from '../../primitives';
+import { Dialog } from '../../primitives';
+import { StrongFieldIcon } from './TableFieldWidgets';
+import { TableFieldTypeOptions } from './TableFieldTypeOptions';
 
 export interface TableFieldDialogsProps {
   modal: TablesModalState;
+  orderedFields: readonly TableFieldView[];
+  tables: readonly TableSummary[];
   onCloseModal: () => void;
   onUpdateFieldDialog: (
     patch: Partial<{
       name: string;
-      fieldType: FieldType;
-      choices: string;
+      strongType: StrongFieldType;
+      optionsPatch: FieldOptionsDraftPatch;
       required: boolean;
     }>,
   ) => void;
@@ -26,24 +37,35 @@ export interface TableFieldDialogsProps {
   onDeleteFieldConfirm: () => void;
 }
 
+const GROUP_ORDER: FieldTypeGroupKey[] = [
+  'basic',
+  'numeric',
+  'choice',
+  'people_rel',
+  'advanced',
+  'system',
+];
+
 export function TableFieldDialogs({
   modal,
+  orderedFields,
+  tables,
   onCloseModal,
   onUpdateFieldDialog,
   onSaveFieldSubmit,
   fieldComposingRef,
   onDeleteFieldConfirm,
 }: TableFieldDialogsProps) {
-  const editingFieldStrongType =
-    modal.kind === 'field' && modal.mode.kind === 'edit'
-      ? resolveStrongFieldType(modal.mode.field)
-      : null;
-  const isExtendedStrongField =
-    editingFieldStrongType === 'date_range' ||
-    editingFieldStrongType === 'member' ||
-    editingFieldStrongType === 'relation' ||
-    editingFieldStrongType === 'rollup' ||
-    editingFieldStrongType === 'formula';
+  const groupedTypes = useMemo(() => {
+    return GROUP_ORDER.map((group) => ({
+      group,
+      label: FIELD_TYPE_GROUP_LABELS[group],
+      items: FIELD_TYPE_OPTIONS.filter((opt) => opt.group === group),
+    }));
+  }, []);
+
+  const isReadOnlySelected =
+    modal.kind === 'field' && READ_ONLY_STRONG_TYPES.has(modal.strongType);
 
   return (
     <>
@@ -55,7 +77,7 @@ export function TableFieldDialogs({
       >
         <Dialog.Portal>
           <Dialog.Backdrop className="roster-dialog-backdrop" />
-          <Dialog.Popup className="roster-dialog-popup is-compact">
+          <Dialog.Popup className="roster-dialog-popup tfc-field-dialog-popup">
             <div className="roster-dialog-header">
               <Dialog.Title className="roster-dialog-title">
                 {modal.kind === 'field' && modal.mode.kind === 'edit'
@@ -69,7 +91,7 @@ export function TableFieldDialogs({
 
             {modal.kind === 'field' ? (
               <form onSubmit={onSaveFieldSubmit} onKeyDown={guardFormImeEnter}>
-                <div className="roster-dialog-body">
+                <div className="roster-dialog-body tfc-field-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
                       {modal.error}
@@ -85,7 +107,7 @@ export function TableFieldDialogs({
                       type="text"
                       className="roster-dialog-input"
                       value={modal.name}
-                      placeholder="例如：负责人、金额、状态"
+                      placeholder="例如：负责人、金额、阶段、进度、AI 摘要"
                       onChange={(e) => onUpdateFieldDialog({ name: e.target.value })}
                       onCompositionStart={() => {
                         fieldComposingRef.current = true;
@@ -99,70 +121,79 @@ export function TableFieldDialogs({
                     />
                   </div>
 
-                  {isExtendedStrongField && editingFieldStrongType ? (
-                    <p className="tables-dialog-hint">
-                      高级语义字段类型：{getStrongFieldLabel(editingFieldStrongType)}
-                      。保存时将完整保留现有语义配置与公式/关联元数据。
-                    </p>
-                  ) : (
-                    <div className="roster-dialog-field">
-                      <label htmlFor="tbl-field-type" className="roster-dialog-label">
-                        字段类型
-                      </label>
-                      <Select
-                        id="tbl-field-type"
-                        ariaLabel="字段类型"
-                        value={modal.fieldType}
-                        onChange={(nextType) =>
-                          onUpdateFieldDialog({ fieldType: nextType as FieldType })
-                        }
-                        options={FIELD_TYPE_OPTIONS.map((opt) => ({
-                          value: opt.value,
-                          label: opt.label,
-                        }))}
-                        disabled={modal.phase === 'submitting'}
-                      />
+                  <div className="roster-dialog-field">
+                    <span className="roster-dialog-label">
+                      字段类型（31 种强类型）
+                    </span>
+                    <div
+                      className="tfc-type-picker"
+                      role="radiogroup"
+                      aria-label="选择字段类型"
+                    >
+                      {groupedTypes.map((grp) => (
+                        <div key={grp.group} className="tfc-type-group">
+                          <span className="tfc-type-group-title">{grp.label}</span>
+                          <div className="tfc-type-grid">
+                            {grp.items.map((opt) => {
+                              const active = modal.strongType === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  disabled={modal.phase === 'submitting'}
+                                  className={`tfc-type-item${active ? ' is-active' : ''}`}
+                                  onClick={() =>
+                                    onUpdateFieldDialog({ strongType: opt.value })
+                                  }
+                                >
+                                  <StrongFieldIcon
+                                    field={{
+                                      field_type: toBaseFieldType(opt.value),
+                                      options_json: { semantic_type: opt.value },
+                                    }}
+                                    size={12}
+                                  />
+                                  <span>{opt.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )}
+                  </div>
 
-                  {!isExtendedStrongField &&
-                  (modal.fieldType === 'select' ||
-                    modal.fieldType === 'multi_select') ? (
-                    <div className="roster-dialog-field">
-                      <label htmlFor="tbl-field-choices" className="roster-dialog-label">
-                        选项列表（逗号分隔）
-                      </label>
+                  <TableFieldTypeOptions
+                    strongType={modal.strongType}
+                    optionsPatch={modal.optionsPatch}
+                    existingFields={orderedFields}
+                    tables={tables}
+                    disabled={modal.phase === 'submitting'}
+                    composingRef={fieldComposingRef}
+                    onChangePatch={(optionsPatch) =>
+                      onUpdateFieldDialog({ optionsPatch })
+                    }
+                  />
+
+                  {!isReadOnlySelected ? (
+                    <label className="tables-dialog-checkbox-row">
                       <input
-                        id="tbl-field-choices"
-                        type="text"
-                        className="roster-dialog-input"
-                        value={modal.choices}
-                        placeholder="例如：待办, 进行中, 已完成"
+                        type="checkbox"
+                        checked={modal.required}
                         onChange={(e) =>
-                          onUpdateFieldDialog({ choices: e.target.value })
+                          onUpdateFieldDialog({ required: e.target.checked })
                         }
-                        onCompositionStart={() => {
-                          fieldComposingRef.current = true;
-                        }}
-                        onCompositionEnd={() => {
-                          fieldComposingRef.current = false;
-                        }}
                         disabled={modal.phase === 'submitting'}
                       />
-                    </div>
-                  ) : null}
-
-                  <label className="tables-dialog-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={modal.required}
-                      onChange={(e) =>
-                        onUpdateFieldDialog({ required: e.target.checked })
-                      }
-                      disabled={modal.phase === 'submitting'}
-                    />
-                    <span>设为必填字段</span>
-                  </label>
+                      <span>设为必填字段</span>
+                    </label>
+                  ) : (
+                    <p className="tables-dialog-hint">
+                      该字段由系统计算或触发动作，无需手动填写。
+                    </p>
+                  )}
                 </div>
 
                 <div className="roster-dialog-footer">

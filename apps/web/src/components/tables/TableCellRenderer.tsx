@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Check, ExternalLink, Pencil } from 'lucide-react';
-import type { TableFieldView, TableRecordView } from '../../api/types';
+import type { StrongFieldType, TableFieldView, TableRecordView } from '../../api/types';
 import {
   extractMemberPills,
   extractRelationPills,
@@ -13,6 +13,7 @@ import {
 } from '../../hooks/tables/tableContract';
 import type { EditingCellState, TablesPopoverState } from '../../hooks/useTables';
 import { Popover, Select } from '../../primitives';
+import { TableCellFeishuRenderer } from './TableCellFeishuRenderers';
 
 export interface TableCellRendererProps {
   record: TableRecordView;
@@ -32,8 +33,16 @@ export interface TableCellRendererProps {
   onCommitEdit: (record: TableRecordView, field: TableFieldView) => Promise<void>;
   onSetMultiSelectOpen: (cellKey: string, open: boolean) => void;
   onOpenRecord: (record: TableRecordView) => void;
+  onTriggerButton?: (record: TableRecordView, field: TableFieldView) => Promise<void>;
+  onAiFillCell?: (record: TableRecordView, field: TableFieldView) => Promise<void>;
   onNavigateAfterCommit?: (direction: 'down' | 'right' | 'left') => void;
 }
+
+const FEISHU_EXTENDED_CELL_TYPES = new Set<StrongFieldType>([
+  'formula', 'rollup', 'lookup', 'created_time', 'updated_time', 'created_by', 'updated_by',
+  'auto_number', 'button', 'ai_field', 'currency', 'progress', 'rating', 'phone', 'barcode',
+  'location', 'attachment', 'stage', 'group', 'bi_relation',
+]);
 
 export function TableCellRenderer({
   record,
@@ -49,6 +58,8 @@ export function TableCellRenderer({
   onCommitEdit,
   onSetMultiSelectOpen,
   onOpenRecord,
+  onTriggerButton,
+  onAiFillCell,
   onNavigateAfterCommit,
 }: TableCellRendererProps): ReactNode {
   const raw = record.data[field.key];
@@ -56,26 +67,71 @@ export function TableCellRenderer({
   const isEditing =
     editingCell?.recordId === record.id && editingCell?.fieldKey === field.key;
 
-  // Read-only computed fields (formula / rollup)
-  if (strong === 'formula' || strong === 'rollup') {
-    const formatted = formatCellDisplay(field, raw, memberNameMap);
-    const isErr = formatted.startsWith('#ERR');
+  // Active inline editor (text, number, currency, progress, date, url, email, phone, barcode, group, ai_field)
+  if (isEditing) {
+    const isNumericInput =
+      strong === 'number' || strong === 'currency' || strong === 'progress';
+    const inputType = strong === 'date' ? 'date' : 'text';
     return (
-      <div
-        className={`tables-cell is-computed${isErr ? ' is-error' : ''}`}
-        title={formatted || (strong === 'formula' ? '公式计算字段' : '汇总字段')}
-      >
-        <span className="tables-computed-tag">
-          {strong === 'formula' ? 'fx' : 'Σ'}
-        </span>
-        <span className="tables-cell-text tabular-nums">
-          {formatted || '—'}
-        </span>
+      <div className="tables-cell is-editing">
+        <input
+          type={inputType}
+          inputMode={isNumericInput ? 'decimal' : undefined}
+          className={`tables-cell-input${isNumericInput ? ' is-number' : ''}`}
+          value={editingCell?.value ?? ''}
+          autoFocus
+          onChange={(e) => onUpdateEdit(e.target.value)}
+          onCompositionStart={() => {
+            cellComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            cellComposingRef.current = false;
+          }}
+          onBlur={() => {
+            if (!cellComposingRef.current) {
+              void onCommitEdit(record, field);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (isImeEvent(e, cellComposingRef)) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void onCommitEdit(record, field).then(() => {
+                onNavigateAfterCommit?.('down');
+              });
+            } else if (e.key === 'Tab') {
+              e.preventDefault();
+              const dir = e.shiftKey ? 'left' : 'right';
+              void onCommitEdit(record, field).then(() => {
+                onNavigateAfterCommit?.(dir);
+              });
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              onCancelEdit();
+            }
+          }}
+        />
       </div>
     );
   }
 
-  // W20 date_range pill (opens row page drawer for range editing)
+  // Delegate extended Feishu + computed + system types
+  if (FEISHU_EXTENDED_CELL_TYPES.has(strong)) {
+    return (
+      <TableCellFeishuRenderer
+        record={record}
+        field={field}
+        memberNameMap={memberNameMap}
+        onPatchCell={onPatchCell}
+        onStartEdit={onStartEdit}
+        onOpenRecord={onOpenRecord}
+        onTriggerButton={onTriggerButton}
+        onAiFillCell={onAiFillCell}
+      />
+    );
+  }
+
+  // W20 date_range pill
   if (strong === 'date_range') {
     const dr = parseDateRangeValue(raw);
     const label = dr ? (dr.end ? `${dr.start} ~ ${dr.end}` : dr.start) : '';
@@ -169,7 +225,7 @@ export function TableCellRenderer({
     );
   }
 
-  // Select dropdown (supports canonical options + legacy choices)
+  // Select dropdown
   if (strong === 'select') {
     const options = getSelectOptions(field);
     const current = typeof raw === 'string' ? raw : '';
@@ -197,7 +253,7 @@ export function TableCellRenderer({
     );
   }
 
-  // Multi-select popover (supports canonical options + legacy choices)
+  // Multi-select popover
   if (strong === 'multi_select') {
     const options = getSelectOptions(field);
     const selected = Array.isArray(raw)
@@ -260,60 +316,9 @@ export function TableCellRenderer({
     );
   }
 
-  // Active inline editor (text, number, date, url, email)
-  if (isEditing) {
-    const inputType =
-      strong === 'number'
-        ? 'text'
-        : strong === 'date'
-          ? 'date'
-          : 'text';
-    return (
-      <div className="tables-cell is-editing">
-        <input
-          type={inputType}
-          inputMode={strong === 'number' ? 'decimal' : undefined}
-          className={`tables-cell-input${strong === 'number' ? ' is-number' : ''}`}
-          value={editingCell?.value ?? ''}
-          autoFocus
-          onChange={(e) => onUpdateEdit(e.target.value)}
-          onCompositionStart={() => {
-            cellComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            cellComposingRef.current = false;
-          }}
-          onBlur={() => {
-            if (!cellComposingRef.current) {
-              void onCommitEdit(record, field);
-            }
-          }}
-          onKeyDown={(e) => {
-            if (isImeEvent(e, cellComposingRef)) return;
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void onCommitEdit(record, field).then(() => {
-                onNavigateAfterCommit?.('down');
-              });
-            } else if (e.key === 'Tab') {
-              e.preventDefault();
-              const dir = e.shiftKey ? 'left' : 'right';
-              void onCommitEdit(record, field).then(() => {
-                onNavigateAfterCommit?.(dir);
-              });
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
-              onCancelEdit();
-            }
-          }}
-        />
-      </div>
-    );
-  }
-
   const displayText = formatCellDisplay(field, raw, memberNameMap);
 
-  // URL / Email: clickable link to open + dedicated edit button
+  // URL / Email: clickable link + edit button
   if ((strong === 'url' || strong === 'email') && displayText) {
     const safeHref = isSafeExternalHref(displayText, strong);
     return (

@@ -17,7 +17,7 @@ import type {
   TableSummary,
   TableViewConfig,
 } from '../api/types';
-import { useAppRealtime } from '../state/app-store';
+import { useAppRealtime, useAppSession } from '../state/app-store';
 import {
   EMPTY_UI_FILTER_GROUP,
   FIELD_TYPE_OPTIONS,
@@ -92,6 +92,7 @@ export function useTables({
   onConsumeInitialRecordId,
 }: UseTablesOptions) {
   const { resyncEpoch } = useAppRealtime();
+  const { user } = useAppSession();
   const defaultSpaceId = useMemo<SpaceId>(() => {
     const found = spaces.find((s) => s.is_default) ?? spaces[0];
     return found?.id ?? '';
@@ -130,7 +131,6 @@ export function useTables({
 
   const [queryState, setQueryState] = useState<TableQueryState>(INITIAL_QUERY_STATE);
   const queryComposingRef = useRef(false);
-
   const [editingCell, setEditingCell] = useState<EditingCellState | null>(null);
   const cellComposingRef = useRef(false);
   const [columnWidths, setColumnWidths] = useState<Record<FieldId, number>>({});
@@ -301,6 +301,13 @@ export function useTables({
     onViewsPersisted: handleViewsPersisted,
   });
 
+  const visibleFields = useMemo(() => {
+    if (views.hiddenFields.length === 0) return orderedFields;
+    const hiddenSet = new Set(views.hiddenFields);
+    const filtered = orderedFields.filter((f) => !hiddenSet.has(f.key));
+    return filtered.length > 0 ? filtered : orderedFields;
+  }, [orderedFields, views.hiddenFields]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (!queryComposingRef.current) {
@@ -377,32 +384,26 @@ export function useTables({
     if (!initialRecordId || !selectedTableId || !tableDetail || tableDetail.table.id !== selectedTableId) {
       return;
     }
-    const existing = records.find((r) => r.id === initialRecordId);
-    if (existing) {
+    const openSheet = (rec: TableRecordView) => {
       setModal({
         kind: 'detail_sheet',
-        record: existing,
-        draft: { ...existing.data },
-        bodyMarkdown: existing.body_markdown ?? '',
+        record: rec,
+        draft: { ...rec.data },
+        bodyMarkdown: rec.body_markdown ?? '',
         phase: 'idle',
         error: null,
       });
       onConsumeInitialRecordId?.();
+    };
+    const existing = records.find((r) => r.id === initialRecordId);
+    if (existing) {
+      openSheet(existing);
       return;
     }
     const controller = new AbortController();
     getTableRecord(selectedTableId, initialRecordId, controller.signal)
       .then((rec) => {
-        if (controller.signal.aborted) return;
-        setModal({
-          kind: 'detail_sheet',
-          record: rec,
-          draft: { ...rec.data },
-          bodyMarkdown: rec.body_markdown ?? '',
-          phase: 'idle',
-          error: null,
-        });
-        onConsumeInitialRecordId?.();
+        if (!controller.signal.aborted) openSheet(rec);
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
@@ -499,6 +500,7 @@ export function useTables({
   const totalPages = Math.max(1, Math.ceil(totalRecords / PAGE_SIZE));
 
   return {
+    currentUserId: user?.id ?? null,
     effectiveSpaceId,
     handleSpaceChange: useCallback((spaceId: SpaceId) => {
       setActiveSpaceId(spaceId);
@@ -531,11 +533,14 @@ export function useTables({
     tableDetail,
     loadingDetail: detailPhase === 'loading',
     orderedFields,
+    visibleFields,
     records,
     totalRecords,
     loadingRecords: recordsPhase === 'loading',
     canvasNotice,
     dismissCanvasNotice: useCallback(() => setCanvasNotice(null), []),
+    showCanvasInfo,
+    setCanvasError,
     exportingCsv: exportPhase === 'exporting_csv',
     exportingObsidian: exportPhase === 'exporting_obsidian',
     rowViewMode,
@@ -569,7 +574,7 @@ export function useTables({
         p.sortField !== fieldKey
           ? { ...p, sortField: fieldKey, sortDir: 'asc', pageOffset: 0 }
           : p.sortDir === 'asc'
-            ? { ...p, sortDir: 'desc', pageOffset: 0 }
+            ? { ...p, sortField: fieldKey, sortDir: 'desc', pageOffset: 0 }
             : { ...p, sortField: '', sortDir: 'asc', pageOffset: 0 },
       );
     }, []),
@@ -580,23 +585,15 @@ export function useTables({
     columnWidths,
     resizingFieldId,
     popover,
-    setRosterMenuOpen: useCallback((tableId: TableId, open: boolean) => {
-      setPopover((p) => (open ? { kind: 'roster_menu', tableId } : p.kind === 'roster_menu' && p.tableId === tableId ? { kind: 'none' } : p));
-    }, []),
-    setHeaderMenuOpen: useCallback((fieldId: FieldId, open: boolean) => {
-      setPopover((p) => (open ? { kind: 'header_menu', fieldId } : p.kind === 'header_menu' && p.fieldId === fieldId ? { kind: 'none' } : p));
-    }, []),
-    setMultiSelectPopoverOpen: useCallback((cellKey: string, open: boolean) => {
-      setPopover((p) => (open ? { kind: 'multi_select', cellKey } : p.kind === 'multi_select' && p.cellKey === cellKey ? { kind: 'none' } : p));
-    }, []),
-    setMoreActionsOpen: useCallback((open: boolean) => {
-      setPopover((p) => (open ? { kind: 'more_actions' } : p.kind === 'more_actions' ? { kind: 'none' } : p));
-    }, []),
-    setViewsMenuOpen: useCallback((open: boolean) => {
-      setPopover((p) => (open ? { kind: 'views_menu' } : p.kind === 'views_menu' ? { kind: 'none' } : p));
-    }, []),
+    setRosterMenuOpen: useCallback((tableId: TableId, open: boolean) => setPopover((p) => (open ? { kind: 'roster_menu', tableId } : p.kind === 'roster_menu' && p.tableId === tableId ? { kind: 'none' } : p)), []),
+    setHeaderMenuOpen: useCallback((fieldId: FieldId, open: boolean) => setPopover((p) => (open ? { kind: 'header_menu', fieldId } : p.kind === 'header_menu' && p.fieldId === fieldId ? { kind: 'none' } : p)), []),
+    setMultiSelectPopoverOpen: useCallback((cellKey: string, open: boolean) => setPopover((p) => (open ? { kind: 'multi_select', cellKey } : p.kind === 'multi_select' && p.cellKey === cellKey ? { kind: 'none' } : p)), []),
+    setMoreActionsOpen: useCallback((open: boolean) => setPopover((p) => (open ? { kind: 'more_actions' } : p.kind === 'more_actions' ? { kind: 'none' } : p)), []),
+    setViewsMenuOpen: useCallback((open: boolean) => setPopover((p) => (open ? { kind: 'views_menu' } : p.kind === 'views_menu' ? { kind: 'none' } : p)), []),
+    setColumnsVisibilityOpen: useCallback((open: boolean) => setPopover((p) => (open ? { kind: 'columns_visibility' } : p.kind === 'columns_visibility' ? { kind: 'none' } : p)), []),
     modal,
     closeModal: useCallback(() => setModal({ kind: 'none' }), []),
+    refreshTableAndRoster,
     ...schemaMutations,
     ...recordMutations,
   };

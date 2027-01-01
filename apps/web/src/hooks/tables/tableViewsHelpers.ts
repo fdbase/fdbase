@@ -9,18 +9,24 @@ import type {
 import {
   formatCellDisplay,
   getSelectOptions,
+  isImageAttachment,
   isValidIsoDate,
+  parseAttachmentList,
   parseDateRangeValue,
   resolveStrongFieldType,
   safeDisplayUnknown,
 } from './tableFieldsContract';
 import { TABLE_VIEW_TABS } from './tablePresets';
 
+export * from './tableGanttAndHierarchy';
+
 const VALID_VIEW_KINDS = new Set<TableViewKind>([
   'grid',
   'kanban',
   'calendar',
   'gallery',
+  'gantt',
+  'form',
   'dashboard',
 ]);
 
@@ -77,14 +83,20 @@ export function buildKanbanColumns(
 ): { groupField: TableFieldView | null; columns: KanbanColumn[] } {
   const groupField =
     (groupByFieldKey ? fields.find((f) => f.key === groupByFieldKey) : undefined) ??
-    fields.find((f) => resolveStrongFieldType(f) === 'select') ??
+    fields.find((f) => {
+      const s = resolveStrongFieldType(f);
+      return s === 'select' || s === 'stage';
+    }) ??
     fields.find((f) => resolveStrongFieldType(f) === 'text') ??
     null;
 
   const bucketMap = new Map<string, { color?: string | null; items: TableRecordView[] }>();
-  if (groupField && resolveStrongFieldType(groupField) === 'select') {
-    for (const opt of getSelectOptions(groupField)) {
-      bucketMap.set(opt.label, { color: opt.color, items: [] });
+  if (groupField) {
+    const strong = resolveStrongFieldType(groupField);
+    if (strong === 'select' || strong === 'stage') {
+      for (const opt of getSelectOptions(groupField)) {
+        bucketMap.set(opt.label, { color: opt.color, items: [] });
+      }
     }
   }
 
@@ -95,23 +107,20 @@ export function buildKanbanColumns(
       continue;
     }
     const label = formatCellDisplay(groupField, rec.data[groupField.key]).trim();
-    if (!label) {
-      unassigned.push(rec);
-    } else {
+    if (!label) unassigned.push(rec);
+    else {
       const entry = bucketMap.get(label) ?? { color: null, items: [] };
       entry.items.push(rec);
       bucketMap.set(label, entry);
     }
   }
 
-  const columns: KanbanColumn[] = Array.from(bucketMap.entries()).map(
-    ([label, entry]) => ({
-      key: label,
-      label,
-      color: entry.color,
-      items: entry.items,
-    }),
-  );
+  const columns: KanbanColumn[] = Array.from(bucketMap.entries()).map(([label, entry]) => ({
+    key: label,
+    label,
+    color: entry.color,
+    items: entry.items,
+  }));
 
   if (unassigned.length > 0 || columns.length === 0) {
     columns.push({
@@ -129,11 +138,7 @@ export interface CalendarDayCell {
   dayNumber: number;
   inCurrentMonth: boolean;
   isToday: boolean;
-  items: Array<{
-    record: TableRecordView;
-    isMultiDay: boolean;
-    spanLabel?: string;
-  }>;
+  items: Array<{ record: TableRecordView; isMultiDay: boolean; spanLabel?: string }>;
 }
 
 export interface CalendarMonthGrid {
@@ -146,10 +151,7 @@ export interface CalendarMonthGrid {
 
 function formatUtcIsoDate(year: number, month: number, day: number): string {
   const dt = new Date(Date.UTC(year, month, day));
-  const y = dt.getUTCFullYear();
-  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(dt.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
 function addDaysIso(iso: string, delta: number): string {
@@ -179,8 +181,7 @@ export function buildCalendarMonthGrid(
     `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
   const firstOfMonth = new Date(Date.UTC(year, month, 1));
-  const firstWeekday = (firstOfMonth.getUTCDay() + 6) % 7;
-  const startDayOffset = 1 - firstWeekday;
+  const startDayOffset = 1 - ((firstOfMonth.getUTCDay() + 6) % 7);
 
   const cells: CalendarDayCell[] = [];
   const cellByIso = new Map<string, CalendarDayCell>();
@@ -258,11 +259,20 @@ export function buildCalendarMonthGrid(
   return { year, month, dateField, cells, undated };
 }
 
+/** Extracts a safe cover image URL from either a plain URL string OR an Attachment field array. */
 export function extractCoverUrl(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return /^https?:\/\//i.test(trimmed) || trimmed.startsWith('/') ? trimmed : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    return /^https?:\/\//i.test(trimmed) || (trimmed.startsWith('/') && !trimmed.startsWith('//'))
+      ? trimmed
+      : null;
+  }
+  if (Array.isArray(raw) || (raw && typeof raw === 'object')) {
+    const firstImg = parseAttachmentList(raw).find((a) => isImageAttachment(a));
+    return firstImg ? firstImg.url : null;
+  }
+  return null;
 }
 
 export function buildRecordFdbUri(
@@ -297,38 +307,23 @@ export function parseFdbTableUri(rawUri: string): ParsedFdbTableUri | null {
   if (head !== 'table' && head !== 'tables') return null;
 
   const secondLower = rest[1]?.toLowerCase();
-
-  // Shape 4: Global Search record hit `fdb://<space>/tables/record/<record_id>#<table_id>`
-  if (
-    head === 'tables' &&
-    (secondLower === 'record' || secondLower === 'records')
-  ) {
+  if (head === 'tables' && (secondLower === 'record' || secondLower === 'records')) {
     const recordId = rest[2]?.trim();
     if (!recordId || !fragment) return null;
     return { spaceSegment, tableId: fragment, recordId };
   }
 
-  // Shape 3: Global Search table hit `fdb://<space>/tables/table/<table_id>[/record/<record_id>]`
-  if (head === 'tables' && secondLower === 'table') {
-    rest = rest.slice(1);
-  }
-
+  if (head === 'tables' && secondLower === 'table') rest = rest.slice(1);
   const tableId = rest[1]?.trim();
   if (!tableId) return null;
 
   let recordId: string | undefined;
   if (rest.length >= 4) {
     const subKind = rest[2].toLowerCase();
-    if (subKind === 'record' || subKind === 'records') {
-      recordId = rest[3]?.trim() || undefined;
-    }
+    if (subKind === 'record' || subKind === 'records') recordId = rest[3]?.trim() || undefined;
   } else if (rest.length === 3) {
     const candidate = rest[2].trim();
-    if (
-      candidate &&
-      candidate.toLowerCase() !== 'record' &&
-      candidate.toLowerCase() !== 'records'
-    ) {
+    if (candidate && candidate.toLowerCase() !== 'record' && candidate.toLowerCase() !== 'records') {
       recordId = candidate;
     }
   }
@@ -339,10 +334,7 @@ function formatYamlValue(field: TableFieldView, value: unknown): string {
   if (value === null || value === undefined) return 'null';
   if (typeof value === 'boolean' || typeof value === 'number') return String(value);
   if (Array.isArray(value)) {
-    const items = value
-      .map((v) => safeDisplayUnknown(v))
-      .filter(Boolean)
-      .map((s) => JSON.stringify(s));
+    const items = value.map((v) => safeDisplayUnknown(v)).filter(Boolean).map((s) => JSON.stringify(s));
     return `[${items.join(', ')}]`;
   }
   return JSON.stringify(formatCellDisplay(field, value));

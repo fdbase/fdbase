@@ -11,6 +11,8 @@ import { TablesToolbar } from '../components/tables/TablesToolbar';
 import { PAGE_SIZE, useTables } from '../hooks/useTables';
 import { useAppWorkspace } from '../state/app-store';
 import './tables-view.css';
+import '../components/tables/table-feishu.css';
+import '../components/tables/table-feishu-dashboard.css';
 
 export interface TablesViewProps {
   selectedTableId: TableId | null;
@@ -99,11 +101,21 @@ export function TablesView({
             savedViews={state.savedViews}
             activeViewId={state.activeViewId}
             activeViewKind={state.activeViewKind}
+            hierarchyEnabled={state.hierarchyEnabled}
+            viewLocked={state.viewLocked}
+            viewOwnerUserId={state.viewOwnerUserId}
+            currentUserId={state.currentUserId}
+            hiddenFields={state.hiddenFields}
             savingViews={state.savingViews}
             onSelectSavedView={state.selectSavedView}
             onSelectViewKind={state.selectViewKind}
             onSaveCurrentView={state.saveCurrentView}
             onDeleteSavedView={state.deleteSavedView}
+            onToggleHierarchy={state.toggleHierarchy}
+            onToggleViewLock={state.toggleViewLock}
+            onTogglePersonalView={state.togglePersonalView}
+            onToggleFieldVisibility={state.toggleFieldVisibility}
+            onResetVisibleFields={state.resetVisibleFields}
             queryInput={state.queryInput}
             onQueryInputChange={state.handleQueryInputChange}
             onQueryCompositionStart={state.handleQueryCompositionStart}
@@ -121,6 +133,7 @@ export function TablesView({
             popover={popover}
             onSetMoreActionsOpen={state.setMoreActionsOpen}
             onSetViewsMenuOpen={state.setViewsMenuOpen}
+            onSetColumnsVisibilityOpen={state.setColumnsVisibilityOpen}
             exportingCsv={state.exportingCsv}
             exportingObsidian={state.exportingObsidian}
             onOpenCreateField={state.openCreateFieldDialog}
@@ -162,12 +175,13 @@ export function TablesView({
 
           {state.activeViewKind === 'grid' ? (
             <TableGrid
-              fields={state.orderedFields}
+              fields={state.visibleFields}
               records={state.records}
               loading={state.loadingRecords}
               hasActiveSearchOrFilter={Boolean(
                 state.effectiveQuery || state.activeFilterCount > 0,
               )}
+              hierarchyEnabled={state.hierarchyEnabled}
               pageOffset={state.pageOffset}
               sortField={state.sortField}
               sortDir={state.sortDir}
@@ -191,28 +205,50 @@ export function TablesView({
               onSetMultiSelectOpen={state.setMultiSelectPopoverOpen}
               onOpenRecord={state.openRecordDetailSheet}
               onQuickAddRow={() => state.handleQuickAddRecord()}
+              onAddChildRecord={(parentId) =>
+                state.openCreateRecordDialog(undefined, parentId)
+              }
+              onClearParentRecord={state.handleClearParentRecord}
+              onTriggerButton={state.handleTriggerButton}
+              onAiFillCell={state.handleAiFillCell}
+              onBatchAiFill={state.handleBatchAiFill}
             />
           ) : state.activeViewKind === 'dashboard' ? (
             <TableDashboardView
               tableId={state.tableDetail.table.id}
               fields={state.orderedFields}
+              records={state.records}
               totalRecords={state.totalRecords}
-              groupByField={state.groupByField}
-              onChangeGroupByField={state.setGroupByField}
+              savedViews={state.savedViews}
+              dashboardConfig={state.dashboardConfig}
+              savingViews={state.savingViews}
+              onSaveDashboardConfig={state.saveDashboardConfig}
+              onSelectSavedView={state.selectSavedView}
             />
           ) : (
             <TableMultiViews
               viewKind={state.activeViewKind}
+              table={state.tableDetail.table}
+              activeViewId={state.activeViewId}
               fields={state.orderedFields}
               records={state.records}
               loading={state.loadingRecords}
+              spaceMembers={state.spaceMembers}
               memberNameMap={state.memberNameMap}
               groupByField={state.groupByField}
               onChangeGroupByField={state.setGroupByField}
               dateField={state.dateField}
               onChangeDateField={state.setDateField}
+              endDateField={state.endDateField}
+              onChangeEndDateField={state.setEndDateField}
               coverField={state.coverField}
               onChangeCoverField={state.setCoverField}
+              formConfig={state.formConfig}
+              savingViews={state.savingViews}
+              onSaveFormConfig={state.saveFormConfig}
+              onRecordCreated={state.refreshTableAndRoster}
+              onNotify={state.showCanvasInfo}
+              onError={(msg) => state.setCanvasError(msg)}
               onOpenRecord={state.openRecordDetailSheet}
               onMoveKanbanCard={state.patchCellValue}
               onQuickAddInColumn={(groupField, colValue) => {
@@ -260,6 +296,7 @@ export function TablesView({
         modal={modal}
         spaces={spaces}
         effectiveSpaceId={state.effectiveSpaceId}
+        tables={state.tables}
         orderedFields={state.orderedFields}
         spaceMembers={state.spaceMembers}
         memberNameMap={state.memberNameMap}
@@ -303,6 +340,8 @@ export function TablesView({
           memberNameMap={state.memberNameMap}
           onChangeField={state.updateDetailDraft}
           onChangeBodyMarkdown={state.updateDetailBodyMarkdown}
+          onTriggerButton={state.handleTriggerButton}
+          onAiFillCell={state.handleAiFillCell}
           onSave={(e) => void state.handleSaveDetailSheet(e)}
           onDelete={() => void state.handleDeleteDetailRecord()}
         />
