@@ -1,4 +1,4 @@
-//! Four deterministic audit gates for `core.memory_dreamer` proposals (zero I/O).
+//! Four deterministic audit gates for MemoryHub background dreamer proposals (zero I/O).
 //!
 //! Every proposal emitted by the tool-less dream model MUST pass all four gates before any
 //! persistence or HITL queueing:

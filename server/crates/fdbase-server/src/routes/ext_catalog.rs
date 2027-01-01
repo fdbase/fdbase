@@ -15,11 +15,8 @@ use fdbase_ext::{ManifestV2, WirePluginInfo};
 use fdbase_proto::dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
 use fdbase_proto::dto::mcp::McpTransport;
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
-    CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
-    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_MEMORY_DREAMER, CORE_PLUGIN_ONTOLOGY,
-    CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS,
-    CORE_PLUGIN_WORKSPACE, PluginSummary,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHAT, CORE_PLUGIN_MEETINGS,
+    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE, PluginSummary,
 };
 use fdbase_proto::{AppError, ErrorBody, Role, SpaceId, SpaceRole};
 use serde::{Deserialize, Serialize};
@@ -381,18 +378,19 @@ fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
             vec!["chat_artifact", "context_action"],
             "none",
         ),
-        CORE_PLUGIN_WORKSPACE => (
+        CORE_PLUGIN_BOTS => (
             "G0",
-            vec!["data", "ui"],
-            vec!["workspace_node", "editor_embed", "standalone_page"],
+            vec!["agent", "tools", "ui"],
+            vec!["standalone_page", "inspector", "chat_artifact"],
             "none",
         ),
-        CORE_PLUGIN_KB => (
+        CORE_PLUGIN_WORKSPACE => (
             "G0",
             vec!["data", "memory", "ui"],
             vec![
                 "workspace_node",
                 "editor_embed",
+                "standalone_page",
                 "file_renderer",
                 "context_action",
             ],
@@ -410,47 +408,15 @@ fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
             ],
             "none",
         ),
-        CORE_PLUGIN_REFINERY => (
-            "G1",
-            vec!["data", "tools", "ui"],
-            vec!["file_renderer", "inspector"],
-            "none",
-        ),
-        CORE_PLUGIN_GITKB => ("G1", vec!["data", "memory"], vec!["inspector"], "allowlist"),
+        CORE_PLUGIN_MEETINGS | CORE_PLUGIN_CALENDAR => {
+            ("G0", vec!["data", "tools", "ui"], vec!["inspector"], "none")
+        }
         CORE_PLUGIN_WORKFLOWS => (
             "G1",
             vec!["agent", "tools", "ui"],
             vec!["standalone_page", "inspector"],
             "none",
         ),
-        CORE_PLUGIN_ONTOLOGY => (
-            "G1",
-            vec!["data", "tools", "ui"],
-            vec!["standalone_page", "inspector"],
-            "none",
-        ),
-        CORE_PLUGIN_CONNECTORS | CORE_PLUGIN_CHANNELS => (
-            "G1",
-            vec!["tools", "ui"],
-            vec!["standalone_page"],
-            "allowlist",
-        ),
-        CORE_PLUGIN_CALENDAR | CORE_PLUGIN_MEETINGS | CORE_PLUGIN_PROJECTS | CORE_PLUGIN_COLLAB => {
-            ("G0", vec!["data", "tools", "ui"], vec!["inspector"], "none")
-        }
-        CORE_PLUGIN_DEVSTUDIO => (
-            "G1",
-            vec!["tools", "ui"],
-            vec!["standalone_page", "inspector"],
-            "none",
-        ),
-        CORE_PLUGIN_BOTS => (
-            "G0",
-            vec!["agent", "tools", "ui"],
-            vec!["standalone_page", "inspector", "chat_artifact"],
-            "none",
-        ),
-        CORE_PLUGIN_MEMORY_DREAMER => ("G1", vec!["agent", "memory"], vec!["inspector"], "none"),
         _ => ("G1", vec!["tools"], vec![], "none"),
     };
 

@@ -572,7 +572,7 @@ mod tests {
             "license": "Apache-2.0",
             "grade": "G1",
             "driver": "sidecar",
-            "dependsOn": ["core.workspace", "core.kb", "ext.media-core"],
+            "dependsOn": ["core.workspace", "core.tables", "ext.media-core"],
             "capability_slots": ["data", "ui"],
             "ui_slots": ["workspace_node", "editor_embed"],
             "runtime": {
@@ -584,7 +584,7 @@ mod tests {
         parsed.validate()?;
         assert_eq!(
             parsed.depends_on,
-            vec!["core.workspace", "core.kb", "ext.media-core"]
+            vec!["core.workspace", "core.tables", "ext.media-core"]
         );
         assert_eq!(
             parsed.ui_slots,

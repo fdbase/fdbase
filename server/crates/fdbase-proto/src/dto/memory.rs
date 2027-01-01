@@ -385,6 +385,8 @@ pub struct MemoryProviderConfigView {
     pub hot_token_cap: i32,
     #[serde(default = "default_index_token_cap")]
     pub index_token_cap: i32,
+    #[serde(default)]
+    pub dreamer_enabled: bool,
     pub updated_at: Option<DateTime<Utc>>,
 }
 
@@ -400,6 +402,8 @@ pub struct UpdateMemoryProviderConfigRequest {
     pub hot_token_cap: Option<i32>,
     #[serde(default)]
     pub index_token_cap: Option<i32>,
+    #[serde(default)]
+    pub dreamer_enabled: Option<bool>,
 }
 
 #[cfg(test)]

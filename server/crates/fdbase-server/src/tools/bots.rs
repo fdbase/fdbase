@@ -370,11 +370,14 @@ mod tests {
 
     #[test]
     fn extract_rbac_requirement_reads_args_or_payload_and_validates_pair() {
-        let top = json!({ "required_plugin": "core.projects", "required_capability": "write" });
+        let top = json!({ "required_plugin": "core.tables", "required_capability": "write" });
         assert_eq!(
             extract_rbac_requirement(&top, None).ok(),
-            Some(Some(("core.projects".into(), "write".into())))
+            Some(Some(("core.tables".into(), "write".into())))
         );
-        assert!(extract_rbac_requirement(&json!({ "required_plugin": "core.kb" }), None).is_err());
+        assert!(
+            extract_rbac_requirement(&json!({ "required_plugin": "core.workspace" }), None)
+                .is_err()
+        );
     }
 }

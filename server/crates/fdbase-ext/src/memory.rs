@@ -1005,6 +1005,7 @@ mod tests {
             strategy_skill_slug: Some("distill".to_string()),
             hot_token_cap: None,
             index_token_cap: None,
+            dreamer_enabled: None,
         };
         assert!(matches!(
             validate_provider_config(&invalid),
@@ -1018,6 +1019,7 @@ mod tests {
             strategy_skill_slug: Some(" distill ".to_string()),
             hot_token_cap: Some(1500),
             index_token_cap: Some(900),
+            dreamer_enabled: Some(true),
         };
         let (driver, sid, slug) = validate_provider_config(&valid_mcp)?;
         assert_eq!(driver, MemoryDriverKind::Mcp);
@@ -1030,6 +1032,7 @@ mod tests {
             strategy_skill_slug: None,
             hot_token_cap: None,
             index_token_cap: None,
+            dreamer_enabled: None,
         };
         let (b_driver, b_sid, b_slug) = validate_provider_config(&valid_builtin)?;
         assert_eq!(b_driver, MemoryDriverKind::BuiltinSpace);

@@ -2,7 +2,7 @@
 //! (`e2e_v1_2_adr0005_workspace`).
 //!
 //! Verifies end-to-end:
-//! 1. Core plugin defaults: `core.workspace` enabled (`default_enabled: true`), `core.projects`
+//! 1. Core plugin defaults: exact 7 Core Plugins enabled (`default_enabled: true`), including `core.workspace`.
 //!    disabled by default (`default_enabled: false`) while preserving zero-break opt-in.
 //! 2. `workspace_nodes` CRUD, mixed-type nesting (`page` -> `table` / `file`), partial unique
 //!    index `(space_id, target_uri) WHERE archived_at IS NULL`, `PATCH` double-option null
@@ -22,10 +22,8 @@ use fdbase_proto::dto::auth::{AuthResponse, CreateMemberRequest, LoginRequest, U
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::kb::{CreateDocumentRequest, DocumentDetail};
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_PROJECTS, CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary,
-    UpdatePluginStateRequest,
+    CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary, UpdatePluginStateRequest,
 };
-use fdbase_proto::dto::projects::{CreateProjectRequest, ProjectSummary};
 use fdbase_proto::dto::spaces::{
     CreateSpaceRequest, SpaceMemberSummary, SpaceSummary, UpsertSpaceMemberRequest,
 };
@@ -107,7 +105,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
     )
     .await?;
 
-    // 1. Verify core plugin defaults: core.workspace default_enabled=true, core.projects default_enabled=false.
+    // 1. Verify core plugin defaults: exact 7 Core Plugins with core.workspace default_enabled=true.
     let plugin_list: PluginListResponse = send_json::<(), _>(
         &app,
         Method::GET,
@@ -117,6 +115,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
         StatusCode::OK,
     )
     .await?;
+    assert_eq!(plugin_list.plugins.len(), 7);
 
     let ws_plugin = plugin_list
         .plugins
@@ -125,60 +124,6 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
         .ok_or("missing core.workspace in /api/v1/plugins")?;
     assert!(ws_plugin.default_enabled);
     assert!(ws_plugin.enabled);
-
-    let proj_plugin = plugin_list
-        .plugins
-        .iter()
-        .find(|p| p.id == CORE_PLUGIN_PROJECTS)
-        .ok_or("missing core.projects in /api/v1/plugins")?;
-    assert!(!proj_plugin.default_enabled);
-    assert!(!proj_plugin.enabled);
-
-    // Projects API is fail-closed by default until explicitly enabled.
-    let (proj_off_status, proj_off_body) = send_status::<()>(
-        &app,
-        Method::GET,
-        &format!("/api/v1/projects?space_id={space_a}"),
-        Some(&owner.token),
-        None,
-    )
-    .await?;
-    assert_eq!(proj_off_status, StatusCode::NOT_FOUND);
-    assert!(String::from_utf8_lossy(&proj_off_body).contains("plugin_disabled"));
-
-    // Enabling core.projects makes all existing project APIs immediately functional.
-    let proj_on: PluginSummary = send_json(
-        &app,
-        Method::PATCH,
-        "/api/v1/plugins",
-        Some(&owner.token),
-        Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_PROJECTS.to_string(),
-            space_id: None,
-            enabled: Some(true),
-        }),
-        StatusCode::OK,
-    )
-    .await?;
-    assert!(proj_on.enabled);
-
-    let created_proj: ProjectSummary = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/projects",
-        Some(&owner.token),
-        Some(&CreateProjectRequest {
-            space_id: space_a,
-            key: Some("ADR5".to_string()),
-            name: "Opt-in Projects Check".to_string(),
-            description: None,
-            lead_name: None,
-            color: None,
-        }),
-        StatusCode::CREATED,
-    )
-    .await?;
-    assert_eq!(created_proj.key, "ADR5");
 
     // 2. Subscribe to EventBus to verify monotonic SSE rev events emitted on every write.
     let services = state.require_services()?;
@@ -206,7 +151,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
         Some(&CreateWorkspaceNodeRequest {
             parent_id: None,
             position: Some(100.0),
-            provider_plugin: "core.kb".to_string(),
+            provider_plugin: "core.workspace".to_string(),
             node_kind: "page".to_string(),
             target_uri: page_uri.clone(),
             title_cache: Some("Product Spec".to_string()),
@@ -247,7 +192,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
         Some(&CreateWorkspaceNodeRequest {
             parent_id: None,
             position: None,
-            provider_plugin: "core.kb".to_string(),
+            provider_plugin: "core.workspace".to_string(),
             node_kind: "page".to_string(),
             target_uri: page_uri.clone(),
             title_cache: Some("Duplicate".to_string()),
@@ -290,7 +235,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
         Some(&CreateWorkspaceNodeRequest {
             parent_id: None,
             position: Some(200.0),
-            provider_plugin: "core.kb".to_string(),
+            provider_plugin: "core.workspace".to_string(),
             node_kind: "file".to_string(),
             target_uri: format!("fdb://{space_a}/file/fil-deck"),
             title_cache: Some("Launch Deck.pdf".to_string()),
@@ -462,7 +407,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
             Method::POST,
             format!("/api/v1/spaces/{space_a}/workspace/nodes"),
             Some(json!({
-                "provider_plugin": "core.kb",
+                "provider_plugin": "core.workspace",
                 "node_kind": "page",
                 "target_uri": format!("fdb://{space_a}/page/viewer-blocked")
             })),
@@ -572,7 +517,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
         Some(&CreateWorkspaceNodeRequest {
             parent_id: None,
             position: None,
-            provider_plugin: "core.kb".to_string(),
+            provider_plugin: "core.workspace".to_string(),
             node_kind: "file".to_string(),
             target_uri: format!("fdb://{space_a}/file/fil-deck"),
             title_cache: Some("Launch Deck v2.pdf".to_string()),
@@ -683,7 +628,7 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
         Some(&CreateWorkspaceNodeRequest {
             parent_id: None,
             position: Some(10.0),
-            provider_plugin: "core.kb".to_string(),
+            provider_plugin: "core.workspace".to_string(),
             node_kind: "folder".to_string(),
             target_uri: format!("fdb://{space_id}/folder/root-dir"),
             title_cache: Some("Product".to_string()),
@@ -710,7 +655,7 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
             &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
             Some(&owner.token),
             Some(&json!({
-                "provider_plugin": "core.kb",
+                "provider_plugin": "core.workspace",
                 "node_kind": "page",
                 "target_uri": format!("fdb://{space_id}/page/bad-cover"),
                 "cover_url": bad_cover
@@ -727,7 +672,7 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
             &format!("/api/v1/spaces/{space_id}/workspace/nodes"),
             Some(&owner.token),
             Some(&json!({
-                "provider_plugin": "core.kb",
+                "provider_plugin": "core.workspace",
                 "node_kind": "page",
                 "target_uri": format!("fdb://{space_id}/page/bad-pos"),
                 "cover_position": bad_pos
@@ -765,7 +710,7 @@ async fn e2e_notion_m1_covers_duplicate_and_table_saved_views()
         Some(&CreateWorkspaceNodeRequest {
             parent_id: Some(parent_node.id),
             position: Some(100.0),
-            provider_plugin: "core.kb".to_string(),
+            provider_plugin: "core.workspace".to_string(),
             node_kind: "page".to_string(),
             target_uri: format!("fdb://{space_id}/page/{}", src_doc.id),
             title_cache: Some(src_doc.title.clone()),

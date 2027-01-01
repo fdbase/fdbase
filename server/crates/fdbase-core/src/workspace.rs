@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::memory::MemoryEntryView;
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_GITKB, CORE_PLUGIN_WORKSPACE};
+use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKSPACE;
 use fdbase_proto::dto::workspace::{
     CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
     UpdateWorkspaceNodeRequest, WorkspaceNode, WorkspaceNodeListResponse,
@@ -86,8 +86,8 @@ impl WorkspaceService {
     }
 
     /// Builds read-only virtual memory projection nodes (`memory/MEMORY.md` and
-    /// `memory/topics/<topic_path>.md`) for `space_id` when BOTH `core.workspace` and `core.gitkb`
-    /// are enabled. Silently returns an empty list when either plugin is disabled.
+    /// `memory/topics/<topic_path>.md`) for `space_id` when `core.workspace` is enabled.
+    /// Silently returns an empty list when disabled.
     pub async fn list_virtual_memory_projection_nodes(
         &self,
         org_id: OrgId,
@@ -99,24 +99,17 @@ impl WorkspaceService {
             .plugins
             .is_plugin_enabled(org_id, Some(space_id), CORE_PLUGIN_WORKSPACE)
             .await?;
-        let gitkb_enabled = self
-            .plugins
-            .is_plugin_enabled(org_id, Some(space_id), CORE_PLUGIN_GITKB)
-            .await?;
         Ok(build_virtual_memory_nodes(
             org_id,
             space_id,
-            MemoryProjectionPluginsState {
-                workspace_enabled,
-                gitkb_enabled,
-            },
+            MemoryProjectionPluginsState { workspace_enabled },
             entries,
             base_position,
         ))
     }
 
     /// Lists active workspace nodes and appends read-only virtual memory projection nodes when
-    /// both `core.workspace` and `core.gitkb` are enabled for `space_id`.
+    /// `core.workspace` is enabled for `space_id`.
     pub async fn list_nodes_with_memory_projection(
         &self,
         principal: &Principal,

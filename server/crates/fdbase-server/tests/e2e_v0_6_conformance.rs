@@ -469,83 +469,8 @@ fn valid_fitout_fixture() -> Value {
     })
 }
 
-fn valid_ontology_fixture() -> Value {
-    json!({
-        "object_types": [
-            {
-                "api_name": "customer_account",
-                "display_name": "Customer Account",
-                "osp_policy": {
-                    "allowed_roles": ["owner", "admin", "member"],
-                    "restrict_to_owner_for_roles": ["member"],
-                    "owner_field": "owner_user_id"
-                },
-                "properties": [
-                    {
-                        "key": "company_name",
-                        "name": "Company",
-                        "prop_type": "string",
-                        "required": true,
-                        "psp": null
-                    },
-                    {
-                        "key": "contact_phone",
-                        "name": "Phone",
-                        "prop_type": "string",
-                        "required": false,
-                        "psp": {
-                            "allowed_roles": ["owner", "admin"],
-                            "mask_kind": "partial",
-                            "mask_replacement": "***"
-                        }
-                    },
-                    {
-                        "key": "cost_floor",
-                        "name": "Cost Floor",
-                        "prop_type": "number",
-                        "required": false,
-                        "psp": {
-                            "allowed_roles": ["owner"],
-                            "mask_kind": "redact",
-                            "mask_replacement": "[REDACTED]"
-                        }
-                    }
-                ]
-            },
-            {
-                "api_name": "sales_order",
-                "display_name": "Sales Order",
-                "properties": [
-                    {
-                        "key": "order_no",
-                        "name": "Order No",
-                        "prop_type": "string",
-                        "required": true,
-                        "psp": null
-                    }
-                ]
-            }
-        ],
-        "link_types": [
-            {
-                "api_name": "customer_orders",
-                "source_type": "customer_account",
-                "target_type": "sales_order"
-            }
-        ],
-        "action_types": [
-            {
-                "api_name": "approve_discount",
-                "target_type": "sales_order",
-                "risk_level": "high",
-                "allowed_patch_fields": ["discount_rate", "status"]
-            }
-        ]
-    })
-}
-
 #[tokio::test]
-async fn e2e_v0_6_conformance_all_six_subcommands_green() -> Result<(), Box<dyn std::error::Error>>
+async fn e2e_v0_6_conformance_all_five_subcommands_green() -> Result<(), Box<dyn std::error::Error>>
 {
     let Some(base_database_url) = resolve_test_database_url() else {
         return Ok(());
@@ -590,12 +515,6 @@ async fn e2e_v0_6_conformance_all_six_subcommands_green() -> Result<(), Box<dyn 
     fs::write(
         &fitout_path,
         serde_json::to_vec_pretty(&valid_fitout_fixture())?,
-    )?;
-
-    let ontology_path = work.path().join("valid-ontology.json");
-    fs::write(
-        &ontology_path,
-        serde_json::to_vec_pretty(&valid_ontology_fixture())?,
     )?;
 
     let client = reqwest::Client::builder()
@@ -678,21 +597,7 @@ async fn e2e_v0_6_conformance_all_six_subcommands_green() -> Result<(), Box<dyn 
     .await?;
     assert_conformance_passed("openapi", openapi_status, &openapi_report, &openapi_stderr);
 
-    // 5. `ontology`: OSP + PSP on sensitive fields + governed actions
-    let ontology_str = ontology_path.to_string_lossy().to_string();
-    let (ontology_status, ontology_report, ontology_stderr) = run_conformance_cli(
-        &conformance_bin,
-        &["--json", "ontology", "--path", &ontology_str],
-    )
-    .await?;
-    assert_conformance_passed(
-        "ontology",
-        ontology_status,
-        &ontology_report,
-        &ontology_stderr,
-    );
-
-    // 6. `wire`: real pure-Rust fdbase-echo-sidecar handshake + plugin.health + clean exit
+    // 5. `wire`: real pure-Rust fdbase-echo-sidecar handshake + plugin.health + clean exit
     let sidecar_str = sidecar_bin.to_string_lossy().to_string();
     let (wire_status, wire_report, wire_stderr) = run_conformance_cli(
         &conformance_bin,
@@ -798,66 +703,7 @@ async fn e2e_v0_6_conformance_negative_fixtures_fail_closed()
         "fitout.no_raw_secrets",
     );
 
-    // 3. Bad ontology: dangling link target type + unprotected sensitive cost_floor without PSP
-    let bad_ontology_path = work.path().join("bad-ontology.json");
-    let bad_ontology = json!({
-        "object_types": [
-            {
-                "api_name": "product_sku",
-                "display_name": "Product SKU",
-                "properties": [
-                    {
-                        "key": "cost_floor",
-                        "name": "Cost Floor",
-                        "prop_type": "number",
-                        "required": true,
-                        "psp": null
-                    }
-                ]
-            }
-        ],
-        "link_types": [
-            {
-                "api_name": "sku_supplier",
-                "source_type": "product_sku",
-                "target_type": "missing_supplier"
-            }
-        ],
-        "action_types": [
-            {
-                "api_name": "update_sku",
-                "target_type": "product_sku",
-                "risk_level": "medium",
-                "allowed_patch_fields": ["cost_floor"]
-            }
-        ]
-    });
-    fs::write(
-        &bad_ontology_path,
-        serde_json::to_vec_pretty(&bad_ontology)?,
-    )?;
-    let bad_ontology_str = bad_ontology_path.to_string_lossy().to_string();
-    let (o_status, o_report, _) = run_conformance_cli(
-        &conformance_bin,
-        &["--json", "ontology", "--path", &bad_ontology_str],
-    )
-    .await?;
-    assert_conformance_failed(
-        "ontology",
-        "dangling_link_ontology",
-        o_status,
-        &o_report,
-        "ontology.link_references",
-    );
-    assert_conformance_failed(
-        "ontology",
-        "unprotected_cost_floor_ontology",
-        o_status,
-        &o_report,
-        "ontology.osp_psp_policies",
-    );
-
-    // 4. Bad openapi: broken $ref (#/components/schemas/DoesNotExist)
+    // 3. Bad openapi: broken $ref (#/components/schemas/DoesNotExist)
     let bad_openapi_path = work.path().join("bad-openapi.json");
     let bad_openapi = json!({
         "openapi": "3.1.0",

@@ -8,11 +8,6 @@ use fdbase_ext::{
     WireChannelInboundParams, WireChannelOutboundParams, WireHttpInvokeParams,
     WireHttpInvokeResult, WirePluginInfo,
 };
-use fdbase_mod_channels::{
-    ApprovalActionKind, ApprovalCallbackAction, ApprovalCallbackRequest, ApprovalCallbackResponse,
-    DispatchApprovalNotificationRequest, InboundMessage, InboundWebhookRequest,
-    InboundWebhookResponse, OutboundApprovalCard,
-};
 use fdbase_mod_memory_dreamer::{DreamAction, DreamProposalDraft};
 use fdbase_proto::dto::bots::{
     BotHarnessStatusDto, BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput,
@@ -30,21 +25,12 @@ use fdbase_proto::dto::canvases::{
     TableWidgetSource, UpdateCanvasRequest, WidgetAccent, WidgetAppearance, WidgetDensity,
     WidgetPosition, WidgetPrimitive, WidgetSize, WidgetSurface,
 };
-use fdbase_proto::dto::channels::{
-    ChannelBindingSummary, ChannelImCardCallbackRequest, ChannelImCardCallbackResponse,
-    ChannelImCardSummary, CreateChannelBindingRequest, SendChannelImCardRequest,
-};
 use fdbase_proto::dto::compat::{
     ClientCapabilitiesResponse, ComputeNodeHeartbeatRequest, ComputeNodeHeartbeatResponse,
     MinClientVersion, PairCodeCreateResponse, PairCodeRedeemRequest, PairCodeRedeemResponse,
     ShellBootstrapResponse, WebTicketCreateResponse, WebTicketRedeemRequest,
     WebTicketRedeemResponse,
 };
-use fdbase_proto::dto::connectors::{
-    ConnectorInboundSyncRequest, ConnectorSummary, ConnectorSyncResult, ConnectorSyncRunSummary,
-    ConnectorWritebackRequest, CreateConnectorRequest, UpdateConnectorRequest,
-};
-use fdbase_proto::dto::devstudio::{DevStudioProbeSummary, RunDevStudioProbeRequest};
 use fdbase_proto::dto::events::{AttentionDot, SequencedEvent, SystemEvent};
 use fdbase_proto::dto::ext::{
     GlobalSearchHit, GlobalSearchResponse, ToolDescriptor, ToolExecutionOutput, ToolInvocation,
@@ -71,9 +57,7 @@ use fdbase_proto::dto::skills::{
 };
 use fdbase_proto::dto::updater::{TriggerUpdateRequest, UpdateCheckResponse, UpdateJobSummary};
 use fdbase_proto::{
-    ApplyOverlayPatchRequest, ChannelBindingId, ChannelCardId, ChannelCardStatus,
-    ChannelProviderKind, ConnectorDirection, ConnectorId, ConnectorStatus, ConnectorSyncRunId,
-    ConnectorSyncStatus, DevStudioProbeId, FitoutAssetKind, FitoutInstallId, FitoutInstallStatus,
+    ApplyOverlayPatchRequest, FitoutAssetKind, FitoutInstallId, FitoutInstallStatus,
     FitoutInstallSummary, FitoutManifestSpec, ImportFitoutRequest, OverlayLayerKind,
     OverlayRevisionId, OverlayRevisionSummary, OverlayUpgradeResult,
 };
@@ -140,43 +124,6 @@ use crate::routes::updater::{
     ResolvedWidgetStatus,
     ResolvedWidget,
     ResolveCanvasResponse,
-    // Connectors (core.connectors)
-    ConnectorId,
-    ConnectorSyncRunId,
-    ConnectorStatus,
-    ConnectorDirection,
-    ConnectorSyncStatus,
-    ConnectorSummary,
-    CreateConnectorRequest,
-    UpdateConnectorRequest,
-    ConnectorInboundSyncRequest,
-    ConnectorWritebackRequest,
-    ConnectorSyncRunSummary,
-    ConnectorSyncResult,
-    // Channels (core.channels)
-    ChannelBindingId,
-    ChannelCardId,
-    ChannelProviderKind,
-    ChannelCardStatus,
-    ChannelBindingSummary,
-    CreateChannelBindingRequest,
-    ChannelImCardSummary,
-    SendChannelImCardRequest,
-    ChannelImCardCallbackRequest,
-    ChannelImCardCallbackResponse,
-    ApprovalActionKind,
-    InboundMessage,
-    ApprovalCallbackAction,
-    OutboundApprovalCard,
-    InboundWebhookRequest,
-    InboundWebhookResponse,
-    ApprovalCallbackRequest,
-    ApprovalCallbackResponse,
-    DispatchApprovalNotificationRequest,
-    // DevStudio (core.devstudio)
-    DevStudioProbeId,
-    DevStudioProbeSummary,
-    RunDevStudioProbeRequest,
     // Core Bots (core.bots)
     LocalHarnessKind,
     LocalHarnessBinding,

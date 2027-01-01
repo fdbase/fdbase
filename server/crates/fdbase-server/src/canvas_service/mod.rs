@@ -20,7 +20,6 @@ use fdbase_mod_calendar::CalendarService;
 use fdbase_mod_chat::ChatService;
 use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
-use fdbase_mod_projects::ProjectsService;
 use fdbase_mod_tables::TablesService;
 use fdbase_mod_workflows::WorkflowService;
 use fdbase_platform::db::DbPool;
@@ -48,7 +47,6 @@ pub struct CanvasServiceDeps {
     pub calendar: Arc<CalendarService>,
     pub bots: Arc<BotsService>,
     pub workflows: Arc<WorkflowService>,
-    pub projects: Arc<ProjectsService>,
     pub meetings: Arc<MeetingsService>,
     pub memory: Arc<MemoryHub>,
     pub wire: Arc<WireHub>,
@@ -65,7 +63,6 @@ pub struct CanvasService {
     calendar: Arc<CalendarService>,
     bots: Arc<BotsService>,
     workflows: Arc<WorkflowService>,
-    projects: Arc<ProjectsService>,
     meetings: Arc<MeetingsService>,
     memory: Arc<MemoryHub>,
     wire: Arc<WireHub>,
@@ -89,7 +86,6 @@ impl CanvasService {
             calendar: deps.calendar,
             bots: deps.bots,
             workflows: deps.workflows,
-            projects: deps.projects,
             meetings: deps.meetings,
             memory: deps.memory,
             wire: deps.wire,

@@ -1033,38 +1033,38 @@ mod tests {
     #[test]
     fn rbac_matrix_enforces_roles_capabilities_hitl_and_disabled_bindings() {
         let bindings = vec![
-            sample_binding("core.kb", &["read", "search"], "member", false, true),
-            sample_binding("core.gitkb", &["push", "pull"], "admin", true, true),
-            sample_binding("core.ontology", &["*"], "owner", true, true),
+            sample_binding("core.workspace", &["read", "search"], "member", false, true),
+            sample_binding("core.workflows", &["push", "pull"], "admin", true, true),
+            sample_binding("core.meetings", &["*"], "owner", true, true),
             sample_binding("core.tables", &["read"], "member", false, false),
         ];
 
-        // Member allowed on core.kb:read without HITL
-        let d1 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.kb", "read");
+        // Member allowed on core.workspace:read without HITL
+        let d1 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.workspace", "read");
         assert!(d1.allowed);
         assert!(!d1.hitl_required);
 
-        // Member denied ungranted capability on core.kb:write
-        let d2 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.kb", "write");
+        // Member denied ungranted capability on core.workspace:write
+        let d2 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.workspace", "write");
         assert!(!d2.allowed);
 
-        // Member denied admin-only core.gitkb:push
-        let d3 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.gitkb", "push");
+        // Member denied admin-only core.workflows:push
+        let d3 = evaluate_bot_plugin_access(&bindings, Role::Member, "core.workflows", "push");
         assert!(!d3.allowed);
         assert!(d3.hitl_required);
 
-        // Admin allowed on core.gitkb:push WITH HITL
-        let d4 = evaluate_bot_plugin_access(&bindings, Role::Admin, "core.gitkb", "push");
+        // Admin allowed on core.workflows:push WITH HITL
+        let d4 = evaluate_bot_plugin_access(&bindings, Role::Admin, "core.workflows", "push");
         assert!(d4.allowed);
         assert!(d4.hitl_required);
 
         // Owner allowed on admin & owner plugins (wildcard capability)
-        let d5 = evaluate_bot_plugin_access(&bindings, Role::Owner, "core.ontology", "execute");
+        let d5 = evaluate_bot_plugin_access(&bindings, Role::Owner, "core.meetings", "execute");
         assert!(d5.allowed);
         assert!(d5.hitl_required);
 
-        // Admin denied owner-only core.ontology
-        let d6 = evaluate_bot_plugin_access(&bindings, Role::Admin, "core.ontology", "execute");
+        // Admin denied owner-only core.meetings
+        let d6 = evaluate_bot_plugin_access(&bindings, Role::Admin, "core.meetings", "execute");
         assert!(!d6.allowed);
 
         // Disabled binding always rejected

@@ -27,8 +27,8 @@ use uuid::Uuid;
 
 use crate::bot_tools::{
     BotToolServices, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS, TOOL_NODE_RUN_TASK,
-    TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS,
-    WritePolicyDecision, binding_allows_read, evaluate_write_policy, execute_bot_tool,
+    TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS, WritePolicyDecision,
+    binding_allows_read, evaluate_write_policy, execute_bot_tool,
 };
 use crate::zeroclaw_bridge::{is_forbidden_server_tool, plugin_id_for_bot_tool};
 
@@ -39,7 +39,6 @@ const CANONICAL_BOT_TOOLS: &[&str] = &[
     TOOL_TABLES_LIST,
     TOOL_TABLES_QUERY_ROWS,
     TOOL_TABLES_CREATE_ROW,
-    TOOL_PROJECTS_LIST_TASKS,
     TOOL_NODE_RUN_TASK,
 ];
 

@@ -12,7 +12,7 @@ use fdbase_proto::dto::kb::{
     CreateDocumentRequest, CreateFolderRequest, DocumentDetail, DocumentSummary, FolderSummary,
     KbSearchHit, UpdateDocumentRequest, UpdateFolderRequest,
 };
-use fdbase_proto::dto::plugins::CORE_PLUGIN_KB;
+use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKSPACE;
 use fdbase_proto::{AppError, DocumentId, ErrorBody, FolderId, Principal, SpaceId, SpaceRole};
 use serde::Deserialize;
 use serde_json::json;
@@ -61,7 +61,7 @@ async fn require_kb_space_access(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_WORKSPACE)
         .await?;
     services
         .core
@@ -203,7 +203,7 @@ pub async fn update_folder(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
         .await?;
     let existing = services.kb.get_folder(&principal, id).await?;
     require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
@@ -233,7 +233,7 @@ pub async fn delete_folder(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
         .await?;
     let existing = services.kb.get_folder(&principal, id).await?;
     require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
@@ -279,7 +279,7 @@ pub async fn list_documents(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, query.space_id, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, query.space_id, CORE_PLUGIN_WORKSPACE)
         .await?;
     if let Some(space_id) = query.space_id {
         services
@@ -292,7 +292,11 @@ pub async fn list_documents(
         services
             .core
             .plugins
-            .require_plugin_enabled(principal.org_id, Some(folder.space_id), CORE_PLUGIN_KB)
+            .require_plugin_enabled(
+                principal.org_id,
+                Some(folder.space_id),
+                CORE_PLUGIN_WORKSPACE,
+            )
             .await?;
         services
             .core
@@ -309,7 +313,7 @@ pub async fn list_documents(
         let disabled_spaces = services
             .core
             .plugins
-            .disabled_space_ids(principal.org_id, CORE_PLUGIN_KB)
+            .disabled_space_ids(principal.org_id, CORE_PLUGIN_WORKSPACE)
             .await?;
         if !disabled_spaces.is_empty() {
             docs.retain(|doc| !disabled_spaces.contains(&doc.space_id));
@@ -386,7 +390,7 @@ pub async fn get_document(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
         .await?;
     let doc = services.kb.get_document(&principal, id).await?;
     require_kb_space_access(services, &principal, doc.space_id, SpaceRole::Viewer).await?;
@@ -418,7 +422,7 @@ pub async fn update_document(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
         .await?;
     let existing = services.kb.get_document(&principal, id).await?;
     require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
@@ -458,7 +462,7 @@ pub async fn delete_document(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
         .await?;
     let existing = services.kb.get_document(&principal, id).await?;
     require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Editor).await?;
@@ -515,7 +519,7 @@ pub async fn upload_file(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
         .await?;
 
     let mut space_id: Option<SpaceId> = None;
@@ -577,7 +581,7 @@ pub async fn upload_file(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_WORKSPACE)
         .await?;
     services
         .core
@@ -648,7 +652,7 @@ pub async fn download_document(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_WORKSPACE)
         .await?;
     let existing = services.kb.get_document(&principal, id).await?;
     require_kb_space_access(services, &principal, existing.space_id, SpaceRole::Viewer).await?;
@@ -699,7 +703,7 @@ pub async fn search_kb(
     services
         .core
         .plugins
-        .require_plugin_enabled(principal.org_id, query.space_id, CORE_PLUGIN_KB)
+        .require_plugin_enabled(principal.org_id, query.space_id, CORE_PLUGIN_WORKSPACE)
         .await?;
     if let Some(space_id) = query.space_id {
         services
@@ -713,7 +717,7 @@ pub async fn search_kb(
         services
             .core
             .plugins
-            .disabled_space_ids(principal.org_id, CORE_PLUGIN_KB)
+            .disabled_space_ids(principal.org_id, CORE_PLUGIN_WORKSPACE)
             .await?
     } else {
         std::collections::HashSet::new()

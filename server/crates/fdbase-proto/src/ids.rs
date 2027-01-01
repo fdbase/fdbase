@@ -96,33 +96,6 @@ define_id!(
     MeetingActionItemId,
     "Unique identifier for a meeting action item."
 );
-define_id!(ProjectId, "Unique identifier for a project within a space.");
-define_id!(MilestoneId, "Unique identifier for a project milestone.");
-define_id!(TaskId, "Unique identifier for a project task.");
-define_id!(
-    CollabThreadId,
-    "Unique identifier for an anchored collaboration annotation thread."
-);
-define_id!(
-    CollabCommentId,
-    "Unique identifier for a comment inside a collaboration thread."
-);
-define_id!(
-    RefineryDocumentId,
-    "Unique identifier for an asynchronous document refinery record."
-);
-define_id!(
-    RefineryChunkId,
-    "Unique identifier for an extracted document chunk with layout provenance."
-);
-define_id!(
-    GitKbRepoId,
-    "Unique identifier for a space-bound GitKB repository configuration."
-);
-define_id!(
-    GitKbSyncRunId,
-    "Unique identifier for a GitKB pull/push sync execution record."
-);
 define_id!(
     WorkflowId,
     "Unique identifier for a persisted workflow definition."
@@ -134,50 +107,6 @@ define_id!(
 define_id!(
     WorkflowStepRunId,
     "Unique identifier for a single step execution within a workflow run."
-);
-define_id!(
-    OntologyObjectTypeId,
-    "Unique identifier for an ontology object type definition."
-);
-define_id!(
-    OntologyLinkTypeId,
-    "Unique identifier for an ontology link type definition."
-);
-define_id!(
-    OntologyActionTypeId,
-    "Unique identifier for an ontology kinetic action type definition."
-);
-define_id!(
-    OntologyObjectId,
-    "Unique identifier for an ontology object instance."
-);
-define_id!(
-    OntologyLinkId,
-    "Unique identifier for an ontology link instance."
-);
-define_id!(
-    OntologyActionRunId,
-    "Unique identifier for an ontology kinetic action execution record."
-);
-define_id!(
-    ConnectorId,
-    "Unique identifier for a space-scoped external connector."
-);
-define_id!(
-    ConnectorSyncRunId,
-    "Unique identifier for a connector inbound sync or outbound writeback run."
-);
-define_id!(
-    ChannelBindingId,
-    "Unique identifier for an external IM or webhook channel binding."
-);
-define_id!(
-    ChannelCardId,
-    "Unique identifier for an interactive IM approval card."
-);
-define_id!(
-    DevStudioProbeId,
-    "Unique identifier for a DevStudio diagnostic probe execution."
 );
 define_id!(
     FitoutInstallId,

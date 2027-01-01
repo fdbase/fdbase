@@ -1,7 +1,7 @@
 //! Bot-scoped ReAct tool assembly, RBAC permission gating, L1 HITL approval interception,
 //! and Chinese sentence-level summaries for `core.bots`.
 //!
-//! All cross-module calls (`core.kb`, `core.tables`, `core.projects`, `core.approvals`) live
+//! All cross-module calls (`core.workspace`, `core.tables`, `core.approvals`) live
 //! exclusively here in `fdbase-server` (L1) so `fdbase-mod-bots` maintains strict `no-cross-mod-dep`.
 
 use std::str::FromStr;
@@ -9,15 +9,14 @@ use std::sync::Arc;
 
 use fdbase_core::CoreServices;
 use fdbase_mod_kb::KbService;
-use fdbase_mod_projects::{ListTasksFilter, ProjectsService, TaskSortOrder};
 use fdbase_mod_tables::TablesService;
 use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary};
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_KB, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_TABLES};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::tables::{CreateRecordRequest, QueryRecordsRequest};
 use fdbase_proto::{
-    AppError, ApprovalRiskLevel, DocumentId, Principal, ProjectId, SpaceId, TableId, TaskPriority,
-    TaskStatus, ToolDescriptor, ToolRiskLevel,
+    AppError, ApprovalRiskLevel, DocumentId, Principal, SpaceId, TableId, ToolDescriptor,
+    ToolRiskLevel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,8 +30,6 @@ const DEFAULT_KB_SEARCH_LIMIT: i64 = 10;
 const MAX_KB_SEARCH_LIMIT: i64 = 50;
 const DEFAULT_TABLES_QUERY_LIMIT: i64 = 20;
 const MAX_TABLES_QUERY_LIMIT: i64 = 100;
-const DEFAULT_PROJECTS_LIST_LIMIT: usize = 20;
-const MAX_PROJECTS_LIST_LIMIT: usize = 100;
 
 /// Canonical tool names exposed to bots according to their plugin RBAC bindings.
 pub const TOOL_KB_SEARCH_DOCUMENTS: &str = "kb_search_documents";
@@ -40,14 +37,12 @@ pub const TOOL_KB_READ_DOCUMENT: &str = "kb_read_document";
 pub const TOOL_TABLES_LIST: &str = "tables_list";
 pub const TOOL_TABLES_QUERY_ROWS: &str = "tables_query_rows";
 pub const TOOL_TABLES_CREATE_ROW: &str = "tables_create_row";
-pub const TOOL_PROJECTS_LIST_TASKS: &str = "projects_list_tasks";
 
 /// Lightweight bundle of L3 module service references injected into `GatewayBotReplyExecutor`.
 #[derive(Clone)]
 pub struct BotToolServices {
     pub kb: Arc<KbService>,
     pub tables: Arc<TablesService>,
-    pub projects: Arc<ProjectsService>,
 }
 
 impl std::fmt::Debug for BotToolServices {
@@ -58,16 +53,8 @@ impl std::fmt::Debug for BotToolServices {
 
 impl BotToolServices {
     #[must_use]
-    pub const fn new(
-        kb: Arc<KbService>,
-        tables: Arc<TablesService>,
-        projects: Arc<ProjectsService>,
-    ) -> Self {
-        Self {
-            kb,
-            tables,
-            projects,
-        }
+    pub const fn new(kb: Arc<KbService>, tables: Arc<TablesService>) -> Self {
+        Self { kb, tables }
     }
 }
 
@@ -156,7 +143,7 @@ fn has_plugin_read(allowed_plugins: &[BotPluginBindingDto], plugin_id: &str) -> 
 pub fn build_bot_tool_descriptors(allowed_plugins: &[BotPluginBindingDto]) -> Vec<ToolDescriptor> {
     let mut tools = Vec::new();
 
-    if has_plugin_read(allowed_plugins, CORE_PLUGIN_KB) {
+    if has_plugin_read(allowed_plugins, CORE_PLUGIN_WORKSPACE) {
         tools.push(ToolDescriptor {
             name: TOOL_KB_SEARCH_DOCUMENTS.to_string(),
             module_id: "kb".to_string(),
@@ -234,26 +221,6 @@ pub fn build_bot_tool_descriptors(allowed_plugins: &[BotPluginBindingDto]) -> Ve
         });
     }
 
-    if has_plugin_read(allowed_plugins, CORE_PLUGIN_PROJECTS) {
-        tools.push(ToolDescriptor {
-            name: TOOL_PROJECTS_LIST_TASKS.to_string(),
-            module_id: "projects".to_string(),
-            description: "列出当前空间内的项目任务，可按项目、状态、优先级或关键词筛选。"
-                .to_string(),
-            risk_level: ToolRiskLevel::ReadOnly,
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "project_id": { "type": "string", "format": "uuid", "description": "可选项目 UUID" },
-                    "status": { "type": "string", "enum": ["backlog", "todo", "in_progress", "in_review", "done", "cancelled"] },
-                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
-                    "q": { "type": "string", "description": "可选标题/描述搜索关键词" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "返回任务数量上限（默认 20）" }
-                }
-            }),
-        });
-    }
-
     tools
 }
 
@@ -288,7 +255,6 @@ pub fn running_summary_for_tool(tool_name: &str, args: &Value) -> String {
         TOOL_TABLES_LIST => "正在列出当前空间多维表".to_string(),
         TOOL_TABLES_QUERY_ROWS => "正在查询多维表记录".to_string(),
         TOOL_TABLES_CREATE_ROW => "正在准备向多维表新增记录".to_string(),
-        TOOL_PROJECTS_LIST_TASKS => "正在获取当前空间项目任务列表".to_string(),
         TOOL_NODE_RUN_TASK => {
             let node = args
                 .get("node_slug")
@@ -350,9 +316,6 @@ pub async fn execute_bot_tool(
             )
             .await
         }
-        TOOL_PROJECTS_LIST_TASKS => {
-            exec_projects_list_tasks(services, principal, space_id, allowed_plugins, args).await
-        }
         TOOL_NODE_RUN_TASK => {
             exec_node_run_task_hitl(core, principal, space_id, thread_id, bot, args).await
         }
@@ -382,9 +345,9 @@ async fn exec_kb_search(
     allowed_plugins: &[BotPluginBindingDto],
     args: &Value,
 ) -> Result<BotToolOutcome, AppError> {
-    if !has_plugin_read(allowed_plugins, CORE_PLUGIN_KB) {
+    if !has_plugin_read(allowed_plugins, CORE_PLUGIN_WORKSPACE) {
         return Err(AppError::Forbidden(
-            "bot does not have read permission for core.kb".into(),
+            "bot does not have read permission for core.workspace".into(),
         ));
     }
     let query = args
@@ -439,9 +402,9 @@ async fn exec_kb_read(
     allowed_plugins: &[BotPluginBindingDto],
     args: &Value,
 ) -> Result<BotToolOutcome, AppError> {
-    if !has_plugin_read(allowed_plugins, CORE_PLUGIN_KB) {
+    if !has_plugin_read(allowed_plugins, CORE_PLUGIN_WORKSPACE) {
         return Err(AppError::Forbidden(
-            "bot does not have read permission for core.kb".into(),
+            "bot does not have read permission for core.workspace".into(),
         ));
     }
     let doc_id_raw = args
@@ -708,125 +671,6 @@ async fn exec_tables_create_row(
     })
 }
 
-async fn exec_projects_list_tasks(
-    services: &BotToolServices,
-    principal: &Principal,
-    space_id: SpaceId,
-    allowed_plugins: &[BotPluginBindingDto],
-    args: &Value,
-) -> Result<BotToolOutcome, AppError> {
-    if !has_plugin_read(allowed_plugins, CORE_PLUGIN_PROJECTS) {
-        return Err(AppError::Forbidden(
-            "bot does not have read permission for core.projects".into(),
-        ));
-    }
-
-    let status = parse_optional_enum::<TaskStatus>(args, "status")?;
-    let priority = parse_optional_enum::<TaskPriority>(args, "priority")?;
-    let query = args
-        .get("q")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(DEFAULT_PROJECTS_LIST_LIMIT)
-        .clamp(1, MAX_PROJECTS_LIST_LIMIT);
-
-    let filter = ListTasksFilter {
-        status,
-        priority,
-        milestone_id: None,
-        assignee: None,
-        query,
-        sort: TaskSortOrder::default(),
-    };
-
-    let tasks = match args.get("project_id").and_then(Value::as_str) {
-        Some(raw_id) => {
-            let project_id = ProjectId::from_str(raw_id)
-                .map_err(|err| AppError::BadRequest(format!("invalid project_id: {err}")))?;
-            let project = services.projects.get_project(principal, project_id).await?;
-            if project.space_id != space_id {
-                return Err(AppError::Forbidden(format!(
-                    "project '{project_id}' does not belong to current space"
-                )));
-            }
-            services
-                .projects
-                .list_tasks(principal, project_id, filter)
-                .await?
-                .into_iter()
-                .take(limit)
-                .collect::<Vec<_>>()
-        }
-        None => {
-            let space_projects = services
-                .projects
-                .list_projects(principal, Some(space_id), None)
-                .await?;
-            let mut collected = Vec::new();
-            for proj in space_projects {
-                if collected.len() >= limit {
-                    break;
-                }
-                let mut proj_tasks = services
-                    .projects
-                    .list_tasks(principal, proj.id, filter.clone())
-                    .await?;
-                let remaining = limit - collected.len();
-                proj_tasks.truncate(remaining);
-                collected.extend(proj_tasks);
-            }
-            collected
-        }
-    };
-
-    let items: Vec<Value> = tasks
-        .iter()
-        .map(|t| {
-            json!({
-                "task_id": t.id,
-                "project_id": t.project_id,
-                "sequence_no": t.sequence_no,
-                "title": t.title,
-                "status": t.status,
-                "priority": t.priority,
-                "assignee_name": t.assignee_name,
-                "due_at": t.due_at,
-            })
-        })
-        .collect();
-    let count = items.len();
-
-    Ok(BotToolOutcome {
-        status: "succeeded",
-        summary: format!("已获取空间项目任务，共 {count} 条"),
-        approval_id: None,
-        result_json: json!({
-            "count": count,
-            "tasks": items,
-        }),
-    })
-}
-
-fn parse_optional_enum<T: serde::de::DeserializeOwned>(
-    args: &Value,
-    key: &str,
-) -> Result<Option<T>, AppError> {
-    match args.get(key) {
-        Some(v) if !v.is_null() => {
-            let parsed = serde_json::from_value::<T>(v.clone())
-                .map_err(|err| AppError::BadRequest(format!("invalid '{key}': {err}")))?;
-            Ok(Some(parsed))
-        }
-        _ => Ok(None),
-    }
-}
-
 /// Truncates a Markdown body to `max_chars` characters, appending a Chinese truncation marker.
 #[must_use]
 pub fn truncate_markdown(content: &str, max_chars: usize) -> (String, bool) {
@@ -880,32 +724,23 @@ mod tests {
         // Empty bindings -> no tools exposed.
         assert!(build_bot_tool_descriptors(&[]).is_empty());
 
-        // Read-only core.tables must NOT expose tables_create_row; disabled core.kb excluded.
+        // Read-only core.tables must NOT expose tables_create_row; disabled core.workspace excluded.
         let read_only = vec![
-            binding(CORE_PLUGIN_KB, &["read"], false, false),
+            binding(CORE_PLUGIN_WORKSPACE, &["read"], false, false),
             binding(CORE_PLUGIN_TABLES, &["read"], true, true),
-            binding(CORE_PLUGIN_PROJECTS, &["read"], false, true),
         ];
         let names: Vec<String> = build_bot_tool_descriptors(&read_only)
             .into_iter()
             .map(|t| t.name)
             .collect();
-        assert_eq!(
-            names,
-            vec![
-                TOOL_TABLES_LIST,
-                TOOL_TABLES_QUERY_ROWS,
-                TOOL_PROJECTS_LIST_TASKS
-            ]
-        );
+        assert_eq!(names, vec![TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS]);
         assert!(!names.contains(&TOOL_TABLES_CREATE_ROW.to_string()));
         assert!(!names.contains(&TOOL_KB_SEARCH_DOCUMENTS.to_string()));
 
-        // Full read+write bindings expose all 6 tools (and never any memory tool).
+        // Full read+write bindings expose all 5 tools (and never any memory tool).
         let full = vec![
-            binding(CORE_PLUGIN_KB, &["read"], false, true),
+            binding(CORE_PLUGIN_WORKSPACE, &["read"], false, true),
             binding(CORE_PLUGIN_TABLES, &["read", "write"], true, true),
-            binding(CORE_PLUGIN_PROJECTS, &["*"], false, true),
         ];
         let full_names: Vec<String> = build_bot_tool_descriptors(&full)
             .into_iter()
@@ -919,7 +754,6 @@ mod tests {
                 TOOL_TABLES_LIST,
                 TOOL_TABLES_QUERY_ROWS,
                 TOOL_TABLES_CREATE_ROW,
-                TOOL_PROJECTS_LIST_TASKS,
             ]
         );
         assert!(full_names.iter().all(|n| !n.contains("memory")));
@@ -965,10 +799,6 @@ mod tests {
         assert_eq!(
             running_summary_for_tool(TOOL_TABLES_CREATE_ROW, &json!({})),
             "正在准备向多维表新增记录"
-        );
-        assert_eq!(
-            running_summary_for_tool(TOOL_PROJECTS_LIST_TASKS, &json!({})),
-            "正在获取当前空间项目任务列表"
         );
 
         let (short, trunc_short) = truncate_markdown("短文", 10);

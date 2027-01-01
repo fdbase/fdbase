@@ -511,6 +511,7 @@ pub async fn update_memory_config(
                 "strategy_skill_slug": updated.strategy_skill_slug,
                 "hot_token_cap": updated.hot_token_cap,
                 "index_token_cap": updated.index_token_cap,
+                "dreamer_enabled": updated.dreamer_enabled,
             }),
             None,
         )

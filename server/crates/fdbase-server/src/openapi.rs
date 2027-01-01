@@ -4,7 +4,6 @@
 mod openapi_schemas;
 
 use fdbase_mod_kb::{PageVersionDetail, PageVersionListResponse, PageVersionSummary};
-use fdbase_mod_projects::TaskSortOrder;
 use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest, DecideApprovalRequest};
 use fdbase_proto::dto::audit::AuditLogEntry;
 use fdbase_proto::dto::auth::{
@@ -21,20 +20,10 @@ use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
     SendMessageRequest, TokenUsage, UpdateConversationRequest,
 };
-use fdbase_proto::dto::collab::{
-    CollabAnchor, CollabCommentView, CollabPresenceHeartbeatRequest, CollabPresenceMember,
-    CollabThreadSummary, CreateCollabCommentRequest, CreateCollabThreadRequest,
-    UpdateCollabThreadStatusRequest,
-};
 use fdbase_proto::dto::gateway::{
     CreateProviderRequest, GatewayModelEntry, GatewayModelsResponse, ModelCapabilities,
     ModelUsageBreakdown, ProviderSummary, ProviderTestResponse, UpdateProviderRequest,
     UsageSummary,
-};
-use fdbase_proto::dto::gitkb::{
-    GitKbFileSnapshot, GitKbPullRequest, GitKbPushRequest, GitKbRemoteCheckRequest,
-    GitKbRemoteCheckResponse, GitKbRepoConfigSummary, GitKbSyncResult, GitKbSyncRunSummary,
-    UpsertGitKbRepoRequest,
 };
 use fdbase_proto::dto::kb::{
     CreateDocumentRequest, CreateFolderRequest, DocumentCitation, DocumentDetail, DocumentSummary,
@@ -48,25 +37,7 @@ use fdbase_proto::dto::oidc::{
     CreateOidcProviderRequest, OidcCallbackRequest, OidcProviderSummary, OidcStartRequest,
     OidcStartResponse, PublicOidcProvider,
 };
-use fdbase_proto::dto::ontology::{
-    CreateOntologyActionTypeRequest, CreateOntologyLinkRequest, CreateOntologyLinkTypeRequest,
-    CreateOntologyObjectRequest, CreateOntologyObjectTypeRequest, ExecuteOntologyActionRequest,
-    OntologyActionRunSummary, OntologyActionTypeSummary, OntologyLinkSummary,
-    OntologyLinkTypeSummary, OntologyObjectSummary, OntologyObjectTypeSummary, OntologyOspRule,
-    OntologyPropertySpec, OntologyPspRule, QueryOntologyObjectsRequest,
-    QueryOntologyObjectsResponse, UpdateOntologyObjectRequest, UpdateOntologyObjectTypeRequest,
-};
 use fdbase_proto::dto::plugins::{PluginListResponse, PluginSummary, UpdatePluginStateRequest};
-use fdbase_proto::dto::projects::{
-    BatchTransitionTasksRequest, BatchTransitionTasksResponse, CreateMilestoneRequest,
-    CreateProjectRequest, CreateTaskRequest, MilestoneSummary, ProjectDetail, ProjectSummary,
-    TaskSummary, TransitionTaskRequest, UpdateMilestoneRequest, UpdateProjectRequest,
-    UpdateTaskRequest,
-};
-use fdbase_proto::dto::refinery::{
-    ChunkBbox, RefineryChunkView, RefineryDocumentDetail, RefineryDocumentSummary,
-    RefinerySearchHit, SubmitRefineryTextRequest,
-};
 use fdbase_proto::dto::settings::{SystemSettingsView, UpdateSystemSettingsRequest};
 use fdbase_proto::dto::setup::{SetupInitRequest, SetupInitResponse, SetupStatusResponse};
 use fdbase_proto::dto::shares::{
@@ -98,19 +69,13 @@ use fdbase_proto::dto::workspace::{
 };
 use fdbase_proto::{
     ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus, CalendarEventId,
-    CalendarEventStatus, CalendarId, CollabCommentId, CollabThreadId, CollabThreadStatus,
-    ConversationId, DocumentId, DocumentKind, ErrorBody, FieldId, FieldType, FolderId,
-    GitKbAuthKind, GitKbRepoId, GitKbSyncDirection, GitKbSyncRunId, GitKbSyncStatus,
-    HealthResponse, MeetingActionItemId, MeetingActionPriority, MeetingActionStatus, MeetingId,
-    MeetingStatus, MessageId, MessageRole, MessageStatus, MilestoneId, MilestoneStatus, ModuleMeta,
-    OntologyActionRunId, OntologyActionStatus, OntologyActionTypeId, OntologyLinkId,
-    OntologyLinkTypeId, OntologyObjectId, OntologyObjectTypeId, OntologyPspMaskKind, OrgId,
-    Principal, ProjectId, ProjectStatus, ProviderId, ProviderKind, RecordId, RefineryChunkId,
-    RefineryDocumentId, RefineryJobStatus, RefineryParserKind, Role, SecretId, SecretScopeType,
-    SessionId, SpaceId, SpaceRole, TableId, TaskId, TaskPriority, TaskStatus, UpdateJobId,
-    UpdateJobStatus, UpdateMode, UserId, UserStatus, VersionInfo, WorkflowId, WorkflowRunId,
-    WorkflowRunStatus, WorkflowStepKind, WorkflowStepRunId, WorkflowStepStatus,
-    WorkflowTriggerKind, WorkspaceNodeId,
+    CalendarEventStatus, CalendarId, ConversationId, DocumentId, DocumentKind, ErrorBody, FieldId,
+    FieldType, FolderId, HealthResponse, MeetingActionItemId, MeetingActionPriority,
+    MeetingActionStatus, MeetingId, MeetingStatus, MessageId, MessageRole, MessageStatus,
+    ModuleMeta, OrgId, Principal, ProviderId, ProviderKind, RecordId, Role, SecretId,
+    SecretScopeType, SessionId, SpaceId, SpaceRole, TableId, UpdateJobId, UpdateJobStatus,
+    UpdateMode, UserId, UserStatus, VersionInfo, WorkflowId, WorkflowRunId, WorkflowRunStatus,
+    WorkflowStepKind, WorkflowStepRunId, WorkflowStepStatus, WorkflowTriggerKind, WorkspaceNodeId,
 };
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
@@ -119,7 +84,6 @@ use crate::routes::auth::MeResponse;
 use crate::routes::chat::StopStreamResponse;
 use crate::routes::kb::UploadKbFileRequest;
 use crate::routes::meetings::UploadMeetingAudioRequest;
-use crate::routes::refinery::UploadRefineryFileRequest;
 use crate::routes::workspace::PermanentDeleteWorkspaceNodeResponse;
 use crate::routes::workspace_flow::{
     HomeBentoWidgetProposal, KnowledgeFlowExecutionResult, KnowledgeFlowPlan, KnowledgeFlowStatus,
@@ -127,11 +91,10 @@ use crate::routes::workspace_flow::{
     WorkspaceKnowledgeFlowResponse,
 };
 use crate::routes::{
-    approvals, audit, auth, bot_triggers, bots, calendar, canvases, channels, chat, collab, compat,
-    connectors, devstudio, events, ext, ext_catalog, fitout, gateway, gitkb, kb, local, mcp,
-    meetings, memory, memory_evolution, oidc, ontology, plugins, projects, refinery, settings,
-    setup, shares, skills, spaces, system, tables, tables_aggregate, tables_projection,
-    tables_views, updater, wire, workflows, workspace, workspace_flow,
+    approvals, audit, auth, bot_triggers, bots, calendar, canvases, chat, compat, events, ext,
+    ext_catalog, fitout, gateway, kb, local, mcp, meetings, memory, memory_evolution, oidc,
+    plugins, settings, setup, shares, skills, spaces, system, tables, tables_aggregate,
+    tables_projection, tables_views, updater, wire, workflows, workspace, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -367,41 +330,6 @@ impl Modify for BearerSecurityAddon {
         meetings::create_action_item,
         meetings::update_action_item,
         meetings::delete_action_item,
-        projects::list_projects,
-        projects::create_project,
-        projects::get_project,
-        projects::update_project,
-        projects::delete_project,
-        projects::create_milestone,
-        projects::update_milestone,
-        projects::delete_milestone,
-        projects::list_tasks,
-        projects::create_task,
-        projects::update_task,
-        projects::transition_task,
-        projects::batch_transition_tasks,
-        projects::delete_task,
-        collab::list_threads,
-        collab::create_thread,
-        collab::add_comment,
-        collab::update_thread_status,
-        collab::delete_thread,
-        collab::heartbeat_presence,
-        collab::list_presence,
-        refinery::list_documents,
-        refinery::submit_text,
-        refinery::upload_file,
-        refinery::get_document,
-        refinery::reprocess_document,
-        refinery::delete_document,
-        refinery::search_chunks,
-        gitkb::get_config,
-        gitkb::upsert_config,
-        gitkb::delete_config,
-        gitkb::list_runs,
-        gitkb::check_remote,
-        gitkb::pull,
-        gitkb::push,
         workflows::list_workflows,
         workflows::create_workflow,
         workflows::get_workflow,
@@ -412,46 +340,6 @@ impl Modify for BearerSecurityAddon {
         workflows::list_runs,
         workflows::get_run_detail,
         workflows::resume_run,
-        ontology::list_object_types,
-        ontology::create_object_type,
-        ontology::get_object_type,
-        ontology::update_object_type,
-        ontology::delete_object_type,
-        ontology::list_link_types,
-        ontology::create_link_type,
-        ontology::delete_link_type,
-        ontology::list_action_types,
-        ontology::create_action_type,
-        ontology::delete_action_type,
-        ontology::execute_action,
-        ontology::query_objects,
-        ontology::create_object,
-        ontology::get_object,
-        ontology::update_object,
-        ontology::delete_object,
-        ontology::list_links,
-        ontology::create_link,
-        ontology::delete_link,
-        ontology::list_action_runs,
-        connectors::list_connectors,
-        connectors::create_connector,
-        connectors::get_connector,
-        connectors::update_connector,
-        connectors::delete_connector,
-        connectors::list_runs,
-        connectors::process_inbound,
-        connectors::request_writeback,
-        channels::list_bindings,
-        channels::create_binding,
-        channels::delete_binding,
-        channels::list_cards,
-        channels::issue_card,
-        channels::handle_card_callback,
-        channels::inbound_webhook,
-        channels::approval_callback,
-        channels::dispatch_approval_notification,
-        devstudio::list_probes,
-        devstudio::run_probe,
         fitout::list_installs,
         fitout::get_install,
         fitout::list_revisions,
@@ -516,26 +404,6 @@ impl Modify for BearerSecurityAddon {
         MeetingStatus,
         MeetingActionPriority,
         MeetingActionStatus,
-        ProjectId,
-        MilestoneId,
-        TaskId,
-        ProjectStatus,
-        MilestoneStatus,
-        TaskStatus,
-        TaskPriority,
-        TaskSortOrder,
-        CollabThreadId,
-        CollabCommentId,
-        CollabThreadStatus,
-        RefineryDocumentId,
-        RefineryChunkId,
-        RefineryJobStatus,
-        RefineryParserKind,
-        GitKbRepoId,
-        GitKbSyncRunId,
-        GitKbAuthKind,
-        GitKbSyncDirection,
-        GitKbSyncStatus,
         WorkflowId,
         WorkflowRunId,
         WorkflowStepRunId,
@@ -543,14 +411,6 @@ impl Modify for BearerSecurityAddon {
         WorkflowStepKind,
         WorkflowRunStatus,
         WorkflowStepStatus,
-        OntologyObjectTypeId,
-        OntologyLinkTypeId,
-        OntologyActionTypeId,
-        OntologyObjectId,
-        OntologyLinkId,
-        OntologyActionRunId,
-        OntologyPspMaskKind,
-        OntologyActionStatus,
         Role,
         SpaceRole,
         UserStatus,
@@ -713,47 +573,6 @@ impl Modify for BearerSecurityAddon {
         CreateMeetingActionItemRequest,
         UpdateMeetingActionItemRequest,
         UploadMeetingAudioRequest,
-        // Projects, Milestones & Tasks
-        ProjectSummary,
-        ProjectDetail,
-        CreateProjectRequest,
-        UpdateProjectRequest,
-        MilestoneSummary,
-        CreateMilestoneRequest,
-        UpdateMilestoneRequest,
-        TaskSummary,
-        CreateTaskRequest,
-        UpdateTaskRequest,
-        TransitionTaskRequest,
-        BatchTransitionTasksRequest,
-        BatchTransitionTasksResponse,
-        // Collaboration
-        CollabAnchor,
-        CollabCommentView,
-        CollabThreadSummary,
-        CreateCollabThreadRequest,
-        CreateCollabCommentRequest,
-        UpdateCollabThreadStatusRequest,
-        CollabPresenceHeartbeatRequest,
-        CollabPresenceMember,
-        // Document Refinery
-        ChunkBbox,
-        RefineryDocumentSummary,
-        RefineryChunkView,
-        RefineryDocumentDetail,
-        SubmitRefineryTextRequest,
-        RefinerySearchHit,
-        UploadRefineryFileRequest,
-        // Git Knowledge Base (core.gitkb)
-        GitKbRepoConfigSummary,
-        UpsertGitKbRepoRequest,
-        GitKbSyncRunSummary,
-        GitKbPullRequest,
-        GitKbPushRequest,
-        GitKbRemoteCheckRequest,
-        GitKbRemoteCheckResponse,
-        GitKbSyncResult,
-        GitKbFileSnapshot,
         // Durable Workflows Engine (core.workflows)
         WorkflowStepSpec,
         WorkflowDefinitionSummary,
@@ -764,26 +583,6 @@ impl Modify for BearerSecurityAddon {
         WorkflowStepRunSummary,
         WorkflowRunDetail,
         ResumeWorkflowRequest,
-        // Enterprise Ontology & OSP/PSP Governance (core.ontology)
-        OntologyPropertySpec,
-        OntologyOspRule,
-        OntologyPspRule,
-        OntologyObjectTypeSummary,
-        CreateOntologyObjectTypeRequest,
-        UpdateOntologyObjectTypeRequest,
-        OntologyLinkTypeSummary,
-        CreateOntologyLinkTypeRequest,
-        OntologyActionTypeSummary,
-        CreateOntologyActionTypeRequest,
-        OntologyObjectSummary,
-        CreateOntologyObjectRequest,
-        UpdateOntologyObjectRequest,
-        QueryOntologyObjectsRequest,
-        QueryOntologyObjectsResponse,
-        OntologyLinkSummary,
-        CreateOntologyLinkRequest,
-        ExecuteOntologyActionRequest,
-        OntologyActionRunSummary,
     ))
 )]
 pub struct ApiDoc;

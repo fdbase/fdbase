@@ -114,7 +114,7 @@ pub struct TelemetryEventInput {
     pub metadata: Value,
 }
 
-/// PostgreSQL 17 repository for `core.memory_dreamer`.
+/// PostgreSQL 17 repository for MemoryHub background dreamer.
 #[derive(Debug, Clone)]
 pub struct MemoryDreamerRepo {
     pool: PgPool,

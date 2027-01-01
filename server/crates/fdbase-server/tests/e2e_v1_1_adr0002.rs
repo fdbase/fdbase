@@ -26,7 +26,7 @@ use fdbase_proto::dto::memory::{
     MemoryProviderConfigView, MemoryRecallRequest, MemoryRecallResponse, MemoryUpdateRequest,
     UpdateMemoryProviderConfigRequest,
 };
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_KB, CORE_PLUGIN_TABLES};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::spaces::{
     CreateSpaceRequest, SpaceMemberSummary, SpaceSummary, UpsertSpaceMemberRequest,
 };
@@ -676,6 +676,7 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
             strategy_skill_slug: None,
             hot_token_cap: None,
             index_token_cap: None,
+            dreamer_enabled: None,
         }),
     )
     .await?;
@@ -697,6 +698,7 @@ async fn e2e_adr0002_memory_hub_space_rbac_provenance_and_forget_lifecycle()
             strategy_skill_slug: Some("memory-weekly-distill".to_string()),
             hot_token_cap: None,
             index_token_cap: None,
+            dreamer_enabled: None,
         }),
         StatusCode::OK,
     )
@@ -768,7 +770,7 @@ async fn e2e_adr0002_unified_extension_catalog_enforces_g3_admin_visibility()
         "owner must receive admin_visible_g3_included == true"
     );
 
-    for core_id in [CORE_PLUGIN_CHAT, CORE_PLUGIN_KB, CORE_PLUGIN_TABLES] {
+    for core_id in [CORE_PLUGIN_CHAT, CORE_PLUGIN_WORKSPACE, CORE_PLUGIN_TABLES] {
         let entry = owner_catalog
             .items
             .iter()

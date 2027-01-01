@@ -1,21 +1,24 @@
 //! Read-only virtual Workspace tree node builder for Space memory projection (M4 / ADR-0006).
 //!
-//! When both `core.workspace` and `core.gitkb` are enabled for a Space, renders read-only virtual
-//! tree nodes for `memory/MEMORY.md` (hot tier) and `memory/topics/<topic_path>.md` (cold tier).
-//! When either plugin is disabled, silently returns zero nodes (zero ghost `memory/` directories).
+//! When `core.workspace` is enabled for a Space, renders read-only virtual tree nodes for
+//! `memory/MEMORY.md` (hot tier) and `memory/topics/<topic_path>.md` (cold tier).
+//! When disabled, silently returns zero nodes (zero ghost `memory/` directories).
 
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use fdbase_proto::dto::memory::{MemoryEntryView, MemoryTier};
-use fdbase_proto::dto::plugins::CORE_PLUGIN_GITKB;
+use fdbase_proto::dto::memory::{
+    MemoryAuthorKind, MemoryEntryView, MemoryTier, MemoryUpdateRequest,
+};
+use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKSPACE;
 use fdbase_proto::dto::workspace::WorkspaceNode;
-use fdbase_proto::{OrgId, SpaceId, WorkspaceNodeId};
+use fdbase_proto::{AppError, OrgId, SpaceId, WorkspaceNodeId};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Provider plugin identifier stamped on virtual memory projection nodes.
-pub const MEMORY_PROJECTION_PROVIDER_PLUGIN: &str = CORE_PLUGIN_GITKB;
+pub const MEMORY_PROJECTION_PROVIDER_PLUGIN: &str = CORE_PLUGIN_WORKSPACE;
 /// Virtual read-only folder node kind for `memory/` and `memory/topics/`.
 pub const MEMORY_PROJECTION_FOLDER_KIND: &str = "memory_projection_folder";
 /// Virtual read-only file node kind for `memory/MEMORY.md` and `memory/topics/<topic_path>.md`.
@@ -29,19 +32,214 @@ pub const MEMORY_PROJECTION_TOPICS_PATH: &str = "memory/topics";
 
 const MAX_TOPIC_PATH_BYTES: usize = 256;
 const POSITION_STEP: f64 = 1000.0;
+const TOPICS_SECTION_HEADER: &str = "## Topics";
+const FOOTNOTE_PREFIX: &str = "[^source]: ";
+
+/// Controlled external writeback payload applied through `MemoryHub` CAS (`expected_rev`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectionWritebackRequest {
+    pub entry_id: Uuid,
+    pub expected_rev: i64,
+    pub content: String,
+    pub topic_path: String,
+}
+
+impl ProjectionWritebackRequest {
+    /// Parses a modified Markdown projection with YAML frontmatter directly into a validated
+    /// [`ProjectionWritebackRequest`] ready for `MemoryHub` CAS execution.
+    pub fn from_projected_markdown(raw: &str) -> Result<Self, AppError> {
+        let normalized = raw.replace("\r\n", "\n");
+        let after_open = normalized.strip_prefix("---\n").ok_or_else(|| {
+            AppError::BadRequest(
+                "projected memory markdown must start with YAML frontmatter '---'".into(),
+            )
+        })?;
+        let (frontmatter_block, body_block) = if let Some(pos) = after_open.find("\n---\n") {
+            (&after_open[..pos], &after_open[pos + 5..])
+        } else if let Some(fm) = after_open.strip_suffix("\n---") {
+            (fm, "")
+        } else {
+            return Err(AppError::BadRequest(
+                "projected memory markdown is missing closing YAML frontmatter delimiter '---'"
+                    .into(),
+            ));
+        };
+
+        let mut fields: HashMap<String, String> = HashMap::new();
+        for line in frontmatter_block.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((key, val)) = trimmed.split_once(':') else {
+                return Err(AppError::BadRequest(format!(
+                    "invalid YAML frontmatter line: '{trimmed}'"
+                )));
+            };
+            let val_clean = parse_yaml_scalar(val.trim())?;
+            fields.insert(key.trim().to_string(), val_clean);
+        }
+
+        let id_raw = fields
+            .get("id")
+            .or_else(|| fields.get("fdbase_id"))
+            .cloned()
+            .ok_or_else(|| {
+                AppError::BadRequest("missing required frontmatter field 'id'".into())
+            })?;
+        let entry_id = Uuid::parse_str(&id_raw).map_err(|err| {
+            AppError::BadRequest(format!("invalid frontmatter id '{id_raw}': {err}"))
+        })?;
+
+        if let Some(tier_raw) = fields.get("tier") {
+            let _ = MemoryTier::parse(tier_raw)?;
+        }
+        if let Some(author_raw) = fields.get("author_kind") {
+            let _ = MemoryAuthorKind::parse(author_raw)?;
+        }
+
+        let topic_path = fields.get("topic_path").cloned().unwrap_or_default();
+        if !topic_path.is_empty() && !is_valid_projection_topic_path(&topic_path) {
+            return Err(AppError::BadRequest(format!(
+                "invalid memory topic_path '{topic_path}'"
+            )));
+        }
+
+        let rev_raw = fields.get("version_rev").cloned().ok_or_else(|| {
+            AppError::BadRequest("missing required frontmatter field 'version_rev'".into())
+        })?;
+        let expected_rev = rev_raw.parse::<i64>().map_err(|err| {
+            AppError::BadRequest(format!(
+                "invalid frontmatter version_rev '{rev_raw}': {err}"
+            ))
+        })?;
+
+        let body = body_block.strip_prefix('\n').unwrap_or(body_block);
+        let body_without_footnote = strip_source_footnote(body);
+        let content = strip_topics_section(body_without_footnote)?;
+
+        let req = Self {
+            entry_id,
+            expected_rev,
+            content,
+            topic_path,
+        };
+        req.validate()?;
+        Ok(req)
+    }
+
+    /// Validates writeback invariants (`expected_rev >= 1`, non-empty `content`, and safe `topic_path`).
+    pub fn validate(&self) -> Result<(), AppError> {
+        if self.expected_rev < 1 {
+            return Err(AppError::BadRequest(format!(
+                "writeback expected_rev must be >= 1, got {}",
+                self.expected_rev
+            )));
+        }
+        if self.content.trim().is_empty() {
+            return Err(AppError::BadRequest(
+                "writeback content must not be empty".into(),
+            ));
+        }
+        if !self.topic_path.is_empty() && !is_valid_projection_topic_path(&self.topic_path) {
+            return Err(AppError::BadRequest(format!(
+                "invalid memory topic_path '{}'",
+                self.topic_path
+            )));
+        }
+        Ok(())
+    }
+
+    /// Converts this writeback request into a [`MemoryUpdateRequest`] enforcing optimistic CAS.
+    pub fn to_memory_update_request(&self) -> Result<MemoryUpdateRequest, AppError> {
+        self.validate()?;
+        let topic_path = if self.topic_path.is_empty() {
+            None
+        } else {
+            Some(self.topic_path.clone())
+        };
+        Ok(MemoryUpdateRequest {
+            content: Some(self.content.clone()),
+            topic_path,
+            expected_rev: Some(self.expected_rev),
+            ..Default::default()
+        })
+    }
+}
+
+fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
+    if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
+        serde_json::from_str::<String>(raw).map_err(|err| {
+            AppError::BadRequest(format!("invalid quoted YAML value '{raw}': {err}"))
+        })
+    } else if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+        Ok(raw[1..raw.len() - 1].replace("''", "'"))
+    } else {
+        Ok(raw.to_string())
+    }
+}
+
+fn strip_source_footnote(body: &str) -> &str {
+    let trimmed_end = body.trim_end_matches('\n');
+    let Some(last_nl) = trimmed_end.rfind('\n') else {
+        if trimmed_end.starts_with(FOOTNOTE_PREFIX) {
+            return "";
+        }
+        return body;
+    };
+    let last_line = &trimmed_end[last_nl + 1..];
+    if last_line.starts_with(FOOTNOTE_PREFIX) {
+        trimmed_end[..last_nl]
+            .strip_suffix('\n')
+            .unwrap_or(&trimmed_end[..last_nl])
+    } else {
+        trimmed_end
+    }
+}
+
+fn strip_topics_section(body: &str) -> Result<String, AppError> {
+    let marker = format!("\n\n{TOPICS_SECTION_HEADER}\n");
+    let Some(idx) = body.rfind(&marker) else {
+        return Ok(body.to_string());
+    };
+    let tail = &body[idx + marker.len()..];
+    for line in tail.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("- ") else {
+            return Ok(body.to_string());
+        };
+        let Some(inner) = rest.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) else {
+            return Ok(body.to_string());
+        };
+        if let Some(topic) = inner.strip_prefix(&format!("{MEMORY_PROJECTION_TOPICS_PATH}/")) {
+            if !is_valid_projection_topic_path(topic) {
+                return Err(AppError::BadRequest(format!(
+                    "invalid wikilink target '{inner}'"
+                )));
+            }
+        } else if inner.contains("..") || inner.contains('\\') || inner.starts_with('/') {
+            return Err(AppError::BadRequest(format!(
+                "invalid wikilink target '{inner}'"
+            )));
+        }
+    }
+    Ok(body[..idx].to_string())
+}
 
 /// Effective plugin switch state governing whether virtual memory projection nodes are visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryProjectionPluginsState {
     pub workspace_enabled: bool,
-    pub gitkb_enabled: bool,
 }
 
 impl MemoryProjectionPluginsState {
-    /// Returns `true` only when BOTH `core.workspace` and `core.gitkb` are enabled.
+    /// Returns `true` when `core.workspace` is enabled.
     #[must_use]
     pub const fn is_enabled(self) -> bool {
-        self.workspace_enabled && self.gitkb_enabled
+        self.workspace_enabled
     }
 }
 
@@ -124,7 +322,7 @@ pub fn is_virtual_memory_projection_node(node: &WorkspaceNode) -> bool {
 
 /// Builds deterministic read-only virtual [`WorkspaceNode`] entries for a Space's active memories.
 ///
-/// - Returns an empty `Vec` immediately when either `core.workspace` or `core.gitkb` is disabled
+/// - Returns an empty `Vec` immediately when `core.workspace` is disabled
 ///   (zero ghost `memory/` directories).
 /// - Returns an empty `Vec` when there are no projectable active memory entries.
 /// - Otherwise emits `memory/` root folder, `memory/MEMORY.md` (when hot entries exist), and
@@ -370,7 +568,6 @@ mod tests {
             space_id,
             MemoryProjectionPluginsState {
                 workspace_enabled: true,
-                gitkb_enabled: true,
             },
             &[hot, cold, bad_cold],
             5000.0,
@@ -425,7 +622,6 @@ mod tests {
             space_id,
             MemoryProjectionPluginsState {
                 workspace_enabled: true,
-                gitkb_enabled: true,
             },
             &[
                 sample_memory(org_id, space_id, MemoryTier::HotIndex, "core"),
@@ -448,44 +644,17 @@ mod tests {
             sample_memory(org_id, space_id, MemoryTier::ColdNote, "decisions/storage"),
         ];
 
-        // core.gitkb disabled -> 0 nodes, 0 ghost memory/ folder.
-        let gitkb_off = build_virtual_memory_nodes(
-            org_id,
-            space_id,
-            MemoryProjectionPluginsState {
-                workspace_enabled: true,
-                gitkb_enabled: false,
-            },
-            &entries,
-            1000.0,
-        );
-        assert!(gitkb_off.is_empty());
-
         // core.workspace disabled -> 0 nodes, 0 ghost memory/ folder.
         let workspace_off = build_virtual_memory_nodes(
             org_id,
             space_id,
             MemoryProjectionPluginsState {
                 workspace_enabled: false,
-                gitkb_enabled: true,
             },
             &entries,
             1000.0,
         );
         assert!(workspace_off.is_empty());
-
-        // Both disabled -> 0 nodes.
-        let both_off = build_virtual_memory_nodes(
-            org_id,
-            space_id,
-            MemoryProjectionPluginsState {
-                workspace_enabled: false,
-                gitkb_enabled: false,
-            },
-            &entries,
-            1000.0,
-        );
-        assert!(both_off.is_empty());
 
         // Enabled but empty memories -> 0 ghost directories.
         let empty_entries = build_virtual_memory_nodes(
@@ -493,7 +662,6 @@ mod tests {
             space_id,
             MemoryProjectionPluginsState {
                 workspace_enabled: true,
-                gitkb_enabled: true,
             },
             &[],
             1000.0,

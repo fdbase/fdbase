@@ -1,31 +1,17 @@
 //! Pure formatting and data-shaping helpers for Core Plugin home widgets
-//! (`calendar_schedule` and `project_progress`, ADR-0004 polish T2 & T5).
+//! (`calendar_schedule`, ADR-0004 polish T2).
 
 use std::collections::BTreeMap;
 
 use chrono::{Duration, NaiveDate};
 use fdbase_proto::dto::calendar::CalendarEventSummary;
-use fdbase_proto::dto::projects::ProjectSummary;
-use fdbase_proto::{ProjectStatus, SpaceId};
 use serde_json::{Value, json};
 
 /// Maximum left-column schedule entries displayed in the `calendar_schedule` split card.
 pub const MAX_CALENDAR_SCHEDULE_ITEMS: usize = 4;
 
-/// Maximum active project segments displayed in the `project_progress` card.
-pub const MAX_PROJECT_PROGRESS_SEGMENTS: usize = 3;
-
 /// Maximum character length for calendar event titles in the compact left list.
 const MAX_CALENDAR_TITLE_CHARS: usize = 28;
-
-/// Aggregated payload for the `project_progress` widget resolver.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProjectProgressPayload {
-    pub done_tasks: i64,
-    pub total_tasks: i64,
-    pub segments: Vec<Value>,
-    pub items: Vec<Value>,
-}
 
 /// Builds backward-compatible monthly calendar day markers (`date`, `tone`, `count`, `href`).
 #[must_use]
@@ -148,69 +134,6 @@ fn format_calendar_schedule_item(
         "location": ev.location,
         "href": href,
     })
-}
-
-/// Shapes accurate aggregate progress totals and up to [`MAX_PROJECT_PROGRESS_SEGMENTS`] (3)
-/// active project segments for `project_progress`.
-#[must_use]
-pub fn build_project_progress_payload(
-    projects: &[ProjectSummary],
-    space_id: SpaceId,
-    item_limit: usize,
-) -> ProjectProgressPayload {
-    let active_projects: Vec<&ProjectSummary> = projects
-        .iter()
-        .filter(|p| p.status == ProjectStatus::Active)
-        .collect();
-    let cohort: Vec<&ProjectSummary> = if active_projects.is_empty() {
-        projects.iter().collect()
-    } else {
-        active_projects
-    };
-
-    let mut total_tasks: i64 = 0;
-    let mut done_tasks: i64 = 0;
-    for project in &cohort {
-        total_tasks += project.task_count;
-        done_tasks += project.done_task_count;
-    }
-
-    // Prefer active projects that already have tasks tracked, preserving relative order.
-    let mut segment_candidates = cohort.clone();
-    segment_candidates.sort_by_key(|p| p.task_count == 0);
-    let segments: Vec<Value> = segment_candidates
-        .into_iter()
-        .take(MAX_PROJECT_PROGRESS_SEGMENTS)
-        .map(|project| {
-            json!({
-                "id": project.id,
-                "label": project.name,
-                "value": project.done_task_count,
-                "target": project.task_count,
-            })
-        })
-        .collect();
-
-    let items: Vec<Value> = cohort
-        .into_iter()
-        .take(item_limit)
-        .map(|project| {
-            json!({
-                "id": project.id,
-                "title": project.name,
-                "subtitle": format!("{}/{} 任务完成", project.done_task_count, project.task_count),
-                "badge": project.status,
-                "href": format!("/spaces/{space_id}/projects/{}", project.id),
-            })
-        })
-        .collect();
-
-    ProjectProgressPayload {
-        done_tasks,
-        total_tasks,
-        segments,
-        items,
-    }
 }
 
 /// Truncates `input` to at most `max_chars` Unicode scalar values, appending `…` if clipped.

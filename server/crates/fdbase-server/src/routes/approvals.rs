@@ -12,8 +12,8 @@ use fdbase_proto::dto::approvals::{
 };
 use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::{
-    AppError, ApprovalDecision, ApprovalId, ApprovalStatus, ConnectorSyncRunId, ErrorBody,
-    OntologyActionRunId, SpaceId, SpaceRole, ToolExecutionOutput, WorkflowRunId, WorkflowStepRunId,
+    AppError, ApprovalDecision, ApprovalId, ApprovalStatus, ErrorBody, SpaceId, SpaceRole,
+    ToolExecutionOutput, WorkflowRunId, WorkflowStepRunId,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -377,46 +377,6 @@ pub async fn decide_approval(
             )
             .await?;
         crate::routes::workflows::handle_workflow_pending_approval(services, &principal, exec)
-            .await?;
-    } else if existing.action_kind == "ontology.action"
-        && matches!(
-            approval.status,
-            ApprovalStatus::Approved | ApprovalStatus::Rejected
-        )
-        && let Some(action_run_id) = approval
-            .payload_json
-            .get("action_run_id")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|raw| raw.parse::<OntologyActionRunId>().ok())
-    {
-        let _ = services
-            .ontology
-            .complete_action_approval(
-                &principal,
-                action_run_id,
-                approval.status == ApprovalStatus::Approved,
-                approval.decision_note.as_deref(),
-            )
-            .await?;
-    } else if existing.action_kind == "connector.writeback"
-        && matches!(
-            approval.status,
-            ApprovalStatus::Approved | ApprovalStatus::Rejected
-        )
-        && let Some(run_id) = approval
-            .payload_json
-            .get("run_id")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|raw| raw.parse::<ConnectorSyncRunId>().ok())
-    {
-        let _ = services
-            .connectors
-            .complete_writeback_approval(
-                principal.org_id,
-                run_id,
-                approval.status == ApprovalStatus::Approved,
-                approval.decision_note.as_deref(),
-            )
             .await?;
     } else if existing.action_kind == fdbase_core::approvals::APPROVAL_ACTION_MEMORY_DREAM_BATCH
         && matches!(

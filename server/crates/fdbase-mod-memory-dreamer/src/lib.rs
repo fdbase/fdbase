@@ -1,4 +1,4 @@
-//! Optional background memory consolidation plugin (`core.memory_dreamer`, ADR-0006 P2 M2).
+//! Built-in background memory consolidation module (`memory_dreamer`, ADR-0006 P2 M2).
 //!
 //! Strictly adheres to L3 module isolation (`no-cross-mod-dep`): depends ONLY on `fdbase-proto`
 //! and `fdbase-platform`, never on any other `fdbase-mod-*` crate.
@@ -42,13 +42,13 @@ pub use sources::{
 
 use fdbase_proto::{FdbModule, ModuleMeta};
 
-/// Lifecycle registration handle for the optional `core.memory_dreamer` plugin.
+/// Lifecycle registration handle for the built-in `memory_dreamer` module.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MemoryDreamerModule;
 
 impl MemoryDreamerModule {
-    /// Canonical plugin identifier for per-Space enable/disable checks.
-    pub const PLUGIN_ID: &'static str = "core.memory_dreamer";
+    /// Canonical module identifier for built-in MemoryHub background dreamer.
+    pub const PLUGIN_ID: &'static str = "memory_dreamer";
 
     #[must_use]
     pub const fn new() -> Self {
@@ -74,7 +74,7 @@ mod tests {
     fn module_metadata_matches_memory_dreamer_contract() {
         let module = MemoryDreamerModule::new();
         let meta = module.meta();
-        assert_eq!(meta.id, "core.memory_dreamer");
+        assert_eq!(meta.id, "memory_dreamer");
         assert_eq!(meta.name, "Memory Dreamer");
         assert!(!meta.version.is_empty());
     }
