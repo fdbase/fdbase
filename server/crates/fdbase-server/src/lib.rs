@@ -235,8 +235,28 @@ pub fn build_router(state: AppState) -> Router {
         // LLM gateway & usage
         .route("/api/v1/gateway/models", get(routes::gateway::list_models))
         .route(
+            "/api/v1/gateway/providers/fetch-models",
+            post(routes::gateway::fetch_draft_models),
+        )
+        .route(
+            "/api/v1/gateway/providers/{id}/models/fetch",
+            post(routes::gateway::fetch_provider_models),
+        )
+        .route(
+            "/api/v1/gateway/providers/{id}/clone",
+            post(routes::gateway::clone_provider),
+        )
+        .route(
+            "/api/v1/gateway/providers/{id}/test",
+            post(routes::gateway::test_provider),
+        )
+        .route(
             "/api/v1/providers",
             get(routes::gateway::list_providers).post(routes::gateway::create_provider),
+        )
+        .route(
+            "/api/v1/providers/fetch-models",
+            post(routes::gateway::fetch_draft_models),
         )
         .route(
             "/api/v1/providers/{id}",
@@ -245,6 +265,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/providers/{id}/test",
             post(routes::gateway::test_provider),
+        )
+        .route(
+            "/api/v1/providers/{id}/clone",
+            post(routes::gateway::clone_provider),
+        )
+        .route(
+            "/api/v1/providers/{id}/models/fetch",
+            post(routes::gateway::fetch_provider_models),
         )
         .route("/api/v1/usage", get(routes::gateway::usage_summary))
         // HITL approvals
@@ -288,6 +316,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/conversations/{id}/messages/stream",
             post(routes::chat::stream_message),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/regenerate",
+            post(routes::chat::regenerate_message),
         )
         .route(
             "/api/v1/conversations/{id}/stop",

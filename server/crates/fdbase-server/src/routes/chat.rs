@@ -12,11 +12,11 @@ use chrono::{DateTime, Utc};
 use fdbase_mod_chat::ChatCitationContext;
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
-    SendMessageRequest, UpdateConversationRequest,
+    RegenerateMessageRequest, SendMessageRequest, UpdateConversationRequest,
 };
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_CHAT;
-use fdbase_proto::{AppError, ConversationId, ErrorBody, SpaceId, SpaceRole};
+use fdbase_proto::{AppError, ConversationId, ErrorBody, MessageRole, SpaceId, SpaceRole};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -468,4 +468,128 @@ pub async fn stop_stream(
 
     let stopped = state.cancel_stream(id).await;
     Ok(Json(StopStreamResponse { stopped }))
+}
+
+/// Regenerates the latest assistant reply (or edits and resends a user prompt), cancelling any
+/// active stream cleanly before streaming the replacement turn over SSE (`event: chat`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/conversations/{id}/messages/regenerate",
+    tag = "Chat",
+    security(("bearer_auth" = [])),
+    params(("id" = ConversationId, Path, description = "Conversation ID")),
+    request_body = Option<RegenerateMessageRequest>,
+    responses(
+        (status = 200, description = "SSE stream of ChatStreamEvent payloads", content_type = "text/event-stream"),
+        (status = 400, description = "No user message found to regenerate", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Conversation not found", body = ErrorBody)
+    )
+)]
+pub async fn regenerate_message(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<ConversationId>,
+    body: Option<Json<RegenerateMessageRequest>>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
+        .await?;
+    let conv = services.chat.get_conversation(&principal, id).await?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
+        .await?;
+
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let history = services
+        .chat
+        .list_messages(&principal, id, DEFAULT_MESSAGE_LIMIT, None)
+        .await?;
+
+    let target_user_msg = if let Some(mid) = req.message_id {
+        history
+            .iter()
+            .find(|m| m.id == mid && m.role == MessageRole::User)
+            .or_else(|| history.iter().rev().find(|m| m.role == MessageRole::User))
+    } else {
+        history.iter().rev().find(|m| m.role == MessageRole::User)
+    };
+
+    let content = req
+        .content
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| target_user_msg.map(|m| m.content.clone()))
+        .ok_or_else(|| {
+            AppError::BadRequest("no user message found in conversation to regenerate".into())
+        })?;
+
+    let _ = state.cancel_stream(id).await;
+    let send_req = SendMessageRequest {
+        content,
+        reply_to_id: target_user_msg.map(|m| m.id),
+        provider_id: req.provider_id,
+        model_override: req.model_override,
+        referenced_doc_ids: Vec::new(),
+        reasoning_effort: req.reasoning_effort,
+    };
+
+    let (stream_id, cancel) = state.register_stream(id).await;
+    let (tx, rx) = mpsc::channel::<ChatStreamEvent>(STREAM_CHANNEL_CAPACITY);
+
+    let task_state = state.clone();
+    let task_services = Arc::clone(services);
+    let task_cancel = cancel.clone();
+    state.tracker.spawn(async move {
+        let bridge = Arc::clone(&task_services.chat_bridge);
+        let result = task_services
+            .chat
+            .send_message_stream_with_citations_and_tools(
+                &principal,
+                id,
+                send_req,
+                Vec::new(),
+                task_cancel,
+                bridge.clone(),
+                bridge.clone(),
+                bridge.clone(),
+                Some(bridge),
+                tx.clone(),
+            )
+            .await;
+
+        if let Err(err) = result {
+            tracing::debug!(conversation_id = %id, error = %err, "chat regenerate stream ended with error");
+        }
+        task_state.clear_stream(id, stream_id).await;
+    });
+
+    let guard = StreamCancelGuard { cancel };
+    let sse_stream = stream::unfold((rx, guard), |(mut rx, guard)| async move {
+        let event = rx.recv().await?;
+        let payload = serde_json::to_string(&event).unwrap_or_else(|_| {
+            r#"{"type":"error","code":"internal_error","message":"failed to encode stream event"}"#
+                .to_string()
+        });
+        let sse_event = Event::default().event("chat").data(payload);
+        Some((Ok::<Event, Infallible>(sse_event), (rx, guard)))
+    });
+
+    Ok(Sse::new(sse_stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    ))
 }

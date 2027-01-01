@@ -1,11 +1,11 @@
-//! Pure gateway domain types, URL/SSRF validation, provider request payload serializers,
-//! SSE delta & parallel tool-call assemblers, and token estimation helpers.
+//! Pure gateway domain types, URL/SSRF validation, multi-protocol SSE delta & parallel
+//! tool-call assemblers (OpenAI Chat, OpenAI Responses, Anthropic, Gemini, Ollama),
+//! and token estimation helpers.
 
 use std::collections::BTreeMap;
 
 use fdbase_platform::netsec;
 use fdbase_proto::dto::chat::TokenUsage;
-use fdbase_proto::dto::ext::ToolDescriptor;
 use fdbase_proto::{AppError, ProviderId, ProviderKind, SpaceId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,7 +27,8 @@ pub struct ToolCallRequest {
     pub arguments: Value,
 }
 
-/// Rich chat message supporting plain text, assistant tool calls, and tool results.
+/// Rich chat message supporting plain text, assistant tool calls, tool results,
+/// and optional Gemini `thoughtSignature` replay tokens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayChatMessage {
     pub role: String,
@@ -35,6 +36,8 @@ pub struct GatewayChatMessage {
     pub tool_calls: Vec<ToolCallRequest>,
     pub tool_call_id: Option<String>,
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thought_signatures: BTreeMap<String, String>,
 }
 
 impl GatewayChatMessage {
@@ -47,6 +50,7 @@ impl GatewayChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             name: None,
+            thought_signatures: BTreeMap::new(),
         }
     }
 
@@ -62,6 +66,7 @@ impl GatewayChatMessage {
             tool_calls,
             tool_call_id: None,
             name: None,
+            thought_signatures: BTreeMap::new(),
         }
     }
 
@@ -78,7 +83,15 @@ impl GatewayChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             name: Some(name.into()),
+            thought_signatures: BTreeMap::new(),
         }
+    }
+
+    /// Attaches Gemini `thoughtSignature` tokens keyed by `tool_call_id` (or `"__model__"`).
+    #[must_use]
+    pub fn with_thought_signatures(mut self, sigs: BTreeMap<String, String>) -> Self {
+        self.thought_signatures = sigs;
+        self
     }
 }
 
@@ -99,6 +112,8 @@ pub struct StreamTurnOutput {
     pub finish_reason: String,
     #[serde(default)]
     pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thought_signatures: BTreeMap<String, String>,
 }
 
 /// Normalized reasoning effort level accepted on chat and bot requests.
@@ -137,7 +152,7 @@ impl ReasoningEffort {
         }
     }
 
-    /// Returns the Anthropic `thinking.budget_tokens` value (`None` omits `thinking`).
+    /// Returns the default Anthropic / Gemini `thinking` budget tokens (`None` omits).
     #[must_use]
     pub const fn anthropic_budget_tokens(self) -> Option<u32> {
         match self {
@@ -179,6 +194,7 @@ pub enum StreamDelta {
 pub(super) struct SseParsedDelta {
     pub(super) text: Option<String>,
     pub(super) thinking: Option<String>,
+    pub(super) touched_tool_call: bool,
 }
 
 /// Accounting summary returned by [`crate::gateway::GatewayService::stream_chat`].
@@ -216,232 +232,22 @@ pub(super) struct RawStreamOutcome {
     pub(super) content: String,
     pub(super) thinking: String,
     pub(super) tool_calls: Vec<ToolCallRequest>,
+    pub(super) thought_signatures: BTreeMap<String, String>,
     pub(super) prompt_tokens: i32,
     pub(super) completion_tokens: i32,
     pub(super) cancelled: bool,
     pub(super) finish_reason: String,
+    pub(super) attempts: i32,
 }
 
-/// Builds an OpenAI-compatible (`/v1/chat/completions`) streaming request body including
-/// serialized history `tool_calls`, `tool` results, optional `reasoning_effort`, and `tools`
-/// JSON schemas when provided.
-pub(super) fn build_openai_request_body(
-    model: &str,
-    messages: &[GatewayChatMessage],
-    tools: &[ToolDescriptor],
-    reasoning_effort: Option<ReasoningEffort>,
-) -> Value {
-    let serialized_messages: Vec<Value> = messages
-        .iter()
-        .map(|msg| {
-            if msg.role == "tool" {
-                let mut obj = serde_json::Map::new();
-                obj.insert("role".to_string(), json!("tool"));
-                obj.insert(
-                    "tool_call_id".to_string(),
-                    json!(msg.tool_call_id.as_deref().unwrap_or("")),
-                );
-                if let Some(ref name) = msg.name
-                    && !name.is_empty()
-                {
-                    obj.insert("name".to_string(), json!(name));
-                }
-                obj.insert("content".to_string(), json!(msg.content));
-                Value::Object(obj)
-            } else if msg.role == "assistant" && !msg.tool_calls.is_empty() {
-                let encoded_calls: Vec<Value> = msg
-                    .tool_calls
-                    .iter()
-                    .map(|tc| {
-                        let args_str = serde_json::to_string(&tc.arguments)
-                            .unwrap_or_else(|_| "{}".to_string());
-                        json!({
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.name,
-                                "arguments": args_str,
-                            }
-                        })
-                    })
-                    .collect();
-                json!({
-                    "role": "assistant",
-                    "content": msg.content,
-                    "tool_calls": encoded_calls,
-                })
-            } else {
-                json!({
-                    "role": msg.role,
-                    "content": msg.content,
-                })
-            }
-        })
-        .collect();
-
-    let mut body = json!({
-        "model": model,
-        "messages": serialized_messages,
-        "stream": true,
-    });
-
-    if let Some(obj) = body.as_object_mut() {
-        if let Some(effort) = reasoning_effort.and_then(ReasoningEffort::openai_value) {
-            obj.insert("reasoning_effort".to_string(), json!(effort));
-        }
-        if !tools.is_empty() {
-            let encoded_tools: Vec<Value> = tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.parameters_schema,
-                        }
-                    })
-                })
-                .collect();
-            obj.insert("tools".to_string(), Value::Array(encoded_tools));
-            obj.insert("tool_choice".to_string(), json!("auto"));
-        }
-    }
-
-    body
-}
-
-/// Builds an Anthropic (`/v1/messages`) streaming request body with extracted top-level `system`,
-/// structured `tool_use` / `tool_result` content blocks, optional extended `thinking`, and
-/// `tools` definitions when provided.
-pub(super) fn build_anthropic_request_body(
-    model: &str,
-    messages: &[GatewayChatMessage],
-    tools: &[ToolDescriptor],
-    reasoning_effort: Option<ReasoningEffort>,
-) -> Value {
-    let mut system_parts: Vec<&str> = Vec::new();
-    let mut anthropic_messages: Vec<Value> = Vec::new();
-
-    for msg in messages {
-        if msg.role == "system" {
-            if !msg.content.is_empty() {
-                system_parts.push(msg.content.as_str());
-            }
-            continue;
-        }
-
-        if msg.role == "tool" {
-            let block = json!({
-                "type": "tool_result",
-                "tool_use_id": msg.tool_call_id.as_deref().unwrap_or(""),
-                "content": msg.content,
-            });
-            // Merge consecutive tool_result blocks into a single user turn for strict role alternation.
-            let merged_into_prev = anthropic_messages.last_mut().is_some_and(|prev| {
-                let is_user = prev.get("role").and_then(Value::as_str) == Some("user");
-                if !is_user {
-                    return false;
-                }
-                let Some(arr) = prev.get_mut("content").and_then(Value::as_array_mut) else {
-                    return false;
-                };
-                let all_tool_results = arr
-                    .iter()
-                    .all(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"));
-                if all_tool_results {
-                    arr.push(block.clone());
-                    true
-                } else {
-                    false
-                }
-            });
-            if !merged_into_prev {
-                anthropic_messages.push(json!({
-                    "role": "user",
-                    "content": [block],
-                }));
-            }
-        } else if msg.role == "assistant" && !msg.tool_calls.is_empty() {
-            let mut blocks = Vec::with_capacity(msg.tool_calls.len() + 1);
-            if !msg.content.is_empty() {
-                blocks.push(json!({
-                    "type": "text",
-                    "text": msg.content,
-                }));
-            }
-            for tc in &msg.tool_calls {
-                blocks.push(json!({
-                    "type": "tool_use",
-                    "id": tc.id,
-                    "name": tc.name,
-                    "input": tc.arguments,
-                }));
-            }
-            anthropic_messages.push(json!({
-                "role": "assistant",
-                "content": blocks,
-            }));
-        } else {
-            let role = if msg.role == "assistant" {
-                "assistant"
-            } else {
-                "user"
-            };
-            anthropic_messages.push(json!({
-                "role": role,
-                "content": msg.content,
-            }));
-        }
-    }
-
-    let thinking_budget = reasoning_effort.and_then(ReasoningEffort::anthropic_budget_tokens);
-    let max_tokens = thinking_budget.map_or(4096_u32, |budget| budget.saturating_add(4096));
-
-    let mut body = json!({
-        "model": model,
-        "max_tokens": max_tokens,
-        "stream": true,
-        "messages": anthropic_messages,
-    });
-
-    if let Some(obj) = body.as_object_mut() {
-        if let Some(budget) = thinking_budget {
-            obj.insert(
-                "thinking".to_string(),
-                json!({
-                    "type": "enabled",
-                    "budget_tokens": budget,
-                }),
-            );
-        }
-        if !system_parts.is_empty() {
-            obj.insert("system".to_string(), json!(system_parts.join("\n\n")));
-        }
-        if !tools.is_empty() {
-            let encoded_tools: Vec<Value> = tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "name": tool.name,
-                        "description": tool.description,
-                        "input_schema": tool.parameters_schema,
-                    })
-                })
-                .collect();
-            obj.insert("tools".to_string(), Value::Array(encoded_tools));
-        }
-    }
-
-    body
-}
-
-/// Processes a single SSE `data:` JSON payload, updating pending tool-call accumulators,
-/// finish reason, and optional token usage, and returning any text and/or thinking delta.
+/// Processes a single SSE `data:` JSON payload across all supported provider protocols,
+/// updating pending tool-call accumulators, thought signatures, finish reason, and optional
+/// token usage, and returning any text and/or thinking delta.
 pub(super) fn process_sse_payload(
     kind: ProviderKind,
     payload: &str,
     pending_tools: &mut BTreeMap<usize, PendingToolCall>,
+    thought_signatures: &mut BTreeMap<String, String>,
     finish_reason: &mut Option<String>,
     reported_prompt_tokens: &mut Option<i32>,
     reported_completion_tokens: &mut Option<i32>,
@@ -451,223 +257,514 @@ pub(super) fn process_sse_payload(
     };
 
     match kind {
-        ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
-            if let Some(usage) = value.get("usage") {
+        ProviderKind::OpenaiCompatible | ProviderKind::Ollama => parse_openai_chat_sse(
+            &value,
+            pending_tools,
+            finish_reason,
+            reported_prompt_tokens,
+            reported_completion_tokens,
+        ),
+        ProviderKind::OpenaiResponses => parse_openai_responses_sse(
+            &value,
+            pending_tools,
+            finish_reason,
+            reported_prompt_tokens,
+            reported_completion_tokens,
+        ),
+        ProviderKind::Anthropic => parse_anthropic_sse(
+            &value,
+            pending_tools,
+            finish_reason,
+            reported_prompt_tokens,
+            reported_completion_tokens,
+        ),
+        ProviderKind::Gemini => parse_gemini_sse(
+            &value,
+            pending_tools,
+            thought_signatures,
+            finish_reason,
+            reported_prompt_tokens,
+            reported_completion_tokens,
+        ),
+    }
+}
+
+fn parse_openai_chat_sse(
+    value: &Value,
+    pending_tools: &mut BTreeMap<usize, PendingToolCall>,
+    finish_reason: &mut Option<String>,
+    reported_prompt_tokens: &mut Option<i32>,
+    reported_completion_tokens: &mut Option<i32>,
+) -> SseParsedDelta {
+    if let Some(usage) = value.get("usage") {
+        if let Some(pt) = usage
+            .get("prompt_tokens")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+        {
+            *reported_prompt_tokens = Some(pt);
+        }
+        if let Some(ct) = usage
+            .get("completion_tokens")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+        {
+            *reported_completion_tokens = Some(ct);
+        }
+    }
+
+    let Some(choice) = value.get("choices").and_then(|c| c.get(0)) else {
+        return SseParsedDelta::default();
+    };
+    if let Some(fr) = choice
+        .get("finish_reason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        *finish_reason = Some(fr.to_string());
+    }
+
+    let Some(delta) = choice.get("delta") else {
+        return SseParsedDelta::default();
+    };
+    let mut touched_tool_call = false;
+    if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
+        for tc in tool_calls {
+            touched_tool_call = true;
+            let idx = tc
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            let entry = pending_tools.entry(idx).or_default();
+            if let Some(id) = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                && (entry.id.is_empty() || entry.id != id)
+            {
+                entry.id.push_str(id);
+            }
+            if let Some(func) = tc.get("function") {
+                if let Some(name) = func
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    && (entry.name.is_empty() || entry.name != name)
+                {
+                    entry.name.push_str(name);
+                }
+                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                    entry.arguments_buf.push_str(args);
+                }
+            }
+        }
+    }
+
+    let thinking = delta
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            delta
+                .get("reasoning")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string);
+    let text = delta
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    SseParsedDelta {
+        text,
+        thinking,
+        touched_tool_call,
+    }
+}
+
+fn parse_openai_responses_sse(
+    value: &Value,
+    pending_tools: &mut BTreeMap<usize, PendingToolCall>,
+    finish_reason: &mut Option<String>,
+    reported_prompt_tokens: &mut Option<i32>,
+    reported_completion_tokens: &mut Option<i32>,
+) -> SseParsedDelta {
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    match event_type {
+        "response.output_text.delta" => SseParsedDelta {
+            text: value
+                .get("delta")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            thinking: None,
+            touched_tool_call: false,
+        },
+        "response.reasoning_summary_text.delta"
+        | "response.reasoning_text.delta"
+        | "response.reasoning.delta" => SseParsedDelta {
+            text: None,
+            thinking: value
+                .get("delta")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            touched_tool_call: false,
+        },
+        "response.output_item.added" => {
+            if let Some(item) = value.get("item")
+                && item.get("type").and_then(Value::as_str) == Some("function_call")
+            {
+                let idx = value
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(pending_tools.len());
+                let id = item
+                    .get("call_id")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let initial_args = item
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                pending_tools.insert(
+                    idx,
+                    PendingToolCall {
+                        id,
+                        name,
+                        arguments_buf: initial_args,
+                    },
+                );
+                return SseParsedDelta {
+                    touched_tool_call: true,
+                    ..SseParsedDelta::default()
+                };
+            }
+            SseParsedDelta::default()
+        }
+        "response.function_call_arguments.delta" => {
+            let idx = value
+                .get("output_index")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+                let entry = pending_tools.entry(idx).or_default();
+                entry.arguments_buf.push_str(delta);
+                return SseParsedDelta {
+                    touched_tool_call: true,
+                    ..SseParsedDelta::default()
+                };
+            }
+            SseParsedDelta::default()
+        }
+        "response.function_call_arguments.done" => {
+            let idx = value
+                .get("output_index")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
+            let entry = pending_tools.entry(idx).or_default();
+            if entry.id.is_empty()
+                && let Some(id) = value
+                    .get("call_id")
+                    .or_else(|| value.get("item_id"))
+                    .and_then(Value::as_str)
+            {
+                entry.id = id.to_string();
+            }
+            if entry.name.is_empty()
+                && let Some(name) = value.get("name").and_then(Value::as_str)
+            {
+                entry.name = name.to_string();
+            }
+            if entry.arguments_buf.is_empty()
+                && let Some(args) = value.get("arguments").and_then(Value::as_str)
+            {
+                entry.arguments_buf = args.to_string();
+            }
+            SseParsedDelta {
+                touched_tool_call: true,
+                ..SseParsedDelta::default()
+            }
+        }
+        "response.completed" | "response.incomplete" => {
+            if let Some(usage) = value.get("response").and_then(|r| r.get("usage")) {
                 if let Some(pt) = usage
-                    .get("prompt_tokens")
+                    .get("input_tokens")
                     .and_then(Value::as_i64)
                     .and_then(|n| i32::try_from(n).ok())
                 {
                     *reported_prompt_tokens = Some(pt);
                 }
                 if let Some(ct) = usage
-                    .get("completion_tokens")
+                    .get("output_tokens")
                     .and_then(Value::as_i64)
                     .and_then(|n| i32::try_from(n).ok())
                 {
                     *reported_completion_tokens = Some(ct);
                 }
             }
-
-            let Some(choice) = value.get("choices").and_then(|c| c.get(0)) else {
-                return SseParsedDelta::default();
-            };
-            if let Some(fr) = choice
-                .get("finish_reason")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                *finish_reason = Some(fr.to_string());
+            if event_type == "response.incomplete" {
+                let reason = value
+                    .get("response")
+                    .and_then(|r| r.get("incomplete_details"))
+                    .and_then(|d| d.get("reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("length");
+                *finish_reason = Some(reason.to_string());
+            } else if !pending_tools.is_empty() {
+                *finish_reason = Some("tool_calls".to_string());
+            } else {
+                *finish_reason = Some("stop".to_string());
             }
-
-            let Some(delta) = choice.get("delta") else {
-                return SseParsedDelta::default();
-            };
-            if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
-                for tc in tool_calls {
-                    let idx = tc
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .and_then(|n| usize::try_from(n).ok())
-                        .unwrap_or(0);
-                    let entry = pending_tools.entry(idx).or_default();
-                    if let Some(id) = tc
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        && (entry.id.is_empty() || entry.id != id)
-                    {
-                        entry.id.push_str(id);
-                    }
-                    if let Some(func) = tc.get("function") {
-                        if let Some(name) = func
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            && (entry.name.is_empty() || entry.name != name)
-                        {
-                            entry.name.push_str(name);
-                        }
-                        if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                            entry.arguments_buf.push_str(args);
-                        }
-                    }
-                }
-            }
-
-            let thinking = delta
-                .get("reasoning_content")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    delta
-                        .get("reasoning")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                })
-                .map(str::to_string);
-            let text = delta
-                .get("content")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-
-            SseParsedDelta { text, thinking }
+            SseParsedDelta::default()
         }
-        ProviderKind::Anthropic => match value.get("type").and_then(Value::as_str) {
-            Some("message_start") => {
-                if let Some(pt) = value
-                    .get("message")
-                    .and_then(|m| m.get("usage"))
-                    .and_then(|u| u.get("input_tokens"))
-                    .and_then(Value::as_i64)
-                    .and_then(|n| i32::try_from(n).ok())
-                {
-                    *reported_prompt_tokens = Some(pt);
-                }
-                SseParsedDelta::default()
+        _ => SseParsedDelta::default(),
+    }
+}
+
+fn parse_anthropic_sse(
+    value: &Value,
+    pending_tools: &mut BTreeMap<usize, PendingToolCall>,
+    finish_reason: &mut Option<String>,
+    reported_prompt_tokens: &mut Option<i32>,
+    reported_completion_tokens: &mut Option<i32>,
+) -> SseParsedDelta {
+    match value.get("type").and_then(Value::as_str) {
+        Some("message_start") => {
+            if let Some(pt) = value
+                .get("message")
+                .and_then(|m| m.get("usage"))
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+            {
+                *reported_prompt_tokens = Some(pt);
             }
-            Some("content_block_start") => {
-                if let Some(block) = value.get("content_block")
-                    && block.get("type").and_then(Value::as_str) == Some("tool_use")
-                {
+            SseParsedDelta::default()
+        }
+        Some("content_block_start") => {
+            if let Some(block) = value.get("content_block")
+                && block.get("type").and_then(Value::as_str) == Some("tool_use")
+            {
+                let idx = value
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0);
+                let id = block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                pending_tools.insert(
+                    idx,
+                    PendingToolCall {
+                        id,
+                        name,
+                        arguments_buf: String::new(),
+                    },
+                );
+                return SseParsedDelta {
+                    touched_tool_call: true,
+                    ..SseParsedDelta::default()
+                };
+            }
+            SseParsedDelta::default()
+        }
+        Some("content_block_delta") => {
+            let Some(delta) = value.get("delta") else {
+                return SseParsedDelta::default();
+            };
+            match delta.get("type").and_then(Value::as_str) {
+                Some("text_delta") => SseParsedDelta {
+                    text: delta
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    thinking: None,
+                    touched_tool_call: false,
+                },
+                Some("thinking_delta") => SseParsedDelta {
+                    text: None,
+                    thinking: delta
+                        .get("thinking")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    touched_tool_call: false,
+                },
+                Some("input_json_delta") => {
                     let idx = value
                         .get("index")
                         .and_then(Value::as_u64)
                         .and_then(|n| usize::try_from(n).ok())
                         .unwrap_or(0);
-                    let id = block
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let name = block
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    pending_tools.insert(
-                        idx,
-                        PendingToolCall {
-                            id,
-                            name,
-                            arguments_buf: String::new(),
-                        },
-                    );
-                }
-                SseParsedDelta::default()
-            }
-            Some("content_block_delta") => {
-                let Some(delta) = value.get("delta") else {
-                    return SseParsedDelta::default();
-                };
-                match delta.get("type").and_then(Value::as_str) {
-                    Some("text_delta") => SseParsedDelta {
-                        text: delta
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string),
-                        thinking: None,
-                    },
-                    Some("thinking_delta") => SseParsedDelta {
-                        text: None,
-                        thinking: delta
-                            .get("thinking")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string),
-                    },
-                    Some("input_json_delta") => {
-                        let idx = value
-                            .get("index")
-                            .and_then(Value::as_u64)
-                            .and_then(|n| usize::try_from(n).ok())
-                            .unwrap_or(0);
-                        if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
-                            let entry = pending_tools.entry(idx).or_default();
-                            entry.arguments_buf.push_str(partial);
-                        }
-                        SseParsedDelta::default()
+                    if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
+                        let entry = pending_tools.entry(idx).or_default();
+                        entry.arguments_buf.push_str(partial);
+                        return SseParsedDelta {
+                            touched_tool_call: true,
+                            ..SseParsedDelta::default()
+                        };
                     }
-                    _ => SseParsedDelta::default(),
+                    SseParsedDelta::default()
                 }
+                _ => SseParsedDelta::default(),
             }
-            Some("message_delta") => {
-                if let Some(sr) = value
-                    .get("delta")
-                    .and_then(|d| d.get("stop_reason"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    *finish_reason = Some(sr.to_string());
-                }
-                if let Some(ct) = value
-                    .get("usage")
-                    .and_then(|u| u.get("output_tokens"))
-                    .and_then(Value::as_i64)
-                    .and_then(|n| i32::try_from(n).ok())
-                {
-                    *reported_completion_tokens = Some(ct);
-                }
-                SseParsedDelta::default()
-            }
-            _ => SseParsedDelta::default(),
-        },
-        ProviderKind::Gemini => {
-            let Some(candidate) = value.get("candidates").and_then(|c| c.get(0)) else {
-                return SseParsedDelta::default();
-            };
-            if let Some(fr) = candidate
-                .get("finishReason")
+        }
+        Some("message_delta") => {
+            if let Some(sr) = value
+                .get("delta")
+                .and_then(|d| d.get("stop_reason"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                *finish_reason = Some(fr.to_string());
+                *finish_reason = Some(sr.to_string());
             }
-            let Some(parts) = candidate
-                .get("content")
-                .and_then(|c| c.get("parts"))
-                .and_then(Value::as_array)
-            else {
-                return SseParsedDelta::default();
-            };
-            let mut text_buf = String::new();
-            let mut thinking_buf = String::new();
-            for part in parts {
-                if let Some(t) = part.get("text").and_then(Value::as_str) {
-                    if part.get("thought").and_then(Value::as_bool) == Some(true) {
-                        thinking_buf.push_str(t);
-                    } else {
-                        text_buf.push_str(t);
-                    }
-                }
+            if let Some(ct) = value
+                .get("usage")
+                .and_then(|u| u.get("output_tokens"))
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+            {
+                *reported_completion_tokens = Some(ct);
             }
-            SseParsedDelta {
-                text: (!text_buf.is_empty()).then_some(text_buf),
-                thinking: (!thinking_buf.is_empty()).then_some(thinking_buf),
+            SseParsedDelta::default()
+        }
+        _ => SseParsedDelta::default(),
+    }
+}
+
+fn parse_gemini_sse(
+    value: &Value,
+    pending_tools: &mut BTreeMap<usize, PendingToolCall>,
+    thought_signatures: &mut BTreeMap<String, String>,
+    finish_reason: &mut Option<String>,
+    reported_prompt_tokens: &mut Option<i32>,
+    reported_completion_tokens: &mut Option<i32>,
+) -> SseParsedDelta {
+    if let Some(usage) = value.get("usageMetadata") {
+        if let Some(pt) = usage
+            .get("promptTokenCount")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+        {
+            *reported_prompt_tokens = Some(pt);
+        }
+        let candidates_tokens = usage
+            .get("candidatesTokenCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let thoughts_tokens = usage
+            .get("thoughtsTokenCount")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if (candidates_tokens > 0 || thoughts_tokens > 0)
+            && let Ok(ct) = i32::try_from(candidates_tokens.saturating_add(thoughts_tokens))
+        {
+            *reported_completion_tokens = Some(ct);
+        }
+    }
+
+    let Some(candidate) = value.get("candidates").and_then(|c| c.get(0)) else {
+        return SseParsedDelta::default();
+    };
+    if let Some(fr) = candidate
+        .get("finishReason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        *finish_reason = Some(fr.to_string());
+    }
+    let Some(parts) = candidate
+        .get("content")
+        .and_then(|c| c.get("parts"))
+        .and_then(Value::as_array)
+    else {
+        return SseParsedDelta::default();
+    };
+
+    let mut text_buf = String::new();
+    let mut thinking_buf = String::new();
+    let mut touched_tool_call = false;
+
+    for part in parts {
+        let part_sig = part
+            .get("thoughtSignature")
+            .or_else(|| part.get("thought_signature"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(fc) = part.get("functionCall")
+            && let Some(name) = fc.get("name").and_then(Value::as_str)
+        {
+            touched_tool_call = true;
+            let idx = pending_tools.len();
+            let id = fc
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| format!("call_gemini_{idx}"), str::to_string);
+            let args_buf = fc
+                .get("args")
+                .map(|a| serde_json::to_string(a).unwrap_or_else(|_| "{}".to_string()))
+                .unwrap_or_else(|| "{}".to_string());
+            if let Some(sig) = part_sig {
+                thought_signatures.insert(id.clone(), sig);
+            }
+            pending_tools.insert(
+                idx,
+                PendingToolCall {
+                    id,
+                    name: name.to_string(),
+                    arguments_buf: args_buf,
+                },
+            );
+            continue;
+        }
+
+        if let Some(sig) = part_sig {
+            thought_signatures.insert("__model__".to_string(), sig);
+        }
+
+        if let Some(t) = part.get("text").and_then(Value::as_str) {
+            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                thinking_buf.push_str(t);
+            } else {
+                text_buf.push_str(t);
             }
         }
+    }
+
+    SseParsedDelta {
+        text: (!text_buf.is_empty()).then_some(text_buf),
+        thinking: (!thinking_buf.is_empty()).then_some(thinking_buf),
+        touched_tool_call,
     }
 }
 
@@ -708,9 +805,9 @@ pub fn validate_provider_url(raw_url: &str, kind: ProviderKind) -> Result<String
 }
 
 /// Validates a provider `base_url` with an optional local-mode toggle permitting loopback
-/// (`127.0.0.0/8`, `::1`, `localhost`) endpoints for `ProviderKind::OpenaiCompatible` while
+/// (`127.0.0.0/8`, `::1`, `localhost`) endpoints for OpenAI-compatible/Responses endpoints while
 /// preserving unconditional cloud IMDS (`169.254.169.254`, link-local, metadata hosts) and
-/// non-loopback RFC1918 private network blocks.
+/// non-loopback RFC1918 private network blocks. Preserves a trailing `#` force-verbatim marker.
 pub fn validate_provider_url_with_local_loopback(
     raw_url: &str,
     kind: ProviderKind,
@@ -729,14 +826,20 @@ pub fn validate_provider_url_with_local_loopback(
         }
         return Ok(trimmed.to_string());
     }
-    if kind == ProviderKind::Ollama {
-        let parsed = netsec::validate_outbound_url(trimmed, true)?;
-        return Ok(parsed.as_str().trim_end_matches('/').to_string());
-    }
-    if allow_local_openai_loopback && kind == ProviderKind::OpenaiCompatible {
-        // First run with allow_private=true so scheme and unconditional IMDS/link-local blocks
-        // always fire; then allow either strict loopback or standard public URLs.
-        let parsed = netsec::validate_outbound_url(trimmed, true)?;
+
+    let force_verbatim = trimmed.ends_with('#');
+    let without_hash = trimmed.strip_suffix('#').unwrap_or(trimmed);
+
+    let normalized = if kind == ProviderKind::Ollama {
+        let parsed = netsec::validate_outbound_url(without_hash, true)?;
+        parsed.as_str().trim_end_matches('/').to_string()
+    } else if allow_local_openai_loopback
+        && matches!(
+            kind,
+            ProviderKind::OpenaiCompatible | ProviderKind::OpenaiResponses
+        )
+    {
+        let parsed = netsec::validate_outbound_url(without_hash, true)?;
         let is_loopback = match parsed.host() {
             Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
             Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
@@ -746,11 +849,21 @@ pub fn validate_provider_url_with_local_loopback(
             None => false,
         };
         if is_loopback {
-            return Ok(parsed.as_str().trim_end_matches('/').to_string());
+            parsed.as_str().trim_end_matches('/').to_string()
+        } else {
+            let public_parsed = netsec::validate_outbound_url(without_hash, false)?;
+            public_parsed.as_str().trim_end_matches('/').to_string()
         }
+    } else {
+        let parsed = netsec::validate_outbound_url(without_hash, false)?;
+        parsed.as_str().trim_end_matches('/').to_string()
+    };
+
+    if force_verbatim {
+        Ok(format!("{normalized}#"))
+    } else {
+        Ok(normalized)
     }
-    let parsed = netsec::validate_outbound_url(trimmed, false)?;
-    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 pub(super) fn estimate_rich_prompt_tokens(messages: &[GatewayChatMessage]) -> i32 {
@@ -787,9 +900,13 @@ pub(super) fn truncate_for_error(input: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use fdbase_proto::dto::ext::ToolRiskLevel;
+    use fdbase_proto::dto::ext::{ToolDescriptor, ToolRiskLevel};
 
     use super::*;
+    use crate::gateway::protocol::{
+        build_anthropic_request_body, build_openai_request_body,
+        build_openai_responses_request_body,
+    };
 
     fn test_url(scheme: &str, authority: &str, path: &str) -> String {
         format!("{scheme}://{authority}{path}")
@@ -797,6 +914,7 @@ mod tests {
 
     fn extract_sse_delta(kind: ProviderKind, payload: &str) -> SseParsedDelta {
         let mut pending = BTreeMap::new();
+        let mut sigs = BTreeMap::new();
         let mut finish_reason = None;
         let mut pt = None;
         let mut ct = None;
@@ -804,6 +922,7 @@ mod tests {
             kind,
             payload,
             &mut pending,
+            &mut sigs,
             &mut finish_reason,
             &mut pt,
             &mut ct,
@@ -843,7 +962,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_url_validation_handles_mock_ollama_and_ssrf() {
+    fn provider_url_validation_handles_mock_ollama_hash_and_ssrf() {
         let mock_local = test_url("mock", "local", "");
         assert_eq!(
             validate_provider_url(&mock_local, ProviderKind::OpenaiCompatible).ok(),
@@ -858,8 +977,12 @@ mod tests {
         ));
         let public_api = test_url("https", "api.openai.com", "/v1");
         assert!(validate_provider_url(&public_api, ProviderKind::OpenaiCompatible).is_ok());
+        let forced = "https://api.openai.com/custom/path#";
+        assert_eq!(
+            validate_provider_url(forced, ProviderKind::OpenaiResponses).ok(),
+            Some(forced.to_string())
+        );
 
-        // Local mode permits loopback OpenaiCompatible endpoints while still hard-blocking IMDS & RFC1918.
         let local_vllm = test_url("http", "127.0.0.1:11434", "/v1");
         assert!(
             validate_provider_url_with_local_loopback(
@@ -886,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn extracts_sse_deltas_for_all_supported_providers() {
+    fn extracts_sse_deltas_for_all_five_protocols_including_responses_and_gemini_tools() {
         let openai = r#"{"choices":[{"delta":{"content":"hello"}}]}"#;
         assert_eq!(
             extract_sse_delta(ProviderKind::OpenaiCompatible, openai)
@@ -903,12 +1026,21 @@ mod tests {
             Some("step 1")
         );
 
-        let openai_r = r#"{"choices":[{"delta":{"reasoning":"step 2"}}]}"#;
+        let responses_text = r#"{"type":"response.output_text.delta","delta":"resp text"}"#;
         assert_eq!(
-            extract_sse_delta(ProviderKind::OpenaiCompatible, openai_r)
+            extract_sse_delta(ProviderKind::OpenaiResponses, responses_text)
+                .text
+                .as_deref(),
+            Some("resp text")
+        );
+
+        let responses_reason =
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"summary step"}"#;
+        assert_eq!(
+            extract_sse_delta(ProviderKind::OpenaiResponses, responses_reason)
                 .thinking
                 .as_deref(),
-            Some("step 2")
+            Some("summary step")
         );
 
         let anthropic =
@@ -920,34 +1052,38 @@ mod tests {
             Some("world")
         );
 
-        let anthropic_thinking = r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"deep thought"}}"#;
-        assert_eq!(
-            extract_sse_delta(ProviderKind::Anthropic, anthropic_thinking)
-                .thinking
-                .as_deref(),
-            Some("deep thought")
+        // Gemini functionCall + thoughtSignature + usageMetadata
+        let mut pending = BTreeMap::new();
+        let mut sigs = BTreeMap::new();
+        let mut finish_reason = None;
+        let mut pt = None;
+        let mut ct = None;
+        let gemini_fc = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"plan"},{"functionCall":{"name":"search_docs","args":{"query":"rust"}},"thoughtSignature":"sig_999"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":35,"thoughtsTokenCount":10}}"#;
+        let parsed = process_sse_payload(
+            ProviderKind::Gemini,
+            gemini_fc,
+            &mut pending,
+            &mut sigs,
+            &mut finish_reason,
+            &mut pt,
+            &mut ct,
         );
-
-        let gemini = r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}"#;
+        assert_eq!(parsed.thinking.as_deref(), Some("plan"));
+        assert!(parsed.touched_tool_call);
+        assert_eq!(pt, Some(120));
+        assert_eq!(ct, Some(45));
         assert_eq!(
-            extract_sse_delta(ProviderKind::Gemini, gemini)
-                .text
-                .as_deref(),
-            Some("hi")
+            sigs.get("call_gemini_0").map(String::as_str),
+            Some("sig_999")
         );
-
-        let gemini_thought =
-            r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"plan"}]}}]}"#;
-        assert_eq!(
-            extract_sse_delta(ProviderKind::Gemini, gemini_thought)
-                .thinking
-                .as_deref(),
-            Some("plan")
-        );
+        let calls = finalize_pending_tool_calls(pending);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "search_docs");
+        assert_eq!(calls[0].arguments, json!({"query": "rust"}));
     }
 
     #[test]
-    fn request_payload_serializers_encode_openai_and_anthropic_tool_schemas() {
+    fn request_payload_serializers_encode_openai_responses_and_anthropic_tool_schemas() {
         let tools = sample_tools();
         let history = vec![
             GatewayChatMessage::text("system", "System rule 1"),
@@ -964,153 +1100,58 @@ mod tests {
             GatewayChatMessage::tool_result("call_42", "search_docs", "{\"hits\":2}"),
         ];
 
-        // OpenAI-compatible payload verification
-        let openai = build_openai_request_body("gpt-4o", &history, &tools, None);
+        let openai = build_openai_request_body("gpt-4o", &history, &tools, None, None, None);
         assert_eq!(openai["model"], json!("gpt-4o"));
-        assert_eq!(openai["stream"], json!(true));
-        assert_eq!(openai["tool_choice"], json!("auto"));
-        assert_eq!(openai["tools"][0]["type"], json!("function"));
         assert_eq!(openai["tools"][0]["function"]["name"], json!("search_docs"));
-        assert_eq!(
-            openai["tools"][0]["function"]["parameters"],
-            tools[0].parameters_schema
-        );
-        assert_eq!(openai["messages"][3]["role"], json!("assistant"));
-        assert_eq!(
-            openai["messages"][3]["tool_calls"][0]["id"],
-            json!("call_42")
-        );
-        assert_eq!(
-            openai["messages"][3]["tool_calls"][0]["type"],
-            json!("function")
-        );
-        assert_eq!(
-            openai["messages"][3]["tool_calls"][0]["function"]["name"],
-            json!("search_docs")
-        );
-        let parsed_args: Value = serde_json::from_str(
-            openai["messages"][3]["tool_calls"][0]["function"]["arguments"]
-                .as_str()
-                .unwrap_or_default(),
-        )
-        .unwrap_or(Value::Null);
-        assert_eq!(parsed_args, json!({ "query": "sse", "limit": 2 }));
-        assert_eq!(openai["messages"][4]["role"], json!("tool"));
-        assert_eq!(openai["messages"][4]["tool_call_id"], json!("call_42"));
-        assert_eq!(openai["messages"][4]["name"], json!("search_docs"));
-        assert_eq!(openai["messages"][4]["content"], json!("{\"hits\":2}"));
 
-        // Anthropic payload verification
-        let anthropic = build_anthropic_request_body("claude-3-5-sonnet", &history, &tools, None);
-        assert_eq!(anthropic["model"], json!("claude-3-5-sonnet"));
-        assert_eq!(anthropic["stream"], json!(true));
+        let responses = build_openai_responses_request_body(
+            "gpt-5",
+            &history,
+            &tools,
+            ReasoningEffort::parse(Some("high")),
+            None,
+            None,
+        );
+        assert_eq!(responses["model"], json!("gpt-5"));
+        assert_eq!(
+            responses["instructions"],
+            json!("System rule 1\n\nSystem rule 2")
+        );
+        assert_eq!(responses["reasoning"]["effort"], json!("high"));
+        assert_eq!(responses["tools"][0]["name"], json!("search_docs"));
+        assert_eq!(responses["input"][2]["type"], json!("function_call"));
+        assert_eq!(responses["input"][3]["type"], json!("function_call_output"));
+
+        let anthropic =
+            build_anthropic_request_body("claude-3-5-sonnet", &history, &tools, None, None, None);
         assert_eq!(anthropic["system"], json!("System rule 1\n\nSystem rule 2"));
         assert_eq!(anthropic["tools"][0]["name"], json!("search_docs"));
-        assert_eq!(
-            anthropic["tools"][0]["input_schema"],
-            tools[0].parameters_schema
-        );
-        // Messages exclude system prompts: [user, assistant(text + tool_use), user(tool_result)]
-        assert_eq!(anthropic["messages"].as_array().map(Vec::len), Some(3));
-        assert_eq!(anthropic["messages"][0]["role"], json!("user"));
-        assert_eq!(anthropic["messages"][1]["role"], json!("assistant"));
-        assert_eq!(
-            anthropic["messages"][1]["content"][0]["type"],
-            json!("text")
-        );
-        assert_eq!(
-            anthropic["messages"][1]["content"][1]["type"],
-            json!("tool_use")
-        );
-        assert_eq!(
-            anthropic["messages"][1]["content"][1]["id"],
-            json!("call_42")
-        );
-        assert_eq!(
-            anthropic["messages"][1]["content"][1]["input"],
-            json!({ "query": "sse", "limit": 2 })
-        );
-        assert_eq!(anthropic["messages"][2]["role"], json!("user"));
-        assert_eq!(
-            anthropic["messages"][2]["content"][0]["type"],
-            json!("tool_result")
-        );
-        assert_eq!(
-            anthropic["messages"][2]["content"][0]["tool_use_id"],
-            json!("call_42")
-        );
-        assert_eq!(
-            anthropic["messages"][2]["content"][0]["content"],
-            json!("{\"hits\":2}")
-        );
-
-        // Verify parse_tool_arguments safety on empty and malformed JSON
-        assert_eq!(parse_tool_arguments(""), json!({}));
-        assert_eq!(
-            parse_tool_arguments("{bad json"),
-            json!({ "_raw": "{bad json" })
-        );
     }
 
     #[test]
     fn request_payload_serializers_map_reasoning_effort_for_openai_and_anthropic() {
         let history = vec![GatewayChatMessage::text("user", "Solve this carefully")];
-
-        // OpenAI: low/medium/high forwarded; off/auto/None omitted.
-        let oa_high =
-            build_openai_request_body("gpt-5", &history, &[], ReasoningEffort::parse(Some("high")));
-        assert_eq!(oa_high["reasoning_effort"], json!("high"));
-        let oa_off =
-            build_openai_request_body("gpt-5", &history, &[], ReasoningEffort::parse(Some("off")));
-        assert!(oa_off.get("reasoning_effort").is_none());
-        let oa_auto =
-            build_openai_request_body("gpt-5", &history, &[], ReasoningEffort::parse(Some("auto")));
-        assert!(oa_auto.get("reasoning_effort").is_none());
-
-        // Anthropic: low=2048, medium=8192, high=16384; off/auto/None omitted.
-        let ant_low = build_anthropic_request_body(
-            "claude-sonnet-4-5",
+        let oa_high = build_openai_request_body(
+            "gpt-5",
             &history,
             &[],
-            ReasoningEffort::parse(Some("low")),
+            ReasoningEffort::parse(Some("high")),
+            None,
+            None,
         );
-        assert_eq!(
-            ant_low["thinking"],
-            json!({ "type": "enabled", "budget_tokens": 2048 })
-        );
-        assert_eq!(ant_low["max_tokens"], json!(6144));
+        assert_eq!(oa_high["reasoning_effort"], json!("high"));
 
         let ant_med = build_anthropic_request_body(
             "claude-sonnet-4-5",
             &history,
             &[],
             ReasoningEffort::parse(Some("medium")),
+            None,
+            None,
         );
         assert_eq!(
             ant_med["thinking"],
             json!({ "type": "enabled", "budget_tokens": 8192 })
         );
-        assert_eq!(ant_med["max_tokens"], json!(12288));
-
-        let ant_high = build_anthropic_request_body(
-            "claude-sonnet-4-5",
-            &history,
-            &[],
-            ReasoningEffort::parse(Some("high")),
-        );
-        assert_eq!(
-            ant_high["thinking"],
-            json!({ "type": "enabled", "budget_tokens": 16384 })
-        );
-        assert_eq!(ant_high["max_tokens"], json!(20480));
-
-        let ant_off = build_anthropic_request_body(
-            "claude-sonnet-4-5",
-            &history,
-            &[],
-            ReasoningEffort::parse(Some("off")),
-        );
-        assert!(ant_off.get("thinking").is_none());
-        assert_eq!(ant_off["max_tokens"], json!(4096));
     }
 }

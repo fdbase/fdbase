@@ -285,6 +285,7 @@ mod tests {
                     default_theme: Some("dark".to_string()),
                     update_channel: Some("beta".to_string()),
                     update_manifest_url: None,
+                    model_roles: None,
                 },
             )
             .await?;
@@ -406,6 +407,11 @@ mod tests {
                     api_key: Some("sk-secret-vault-value".to_string()),
                     is_default: Some(true),
                     enabled: Some(true),
+                    extra_headers: None,
+                    extra_body: None,
+                    model_overrides: None,
+                    sort_order: None,
+                    clone_secret_from_provider_id: None,
                 },
             )
             .await?;
@@ -453,12 +459,7 @@ mod tests {
                 provider.id,
                 UpdateProviderRequest {
                     name: Some("Mock Local Updated".to_string()),
-                    base_url: None,
-                    default_model: None,
-                    models: None,
-                    api_key: None,
-                    is_default: None,
-                    enabled: None,
+                    ..UpdateProviderRequest::default()
                 },
             )
             .await?;

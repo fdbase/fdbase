@@ -117,6 +117,10 @@ mod tests {
             has_api_key: true,
             is_default: true,
             enabled: true,
+            extra_headers: std::collections::BTreeMap::new(),
+            extra_body: json!({}),
+            model_overrides: std::collections::BTreeMap::new(),
+            sort_order: 0,
             created_at: now,
             updated_at: now,
         };
@@ -124,6 +128,29 @@ mod tests {
         assert_eq!(val.get("has_api_key"), Some(&json!(true)));
         assert!(val.get("api_key").is_none());
         assert!(val.get("secret").is_none());
+
+        let roles: settings::ModelRoleAssignments = serde_json::from_value(json!({
+            "default_chat": { "model": "claude-sonnet-4-5" },
+            "fast_auxiliary": { "model": "gpt-4o-mini" },
+            "compaction": { "model": "claude-3-5-haiku" },
+            "subagent": { "model": "deepseek-v4" }
+        }))?;
+        assert_eq!(
+            roles.default.as_ref().and_then(|t| t.model.as_deref()),
+            Some("claude-sonnet-4-5")
+        );
+        assert_eq!(
+            roles.title.as_ref().and_then(|t| t.model.as_deref()),
+            Some("gpt-4o-mini")
+        );
+        assert_eq!(
+            roles.compact.as_ref().and_then(|t| t.model.as_deref()),
+            Some("claude-3-5-haiku")
+        );
+        assert_eq!(
+            roles.subagent.as_ref().and_then(|t| t.model.as_deref()),
+            Some("deepseek-v4")
+        );
         Ok(())
     }
 
@@ -856,6 +883,8 @@ mod tests {
             last_error: None,
             last_healthy_at: Some(now),
             discovered_tools: vec![tool],
+            disabled_tools: vec!["dangerous.tool".to_string()],
+            tool_stats: std::collections::BTreeMap::new(),
             created_at: now,
             updated_at: now,
         };
@@ -888,6 +917,7 @@ mod tests {
             headers_json: Some(json!({"Authorization": "Bearer secret"})),
             enabled: Some(true),
             allow_private: Some(false),
+            disabled_tools: None,
         };
         let decoded_create: mcp::CreateMcpServerRequest =
             serde_json::from_str(&serde_json::to_string(&create_req)?)?;
@@ -902,6 +932,7 @@ mod tests {
             enabled: Some(true),
             allow_private: Some(true),
             reset_circuit: Some(true),
+            disabled_tools: Some(vec!["write.delete".to_string()]),
         };
         let decoded_update: mcp::UpdateMcpServerRequest =
             serde_json::from_str(&serde_json::to_string(&update_req)?)?;

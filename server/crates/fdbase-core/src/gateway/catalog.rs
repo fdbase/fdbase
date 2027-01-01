@@ -8,7 +8,8 @@ use std::collections::HashSet;
 
 use fdbase_proto::ProviderKind;
 use fdbase_proto::dto::gateway::{
-    GatewayModelEntry, GatewayModelsResponse, ModelCapabilities, ProviderSummary,
+    GatewayModelEntry, GatewayModelsResponse, ModelCapabilities, ModelOverrideConfig,
+    ProviderSummary,
 };
 
 const DEFAULT_REMOTE_CONTEXT_WINDOW: u32 = 128_000;
@@ -432,7 +433,7 @@ pub fn infer_provider_kind(
         ProviderKind::Anthropic => "anthropic".to_string(),
         ProviderKind::Ollama => "ollama".to_string(),
         ProviderKind::Gemini => "gemini".to_string(),
-        ProviderKind::OpenaiCompatible => {
+        ProviderKind::OpenaiCompatible | ProviderKind::OpenaiResponses => {
             let url_lower = base_url.trim().to_ascii_lowercase();
             let name_lower = provider_name.trim().to_ascii_lowercase();
             let model_lower = canonical_model_tail(model_id);
@@ -574,25 +575,93 @@ pub fn build_model_catalog(providers: &[ProviderSummary]) -> GatewayModelsRespon
         let is_default_provider = default_provider_id == Some(provider.id);
 
         for model_id in ordered_models {
+            let override_cfg = provider.model_overrides.get(model_id);
+            if override_cfg.and_then(|o| o.enabled) == Some(false) {
+                continue;
+            }
             let provider_kind =
                 infer_provider_kind(provider.kind, &provider.base_url, &provider.name, model_id);
             let meta = infer_model_metadata(model_id, &provider_kind);
-            entries.push(GatewayModelEntry {
-                id: model_id.to_string(),
-                display_name: meta.display_name,
-                provider_id: provider.id.to_string(),
-                provider_name: provider.name.clone(),
+            entries.push(apply_model_override(
+                provider,
+                model_id,
                 provider_kind,
-                capabilities: meta.capabilities,
-                context_window: meta.context_window,
-                supported_effort_levels: meta.supported_effort_levels,
-                default_effort: meta.default_effort,
-                is_default: is_default_provider && model_id == default_model,
-            });
+                meta,
+                override_cfg,
+                is_default_provider && model_id == default_model,
+            ));
         }
     }
 
     GatewayModelsResponse { models: entries }
+}
+
+fn apply_model_override(
+    provider: &ProviderSummary,
+    model_id: &str,
+    provider_kind: String,
+    meta: InferredModelMetadata,
+    override_cfg: Option<&ModelOverrideConfig>,
+    is_default: bool,
+) -> GatewayModelEntry {
+    let Some(ov) = override_cfg.filter(|cfg| !cfg.is_empty()) else {
+        return GatewayModelEntry {
+            id: model_id.to_string(),
+            display_name: meta.display_name,
+            provider_id: provider.id.to_string(),
+            provider_name: provider.name.clone(),
+            provider_kind,
+            capabilities: meta.capabilities,
+            context_window: meta.context_window,
+            max_output_tokens: None,
+            supported_effort_levels: meta.supported_effort_levels,
+            default_effort: meta.default_effort,
+            is_default,
+            has_override: false,
+        };
+    };
+
+    let thinking = ov.thinking.unwrap_or(meta.capabilities.thinking);
+    let capabilities = ModelCapabilities {
+        thinking,
+        vision: ov.vision.unwrap_or(meta.capabilities.vision),
+        tool_use: ov.tool_use.unwrap_or(meta.capabilities.tool_use),
+    };
+
+    let (default_levels, derived_default_effort) = if ov.thinking.is_some() {
+        effort_levels_for(thinking)
+    } else {
+        (meta.supported_effort_levels, meta.default_effort)
+    };
+
+    let supported_effort_levels = ov.supported_effort_levels.clone().unwrap_or(default_levels);
+    let default_effort = ov
+        .default_effort
+        .clone()
+        .or(derived_default_effort)
+        .filter(|e| supported_effort_levels.is_empty() || supported_effort_levels.contains(e));
+
+    let display_name = ov
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(meta.display_name, str::to_string);
+
+    GatewayModelEntry {
+        id: model_id.to_string(),
+        display_name,
+        provider_id: provider.id.to_string(),
+        provider_name: provider.name.clone(),
+        provider_kind,
+        capabilities,
+        context_window: ov.context_window.unwrap_or(meta.context_window),
+        max_output_tokens: ov.max_output_tokens,
+        supported_effort_levels,
+        default_effort,
+        is_default,
+        has_override: true,
+    }
 }
 
 fn canonical_model_tail(model_id: &str) -> String {
@@ -687,9 +756,59 @@ mod tests {
             has_api_key: true,
             is_default,
             enabled,
+            extra_headers: std::collections::BTreeMap::new(),
+            extra_body: serde_json::json!({}),
+            model_overrides: std::collections::BTreeMap::new(),
+            sort_order: 0,
             created_at: now,
             updated_at: now,
         }
+    }
+
+    #[test]
+    fn sparse_model_overrides_patch_capabilities_and_hide_disabled_models() {
+        let mut provider = sample_provider(
+            "Custom OpenAI",
+            ProviderKind::OpenaiResponses,
+            "https://api.openai.com/v1",
+            "custom-fast",
+            &["custom-fast", "hidden-model"],
+            true,
+            true,
+        );
+        provider.model_overrides.insert(
+            "custom-fast".to_string(),
+            ModelOverrideConfig {
+                display_name: Some("Custom Fast Pro".to_string()),
+                context_window: Some(256_000),
+                max_output_tokens: Some(16_384),
+                thinking: Some(true),
+                vision: Some(true),
+                ..ModelOverrideConfig::default()
+            },
+        );
+        provider.model_overrides.insert(
+            "hidden-model".to_string(),
+            ModelOverrideConfig {
+                enabled: Some(false),
+                ..ModelOverrideConfig::default()
+            },
+        );
+
+        let catalog = build_model_catalog(&[provider]);
+        assert_eq!(catalog.models.len(), 1);
+        let entry = &catalog.models[0];
+        assert_eq!(entry.id, "custom-fast");
+        assert_eq!(entry.display_name, "Custom Fast Pro");
+        assert_eq!(entry.context_window, 256_000);
+        assert_eq!(entry.max_output_tokens, Some(16_384));
+        assert!(entry.capabilities.thinking);
+        assert!(entry.capabilities.vision);
+        assert!(entry.has_override);
+        assert_eq!(
+            entry.supported_effort_levels,
+            vec!["off", "low", "medium", "high"]
+        );
     }
 
     #[test]

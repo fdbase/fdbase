@@ -80,6 +80,21 @@ pub struct SendMessageRequest {
     pub reasoning_effort: Option<String>,
 }
 
+/// Request payload to regenerate an assistant turn or edit-and-resend a user prompt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RegenerateMessageRequest {
+    #[serde(default)]
+    pub message_id: Option<MessageId>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<ProviderId>,
+    #[serde(default)]
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
 /// Token consumption metrics for a completed generation turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct TokenUsage {

@@ -1,8 +1,11 @@
 //! Outbound MCP Client (HTTP JSON-RPC 2.0 + Stdio JSON-RPC 2.0) with 3-failure 1-hour
 //! circuit breaker and PG17 persistence.
 
-use std::collections::HashMap;
-use std::time::Duration;
+#[path = "mcp_controls.rs"]
+mod mcp_controls;
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
@@ -10,13 +13,19 @@ use fdbase_platform::netsec;
 use fdbase_platform::vault::SecretStore;
 use fdbase_proto::dto::mcp::{
     CreateMcpServerRequest, InvokeMcpToolRequest, McpDiscoveredTool, McpServerSummary,
-    McpSyncResponse, McpToolCallResponse, McpTransport, UpdateMcpServerRequest,
+    McpSyncResponse, McpToolCallResponse, McpToolStats, McpTransport, UpdateMcpServerRequest,
 };
 use fdbase_proto::{AppError, OrgId, SecretId, SecretScopeType, SpaceId, UserId};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
+
+pub(crate) use mcp_controls::extract_jsonrpc_result;
+pub use mcp_controls::{
+    apply_tool_stats_sample, filter_enabled_tools, is_tool_disabled, normalize_disabled_tools,
+};
+use mcp_controls::{parse_discovered_tools, parse_headers_object, parse_sse_jsonrpc_response};
 
 use crate::mcp_stdio::call_stdio_rpc;
 pub use crate::mcp_stdio::{
@@ -88,7 +97,7 @@ impl McpService {
                 SELECT id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                        headers_secret_id, enabled, allow_private, consecutive_failures,
                        circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                       created_at, updated_at
+                       disabled_tools_json, tool_stats_json, created_at, updated_at
                 FROM mcp_servers
                 WHERE org_id = $1 AND (space_id = $2 OR space_id IS NULL)
                 ORDER BY created_at DESC
@@ -104,7 +113,7 @@ impl McpService {
                 SELECT id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                        headers_secret_id, enabled, allow_private, consecutive_failures,
                        circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                       created_at, updated_at
+                       disabled_tools_json, tool_stats_json, created_at, updated_at
                 FROM mcp_servers
                 WHERE org_id = $1
                 ORDER BY created_at DESC
@@ -183,18 +192,22 @@ impl McpService {
 
         let args_json = serde_json::to_value(&args)
             .map_err(|err| AppError::Internal(format!("failed serializing args: {err}")))?;
+        let disabled_tools = normalize_disabled_tools(&req.disabled_tools.unwrap_or_default());
+        let disabled_tools_json = serde_json::to_value(&disabled_tools).map_err(|err| {
+            AppError::Internal(format!("failed serializing disabled_tools: {err}"))
+        })?;
 
         let row = sqlx::query(
             r#"
             INSERT INTO mcp_servers (
                 id, org_id, space_id, name, transport, endpoint_url, command, args_json,
-                headers_secret_id, enabled, allow_private, created_by
+                headers_secret_id, enabled, allow_private, disabled_tools_json, created_by
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                       headers_secret_id, enabled, allow_private, consecutive_failures,
                       circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                      created_at, updated_at
+                      disabled_tools_json, tool_stats_json, created_at, updated_at
             "#,
         )
         .bind(server_id)
@@ -208,6 +221,7 @@ impl McpService {
         .bind(headers_secret_id.map(|s| s.as_uuid()))
         .bind(enabled)
         .bind(allow_private)
+        .bind(disabled_tools_json)
         .bind(created_by.as_uuid())
         .fetch_one(self.db.pool())
         .await
@@ -298,6 +312,13 @@ impl McpService {
 
         let args_json = serde_json::to_value(&args)
             .map_err(|err| AppError::Internal(format!("failed serializing args: {err}")))?;
+        let new_disabled_tools = match req.disabled_tools {
+            Some(ref list) => normalize_disabled_tools(list),
+            None => existing.summary.disabled_tools.clone(),
+        };
+        let disabled_tools_json = serde_json::to_value(&new_disabled_tools).map_err(|err| {
+            AppError::Internal(format!("failed serializing disabled_tools: {err}"))
+        })?;
 
         let row = sqlx::query(
             r#"
@@ -312,12 +333,13 @@ impl McpService {
                 consecutive_failures = $8,
                 circuit_open_until = $9,
                 last_error = $10,
+                disabled_tools_json = $11,
                 updated_at = now()
-            WHERE id = $11 AND org_id = $12
+            WHERE id = $12 AND org_id = $13
             RETURNING id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                       headers_secret_id, enabled, allow_private, consecutive_failures,
                       circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                      created_at, updated_at
+                      disabled_tools_json, tool_stats_json, created_at, updated_at
             "#,
         )
         .bind(&new_name)
@@ -330,6 +352,7 @@ impl McpService {
         .bind(consecutive_failures)
         .bind(circuit_open_until)
         .bind(last_error)
+        .bind(disabled_tools_json)
         .bind(id)
         .bind(org_id.as_uuid())
         .fetch_one(self.db.pool())
@@ -546,11 +569,19 @@ impl McpService {
         if tool_name.is_empty() {
             return Err(AppError::BadRequest("tool_name must not be empty".into()));
         }
+        if is_tool_disabled(&server_row.summary, tool_name) {
+            return Err(AppError::Forbidden(format!(
+                "MCP tool '{tool_name}' is disabled on server '{}'",
+                server_row.summary.name
+            )));
+        }
 
         let call_params = json!({
             "name": tool_name,
             "arguments": req.arguments,
         });
+        let started = Instant::now();
+        let mut tool_stats = server_row.summary.tool_stats.clone();
 
         let rpc_res = match server_row.summary.transport {
             McpTransport::Http => {
@@ -578,10 +609,19 @@ impl McpService {
             }
         };
 
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match rpc_res {
             Ok(val) => {
                 let is_error = val.get("isError").and_then(Value::as_bool).unwrap_or(false);
                 let content = val.get("content").cloned().unwrap_or_else(|| json!([]));
+                apply_tool_stats_sample(
+                    &mut tool_stats,
+                    tool_name,
+                    elapsed_ms,
+                    is_error.then_some("tool returned isError=true"),
+                    Utc::now(),
+                );
+                let _ = self.persist_tool_stats(id, &tool_stats).await;
                 self.record_success(id).await?;
                 Ok(McpToolCallResponse {
                     ok: !is_error,
@@ -593,6 +633,14 @@ impl McpService {
             }
             Err(err) => {
                 let err_msg = err.to_string();
+                apply_tool_stats_sample(
+                    &mut tool_stats,
+                    tool_name,
+                    elapsed_ms,
+                    Some(&err_msg),
+                    Utc::now(),
+                );
+                let _ = self.persist_tool_stats(id, &tool_stats).await;
                 let open_until = match self.record_failure(id, &err_msg).await {
                     Ok((_, until)) => until,
                     Err(record_err) => {
@@ -615,13 +663,51 @@ impl McpService {
         }
     }
 
+    /// Returns all active (enabled, healthy, non-disabled) tools across servers visible to `space_id`.
+    pub async fn list_enabled_tools(
+        &self,
+        org_id: OrgId,
+        space_id: Option<SpaceId>,
+    ) -> Result<Vec<(Uuid, String, McpDiscoveredTool)>, AppError> {
+        let now = Utc::now();
+        let servers = self.list_servers(org_id, space_id).await?;
+        let mut out = Vec::new();
+        for srv in servers {
+            if !srv.enabled || is_circuit_open(srv.circuit_open_until, now) {
+                continue;
+            }
+            for tool in filter_enabled_tools(&srv) {
+                out.push((srv.id, srv.name.clone(), tool));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn persist_tool_stats(
+        &self,
+        id: Uuid,
+        stats: &BTreeMap<String, McpToolStats>,
+    ) -> Result<(), AppError> {
+        let val = serde_json::to_value(stats)
+            .map_err(|err| AppError::Internal(format!("failed serializing tool_stats: {err}")))?;
+        sqlx::query(
+            "UPDATE mcp_servers SET tool_stats_json = $1, updated_at = now() WHERE id = $2",
+        )
+        .bind(val)
+        .bind(id)
+        .execute(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed persisting tool_stats: {err}")))?;
+        Ok(())
+    }
+
     async fn load_server_row(&self, org_id: OrgId, id: Uuid) -> Result<McpServerRow, AppError> {
         let row = sqlx::query(
             r#"
             SELECT id, org_id, space_id, name, transport, endpoint_url, command, args_json,
                    headers_secret_id, enabled, allow_private, consecutive_failures,
                    circuit_open_until, last_error, last_healthy_at, discovered_tools_json,
-                   created_at, updated_at
+                   disabled_tools_json, tool_stats_json, created_at, updated_at
             FROM mcp_servers
             WHERE id = $1 AND org_id = $2
             "#,
@@ -736,27 +822,6 @@ pub fn validate_transport_config_with_stdio_policy(
     }
 }
 
-fn parse_headers_object(val: &Value) -> Result<HashMap<String, String>, AppError> {
-    if val.is_null() {
-        return Ok(HashMap::new());
-    }
-    let obj = val.as_object().ok_or_else(|| {
-        AppError::BadRequest("headers_json must be a JSON object of string key/value pairs".into())
-    })?;
-    let mut out = HashMap::with_capacity(obj.len());
-    for (k, v) in obj {
-        let key = k.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let val_str = v.as_str().ok_or_else(|| {
-            AppError::BadRequest(format!("header '{key}' value must be a JSON string"))
-        })?;
-        out.insert(key.to_string(), val_str.to_string());
-    }
-    Ok(out)
-}
-
 /// Sends a JSON-RPC 2.0 request over MCP Streamable HTTP (supporting both `application/json`
 /// and `text/event-stream` responses) with fail-closed SSRF validation.
 async fn call_http_rpc(
@@ -831,80 +896,6 @@ async fn call_http_rpc(
     extract_jsonrpc_result(rpc_value)
 }
 
-fn parse_sse_jsonrpc_response(body: &str) -> Result<Value, AppError> {
-    let mut last_valid: Option<Value> = None;
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if let Some(data) = trimmed.strip_prefix("data:") {
-            let payload = data.trim();
-            if payload.is_empty() || payload == "[DONE]" {
-                continue;
-            }
-            if let Ok(val) = serde_json::from_str::<Value>(payload)
-                && val.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
-            {
-                last_valid = Some(val);
-            }
-        }
-    }
-    last_valid.ok_or_else(|| {
-        AppError::Internal("MCP SSE response did not contain a JSON-RPC 2.0 frame".into())
-    })
-}
-
-pub(crate) fn extract_jsonrpc_result(rpc_value: Value) -> Result<Value, AppError> {
-    if let Some(err_obj) = rpc_value.get("error") {
-        let code = err_obj
-            .get("code")
-            .and_then(Value::as_i64)
-            .unwrap_or(-32000);
-        let msg = err_obj
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown MCP error");
-        return Err(AppError::Internal(format!("MCP RPC error ({code}): {msg}")));
-    }
-    rpc_value
-        .get("result")
-        .cloned()
-        .ok_or_else(|| AppError::Internal("MCP JSON-RPC response missing 'result' field".into()))
-}
-
-fn parse_discovered_tools(result_val: &Value) -> Vec<McpDiscoveredTool> {
-    let Some(arr) = result_val.get("tools").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|item| {
-            let name = item.get("name").and_then(Value::as_str)?.trim();
-            if name.is_empty() {
-                return None;
-            }
-            let description = item
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let input_schema = item
-                .get("inputSchema")
-                .or_else(|| item.get("input_schema"))
-                .cloned()
-                .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-            let read_only = item
-                .get("annotations")
-                .and_then(|a| a.get("readOnlyHint"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            Some(McpDiscoveredTool {
-                name: name.to_string(),
-                description,
-                input_schema,
-                read_only,
-            })
-        })
-        .collect()
-}
-
 fn row_to_mcp_server(row: sqlx::postgres::PgRow) -> Result<McpServerRow, AppError> {
     let id: Uuid = row.try_get("id").map_err(map_col_err("id"))?;
     let org_id = OrgId::from_uuid(
@@ -949,6 +940,15 @@ fn row_to_mcp_server(row: sqlx::postgres::PgRow) -> Result<McpServerRow, AppErro
         .map_err(map_col_err("discovered_tools_json"))?;
     let discovered_tools: Vec<McpDiscoveredTool> =
         serde_json::from_value(tools_val).unwrap_or_default();
+    let disabled_val: Value = row
+        .try_get("disabled_tools_json")
+        .map_err(map_col_err("disabled_tools_json"))?;
+    let disabled_tools: Vec<String> = serde_json::from_value(disabled_val).unwrap_or_default();
+    let stats_val: Value = row
+        .try_get("tool_stats_json")
+        .map_err(map_col_err("tool_stats_json"))?;
+    let tool_stats: BTreeMap<String, McpToolStats> =
+        serde_json::from_value(stats_val).unwrap_or_default();
     let created_at: DateTime<Utc> = row
         .try_get("created_at")
         .map_err(map_col_err("created_at"))?;
@@ -974,6 +974,8 @@ fn row_to_mcp_server(row: sqlx::postgres::PgRow) -> Result<McpServerRow, AppErro
             last_error,
             last_healthy_at,
             discovered_tools,
+            disabled_tools,
+            tool_stats,
             created_at,
             updated_at,
         },
@@ -1075,5 +1077,61 @@ mod tests {
             true,
         );
         assert!(allowed.is_ok());
+    }
+
+    #[test]
+    fn disabled_tools_prune_llm_schema_and_stats_accumulate() {
+        let now = Utc::now();
+        let summary = McpServerSummary {
+            id: Uuid::new_v4(),
+            org_id: OrgId::new(),
+            space_id: None,
+            name: "Tools".to_string(),
+            transport: McpTransport::Http,
+            endpoint_url: Some("https://mcp.example.com".to_string()),
+            command: None,
+            args: Vec::new(),
+            has_headers_secret: false,
+            enabled: true,
+            allow_private: false,
+            consecutive_failures: 0,
+            circuit_open_until: None,
+            last_error: None,
+            last_healthy_at: None,
+            discovered_tools: vec![
+                McpDiscoveredTool {
+                    name: "read_file".to_string(),
+                    description: "Read".to_string(),
+                    input_schema: json!({"type": "object"}),
+                    read_only: true,
+                },
+                McpDiscoveredTool {
+                    name: "delete_file".to_string(),
+                    description: "Delete".to_string(),
+                    input_schema: json!({"type": "object"}),
+                    read_only: false,
+                },
+            ],
+            disabled_tools: vec!["delete_file".to_string()],
+            tool_stats: BTreeMap::new(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        assert!(is_tool_disabled(&summary, "delete_file"));
+        assert!(!is_tool_disabled(&summary, "read_file"));
+        let enabled = filter_enabled_tools(&summary);
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled[0].name, "read_file");
+
+        let mut stats = BTreeMap::new();
+        apply_tool_stats_sample(&mut stats, "read_file", 100, None, now);
+        apply_tool_stats_sample(&mut stats, "read_file", 200, Some("timeout"), now);
+        let entry = stats.get("read_file").unwrap_or_else(|| unreachable!());
+        assert_eq!(entry.call_count, 2);
+        assert_eq!(entry.error_count, 1);
+        assert_eq!(entry.avg_latency_ms, 150);
+        assert_eq!(entry.last_latency_ms, 200);
+        assert_eq!(entry.last_error.as_deref(), Some("timeout"));
     }
 }

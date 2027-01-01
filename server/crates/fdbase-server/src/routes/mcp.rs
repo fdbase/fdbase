@@ -171,7 +171,8 @@ pub async fn update_mcp_server(
             json!({
                 "name": updated.name,
                 "enabled": updated.enabled,
-                "reset_circuit": reset_circuit
+                "reset_circuit": reset_circuit,
+                "disabled_tools_count": updated.disabled_tools.len()
             }),
             None,
         )

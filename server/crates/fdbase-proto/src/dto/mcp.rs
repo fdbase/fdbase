@@ -1,5 +1,6 @@
 //! Model Context Protocol (MCP) server configuration, tool invocation, and JSON-RPC 2.0 DTOs.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -64,6 +65,23 @@ pub struct McpDiscoveredTool {
     pub read_only: bool,
 }
 
+/// Per-tool invocation telemetry stored in `mcp_servers.tool_stats_json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct McpToolStats {
+    #[serde(default)]
+    pub call_count: u64,
+    #[serde(default)]
+    pub error_count: u64,
+    #[serde(default)]
+    pub avg_latency_ms: u64,
+    #[serde(default)]
+    pub last_latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_called_at: Option<DateTime<Utc>>,
+}
+
 /// Administrative summary of an MCP server (never exposes secret headers).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct McpServerSummary {
@@ -83,6 +101,10 @@ pub struct McpServerSummary {
     pub last_error: Option<String>,
     pub last_healthy_at: Option<DateTime<Utc>>,
     pub discovered_tools: Vec<McpDiscoveredTool>,
+    #[serde(default)]
+    pub disabled_tools: Vec<String>,
+    #[serde(default)]
+    pub tool_stats: BTreeMap<String, McpToolStats>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -100,10 +122,12 @@ pub struct CreateMcpServerRequest {
     pub headers_json: Option<serde_json::Value>,
     pub enabled: Option<bool>,
     pub allow_private: Option<bool>,
+    #[serde(default)]
+    pub disabled_tools: Option<Vec<String>>,
 }
 
 /// Request payload to update an existing MCP server configuration or reset its circuit breaker.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateMcpServerRequest {
     pub name: Option<String>,
     pub endpoint_url: Option<String>,
@@ -113,6 +137,8 @@ pub struct UpdateMcpServerRequest {
     pub enabled: Option<bool>,
     pub allow_private: Option<bool>,
     pub reset_circuit: Option<bool>,
+    #[serde(default)]
+    pub disabled_tools: Option<Vec<String>>,
 }
 
 fn default_true() -> bool {

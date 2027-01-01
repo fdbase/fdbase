@@ -10896,7 +10896,7 @@
         "tags": [
           "Gateway"
         ],
-        "summary": "Tests upstream connectivity for an LLM provider.",
+        "summary": "Tests upstream connectivity for an LLM provider (defaults to streaming inference probe\nreturning `ttft_ms` + structured diagnostics; supports optional `mode: \"models\"`).",
         "operationId": "test_provider",
         "parameters": [
           {
@@ -10909,6 +10909,22 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TestProviderRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Provider connectivity probe result",
@@ -22066,6 +22082,15 @@
               "null"
             ]
           },
+          "disabled_tools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "enabled": {
             "type": [
               "boolean",
@@ -22604,6 +22629,16 @@
           "base_url": {
             "type": "string"
           },
+          "clone_secret_from_provider_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            ]
+          },
           "default_model": {
             "type": "string"
           },
@@ -22613,6 +22648,19 @@
               "null"
             ]
           },
+          "extra_body": {},
+          "extra_headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "is_default": {
             "type": [
               "boolean",
@@ -22621,6 +22669,18 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ProviderKind"
+          },
+          "model_overrides": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ModelOverrideConfig"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "models": {
             "type": [
@@ -22633,6 +22693,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "sort_order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -23042,6 +23109,33 @@
           },
           "summary": {
             "$ref": "#/components/schemas/ShareLinkSummary"
+          }
+        }
+      },
+      "DailyUsageBreakdown": {
+        "type": "object",
+        "description": "Per-day (UTC `YYYY-MM-DD`) aggregated token usage row.",
+        "required": [
+          "day",
+          "requests",
+          "prompt_tokens",
+          "completion_tokens"
+        ],
+        "properties": {
+          "completion_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "day": {
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -23688,11 +23782,22 @@
           "display_name": {
             "type": "string"
           },
+          "has_override": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
           "is_default": {
             "type": "boolean"
+          },
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           },
           "provider_id": {
             "type": "string"
@@ -24715,6 +24820,12 @@
             "type": "string",
             "format": "date-time"
           },
+          "disabled_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "discovered_tools": {
             "type": "array",
             "items": {
@@ -24765,6 +24876,15 @@
                 "$ref": "#/components/schemas/SpaceId"
               }
             ]
+          },
+          "tool_stats": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/McpToolStats"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "transport": {
             "$ref": "#/components/schemas/McpTransport"
@@ -24826,6 +24946,45 @@
           },
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "McpToolStats": {
+        "type": "object",
+        "description": "Per-tool invocation telemetry stored in `mcp_servers.tool_stats_json`.",
+        "properties": {
+          "avg_latency_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "call_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_called_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_latency_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -25847,6 +26006,156 @@
           },
           "vision": {
             "type": "boolean"
+          }
+        }
+      },
+      "ModelOverrideConfig": {
+        "type": "object",
+        "description": "Sparse per-model capability and parameter override layered over static catalog inference.",
+        "properties": {
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "default_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "extra_body": {},
+          "max_output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "supported_effort_levels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "thinking": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "thinking_budget_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "tool_use": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "vision": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "ModelRoleAssignments": {
+        "type": "object",
+        "description": "Role-based model routing table stored in `system_settings`.\n\nAccepts both canonical keys (`default`, `title`, `compact`, `subagent`) and aliases\n(`default_chat`, `fast_auxiliary`, `compaction`).",
+        "properties": {
+          "compact": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelRoleTarget"
+              }
+            ]
+          },
+          "default": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelRoleTarget"
+              }
+            ]
+          },
+          "subagent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelRoleTarget"
+              }
+            ]
+          },
+          "title": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelRoleTarget"
+              }
+            ]
+          }
+        }
+      },
+      "ModelRoleTarget": {
+        "type": "object",
+        "description": "Target provider/model selection assigned to a model role.",
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            ]
+          },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -27318,9 +27627,18 @@
         "description": "Supported upstream LLM provider protocols.",
         "enum": [
           "openai_compatible",
+          "openai_responses",
           "anthropic",
           "ollama",
           "gemini"
+        ]
+      },
+      "ProviderProbeMode": {
+        "type": "string",
+        "description": "Connectivity probe strategy for `POST /api/v1/providers/{id}/test`.",
+        "enum": [
+          "inference",
+          "models"
         ]
       },
       "ProviderSummary": {
@@ -27354,6 +27672,16 @@
           "enabled": {
             "type": "boolean"
           },
+          "extra_body": {},
+          "extra_headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "has_api_key": {
             "type": "boolean"
           },
@@ -27365,6 +27693,15 @@
           },
           "kind": {
             "$ref": "#/components/schemas/ProviderKind"
+          },
+          "model_overrides": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ModelOverrideConfig"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "models": {
             "type": "array",
@@ -27378,6 +27715,10 @@
           "org_id": {
             "$ref": "#/components/schemas/OrgId"
           },
+          "sort_order": {
+            "type": "integer",
+            "format": "int32"
+          },
           "updated_at": {
             "type": "string",
             "format": "date-time"
@@ -27386,13 +27727,27 @@
       },
       "ProviderTestResponse": {
         "type": "object",
-        "description": "Result of a provider connectivity test.",
+        "description": "Result of a provider connectivity test, including TTFT and structured diagnostics.",
         "required": [
           "ok",
           "latency_ms",
           "message"
         ],
         "properties": {
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "http_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
           "latency_ms": {
             "type": "integer",
             "format": "int64",
@@ -27403,6 +27758,81 @@
           },
           "ok": {
             "type": "boolean"
+          },
+          "probe_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderProbeMode"
+              }
+            ]
+          },
+          "remediation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tested_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ttft_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "upstream_request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProviderUsageBreakdown": {
+        "type": "object",
+        "description": "Per-provider aggregated token usage row.",
+        "required": [
+          "provider_name",
+          "requests",
+          "prompt_tokens",
+          "completion_tokens"
+        ],
+        "properties": {
+          "completion_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "provider_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -29568,6 +29998,9 @@
           "default_theme": {
             "type": "string"
           },
+          "model_roles": {
+            "$ref": "#/components/schemas/ModelRoleAssignments"
+          },
           "site_name": {
             "type": "string"
           },
@@ -30165,6 +30598,28 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "TestProviderRequest": {
+        "type": "object",
+        "description": "Optional request payload for `POST /api/v1/providers/{id}/test`.",
+        "properties": {
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderProbeMode"
+              }
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -31008,6 +31463,15 @@
               "null"
             ]
           },
+          "disabled_tools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "enabled": {
             "type": [
               "boolean",
@@ -31447,11 +31911,46 @@
               "null"
             ]
           },
+          "extra_body": {},
+          "extra_headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "is_default": {
             "type": [
               "boolean",
               "null"
             ]
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderKind"
+              }
+            ]
+          },
+          "model_overrides": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ModelOverrideConfig"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "models": {
             "type": [
@@ -31467,6 +31966,13 @@
               "string",
               "null"
             ]
+          },
+          "sort_order": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -31557,6 +32063,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "model_roles": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelRoleAssignments"
+              }
             ]
           },
           "site_name": {
@@ -31993,10 +32509,22 @@
           "by_model"
         ],
         "properties": {
+          "by_day": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DailyUsageBreakdown"
+            }
+          },
           "by_model": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ModelUsageBreakdown"
+            }
+          },
+          "by_provider": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderUsageBreakdown"
             }
           },
           "completion_tokens": {
