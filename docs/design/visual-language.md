@@ -39,27 +39,27 @@ The desktop palette is a quiet neutral set:
 
 | Token | Light | Dark | Role |
 | --- | --- | --- | --- |
-| `--background` | `#ffffff` | `#070709` | Tier 0 obsidian canvas ground (Main stage, Side Pane, code blocks) |
-| `--surface` | `#f5f6f8` | `#111015` | Tier 1 unified chrome, Sidebar, Roster, and cards |
-| `--window-chrome` | `#f1f2f5` | `#111015` | Tier 1 outer frame & `NavRail` (same crisp tier as `--surface`, zero muddy extra steps) |
-| `--panel` | `#ffffff` | `#16151b` | Tier 2 floating menus, popovers, and message composer |
-| `--sheet` | `#ffffff` | `#1b1a22` | Modal sheets & dialogs |
-| `--chat-agent` | `#eeeeee` | `#111015` | Assistant reply surface |
-| `--chat-user` | `#e2e2e2` | `#16151b` | User message bubble on desktop |
-| `--composer-fill` | `#ffffff` | `#16151b` | Floating message composer fill |
-| `--code-background` | `#f5f6f8` | `#070709` | Code block surface |
-| `--text` | `#15171c` | `#f0eff4` | Primary ink (titles, body, interactive sidebar labels; `--text-rgb`: `21, 23, 28` light; `240, 239, 244` dark) |
-| `--secondary` | `#4c515c` | `#b4b3bc` | Secondary ink (crisp silver supporting text & resting icons) |
-| `--tertiary` | `#7a808d` | `#787782` | Tertiary ink (timestamps, placeholders, muted metadata) |
-| `--accent-fill` | `#15171c` | `#f0eff4` | Primary ink pill fill (`--on-accent`: `#ffffff` light; `#070709` dark) |
+| `--background` | `#ffffff` | `#070708` | Base obsidian ground (Main stage, Side Pane, code blocks — strictly 2-tone dark) |
+| `--surface` | `#f5f6f8` | `#15151a` | Unified elevated dark tier (Sidebar, chrome, cards, roster) |
+| `--window-chrome` | `#f1f2f5` | `#15151a` | Outer frame & `NavRail` (same `#15151a` tier as `--surface`, zero muddy extra gray steps) |
+| `--panel` | `#ffffff` | `#15151a` | Floating menus, popovers, and composer (separated by `1px --outline` hairline) |
+| `--sheet` | `#ffffff` | `#15151a` | Modal sheets & dialogs (separated by `1px --outline` + scrim) |
+| `--chat-agent` | `#eeeeee` | `#15151a` | Assistant reply surface |
+| `--chat-user` | `#e2e2e2` | `#15151a` | User message bubble on desktop |
+| `--composer-fill` | `#ffffff` | `#15151a` | Floating message composer fill |
+| `--code-background` | `#f5f6f8` | `#070708` | Code block surface |
+| `--text` | `#15171c` | `#f2f2f5` | Primary ink (pure cool-neutral soft white; `--text-rgb`: `21, 23, 28` light; `242, 242, 245` dark) |
+| `--secondary` | `#4c515c` | `#b4b4bc` | Secondary ink (crisp silver supporting text & resting icons) |
+| `--tertiary` | `#7a808d` | `#767680` | Tertiary ink (timestamps, placeholders, muted metadata) |
+| `--accent-fill` | `#15171c` | `#f2f2f5` | Primary ink pill fill (`--on-accent`: `#ffffff` light; `#070708` dark) |
 | `--group` | `rgba(var(--text-rgb), 0.049)` | `rgba(var(--text-rgb), 0.04)` | Grouped section tint inside sheets and settings |
 | `--field` | `rgba(var(--text-rgb), 0.053)` | `rgba(var(--text-rgb), 0.06)` | Wells, hovered rows/buttons, chosen list rows |
-| `--field-strong` | `rgba(var(--text-rgb), 0.11)` | `rgba(var(--text-rgb), 0.11)` | Pressed controls, active nav/tabs, hover on `--field` |
+| `--field-strong` | `rgba(var(--text-rgb), 0.11)` | `rgba(var(--text-rgb), 0.10)` | Pressed controls, active nav/tabs, hover on `--field` |
 | `--roster-selected` | `rgba(21, 23, 28, 0.053)` | `rgba(255, 255, 255, 0.07)` | Selected row in the left `Roster` column |
 | `--border` | `rgba(21, 23, 28, 0.09)` | `rgba(255, 255, 255, 0.08)` | Subtle hairline |
 | `--chrome-stroke` | `rgba(21, 23, 28, 0.09)` | `rgba(255, 255, 255, 0.08)` | SplitCard frame and circular header button stroke |
-| `--outline` | `rgba(21, 23, 28, 0.14)` | `rgba(255, 255, 255, 0.13)` | 1px outline on floating layers (composer, sheets, dialogs, menus) |
-| `--stroke-strong` | `rgba(21, 23, 28, 0.14)` | `rgba(255, 255, 255, 0.13)` | Input field outline when resting |
+| `--outline` | `rgba(21, 23, 28, 0.14)` | `rgba(255, 255, 255, 0.14)` | 1px outline on floating layers (composer, sheets, dialogs, menus) |
+| `--stroke-strong` | `rgba(21, 23, 28, 0.14)` | `rgba(255, 255, 255, 0.14)` | Input field outline when resting |
 | `--focus` | `rgba(var(--text-rgb), 0.5)` | `rgba(var(--text-rgb), 0.5)` | Focus ring around active text inputs |
 | `--selection` | `rgba(var(--text-rgb), 0.2)` | `rgba(var(--text-rgb), 0.2)` | Text selection highlight |
 | `--attention` | `#936000` | `#ecaf52` | Amber status text for pending approvals / needs-you |
