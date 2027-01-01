@@ -124,7 +124,7 @@ class CoreModelSerializationTest {
               "pending_approvals_count": 3,
               "capabilities": {
                 "approvals": true,
-                "ontology": true,
+                "workspace": true,
                 "meetings": false
               },
               "profile": "team",

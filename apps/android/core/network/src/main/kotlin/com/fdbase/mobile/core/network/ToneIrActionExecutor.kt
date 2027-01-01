@@ -9,7 +9,6 @@ import com.fdbase.mobile.core.model.ParsedToneActionTarget
 import com.fdbase.mobile.core.model.ToneActionUriParser
 import com.fdbase.mobile.core.model.ToneIrDocument
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -39,7 +38,6 @@ sealed interface ToneIrActionOutcome {
 /**
  * Executes real network actions behind native Tone IR interactive callbacks (`onAction`,
  * `onFormSubmit`, `onApprove`, `onReject`):
- * - `action://<namespace>/<actionType>` -> Host Ontology Action execution endpoint
  * - `/api/v1/ext/routes/<slug>/<subpath>` -> Control-plane authenticated extension proxy route
  * - `fdb://...` -> Native in-app deep link
  */
@@ -57,14 +55,6 @@ class ToneIrActionExecutor(
     ): ToneIrActionOutcome {
         return when (val parsed = ToneActionUriParser.parse(actionUri, expectedPluginSlug)) {
             is ParsedToneActionTarget.DeepLink -> ToneIrActionOutcome.OpenDeepLink(parsed.uri)
-
-            is ParsedToneActionTarget.OntologyAction -> executeOntology(
-                endpoint = endpoint,
-                parsed = parsed,
-                params = params,
-                spaceSlug = spaceSlug,
-                idempotencyKey = idempotencyKey,
-            )
 
             is ParsedToneActionTarget.ExtensionProxyRoute -> executeExtensionProxy(
                 endpoint = endpoint,
@@ -155,41 +145,6 @@ class ToneIrActionExecutor(
         }
     }
 
-    private suspend fun executeOntology(
-        endpoint: ServerEndpoint,
-        parsed: ParsedToneActionTarget.OntologyAction,
-        params: Map<String, String>,
-        spaceSlug: String?,
-        idempotencyKey: String?,
-    ): ToneIrActionOutcome {
-        val resolvedSpace = spaceSlug?.trim()?.takeIf { it.isNotEmpty() }
-            ?: params["space_slug"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (resolvedSpace == null) {
-            return ToneIrActionOutcome.Failed(
-                HumanError(
-                    title = "请先选择工作空间",
-                    message = "需要关联具体的工作空间后才能执行此操作。",
-                    recoveryAction = ErrorRecoveryAction.DISMISS,
-                ),
-            )
-        }
-
-        val safeParams: Map<String, JsonElement> = sanitizeParams(params)
-            .mapValues { (_, v) -> JsonPrimitive(v) }
-        val result = apiClient.executeOntologyAction(
-            endpoint = endpoint,
-            spaceSlug = resolvedSpace,
-            namespace = parsed.namespace,
-            actionType = parsed.actionType,
-            request = ExecuteOntologyActionRequest(parameters = safeParams),
-            idempotencyKey = idempotencyKey,
-        )
-        return when (result) {
-            is AppResult.Success -> classifyOntologyResponse(result.value)
-            is AppResult.Failure -> ToneIrActionOutcome.Failed(result.error)
-        }
-    }
-
     private suspend fun executeExtensionProxy(
         endpoint: ServerEndpoint,
         parsed: ParsedToneActionTarget.ExtensionProxyRoute,
@@ -249,34 +204,6 @@ class ToneIrActionExecutor(
         if (explicitMethod == "GET") return true
         val normalizedSubpath = subpath.trim().trimStart('/').lowercase()
         return normalizedSubpath == "mobile" || normalizedSubpath.startsWith("mobile/")
-    }
-
-    private fun classifyOntologyResponse(response: OntologyActionExecuteResponse): ToneIrActionOutcome {
-        return when (response.status.trim().lowercase()) {
-            "pending_approval" -> ToneIrActionOutcome.PendingApproval(
-                message = "已提交人工审批，批准后将自动生效。",
-                approvalId = response.approvalId?.takeIf { it.isNotBlank() },
-            )
-
-            "dry_run" -> ToneIrActionOutcome.Succeeded(
-                message = "模拟运行已完成，未写入正式数据。",
-                shouldRefresh = false,
-            )
-
-            "rejected", "failed" -> ToneIrActionOutcome.Failed(
-                HumanError(
-                    title = "操作未能通过校验",
-                    message = "当前操作未满足业务校验条件，请检查输入后重试。",
-                    recoveryAction = ErrorRecoveryAction.FIX_INPUT,
-                    diagnostic = response.message,
-                ),
-            )
-
-            else -> ToneIrActionOutcome.Succeeded(
-                message = "操作已执行完成并记录审计。",
-                shouldRefresh = true,
-            )
-        }
     }
 
     private fun classifyExtensionProxyResponse(

@@ -56,40 +56,15 @@ import { StyledSelect } from "./workspace/StyledSelect";
 import {
   detectCodeLanguage,
   detectFilePreviewKind,
-  extractMarkdownHeadings,
   formatBytes,
   formatShortDateTime,
-  stripMarkdownSummary,
 } from "./workspace/workspaceData";
 
 type FilesFace = "space" | "local";
 type FilesLayout = "list" | "grid";
-export type FilePreviewFace = "preview" | "refinery";
-
-export interface FileRefinerySummary {
-  summary: string;
-  source: "excerpt" | "derived" | "empty";
-  headings: { id: string; level: 1 | 2 | 3; text: string }[];
-  lines: number;
-  chars: number;
-  previewKind: ReturnType<typeof detectFilePreviewKind>;
-}
-
-export interface DualSidedFileCardProps {
-  name: string;
-  mimeType?: string | null;
-  sizeBytes?: number | null;
-  updatedAt?: string | null;
-  excerpt?: string | null;
-  contentText?: string | null;
-  imageSrc?: string | null;
-  defaultFace?: FilePreviewFace;
-  onOpenFull?: () => void;
-}
 
 export interface FilesViewProps {
   initialFileId?: string | null;
-  defaultPreviewFace?: FilePreviewFace;
   onSelectFile?: (fileId: string) => void;
 }
 
@@ -111,199 +86,22 @@ export function buildSafeCodeBlockMarkdown(code: string, language: string): stri
   return `${fence}${safeLang}\n${code}\n${fence}`;
 }
 
-/**
- * Pure structured summary helper shared by `FilesView` and `DualSidedFileCard` embeds (W26).
- */
-export function buildFileRefinerySummary(opts: {
-  name: string;
-  mimeType?: string | null;
-  excerpt?: string | null;
-  contentText?: string | null;
-}): FileRefinerySummary {
-  const previewKind = detectFilePreviewKind(opts.name, opts.mimeType);
-  const text = (opts.contentText ?? "").trim();
-  const explicitExcerpt = (opts.excerpt ?? "").trim();
-  const headings = previewKind === "markdown" && text ? extractMarkdownHeadings(text) : [];
-  const lines = text ? text.split(/\r?\n/).length : 0;
-  const chars = text.length;
-
-  if (explicitExcerpt) {
-    return { summary: explicitExcerpt, source: "excerpt", headings, lines, chars, previewKind };
-  }
-  if (text) {
-    return {
-      summary: stripMarkdownSummary(text, 220),
-      source: "derived",
-      headings,
-      lines,
-      chars,
-      previewKind,
-    };
-  }
-  return { summary: "", source: "empty", headings, lines: 0, chars: 0, previewKind };
-}
-
-/**
- * Lightweight reusable Dual-Sided File Card (Original Preview <-> Refinery Structured Summary)
- * exported for document `fdb-embed` cards and workspace overlays (W26).
- */
-export function DualSidedFileCard(props: DualSidedFileCardProps): JSX.Element {
-  const face = signal<FilePreviewFace>(props.defaultFace ?? "preview");
-  const info = computed<FileRefinerySummary>(() =>
-    buildFileRefinerySummary({
-      name: props.name,
-      mimeType: props.mimeType,
-      excerpt: props.excerpt,
-      contentText: props.contentText,
-    }),
-  );
-
-  return (
-    <View
-      testID="dual-sided-file-card"
-      style={G2}
-      class="rounded-lg border border-border bg-surface overflow-hidden flex-col"
-    >
-      <View class="px-3.5 py-2 border-b border-border bg-background flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 min-w-0 flex-1">
-          <FileTypeIcon name={props.name} size={15} />
-          <Text class="text-sm font-semibold text-foreground truncate">{props.name}</Text>
-          <If when={typeof props.sizeBytes === "number"}>
-            <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
-              {formatBytes(props.sizeBytes)}
-            </Text>
-          </If>
-        </View>
-        <View class="flex-row items-center gap-1.5 shrink-0">
-          <ToneSegmented
-            items={previewFaceSegments()}
-            value={face}
-            accessibilityLabel={filesCopy().previewFaceA11y}
-            onChange={(next) => face.set(next)}
-          />
-          <If when={Boolean(props.onOpenFull)}>
-            <Button
-              testID="dual-sided-file-card-open"
-              accessibilityLabel={t("common.open")}
-              style={MOTION.press}
-              class="h-6 w-6 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.95]"
-              onPress={() => props.onOpenFull?.()}
-            >
-              <ToneIcon name="external-link" size={12} class="tint-ink-secondary" />
-            </Button>
-          </If>
-        </View>
-      </View>
-
-      <If when={face() === "preview"}>
-        <View class="p-3.5 bg-background gap-2" testID="dual-sided-file-card-preview">
-          <If when={info().previewKind === "image" && Boolean(props.imageSrc)}>
-            <Image
-              src={props.imageSrc ?? ""}
-              style={{ height: 160 }}
-              class="w-full rounded-md bg-surface border border-border"
-            />
-          </If>
-          <If
-            when={Boolean(props.contentText?.trim())}
-            else={
-              <If when={!(info().previewKind === "image" && Boolean(props.imageSrc))}>
-                <Text class="text-xs text-ink-tertiary">
-                  {`${props.mimeType ?? t("files.binaryFile")} · ${formatBytes(props.sizeBytes)}`}
-                </Text>
-              </If>
-            }
-          >
-            <Text class="text-xs text-ink-secondary line-clamp-6">
-              {props.contentText ?? ""}
-            </Text>
-          </If>
-        </View>
-      </If>
-
-      <If when={face() === "refinery"}>
-        <View class="p-3.5 bg-background gap-2.5" testID="dual-sided-file-card-refinery">
-          <View class="flex-row items-center gap-1.5">
-            <ToneIcon name="sparkles" size={12} class="tint-ink-secondary" />
-            <Text class="text-xs font-medium text-ink-secondary">
-              {info().source === "excerpt"
-                ? filesCopy().refinerySourceExcerpt
-                : filesCopy().refineryDerivedExcerpt}
-            </Text>
-          </View>
-          <Text class="text-sm text-foreground">
-            {info().summary || filesCopy().refineryNoExcerpt}
-          </Text>
-          <If when={info().headings.length > 0}>
-            <View class="gap-1 pt-1 border-t border-border/60">
-              <Each of={info().headings.slice(0, 4)} key={(h) => h.id}>
-                {(h) => (
-                  <View class="flex-row items-center gap-1.5">
-                    <Text class="text-xs text-ink-tertiary tabular-nums">{`H${h().level}`}</Text>
-                    <Text class="text-xs text-ink-secondary truncate">{h().text}</Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
-        </View>
-      </If>
-    </View>
-  );
-}
-
 function filesCopy() {
   const zh = resolvedLocale() === "zh-CN";
   return zh
     ? {
-        previewFaceOriginal: "原件预览",
-        previewFaceRefinery: "Refinery 摘要",
-        previewFaceA11y: "切换原件预览与 Refinery 摘要",
-        refineryHeading: "Refinery 结构化摘要",
-        refinerySourceExcerpt: "已提取摘要",
-        refineryDerivedExcerpt: "自动内容提要",
-        refineryNoExcerpt: "当前文件尚无 Refinery 提取摘要，可切换回原件预览或等待索引完成后查看。",
-        refineryCopySummary: "复制摘要",
-        refineryCopiedToast: "已复制摘要",
-        refineryOutline: "文档结构大纲",
-        refineryMetaFormat: "格式",
-        refineryMetaSize: "大小",
-        refineryMetaUpdated: "更新时间",
-        refineryMetaLines: "行数 / 字符",
-        refineryBackToPreview: "查看原件",
         copyCode: "复制代码",
         copiedCode: "已复制",
         linesCount: (n: number) => `${n} 行`,
         itemsCount: (n: number) => `${n} 个项目`,
       }
     : {
-        previewFaceOriginal: "Preview",
-        previewFaceRefinery: "Refinery",
-        previewFaceA11y: "Switch between original preview and Refinery summary",
-        refineryHeading: "Refinery Structured Summary",
-        refinerySourceExcerpt: "Extracted Summary",
-        refineryDerivedExcerpt: "Derived Excerpt",
-        refineryNoExcerpt:
-          "No Refinery summary is indexed for this file yet. Switch back to Original Preview to inspect the source file.",
-        refineryCopySummary: "Copy summary",
-        refineryCopiedToast: "Summary copied",
-        refineryOutline: "Document Outline",
-        refineryMetaFormat: "Format",
-        refineryMetaSize: "Size",
-        refineryMetaUpdated: "Updated",
-        refineryMetaLines: "Lines / Chars",
-        refineryBackToPreview: "View Original",
         copyCode: "Copy code",
         copiedCode: "Copied",
         linesCount: (n: number) => `${n} lines`,
         itemsCount: (n: number) => `${n} items`,
       };
 }
-
-const previewFaceSegments = (): readonly ToneSegmentedItem<FilePreviewFace>[] => [
-  { value: "preview", label: filesCopy().previewFaceOriginal, testID: "files-preview-face-original" },
-  { value: "refinery", label: filesCopy().previewFaceRefinery, testID: "files-preview-face-refinery" },
-];
 
 const faceSegments = (): readonly ToneSegmentedItem<FilesFace>[] => [
   { value: "space", label: t("files.face.space"), testID: "files-face-space" },
@@ -332,7 +130,6 @@ interface UnifiedFileItem {
 export function FilesView(props?: FilesViewProps): JSX.Element {
   const activeFace = signal<FilesFace>("space");
   const layoutMode = signal<FilesLayout>("list");
-  const previewFace = signal<FilePreviewFace>(props?.defaultPreviewFace ?? "preview");
   const searchOpen = signal<boolean>(false);
 
   const spaceFiles = signal<KbNode[]>([]);
@@ -401,7 +198,6 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
       sourceFace: "space",
     };
     selectedItem.set(item);
-    previewFace.set(props?.defaultPreviewFace ?? "preview");
     props?.onSelectFile?.(node.id);
     previewTruncated.set(false);
     previewImageSrc.set("");
@@ -725,37 +521,12 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
 
   const markdownPreviewStyles = computed(() => buildToneMarkdownStyles(typographyPrefs()));
 
-  const refinerySummaryText = computed<string>(() => {
-    const item = selectedItem();
-    if (!item) return "";
-    if (item.excerpt && item.excerpt.trim()) return item.excerpt.trim();
-    const text = previewText();
-    if (text && text.trim()) return stripMarkdownSummary(text, 320);
-    return "";
-  });
-
-  const refineryHeadings = computed(() => {
-    if (previewKind() !== "markdown") return [];
-    return extractMarkdownHeadings(previewText());
-  });
-
-  const refineryTextMetrics = computed(() => {
+  const previewTextMetrics = computed(() => {
     const text = previewText();
     if (!text) return null;
     const lines = text.split(/\r?\n/).length;
     return { lines, chars: text.length };
   });
-
-  const handleCopyRefinerySummary = async () => {
-    const summary = refinerySummaryText();
-    if (!summary) return;
-    try {
-      await Clipboard.writeText(summary);
-      pushToast({ title: filesCopy().refineryCopiedToast, severity: "success", timeout: 2200 });
-    } catch {
-      // ignore clipboard errors
-    }
-  };
 
   const handleOpenItem = (item: UnifiedFileItem) => {
     if (item.sourceFace === "space") {
@@ -1088,7 +859,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
           </View>
         </View>
 
-        {/* Native Dual-Face Preview & Refinery Summary Pane */}
+        {/* Native File Preview Pane */}
         <View class="flex-1 flex-col bg-background overflow-hidden" testID="files-preview-pane">
           <If
             when={Boolean(selectedItem())}
@@ -1119,15 +890,6 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
               </View>
 
               <View class="flex-row items-center gap-1.5 shrink-0">
-                <ToneSegmented
-                  items={previewFaceSegments()}
-                  value={previewFace}
-                  accessibilityLabel={filesCopy().previewFaceA11y}
-                  onChange={(face) => previewFace.set(face)}
-                />
-
-                <View class="w-[1px] h-4 bg-border mx-0.5" />
-
                 <If when={selectedItem()?.sourceFace === "space"}>
                   <ToneButton
                     label={t("files.download")}
@@ -1195,136 +957,8 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 </View>
               }
             >
-              {/* Dual Face B: Refinery Structured Summary View */}
-              <If when={previewFace() === "refinery"}>
-                <Scroll class="flex-1" contentClass="p-6 items-center" testID="files-preview-refinery">
-                  <View class="w-full max-w-[740px] gap-5">
-                    <View class="flex-row items-center justify-between gap-2">
-                      <View class="flex-row items-center gap-2">
-                        <ToneIcon name="sparkles" size={15} class="tint-ink-secondary" />
-                        <Text class="text-base font-semibold text-foreground">
-                          {filesCopy().refineryHeading}
-                        </Text>
-                      </View>
-                      <If when={Boolean(refinerySummaryText())}>
-                        <ToneButton
-                          label={filesCopy().refineryCopySummary}
-                          variant="secondary"
-                          size="sm"
-                          testID="files-refinery-copy-btn"
-                          onPress={() => void handleCopyRefinerySummary()}
-                        />
-                      </If>
-                    </View>
-
-                    {/* Structured Metadata Strip (90/9/1 paper surface + tabular-nums) */}
-                    <View
-                      style={G2}
-                      class="rounded-lg bg-surface border border-border/70 p-4 flex-row flex-wrap gap-6"
-                    >
-                      <View class="gap-0.5 min-w-[110px]">
-                        <Text class="text-xs text-ink-tertiary">{filesCopy().refineryMetaFormat}</Text>
-                        <Text class="text-sm font-medium text-foreground">
-                          {selectedItem()?.mimeType ?? (previewKind() ?? "file")}
-                        </Text>
-                      </View>
-                      <View class="gap-0.5 min-w-[90px]">
-                        <Text class="text-xs text-ink-tertiary">{filesCopy().refineryMetaSize}</Text>
-                        <Text class="text-sm font-medium text-foreground tabular-nums">
-                          {formatBytes(selectedItem()?.sizeBytes)}
-                        </Text>
-                      </View>
-                      <If when={Boolean(selectedItem()?.updatedAt)}>
-                        <View class="gap-0.5 min-w-[120px]">
-                          <Text class="text-xs text-ink-tertiary">{filesCopy().refineryMetaUpdated}</Text>
-                          <Text class="text-sm font-medium text-foreground tabular-nums">
-                            {formatShortDateTime(selectedItem()?.updatedAt)}
-                          </Text>
-                        </View>
-                      </If>
-                      <If when={Boolean(refineryTextMetrics())}>
-                        <View class="gap-0.5 min-w-[110px]">
-                          <Text class="text-xs text-ink-tertiary">{filesCopy().refineryMetaLines}</Text>
-                          <Text class="text-sm font-medium text-foreground tabular-nums">
-                            {`${refineryTextMetrics()?.lines ?? 0} / ${refineryTextMetrics()?.chars ?? 0}`}
-                          </Text>
-                        </View>
-                      </If>
-                    </View>
-
-                    {/* Extracted / Derived Summary Card */}
-                    <View
-                      style={G2}
-                      class="rounded-lg bg-surface border border-border/70 p-4 gap-2"
-                    >
-                      <Text class="text-xs font-medium text-ink-secondary">
-                        {selectedItem()?.excerpt
-                          ? filesCopy().refinerySourceExcerpt
-                          : filesCopy().refineryDerivedExcerpt}
-                      </Text>
-                      <If
-                        when={Boolean(refinerySummaryText())}
-                        else={
-                          <View class="gap-3 py-1">
-                            <Text class="text-sm text-ink-secondary">
-                              {filesCopy().refineryNoExcerpt}
-                            </Text>
-                            <View class="flex-row">
-                              <ToneButton
-                                label={filesCopy().refineryBackToPreview}
-                                variant="secondary"
-                                size="sm"
-                                onPress={() => previewFace.set("preview")}
-                              />
-                            </View>
-                          </View>
-                        }
-                      >
-                        <Text class="text-sm text-foreground leading-relaxed">
-                          {refinerySummaryText()}
-                        </Text>
-                      </If>
-                    </View>
-
-                    {/* Document Outline (Markdown files) */}
-                    <If when={refineryHeadings().length > 0}>
-                      <View
-                        style={G2}
-                        class="rounded-lg bg-surface border border-border/70 p-4 gap-2"
-                      >
-                        <Text class="text-xs font-medium text-ink-secondary">
-                          {filesCopy().refineryOutline}
-                        </Text>
-                        <View class="gap-1">
-                          <Each of={refineryHeadings()} key={(h) => h.id}>
-                            {(heading) => (
-                              <View
-                                class={`flex-row items-center gap-2 py-0.5 ${
-                                  heading().level === 2
-                                    ? "pl-3"
-                                    : heading().level === 3
-                                      ? "pl-6"
-                                      : ""
-                                }`}
-                              >
-                                <Text class="text-xs text-ink-tertiary tabular-nums">
-                                  {`H${heading().level}`}
-                                </Text>
-                                <Text class="text-sm text-foreground truncate">
-                                  {heading().text}
-                                </Text>
-                              </View>
-                            )}
-                          </Each>
-                        </View>
-                      </View>
-                    </If>
-                  </View>
-                </Scroll>
-              </If>
-
-              {/* Dual Face A: Original Native Preview (ZC-03 unified Tone Markdown preset) */}
-              <If when={previewFace() === "preview" && previewKind() === "markdown"}>
+              {/* Original Native Preview (ZC-03 unified Tone Markdown preset) */}
+              <If when={previewKind() === "markdown"}>
                 <Scroll class="flex-1" contentClass="p-6 items-center" testID="files-preview-markdown">
                   <View class="w-full max-w-[780px]">
                     <TextView
@@ -1339,16 +973,16 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 </Scroll>
               </If>
 
-              <If when={previewFace() === "preview" && previewKind() === "code"}>
+              <If when={previewKind() === "code"}>
                 <View class="flex-1 flex-col overflow-hidden" testID="files-preview-code">
                   <View class="h-9 shrink-0 px-4 bg-surface border-b border-border flex-row items-center justify-between gap-2">
                     <View class="flex-row items-center gap-2.5 min-w-0">
                       <Text class="text-xs font-medium text-ink-secondary">
                         {codePreviewLanguage()}
                       </Text>
-                      <If when={Boolean(refineryTextMetrics())}>
+                      <If when={Boolean(previewTextMetrics())}>
                         <Text class="text-xs text-ink-tertiary tabular-nums">
-                          {filesCopy().linesCount(refineryTextMetrics()?.lines ?? 0)}
+                          {filesCopy().linesCount(previewTextMetrics()?.lines ?? 0)}
                         </Text>
                       </If>
                     </View>
@@ -1380,7 +1014,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 </View>
               </If>
 
-              <If when={previewFace() === "preview" && previewKind() === "image"}>
+              <If when={previewKind() === "image"}>
                 <View class="flex-1 items-center justify-center p-8 gap-3" testID="files-preview-image">
                   <If
                     when={Boolean(previewImageSrc())}
@@ -1400,7 +1034,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 </View>
               </If>
 
-              <If when={previewFace() === "preview" && previewKind() === "binary"}>
+              <If when={previewKind() === "binary"}>
                 <View class="flex-1 items-center justify-center p-8" testID="files-preview-binary">
                   <ToneEmpty
                     title={selectedItem()?.name ?? ""}

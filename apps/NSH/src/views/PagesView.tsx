@@ -812,7 +812,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
               sizeBytes: node.size_bytes ?? undefined,
               previewUrl: apiClient.getKbDownloadUrl(node.id),
               previewText: excerpt || undefined,
-              refinerySummary: excerpt || undefined,
               updatedAt: node.updated_at,
             };
             embedFileCache.update((prev) => ({ ...prev, [fileId]: data }));

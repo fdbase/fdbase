@@ -128,72 +128,14 @@
     "/api/v1/capabilities": [
       "GET"
     ],
-    "/api/v1/channels/approvals/callback": [
-      "POST"
-    ],
-    "/api/v1/channels/approvals/dispatch": [
-      "POST"
-    ],
-    "/api/v1/channels/bindings": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/channels/bindings/{id}": [
-      "DELETE"
-    ],
-    "/api/v1/channels/cards": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/channels/cards/callback": [
-      "POST"
-    ],
-    "/api/v1/channels/webhook/inbound": [
-      "POST"
-    ],
     "/api/v1/chat/search": [
       "GET"
-    ],
-    "/api/v1/collab/presence": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/collab/threads": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/collab/threads/{id}": [
-      "DELETE"
-    ],
-    "/api/v1/collab/threads/{id}/comments": [
-      "POST"
-    ],
-    "/api/v1/collab/threads/{id}/status": [
-      "PATCH"
     ],
     "/api/v1/compute-nodes/heartbeat": [
       "POST"
     ],
     "/api/v1/compute-nodes/{slug}/ws": [
       "GET"
-    ],
-    "/api/v1/connectors": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/connectors/{id}": [
-      "DELETE",
-      "GET",
-      "PATCH"
-    ],
-    "/api/v1/connectors/{id}/inbound": [
-      "POST"
-    ],
-    "/api/v1/connectors/{id}/runs": [
-      "GET"
-    ],
-    "/api/v1/connectors/{id}/writeback": [
-      "POST"
     ],
     "/api/v1/conversations": [
       "GET",
@@ -226,10 +168,6 @@
       "POST"
     ],
     "/api/v1/conversations/{id}/stop": [
-      "POST"
-    ],
-    "/api/v1/devstudio/probes": [
-      "GET",
       "POST"
     ],
     "/api/v1/events/stream": [
@@ -266,23 +204,6 @@
       "GET"
     ],
     "/api/v1/gateway/models": [
-      "GET"
-    ],
-    "/api/v1/gitkb/check": [
-      "POST"
-    ],
-    "/api/v1/gitkb/config": [
-      "DELETE",
-      "GET",
-      "PUT"
-    ],
-    "/api/v1/gitkb/pull": [
-      "POST"
-    ],
-    "/api/v1/gitkb/push": [
-      "POST"
-    ],
-    "/api/v1/gitkb/runs": [
       "GET"
     ],
     "/api/v1/kb/documents": [
@@ -378,89 +299,12 @@
     "/api/v1/oidc/providers/{id}": [
       "DELETE"
     ],
-    "/api/v1/ontology/action-runs": [
-      "GET"
-    ],
-    "/api/v1/ontology/action-types": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/ontology/action-types/{id}": [
-      "DELETE"
-    ],
-    "/api/v1/ontology/action-types/{id}/execute": [
-      "POST"
-    ],
-    "/api/v1/ontology/link-types": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/ontology/link-types/{id}": [
-      "DELETE"
-    ],
-    "/api/v1/ontology/links": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/ontology/links/{id}": [
-      "DELETE"
-    ],
-    "/api/v1/ontology/object-types": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/ontology/object-types/{id}": [
-      "DELETE",
-      "GET",
-      "PATCH"
-    ],
-    "/api/v1/ontology/objects": [
-      "POST"
-    ],
-    "/api/v1/ontology/objects/query": [
-      "POST"
-    ],
-    "/api/v1/ontology/objects/{id}": [
-      "DELETE",
-      "GET",
-      "PATCH"
-    ],
     "/api/v1/openapi.json": [
       "GET"
     ],
     "/api/v1/plugins": [
       "GET",
       "PATCH"
-    ],
-    "/api/v1/projects": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/projects/{id}": [
-      "DELETE",
-      "GET",
-      "PATCH"
-    ],
-    "/api/v1/projects/{id}/milestones": [
-      "POST"
-    ],
-    "/api/v1/projects/{id}/milestones/{milestone_id}": [
-      "DELETE",
-      "PATCH"
-    ],
-    "/api/v1/projects/{id}/tasks": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/projects/{id}/tasks/batch-transition": [
-      "POST"
-    ],
-    "/api/v1/projects/{id}/tasks/{task_id}": [
-      "DELETE",
-      "PATCH"
-    ],
-    "/api/v1/projects/{id}/tasks/{task_id}/transition": [
-      "POST"
     ],
     "/api/v1/providers": [
       "GET",
@@ -475,25 +319,6 @@
     ],
     "/api/v1/public/shares/{token}": [
       "POST"
-    ],
-    "/api/v1/refinery/documents": [
-      "GET"
-    ],
-    "/api/v1/refinery/documents/text": [
-      "POST"
-    ],
-    "/api/v1/refinery/documents/upload": [
-      "POST"
-    ],
-    "/api/v1/refinery/documents/{id}": [
-      "DELETE",
-      "GET"
-    ],
-    "/api/v1/refinery/documents/{id}/reprocess": [
-      "POST"
-    ],
-    "/api/v1/refinery/search": [
-      "GET"
     ],
     "/api/v1/search": [
       "GET"

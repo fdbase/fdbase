@@ -109,7 +109,7 @@ class DynamicPluginContractTest {
             "/api/v1/ext/routes/ext-pm//mobile/summary" to "ext-pm",
             "/api/v1/ext/routes/ext-pm/mobile\\summary" to "ext-pm",
             "/api/v1/ext/routes/ext-pm/mobile/summary#frag" to "ext-pm",
-            "/api/v1/ext/routes/workspace-projects/mobile/summary" to "ext-pm",
+            "/api/v1/ext/routes/workspace-calendar/mobile/summary" to "ext-pm",
             "/api/v1/spaces/ops/file" to "ext-pm",
             "/api/v1/ext/routes/ext-pm/" to "ext-pm",
             "/api/v1/ext/routes/ext-pm/mobile/summary?q=<script>alert(1)</script>" to "ext-pm",
@@ -124,12 +124,7 @@ class DynamicPluginContractTest {
     }
 
     @Test
-    fun `ToneActionUriParser distinguishes ontology action, extension proxy, deep link, and rejects unsafe targets`() {
-        val ontology = ToneActionUriParser.parse("action://pm/reschedule_work_item_cycle")
-        assertTrue(ontology is ParsedToneActionTarget.OntologyAction)
-        assertEquals("pm", (ontology as ParsedToneActionTarget.OntologyAction).namespace)
-        assertEquals("reschedule_work_item_cycle", ontology.actionType)
-
+    fun `ToneActionUriParser distinguishes extension proxy, deep link, and rejects unsupported or unsafe targets`() {
         val proxy = ToneActionUriParser.parse(
             "/api/v1/ext/routes/ext-pm/mobile/actions/complete",
             expectedPluginSlug = "ext-pm",
@@ -147,6 +142,7 @@ class DynamicPluginContractTest {
         val deepLink = ToneActionUriParser.parse("fdb://approvals/apr_1")
         assertTrue(deepLink is ParsedToneActionTarget.DeepLink)
 
+        assertTrue(ToneActionUriParser.parse("action://pm/reschedule_work_item_cycle") is ParsedToneActionTarget.Invalid)
         assertTrue(ToneActionUriParser.parse("https://evil.example/action") is ParsedToneActionTarget.Invalid)
         assertTrue(ToneActionUriParser.parse("javascript:alert(1)") is ParsedToneActionTarget.Invalid)
         assertTrue(ToneActionUriParser.parse("action://pm/../admin") is ParsedToneActionTarget.Invalid)

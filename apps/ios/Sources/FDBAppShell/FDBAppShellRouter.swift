@@ -71,7 +71,6 @@ public enum FDBWorkspaceModuleDestination: Sendable, Equatable, Hashable, Identi
     case kb(spaceSlug: String? = nil, path: String? = nil)
     case tables(spaceSlug: String? = nil, tableID: String? = nil)
     case calendar(eventID: String? = nil)
-    case ontology(spaceSlug: String? = nil, namespace: String? = nil, objectType: String? = nil, objectID: String? = nil)
     case bots(spaceID: String? = nil, threadID: String? = nil, botID: String? = nil)
     case memory(spaceSlug: String? = nil, entryID: String? = nil)
 
@@ -83,8 +82,6 @@ public enum FDBWorkspaceModuleDestination: Sendable, Equatable, Hashable, Identi
             return "tables::\(spaceSlug ?? "")::\(tableID ?? "")"
         case let .calendar(eventID):
             return "calendar::\(eventID ?? "")"
-        case let .ontology(spaceSlug, namespace, objectType, objectID):
-            return "ontology::\(spaceSlug ?? "")::\(namespace ?? "")::\(objectType ?? "")::\(objectID ?? "")"
         case let .bots(spaceID, threadID, botID):
             return "bots::\(spaceID ?? "")::\(threadID ?? "")::\(botID ?? "")"
         case let .memory(spaceSlug, entryID):
@@ -725,22 +722,6 @@ public final class FDBAppShellRouter {
             selectedTab = .hub
             activeWorkspaceModule = .tables(spaceSlug: slug, tableID: Self.nonBlank(tableID))
 
-        case let .spaceOntology(slug, subpath):
-            guard activeServer != nil else {
-                pendingDeepLink = link
-                return
-            }
-            isAddingServer = false
-            activeChatConversationID = nil
-            selectedTab = .hub
-            let parsed = Self.parseOntologySubpath(subpath)
-            activeWorkspaceModule = .ontology(
-                spaceSlug: slug,
-                namespace: parsed.namespace,
-                objectType: parsed.objectType,
-                objectID: parsed.objectID
-            )
-
         case let .spaceMemory(slug, entryID):
             guard activeServer != nil else {
                 pendingDeepLink = link
@@ -780,21 +761,6 @@ public final class FDBAppShellRouter {
             activeChatConversationID = nil
             selectedTab = .hub
             activeWorkspaceModule = .calendar(eventID: eventID)
-
-        case let .ontology(spaceSlug, namespace, objectType, objectID):
-            guard activeServer != nil else {
-                pendingDeepLink = link
-                return
-            }
-            isAddingServer = false
-            activeChatConversationID = nil
-            selectedTab = .hub
-            activeWorkspaceModule = .ontology(
-                spaceSlug: spaceSlug,
-                namespace: namespace,
-                objectType: objectType,
-                objectID: objectID
-            )
 
         case let .bots(spaceID, threadID, botID):
             guard activeServer != nil else {
@@ -1545,27 +1511,6 @@ public final class FDBAppShellRouter {
         await container.bootstrapCoalescer.invalidate(serverID: serverID)
         osLayoutRefreshTrigger &+= 1
         await refreshWorkspaceControlPlane(using: container)
-    }
-
-    private static func parseOntologySubpath(
-        _ subpath: String?
-    ) -> (namespace: String?, objectType: String?, objectID: String?) {
-        guard let clean = nonBlank(subpath) else {
-            return (nil, nil, nil)
-        }
-        let parts = clean.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        guard !parts.isEmpty else { return (nil, nil, nil) }
-        if parts.count == 2 {
-            let resource = parts[1].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            if resource.count == 2, !resource[0].isEmpty, !resource[1].isEmpty {
-                return (String(resource[0]), parts[0], String(resource[1]))
-            }
-            return (parts[0], parts[1], nil)
-        }
-        if parts.count >= 3 {
-            return (parts[0], parts[1], parts[2])
-        }
-        return (parts[0], nil, nil)
     }
 
     private static func nonBlank(_ value: String?) -> String? {

@@ -4,8 +4,7 @@ import Accelerate
 #endif
 
 /// Pure-Swift cross-platform 32-bin RMS energy envelope fingerprint (`env32:v1`)
-/// matching FDBase Go (`fdbase`), `ext-webhook-ingest` Go (`fdbase-plugins`),
-/// and `fdbase-android` Kotlin character-for-character.
+/// matching FDBase (`fdbase`) and `fdbase-android` Kotlin character-for-character.
 ///
 /// Locked specification:
 /// - Input: mono `Float` samples `samples[0..<n]`. Non-finite values (`NaN`/`±Inf`)

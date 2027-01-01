@@ -257,7 +257,7 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
         }
     }
 
-    /// Evaluates whether a plugin (`core.chat`, `core.kb`, `core.tables`, etc.) is dynamically
+    /// Evaluates whether a plugin (`core.chat`, `core.workspace`, `core.tables`, etc.) is dynamically
     /// enabled for the connected server (and optional `spaceID`) via `GET /api/v1/capabilities`.
     public func isPluginEnabled(
         _ pluginID: String,

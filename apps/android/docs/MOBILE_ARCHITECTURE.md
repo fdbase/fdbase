@@ -36,7 +36,7 @@ github.com/fdbase/android
 ├── benchmark/                                # Macrobenchmark 性能门禁模块（com.android.test，TTID < 400ms & < 1% 掉帧）
 ├── build-logic/                              # Gradle Convention Plugins
 ├── core/                                     # 9 个核心模块（model/common/tone/toneir/security/network/database/diagnostics/voicecapture）
-├── feature/                                  # 11 个垂直 Feature（onboarding/hub/chat/approvals/spaces/settings/voicecapture/kb/tables/calendar/ontology）
+├── feature/                                  # 11 个垂直 Feature（onboarding/hub/chat/approvals/spaces/settings/voicecapture/kb/tables/calendar/memory）
 ├── gradle/                                   # Gradle Wrapper + libs.versions.toml（23-module Gradle DAG）
 ├── contracts/
 │   ├── tone-tokens.json                      # Tone UI v1.3 (TN-BRAND-111) SSOT -> ToneTokens.kt
@@ -137,10 +137,10 @@ FDBase 服务端核心实时推送均基于标准 HTTP SSE（`text/event-stream`
 | **MVP** | AI 指挥中心与会话（插件代理 + 无头运行核） | `GET\|POST /api/v1/ext/routes/workspace-hub-chat/conversations`<br>`GET /api/v1/ext/routes/workspace-hub-chat/conversations/unread-summary`<br>`GET\|POST /api/v1/ext/routes/workspace-hub-chat/conversations/{id}/messages`<br>`POST /api/v1/ext/routes/workspace-hub-chat/conversations/{id}/{trigger-run,stop,read,compact}`<br>`GET /api/v1/ext/routes/workspace-hub-chat/conversations/{id}/events`<br>`GET\|POST /api/v1/agent/runs` · `GET /api/v1/agent/runs/{run_id}` · `POST /api/v1/agent/runs/{run_id}/cancel` | 经 `ui-manifest` 发现 `workspace-hub-chat` 后启用流式 AI 对话、群组频道、未读汇总与随时中止；插件未安装时优雅隐藏/降级，无头推理直连宿主 `/api/v1/agent/runs` |
 | **MVP** | HITL 人工审批总闸 | `GET /api/v1/approvals` · `GET /api/v1/approvals/count`<br>`GET /api/v1/approvals/inbox-summary`<br>`GET /api/v1/approvals/{id}` · `.../timeline`<br>`POST /api/v1/approvals/{id}/decide` · `/cancel`<br>`POST /api/v1/approvals/batch-decide` | 移动最高频刚需：L0–L3 高危动作差异预览、一键批准/拒绝与备注、时间线审计 |
 | **MVP** | 空间、文件与全局检索 | `GET /api/v1/spaces` · `GET /api/v1/spaces/{slug}/tree`<br>`GET\|PUT /api/v1/spaces/{slug}/file`<br>`POST /api/v1/spaces/{slug}/uploads/{init,{upload_id}/complete}`<br>`GET /api/v1/search` · `GET /api/v1/resources/resolve` | 空间浏览、文档/图片只读预览与相册拍照直传（分片/预签名）、`fdb://` 统一门牌跳转、跨全库权限优先检索 |
-| **V1（专业工作台）** | L1 Tone IR 原生积木 & 本体行动 | `POST /api/v1/ontology/spaces/{slug}/namespaces/{ns}/objects/{type}/query`<br>`GET /api/v1/ontology/spaces/{slug}/namespaces/{ns}/objects/{type}/{id}`<br>`POST /api/v1/ontology/spaces/{slug}/namespaces/{ns}/actions/{action}/execute`<br>`GET /api/v1/ontology/spaces/{slug}/actions/executions`<br>`GET /api/v1/dashboard/{overview,brief,widgets}` | 完整渲染全部 **14 种 L1 Tone IR 积木 + 9 种原生图表**，直绑 `ontology://` 对象（自动处理 PSP 掩码 `••••`）与 `action://` 行动（含 Dry-Run 模拟与 HITL 审批跳转） |
+| **V1（专业工作台）** | L1 Tone IR 原生积木 & 工作台看板 | `GET /api/v1/dashboard/{overview,brief,widgets}`<br>`GET\|POST /api/v1/ext/routes/<slug>/*` | 完整渲染全部 **14 种 L1 Tone IR 积木 + 9 种原生图表**，经控制面扩展代理与 HITL 审批闭环执行交互动作 |
 | **V1** | 多维表移动视图 | `GET /api/v1/spaces/{slug}/tables`<br>`GET /api/v1/tables/{id}`<br>`POST /api/v1/tables/{id}/records/query`<br>`GET\|POST\|PATCH\|DELETE /api/v1/tables/{id}/records/{record_id}`<br>`GET /api/v1/spaces/{slug}/preview/sheet` | 卡片流/列表式多维表查阅、单条记录编辑、扫码录入与电子表格只读分页预览 |
 | **V1** | 语音会议与移动端录音（插件代理 + ADR-0011 录制） | `GET\|POST /api/v1/ext/routes/workspace-meetings/*`（经 `ui-manifest` 发现）<br>原生采集同步：`POST /api/v1/meetings/capture-sessions*`（ADR-0011 Step 2） | 原生后台录音（抗来电中断、本地落盘断点续传）、转写纪要查阅与待办推送；未安装 `workspace-meetings` 时自动隐藏/降级 |
-| **V2（全场景协同）** | 扩展工作区套件（日历 / 项目）、协作与只读运维 | `GET\|POST /api/v1/ext/routes/workspace-calendar/*`（经 `ui-manifest` + Tone IR 发现）<br>`GET\|POST /api/v1/ext/routes/workspace-projects/*`（经 `ui-manifest` + Tone IR 发现）<br>`GET /api/v1/collab/mentions` · `GET\|POST /api/v1/spaces/{slug}/comments`<br>`GET /api/v1/dashboard/governance-health` · `GET /api/v1/system/info` | 所有可选办公套件统一通过 `/api/v1/ext/routes/<slug>/*` 与 L1 Tone IR 消费（零遗留内置路由耦合）；支持 @提及收件箱、管理员只读健康总览与移动端快捷触发工作流（`POST /api/v1/workflows/{id}/trigger`） |
+| **V2（全场景协同）** | 扩展工作区套件（日历）、工作流与只读运维 | `GET\|POST /api/v1/ext/routes/workspace-calendar/*`（经 `ui-manifest` + Tone IR 发现）<br>`GET /api/v1/dashboard/governance-health` · `GET /api/v1/system/info`<br>`POST /api/v1/workflows/{id}/trigger` | 所有可选办公套件统一通过 `/api/v1/ext/routes/<slug>/*` 与 L1 Tone IR 消费（零遗留内置路由耦合）；支持管理员只读健康总览与移动端快捷触发工作流 |
 
 ---
 
@@ -161,7 +161,7 @@ FDBase 服务端核心实时推送均基于标准 HTTP SSE（`text/event-stream`
    - **只读离线可用**：已访问的空间目录树、最近会话消息、文档预览缓存（受 LRU 容量与租户 TTL 管控）、已批准/待审快照、Tone IR 静态视图与 `brand.json` 落盘加密缓存，地铁/弱网下首帧秒开（Zero Blank Screen）。
    - **写操作严格服务端权威**：
      - 普通草稿（未发出的聊天输入、会议录音音频分片、笔记本地草稿）可本地暂存并断点续传；
-     - **所有高危与治理写入（HITL `approvals/{id}/decide`、Ontology `actions/{type}/execute`、权限/会话变更）严禁离线乐观假成功**，必须实时在线获得服务端 2xx 审计回执后才变更 UI 终态，并携带幂等键防弱网重复提交；
+     - **所有高危与治理写入（HITL `approvals/{id}/decide`、权限/会话变更）严禁离线乐观假成功**，必须实时在线获得服务端 2xx 审计回执后才变更 UI 终态，并携带幂等键防弱网重复提交；
      - 离线只读态下统一遵循《人机交互宪法》：仅在断网时于顶栏温和提示「当前离线，已显示缓存内容」，网络恢复正常即自动静默消失（严禁常驻「在线」绿点自夸条）。
 5. **L2 iframe 槽位移动端优雅降级（`ADR-0005 §2.4`）**：
    - `GET /api/v1/extensions/ui-manifest` 返回的每个槽位，若 `render_tier == "l2_iframe"` 或 `"l3_iframe"`：

@@ -463,12 +463,6 @@ fun SpacesScreen(
                                     onClick = { onOpenDeepLink("fdb://calendar/$activeSlug") },
                                     modifier = Modifier.semantics { testTag = "spaces_quick_calendar" },
                                 )
-                                ToneChip(
-                                    label = "本体",
-                                    selected = false,
-                                    onClick = { onOpenDeepLink("fdb://ontology/$activeSlug") },
-                                    modifier = Modifier.semantics { testTag = "spaces_quick_ontology" },
-                                )
                             }
                         }
                     }

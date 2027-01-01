@@ -11,7 +11,7 @@ import java.io.File
 /**
  * Verifies production Hilt DI wiring in [com.fdbase.mobile.di.FdbServerRegistry] and
  * [com.fdbase.mobile.di.AppModule] so voice capture never silently falls back to
- * [NoOpPhoneCallStateObserver] and ontology batch queries remain wired through the routing client.
+ * [NoOpPhoneCallStateObserver].
  */
 class FdbAppContainerWiringTest {
 
@@ -32,10 +32,6 @@ class FdbAppContainerWiringTest {
         assertTrue(
             engineBlock!!.contains("phoneCallObserver = AndroidPhoneCallStateObserver(appContext)"),
             "FdbServerRegistry must explicitly wire phoneCallObserver = AndroidPhoneCallStateObserver(appContext), got:\n$engineBlock",
-        )
-        assertTrue(
-            source.contains("override suspend fun batchQueryOntology("),
-            "OriginRoutingFdbaseApiClient in FdbServerRegistry must delegate batchQueryOntology",
         )
     }
 

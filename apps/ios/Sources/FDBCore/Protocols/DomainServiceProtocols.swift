@@ -457,117 +457,13 @@ public extension CalendarClientProtocol {
     }
 }
 
-/// Space-scoped Ontology schemas, objects, link traversal, and action execution logs (`/api/v1/ontology/spaces/{slug}/*`).
-public protocol OntologyClientProtocol: Sendable {
-    func listOntologySchemas(endpoint: ServerEndpoint, spaceSlug: String) async throws -> [OntologySchemaRecord]
-    func queryOntologyObjects(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        request: OntologyQueryObjectsRequest
-    ) async throws -> OntologyQueryObjectsResult
-    func fetchOntologyObject(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        objectID: String
-    ) async throws -> OntologyObjectInstance
-    func traverseOntologyLinks(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        linkType: String,
-        request: OntologyTraverseLinksRequest
-    ) async throws -> OntologyTraverseLinksResult
-    func listOntologyActionExecutions(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String?,
-        limit: Int?
-    ) async throws -> [OntologyActionExecutionRecord]
-    func batchQueryOntologyObjects(
-        endpoint: ServerEndpoint,
-        request: OntologyBatchQueryRequest
-    ) async throws -> OntologyBatchQueryResult
-}
-
-public extension OntologyClientProtocol {
-    func listOntologySchemas(endpoint: ServerEndpoint, spaceSlug: String) async throws -> [OntologySchemaRecord] {
-        _ = (endpoint, spaceSlug)
-        return []
-    }
-
-    func queryOntologyObjects(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        request: OntologyQueryObjectsRequest
-    ) async throws -> OntologyQueryObjectsResult {
-        _ = (endpoint, spaceSlug, request)
-        return OntologyQueryObjectsResult(namespace: namespace, objectType: objectType)
-    }
-
-    func fetchOntologyObject(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        objectType: String,
-        objectID: String
-    ) async throws -> OntologyObjectInstance {
-        _ = (endpoint, spaceSlug, namespace, objectType, objectID)
-        throw FDBAppError.unexpected(typeName: "UnimplementedOntologyAPI", detail: "fetchOntologyObject")
-    }
-
-    func traverseOntologyLinks(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        linkType: String,
-        request: OntologyTraverseLinksRequest
-    ) async throws -> OntologyTraverseLinksResult {
-        _ = (endpoint, spaceSlug)
-        return OntologyTraverseLinksResult(
-            namespace: namespace,
-            linkPath: request.linkPath.isEmpty ? [linkType] : request.linkPath
-        )
-    }
-
-    func listOntologyActionExecutions(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String?,
-        limit: Int?
-    ) async throws -> [OntologyActionExecutionRecord] {
-        _ = (endpoint, spaceSlug, namespace, limit)
-        return []
-    }
-
-    func batchQueryOntologyObjects(
-        endpoint: ServerEndpoint,
-        request: OntologyBatchQueryRequest
-    ) async throws -> OntologyBatchQueryResult {
-        _ = (endpoint, request)
-        return OntologyBatchQueryResult(results: [])
-    }
-}
-
-/// Dynamic plugin L1 Tone IR document loading, Ontology action execution, and controlled extension proxy routes (`FDBNetworking`).
+/// Dynamic plugin L1 Tone IR document loading and controlled extension proxy routes (`FDBNetworking`).
 public protocol PluginsToneIRClientProtocol: Sendable {
     func fetchToneIRDocument(
         endpoint: ServerEndpoint,
         toneIREndpointPath: String,
         expectedExtensionID: String?
     ) async throws -> Data
-    func executeOntologyAction(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        actionType: String,
-        request: OntologyActionExecuteRequest
-    ) async throws -> OntologyActionExecuteResponse
     func invokeExtensionRoute(
         endpoint: ServerEndpoint,
         slug: String,
@@ -608,17 +504,6 @@ public extension PluginsToneIRClientProtocol {
                 extraHeaders: [:]
             )
         }
-    }
-
-    func executeOntologyAction(
-        endpoint: ServerEndpoint,
-        spaceSlug: String,
-        namespace: String,
-        actionType: String,
-        request: OntologyActionExecuteRequest
-    ) async throws -> OntologyActionExecuteResponse {
-        _ = (endpoint, spaceSlug, namespace, actionType, request)
-        throw FDBAppError.unexpected(typeName: "UnimplementedOntologyActionAPI", detail: "executeOntologyAction")
     }
 
     func invokeExtensionRoute(

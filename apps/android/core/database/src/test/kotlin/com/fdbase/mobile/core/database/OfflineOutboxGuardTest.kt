@@ -45,7 +45,7 @@ class OfflineOutboxGuardTest {
         assertFalse(OfflineOutboxGuard.isAllowed("UNKNOWN_OP"))
         assertFalse(OfflineOutboxGuard.isAllowed(""))
         assertThrows(ForbiddenOfflineMutationException::class.java) {
-            OfflineOutboxGuard.requireAllowed("EXECUTE_ONTOLOGY_ACTION")
+            OfflineOutboxGuard.requireAllowed("EXECUTE_WORKFLOW_ACTION")
         }
     }
 }

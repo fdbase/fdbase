@@ -40,7 +40,7 @@ function makeNode(
     space_id: "space-1",
     parent_id: null,
     position: 1000,
-    provider_plugin: "core.kb",
+    provider_plugin: "core.workspace",
     node_kind: "page",
     target_uri: `fdb://space-1/page/${id}`,
     title_cache: `Node ${id}`,

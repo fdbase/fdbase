@@ -108,8 +108,6 @@ import com.fdbase.mobile.feature.kb.KbViewModel
 import com.fdbase.mobile.feature.onboarding.OnboardingRoute
 import com.fdbase.mobile.feature.onboarding.OnboardingViewModel
 import com.fdbase.mobile.feature.memory.MemoryRoute
-import com.fdbase.mobile.feature.ontology.OntologyRoute
-import com.fdbase.mobile.feature.ontology.OntologyViewModel
 import com.fdbase.mobile.feature.settings.SettingsRoute
 import com.fdbase.mobile.feature.settings.SettingsViewModel
 import com.fdbase.mobile.feature.spaces.SpacesPane
@@ -705,7 +703,6 @@ private fun AuthenticatedShell(
         currentKey !is FdbNavKey.KnowledgeBase &&
         currentKey !is FdbNavKey.Tables &&
         currentKey !is FdbNavKey.Calendar &&
-        currentKey !is FdbNavKey.Ontology &&
         currentKey !is FdbNavKey.Memory
 
     val visibleTabs = remember(orgMode, pendingApprovalsCount) {
@@ -1094,23 +1091,6 @@ private fun AuthenticatedShell(
                             viewModel = calViewModel,
                             onBack = { latestPopBack() },
                             onSessionExpired = { latestOnSessionExpired() },
-                            onOpenDeepLink = { latestOnOpenDeepLink(it) },
-                        )
-                    }
-
-                    entry<FdbNavKey.Ontology> { ontKey ->
-                        val ontViewModel: OntologyViewModel = hiltViewModel(
-                            key = "ontology_${server.id}_${sessionEpoch}_${ontKey.spaceSlug}",
-                        )
-                        OntologyRoute(
-                            spaceSlug = ontKey.spaceSlug,
-                            initialNamespace = ontKey.namespace,
-                            viewModel = ontViewModel,
-                            onBack = { latestPopBack() },
-                            onSessionExpired = { latestOnSessionExpired() },
-                            onOpenApprovalDetail = { approvalId ->
-                                backStack.add(FdbNavKey.ApprovalDetail(approvalId = approvalId))
-                            },
                             onOpenDeepLink = { latestOnOpenDeepLink(it) },
                         )
                     }

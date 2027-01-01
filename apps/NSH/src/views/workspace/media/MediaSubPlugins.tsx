@@ -5,7 +5,7 @@
  * - `ext.videos`     — Video player frame + synchronized interactive subtitle timeline
  * - `ext.audio`      — Monochrome audio waveform + merged meeting transcript view
  * - `ext.whiteboard` — Lightweight spatial card / sticky-note board
- * - `MediaPluginFallbackCard` — Unified ADR-0005 graceful degradation to `core.kb` File card
+ * - `MediaPluginFallbackCard` — Unified ADR-0005 graceful degradation to `core.workspace` File card
  *   whenever any media sub-plugin is disabled in the active space (zero crash, zero Emoji).
  */
 import { computed, Image, type JSX, Scroll, signal, Text, View } from "nsh";
@@ -118,7 +118,7 @@ export function resolveMediaPluginForMime(mimeType: string): MediaPluginId | nul
   return null;
 }
 
-/** Returns true when `pluginId` is not active in the space and must degrade to a `core.kb` File card. */
+/** Returns true when `pluginId` is not active in the space and must degrade to a `core.workspace` File card. */
 export function shouldDegradeMediaPlugin(
   pluginId: MediaPluginId,
   enabledPlugins: readonly string[],

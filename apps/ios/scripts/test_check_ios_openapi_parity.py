@@ -51,7 +51,7 @@ class TestCheckIOSOpenAPIParity(unittest.TestCase):
                 "/api/v1/auth/oidc/{slug}/login": ["GET"],
                 "/api/v1/spaces/{slug}/tree": ["GET"],
                 "/api/v1/approvals/{id}/decide": ["POST"],
-                "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/actions/{actionType}/execute": ["POST"],
+                "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers": ["GET", "POST"],
             },
         }
         contract_path = contracts_dir / "upstream-openapi-paths.json"
@@ -72,8 +72,8 @@ class TestCheckIOSOpenAPIParity(unittest.TestCase):
                 let p1 = ["api", "v1", "health"]
                 let p2 = ["api", "v1", "spaces", safeSlug, "tree"]
                 let p3 = [
-                    "api", "v1", "ontology", "spaces", safeSlug,
-                    "namespaces", "crm", "actions", "sync", "execute",
+                    "api", "v1", "spaces", safeSlug,
+                    "bots", "bot_1", "triggers",
                 ]
                 _ = (loginURL, dl, proxy, vfs, p1, p2, p3)
             }

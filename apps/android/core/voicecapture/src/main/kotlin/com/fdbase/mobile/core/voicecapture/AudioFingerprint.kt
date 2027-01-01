@@ -8,7 +8,7 @@ import kotlin.math.sqrt
  * Layer 4 pure-Kotlin 32-bin energy envelope audio fingerprint (`env32:v1`).
  *
  * Strictly bit-for-bit aligned with ADR-0011 Step 2 cross-repo specification
- * (FDBase Go control plane, `ext-webhook-ingest` Go, `fdbase-ios` Swift, `fdbase-android` Kotlin):
+ * (FDBase control plane, `fdbase-ios` Swift, `fdbase-android` Kotlin):
  *
  * 1. Input `samples[0..n-1]`: non-finite values (`NaN`, `±Infinity`) are treated as `0.0`.
  *    Finite values are NOT clamped (relative peak normalization is scale-invariant).

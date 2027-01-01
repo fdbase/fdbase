@@ -547,7 +547,6 @@ public enum ToneApprovalCardResolver: Sendable {
         "events": "日程",
         "meeting": "会议",
         "meetings": "会议",
-        "ontology": "业务对象",
         "object": "对象",
         "objects": "对象",
         "action": "操作",

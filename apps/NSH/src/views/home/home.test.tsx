@@ -291,16 +291,15 @@ describe("HomeView Composable Bento Flow", () => {
 });
 
 describe("Core Plugin Widgets (ADR-0004)", () => {
-  test("exposes all 8 Core Plugin widgets and resolves them offline including wide calendar split & locked team_usage", () => {
+  test("exposes all 7 Core Plugin widgets and resolves them offline including wide calendar split & locked team_usage", () => {
     const sources = getCorePluginWidgetSources();
-    expect(sources.length).toBe(8);
+    expect(sources.length).toBe(7);
     const ids = sources.map((s) => s.source_id);
     expect(ids).toEqual([
       "core.calendar.calendar_schedule",
       "core.bots.bot_triggers",
       "core.bots.bot_team_tasks",
       "core.workflows.workflow_runs",
-      "core.projects.project_progress",
       "core.meetings.recent_meetings",
       "core.memory.pinned_memories",
       "core.usage.team_usage",
@@ -331,8 +330,8 @@ describe("Core Plugin Widgets (ADR-0004)", () => {
       userRole: "member",
     });
     expect(resolvedMember["w-test-0"]?.spec?.kind).toBe("split");
-    expect(resolvedMember["w-test-7"]?.status).toBe("locked");
-    expect(Boolean(resolvedMember["w-test-7"]?.reason)).toBe(true);
+    expect(resolvedMember["w-test-6"]?.status).toBe("locked");
+    expect(Boolean(resolvedMember["w-test-6"]?.reason)).toBe(true);
 
     // Admin user gets chart for 2x1 team_usage
     const resolvedAdmin = resolveWidgetsLocally(widgets, {
@@ -343,8 +342,8 @@ describe("Core Plugin Widgets (ADR-0004)", () => {
       approvals: [],
       userRole: "admin",
     });
-    expect(resolvedAdmin["w-test-7"]?.status).toBe("ok");
-    expect(resolvedAdmin["w-test-7"]?.spec?.kind).toBe("chart");
+    expect(resolvedAdmin["w-test-6"]?.status).toBe("ok");
+    expect(resolvedAdmin["w-test-6"]?.spec?.kind).toBe("chart");
   });
 
   test("renders plugin gallery with disabled plugin guard, adds core plugin widget, and shows locked team_usage", async () => {
@@ -483,11 +482,6 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     clearAllToasts();
     dispatchHomeWidgetUri("fdb://default/workflows");
     expect(activeRoute()).toBe("plugins");
-    expect(visibleToasts().length).toBeGreaterThan(0);
-
-    clearAllToasts();
-    dispatchHomeWidgetUri("fdb://default/projects");
-    expect(activeRoute()).toBe("workspace");
     expect(visibleToasts().length).toBeGreaterThan(0);
 
     clearAllToasts();

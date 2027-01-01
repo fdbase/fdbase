@@ -131,9 +131,6 @@ export interface EditorCopy {
   embedTableNoMatches: string;
   embedTableEmpty: string;
   embedTableRowsCount: string;
-  embedFileOriginal: string;
-  embedFileRefinery: string;
-  embedFileNoSummary: string;
   embedFileNoPreview: string;
   embedLockedPluginTitle: string;
   embedLockedPluginDesc: string;
@@ -271,9 +268,6 @@ const ZH_CN: EditorCopy = {
   embedTableNoMatches: "未找到匹配的记录",
   embedTableEmpty: "暂无记录",
   embedTableRowsCount: "{count} 条",
-  embedFileOriginal: "原件预览",
-  embedFileRefinery: "Refinery 摘要",
-  embedFileNoSummary: "暂未生成 Refinery 结构化摘要",
   embedFileNoPreview: "点击右上角打开原件查看完整内容",
   embedLockedPluginTitle: "相关子插件已停用",
   embedLockedPluginDesc: "启用插件后即可预览，原数据已保留。",
@@ -411,9 +405,6 @@ const EN: EditorCopy = {
   embedTableNoMatches: "No matching records",
   embedTableEmpty: "No records yet",
   embedTableRowsCount: "{count} rows",
-  embedFileOriginal: "Original preview",
-  embedFileRefinery: "Refinery summary",
-  embedFileNoSummary: "Refinery structured summary is not available yet",
   embedFileNoPreview: "Open the original file to view full content",
   embedLockedPluginTitle: "Plugin disabled",
   embedLockedPluginDesc: "Enable this plugin to preview inline. Original data is preserved.",

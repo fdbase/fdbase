@@ -14,12 +14,10 @@ public enum FDBDeepLink: Sendable, Codable, Equatable, Hashable, CustomStringCon
     case spaceFile(slug: String, path: String)
     case spaceKB(slug: String, path: String? = nil)
     case spaceTable(slug: String, tableID: String? = nil)
-    case spaceOntology(slug: String, subpath: String? = nil)
     case spaceMemory(slug: String, entryID: String? = nil)
     case kb(spaceSlug: String? = nil, path: String? = nil)
     case tables(spaceSlug: String? = nil, tableID: String? = nil)
     case calendar(eventID: String? = nil)
-    case ontology(spaceSlug: String? = nil, namespace: String? = nil, objectType: String? = nil, objectID: String? = nil)
     case bots(spaceID: String? = nil, threadID: String? = nil, botID: String? = nil)
     case memory(spaceSlug: String? = nil, entryID: String? = nil)
     case settings
@@ -51,8 +49,6 @@ public enum FDBDeepLink: Sendable, Codable, Equatable, Hashable, CustomStringCon
             return "FDBDeepLink.spaceKB(slug=\(slug), path=\(path ?? "nil"))"
         case let .spaceTable(slug, tableID):
             return "FDBDeepLink.spaceTable(slug=\(slug), tableID=\(tableID ?? "nil"))"
-        case let .spaceOntology(slug, subpath):
-            return "FDBDeepLink.spaceOntology(slug=\(slug), subpath=\(subpath ?? "nil"))"
         case let .spaceMemory(slug, entryID):
             return "FDBDeepLink.spaceMemory(slug=\(slug), entryID=\(entryID ?? "nil"))"
         case let .kb(spaceSlug, path):
@@ -61,8 +57,6 @@ public enum FDBDeepLink: Sendable, Codable, Equatable, Hashable, CustomStringCon
             return "FDBDeepLink.tables(spaceSlug=\(spaceSlug ?? "nil"), tableID=\(tableID ?? "nil"))"
         case let .calendar(eventID):
             return "FDBDeepLink.calendar(eventID=\(eventID ?? "nil"))"
-        case let .ontology(spaceSlug, namespace, objectType, objectID):
-            return "FDBDeepLink.ontology(spaceSlug=\(spaceSlug ?? "nil"), namespace=\(namespace ?? "nil"), objectType=\(objectType ?? "nil"), objectID=\(objectID ?? "nil"))"
         case let .bots(spaceID, threadID, botID):
             return "FDBDeepLink.bots(spaceID=\(spaceID ?? "nil"), threadID=\(threadID ?? "nil"), botID=\(botID ?? "nil"))"
         case let .memory(spaceSlug, entryID):
@@ -151,7 +145,7 @@ public enum FDBDeepLinkParser: Sendable {
 
         // Canonical upstream space-scoped URIs:
         // fdb://<space>/vfs/file/<path...>, fdb://<space>/kb[/<path...>],
-        // fdb://<space>/tables[/<id>], fdb://<space>/ontology[/<rest...>],
+        // fdb://<space>/tables[/<id>],
         // fdb://<space>/approvals/approval/<id>, fdb://<space>/chat[/<convID>]
         if let spaceScoped = parseSpaceScopedResource(spaceSlug: decodedHost, segments: segments) {
             return spaceScoped
@@ -193,13 +187,6 @@ public enum FDBDeepLinkParser: Sendable {
             let eventID = segments.first ?? ResilientDecode.nonBlank(query["event"] ?? query["event_id"])
             return .calendar(eventID: eventID)
 
-        case "ontology":
-            let spaceSlug = segments.first ?? ResilientDecode.nonBlank(query["space"] ?? query["space_slug"])
-            let namespace = (segments.count >= 2 ? segments[1] : nil) ?? ResilientDecode.nonBlank(query["namespace"])
-            let objectType = (segments.count >= 3 ? segments[2] : nil) ?? ResilientDecode.nonBlank(query["object_type"])
-            let objectID = (segments.count >= 4 ? segments[3] : nil) ?? ResilientDecode.nonBlank(query["object_id"])
-            return .ontology(spaceSlug: spaceSlug, namespace: namespace, objectType: objectType, objectID: objectID)
-
         case "bots":
             let spaceID = ResilientDecode.nonBlank(query["space"] ?? query["space_id"])
             let threadID = segments.first ?? ResilientDecode.nonBlank(query["thread"] ?? query["thread_id"])
@@ -221,7 +208,7 @@ public enum FDBDeepLinkParser: Sendable {
 
     private static func isCanonicalSpaceResourceRoot(_ segment: String) -> Bool {
         switch segment.lowercased() {
-        case "vfs", "kb", "tables", "ontology", "memory", "approvals", "chat", "bots":
+        case "vfs", "kb", "tables", "memory", "approvals", "chat", "bots":
             return true
         default:
             return false
@@ -251,26 +238,6 @@ public enum FDBDeepLinkParser: Sendable {
         case "tables":
             let tableID = segments.count > 1 ? segments.dropFirst().joined(separator: "/") : nil
             return .spaceTable(slug: spaceSlug, tableID: tableID)
-
-        case "ontology":
-            // Support canonical Ontology object URIs:
-            // fdb://<space>/ontology/<objectType>/<namespace>:<objectID>
-            if segments.count >= 3,
-               !segments[1].isEmpty,
-               !segments[2].isEmpty {
-                let objectType = segments[1]
-                let resourceParts = segments[2].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-                if resourceParts.count == 2, !resourceParts[0].isEmpty, !resourceParts[1].isEmpty {
-                    return .ontology(
-                        spaceSlug: spaceSlug,
-                        namespace: String(resourceParts[0]),
-                        objectType: objectType,
-                        objectID: String(resourceParts[1])
-                    )
-                }
-            }
-            let subpath = segments.count > 1 ? segments.dropFirst().joined(separator: "/") : nil
-            return .spaceOntology(slug: spaceSlug, subpath: subpath)
 
         case "memory":
             let entryID = segments.count > 1 ? segments.dropFirst().joined(separator: "/") : nil

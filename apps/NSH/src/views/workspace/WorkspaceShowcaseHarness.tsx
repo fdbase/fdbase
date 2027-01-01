@@ -43,8 +43,8 @@ setNativeBridgeMock({
       modifiedAt: "2026-03-18T10:30:00.000Z",
     },
     {
-      name: "Refinery-合同摘要.pdf",
-      path: "Refinery-合同摘要.pdf",
+      name: "合同条款摘要.pdf",
+      path: "合同条款摘要.pdf",
       isDir: false,
       sizeBytes: 184320,
       modifiedAt: "2026-03-19T14:20:00.000Z",
@@ -72,12 +72,12 @@ setNativeBridgeMock({
     }
     if (relPath === "fdbase-edge-config.toml") {
       return {
-        content: '[node]\nmode = "local-first"\npg_port = 54321\nrefinery_workers = 4\n',
+        content: '[node]\nmode = "local-first"\npg_port = 54321\nworker_threads = 4\n',
         truncated: false,
       };
     }
     return {
-      content: "Refinery 已提取 14 条核心条款与 3 项续约风险提醒。",
+      content: "已整理 14 条核心条款与 3 项续约风险提醒。",
       truncated: false,
     };
   },
@@ -156,7 +156,7 @@ const SHOWCASE_VIDEO_CUES: readonly VideoSubtitleCue[] = [
     startSec: 43,
     endSec: 75,
     speaker: "周明远",
-    text: "当多媒体扩展插件被停用时，系统会自动降级为 core.kb 原件卡，保证数据零丢失。",
+    text: "当多媒体扩展插件被停用时，系统会自动降级为 core.workspace 原件卡，保证数据零丢失。",
   },
 ];
 
@@ -186,28 +186,27 @@ const SHOWCASE_AUDIO_SEGMENTS: readonly AudioTranscriptSegment[] = [
     speaker: "苏晚",
     startSec: 32,
     endSec: 48,
-    text: "Refinery 合同摘要已接入双面文件卡片，原文预览与结构化要点可一键切换。",
+    text: "合同摘要已接入工作区文件卡片，原件预览与文档引用一键直达。",
   },
 ];
 
 const SHOWCASE_WHITEBOARD_CARDS: readonly WhiteboardCard[] = [
   { id: "wb-1", title: "统一知识树与混合嵌套", x: 16, y: 16, group: "Core Workspace" },
   { id: "wb-2", title: "强类型多维表 + 仪表盘", x: 184, y: 16, group: "Structured Data" },
-  { id: "wb-3", title: "Refinery 双面文件摘要", x: 352, y: 16, group: "AI Pipeline" },
+  { id: "wb-3", title: "知识库文件原件预览", x: 352, y: 16, group: "AI Pipeline" },
   { id: "wb-4", title: "插件停用优雅降级原件卡", x: 100, y: 112, group: "ADR-0005" },
 ];
 
 function MediaShowcaseScene(): JSX.Element {
   const enabledPlugins = signal<string[]>([
     "core.workspace",
-    "core.kb",
     "ext.photos",
     "ext.videos",
     "ext.audio",
     "ext.whiteboard",
   ]);
   // Dedicated disabled plugin showcase state to verify ADR-0005 graceful degradation
-  const fallbackDemoEnabled = signal<string[]>(["core.workspace", "core.kb"]);
+  const fallbackDemoEnabled = signal<string[]>(["core.workspace"]);
   const lastActionLog = signal<string>("");
 
   const handleEnableFallback = (pluginId: string) => {
@@ -246,8 +245,8 @@ function MediaShowcaseScene(): JSX.Element {
             onPress={() => {
               fallbackDemoEnabled.update((list) =>
                 list.includes("ext.videos")
-                  ? ["core.workspace", "core.kb"]
-                  : ["core.workspace", "core.kb", "ext.videos"],
+                  ? ["core.workspace"]
+                  : ["core.workspace", "ext.videos"],
               );
             }}
           />
@@ -256,12 +255,12 @@ function MediaShowcaseScene(): JSX.Element {
 
       {/* Two-Column Responsive Showcase Grid */}
       <Scroll class="flex-1" contentClass="p-4 gap-3.5 flex-col">
-        {/* Graceful Degradation Banner Card (Disabled Sub-Plugin -> core.kb File Card) */}
+        {/* Graceful Degradation Banner Card (Disabled Sub-Plugin -> core.workspace File Card) */}
         <View class="flex-col gap-1.5" testID="showcase-media-fallback-section">
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="shield" size={13} class="tint-ink-secondary" />
             <Text class="text-xs font-medium text-ink-secondary">
-              插件停用优雅降级（ext.videos 已停用，自动回退为 core.kb 原件卡）
+              插件停用优雅降级（ext.videos 已停用，自动回退为 core.workspace 原件卡）
             </Text>
           </View>
           <MediaSubPluginHost

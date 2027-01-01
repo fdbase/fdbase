@@ -130,7 +130,6 @@ private struct SpacesContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.colors.bg.color(for: colorScheme))
-        .toneIROntologyRuntime(viewModel.ontologyRuntime)
         .task(id: initialSpaceSlug) {
             if viewModel.spaces.isEmpty && !viewModel.isLoading {
                 await viewModel.loadSpaces()

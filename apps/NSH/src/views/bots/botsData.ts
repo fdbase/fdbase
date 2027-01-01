@@ -425,9 +425,8 @@ export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
     systemPrompt:
       "你是团队的研发搭子，擅长代码审查、根因定位与工程化实现，回答简洁克制并给出可执行结论。",
     recommendedCapabilities: [
-      { pluginId: "core.kb", accessLevel: "write", hitlRequired: false },
-      { pluginId: "core.gitkb", accessLevel: "read", hitlRequired: false },
-      { pluginId: "core.projects", accessLevel: "write", hitlRequired: false },
+      { pluginId: "core.workspace", accessLevel: "write", hitlRequired: false },
+      { pluginId: "core.tables", accessLevel: "write", hitlRequired: false },
       { pluginId: "mcp", accessLevel: "write", hitlRequired: true },
     ],
   },
@@ -443,8 +442,7 @@ export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
     systemPrompt:
       "你是知识研究员，擅长检索知识库与记忆沉淀，回答时保留来源脉络并结构化提炼重点。",
     recommendedCapabilities: [
-      { pluginId: "core.kb", accessLevel: "write", hitlRequired: false },
-      { pluginId: "core.gitkb", accessLevel: "read", hitlRequired: false },
+      { pluginId: "core.workspace", accessLevel: "write", hitlRequired: false },
       { pluginId: "skill", accessLevel: "read", hitlRequired: false },
     ],
   },
@@ -461,8 +459,7 @@ export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
       "你是数据台账助理，擅长检查结构化数据表、核对字段口径并输出清晰汇总。",
     recommendedCapabilities: [
       { pluginId: "core.tables", accessLevel: "write", hitlRequired: true },
-      { pluginId: "core.kb", accessLevel: "read", hitlRequired: false },
-      { pluginId: "core.projects", accessLevel: "read", hitlRequired: false },
+      { pluginId: "core.workspace", accessLevel: "read", hitlRequired: false },
     ],
   },
 ];
@@ -476,7 +473,7 @@ export interface BotCapabilitySpec {
 
 export const BOT_CAPABILITY_MATRIX: readonly BotCapabilitySpec[] = [
   {
-    pluginId: "core.kb",
+    pluginId: "core.workspace",
     pluginDriver: "core",
     label: "知识库",
     defaultCapabilities: ["read", "write"],
@@ -486,18 +483,6 @@ export const BOT_CAPABILITY_MATRIX: readonly BotCapabilitySpec[] = [
     pluginDriver: "core",
     label: "数据表",
     defaultCapabilities: ["read", "write"],
-  },
-  {
-    pluginId: "core.projects",
-    pluginDriver: "core",
-    label: "项目管理",
-    defaultCapabilities: ["read", "write"],
-  },
-  {
-    pluginId: "core.gitkb",
-    pluginDriver: "core",
-    label: "代码知识库",
-    defaultCapabilities: ["read"],
   },
   {
     pluginId: "mcp",
@@ -1791,25 +1776,15 @@ const CORE_PLUGIN_TOOLS_MAP: Record<
   string,
   Partial<Record<string, readonly string[]>>
 > = {
-  "core.kb": {
-    read: ["core.kb.search", "core.kb.read", "core.kb.list"],
-    write: ["core.kb.create", "core.kb.update"],
-    admin: ["core.kb.delete"],
+  "core.workspace": {
+    read: ["core.workspace.search", "core.workspace.read", "core.workspace.list"],
+    write: ["core.workspace.create", "core.workspace.update"],
+    admin: ["core.workspace.delete"],
   },
   "core.tables": {
     read: ["core.tables.list", "core.tables.query", "core.tables.read"],
     write: ["core.tables.write", "core.tables.create_row", "core.tables.update_row"],
     admin: ["core.tables.delete_row", "core.tables.alter_schema"],
-  },
-  "core.projects": {
-    read: ["core.projects.list", "core.projects.read"],
-    write: ["core.projects.create_task", "core.projects.update_task"],
-    admin: ["core.projects.delete_task"],
-  },
-  "core.gitkb": {
-    read: ["core.gitkb.search", "core.gitkb.read"],
-    write: ["core.gitkb.sync"],
-    admin: ["core.gitkb.push"],
   },
 };
 

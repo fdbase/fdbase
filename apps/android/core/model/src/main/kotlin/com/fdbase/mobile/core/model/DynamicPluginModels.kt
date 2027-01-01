@@ -199,12 +199,6 @@ object ToneIrEndpointValidator {
 }
 
 sealed interface ParsedToneActionTarget {
-    data class OntologyAction(
-        val uri: String,
-        val namespace: String,
-        val actionType: String,
-    ) : ParsedToneActionTarget
-
     data class ExtensionProxyRoute(
         val endpoint: String,
         val pluginSlug: String,
@@ -223,13 +217,10 @@ sealed interface ParsedToneActionTarget {
 
 /**
  * Parses and validates interactive Tone IR action targets:
- * - `action://<namespace>/<actionType>` -> Host Ontology Action execution endpoint
  * - `/api/v1/ext/routes/<slug>/<subpath>` -> Control-plane authenticated extension proxy route
  * - `fdb://...` -> Native in-app deep link navigation
  */
 object ToneActionUriParser {
-    private val ONTOLOGY_ACTION_REGEX = Regex("^action://([a-z][a-z0-9_]{0,63})/([a-z][a-z0-9_]{0,63})$")
-
     fun parse(
         rawTarget: String?,
         expectedPluginSlug: String? = null,
@@ -237,18 +228,6 @@ object ToneActionUriParser {
         val raw = rawTarget?.trim()
         if (raw.isNullOrEmpty()) {
             return ParsedToneActionTarget.Invalid("Action URI is empty")
-        }
-        if (raw.startsWith("action://", ignoreCase = true)) {
-            if (raw.contains("..")) {
-                return ParsedToneActionTarget.Invalid("Action URI contains path traversal")
-            }
-            val match = ONTOLOGY_ACTION_REGEX.matchEntire(raw)
-                ?: return ParsedToneActionTarget.Invalid("Invalid ontology action URI '$raw'")
-            return ParsedToneActionTarget.OntologyAction(
-                uri = raw,
-                namespace = match.groupValues[1],
-                actionType = match.groupValues[2],
-            )
         }
         if (raw.startsWith("fdb://", ignoreCase = true)) {
             return if (FdbDeepLinkParser.parse(raw) != null) {

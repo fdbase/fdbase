@@ -73,7 +73,6 @@ public protocol FDBAPIClientProtocol:
     PluginsToneIRClientProtocol,
     TablesClientProtocol,
     CalendarClientProtocol,
-    OntologyClientProtocol,
     BotsClientProtocol,
     GatewayModelsClientProtocol,
     MemoryAPI {}

@@ -126,7 +126,7 @@ class OkHttpFdbaseApiClientTest {
                       "server_version": "0.8.0",
                       "api_version": "v1",
                       "min_client_version": {"desktop": "0.8.0", "ios": "0.8.0", "android": "0.9.0"},
-                      "enabled_plugins": ["core.chat", "core.kb", "core.tables", "core.calendar"],
+                      "enabled_plugins": ["core.chat", "core.workspace", "core.tables", "core.calendar"],
                       "features": ["sse_rev", "post_message_stream"]
                     }
                 """.trimIndent(),
@@ -144,6 +144,7 @@ class OkHttpFdbaseApiClientTest {
         assertTrue(capsRes is AppResult.Success)
         val caps = (capsRes as AppResult.Success).value
         assertEquals("0.9.0", caps.minClientVersion?.android)
+        assertTrue(caps.isPluginEnabled("core.workspace"))
         assertTrue(caps.isPluginEnabled("core.calendar"))
         assertFalse(caps.isPluginEnabled("core.meetings"))
         assertTrue(client.evaluateVersionSkew("0.8.5", caps) is VersionSkewState.Warn)

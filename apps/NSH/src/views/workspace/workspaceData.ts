@@ -411,7 +411,7 @@ export function synthesizeWorkspaceNodesFromFallback(
       space_id: kb.space_id || spaceId,
       parent_id: kb.parent_id ?? kb.folder_id ? `kb:${kb.parent_id ?? kb.folder_id}` : null,
       position: pos,
-      provider_plugin: "core.kb",
+      provider_plugin: "core.workspace",
       node_kind: kind,
       target_uri: `fdb://${spaceId}/${kind}/${kb.id}`,
       title_cache: kb.title,
