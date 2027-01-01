@@ -3080,13 +3080,13 @@ async fn handle_start_local_run(
     let can_auto_fallback =
         req.enable_fallback || (enabled_profile_count >= 2 && active_profile_id.is_some());
     let mut hop: u32 = 0;
-    let mut pending_fallback_notice: Option<serde_json::Value> = None;
+    let mut pending_fallback_notices: Vec<serde_json::Value> = Vec::new();
     let (session, ev_rx) = loop {
         let (ev_tx, ev_rx) = mpsc::channel(128);
         match start_harness_session(h_req.clone(), &roots, ev_tx).await {
             Ok(session) => {
-                // Emit `local_run_fallback` ONLY after the new engine session is ready.
-                if let Some(notice) = pending_fallback_notice.take() {
+                // Emit `local_run_fallback` after the new engine session is ready.
+                for notice in pending_fallback_notices.drain(..) {
                     state.emit_event("local_run_fallback", notice);
                 }
                 break (session, ev_rx);
@@ -3120,7 +3120,7 @@ async fn handle_start_local_run(
                             failure: failure_class,
                             occurred_at: now,
                         });
-                        pending_fallback_notice = Some(serde_json::json!({
+                        pending_fallback_notices.push(serde_json::json!({
                             "runId": h_req.run_id,
                             "fromEngine": h_req.engine,
                             "fromProfileId": failed_pid,
@@ -3137,6 +3137,11 @@ async fn handle_start_local_run(
                         hop += 1;
                         continue;
                     }
+                }
+                // Flush attempted fallback handoff notices before returning the terminal error
+                // so the replay ring and subscribers record every hop even when all profiles fail.
+                for notice in pending_fallback_notices.drain(..) {
+                    state.emit_event("local_run_fallback", notice);
                 }
                 return (
                     StatusCode::BAD_REQUEST,

@@ -5,13 +5,11 @@ import {
 import type {
   BotSummary,
   BotTrigger,
-  BotTriggerKind,
   BotTriggerRun,
   CreateBotTriggerRequest,
   RunBotTriggerResponse,
 } from '../../api/bots';
 import {
-  BOT_TRIGGER_EVENT_LABELS,
   BOT_TRIGGER_PRESETS,
   extractSopGraphPreview,
   formatTriggerDateTime,
@@ -19,6 +17,14 @@ import {
 } from '../../hooks/botsWorkbenchHelpers';
 import { ActionTooltip, BaseSwitch, Select, type SelectOption } from '../../primitives';
 import { BotTriggerCreateForm } from './BotTriggerCreateForm';
+import {
+  foldConsecutivePassRuns,
+  formatRunFeedback,
+  resolveTriggerScheduleText,
+  statusDotClass,
+  statusLabel,
+  triggerKindLabel,
+} from './botTriggerPanelHelpers';
 
 export interface BotTriggersPanelProps {
   readonly bots: readonly BotSummary[];
@@ -36,68 +42,6 @@ export interface BotTriggersPanelProps {
   readonly onDeleteTrigger: (triggerId: string) => Promise<void>;
   readonly onRunTrigger: (triggerId: string) => Promise<RunBotTriggerResponse | null>;
   readonly onLoadRuns: (triggerId: string) => Promise<void>;
-}
-
-type DisplayRunItem =
-  | { readonly kind: 'single'; readonly run: BotTriggerRun }
-  | {
-      readonly kind: 'collapsed_pass';
-      readonly key: string;
-      readonly count: number;
-      readonly label: string;
-      readonly latestStartedAt: string;
-    };
-
-function foldConsecutivePassRuns(
-  triggerName: string,
-  runs: readonly BotTriggerRun[],
-): DisplayRunItem[] {
-  const out: DisplayRunItem[] = [];
-  let i = 0;
-  while (i < runs.length) {
-    if (runs[i].status === 'passed') {
-      const start = i;
-      while (i < runs.length && runs[i].status === 'passed') i += 1;
-      const count = i - start;
-      if (count >= 2) {
-        out.push({
-          kind: 'collapsed_pass',
-          key: `pass-${runs[start].id}-${count}`,
-          count,
-          label: `值班巡检 · ${triggerName}（${count} 次无异常）`,
-          latestStartedAt: runs[start].started_at,
-        });
-      } else {
-        out.push({ kind: 'single', run: runs[start] });
-      }
-    } else {
-      out.push({ kind: 'single', run: runs[i] });
-      i += 1;
-    }
-  }
-  return out;
-}
-
-function triggerKindLabel(kind: BotTriggerKind): string {
-  if (kind === 'cron') return '定时';
-  if (kind === 'event') return '事件';
-  return '手动';
-}
-
-function statusDotClass(status: string): string {
-  if (status === 'failed' || status === 'setup_wait') return 'is-failed';
-  if (status === 'running') return 'is-waiting';
-  if (status === 'succeeded' || status === 'completed' || status === 'passed') return 'is-done';
-  return 'is-idle';
-}
-
-function statusLabel(status: string): string {
-  if (status === 'running') return '运行中';
-  if (status === 'passed') return '无异常静默';
-  if (status === 'setup_wait') return '等待鉴权修复';
-  if (status === 'succeeded' || status === 'completed') return '上次成功';
-  if (status === 'failed') return '上次失败';
-  return '尚未运行';
 }
 
 export function BotTriggersPanel({
@@ -144,15 +88,7 @@ export function BotTriggersPanel({
   const handleRun = async (triggerId: string) => {
     const res = await onRunTrigger(triggerId);
     if (!res) return;
-    const msg =
-      res.run.status === 'passed'
-        ? '巡检无异常，已静默完成'
-        : res.posted_messages.length > 0
-          ? '已试跑并同步至对话流'
-          : res.run.status === 'failed' || res.run.status === 'setup_wait'
-            ? '试跑失败，请展开查看原因'
-            : '已试跑完成';
-    setFeedbackById((prev) => ({ ...prev, [triggerId]: msg }));
+    setFeedbackById((prev) => ({ ...prev, [triggerId]: formatRunFeedback(res) }));
   };
 
   if (!inspectedBot) {
@@ -243,13 +179,7 @@ export function BotTriggersPanel({
             const sopPreview = extractSopGraphPreview(trig.sop_graph_json);
             const isSetupWait = trig.last_status === 'setup_wait' || Boolean(trig.setup_wait_reason);
             const needsManualRetry = trig.last_status === 'failed' && !trig.retry_not_before;
-            const scheduleText =
-              trig.schedule_summary?.trim() ||
-              (trig.kind === 'cron'
-                ? trig.cron_expr || '未设置 Cron'
-                : trig.kind === 'event' && trig.event_type
-                  ? (BOT_TRIGGER_EVENT_LABELS[trig.event_type] ?? trig.event_type)
-                  : '手动点击试跑');
+            const scheduleText = resolveTriggerScheduleText(trig);
 
             return (
               <article key={trig.id} className="bots-trigger-card">

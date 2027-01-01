@@ -1,8 +1,6 @@
 import {
-  useEffect,
-  useLayoutEffect,
+  useCallback,
   useRef,
-  useState,
   type ChangeEvent,
   type ClipboardEvent,
   type CompositionEvent,
@@ -13,14 +11,15 @@ import {
 import { ArrowUp, CornerDownLeft, ListPlus, Square, X } from 'lucide-react';
 import type { GatewayModelEntry, ReasoningEffort } from '../../api/types';
 import type { QueuedComposerMessage } from '../../hooks/streamCoalescer';
-import {
-  classifyClipboardPaste,
-  createDoubleEscController,
-  DOUBLE_ESC_WINDOW_MS,
-  sharedComposerDraftStore,
-} from './approvalCopy';
 import { computeContextUsage } from './modelCatalog';
 import { ThoughtLevelControl } from './ThoughtLevelControl';
+import {
+  extractPastedImageFile,
+  resolveComposerPlaceholder,
+  useComposerDoubleEscStop,
+  useComposerDraftSync,
+  useTextareaAutoHeight,
+} from './zcodeComposerHelpers';
 import { ZCodeModelSelector } from './ZCodeModelSelector';
 import './zcode-chat.css';
 
@@ -62,17 +61,6 @@ export interface ZCodeComposerProps {
   readonly onQueueSubmit?: () => void;
   readonly onStop?: () => void;
   readonly className?: string;
-}
-
-const MAX_TEXTAREA_HEIGHT_PX = 180;
-
-function hasDomBlockingOverlay(): boolean {
-  if (typeof document === 'undefined') return false;
-  return Boolean(
-    document.querySelector(
-      '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-popup-open]',
-    ),
-  );
 }
 
 /**
@@ -121,96 +109,36 @@ export function ZCodeComposer({
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
   const isComposingRef = useRef(false);
-  const doubleEscRef = useRef(createDoubleEscController(DOUBLE_ESC_WINDOW_MS));
-  const escHintTimerRef = useRef<number | null>(null);
-  const prevDraftKeyRef = useRef<string | undefined>(draftKey);
-  const [escArmedHint, setEscArmedHint] = useState(false);
 
-  // Per-target-key draft isolation: restore saved draft when switching target key.
-  useEffect(() => {
-    if (!draftKey || prevDraftKeyRef.current === draftKey) return;
-    prevDraftKeyRef.current = draftKey;
+  const { escArmedHint, resetDoubleEsc } = useComposerDoubleEscStop({
+    isStreaming,
+    hasOpenOverlay,
+    onStop,
+    isComposingRef,
+  });
+
+  const handleDraftKeyReset = useCallback(() => {
     isComposingRef.current = false;
-    doubleEscRef.current.reset();
-    setEscArmedHint(false);
-    const restored = sharedComposerDraftStore.get(draftKey);
-    if (restored !== value) {
-      onChange({
-        target: { value: restored, selectionStart: restored.length },
-      } as ChangeEvent<HTMLTextAreaElement>);
-    }
-  }, [draftKey, onChange, value]);
+    resetDoubleEsc();
+  }, [resetDoubleEsc]);
 
-  // Persist current draft under its target key.
-  useEffect(() => {
-    if (!draftKey) return;
-    sharedComposerDraftStore.set(draftKey, value);
-  }, [draftKey, value]);
+  useComposerDraftSync({
+    draftKey,
+    value,
+    onChange,
+    onDraftKeyReset: handleDraftKeyReset,
+  });
 
-  // Reset double-Esc armed state when streaming stops or overlays open.
-  useEffect(() => {
-    if (!isStreaming || hasOpenOverlay) {
-      doubleEscRef.current.reset();
-      setEscArmedHint(false);
-    }
-  }, [hasOpenOverlay, isStreaming]);
-
-  useEffect(() => {
-    return () => {
-      if (escHintTimerRef.current !== null) {
-        window.clearTimeout(escHintTimerRef.current);
-      }
-    };
-  }, []);
-
-  // Global 500ms double-Esc emergency stop (respecting overlay scope stack).
-  useEffect(() => {
-    if (!isStreaming || !onStop) return;
-    const handleWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      const action = doubleEscRef.current.handleEscape({
-        nowMs: Date.now(),
-        isStreaming,
-        hasBlockingOverlay: hasOpenOverlay || hasDomBlockingOverlay(),
-        repeat: event.repeat,
-        isComposing: isComposingRef.current || event.isComposing || event.keyCode === 229,
-        defaultPrevented: event.defaultPrevented,
-      });
-      if (action === 'armed') {
-        setEscArmedHint(true);
-        if (escHintTimerRef.current !== null) {
-          window.clearTimeout(escHintTimerRef.current);
-        }
-        escHintTimerRef.current = window.setTimeout(() => {
-          escHintTimerRef.current = null;
-          setEscArmedHint(false);
-        }, DOUBLE_ESC_WINDOW_MS + 40);
-      } else if (action === 'stop') {
-        setEscArmedHint(false);
-        event.preventDefault();
-        onStop();
-      }
-    };
-    window.addEventListener('keydown', handleWindowKeyDown);
-    return () => window.removeEventListener('keydown', handleWindowKeyDown);
-  }, [hasOpenOverlay, isStreaming, onStop]);
-
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 24), MAX_TEXTAREA_HEIGHT_PX);
-    el.style.height = `${nextHeight}px`;
-  }, [value, textareaRef]);
+  useTextareaAutoHeight(textareaRef, value);
 
   const contextUsage = computeContextUsage(usedTokens, contextWindow);
   const hasDraft = value.trim().length > 0;
   const canQueue = isStreaming && hasDraft && Boolean(onQueueSubmit);
-  const effectivePlaceholder = isStreaming
-    ? onQueueSubmit
-      ? '正在回复中，输入消息加入队列，双击 Esc 停止生成…'
-      : '正在回复中，双击 Esc 停止生成…'
-    : placeholder;
+  const effectivePlaceholder = resolveComposerPlaceholder(
+    isStreaming,
+    Boolean(onQueueSubmit),
+    placeholder,
+  );
 
   const handleCompositionStart = (e: CompositionEvent<HTMLTextAreaElement>) => {
     isComposingRef.current = true;
@@ -224,21 +152,8 @@ export function ZCodeComposer({
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!onPasteImage) return;
-    const data = e.clipboardData;
-    if (!data) return;
-    const plainText = data.getData('text/plain');
-    let imageFile: File | null = null;
-    for (const item of Array.from(data.items ?? [])) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        imageFile = item.getAsFile();
-        if (imageFile) break;
-      }
-    }
-    const route = classifyClipboardPaste({
-      hasImage: Boolean(imageFile),
-      hasPlainText: plainText.length > 0,
-    });
-    if (route === 'image' && imageFile) {
+    const imageFile = extractPastedImageFile(e.clipboardData);
+    if (imageFile) {
       e.preventDefault();
       onPasteImage(imageFile);
     }
