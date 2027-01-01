@@ -727,14 +727,8 @@ mod tests {
         assert!(s1.event_type.is_none());
         assert!(s1.next_run_at.is_some());
 
-        let s_dis = resolve_trigger_schedule_fields(
-            "cron",
-            Some("*/10 * * * *"),
-            None,
-            "UTC",
-            false,
-            now,
-        )?;
+        let s_dis =
+            resolve_trigger_schedule_fields("cron", Some("*/10 * * * *"), None, "UTC", false, now)?;
         assert!(s_dis.next_run_at.is_none());
 
         assert!(resolve_trigger_schedule_fields("cron", None, None, "UTC", true, now).is_err());

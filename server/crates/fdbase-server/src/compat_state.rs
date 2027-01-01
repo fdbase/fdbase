@@ -680,7 +680,9 @@ mod tests {
             org_id: OrgId::new(),
             expires_at: Utc::now() + Duration::seconds(SINGLE_USE_TTL_SECS),
         };
-        state.store_pair_code(&preview_raw, preview_grant.clone()).await?;
+        state
+            .store_pair_code(&preview_raw, preview_grant.clone())
+            .await?;
         let peek1 = state.peek_pair_code(&preview_raw).await?;
         let peek2 = state.peek_pair_code(&preview_raw).await?;
         assert_eq!(peek1.user_id, preview_grant.user_id);

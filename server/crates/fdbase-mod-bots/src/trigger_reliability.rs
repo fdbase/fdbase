@@ -91,9 +91,9 @@ pub fn compute_next_cron_run_in_tz(
     let normalized = validate_cron_expr(expr)?;
     let parts: Vec<&str> = normalized.split_whitespace().collect();
     let schedule = parse_cron_schedule_parts(&parts)?;
-    let tz: Tz = tz_name.parse().map_err(|_| {
-        AppError::BadRequest(format!("invalid IANA time_zone '{tz_name}'"))
-    })?;
+    let tz: Tz = tz_name
+        .parse()
+        .map_err(|_| AppError::BadRequest(format!("invalid IANA time_zone '{tz_name}'")))?;
 
     let is_fixed_time = !schedule.hours.is_wildcard && !schedule.minutes.is_wildcard;
     let now_local = now.with_timezone(&tz);
@@ -270,7 +270,9 @@ pub fn describe_cron_schedule_zh(expr: &str, tz_name: &str) -> String {
         }
         // 4. Every N hours
         if let Ok(min) = min_s.parse::<u32>()
-            && let Some(step) = hour_s.strip_prefix("*/").and_then(|s| s.parse::<u32>().ok())
+            && let Some(step) = hour_s
+                .strip_prefix("*/")
+                .and_then(|s| s.parse::<u32>().ok())
         {
             return format!("每 {step} 小时 {min:02} 分（{tz_name}）");
         }
@@ -589,8 +591,8 @@ mod tests {
     }
 
     #[test]
-    fn dst_spring_forward_and_fall_back_schedule_behavior()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn dst_spring_forward_and_fall_back_schedule_behavior() -> Result<(), Box<dyn std::error::Error>>
+    {
         // America/New_York spring forward on 2026-03-08: 02:00 jumps to 03:00 EDT (UTC-4).
         // 06:30 UTC == 01:30 EST. Fixed trigger at 02:30 local falls in the gap -> fires at 03:00 EDT (07:00 UTC).
         let before_gap = Utc
