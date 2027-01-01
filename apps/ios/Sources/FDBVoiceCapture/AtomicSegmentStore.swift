@@ -8,6 +8,9 @@ import Foundation
 /// Pure-Swift PCM16 LE WAV encoder + atomic disk writer with `CryptoKit.SHA256` 64-hex digest
 /// and `FileProtectionType.completeUntilFirstUserAuthentication` (Layer 5).
 public actor AtomicSegmentStore {
+    /// Server-side multipart audio upload limit (250 MiB).
+    public static let maxMergedAudioBytes: Int = 250 * 1024 * 1024
+
     public let baseDirectory: URL
     private let clockDate: @Sendable () -> Date
 
@@ -102,6 +105,49 @@ public actor AtomicSegmentStore {
         try Data(contentsOf: fileURL(for: segment))
     }
 
+    private func verifiedSegmentData(for segment: PersistedAudioSegment) throws -> (data: Data, sha256: String) {
+        let wavData = try readSegmentData(for: segment)
+        let actualDigest = SHA256.hash(data: wavData).map { String(format: "%02x", $0) }.joined()
+        guard actualDigest == segment.sha256 else {
+            throw FDBAppError.unexpected(
+                typeName: "CorruptedAudioSegment",
+                detail: "Local WAV SHA-256 mismatch for \(segment.fileName)"
+            )
+        }
+        return (wavData, actualDigest)
+    }
+
+    /// Verifies SHA-256 integrity of every segment in `segments` (sorted by `seqNo`) and merges them
+    /// into a single canonical mono PCM16 RIFF/WAVE payload so multi-segment sessions never overwrite
+    /// earlier audio on single-file `POST /api/v1/meetings/{id}/audio`.
+    public func readMergedWAVData(
+        for segments: [PersistedAudioSegment],
+        maxBytes: Int = maxMergedAudioBytes
+    ) throws -> (fileName: String, sha256: String, wavData: Data) {
+        let ordered = segments.sorted { $0.seqNo < $1.seqNo }
+        guard let first = ordered.first else {
+            throw FDBAppError.unexpected(typeName: "EmptyAudioSession", detail: "Cannot merge zero audio segments")
+        }
+
+        if ordered.count == 1 {
+            let (wavData, digest) = try verifiedSegmentData(for: first)
+            guard wavData.count <= maxBytes else {
+                throw Self.payloadTooLargeError(wavData.count, limit: maxBytes)
+            }
+            return (fileName: first.fileName, sha256: digest, wavData: wavData)
+        }
+
+        let payloads = try ordered.map { try verifiedSegmentData(for: $0).data }
+        let mergedWAV = try Self.mergeMonoPCM16WAVPayloads(
+            payloads,
+            fallbackSampleRate: Int(first.sampleRate),
+            maxBytes: maxBytes
+        )
+        let mergedSHA = SHA256.hash(data: mergedWAV).map { String(format: "%02x", $0) }.joined()
+        let mergedFileName = "\(Self.sanitizeFilenameComponent(first.localSessionID))_merged.wav"
+        return (fileName: mergedFileName, sha256: mergedSHA, wavData: mergedWAV)
+    }
+
     /// Verifies that the persisted file on disk still matches its recorded SHA-256 digest.
     public func verifyIntegrity(of segment: PersistedAudioSegment) -> Bool {
         guard let data = try? Data(contentsOf: fileURL(for: segment)) else {
@@ -125,24 +171,30 @@ public actor AtomicSegmentStore {
         }
     }
 
-    /// Encodes mono `Float` samples into a standard 44-byte RIFF/WAVE PCM16 LE container.
-    public static func encodeMonoPCM16WAV(samples: [Float], sampleRate: Int) -> Data {
+    private static func payloadTooLargeError(_ actualBytes: Int, limit: Int) -> FDBAppError {
+        .problem(
+            ProblemDetail(
+                code: "payload_too_large",
+                status: 413,
+                title: "Audio exceeds 250 MiB limit",
+                detail: "Audio payload (\(actualBytes) bytes) exceeds the \(limit)-byte limit"
+            )
+        )
+    }
+
+    private static func makeMonoPCM16WAVHeader(sampleRate: Int, dataByteCount: UInt32) -> Data {
         let safeRate = max(8_000, sampleRate)
         let numChannels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
         let byteRate = UInt32(safeRate) * UInt32(numChannels) * UInt32(bitsPerSample / 8)
         let blockAlign = numChannels * (bitsPerSample / 8)
-        let dataByteCount = UInt32(samples.count * 2)
-        let riffChunkSize = 36 + dataByteCount
-
         var data = Data()
         data.reserveCapacity(44 + Int(dataByteCount))
         data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
-        appendLittleEndian(riffChunkSize, to: &data)
-        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
-        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
-        appendLittleEndian(UInt32(16), to: &data) // PCM fmt chunk size
-        appendLittleEndian(UInt16(1), to: &data) // AudioFormat = 1 (PCM)
+        appendLittleEndian(36 + dataByteCount, to: &data)
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45, 0x66, 0x6D, 0x74, 0x20]) // "WAVEfmt "
+        appendLittleEndian(UInt32(16), to: &data)
+        appendLittleEndian(UInt16(1), to: &data)
         appendLittleEndian(numChannels, to: &data)
         appendLittleEndian(UInt32(safeRate), to: &data)
         appendLittleEndian(byteRate, to: &data)
@@ -150,7 +202,96 @@ public actor AtomicSegmentStore {
         appendLittleEndian(bitsPerSample, to: &data)
         data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
         appendLittleEndian(dataByteCount, to: &data)
+        return data
+    }
 
+    /// Merges one or more canonical RIFF/WAVE PCM16 LE mono payloads into a single valid WAV file,
+    /// enforcing the server's `maxBytes` limit before assembling the combined buffer.
+    public static func mergeMonoPCM16WAVPayloads(
+        _ payloads: [Data],
+        fallbackSampleRate: Int = 16_000,
+        maxBytes: Int = maxMergedAudioBytes
+    ) throws -> Data {
+        guard !payloads.isEmpty else {
+            throw FDBAppError.unexpected(typeName: "EmptyAudioMerge", detail: "No WAV payloads provided for merge")
+        }
+        if payloads.count == 1 {
+            guard payloads[0].count <= maxBytes else {
+                throw payloadTooLargeError(payloads[0].count, limit: maxBytes)
+            }
+            return payloads[0]
+        }
+
+        var pcmSlices: [Data] = []
+        pcmSlices.reserveCapacity(payloads.count)
+        var resolvedSampleRate: Int?
+        var totalPCMBytes = 0
+
+        for wav in payloads {
+            let parsed = try parseMonoPCM16WAV(wav)
+            if resolvedSampleRate == nil { resolvedSampleRate = parsed.sampleRate }
+            totalPCMBytes += parsed.pcmData.count
+            if 44 + totalPCMBytes > maxBytes {
+                throw payloadTooLargeError(44 + totalPCMBytes, limit: maxBytes)
+            }
+            pcmSlices.append(parsed.pcmData)
+        }
+
+        guard let dataByteCount = UInt32(exactly: totalPCMBytes),
+              UInt32(exactly: 36 + totalPCMBytes) != nil else {
+            throw payloadTooLargeError(44 + totalPCMBytes, limit: maxBytes)
+        }
+
+        var merged = makeMonoPCM16WAVHeader(
+            sampleRate: resolvedSampleRate ?? fallbackSampleRate,
+            dataByteCount: dataByteCount
+        )
+        for slice in pcmSlices {
+            merged.append(slice)
+        }
+        return merged
+    }
+
+    private static func parseMonoPCM16WAV(_ data: Data) throws -> (sampleRate: Int, pcmData: Data) {
+        guard data.count >= 44,
+              data[data.startIndex..<(data.startIndex + 4)] == Data([0x52, 0x49, 0x46, 0x46]),
+              data[(data.startIndex + 8)..<(data.startIndex + 12)] == Data([0x57, 0x41, 0x56, 0x45]) else {
+            throw FDBAppError.unexpected(typeName: "InvalidWAVContainer", detail: "Audio segment is not a valid RIFF/WAVE file")
+        }
+
+        var cursor = data.startIndex + 12
+        var sampleRate: Int?
+        var pcmData: Data?
+        while cursor + 8 <= data.endIndex {
+            let chunkID = Data(data[cursor..<(cursor + 4)])
+            let chunkSize = Int(readUInt32LE(from: data, at: cursor + 4))
+            let payloadStart = cursor + 8
+            let payloadEnd = min(data.endIndex, payloadStart + chunkSize)
+            if chunkID == Data([0x66, 0x6D, 0x74, 0x20]), payloadStart + 16 <= payloadEnd {
+                sampleRate = Int(readUInt32LE(from: data, at: payloadStart + 4))
+            } else if chunkID == Data([0x64, 0x61, 0x74, 0x61]) {
+                pcmData = Data(data[payloadStart..<payloadEnd])
+                break
+            }
+            let nextCursor = payloadStart + chunkSize + (chunkSize & 1)
+            if nextCursor <= cursor { break }
+            cursor = nextCursor
+        }
+
+        guard let resolvedPCM = pcmData else {
+            throw FDBAppError.unexpected(typeName: "InvalidWAVContainer", detail: "Audio segment missing PCM data chunk")
+        }
+        return (sampleRate: max(8_000, sampleRate ?? 16_000), pcmData: resolvedPCM)
+    }
+
+    private static func readUInt32LE(from data: Data, at index: Data.Index) -> UInt32 {
+        UInt32(data[index]) | (UInt32(data[index + 1]) << 8)
+            | (UInt32(data[index + 2]) << 16) | (UInt32(data[index + 3]) << 24)
+    }
+
+    /// Encodes mono `Float` samples into a standard 44-byte RIFF/WAVE PCM16 LE container.
+    public static func encodeMonoPCM16WAV(samples: [Float], sampleRate: Int) -> Data {
+        var data = makeMonoPCM16WAVHeader(sampleRate: sampleRate, dataByteCount: UInt32(samples.count * 2))
         guard !samples.isEmpty else { return data }
         #if canImport(Accelerate)
         let count = samples.count
@@ -336,7 +477,7 @@ public actor OfflineSegmentUploadQueue {
         try saveManifest()
     }
 
-    /// Binds a newly created remote `capture_session_id` (and optional resolved `spaceSlug`) to all queued segments of a local session.
+    /// Binds a newly created remote meeting ID (and optional resolved `spaceSlug`) to all queued segments of a local session.
     public func attachRemoteSessionID(
         _ remoteSessionID: String,
         forLocalSessionID localSessionID: String,
@@ -382,15 +523,19 @@ public actor OfflineSegmentUploadQueue {
     }
 
     /// Flushes all due queued segments through `syncClient`:
-    /// 1. Strictly skips items bound to a different `serverID` (preventing cross-server leakage).
-    /// 2. Reads real `.wav` bytes from `segmentStore`, verifies `SHA-256`, and uploads binary stream
-    ///    to `PUT /api/v1/ext/vfs-stream/{ticket}` to obtain a confirmed `vfsFileID`.
-    /// 3. Registers the segment at `/api/v1/ext/routes/workspace-meetings/capture-sessions/{id}/segments`.
-    /// 4. Removes the local `.wav` file ONLY after confirmed `2xx` across both steps.
+    /// 1. Strictly skips items bound to a different `serverID` (preventing cross-server leakage) and
+    ///    defers any session still actively recording (`activeRecordingLocalSessionID`) so partial
+    ///    rolling segments never overwrite the meeting's single-file audio blob.
+    /// 2. Groups due segments by `localSessionID`, verifies every segment's `SHA-256`, merges all
+    ///    segments of that session into a single canonical `.wav` payload (<= 250 MiB), and uploads
+    ///    it ONCE to `POST /api/v1/meetings/{id}/audio`.
+    /// 3. Appends each segment's structured metadata via `PUT /api/v1/meetings/{id}/segments` (`replace: false`).
+    /// 4. Removes local `.wav` files ONLY after confirmed `2xx` across both audio and metadata steps.
     public func flush(
         endpoint: ServerEndpoint,
         syncClient: any CaptureSessionSyncClientProtocol,
         segmentStore: AtomicSegmentStore? = nil,
+        activeRecordingLocalSessionID: String? = nil,
         resolveRemoteSessionID: (@Sendable (String) async throws -> String)? = nil
     ) async throws -> SegmentQueueFlushSummary {
         let now = nowEpochSeconds()
@@ -415,163 +560,157 @@ public actor OfflineSegmentUploadQueue {
         var updatedItems: [PendingSegmentUpload] = []
         updatedItems.reserveCapacity(snapshot.count)
 
-        for var item in snapshot {
+        // Group snapshot items by localSessionID while preserving deterministic encounter order.
+        var sessionOrder: [String] = []
+        var itemsBySession: [String: [PendingSegmentUpload]] = [:]
+        for item in snapshot {
+            let sid = item.segment.localSessionID
+            if itemsBySession[sid] == nil {
+                sessionOrder.append(sid)
+            }
+            itemsBySession[sid, default: []].append(item)
+        }
+
+        for sessionID in sessionOrder {
             guard purgeGeneration == flushGeneration else {
-                return SegmentQueueFlushSummary(
-                    uploadedCount: uploadedCount,
-                    deduplicatedCount: deduplicatedCount,
-                    deferredCount: 0,
-                    failedCount: 0,
-                    remainingCount: manifest.items.count
-                )
+                return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
             }
 
-            // Strict per-server isolation: never flush or delete segments belonging to another workspace
-            if let itemServer = item.serverID, !itemServer.isEmpty, itemServer != endpoint.serverID {
-                deferredCount += 1
-                updatedItems.append(item)
+            let sessionItems = (itemsBySession[sessionID] ?? []).sorted { $0.segment.seqNo < $1.segment.seqNo }
+
+            // Defer sessions that are still actively recording so audio is merged once on finalize.
+            if let activeRecordingLocalSessionID, sessionID == activeRecordingLocalSessionID {
+                deferredCount += sessionItems.count
+                updatedItems.append(contentsOf: sessionItems)
                 continue
             }
 
-            if item.attemptCount >= maxAttempts {
-                failedCount += 1
-                updatedItems.append(item)
-                continue
-            }
-            if item.nextAttemptAtEpochSeconds > now {
-                deferredCount += 1
-                updatedItems.append(item)
-                continue
-            }
-
-            do {
-                let targetRemoteID: String
-                if let existingRemoteID = item.remoteSessionID, !existingRemoteID.isEmpty {
-                    targetRemoteID = existingRemoteID
-                } else if let resolveRemoteSessionID {
-                    let createdID = try await resolveRemoteSessionID(item.segment.localSessionID)
-                    guard purgeGeneration == flushGeneration else {
-                        return SegmentQueueFlushSummary(
-                            uploadedCount: uploadedCount,
-                            deduplicatedCount: deduplicatedCount,
-                            deferredCount: 0,
-                            failedCount: 0,
-                            remainingCount: manifest.items.count
-                        )
-                    }
-                    item = item.withRemoteSessionID(createdID)
-                    targetRemoteID = createdID
-                } else {
+            var dueItems: [PendingSegmentUpload] = []
+            var backedOffNeedingAudio = false
+            for item in sessionItems {
+                if let itemServer = item.serverID, !itemServer.isEmpty, itemServer != endpoint.serverID {
                     deferredCount += 1
                     updatedItems.append(item)
+                } else if item.attemptCount >= maxAttempts {
+                    failedCount += 1
+                    updatedItems.append(item)
+                } else if item.nextAttemptAtEpochSeconds > now {
+                    deferredCount += 1
+                    if item.vfsFileID == nil { backedOffNeedingAudio = true }
+                    updatedItems.append(item)
+                } else {
+                    dueItems.append(item)
+                }
+            }
+
+            guard !dueItems.isEmpty else { continue }
+            if segmentStore != nil && dueItems.contains(where: { $0.vfsFileID == nil }) && backedOffNeedingAudio {
+                deferredCount += dueItems.count
+                updatedItems.append(contentsOf: dueItems)
+                continue
+            }
+
+            // 1. Resolve remote meeting ID once for the session.
+            let resolvedRemoteID: String
+            if let existingRemote = dueItems.compactMap(\.remoteSessionID).first(where: { !$0.isEmpty }) {
+                resolvedRemoteID = existingRemote
+            } else if let resolveRemoteSessionID {
+                do {
+                    let createdID = try await resolveRemoteSessionID(sessionID)
+                    guard purgeGeneration == flushGeneration else {
+                        return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
+                    }
+                    resolvedRemoteID = createdID
+                } catch {
+                    guard purgeGeneration == flushGeneration else {
+                        return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
+                    }
+                    failedCount += appendFailedBackoff(dueItems, error: error, now: now, into: &updatedItems)
                     continue
                 }
+            } else {
+                deferredCount += dueItems.count
+                updatedItems.append(contentsOf: dueItems)
+                continue
+            }
 
-                // Upload real WAV payload to VFS stream before registering segment metadata
-                var resolvedVFSFileID = item.vfsFileID
-                if resolvedVFSFileID == nil, let segmentStore {
-                    let wavData = try await segmentStore.readSegmentData(for: item.segment)
-                    let actualDigest = SHA256.hash(data: wavData).map { String(format: "%02x", $0) }.joined()
-                    guard actualDigest == item.segment.sha256 else {
-                        throw FDBAppError.unexpected(
-                            typeName: "CorruptedAudioSegment",
-                            detail: "Local WAV SHA-256 mismatch for \(item.segment.fileName)"
-                        )
-                    }
+            dueItems = dueItems.map { ($0.remoteSessionID?.isEmpty == false) ? $0 : $0.withRemoteSessionID(resolvedRemoteID) }
+
+            // 2. Upload merged full-session WAV audio ONCE per session (never overwriting earlier segments).
+            if let segmentStore, dueItems.contains(where: { $0.vfsFileID == nil }) {
+                let segmentsForAudio = dueItems.filter { $0.vfsFileID == nil }.map(\.segment)
+                do {
+                    let merged = try await segmentStore.readMergedWAVData(for: segmentsForAudio)
                     let uploadedID = try await syncClient.uploadSegmentAudioToVFS(
                         endpoint: endpoint,
-                        spaceSlug: item.spaceSlug,
-                        sessionID: targetRemoteID,
-                        fileName: item.segment.fileName,
-                        sha256: item.segment.sha256,
-                        wavData: wavData
+                        spaceSlug: dueItems.first?.spaceSlug,
+                        sessionID: resolvedRemoteID,
+                        fileName: merged.fileName,
+                        sha256: merged.sha256,
+                        wavData: merged.wavData
                     )
                     guard purgeGeneration == flushGeneration else {
-                        return SegmentQueueFlushSummary(
-                            uploadedCount: uploadedCount,
-                            deduplicatedCount: deduplicatedCount,
-                            deferredCount: 0,
-                            failedCount: 0,
-                            remainingCount: manifest.items.count
-                        )
+                        return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
                     }
-                    resolvedVFSFileID = uploadedID
-                    item = item.withVFSFileID(uploadedID)
+                    dueItems = dueItems.map { $0.vfsFileID == nil ? $0.withVFSFileID(uploadedID) : $0 }
+                } catch {
+                    guard purgeGeneration == flushGeneration else {
+                        return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
+                    }
+                    failedCount += appendFailedBackoff(dueItems, error: error, now: now, into: &updatedItems)
+                    continue
                 }
+            }
 
-                let request = UploadCaptureSegmentRequest(
-                    seqNo: item.segment.seqNo,
-                    startMs: item.segment.startMs,
-                    endMs: item.segment.endMs,
-                    sha256: item.segment.sha256,
-                    audioFingerprint: item.segment.audioFingerprint,
-                    vfsFileID: resolvedVFSFileID,
-                    durationMs: item.segment.durationMs,
-                    sizeBytes: item.segment.sizeBytes,
-                    metadata: [
-                        "route_kind": .string(item.segment.route.kind.rawValue),
-                        "route_name": .string(item.segment.route.name),
-                        "speech_ratio": .double(item.segment.speechRatio),
-                    ]
-                )
-
-                let response = try await syncClient.uploadSegment(
-                    endpoint: endpoint,
-                    sessionID: targetRemoteID,
-                    request: request
-                )
+            // 3. Upsert structured segment metadata via `PUT /api/v1/meetings/{id}/segments` (`replace: false`).
+            for item in dueItems {
                 guard purgeGeneration == flushGeneration else {
-                    return SegmentQueueFlushSummary(
-                        uploadedCount: uploadedCount,
-                        deduplicatedCount: deduplicatedCount,
-                        deferredCount: 0,
-                        failedCount: 0,
-                        remainingCount: manifest.items.count
+                    return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
+                }
+                do {
+                    let request = UploadCaptureSegmentRequest(
+                        seqNo: item.segment.seqNo,
+                        startMs: item.segment.startMs,
+                        endMs: item.segment.endMs,
+                        sha256: item.segment.sha256,
+                        audioFingerprint: item.segment.audioFingerprint,
+                        vfsFileID: item.vfsFileID,
+                        durationMs: item.segment.durationMs,
+                        sizeBytes: item.segment.sizeBytes,
+                        metadata: [
+                            "channel": .string("mic"),
+                            "route_kind": .string(item.segment.route.kind.rawValue),
+                            "route_name": .string(item.segment.route.name),
+                            "speech_ratio": .double(item.segment.speechRatio),
+                        ]
                     )
-                }
-
-                if response.isDuplicate || response.dedupStatus == "dup_exact" {
-                    deduplicatedCount += 1
-                } else {
-                    uploadedCount += 1
-                }
-                if let segmentStore {
-                    await segmentStore.removeSegmentFile(for: item.segment)
-                }
-            } catch {
-                guard purgeGeneration == flushGeneration else {
-                    return SegmentQueueFlushSummary(
-                        uploadedCount: uploadedCount,
-                        deduplicatedCount: deduplicatedCount,
-                        deferredCount: 0,
-                        failedCount: 0,
-                        remainingCount: manifest.items.count
+                    let response = try await syncClient.uploadSegment(
+                        endpoint: endpoint,
+                        sessionID: item.remoteSessionID ?? resolvedRemoteID,
+                        request: request
                     )
+                    guard purgeGeneration == flushGeneration else {
+                        return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
+                    }
+                    if response.isDuplicate || response.dedupStatus == "dup_exact" {
+                        deduplicatedCount += 1
+                    } else {
+                        uploadedCount += 1
+                    }
+                    if let segmentStore {
+                        await segmentStore.removeSegmentFile(for: item.segment)
+                    }
+                } catch {
+                    guard purgeGeneration == flushGeneration else {
+                        return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
+                    }
+                    failedCount += appendFailedBackoff([item], error: error, now: now, into: &updatedItems)
                 }
-                let nextAttemptNumber = item.attemptCount + 1
-                let delay = Self.backoffDelay(
-                    attempt: nextAttemptNumber,
-                    baseDelaySeconds: baseRetryDelaySeconds,
-                    maxDelaySeconds: maxRetryDelaySeconds
-                )
-                let humanError = HumanError.present(anyError: error)
-                let failedItem = item.recordingFailure(
-                    nextAttemptAt: now + delay,
-                    diagnostic: humanError.diagnostic
-                )
-                failedCount += 1
-                updatedItems.append(failedItem)
             }
         }
 
         guard purgeGeneration == flushGeneration else {
-            return SegmentQueueFlushSummary(
-                uploadedCount: uploadedCount,
-                deduplicatedCount: deduplicatedCount,
-                deferredCount: 0,
-                failedCount: 0,
-                remainingCount: manifest.items.count
-            )
+            return abortedFlushSummary(uploaded: uploadedCount, deduplicated: deduplicatedCount)
         }
 
         let newlyEnqueued = manifest.items.filter { !snapshotIDs.contains($0.id) }
@@ -612,7 +751,35 @@ public actor OfflineSegmentUploadQueue {
         }
     }
 
-    // MARK: - Private Atomic Persistence
+    // MARK: - Private Atomic Persistence & Flush Helpers
+
+    private func abortedFlushSummary(uploaded: Int, deduplicated: Int) -> SegmentQueueFlushSummary {
+        SegmentQueueFlushSummary(
+            uploadedCount: uploaded,
+            deduplicatedCount: deduplicated,
+            deferredCount: 0,
+            failedCount: 0,
+            remainingCount: manifest.items.count
+        )
+    }
+
+    private func appendFailedBackoff(
+        _ items: [PendingSegmentUpload],
+        error: any Error,
+        now: Double,
+        into updatedItems: inout [PendingSegmentUpload]
+    ) -> Int {
+        let diagnostic = HumanError.present(anyError: error).diagnostic
+        for item in items {
+            let delay = Self.backoffDelay(
+                attempt: item.attemptCount + 1,
+                baseDelaySeconds: baseRetryDelaySeconds,
+                maxDelaySeconds: maxRetryDelaySeconds
+            )
+            updatedItems.append(item.recordingFailure(nextAttemptAt: now + delay, diagnostic: diagnostic))
+        }
+        return items.count
+    }
 
     private func saveManifest() throws {
         let dir = manifestURL.deletingLastPathComponent()

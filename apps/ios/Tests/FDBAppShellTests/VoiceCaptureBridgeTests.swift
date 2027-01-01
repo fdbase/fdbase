@@ -100,6 +100,99 @@ struct VoiceCaptureBridgeTests {
         #expect(req?.redactSpeakers == true)
         #expect(req?.includeVoiceprintMatches == false)
         #expect(req?.note == "已审阅")
+
+        // Verify preferredCaptureSpace selects real UUID active space and falls back to personal UUID space
+        let personalUUID = "11111111-1111-4111-8111-111111111111"
+        let teamUUID = "22222222-2222-4222-8222-222222222222"
+        let personalSpace = SpaceSummary(id: personalUUID, slug: "personal-demo", name: "个人空间", fileCount: 0)
+        let teamSpace = SpaceSummary(id: teamUUID, slug: "engineering", name: "研发团队", fileCount: 0)
+        #expect(
+            VoiceCaptureToneBridge.preferredCaptureSpace(
+                activeSpace: teamSpace,
+                availableSpaces: [personalSpace, teamSpace]
+            )?.id == teamUUID
+        )
+        #expect(
+            VoiceCaptureToneBridge.preferredCaptureSpace(
+                activeSpace: nil,
+                availableSpaces: [teamSpace, personalSpace]
+            )?.id == personalUUID
+        )
+    }
+
+    @MainActor
+    @Test("VoiceCaptureShellController forwards active space UUID into VoiceCaptureEngine createCaptureSession")
+    func shellControllerForwardsRealSpaceUUIDOnStartRecording() async throws {
+        actor RecordingCaptureSyncClient: CaptureSessionSyncClientProtocol {
+            var lastCreateRequest: CreateCaptureSessionRequest?
+            func createCaptureSession(endpoint: ServerEndpoint, request: CreateCaptureSessionRequest) async throws -> CaptureSessionDTO {
+                lastCreateRequest = request
+                return CaptureSessionDTO(id: "mtg_shell_01", spaceID: request.spaceID, spaceSlug: request.spaceSlug, status: "in_progress")
+            }
+            func uploadSegment(endpoint: ServerEndpoint, sessionID: String, request: UploadCaptureSegmentRequest) async throws -> CaptureAudioSegmentDTO {
+                CaptureAudioSegmentDTO(id: "seg_1", sessionID: sessionID, seqNo: request.seqNo)
+            }
+            func finalizeCaptureSession(endpoint: ServerEndpoint, sessionID: String, request: FinalizeCaptureSessionRequest) async throws -> CaptureSessionDTO {
+                CaptureSessionDTO(id: sessionID, status: "completed", meetingID: sessionID)
+            }
+            func fetchCaptureSession(endpoint: ServerEndpoint, sessionID: String) async throws -> CaptureSessionDTO {
+                CaptureSessionDTO(id: sessionID, status: "in_progress")
+            }
+            func promoteMeeting(endpoint: ServerEndpoint, meetingID: String, request: PromoteMeetingRequest) async throws -> PromotedMeetingDTO {
+                PromotedMeetingDTO(id: "mtg_p", status: "completed", promotedFromMeetingID: meetingID)
+            }
+            func capturedCreateRequest() -> CreateCaptureSessionRequest? { lastCreateRequest }
+        }
+
+        let vault = KeychainStore(backend: InMemoryKeychainBackend())
+        let pinning = SPKIPinningDelegate(credentialVault: vault)
+        let lifecycle = SSELifecycleController(isForeground: true)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fdbase_shell_space_uuid_\(UUID().uuidString)", isDirectory: true)
+        let cache = SQLiteOfflineCacheStore(baseDirectory: tempDir.appendingPathComponent("cache", isDirectory: true))
+        defer { Task { await cache.closeAll() }; try? FileManager.default.removeItem(at: tempDir) }
+
+        let recordingSync = RecordingCaptureSyncClient()
+        let container = AppContainer(
+            credentialVault: vault,
+            spkiPinningDelegate: pinning,
+            oidcAuthenticator: OIDCAuthenticator(allowDebugLoopbackHTTP: true),
+            biometricAuth: BiometricAuthHelper(),
+            logger: SafeLogger(),
+            sseLifecycleController: lifecycle,
+            apiClient: URLSessionFDBAPIClient(credentialVault: vault, pinningDelegate: pinning),
+            sseClient: URLSessionSSEClient(credentialVault: vault, pinningDelegate: pinning, lifecycleController: lifecycle),
+            offlineCacheStore: cache,
+            themePreferenceStore: UserDefaultsThemePreferenceStore(suiteName: "com.fdbase.tests.\(UUID().uuidString)"),
+            voiceCaptureBaseDirectory: tempDir.appendingPathComponent("voice", isDirectory: true)
+        )
+        let server = ServerProfile(id: "srv_uuid", name: "工作区", baseURL: "https://box.example.com", isActive: true)
+        let engineDir = tempDir.appendingPathComponent("voice/srv_uuid", isDirectory: true)
+        let engine = VoiceCaptureEngine(
+            config: VoiceCaptureConfig(sampleRate: 16_000, segmentDurationSeconds: 1.0),
+            serverID: server.id,
+            sessionConfigurator: TestMockAudioSession(),
+            audioInput: TestMockAudioInput(),
+            segmentStore: AtomicSegmentStore(baseDirectory: engineDir),
+            uploadQueue: OfflineSegmentUploadQueue(directory: engineDir),
+            syncClient: recordingSync
+        )
+        container.registerVoiceCaptureEngine(engine, for: server.id)
+
+        let spaceUUID = "44444444-4444-4444-8444-444444444444"
+        let controller = VoiceCaptureShellController()
+        await controller.startRecording(
+            server: server,
+            preferredSpaceID: spaceUUID,
+            preferredSpaceSlug: "personal-demo",
+            using: container
+        )
+
+        let createReq = await recordingSync.capturedCreateRequest()
+        #expect(createReq?.spaceID == spaceUUID)
+        #expect(createReq?.spaceSlug == "personal-demo")
+        controller.stopPolling()
+        await engine.abortAndPurgeStorage()
     }
 
     @MainActor

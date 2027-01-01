@@ -151,6 +151,26 @@ public enum VoiceCaptureToneBridge: Sendable {
             .filter { !$0.slug.lowercased().hasPrefix("personal") }
             .map { TonePromotionSpaceOption(id: $0.id, slug: $0.slug, name: $0.name) }
     }
+
+    /// Resolves the preferred capture target space (real UUID `id` + `slug`) from the active space
+    /// or available workspace spaces, avoiding non-UUID slug/placeholder fallbacks.
+    public static func preferredCaptureSpace(
+        activeSpace: SpaceSummary?,
+        availableSpaces: [SpaceSummary]
+    ) -> SpaceSummary? {
+        if let activeSpace, CaptureSessionSyncClient.validUUID(activeSpace.id) != nil {
+            return activeSpace
+        }
+        if let personal = availableSpaces.first(where: {
+            $0.slug.lowercased().hasPrefix("personal") && CaptureSessionSyncClient.validUUID($0.id) != nil
+        }) {
+            return personal
+        }
+        if let firstUUIDSpace = availableSpaces.first(where: { CaptureSessionSyncClient.validUUID($0.id) != nil }) {
+            return firstUUIDSpace
+        }
+        return activeSpace ?? availableSpaces.first
+    }
 }
 
 /// `@MainActor` UI controller coordinating live ``VoiceCaptureEngine`` state, throttled Live Activity
@@ -190,7 +210,8 @@ public final class VoiceCaptureShellController {
 
     public func startRecording(
         server: ServerProfile,
-        preferredSpaceSlug: String?,
+        preferredSpaceID: String? = nil,
+        preferredSpaceSlug: String? = nil,
         using container: AppContainer
     ) async {
         statusFeedbackMessage = nil
@@ -199,6 +220,7 @@ public final class VoiceCaptureShellController {
         do {
             snapshot = try await engine.startSession(
                 endpoint: endpoint,
+                spaceID: preferredSpaceID,
                 spaceSlug: preferredSpaceSlug,
                 deviceID: container.deviceName,
                 title: nil

@@ -182,11 +182,7 @@ struct AuthenticatedShellView: View {
             if router.pendingVoiceStartRequest {
                 router.pendingVoiceStartRequest = false
                 if router.workspaceMeetingsAvailable {
-                    await tabs.voiceController.startRecording(
-                        server: server,
-                        preferredSpaceSlug: tabs.spacesViewModel.activeSpace?.slug,
-                        using: container
-                    )
+                    await startVoiceRecording(tabs: tabs)
                 }
             }
             if let fileTarget = router.deepLinkedSpaceFile {
@@ -194,6 +190,22 @@ struct AuthenticatedShellView: View {
             }
             await consumePendingQuickAskIfNeeded(tabs: tabs)
         }
+    }
+
+    private func startVoiceRecording(tabs: WorkspaceTabCoordinator) async {
+        let knownSpaces = tabs.spacesViewModel.spaces.isEmpty
+            ? tabs.hubViewModel.spaces
+            : tabs.spacesViewModel.spaces
+        let targetSpace = VoiceCaptureToneBridge.preferredCaptureSpace(
+            activeSpace: tabs.spacesViewModel.activeSpace,
+            availableSpaces: knownSpaces
+        )
+        await tabs.voiceController.startRecording(
+            server: server,
+            preferredSpaceID: targetSpace?.id,
+            preferredSpaceSlug: targetSpace?.slug,
+            using: container
+        )
     }
 
     @ViewBuilder
@@ -274,13 +286,7 @@ struct AuthenticatedShellView: View {
             guard requested else { return }
             router.pendingVoiceStartRequest = false
             guard router.workspaceMeetingsAvailable else { return }
-            Task {
-                await tabs.voiceController.startRecording(
-                    server: server,
-                    preferredSpaceSlug: tabs.spacesViewModel.activeSpace?.slug,
-                    using: container
-                )
-            }
+            Task { await startVoiceRecording(tabs: tabs) }
         }
         .onChange(of: router.pendingQuickAskPrompt) { _, nextPrompt in
             guard nextPrompt != nil else { return }
@@ -381,13 +387,7 @@ struct AuthenticatedShellView: View {
                     set: { voice.promotionDraft = $0 }
                 ),
                 onStart: {
-                    Task {
-                        await voice.startRecording(
-                            server: server,
-                            preferredSpaceSlug: tabs.spacesViewModel.activeSpace?.slug,
-                            using: container
-                        )
-                    }
+                    Task { await startVoiceRecording(tabs: tabs) }
                 },
                 onStop: {
                     Task {
@@ -735,9 +735,17 @@ private struct WorkspaceControlPlaneBannerBar: View {
                         model: VoiceCaptureToneBridge.statusBarModel(from: voice.snapshot),
                         onStart: {
                             Task {
+                                let knownSpaces = tabs.spacesViewModel.spaces.isEmpty
+                                    ? tabs.hubViewModel.spaces
+                                    : tabs.spacesViewModel.spaces
+                                let targetSpace = VoiceCaptureToneBridge.preferredCaptureSpace(
+                                    activeSpace: tabs.spacesViewModel.activeSpace,
+                                    availableSpaces: knownSpaces
+                                )
                                 await voice.startRecording(
                                     server: server,
-                                    preferredSpaceSlug: tabs.spacesViewModel.activeSpace?.slug,
+                                    preferredSpaceID: targetSpace?.id,
+                                    preferredSpaceSlug: targetSpace?.slug,
                                     using: container
                                 )
                             }
