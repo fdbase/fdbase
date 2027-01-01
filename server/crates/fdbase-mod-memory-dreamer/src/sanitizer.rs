@@ -1,4 +1,4 @@
-//! Deterministic anti-pollution evidence sanitizer for `core.memory_dreamer` (zero I/O).
+//! Deterministic anti-pollution evidence sanitizer for MemoryHub background dreamer (zero I/O).
 //!
 //! Strips fenced code blocks, large continuous pasted blocks, Markdown blockquote reply lines,
 //! and forwarded email headers/blocks before evidence is ever sent to the tool-less dream model,

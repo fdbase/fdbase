@@ -10,14 +10,12 @@ use fdbase_proto::dto::canvases::{
     WidgetPosition, WidgetSize,
 };
 use fdbase_proto::dto::kb::CreateDocumentRequest;
-use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_KB, CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE,
-};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::tables::{CreateRecordRequest, QueryRecordsRequest, TableFieldView};
 use fdbase_proto::dto::workspace::{CreateWorkspaceNodeRequest, WorkspaceNode};
 use fdbase_proto::{
-    AppError, DocumentId, ErrorBody, FieldType, Principal, RecordId, RefineryDocumentId, SpaceId,
-    SpaceRole, TableId, WorkspaceNodeId,
+    AppError, DocumentId, ErrorBody, FieldType, Principal, RecordId, SpaceId, SpaceRole, TableId,
+    WorkspaceNodeId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -30,7 +28,6 @@ use crate::state::{AppState, RuntimeServices};
 
 const MAX_EXCERPT_CHARS: usize = 280;
 const MAX_HIGHLIGHTS: usize = 5;
-const MAX_REFINERY_CHUNKS: usize = 8;
 const fn default_true() -> bool {
     true
 }
@@ -61,7 +58,6 @@ pub struct SourceExtractionSummary {
     pub node_kind: String,
     pub title: String,
     pub target_uri: String,
-    pub refinery_doc_id: Option<RefineryDocumentId>,
     pub chunk_count: usize,
     pub excerpt: String,
     pub highlights: Vec<String>,
@@ -154,7 +150,7 @@ pub async fn run_workspace_knowledge_flow(
             AppError::NotFound(format!("node '{}' not in '{sid}'", req.source_node_id))
         })?;
 
-    let ext = inspect_source(svc, &p, sid, &src).await?;
+    let ext = inspect_source(svc, &p, &src).await?;
     let fields = match req.target_table_id {
         Some(tid) => {
             let d = svc.tables.get_table(&p, tid).await?;
@@ -229,7 +225,7 @@ async fn execute_plan(
     if let Some(ref pg) = plan.summary_page {
         svc.core
             .plugins
-            .require_plugin_enabled(p.org_id, Some(sid), CORE_PLUGIN_KB)
+            .require_plugin_enabled(p.org_id, Some(sid), CORE_PLUGIN_WORKSPACE)
             .await?;
         let d = CreateDocumentRequest {
             space_id: sid,
@@ -242,7 +238,7 @@ async fn execute_plan(
         let n = CreateWorkspaceNodeRequest {
             parent_id: src.parent_id,
             position: Some(src.position + 0.5),
-            provider_plugin: CORE_PLUGIN_KB.to_string(),
+            provider_plugin: CORE_PLUGIN_WORKSPACE.to_string(),
             node_kind: "page".to_string(),
             target_uri: format!("fdb://{sid}/page/{}", doc.id),
             title_cache: Some(doc.title),
@@ -278,11 +274,9 @@ async fn execute_plan(
 async fn inspect_source(
     svc: &RuntimeServices,
     p: &Principal,
-    sid: SpaceId,
     src: &WorkspaceNode,
 ) -> Result<SourceExtractionSummary, AppError> {
-    let (mut segs, mut title, mut rid, mut chunks) =
-        (Vec::new(), src.title_cache.trim().to_string(), None, 0);
+    let (mut segs, mut title, mut chunks) = (Vec::new(), src.title_cache.trim().to_string(), 0);
     let kind = src.node_kind.as_str();
 
     if matches!(kind, "page" | "file")
@@ -299,10 +293,6 @@ async fn inspect_source(
             if !doc.content_md.trim().is_empty() {
                 segs.push(doc.content_md);
             }
-        }
-        if let Some((r_id, r_cs)) = load_refinery(svc, p, sid, &src.target_uri, doc_id).await {
-            (rid, chunks) = (Some(r_id), r_cs.len());
-            segs.extend(r_cs);
         }
     } else if kind == "table"
         && let Some(u) = extract_uuid_from_uri(&src.target_uri, &["table", "tables"])
@@ -346,44 +336,9 @@ async fn inspect_source(
         kind,
         title,
         src.target_uri.clone(),
-        rid,
         chunks,
         &segs,
     ))
-}
-
-async fn load_refinery(
-    svc: &RuntimeServices,
-    p: &Principal,
-    sid: SpaceId,
-    uri: &str,
-    doc_id: DocumentId,
-) -> Option<(RefineryDocumentId, Vec<String>)> {
-    svc.core
-        .plugins
-        .require_plugin_enabled(p.org_id, Some(sid), CORE_PLUGIN_REFINERY)
-        .await
-        .ok()?;
-    for u in [uri.to_string(), format!("fdb://kb/doc/{doc_id}")] {
-        let Ok(docs) = svc
-            .refinery
-            .list_documents(p, Some(sid), Some(&u), None)
-            .await
-        else {
-            continue;
-        };
-        let Some(first) = docs.first() else { continue };
-        if let Ok(d) = svc.refinery.get_document_detail(p, first.id).await {
-            let cs = d
-                .chunks
-                .into_iter()
-                .take(MAX_REFINERY_CHUNKS)
-                .filter_map(|c| (!c.content.trim().is_empty()).then_some(c.content))
-                .collect();
-            return Some((first.id, cs));
-        }
-    }
-    None
 }
 
 async fn try_pin_home(
@@ -459,7 +414,6 @@ pub fn build_extraction_summary(
     node_kind: &str,
     title: String,
     target_uri: String,
-    refinery_doc_id: Option<RefineryDocumentId>,
     chunk_count: usize,
     raw_segments: &[String],
 ) -> SourceExtractionSummary {
@@ -492,7 +446,6 @@ pub fn build_extraction_summary(
         node_kind: node_kind.to_string(),
         title,
         target_uri,
-        refinery_doc_id,
         chunk_count,
         excerpt,
         highlights,
@@ -703,7 +656,6 @@ mod tests {
             "file",
             "Q2 Supplier Contract.pdf".to_string(),
             format!("fdb://{sid}/file/{}", Uuid::new_v4()),
-            None,
             3,
             &["# Payment Terms\n- Net 30 invoice settlement\n- Annual cap $120,000".to_string()],
         );
@@ -773,7 +725,6 @@ mod tests {
             "page",
             "Design Spec".to_string(),
             "fdb://s/page/1".to_string(),
-            None,
             0,
             &[],
         );

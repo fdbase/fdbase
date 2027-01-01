@@ -11,24 +11,15 @@ use fdbase_core::auth::AuthService;
 use fdbase_ext::ModuleRegistry;
 use fdbase_mod_bots::{BotsModule, BotsService};
 use fdbase_mod_calendar::{CalendarModule, CalendarService};
-use fdbase_mod_channels::{ChannelsModule, ChannelsService};
 use fdbase_mod_chat::{ChatModule, ChatService};
-use fdbase_mod_collab::{CollabModule, CollabService};
-use fdbase_mod_connectors::{ConnectorsModule, ConnectorsService};
-use fdbase_mod_devstudio::{DevStudioModule, DevStudioService};
-use fdbase_mod_gitkb::{GitKbConfig, GitKbModule, GitKbService};
 use fdbase_mod_kb::{KbModule, KbService};
 use fdbase_mod_meetings::{MeetingsModule, MeetingsService};
 use fdbase_mod_memory_dreamer::MemoryDreamerModule;
-use fdbase_mod_ontology::{OntologyModule, OntologyService};
-use fdbase_mod_projects::{ProjectsModule, ProjectsService};
-use fdbase_mod_refinery::{RefineryModule, RefineryService};
 use fdbase_mod_tables::{TablesModule, TablesService};
 use fdbase_mod_workflows::{WorkflowService, WorkflowsModule};
 use fdbase_platform::PlatformConfig;
 use fdbase_platform::blob::BlobStore;
 use fdbase_platform::db::DbPool;
-use fdbase_platform::jobs::JobQueue;
 use fdbase_platform::vault::{MASTER_KEY_LEN, MasterVault};
 use fdbase_proto::dto::auth::{AuthResponse, LoginRequest};
 use fdbase_proto::dto::setup::{SetupInitRequest, SetupInitResponse, SetupStatusResponse};
@@ -70,15 +61,7 @@ pub fn default_module_registry() -> Result<ModuleRegistry, Box<dyn std::error::E
     registry.register(Box::new(TablesModule::new()))?;
     registry.register(Box::new(CalendarModule::new()))?;
     registry.register(Box::new(MeetingsModule::new()))?;
-    registry.register(Box::new(ProjectsModule::new()))?;
-    registry.register(Box::new(CollabModule::new()))?;
-    registry.register(Box::new(RefineryModule::new()))?;
-    registry.register(Box::new(GitKbModule::new()))?;
     registry.register(Box::new(WorkflowsModule::new()))?;
-    registry.register(Box::new(OntologyModule::new()))?;
-    registry.register(Box::new(ConnectorsModule::new()))?;
-    registry.register(Box::new(ChannelsModule::new()))?;
-    registry.register(Box::new(DevStudioModule::new()))?;
     registry.register(Box::new(BotsModule::new()))?;
     registry.register(Box::new(MemoryDreamerModule::new()))?;
     Ok(registry)
@@ -93,24 +76,6 @@ pub async fn build_pg_app()
 -> Result<Option<(AppState, Router, DbPool, PathBuf)>, Box<dyn std::error::Error>> {
     let config = PlatformConfig::from_lookup(|_| None)?;
     build_pg_app_with_config(config).await
-}
-
-/// Connects to PostgreSQL 17, runs migrations, and builds an in-process Axum router with explicit
-/// `GitKbConfig.allow_loopback_http` toggle (avoids process-global env mutation in tests).
-// reason: shared integration test helper across test targets
-#[allow(dead_code)]
-pub async fn build_pg_app_with_gitkb_loopback(
-    allow_loopback_http: bool,
-) -> Result<Option<(AppState, Router, DbPool, PathBuf)>, Box<dyn std::error::Error>> {
-    let config = PlatformConfig::from_lookup(|_| None)?;
-    let registry = default_module_registry()?;
-    build_pg_app_inner(
-        config,
-        registry,
-        CancellationToken::new(),
-        Some(allow_loopback_http),
-    )
-    .await
 }
 
 /// Connects to PostgreSQL 17, runs migrations, and builds an in-process Axum router using a custom
@@ -133,14 +98,13 @@ pub async fn build_pg_app_with_registry(
     registry: ModuleRegistry,
     shutdown: CancellationToken,
 ) -> Result<Option<(AppState, Router, DbPool, PathBuf)>, Box<dyn std::error::Error>> {
-    build_pg_app_inner(config, registry, shutdown, None).await
+    build_pg_app_inner(config, registry, shutdown).await
 }
 
 async fn build_pg_app_inner(
     config: PlatformConfig,
     registry: ModuleRegistry,
     shutdown: CancellationToken,
-    gitkb_loopback_override: Option<bool>,
 ) -> Result<Option<(AppState, Router, DbPool, PathBuf)>, Box<dyn std::error::Error>> {
     let Some(database_url) = fdbase_platform::db::resolve_test_database_url() else {
         return Ok(None);
@@ -159,43 +123,14 @@ async fn build_pg_app_inner(
     let tables = Arc::new(TablesService::new(db.clone()));
     let calendar = Arc::new(CalendarService::new(db.clone()));
     let meetings = Arc::new(MeetingsService::new(db.clone(), blobs.clone()));
-    let projects = Arc::new(ProjectsService::new(db.clone()));
-    let collab = Arc::new(CollabService::new(db.clone()));
-    let refinery = Arc::new(RefineryService::new(
-        db.clone(),
-        blobs.clone(),
-        JobQueue::new(db.clone()),
-    ));
-    let allow_loopback_http = gitkb_loopback_override.unwrap_or_else(|| {
-        std::env::var("FDBASE_GITKB_ALLOW_LOOPBACK_HTTP")
-            .ok()
-            .is_some_and(|v| {
-                let trimmed = v.trim();
-                trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-            })
-    });
-    let gitkb = Arc::new(GitKbService::new(
-        db.clone(),
-        core.secrets.clone(),
-        tmp_dir.clone(),
-        GitKbConfig {
-            allow_loopback_http,
-            ..GitKbConfig::default()
-        },
-    ));
     let workflows = Arc::new(WorkflowService::new(db.clone(), core.secrets.clone()));
-    let ontology = Arc::new(OntologyService::new(db.clone()));
-    let connectors = Arc::new(ConnectorsService::new(db.clone()));
-    let channels = Arc::new(ChannelsService::new(db.clone(), core.secrets.clone()));
-    let devstudio = Arc::new(DevStudioService::new(db.clone()));
     let bots = Arc::new(BotsService::new(db.clone()));
     let updater = Arc::new(UpdaterService::new("0.1.0")?.with_db(db.clone()));
     let modules = Arc::new(registry);
 
     let state = AppState::new(
-        config, core, chat, kb, tables, calendar, meetings, projects, collab, refinery, gitkb,
-        workflows, ontology, connectors, channels, devstudio, bots, updater, modules, blobs,
-        shutdown,
+        config, core, chat, kb, tables, calendar, meetings, workflows, bots, updater, modules,
+        blobs, shutdown,
     )
     .with_web_dist_dir(PathBuf::from("./nonexistent-dist"));
 

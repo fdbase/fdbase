@@ -2,35 +2,24 @@
 //!
 //! All built-in tools enforce strict `(principal.org_id, space_id)` isolation while keeping L3 modules
 //! (`fdbase-mod-kb`, `fdbase-mod-tables`, `fdbase-mod-chat`, `fdbase-mod-calendar`,
-//! `fdbase-mod-meetings`, `fdbase-mod-projects`, `fdbase-mod-collab`, `fdbase-mod-refinery`,
-//! `fdbase-mod-gitkb`) completely decoupled from each other.
+//! `fdbase-mod-meetings`, `fdbase-mod-workflows`, `fdbase-mod-bots`) completely decoupled from each other.
 
 pub mod bots;
 pub mod bots_c12;
 mod calendar_meetings;
 mod canvas;
-mod collab_refinery;
-mod gitkb;
 mod memory;
 pub mod node_dispatch;
-mod ontology;
-mod projects;
 mod workflows;
 
 use std::str::FromStr;
 use std::sync::Arc;
 
-use fdbase_core::plugins::PluginService;
 use fdbase_ext::{BoxFuture, FdbUri, MemoryHub, ToolHandler, ToolRegistry};
 use fdbase_mod_bots::BotsService;
 use fdbase_mod_calendar::CalendarService;
-use fdbase_mod_collab::CollabService;
-use fdbase_mod_gitkb::GitKbService;
 use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
-use fdbase_mod_ontology::OntologyService;
-use fdbase_mod_projects::ProjectsService;
-use fdbase_mod_refinery::RefineryService;
 use fdbase_mod_tables::TablesService;
 use fdbase_mod_workflows::WorkflowService;
 use fdbase_proto::dto::tables::{CreateRecordRequest, QueryRecordsRequest};
@@ -47,19 +36,13 @@ use self::calendar_meetings::{
     CalendarCreateEventTool, CalendarListEventsTool, MeetingsCreateActionItemTool,
     MeetingsSearchTool,
 };
-use self::collab_refinery::{CollabListThreadsTool, RefinerySearchChunksTool};
-use self::gitkb::{GitKbStatusTool, GitKbSyncPushTool};
 use self::memory::{MemoryForgetTool, MemoryIngestTool, MemoryRecallTool};
-use self::ontology::{OntologyExecuteActionTool, OntologyQueryTool};
-use self::projects::{
-    ProjectsBatchTransitionTasksTool, ProjectsCreateTaskTool, ProjectsListTasksTool,
-};
 use self::workflows::WorkflowTriggerTool;
 
 pub(super) const DEFAULT_TOOL_LIMIT: i64 = 20;
 
-/// Builds the default [`ToolRegistry`] containing all 22 built-in KB, Tables, Calendar,
-/// Meetings, Projects, Collab, Refinery, GitKB, Workflows, Ontology, and MemoryHub tools.
+/// Builds the default [`ToolRegistry`] containing all built-in Workspace/KB, Tables, Calendar,
+/// Meetings, Workflows, Bots, and MemoryHub tools.
 // reason: wires all L3 module services into the single server tool registry
 #[allow(clippy::too_many_arguments)]
 pub fn build_default_tool_registry(
@@ -67,15 +50,9 @@ pub fn build_default_tool_registry(
     tables: Arc<TablesService>,
     calendar: Arc<CalendarService>,
     meetings: Arc<MeetingsService>,
-    projects: Arc<ProjectsService>,
-    collab: Arc<CollabService>,
-    refinery: Arc<RefineryService>,
-    gitkb: Arc<GitKbService>,
     workflows: Arc<WorkflowService>,
-    ontology: Arc<OntologyService>,
     bots: Arc<BotsService>,
     memory: Arc<MemoryHub>,
-    plugins: PluginService,
 ) -> Result<Arc<ToolRegistry>, AppError> {
     let registry = ToolRegistry::new();
     registry.register(Arc::new(KbSearchTool {
@@ -97,16 +74,7 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(CalendarCreateEventTool::new(calendar)))?;
     registry.register(Arc::new(MeetingsSearchTool::new(Arc::clone(&meetings))))?;
     registry.register(Arc::new(MeetingsCreateActionItemTool::new(meetings)))?;
-    registry.register(Arc::new(ProjectsListTasksTool::new(Arc::clone(&projects))))?;
-    registry.register(Arc::new(ProjectsCreateTaskTool::new(Arc::clone(&projects))))?;
-    registry.register(Arc::new(ProjectsBatchTransitionTasksTool::new(projects)))?;
-    registry.register(Arc::new(CollabListThreadsTool::new(collab)))?;
-    registry.register(Arc::new(RefinerySearchChunksTool::new(refinery)))?;
-    registry.register(Arc::new(GitKbStatusTool::new(Arc::clone(&gitkb))))?;
-    registry.register(Arc::new(GitKbSyncPushTool::new(gitkb, kb, tables, plugins)))?;
     registry.register(Arc::new(WorkflowTriggerTool::new(workflows)))?;
-    registry.register(Arc::new(OntologyQueryTool::new(Arc::clone(&ontology))))?;
-    registry.register(Arc::new(OntologyExecuteActionTool::new(ontology)))?;
     registry.register(Arc::new(TeamListBotsTool::new(Arc::clone(&bots))))?;
     registry.register(Arc::new(TeamDelegateTaskTool::new(Arc::clone(&bots))))?;
     registry.register(Arc::new(TeamListTasksTool::new(bots)))?;

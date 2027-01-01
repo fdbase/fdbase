@@ -208,7 +208,7 @@ impl MemoryHub {
         let row = sqlx::query(
             r#"
             SELECT space_id, active_driver, mcp_server_id, strategy_skill_slug,
-                   memory_rev, hot_token_cap, index_token_cap, updated_at
+                   memory_rev, hot_token_cap, index_token_cap, dreamer_enabled, updated_at
             FROM memory_provider_bindings
             WHERE org_id = $1 AND space_id = $2
             "#,
@@ -242,6 +242,9 @@ impl MemoryHub {
                 let index_token_cap: i32 = r
                     .try_get("index_token_cap")
                     .map_err(map_col_err("memory_provider_bindings.index_token_cap"))?;
+                let dreamer_enabled: bool = r
+                    .try_get("dreamer_enabled")
+                    .map_err(map_col_err("memory_provider_bindings.dreamer_enabled"))?;
                 let updated_at: DateTime<Utc> = r
                     .try_get("updated_at")
                     .map_err(map_col_err("memory_provider_bindings.updated_at"))?;
@@ -253,6 +256,7 @@ impl MemoryHub {
                     memory_rev,
                     hot_token_cap,
                     index_token_cap,
+                    dreamer_enabled,
                     updated_at: Some(updated_at),
                 })
             }
@@ -264,6 +268,7 @@ impl MemoryHub {
                 memory_rev: 0,
                 hot_token_cap: DEFAULT_HOT_TOKEN_CAP,
                 index_token_cap: DEFAULT_INDEX_TOKEN_CAP,
+                dreamer_enabled: false,
                 updated_at: None,
             }),
         }
@@ -282,24 +287,26 @@ impl MemoryHub {
             validate_token_caps(req.hot_token_cap, req.index_token_cap)?;
         let insert_hot = hot_cap_opt.unwrap_or(DEFAULT_HOT_TOKEN_CAP);
         let insert_index = index_cap_opt.unwrap_or(DEFAULT_INDEX_TOKEN_CAP);
+        let insert_dreamer = req.dreamer_enabled.unwrap_or(false);
 
         let row = sqlx::query(
             r#"
             INSERT INTO memory_provider_bindings (
                 space_id, org_id, active_driver, mcp_server_id, strategy_skill_slug,
-                hot_token_cap, index_token_cap, updated_by, updated_at
+                hot_token_cap, index_token_cap, dreamer_enabled, updated_by, updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
             ON CONFLICT (space_id) DO UPDATE SET
                 active_driver = EXCLUDED.active_driver,
                 mcp_server_id = EXCLUDED.mcp_server_id,
                 strategy_skill_slug = EXCLUDED.strategy_skill_slug,
-                hot_token_cap = COALESCE($9, memory_provider_bindings.hot_token_cap),
-                index_token_cap = COALESCE($10, memory_provider_bindings.index_token_cap),
+                hot_token_cap = COALESCE($10, memory_provider_bindings.hot_token_cap),
+                index_token_cap = COALESCE($11, memory_provider_bindings.index_token_cap),
+                dreamer_enabled = COALESCE($12, memory_provider_bindings.dreamer_enabled),
                 updated_by = EXCLUDED.updated_by,
                 updated_at = now()
             RETURNING space_id, active_driver, mcp_server_id, strategy_skill_slug,
-                      memory_rev, hot_token_cap, index_token_cap, updated_at
+                      memory_rev, hot_token_cap, index_token_cap, dreamer_enabled, updated_at
             "#,
         )
         .bind(space_id.as_uuid())
@@ -309,9 +316,11 @@ impl MemoryHub {
         .bind(&strategy_skill_slug)
         .bind(insert_hot)
         .bind(insert_index)
+        .bind(insert_dreamer)
         .bind(updated_by.map(|u| u.as_uuid()))
         .bind(hot_cap_opt)
         .bind(index_cap_opt)
+        .bind(req.dreamer_enabled)
         .fetch_one(&self.pool)
         .await
         .map_err(|err| {
@@ -327,6 +336,9 @@ impl MemoryHub {
         let index_token_cap: i32 = row
             .try_get("index_token_cap")
             .map_err(map_col_err("memory_provider_bindings.index_token_cap"))?;
+        let dreamer_enabled: bool = row
+            .try_get("dreamer_enabled")
+            .map_err(map_col_err("memory_provider_bindings.dreamer_enabled"))?;
         let updated_at: DateTime<Utc> = row
             .try_get("updated_at")
             .map_err(map_col_err("memory_provider_bindings.updated_at"))?;
@@ -339,6 +351,7 @@ impl MemoryHub {
             memory_rev,
             hot_token_cap,
             index_token_cap,
+            dreamer_enabled,
             updated_at: Some(updated_at),
         })
     }

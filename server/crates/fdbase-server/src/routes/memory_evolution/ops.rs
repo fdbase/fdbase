@@ -1,6 +1,6 @@
 //! ADR-0006 P2 Memory Evolution HTTP routes (M1–M7 & E4/E5/E7):
 //! - M1: Space `SKILL.md` memory policy read/write & builtin templates
-//! - M2/M3: Optional `core.memory_dreamer` runs, trigger (silent skip when disabled), 1-click undo,
+//! - M2/M3: Built-in MemoryHub dreamer runs, trigger (silent skip when disabled), 1-click undo,
 //!   team Space batch HITL partial/all/reject decisions, and user cross-space preference `opt-in`
 //! - M4: Controlled external Markdown projection writeback through `MemoryHub` CAS (409 on conflict)
 //! - M7: Batch memory import with redaction, injection rejection, fingerprint dedup & tombstone skip
@@ -15,8 +15,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use fdbase_core::workspace_memory_projection::ProjectionWritebackRequest;
 use fdbase_ext::{ForgetSubjectRequest, SearchHistoryQuery, SpaceNorthStarTelemetry};
-use fdbase_mod_gitkb::memory_projection::ProjectionWritebackRequest;
 use fdbase_platform::memory::compute_memory_fingerprint;
 use fdbase_proto::dto::memory::{
     MemoryAuthorKind, MemoryConflictBody, MemoryEntryView, MemoryIngestRequest, MemoryKind,

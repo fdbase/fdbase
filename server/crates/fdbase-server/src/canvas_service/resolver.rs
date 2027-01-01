@@ -8,7 +8,7 @@ use fdbase_proto::dto::canvases::{
     ResolveCanvasResponse, ResolvedWidget, ResolvedWidgetStatus, TableFieldSource,
     TableWidgetSource, WidgetPrimitive, WidgetSize,
 };
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_KB, CORE_PLUGIN_TABLES};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::tables::{QueryRecordsRequest, TableAggregateRequest};
 use fdbase_proto::{AppError, ApprovalStatus, Principal, SpaceId, SpaceRole, TableId};
 use futures_util::future::join_all;
@@ -281,7 +281,7 @@ impl CanvasService {
         let enabled = self
             .core
             .plugins
-            .is_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_KB)
+            .is_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_WORKSPACE)
             .await?;
         if !enabled {
             return Ok(ResolvedWidget {

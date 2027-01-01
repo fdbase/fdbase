@@ -9,13 +9,13 @@
 //! - `ext.whiteboard` (Spatial Canvas)
 //!
 //! When a sub-plugin is disabled in a space, [`resolve_media_node_presentation`]
-//! deterministically degrades the node/embed to `core.kb`'s standard `file` original
-//! card (`fallback_plugin: "core.kb"`, `degraded: true`) while preserving
+//! deterministically degrades the node/embed to `core.workspace`'s standard `file` original
+//! card (`fallback_plugin: "core.workspace"`, `degraded: true`) while preserving
 //! `original_file_uri` with zero data loss.
 
 use std::collections::HashMap;
 
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_KB, CORE_PLUGIN_WORKSPACE};
+use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKSPACE;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -34,10 +34,10 @@ pub const MEDIA_PLUGIN_AUDIO: &str = "ext.audio";
 pub const MEDIA_PLUGIN_WHITEBOARD: &str = "ext.whiteboard";
 
 /// Canonical fallback carrier plugin when a media sub-plugin is disabled (ADR-0005 §4).
-pub const MEDIA_FALLBACK_PLUGIN: &str = CORE_PLUGIN_KB;
-/// Canonical degraded workspace node kind (`core.kb` original file).
+pub const MEDIA_FALLBACK_PLUGIN: &str = CORE_PLUGIN_WORKSPACE;
+/// Canonical degraded workspace node kind (`core.workspace` original file).
 pub const MEDIA_FALLBACK_NODE_KIND: &str = "file";
-/// Canonical degraded `fdb-embed` mode (`core.kb` original file card).
+/// Canonical degraded `fdb-embed` mode (`core.workspace` original file card).
 pub const MEDIA_FALLBACK_EMBED_MODE: &str = "file_card";
 /// Monochrome ToneIcon fallback name for degraded file nodes.
 pub const MEDIA_FALLBACK_ICON: &str = "paperclip";
@@ -125,7 +125,7 @@ pub enum MediaPresentationStatus {
     DegradedToKbFile,
 }
 
-/// Reason a media node or embed degraded to a standard `core.kb` file card.
+/// Reason a media node or embed degraded to a standard `core.workspace` file card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaDegradationReason {
@@ -227,8 +227,8 @@ pub fn descriptor_for_kind(kind: MediaPluginKind) -> MediaPluginDescriptor {
                 "photos",
                 "照片瀑布流",
                 "Photo Masonry",
-                "EXIF 解析、时间轴与瀑布流相册视图；停用后自动降级为 core.kb 原件文件卡。",
-                "EXIF indexing, timeline, and masonry photo gallery; degrades safely to core.kb file cards when disabled.",
+                "EXIF 解析、时间轴与瀑布流相册视图；停用后自动降级为 core.workspace 原件文件卡。",
+                "EXIF indexing, timeline, and masonry photo gallery; degrades safely to core.workspace file cards when disabled.",
                 &["file:image/*"],
             ),
             workspace_node: WorkspaceNodeSlotDecl {
@@ -263,8 +263,8 @@ pub fn descriptor_for_kind(kind: MediaPluginKind) -> MediaPluginDescriptor {
                 "videos",
                 "视频与字幕轴",
                 "Video Subtitle Timeline",
-                "原生视频播放、可检索字幕时间轴与文档时间戳嵌入；停用后降级为 core.kb 原件文件卡。",
-                "Native video player with searchable subtitle timeline and timestamped document embeds; degrades to core.kb file cards when disabled.",
+                "原生视频播放、可检索字幕时间轴与文档时间戳嵌入；停用后降级为 core.workspace 原件文件卡。",
+                "Native video player with searchable subtitle timeline and timestamped document embeds; degrades to core.workspace file cards when disabled.",
                 &["file:video/*"],
             ),
             workspace_node: WorkspaceNodeSlotDecl {
@@ -298,8 +298,8 @@ pub fn descriptor_for_kind(kind: MediaPluginKind) -> MediaPluginDescriptor {
                 "audio",
                 "音频波形与会议合流",
                 "Audio Waveform & Meeting Merger",
-                "波形播放、发言人切分转写与会议纪要合流；停用后降级为 core.kb 原件文件卡。",
-                "Waveform audio player with speaker transcript merger; degrades safely to core.kb file cards when disabled.",
+                "波形播放、发言人切分转写与会议纪要合流；停用后降级为 core.workspace 原件文件卡。",
+                "Waveform audio player with speaker transcript merger; degrades safely to core.workspace file cards when disabled.",
                 &["file:audio/*"],
             ),
             workspace_node: WorkspaceNodeSlotDecl {
@@ -334,8 +334,8 @@ pub fn descriptor_for_kind(kind: MediaPluginKind) -> MediaPluginDescriptor {
                 "whiteboard",
                 "空间白板",
                 "Spatial Whiteboard",
-                "轻量级自由画布、卡片连线与文档内联嵌入；停用后降级为 core.kb 原件文件卡。",
-                "Lightweight spatial canvas for cards and connectors; degrades safely to core.kb file cards when disabled.",
+                "轻量级自由画布、卡片连线与文档内联嵌入；停用后降级为 core.workspace 原件文件卡。",
+                "Lightweight spatial canvas for cards and connectors; degrades safely to core.workspace file cards when disabled.",
                 &["file:application/vnd.fdbase.whiteboard+json"],
             ),
             workspace_node: WorkspaceNodeSlotDecl {
@@ -384,8 +384,8 @@ pub fn media_plugin_descriptor(plugin_id: &str) -> Option<MediaPluginDescriptor>
 /// - When `plugin_id` is a registered flagship media sub-plugin AND present in `enabled_plugins`,
 ///   returns an [`MediaPresentationStatus::Active`] presentation carrying the plugin's
 ///   `workspace_node` and `editor_embed` slot declarations.
-/// - When `plugin_id` is disabled (or unrecognized), deterministically degrades to `core.kb`'s
-///   standard File original card (`active_plugin: "core.kb"`, `fallback_plugin: "core.kb"`,
+/// - When `plugin_id` is disabled (or unrecognized), deterministically degrades to `core.workspace`'s
+///   standard File original card (`active_plugin: "core.workspace"`, `fallback_plugin: "core.workspace"`,
 ///   `degraded: true`, `node_kind: "file"`, `embed_mode: "file_card"`) while preserving
 ///   `original_file_uri` verbatim with zero data loss.
 #[must_use]
@@ -548,7 +548,7 @@ mod tests {
             assert_eq!(res.status, MediaPresentationStatus::Active);
             assert_eq!(res.requested_plugin, plugin_id);
             assert_eq!(res.active_plugin, plugin_id);
-            assert_eq!(res.fallback_plugin, CORE_PLUGIN_KB);
+            assert_eq!(res.fallback_plugin, CORE_PLUGIN_WORKSPACE);
             assert!(!res.degraded);
             assert_eq!(res.degradation_reason, None);
             assert_eq!(res.original_file_uri, uri);
@@ -574,11 +574,8 @@ mod tests {
     }
 
     #[test]
-    fn degrades_all_four_media_plugins_to_core_kb_file_when_disabled() {
-        let enabled_others: Vec<String> = vec![
-            CORE_PLUGIN_WORKSPACE.to_string(),
-            CORE_PLUGIN_KB.to_string(),
-        ];
+    fn degrades_all_four_media_plugins_to_core_workspace_file_when_disabled() {
+        let enabled_others: Vec<String> = vec![CORE_PLUGIN_WORKSPACE.to_string()];
 
         for kind in MediaPluginKind::all() {
             let plugin_id = kind.plugin_id();
@@ -587,8 +584,8 @@ mod tests {
 
             assert_eq!(res.status, MediaPresentationStatus::DegradedToKbFile);
             assert_eq!(res.requested_plugin, plugin_id);
-            assert_eq!(res.active_plugin, CORE_PLUGIN_KB);
-            assert_eq!(res.fallback_plugin, CORE_PLUGIN_KB);
+            assert_eq!(res.active_plugin, CORE_PLUGIN_WORKSPACE);
+            assert_eq!(res.fallback_plugin, CORE_PLUGIN_WORKSPACE);
             assert!(res.degraded);
             assert_eq!(
                 res.degradation_reason,
@@ -601,11 +598,9 @@ mod tests {
             assert!(res.ui_slots.is_empty());
             assert!(res.workspace_node_slot.is_none());
             assert!(res.editor_embed_slot.is_none());
-            assert!(
-                res.reenable_hint
-                    .as_deref()
-                    .is_some_and(|hint| hint.contains(plugin_id) && hint.contains(CORE_PLUGIN_KB))
-            );
+            assert!(res.reenable_hint.as_deref().is_some_and(|hint| {
+                hint.contains(plugin_id) && hint.contains(CORE_PLUGIN_WORKSPACE)
+            }));
         }
     }
 
@@ -627,8 +622,8 @@ mod tests {
             "fdb://space_1/file/v1",
         );
         assert!(degraded.degraded);
-        assert_eq!(degraded.active_plugin, CORE_PLUGIN_KB);
-        assert_eq!(degraded.fallback_plugin, CORE_PLUGIN_KB);
+        assert_eq!(degraded.active_plugin, CORE_PLUGIN_WORKSPACE);
+        assert_eq!(degraded.fallback_plugin, CORE_PLUGIN_WORKSPACE);
         assert_eq!(degraded.original_file_uri, "fdb://space_1/file/v1");
         assert_eq!(
             degraded.degradation_reason,
@@ -641,8 +636,8 @@ mod tests {
             "fdb://space_1/file/m1",
         );
         assert!(unknown.degraded);
-        assert_eq!(unknown.active_plugin, CORE_PLUGIN_KB);
-        assert_eq!(unknown.fallback_plugin, CORE_PLUGIN_KB);
+        assert_eq!(unknown.active_plugin, CORE_PLUGIN_WORKSPACE);
+        assert_eq!(unknown.fallback_plugin, CORE_PLUGIN_WORKSPACE);
         assert_eq!(unknown.original_file_uri, "fdb://space_1/file/m1");
         assert_eq!(
             unknown.degradation_reason,

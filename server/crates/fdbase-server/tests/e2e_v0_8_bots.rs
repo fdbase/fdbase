@@ -1,7 +1,7 @@
 //! Real PostgreSQL 17 HTTP E2E suite for Core Plugin `core.bots` (`fdbase-mod-bots`):
 //! 1. Disabled `core.bots` rejects `/api/v1/spaces/{id}/bots` cleanly.
 //! 2. Enable `core.bots`, create 2 Named Bots (`architect`, `reviewer`), configure
-//!    `bot_plugin_bindings` (`core.kb` read + `core.projects` write with `hitl_required: true`),
+//!    `bot_plugin_bindings` (`core.workspace` read + `core.tables` write with `hitl_required: true`),
 //!    and verify `GET /bots/{id}/bindings` and RBAC evaluation.
 //! 3. Create a persistent thread, post `@all 请给出评审意见`, verify `201 Created` returns
 //!    user message + 2 concurrent bot replies + 1 automatic summary message + incremented `rev`,
@@ -132,7 +132,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
         Some(&SetBotPluginBindingsRequest {
             bindings: vec![
                 BotPluginBindingInput {
-                    plugin_id: "core.kb".to_string(),
+                    plugin_id: "core.workspace".to_string(),
                     plugin_driver: "core".to_string(),
                     allowed_capabilities: vec!["read".to_string()],
                     required_role: Some("member".to_string()),
@@ -140,7 +140,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
                     enabled: Some(true),
                 },
                 BotPluginBindingInput {
-                    plugin_id: "core.projects".to_string(),
+                    plugin_id: "core.tables".to_string(),
                     plugin_driver: "core".to_string(),
                     allowed_capabilities: vec!["write".to_string()],
                     required_role: Some("admin".to_string()),
@@ -166,14 +166,14 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
     assert_eq!(fetched_bindings.len(), 2);
     let kb_binding = fetched_bindings
         .iter()
-        .find(|b| b.plugin_id == "core.kb")
-        .ok_or("missing core.kb binding")?;
+        .find(|b| b.plugin_id == "core.workspace")
+        .ok_or("missing core.workspace binding")?;
     assert_eq!(kb_binding.allowed_capabilities, vec!["read"]);
     assert!(!kb_binding.hitl_required);
     let proj_binding = fetched_bindings
         .iter()
-        .find(|b| b.plugin_id == "core.projects")
-        .ok_or("missing core.projects binding")?;
+        .find(|b| b.plugin_id == "core.tables")
+        .ok_or("missing core.tables binding")?;
     assert_eq!(proj_binding.allowed_capabilities, vec!["write"]);
     assert!(proj_binding.hitl_required);
 
@@ -183,7 +183,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
         &format!("{bindings_url}/evaluate"),
         Some(&owner.token),
         Some(&EvaluateBotPluginAccessRequest {
-            plugin_id: "core.projects".to_string(),
+            plugin_id: "core.tables".to_string(),
             capability: "write".to_string(),
         }),
         StatusCode::OK,
@@ -362,7 +362,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
                 "from_bot_id": reviewer.id,
                 "thread_id": thread.id,
                 "title": "Update project milestone",
-                "required_plugin": "core.projects",
+                "required_plugin": "core.tables",
                 "required_capability": "write"
             }),
             ceiling,
@@ -379,7 +379,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
     );
     assert!(allowed_out.summary.contains("HITL"));
 
-    // Unauthorized capability (`delete` on `core.projects`) is rejected with Forbidden.
+    // Unauthorized capability (`delete` on `core.tables`) is rejected with Forbidden.
     let denied_res = services
         .tools
         .execute_with_ceiling(
@@ -390,7 +390,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
                 "to_bot_id": architect.id,
                 "title": "Delete project",
                 "payload": {
-                    "required_plugin": "core.projects",
+                    "required_plugin": "core.tables",
                     "required_capability": "delete"
                 }
             }),

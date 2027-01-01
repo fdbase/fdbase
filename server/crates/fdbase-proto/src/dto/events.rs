@@ -6,7 +6,7 @@ use utoipa::ToSchema;
 
 use super::approvals::ApprovalSummary;
 use super::chat::ConversationSummary;
-use crate::{CollabThreadId, OrgId, SpaceId, WorkspaceNodeId};
+use crate::{OrgId, SpaceId, WorkspaceNodeId};
 
 /// Visual attention indicator attached to realtime events for notification dots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
@@ -35,18 +35,6 @@ pub enum SystemEvent {
     },
     ConversationUpdated {
         conversation: ConversationSummary,
-        #[serde(default)]
-        attention_dot: AttentionDot,
-    },
-    CollabActivity {
-        org_id: OrgId,
-        space_id: SpaceId,
-        target_uri: String,
-        thread_id: CollabThreadId,
-        action: String,
-        actor_name: String,
-        #[serde(default)]
-        mentions: Vec<String>,
         #[serde(default)]
         attention_dot: AttentionDot,
     },

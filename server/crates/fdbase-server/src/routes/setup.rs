@@ -196,8 +196,8 @@ pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
             harness_engine: "zeroclaw".to_string(),
             permission_matrix: vec![
                 builtin_binding("core.calendar", &["calendar.events.list"], false),
-                builtin_binding("core.projects", &["projects.tasks.list"], false),
-                builtin_binding("core.kb", &["kb.documents.list", "kb.documents.search"], false),
+                builtin_binding("core.tables", &["tables.records.list"], false),
+                builtin_binding("core.workspace", &["kb.documents.list", "kb.documents.search"], false),
             ],
             default_trigger: PresetBotTriggerTemplate {
                 name: "工作日 09:00 晨报巡检".to_string(),
@@ -217,8 +217,8 @@ pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
             system_prompt: "你是「知识库整理与待办巡检 Bot」，负责盘点知识库结构健康度与项目待办逾期情况。默认仅以只读方式生成整理清单、重复文档提醒与待办跟进建议；任何写操作（归档文档或更新任务状态）必须走人工确认（HITL），严禁静默删除数据。".to_string(),
             harness_engine: "zeroclaw".to_string(),
             permission_matrix: vec![
-                builtin_binding("core.kb", &["kb.documents.list", "kb.documents.search"], false),
-                builtin_binding("core.projects", &["projects.tasks.list", "projects.tasks.update"], true),
+                builtin_binding("core.workspace", &["kb.documents.list", "kb.documents.search"], false),
+                builtin_binding("core.tables", &["tables.records.list", "tables.records.update"], true),
             ],
             default_trigger: PresetBotTriggerTemplate {
                 name: "工作日 18:00 知识库与待办巡检".to_string(),
@@ -782,7 +782,7 @@ mod tests {
             patrol
                 .permission_matrix
                 .iter()
-                .any(|b| b.plugin_id == "core.projects" && b.hitl_required),
+                .any(|b| b.plugin_id == "core.tables" && b.hitl_required),
             "patrol bot write capability must require HITL approval"
         );
     }

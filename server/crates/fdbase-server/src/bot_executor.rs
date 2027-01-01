@@ -15,7 +15,6 @@ use fdbase_mod_bots::{
     BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, SyntheticBotReplyExecutor,
 };
 use fdbase_mod_kb::KbService;
-use fdbase_mod_projects::ProjectsService;
 use fdbase_mod_tables::TablesService;
 use fdbase_proto::dto::bots::BotPluginBindingDto;
 use fdbase_proto::dto::events::SystemEvent;
@@ -70,7 +69,6 @@ impl GatewayBotReplyExecutor {
         memory: Arc<MemoryHub>,
         kb: Arc<KbService>,
         tables: Arc<TablesService>,
-        projects: Arc<ProjectsService>,
     ) -> Self {
         let skills = SkillStore::new(core.db.clone());
         let mut nonce_salt = [0u8; 32];
@@ -80,7 +78,7 @@ impl GatewayBotReplyExecutor {
             memory,
             skills,
             nonce_salt,
-            tools: BotToolServices::new(kb, tables, projects),
+            tools: BotToolServices::new(kb, tables),
             tool_registry: Arc::new(OnceLock::new()),
             compat: Arc::new(OnceLock::new()),
         }
@@ -852,10 +850,10 @@ mod tests {
             sample_binding("core.memory", &["memory.read"], true),
         ]));
         assert!(GatewayBotReplyExecutor::bot_permits_memory_recall(&[
-            sample_binding("core.kb", &["read"], true),
+            sample_binding("core.workspace", &["read"], true),
         ]));
         assert!(!GatewayBotReplyExecutor::bot_permits_memory_recall(&[
-            sample_binding("core.kb", &["write"], true),
+            sample_binding("core.workspace", &["write"], true),
         ]));
         assert!(!GatewayBotReplyExecutor::bot_permits_memory_recall(&[
             sample_binding("core.memory", &["memory.read"], false),

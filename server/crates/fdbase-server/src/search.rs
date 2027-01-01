@@ -9,18 +9,14 @@ use fdbase_mod_calendar::CalendarService;
 use fdbase_mod_chat::ChatService;
 use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
-use fdbase_mod_ontology::OntologyService;
-use fdbase_mod_projects::ProjectsService;
-use fdbase_mod_refinery::RefineryService;
 use fdbase_mod_tables::TablesService;
 use fdbase_proto::dto::memory::{MemoryRecallHit, MemoryRecallRequest};
 use fdbase_proto::{AppError, GlobalSearchHit, Principal, SpaceId, SpaceRole};
 
 const MAX_MEMORY_SNIPPET_CHARS: usize = 200;
 
-/// Builds the default [`SearchHub`] wired to Conversations, KB Documents, Data Tables,
-/// Team Calendar Events, Meeting Records, Project Tasks, Refined Document Chunks,
-/// Ontology Objects, and Space-scoped MemoryHub entries.
+/// Builds the default [`SearchHub`] wired to Conversations, Workspace/KB Documents, Data Tables,
+/// Team Calendar Events, Meeting Records, and Space-scoped MemoryHub entries.
 // reason: wires all L3 module search providers and MemoryHub into the single global SearchHub
 #[allow(clippy::too_many_arguments)]
 pub fn build_default_search_hub(
@@ -30,9 +26,6 @@ pub fn build_default_search_hub(
     tables: Arc<TablesService>,
     calendar: Arc<CalendarService>,
     meetings: Arc<MeetingsService>,
-    projects: Arc<ProjectsService>,
-    refinery: Arc<RefineryService>,
-    ontology: Arc<OntologyService>,
     memory: Arc<MemoryHub>,
 ) -> Result<Arc<SearchHub>, AppError> {
     let hub = SearchHub::new();
@@ -41,9 +34,6 @@ pub fn build_default_search_hub(
     hub.register(Arc::new(TablesSearchProvider { tables }))?;
     hub.register(Arc::new(CalendarSearchProvider { calendar }))?;
     hub.register(Arc::new(MeetingsSearchProvider { meetings }))?;
-    hub.register(Arc::new(ProjectsSearchProvider { projects }))?;
-    hub.register(Arc::new(RefinerySearchProvider { refinery }))?;
-    hub.register(Arc::new(OntologySearchProvider { ontology }))?;
     hub.register(Arc::new(MemorySearchProvider { core, memory }))?;
     Ok(Arc::new(hub))
 }
@@ -291,141 +281,6 @@ impl GlobalSearchProvider for MeetingsSearchProvider {
                     space_id: meeting.space_id,
                     title: meeting.title,
                     snippet,
-                });
-            }
-            Ok(hits)
-        })
-    }
-}
-
-struct ProjectsSearchProvider {
-    projects: Arc<ProjectsService>,
-}
-
-impl GlobalSearchProvider for ProjectsSearchProvider {
-    fn module_id(&self) -> &'static str {
-        "projects"
-    }
-
-    fn search<'a>(
-        &'a self,
-        principal: &'a Principal,
-        space_id: Option<SpaceId>,
-        query: &'a str,
-        limit: i64,
-    ) -> BoxFuture<'a, Result<Vec<GlobalSearchHit>, AppError>> {
-        let projects = Arc::clone(&self.projects);
-        let q = query.to_string();
-        Box::pin(async move {
-            let max_len = usize::try_from(limit.max(0)).unwrap_or(0);
-            let tasks = projects
-                .search_tasks(principal, space_id, &q, max_len)
-                .await?;
-            let mut hits = Vec::with_capacity(tasks.len());
-            for task in tasks {
-                let id_str = task.id.to_string();
-                let uri =
-                    FdbUri::new(task.space_id, "projects", "task", &id_str, None)?.to_string();
-                let snippet = if !task.description.is_empty() {
-                    task.description
-                } else if let Some(assignee) = task.assignee_name {
-                    format!("Task #{} · Assigned to {assignee}", task.sequence_no)
-                } else {
-                    format!("Task #{}", task.sequence_no)
-                };
-                hits.push(GlobalSearchHit {
-                    uri,
-                    module_id: "projects".to_string(),
-                    kind: "task".to_string(),
-                    id: id_str,
-                    space_id: task.space_id,
-                    title: task.title,
-                    snippet,
-                });
-            }
-            Ok(hits)
-        })
-    }
-}
-
-struct RefinerySearchProvider {
-    refinery: Arc<RefineryService>,
-}
-
-impl GlobalSearchProvider for RefinerySearchProvider {
-    fn module_id(&self) -> &'static str {
-        "refinery"
-    }
-
-    fn search<'a>(
-        &'a self,
-        principal: &'a Principal,
-        space_id: Option<SpaceId>,
-        query: &'a str,
-        limit: i64,
-    ) -> BoxFuture<'a, Result<Vec<GlobalSearchHit>, AppError>> {
-        let refinery = Arc::clone(&self.refinery);
-        let q = query.to_string();
-        Box::pin(async move {
-            let refinery_hits = refinery
-                .search_chunks(principal, space_id, &q, limit)
-                .await?;
-            let mut hits = Vec::with_capacity(refinery_hits.len());
-            for item in refinery_hits {
-                let id_str = item.chunk.id.to_string();
-                let uri = FdbUri::new(item.chunk.space_id, "refinery", "chunk", &id_str, None)?
-                    .to_string();
-                hits.push(GlobalSearchHit {
-                    uri,
-                    module_id: "refinery".to_string(),
-                    kind: "chunk".to_string(),
-                    id: id_str,
-                    space_id: item.chunk.space_id,
-                    title: item.document_title,
-                    snippet: item.snippet,
-                });
-            }
-            Ok(hits)
-        })
-    }
-}
-
-struct OntologySearchProvider {
-    ontology: Arc<OntologyService>,
-}
-
-impl GlobalSearchProvider for OntologySearchProvider {
-    fn module_id(&self) -> &'static str {
-        "ontology"
-    }
-
-    fn search<'a>(
-        &'a self,
-        principal: &'a Principal,
-        space_id: Option<SpaceId>,
-        query: &'a str,
-        limit: i64,
-    ) -> BoxFuture<'a, Result<Vec<GlobalSearchHit>, AppError>> {
-        let ontology = Arc::clone(&self.ontology);
-        let q = query.to_string();
-        Box::pin(async move {
-            let max_len = usize::try_from(limit.max(0)).unwrap_or(0);
-            let items = ontology
-                .search_visible_objects(principal, space_id, &q, max_len)
-                .await?;
-            let mut hits = Vec::with_capacity(items.len());
-            for item in items {
-                let id_str = item.object.id.to_string();
-                let uri = FdbUri::new(item.object.space_id, "ontology", "object", &id_str, None)?
-                    .to_string();
-                hits.push(GlobalSearchHit {
-                    uri,
-                    module_id: "ontology".to_string(),
-                    kind: "object".to_string(),
-                    id: id_str,
-                    space_id: item.object.space_id,
-                    title: item.object.title,
-                    snippet: item.snippet,
                 });
             }
             Ok(hits)

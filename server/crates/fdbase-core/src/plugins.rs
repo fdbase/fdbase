@@ -8,11 +8,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
-    CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
-    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_MEMORY_DREAMER, CORE_PLUGIN_ONTOLOGY,
-    CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS,
-    CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHAT, CORE_PLUGIN_MEETINGS,
+    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE, PluginListResponse,
+    PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, Role, SpaceId, SpaceRole};
 use serde_json::json;
@@ -40,74 +38,34 @@ const CORE_PLUGINS: &[CorePluginSpec] = &[
         default_enabled: true,
     },
     CorePluginSpec {
-        id: CORE_PLUGIN_WORKSPACE,
-        module_id: "workspace",
-        name: "知识工作区",
-        description: "统一知识工作区树编排、多类型节点混排嵌套与跨资源互嵌容器",
+        id: CORE_PLUGIN_BOTS,
+        module_id: "bots",
+        name: "多 Bot 协作",
+        description: "命名 Bot、群聊 @mention/@all 并发路由与汇总、team MCP 与插件权限矩阵",
         category: "core",
         default_enabled: true,
     },
     CorePluginSpec {
-        id: CORE_PLUGIN_KB,
-        module_id: "kb",
-        name: "知识库",
-        description: "Markdown 文档、附件存储与全文检索",
+        id: CORE_PLUGIN_WORKSPACE,
+        module_id: "workspace",
+        name: "知识工作区",
+        description: "统一目录树、Markdown 文档与基础文件",
         category: "core",
         default_enabled: true,
     },
     CorePluginSpec {
         id: CORE_PLUGIN_TABLES,
         module_id: "tables",
-        name: "多维数据表",
+        name: "多维表格",
         description: "结构化字段定义、记录视图与 CSV 导入导出",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_CALENDAR,
-        module_id: "calendar",
-        name: "日程日历",
-        description: "团队日历、周期日程、忙闲冲突检测与 ICS 导入导出",
         category: "core",
         default_enabled: true,
     },
     CorePluginSpec {
         id: CORE_PLUGIN_MEETINGS,
         module_id: "meetings",
-        name: "会议纪要",
+        name: "会议录音与纪要",
         description: "会议记录、音视频附件存储、结构化摘要与行动项跟进",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_PROJECTS,
-        module_id: "projects",
-        name: "项目管理",
-        description: "里程碑规划、强类型任务状态流转与列表/看板双模工作台",
-        category: "core",
-        default_enabled: false,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_COLLAB,
-        module_id: "collab",
-        name: "协同批注",
-        description: "围绕 fdb:// 资源的锚点评论线程、@ 提及通知与空间在线态",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_REFINERY,
-        module_id: "refinery",
-        name: "文档提炼管道",
-        description: "非结构化文档异步清洗切片、标题层级提取与页码/BBox 溯源",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_GITKB,
-        module_id: "gitkb",
-        name: "Git 知识库同步",
-        description: "空间 Markdown 知识树与远端 Git 仓库的安全双向版本化同步",
         category: "core",
         default_enabled: true,
     },
@@ -120,52 +78,12 @@ const CORE_PLUGINS: &[CorePluginSpec] = &[
         default_enabled: true,
     },
     CorePluginSpec {
-        id: CORE_PLUGIN_ONTOLOGY,
-        module_id: "ontology",
-        name: "业务本体与权限图谱",
-        description: "业务对象与关系建模、OSP/PSP 细粒度安全策略与受控写动作",
+        id: CORE_PLUGIN_CALENDAR,
+        module_id: "calendar",
+        name: "日程日历",
+        description: "团队日历、周期日程、忙闲冲突检测与 ICS 导入导出",
         category: "core",
         default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_CONNECTORS,
-        module_id: "connectors",
-        name: "外部连接器",
-        description: "外部系统增量同步、反循环防护、限流与受控写回",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_CHANNELS,
-        module_id: "channels",
-        name: "IM 渠道与交互卡片",
-        description: "飞书/企微/Webhook 渠道绑定与带签名验签的 IM 审批卡片",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_DEVSTUDIO,
-        module_id: "devstudio",
-        name: "开发者工作台",
-        description: "Webhook 验签、契约清单与扩展诊断探针",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_BOTS,
-        module_id: "bots",
-        name: "多 Bot 协作",
-        description: "命名 Bot、群聊 @mention/@all 并发路由与汇总、team MCP 与插件权限矩阵",
-        category: "core",
-        default_enabled: true,
-    },
-    CorePluginSpec {
-        id: CORE_PLUGIN_MEMORY_DREAMER,
-        module_id: "memory_dreamer",
-        name: "记忆后台整理",
-        description: "可选后台记忆整理与冷热分层演进插件（默认关闭，开启后经防污染清洗与四道审计门）",
-        category: "core",
-        default_enabled: false,
     },
 ];
 
@@ -369,18 +287,24 @@ impl PluginService {
         }
     }
 
-    /// Returns the set of enabled core module IDs (`"chat"`, `"kb"`, `"tables"`) for
-    /// `(org_id, space_id)`.
+    /// Returns the set of enabled core module IDs (`"chat"`, `"bots"`, `"workspace"`, `"kb"`,
+    /// `"tables"`, `"meetings"`, `"workflows"`, `"calendar"`) for `(org_id, space_id)`.
+    ///
+    /// Note: `"kb"` is governed by `core.workspace` and is included whenever `core.workspace` is
+    /// enabled.
     pub async fn enabled_module_ids(
         &self,
         org_id: OrgId,
         space_id: Option<SpaceId>,
     ) -> Result<HashSet<String>, AppError> {
         let (org_states, space_states) = self.load_state_maps(org_id, space_id).await?;
-        let mut enabled = HashSet::with_capacity(CORE_PLUGINS.len());
+        let mut enabled = HashSet::with_capacity(CORE_PLUGINS.len() + 1);
         for spec in CORE_PLUGINS {
             if build_summary(spec, &org_states, &space_states).enabled {
                 enabled.insert(spec.module_id.to_string());
+                if spec.id == CORE_PLUGIN_WORKSPACE {
+                    enabled.insert("kb".to_string());
+                }
             }
         }
         Ok(enabled)
@@ -450,9 +374,13 @@ impl PluginService {
                 AppError::Internal(format!("failed reading plugin_states.plugin_id: {err}"))
             })?;
             if let Some(spec) = find_core_plugin(&plugin_id) {
+                let space_id = SpaceId::from_uuid(sid);
                 map.entry(spec.module_id.to_string())
                     .or_default()
-                    .insert(SpaceId::from_uuid(sid));
+                    .insert(space_id);
+                if spec.id == CORE_PLUGIN_WORKSPACE {
+                    map.entry("kb".to_string()).or_default().insert(space_id);
+                }
             }
         }
         Ok(map)
@@ -657,59 +585,21 @@ mod tests {
             )
             .await?;
 
-        // 1. All 17 core plugins are registered: core.workspace defaults enabled,
-        //    core.projects (ADR-0005) and core.memory_dreamer (ADR-0006) default disabled,
-        //    all other core plugins default enabled.
+        // 1. All 7 core plugins are registered and default enabled.
         let initial = core.plugins.list_plugins(&owner, Some(space.id)).await?;
-        assert_eq!(initial.plugins.len(), 17);
+        assert_eq!(initial.plugins.len(), 7);
         let ws_plugin = initial
             .plugins
             .iter()
             .find(|p| p.id == CORE_PLUGIN_WORKSPACE)
             .ok_or("missing core.workspace plugin")?;
         assert!(ws_plugin.default_enabled && ws_plugin.org_enabled && ws_plugin.enabled);
-
-        let proj_plugin = initial
-            .plugins
-            .iter()
-            .find(|p| p.id == CORE_PLUGIN_PROJECTS)
-            .ok_or("missing core.projects plugin")?;
-        assert!(!proj_plugin.default_enabled && !proj_plugin.org_enabled && !proj_plugin.enabled);
-
-        let dreamer_plugin = initial
-            .plugins
-            .iter()
-            .find(|p| p.id == CORE_PLUGIN_MEMORY_DREAMER)
-            .ok_or("missing core.memory_dreamer plugin")?;
-        assert!(
-            !dreamer_plugin.default_enabled
-                && !dreamer_plugin.org_enabled
-                && !dreamer_plugin.enabled
-        );
-
         assert!(
             initial
                 .plugins
                 .iter()
-                .filter(|p| p.id != CORE_PLUGIN_PROJECTS && p.id != CORE_PLUGIN_MEMORY_DREAMER)
                 .all(|p| p.default_enabled && p.enabled && p.org_enabled)
         );
-
-        // Enabling core.projects explicitly at org level turns it on without affecting other plugins.
-        let proj_enabled = core
-            .plugins
-            .update_plugin_state(
-                &owner,
-                UpdatePluginStateRequest {
-                    plugin_id: CORE_PLUGIN_PROJECTS.to_string(),
-                    space_id: None,
-                    enabled: Some(true),
-                },
-            )
-            .await?;
-        assert!(!proj_enabled.default_enabled);
-        assert!(proj_enabled.org_enabled);
-        assert!(proj_enabled.enabled);
 
         // 2. Non-admin member cannot toggle org or space plugin states.
         assert!(matches!(
@@ -717,7 +607,7 @@ mod tests {
                 .update_plugin_state(
                     &member,
                     UpdatePluginStateRequest {
-                        plugin_id: CORE_PLUGIN_KB.to_string(),
+                        plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
                         space_id: None,
                         enabled: Some(false),
                     },
@@ -730,7 +620,7 @@ mod tests {
                 .update_plugin_state(
                     &member,
                     UpdatePluginStateRequest {
-                        plugin_id: CORE_PLUGIN_KB.to_string(),
+                        plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
                         space_id: Some(space.id),
                         enabled: Some(false),
                     },
@@ -758,7 +648,7 @@ mod tests {
                 .update_plugin_state(
                     &owner,
                     UpdatePluginStateRequest {
-                        plugin_id: CORE_PLUGIN_KB.to_string(),
+                        plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
                         space_id: None,
                         enabled: None,
                     },
@@ -767,13 +657,13 @@ mod tests {
             Err(AppError::BadRequest(_))
         ));
 
-        // 4. Space override disables core.kb only for this space.
+        // 4. Space override disables core.workspace only for this space (and suppresses kb).
         let space_disabled = core
             .plugins
             .update_plugin_state(
                 &owner,
                 UpdatePluginStateRequest {
-                    plugin_id: CORE_PLUGIN_KB.to_string(),
+                    plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
                     space_id: Some(space.id),
                     enabled: Some(false),
                 },
@@ -785,12 +675,12 @@ mod tests {
 
         assert!(
             core.plugins
-                .is_plugin_enabled(org_id, None, CORE_PLUGIN_KB)
+                .is_plugin_enabled(org_id, None, CORE_PLUGIN_WORKSPACE)
                 .await?
         );
         assert!(matches!(
             core.plugins
-                .require_plugin_enabled(org_id, Some(space.id), CORE_PLUGIN_KB)
+                .require_plugin_enabled(org_id, Some(space.id), CORE_PLUGIN_WORKSPACE)
                 .await,
             Err(AppError::NotFound(ref msg)) if msg.contains("plugin_disabled")
         ));
@@ -800,6 +690,7 @@ mod tests {
             .enabled_module_ids(org_id, Some(space.id))
             .await?;
         assert!(mods.contains("chat"));
+        assert!(!mods.contains("workspace"));
         assert!(!mods.contains("kb"));
         assert!(mods.contains("tables"));
 
@@ -809,7 +700,7 @@ mod tests {
             .update_plugin_state(
                 &owner,
                 UpdatePluginStateRequest {
-                    plugin_id: CORE_PLUGIN_KB.to_string(),
+                    plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
                     space_id: Some(space.id),
                     enabled: None,
                 },

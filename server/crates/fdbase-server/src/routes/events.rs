@@ -298,12 +298,7 @@ fn event_scope(event: &SystemEvent) -> (Option<OrgId>, Option<SpaceId>) {
         SystemEvent::ConversationUpdated { conversation, .. } => {
             (Some(conversation.org_id), Some(conversation.space_id))
         }
-        SystemEvent::CollabActivity {
-            org_id: ev_org,
-            space_id,
-            ..
-        }
-        | SystemEvent::WorkspaceTreeUpdated {
+        SystemEvent::WorkspaceTreeUpdated {
             org_id: ev_org,
             space_id,
             ..

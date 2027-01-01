@@ -274,7 +274,7 @@ async fn multi_step_parallel_tools_and_event_stream() {
     ]));
 
     let mut reg = StaticToolRegistry::new();
-    let (kb_tool, kb_hits) = StubTool::read_only("kb_search", "core.kb", "ADR-0007 summary");
+    let (kb_tool, kb_hits) = StubTool::read_only("kb_search", "core.workspace", "ADR-0007 summary");
     let (tbl_tool, tbl_hits) = StubTool::read_only("tables_list", "core.tables", "tasks, roadmap");
     reg.register(kb_tool).register(tbl_tool);
 
@@ -364,7 +364,7 @@ async fn malformed_xml_tool_call_triggers_self_repair_retry_and_succeeds() {
     ]));
 
     let mut reg = StaticToolRegistry::new();
-    let (kb_tool, kb_hits) = StubTool::read_only("kb_search", "core.kb", "doc #42");
+    let (kb_tool, kb_hits) = StubTool::read_only("kb_search", "core.workspace", "doc #42");
     reg.register(kb_tool);
 
     let engine = FdbZeroClawEngine::new(model, Arc::new(reg));
@@ -521,7 +521,7 @@ async fn loop_detector_breaks_stuck_agent_with_graceful_closeout() {
     ]));
 
     let mut reg = StaticToolRegistry::new();
-    let (kb_tool, _) = StubTool::read_only("kb_search", "core.kb", "empty");
+    let (kb_tool, _) = StubTool::read_only("kb_search", "core.workspace", "empty");
     reg.register(kb_tool);
 
     let engine = FdbZeroClawEngine::new(model, Arc::new(reg));
@@ -586,7 +586,7 @@ async fn hitl_approval_supports_allow_deny_and_suspend_plus_rbac_filter() {
             },
         ]));
         let mut reg = StaticToolRegistry::new();
-        let (tool, hits) = StubTool::write_tool("kb_write", "core.kb", "saved v2");
+        let (tool, hits) = StubTool::write_tool("kb_write", "core.workspace", "saved v2");
         reg.register(tool);
         let engine = FdbZeroClawEngine::new(model, Arc::new(reg))
             .with_approvals(Arc::new(AllowAllApprovalHandler));
@@ -625,7 +625,7 @@ async fn hitl_approval_supports_allow_deny_and_suspend_plus_rbac_filter() {
             },
         ]));
         let mut reg = StaticToolRegistry::new();
-        let (tool, hits) = StubTool::write_tool("kb_write", "core.kb", "saved v2");
+        let (tool, hits) = StubTool::write_tool("kb_write", "core.workspace", "saved v2");
         reg.register(tool);
         let engine = FdbZeroClawEngine::new(model, Arc::new(reg)).with_approvals(Arc::new(
             StaticDecisionApprover(ApprovalDecision::Deny {
@@ -659,7 +659,7 @@ async fn hitl_approval_supports_allow_deny_and_suspend_plus_rbac_filter() {
     {
         let model = Arc::new(ScriptedModel::new(vec![write_turn()]));
         let mut reg = StaticToolRegistry::new();
-        let (tool, hits) = StubTool::write_tool("kb_write", "core.kb", "saved v2");
+        let (tool, hits) = StubTool::write_tool("kb_write", "core.workspace", "saved v2");
         reg.register(tool);
         let engine = FdbZeroClawEngine::new(model, Arc::new(reg))
             .with_approvals(Arc::new(SuspendOnWriteApprovalHandler));
@@ -698,7 +698,7 @@ async fn hitl_approval_supports_allow_deny_and_suspend_plus_rbac_filter() {
             },
         ]));
         let mut reg = StaticToolRegistry::new();
-        let (tool, hits) = StubTool::write_tool("kb_write", "core.kb", "saved");
+        let (tool, hits) = StubTool::write_tool("kb_write", "core.workspace", "saved");
         let (tbl, _) = StubTool::read_only("tables_list", "core.tables", "ok");
         reg.register(tool).register(tbl);
         let engine = FdbZeroClawEngine::new(Arc::clone(&model) as _, Arc::new(reg))

@@ -17,9 +17,7 @@ use fdbase_ext::ToolRegistry;
 use fdbase_mod_bots::{BotReplyContext, validate_sop_graph_json};
 use fdbase_proto::dto::bots::{BotPluginBindingDto, LocalHarnessBinding};
 use fdbase_proto::dto::events::SystemEvent;
-use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_KB, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_TABLES, plugin_id_for_module,
-};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE, plugin_id_for_module};
 use fdbase_proto::sync::LockExt;
 use fdbase_proto::{AppError, Principal, ProviderId, ToolDescriptor, ToolRiskLevel, UserId};
 use serde_json::{Value, json};
@@ -29,9 +27,9 @@ use uuid::Uuid;
 use crate::bot_executor::format_reply_with_tool_trace;
 use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS,
-    TOOL_NODE_RUN_TASK, TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST,
-    TOOL_TABLES_QUERY_ROWS, WritePolicyDecision, binding_allows_read,
-    build_bot_tool_descriptors_for_bot, evaluate_write_policy,
+    TOOL_NODE_RUN_TASK, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS,
+    WritePolicyDecision, binding_allows_read, build_bot_tool_descriptors_for_bot,
+    evaluate_write_policy,
 };
 use crate::zeroclaw_bot_adapters::{
     BotHitlApprovalHandler, BotScopedToolRegistry, BotStreamEventSink, GatewayBotModelProvider,
@@ -100,11 +98,10 @@ pub fn is_forbidden_server_tool(tool_name: &str) -> bool {
 #[must_use]
 pub fn plugin_id_for_bot_tool(tool_name: &str, module_id: Option<&str>) -> Option<&'static str> {
     match tool_name {
-        TOOL_KB_SEARCH_DOCUMENTS | TOOL_KB_READ_DOCUMENT => Some(CORE_PLUGIN_KB),
+        TOOL_KB_SEARCH_DOCUMENTS | TOOL_KB_READ_DOCUMENT => Some(CORE_PLUGIN_WORKSPACE),
         TOOL_TABLES_LIST | TOOL_TABLES_QUERY_ROWS | TOOL_TABLES_CREATE_ROW => {
             Some(CORE_PLUGIN_TABLES)
         }
-        TOOL_PROJECTS_LIST_TASKS => Some(CORE_PLUGIN_PROJECTS),
         _ => module_id.and_then(plugin_id_for_module),
     }
 }
@@ -129,9 +126,7 @@ pub fn assemble_bot_tool_descriptors_for_bot(
             if is_forbidden_server_tool(&desc.name) || seen.contains(&desc.name) {
                 continue;
             }
-            if matches!(desc.module_id.as_str(), "kb" | "tables")
-                || desc.name == TOOL_PROJECTS_LIST_TASKS
-                || desc.name == TOOL_NODE_RUN_TASK
+            if matches!(desc.module_id.as_str(), "kb" | "tables") || desc.name == TOOL_NODE_RUN_TASK
             {
                 continue;
             }
@@ -950,7 +945,6 @@ mod tests {
             "tables_list",
             "tables_query_rows",
             "tables_create_row",
-            "projects_list_tasks",
             "calendar_list_events",
             "memory_recall",
             "team_delegate_task",
@@ -965,7 +959,7 @@ mod tests {
     #[test]
     fn assemble_bot_tools_enforces_rbac_and_strips_forbidden_host_tools() {
         let bindings = vec![
-            binding(CORE_PLUGIN_KB, &["read"], false, true),
+            binding(CORE_PLUGIN_WORKSPACE, &["read"], false, true),
             binding(CORE_PLUGIN_TABLES, &["read"], true, true),
             binding(CORE_PLUGIN_CALENDAR, &["read"], false, true),
             binding(CORE_PLUGIN_WORKFLOWS, &["read"], true, true),
@@ -976,7 +970,6 @@ mod tests {
         assert!(names.contains(&TOOL_KB_SEARCH_DOCUMENTS));
         assert!(names.contains(&TOOL_TABLES_LIST));
         assert!(!names.contains(&TOOL_TABLES_CREATE_ROW));
-        assert!(!names.contains(&TOOL_PROJECTS_LIST_TASKS));
         assert!(verify_server_tool_descriptors_safe(&assembled).is_ok());
 
         let bad_tool = ToolDescriptor {

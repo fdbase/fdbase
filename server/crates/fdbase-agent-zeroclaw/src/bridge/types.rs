@@ -149,7 +149,7 @@ pub struct AgentToolSpec {
     pub parameters: Value,
     #[serde(default)]
     pub risk_level: AgentToolRiskLevel,
-    /// Optional owning plugin ID (e.g. `"core.kb"`, `"core.tables"`, `"local.fs"`)
+    /// Optional owning plugin ID (e.g. `"core.workspace"`, `"core.tables"`, `"local.fs"`)
     /// used for Bot × Plugin RBAC filtering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,

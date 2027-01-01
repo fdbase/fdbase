@@ -1,6 +1,6 @@
 //! ADR-0006 P2 Memory Evolution HTTP routes (M1–M7 & E4/E5/E7):
 //! - M1: Space `SKILL.md` memory policy read/write & builtin templates
-//! - M2/M3: Optional `core.memory_dreamer` runs, trigger (silent skip when disabled), 1-click undo,
+//! - M2/M3: Built-in MemoryHub dreamer runs, trigger (silent skip when disabled), 1-click undo,
 //!   team Space batch HITL partial/all/reject decisions, and user cross-space preference `opt-in`
 //! - M4: Controlled external Markdown projection writeback through `MemoryHub` CAS (409 on conflict)
 //! - M7: Batch memory import with redaction, injection rejection, fingerprint dedup & tombstone skip
@@ -18,7 +18,6 @@ use fdbase_mod_memory_dreamer::{
     ExistingEntrySnapshot, MAX_EFFECTIVE_CHANGES_PER_RUN, NewDreamProposalRecord, SanitizeConfig,
     TombstoneEntry, evaluate_proposals, sanitize_conversation_turns,
 };
-use fdbase_proto::dto::plugins::CORE_PLUGIN_MEMORY_DREAMER;
 use fdbase_proto::{AppError, ErrorBody, SpaceId, SpaceRole};
 use sqlx::Row;
 use uuid::Uuid;
@@ -77,8 +76,8 @@ pub async fn list_dream_runs(
 
 /// Triggers a memory consolidation dream run for a Space.
 ///
-/// When optional Core Plugin `core.memory_dreamer` is disabled for the Space, silently skips
-/// with 0 LLM calls and 0 database mutations.
+/// When background dreaming is disabled in the Space's MemoryHub config (`dreamer_enabled == false`),
+/// silently skips with 0 LLM calls and 0 database mutations.
 #[utoipa::path(
     post,
     path = "/api/v1/spaces/{space_id}/memory/dream-runs/trigger",
@@ -105,18 +104,18 @@ pub async fn trigger_dream_run(
         .require_space_access(&principal, space_id, SpaceRole::Editor)
         .await?;
 
-    // Red Line / M2: silently skip with 0 LLM calls when core.memory_dreamer is disabled.
-    let dreamer_enabled = services
-        .core
-        .plugins
-        .is_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_MEMORY_DREAMER)
+    // Red Line / M2: silently skip with 0 LLM calls when MemoryHub dreamer_enabled is false.
+    let memory_cfg = services
+        .memory
+        .get_provider_config(principal.org_id, space_id)
         .await?;
-    if !dreamer_enabled {
+    if !memory_cfg.dreamer_enabled {
         return Ok(Json(TriggerDreamRunResponse {
             skipped: true,
-            skip_reason: Some(format!(
-                "plugin '{CORE_PLUGIN_MEMORY_DREAMER}' is disabled for this space"
-            )),
+            skip_reason: Some(
+                "background memory dreamer is disabled in MemoryHub config for this space"
+                    .to_string(),
+            ),
             llm_calls: 0,
             approval_id: None,
             sanitize_stats: None,

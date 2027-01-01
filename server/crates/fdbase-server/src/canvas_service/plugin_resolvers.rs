@@ -1,15 +1,14 @@
 //! Core Plugin widget resolvers for Composable Widget Canvases (ADR-0004).
 //!
-//! Resolves live, space-scoped, RBAC-enforced declarative payloads for the 8 Core Plugin
-//! home widgets covering 7 high-frequency modules:
+//! Resolves live, space-scoped, RBAC-enforced declarative payloads for the 7 Core Plugin
+//! home widgets:
 //! 1. `calendar_schedule` (`core.calendar`)
 //! 2. `bot_triggers` (`core.bots`)
 //! 3. `bot_team_tasks` (`core.bots`)
 //! 4. `workflow_runs` (`core.workflows`)
-//! 5. `project_progress` (`core.projects`)
-//! 6. `recent_meetings` (`core.meetings`)
-//! 7. `pinned_memories` (`core.memory`)
-//! 8. `team_usage` (`core.usage` — strict Owner/Admin RBAC lock)
+//! 5. `recent_meetings` (`core.meetings`)
+//! 6. `pinned_memories` (`core.memory`)
+//! 7. `team_usage` (`core.usage` — strict Owner/Admin RBAC lock)
 
 use std::collections::HashMap;
 
@@ -17,8 +16,7 @@ use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use fdbase_proto::dto::canvases::{CanvasWidget, ResolvedWidget, ResolvedWidgetStatus, WidgetSize};
 use fdbase_proto::dto::gateway::UsageSummary;
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_PROJECTS,
-    CORE_PLUGIN_WORKFLOWS,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_WORKFLOWS,
 };
 use fdbase_proto::{AppError, Principal, SpaceId};
 use serde_json::{Value, json};
@@ -26,7 +24,7 @@ use serde_json::{Value, json};
 use super::CanvasService;
 use super::plugin_formatters::{
     MAX_CALENDAR_SCHEDULE_ITEMS, build_calendar_markers, build_calendar_schedule_items,
-    build_project_progress_payload, truncate_chars,
+    truncate_chars,
 };
 use super::validation::{CORE_PLUGIN_MEMORY, CORE_PLUGIN_USAGE};
 
@@ -44,7 +42,6 @@ pub(super) fn is_core_plugin_widget_route(provider: &str, widget_type: &str) -> 
                 "bot_triggers" | "bot_team_tasks"
             )
             | (CORE_PLUGIN_WORKFLOWS | "builtin", "workflow_runs")
-            | (CORE_PLUGIN_PROJECTS | "builtin", "project_progress")
             | (CORE_PLUGIN_MEETINGS | "builtin", "recent_meetings")
             | (CORE_PLUGIN_MEMORY | "builtin", "pinned_memories")
             | (CORE_PLUGIN_USAGE | "builtin", "team_usage")
@@ -52,7 +49,7 @@ pub(super) fn is_core_plugin_widget_route(provider: &str, widget_type: &str) -> 
 }
 
 impl CanvasService {
-    /// Dispatches one of the 8 Core Plugin widgets to its live data resolver.
+    /// Dispatches one of the 7 Core Plugin widgets to its live data resolver.
     pub(super) async fn resolve_core_plugin_widget(
         &self,
         principal: &Principal,
@@ -71,10 +68,6 @@ impl CanvasService {
             }
             "workflow_runs" => {
                 self.resolve_workflow_runs(principal, space_id, widget)
-                    .await
-            }
-            "project_progress" => {
-                self.resolve_project_progress(principal, space_id, widget)
                     .await
             }
             "recent_meetings" => {
@@ -351,38 +344,6 @@ impl CanvasService {
         ))
     }
 
-    async fn resolve_project_progress(
-        &self,
-        principal: &Principal,
-        space_id: SpaceId,
-        widget: &CanvasWidget,
-    ) -> Result<ResolvedWidget, AppError> {
-        if let Some(unavail) = self
-            .ensure_core_plugin_enabled(principal, space_id, CORE_PLUGIN_PROJECTS, widget)
-            .await?
-        {
-            return Ok(unavail);
-        }
-
-        let limit = widget_limit(&widget.config, 6);
-        let projects = self
-            .projects
-            .list_projects(principal, Some(space_id), None)
-            .await?;
-        let payload = build_project_progress_payload(&projects, space_id, limit);
-
-        Ok(ok_widget(
-            widget,
-            build_project_progress_spec(
-                widget.size,
-                payload.done_tasks,
-                payload.total_tasks,
-                payload.segments,
-                payload.items,
-            ),
-        ))
-    }
-
     async fn resolve_recent_meetings(
         &self,
         principal: &Principal,
@@ -528,16 +489,10 @@ impl CanvasService {
             .await
             .map(|v| v.len())
             .unwrap_or(0);
-        let project_task_count: i64 = self
-            .projects
-            .list_projects(principal, Some(space_id), None)
-            .await
-            .map(|ps| ps.iter().map(|p| p.task_count).sum())
-            .unwrap_or(0);
 
         Ok(ok_widget(
             widget,
-            build_team_usage_spec(&usage, audit_count, conversation_count, project_task_count),
+            build_team_usage_spec(&usage, audit_count, conversation_count),
         ))
     }
 }
@@ -571,37 +526,6 @@ pub(super) fn build_calendar_schedule_spec(
     }
 }
 
-/// Builds the size-adaptive declarative spec for `project_progress`:
-/// - `1x1`: `progress`
-/// - `2x1` / `2x2` (and wider): `split(progress, list)`
-#[must_use]
-pub(super) fn build_project_progress_spec(
-    size: WidgetSize,
-    value: i64,
-    target: i64,
-    segments: Vec<Value>,
-    items: Vec<Value>,
-) -> Value {
-    let progress = json!({
-        "primitive": "progress",
-        "value": value,
-        "target": target,
-        "segments": segments,
-    });
-    match size {
-        WidgetSize::S1x1 => progress,
-        WidgetSize::S2x1 | WidgetSize::S2x2 | WidgetSize::S1x2 | WidgetSize::S4x1 => json!({
-            "primitive": "split",
-            "ratio": "1:1",
-            "left": progress,
-            "right": {
-                "primitive": "list",
-                "items": items,
-            },
-        }),
-    }
-}
-
 /// Builds the locked response for non-admin callers attempting to view `team_usage`.
 #[must_use]
 pub(super) fn locked_team_usage_widget(widget: &CanvasWidget) -> ResolvedWidget {
@@ -622,7 +546,6 @@ pub(super) fn build_team_usage_spec(
     usage: &UsageSummary,
     audit_count: usize,
     conversation_count: usize,
-    project_task_count: i64,
 ) -> Value {
     let total_tokens = usage.prompt_tokens + usage.completion_tokens;
     let mut points: Vec<Value> = usage
@@ -640,7 +563,6 @@ pub(super) fn build_team_usage_spec(
         points = vec![
             json!({ "x": "AI 对话", "y": conversation_count }),
             json!({ "x": "审计活动", "y": audit_count }),
-            json!({ "x": "项目任务", "y": project_task_count }),
         ];
     }
 
@@ -682,14 +604,13 @@ fn resolve_team_usage_with_role(
     usage: &UsageSummary,
     audit_count: usize,
     conversation_count: usize,
-    project_task_count: i64,
 ) -> ResolvedWidget {
     if !is_admin {
         return locked_team_usage_widget(widget);
     }
     ok_widget(
         widget,
-        build_team_usage_spec(usage, audit_count, conversation_count, project_task_count),
+        build_team_usage_spec(usage, audit_count, conversation_count),
     )
 }
 
@@ -776,23 +697,6 @@ mod tests {
     }
 
     #[test]
-    fn project_progress_adapts_layout_by_widget_size() {
-        let segments = vec![json!({ "label": "Alpha", "value": 3, "target": 5 })];
-        let items = vec![json!({ "id": "p-1", "title": "Alpha" })];
-
-        let compact =
-            build_project_progress_spec(WidgetSize::S1x1, 3, 5, segments.clone(), items.clone());
-        assert_eq!(compact["primitive"], json!("progress"));
-        assert_eq!(compact["value"], json!(3));
-        assert_eq!(compact["target"], json!(5));
-
-        let wide = build_project_progress_spec(WidgetSize::S2x1, 3, 5, segments, items);
-        assert_eq!(wide["primitive"], json!("split"));
-        assert_eq!(wide["left"]["primitive"], json!("progress"));
-        assert_eq!(wide["right"]["primitive"], json!("list"));
-    }
-
-    #[test]
     fn team_usage_locks_non_admins_and_returns_tabs_for_admins() {
         let widget = sample_widget(CORE_PLUGIN_USAGE, "team_usage", WidgetSize::S2x1);
         let usage = UsageSummary {
@@ -809,12 +713,12 @@ mod tests {
             by_provider: Vec::new(),
         };
 
-        let locked = resolve_team_usage_with_role(false, &widget, &usage, 18, 9, 25);
+        let locked = resolve_team_usage_with_role(false, &widget, &usage, 18, 9);
         assert_eq!(locked.status, ResolvedWidgetStatus::Locked);
         assert_eq!(locked.reason.as_deref(), Some("仅管理员可查看团队用量"));
         assert!(locked.spec.is_none());
 
-        let allowed = resolve_team_usage_with_role(true, &widget, &usage, 18, 9, 25);
+        let allowed = resolve_team_usage_with_role(true, &widget, &usage, 18, 9);
         assert_eq!(allowed.status, ResolvedWidgetStatus::Ok);
         let spec = allowed.spec.as_ref();
         assert_eq!(spec.and_then(|s| s.get("primitive")), Some(&json!("tabs")));

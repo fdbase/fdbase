@@ -106,40 +106,8 @@ pub async fn delete_space(
     let services = state.require_services()?;
     services.core.spaces.delete_space(&principal, id).await?;
     services
-        .projects
-        .delete_space_projects(principal.org_id, id)
-        .await?;
-    services
-        .collab
-        .delete_space_collab(principal.org_id, id)
-        .await?;
-    services
-        .refinery
-        .delete_space_refinery(principal.org_id, id)
-        .await?;
-    services
-        .gitkb
-        .delete_space_gitkb(principal.org_id, id)
-        .await?;
-    services
         .workflows
         .delete_space_workflows(principal.org_id, id)
-        .await?;
-    services
-        .ontology
-        .delete_space_ontology(principal.org_id, id)
-        .await?;
-    services
-        .connectors
-        .delete_space_connectors(principal.org_id, id)
-        .await?;
-    services
-        .channels
-        .delete_space_channels(principal.org_id, id)
-        .await?;
-    services
-        .devstudio
-        .delete_space_devstudio(principal.org_id, id)
         .await?;
     services
         .fitout

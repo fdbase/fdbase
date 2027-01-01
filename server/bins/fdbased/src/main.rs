@@ -15,27 +15,14 @@ use fdbase_core::CoreServices;
 use fdbase_ext::ModuleRegistry;
 use fdbase_mod_bots::{BotsModule, BotsService};
 use fdbase_mod_calendar::{CalendarModule, CalendarService};
-use fdbase_mod_channels::{ChannelsModule, ChannelsService};
 use fdbase_mod_chat::{ChatModule, ChatService};
-use fdbase_mod_collab::{CollabModule, CollabService};
-use fdbase_mod_connectors::{ConnectorsModule, ConnectorsService};
-use fdbase_mod_devstudio::{DevStudioModule, DevStudioService};
-use fdbase_mod_gitkb::{GitKbConfig, GitKbModule, GitKbService};
 use fdbase_mod_kb::{KbModule, KbService};
 use fdbase_mod_meetings::{MeetingsModule, MeetingsService};
-use fdbase_mod_ontology::{OntologyModule, OntologyService};
-use fdbase_mod_projects::{ProjectsModule, ProjectsService};
-use fdbase_mod_refinery::{
-    REFINERY_JOB_TYPE, REFINERY_QUEUE_NAME, RefineryModule, RefineryService,
-};
 use fdbase_mod_tables::{TablesModule, TablesService};
 use fdbase_mod_workflows::{WorkflowService, WorkflowsModule};
 use fdbase_platform::PlatformConfig;
 use fdbase_platform::blob::{BlobStore, BlobStoreConfig};
 use fdbase_platform::db::{DbPool, check_min_compatible_version};
-use fdbase_platform::jobs::{
-    BackoffPolicy, CancellationToken as JobCancellationToken, ClaimConfig, JobQueue, JobWorkerLoop,
-};
 use fdbase_platform::vault::{MASTER_KEY_FILENAME, MasterVault};
 use fdbase_proto::{AppError, VersionInfo};
 use fdbase_server::{AppState, BotTriggerSchedulerConfig, spawn_bot_trigger_scheduler};
@@ -139,13 +126,11 @@ fn default_health_url() -> String {
 }
 
 pub(crate) struct BackgroundWorkers {
-    pub refinery_worker: tokio::task::JoinHandle<()>,
     pub bot_trigger_scheduler: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl BackgroundWorkers {
     pub(crate) async fn join(self) {
-        let _ = self.refinery_worker.await;
         if let Some(scheduler) = self.bot_trigger_scheduler {
             let _ = scheduler.await;
         }
@@ -200,37 +185,7 @@ pub(crate) async fn bootstrap_server_state(
     let tables = Arc::new(TablesService::new(db.clone()));
     let calendar = Arc::new(CalendarService::new(db.clone()));
     let meetings = Arc::new(MeetingsService::new(db.clone(), blobs.clone()));
-    let projects = Arc::new(ProjectsService::new(db.clone()));
-    let collab = Arc::new(CollabService::new(db.clone()));
-    let refinery_jobs = JobQueue::new(db.clone());
-    let refinery = Arc::new(RefineryService::new(
-        db.clone(),
-        blobs.clone(),
-        refinery_jobs.clone(),
-    ));
-
-    let allow_loopback_http = local_mode
-        || env::var("FDBASE_GITKB_ALLOW_LOOPBACK_HTTP")
-            .ok()
-            .is_some_and(|v| {
-                let trimmed = v.trim();
-                trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-            });
-    let gitkb_config = GitKbConfig {
-        allow_loopback_http,
-        ..GitKbConfig::default()
-    };
-    let gitkb = Arc::new(GitKbService::new(
-        db.clone(),
-        core.secrets.clone(),
-        config.data_dir.clone(),
-        gitkb_config,
-    ));
     let workflows = Arc::new(WorkflowService::new(db.clone(), core.secrets.clone()));
-    let ontology = Arc::new(OntologyService::new(db.clone()));
-    let connectors = Arc::new(ConnectorsService::new(db.clone()));
-    let channels = Arc::new(ChannelsService::new(db.clone(), core.secrets.clone()));
-    let devstudio = Arc::new(DevStudioService::new(db.clone()));
     let bots = Arc::new(BotsService::new(db.clone()));
 
     let mut updater = UpdaterService::new(app_version)?.with_db(db);
@@ -257,63 +212,14 @@ pub(crate) async fn bootstrap_server_state(
     registry.register(Box::new(TablesModule::new()))?;
     registry.register(Box::new(CalendarModule::new()))?;
     registry.register(Box::new(MeetingsModule::new()))?;
-    registry.register(Box::new(ProjectsModule::new()))?;
-    registry.register(Box::new(CollabModule::new()))?;
-    registry.register(Box::new(RefineryModule::new()))?;
-    registry.register(Box::new(GitKbModule::new()))?;
     registry.register(Box::new(WorkflowsModule::new()))?;
-    registry.register(Box::new(OntologyModule::new()))?;
-    registry.register(Box::new(ConnectorsModule::new()))?;
-    registry.register(Box::new(ChannelsModule::new()))?;
-    registry.register(Box::new(DevStudioModule::new()))?;
     registry.register(Box::new(BotsModule::new()))?;
     let modules = Arc::new(registry);
 
-    let worker_cancel = JobCancellationToken::new();
-    let worker_cancel_bridge = worker_cancel.clone();
-    let shutdown_bridge = shutdown.clone();
-    tokio::spawn(async move {
-        shutdown_bridge.cancelled().await;
-        worker_cancel_bridge.cancel();
-    });
-
-    let refinery_worker_cancel = worker_cancel.clone();
-    let worker_refinery = Arc::clone(&refinery);
-    let refinery_worker = tokio::spawn(async move {
-        let worker_loop = JobWorkerLoop::new(
-            refinery_jobs,
-            ClaimConfig::new(
-                format!("fdbased-refinery-{}", Uuid::new_v4().simple()),
-                REFINERY_QUEUE_NAME,
-                Duration::from_secs(60),
-            ),
-            BackoffPolicy::default(),
-        )
-        .with_poll_interval(Duration::from_millis(500));
-        let res = worker_loop
-            .run_until_cancelled(refinery_worker_cancel, move |job| {
-                let svc = Arc::clone(&worker_refinery);
-                async move {
-                    if job.job_type != REFINERY_JOB_TYPE {
-                        return Ok(None);
-                    }
-                    svc.process_job_payload(&job.payload_json)
-                        .await
-                        .map(Some)
-                        .map_err(|err| err.to_string())
-                }
-            })
-            .await;
-        if let Err(err) = res {
-            tracing::warn!(error = %err, "refinery background worker exited with error");
-        }
-    });
-
     let scheduler_shutdown = shutdown.clone();
     let state = AppState::new(
-        config, core, chat, kb, tables, calendar, meetings, projects, collab, refinery, gitkb,
-        workflows, ontology, connectors, channels, devstudio, bots, updater, modules, blobs,
-        shutdown,
+        config, core, chat, kb, tables, calendar, meetings, workflows, bots, updater, modules,
+        blobs, shutdown,
     )
     .with_local_bootstrap_token(local_bootstrap_token);
 
@@ -328,7 +234,6 @@ pub(crate) async fn bootstrap_server_state(
     Ok((
         state,
         BackgroundWorkers {
-            refinery_worker,
             bot_trigger_scheduler,
         },
     ))

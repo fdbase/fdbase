@@ -3,7 +3,6 @@
 mod checks_fitout;
 mod checks_host;
 mod checks_manifest;
-mod checks_ontology;
 mod checks_openapi;
 mod checks_wire;
 mod report;
@@ -20,7 +19,7 @@ use crate::report::ConformanceReport;
 #[command(
     name = "fdbase-conformance",
     version,
-    about = "FDBase protocol, manifest, fitout, OpenAPI, ontology, and Wire v2 conformance suite"
+    about = "FDBase protocol, manifest, fitout, OpenAPI, and Wire v2 conformance suite"
 )]
 struct Cli {
     /// Emit structured JSON output instead of human-readable text.
@@ -60,12 +59,6 @@ enum Commands {
         #[arg(long)]
         path: PathBuf,
     },
-    /// Validate an ontology schema JSON file (api_names, references, OSP/PSP policies).
-    Ontology {
-        /// Path to the ontology JSON file.
-        #[arg(long)]
-        path: PathBuf,
-    },
     /// Spawn a Wire v2 sidecar binary and verify handshake, health probe, and clean exit.
     Wire {
         /// Path to the sidecar executable binary.
@@ -86,7 +79,6 @@ async fn main() -> ExitCode {
         Commands::Manifest { path } => checks_manifest::run_manifest_checks(&path),
         Commands::Fitout { path } => checks_fitout::run_fitout_checks(&path),
         Commands::Openapi { path } => checks_openapi::run_openapi_checks(&path),
-        Commands::Ontology { path } => checks_ontology::run_ontology_checks(&path),
         Commands::Wire { bin, timeout_sec } => {
             checks_wire::run_wire_checks(&bin, timeout_sec).await
         }

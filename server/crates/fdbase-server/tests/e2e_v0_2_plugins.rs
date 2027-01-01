@@ -19,11 +19,9 @@ use fdbase_proto::dto::kb::{
     CreateDocumentRequest, DocumentDetail, DocumentSummary, KbSearchHit, UpdateDocumentRequest,
 };
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
-    CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
-    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_MEMORY_DREAMER, CORE_PLUGIN_ONTOLOGY,
-    CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS,
-    CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHAT, CORE_PLUGIN_MEETINGS,
+    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE, PluginListResponse,
+    PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary, UpsertSpaceMemberRequest};
 use fdbase_proto::dto::tables::{
@@ -97,25 +95,15 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
     };
     let tenant = seed_isolated_org_and_login(&app, &db, "t06-bare").await?;
 
-    // Disable all 16 core plugins at the organization level.
+    // Disable all 7 core plugins at the organization level.
     for plugin_id in [
         CORE_PLUGIN_CHAT,
-        CORE_PLUGIN_WORKSPACE,
-        CORE_PLUGIN_KB,
-        CORE_PLUGIN_TABLES,
-        CORE_PLUGIN_CALENDAR,
-        CORE_PLUGIN_MEETINGS,
-        CORE_PLUGIN_PROJECTS,
-        CORE_PLUGIN_COLLAB,
-        CORE_PLUGIN_REFINERY,
-        CORE_PLUGIN_GITKB,
-        CORE_PLUGIN_WORKFLOWS,
-        CORE_PLUGIN_ONTOLOGY,
-        CORE_PLUGIN_CONNECTORS,
-        CORE_PLUGIN_CHANNELS,
-        CORE_PLUGIN_DEVSTUDIO,
         CORE_PLUGIN_BOTS,
-        CORE_PLUGIN_MEMORY_DREAMER,
+        CORE_PLUGIN_WORKSPACE,
+        CORE_PLUGIN_TABLES,
+        CORE_PLUGIN_MEETINGS,
+        CORE_PLUGIN_WORKFLOWS,
+        CORE_PLUGIN_CALENDAR,
     ] {
         let updated: PluginSummary = send_json(
             &app,
@@ -208,7 +196,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(plugins.plugins.len(), 17);
+    assert_eq!(plugins.plugins.len(), 7);
     assert!(plugins.plugins.iter().all(|p| !p.enabled));
 
     let audit_val: Value = send_json::<(), _>(
@@ -400,8 +388,8 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
         search_before.hits
     );
 
-    // 3. Disable core.kb, core.tables, and core.chat at Space A level.
-    for plugin_id in [CORE_PLUGIN_KB, CORE_PLUGIN_TABLES, CORE_PLUGIN_CHAT] {
+    // 3. Disable core.workspace, core.tables, and core.chat at Space A level.
+    for plugin_id in [CORE_PLUGIN_WORKSPACE, CORE_PLUGIN_TABLES, CORE_PLUGIN_CHAT] {
         let disabled: PluginSummary = send_json(
             &app,
             Method::PATCH,
@@ -710,7 +698,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
     );
 
     // 9. Re-enable all 3 plugins and verify 100% lossless data preservation + search/tool recovery.
-    for plugin_id in [CORE_PLUGIN_KB, CORE_PLUGIN_TABLES, CORE_PLUGIN_CHAT] {
+    for plugin_id in [CORE_PLUGIN_WORKSPACE, CORE_PLUGIN_TABLES, CORE_PLUGIN_CHAT] {
         let enabled: PluginSummary = send_json(
             &app,
             Method::PATCH,
@@ -834,14 +822,14 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
     )
     .await?;
 
-    // 1. Disable core.kb in Space A only; Space B must continue working normally.
+    // 1. Disable core.workspace in Space A only; Space B must continue working normally.
     let _: PluginSummary = send_json(
         &app,
         Method::PATCH,
         "/api/v1/plugins",
         Some(&tenant.token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: Some(space_a),
             enabled: Some(false),
         }),
@@ -875,14 +863,14 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
     .await?;
     assert_eq!(doc_b.space_id, space_b.id);
 
-    // 2. Explicitly enable core.kb in Space B, then disable core.kb at Org level -> Org wins.
+    // 2. Explicitly enable core.workspace in Space B, then disable core.workspace at Org level -> Org wins.
     let _: PluginSummary = send_json(
         &app,
         Method::PATCH,
         "/api/v1/plugins",
         Some(&tenant.token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: Some(space_b.id),
             enabled: Some(true),
         }),
@@ -895,7 +883,7 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
         "/api/v1/plugins",
         Some(&tenant.token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: None,
             enabled: Some(false),
         }),
@@ -915,8 +903,8 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
     let kb_b = list_b
         .plugins
         .iter()
-        .find(|p| p.id == CORE_PLUGIN_KB)
-        .expect("core.kb present");
+        .find(|p| p.id == CORE_PLUGIN_WORKSPACE)
+        .expect("core.workspace present");
     assert!(!kb_b.org_enabled);
     assert_eq!(kb_b.space_override, Some(true));
     assert!(
@@ -934,14 +922,14 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
     .await?;
     assert_plugin_disabled(st_b, &body_b, "Space B KB blocked by Org disable");
 
-    // 3. Re-enable Org core.kb, then clear Space A override (enabled: None) -> inherits Org true.
+    // 3. Re-enable Org core.workspace, then clear Space A override (enabled: None) -> inherits Org true.
     let _: PluginSummary = send_json(
         &app,
         Method::PATCH,
         "/api/v1/plugins",
         Some(&tenant.token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: None,
             enabled: Some(true),
         }),
@@ -954,7 +942,7 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
         "/api/v1/plugins",
         Some(&tenant.token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: Some(space_a),
             enabled: None,
         }),
@@ -1000,7 +988,7 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
         "/api/v1/plugins",
         Some(&viewer_token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: None,
             enabled: Some(false),
         }),
@@ -1015,7 +1003,7 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
         "/api/v1/plugins",
         Some(&viewer_token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: Some(space_a),
             enabled: Some(false),
         }),
@@ -1030,7 +1018,7 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
         "/api/v1/plugins",
         Some(&editor_token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: Some(space_a),
             enabled: Some(false),
         }),
@@ -1045,7 +1033,7 @@ async fn org_disable_overrides_space_enable_and_space_toggle_is_isolated()
         "/api/v1/plugins",
         Some(&other_tenant.token),
         Some(&UpdatePluginStateRequest {
-            plugin_id: CORE_PLUGIN_KB.to_string(),
+            plugin_id: CORE_PLUGIN_WORKSPACE.to_string(),
             space_id: Some(space_a),
             enabled: Some(false),
         }),
