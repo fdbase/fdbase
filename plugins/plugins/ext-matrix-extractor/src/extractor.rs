@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 use crate::schema::{
     MatrixFieldSpec, MatrixFieldType, MatrixTableSchema, SchemaValidationError, normalize_term,
@@ -51,6 +52,9 @@ pub enum ExtractorError {
 
     #[error("batch execution error: {0}")]
     Execution(String),
+
+    #[error("batch extraction cancelled")]
+    Cancelled,
 }
 
 /// A single 1-based page of source text within a [`DocumentInput`].
@@ -254,10 +258,23 @@ pub struct BatchExtractResult {
     pub stats: BatchExtractStats,
 }
 
-/// Runs concurrent bounded-semaphore Tokio batch extraction and returns deterministic rows.
+/// Runs concurrent bounded-semaphore extraction on Tokio's blocking thread pool and returns deterministic rows.
+#[cfg(test)]
 pub async fn extract_batch(
     request: BatchExtractRequest,
 ) -> Result<BatchExtractResult, ExtractorError> {
+    extract_batch_cancellable(request, CancellationToken::new()).await
+}
+
+/// Runs concurrent bounded-semaphore extraction on `tokio::task::spawn_blocking` while honoring
+/// `rpc.cancel` via [`CancellationToken`] so Tokio async worker threads and heartbeats are never starved.
+pub async fn extract_batch_cancellable(
+    request: BatchExtractRequest,
+    cancel: CancellationToken,
+) -> Result<BatchExtractResult, ExtractorError> {
+    if cancel.is_cancelled() {
+        return Err(ExtractorError::Cancelled);
+    }
     request.schema.validate()?;
 
     if request.documents.len() > MAX_DOCUMENTS_PER_BATCH {
@@ -332,22 +349,52 @@ pub async fn extract_batch(
     for (index, doc) in request.documents.into_iter().enumerate() {
         let sem = Arc::clone(&semaphore);
         let schema_ref = Arc::clone(&compiled);
+        let task_cancel = cancel.clone();
         join_set.spawn(async move {
-            let _permit = sem
-                .acquire_owned()
-                .await
-                .map_err(|err| ExtractorError::Execution(format!("semaphore closed: {err}")))?;
-            let row = extract_single_document(&schema_ref, &doc, max_snippet_chars);
+            let _permit = tokio::select! {
+                () = task_cancel.cancelled() => return Err(ExtractorError::Cancelled),
+                acquired = sem.acquire_owned() => acquired
+                    .map_err(|err| ExtractorError::Execution(format!("semaphore closed: {err}")))?,
+            };
+            if task_cancel.is_cancelled() {
+                return Err(ExtractorError::Cancelled);
+            }
+            let blocking_cancel = task_cancel.clone();
+            let row = tokio::task::spawn_blocking(move || {
+                if blocking_cancel.is_cancelled() {
+                    return Err(ExtractorError::Cancelled);
+                }
+                Ok(extract_single_document(
+                    &schema_ref,
+                    &doc,
+                    max_snippet_chars,
+                ))
+            })
+            .await
+            .map_err(|err| {
+                ExtractorError::Execution(format!("blocking extraction failed: {err}"))
+            })??;
             Ok((index, row))
         });
     }
 
     let mut ordered_slots: Vec<Option<ExtractedRow>> = vec![None; total_documents];
-    while let Some(joined) = join_set.join_next().await {
-        let (idx, row) = joined
-            .map_err(|err| ExtractorError::Execution(format!("extraction task failed: {err}")))??;
-        if let Some(slot) = ordered_slots.get_mut(idx) {
-            *slot = Some(row);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => {
+                join_set.abort_all();
+                return Err(ExtractorError::Cancelled);
+            }
+            next = join_set.join_next() => {
+                let Some(joined) = next else {
+                    break;
+                };
+                let (idx, row) = joined
+                    .map_err(|err| ExtractorError::Execution(format!("extraction task failed: {err}")))??;
+                if let Some(slot) = ordered_slots.get_mut(idx) {
+                    *slot = Some(row);
+                }
+            }
         }
     }
 

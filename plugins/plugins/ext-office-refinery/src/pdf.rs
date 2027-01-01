@@ -1,10 +1,15 @@
 //! Pure-Rust lightweight PDF parser verifying `%PDF-` magic header, `/Type /Page`
 //! boundaries, and `(...) Tj` / `[...] TJ` text operators with normalized BBox output.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::io::Read;
+
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 
 use crate::docir::{
-    DocFormat, DocIr, DocIrChunk, MAX_ARCHIVE_BYTES, OfficeError, OfficeResult, sha256_hex,
+    DocFormat, DocIr, DocIrChunk, MAX_ARCHIVE_BYTES, MAX_UNCOMPRESSED_BYTES, OfficeError,
+    OfficeResult, sha256_hex,
 };
 
 const DEFAULT_MEDIA_BOX: [f32; 4] = [0.0, 0.0, 612.0, 792.0];
@@ -65,21 +70,18 @@ pub fn parse_pdf(bytes: &[u8]) -> OfficeResult<DocIr> {
     let mut headings = Vec::new();
     let mut chunks = Vec::new();
     let mut inferred_title: Option<String> = None;
+    let mut remaining_decompressed_budget = MAX_UNCOMPRESSED_BYTES;
 
     if !pages.is_empty() {
         for page in &pages {
-            let mut stream_blobs: Vec<&[u8]> = Vec::new();
+            let mut page_runs = Vec::new();
             for content_id in &page.content_refs {
                 if let Some(obj_body) = obj_map.get(content_id)
-                    && let Some(stream) = extract_uncompressed_stream(obj_body)
+                    && let Some(stream) =
+                        extract_pdf_stream(obj_body, &mut remaining_decompressed_budget, true)?
                 {
-                    stream_blobs.push(stream);
+                    page_runs.extend(parse_content_stream(&stream));
                 }
-            }
-
-            let mut page_runs = Vec::new();
-            for stream in stream_blobs {
-                page_runs.extend(parse_content_stream(stream));
             }
             emit_page_chunks(
                 page.page_no,
@@ -92,11 +94,19 @@ pub fn parse_pdf(bytes: &[u8]) -> OfficeResult<DocIr> {
         }
     } else {
         // Fallback for minimal PDFs without explicit `/Type /Page` dictionaries:
-        // scan uncompressed streams in object order as page 1.
+        // scan content streams in object order as page 1.
         let mut runs = Vec::new();
+        let mut unsupported_filter_err: Option<OfficeError> = None;
         for obj in &objects {
-            if let Some(stream) = extract_uncompressed_stream(&obj.body) {
-                runs.extend(parse_content_stream(stream));
+            match extract_pdf_stream(&obj.body, &mut remaining_decompressed_budget, false) {
+                Ok(Some(stream)) => runs.extend(parse_content_stream(&stream)),
+                Ok(None) => {}
+                Err(err @ OfficeError::ArchiveTooLarge { .. }) => return Err(err),
+                Err(err) => {
+                    if unsupported_filter_err.is_none() {
+                        unsupported_filter_err = Some(err);
+                    }
+                }
             }
         }
         emit_page_chunks(
@@ -107,6 +117,11 @@ pub fn parse_pdf(bytes: &[u8]) -> OfficeResult<DocIr> {
             &mut chunks,
             &mut inferred_title,
         );
+        if chunks.is_empty()
+            && let Some(err) = unsupported_filter_err
+        {
+            return Err(err);
+        }
     }
 
     let page_count = u32::try_from(pages.len().max(1)).unwrap_or(1);
@@ -401,16 +416,28 @@ fn extract_info_title(objects: &[PdfObject]) -> Option<String> {
     None
 }
 
-fn extract_uncompressed_stream(obj_body: &[u8]) -> Option<&[u8]> {
-    let stream_pos = find_subslice(obj_body, b"stream")?;
+const UNSUPPORTED_STREAM_FILTERS: &[&[u8]] = &[
+    b"/LZWDecode",
+    b"/ASCII85Decode",
+    b"/ASCIIHexDecode",
+    b"/RunLengthDecode",
+    b"/CCITTFaxDecode",
+    b"/JBIG2Decode",
+    b"/DCTDecode",
+    b"/JPXDecode",
+    b"/Crypt",
+];
+
+fn extract_pdf_stream<'a>(
+    obj_body: &'a [u8],
+    remaining_budget: &mut u64,
+    strict_content_stream: bool,
+) -> OfficeResult<Option<Cow<'a, [u8]>>> {
+    let Some(stream_pos) = find_subslice(obj_body, b"stream") else {
+        return Ok(None);
+    };
     let header = &obj_body[..stream_pos];
-    // Skip compressed streams we cannot inflate without a decompressor.
-    if find_subslice(header, b"/FlateDecode").is_some()
-        || find_subslice(header, b"/DCTDecode").is_some()
-        || find_subslice(header, b"/LZWDecode").is_some()
-    {
-        return None;
-    }
+
     let mut start = stream_pos + b"stream".len();
     if obj_body.get(start) == Some(&b'\r') {
         start += 1;
@@ -418,9 +445,81 @@ fn extract_uncompressed_stream(obj_body: &[u8]) -> Option<&[u8]> {
     if obj_body.get(start) == Some(&b'\n') {
         start += 1;
     }
-    let rest = obj_body.get(start..)?;
-    let end_rel = find_subslice(rest, b"endstream")?;
-    Some(&rest[..end_rel])
+    let Some(rest) = obj_body.get(start..) else {
+        return Ok(None);
+    };
+    let Some(end_rel) = find_subslice(rest, b"endstream") else {
+        return Ok(None);
+    };
+    let mut raw_stream = &rest[..end_rel];
+    // Trim a single trailing EOL before `endstream` per PDF 1.7 §7.3.8.1.
+    if let Some(stripped) = raw_stream.strip_suffix(b"\r\n") {
+        raw_stream = stripped;
+    } else if let Some(stripped) = raw_stream.strip_suffix(b"\n") {
+        raw_stream = stripped;
+    }
+
+    for &filter in UNSUPPORTED_STREAM_FILTERS {
+        if find_subslice(header, filter).is_some() {
+            // In non-page fallback scan, skip image XObjects cleanly.
+            if !strict_content_stream && find_subslice(header, b"/Subtype /Image").is_some() {
+                return Ok(None);
+            }
+            return Err(OfficeError::InvalidFormat(format!(
+                "PDF stream uses unsupported compression filter {}",
+                String::from_utf8_lossy(filter)
+            )));
+        }
+    }
+
+    if find_subslice(header, b"/FlateDecode").is_some() {
+        let inflated = inflate_flate_stream_bounded(raw_stream, remaining_budget)?;
+        return Ok(Some(Cow::Owned(inflated)));
+    }
+
+    if find_subslice(header, b"/Filter").is_some() {
+        return Err(OfficeError::InvalidFormat(
+            "PDF stream uses an unrecognized /Filter compression method".to_string(),
+        ));
+    }
+
+    Ok(Some(Cow::Borrowed(raw_stream)))
+}
+
+fn inflate_flate_stream_bounded(raw: &[u8], remaining_budget: &mut u64) -> OfficeResult<Vec<u8>> {
+    let limit = *remaining_budget;
+    let try_zlib = read_bounded_decoder(ZlibDecoder::new(raw), limit);
+    let out = match try_zlib {
+        Ok(bytes) => bytes,
+        Err(err @ OfficeError::ArchiveTooLarge { .. }) => return Err(err),
+        Err(zlib_err) => {
+            // Some producers emit raw RFC 1951 deflate streams without zlib wrapper.
+            match read_bounded_decoder(DeflateDecoder::new(raw), limit) {
+                Ok(bytes) => bytes,
+                Err(err @ OfficeError::ArchiveTooLarge { .. }) => return Err(err),
+                Err(_) => return Err(zlib_err),
+            }
+        }
+    };
+    *remaining_budget = remaining_budget.saturating_sub(out.len() as u64);
+    Ok(out)
+}
+
+fn read_bounded_decoder<R: Read>(decoder: R, max_bytes: u64) -> OfficeResult<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut limited = decoder.take(max_bytes.saturating_add(1));
+    limited.read_to_end(&mut out).map_err(|err| {
+        OfficeError::InvalidFormat(format!(
+            "failed to decompress /FlateDecode PDF stream: {err}"
+        ))
+    })?;
+    if out.len() as u64 > max_bytes {
+        return Err(OfficeError::ArchiveTooLarge {
+            actual: out.len(),
+            max: usize::try_from(MAX_UNCOMPRESSED_BYTES).unwrap_or(usize::MAX),
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone)]
@@ -961,6 +1060,147 @@ pub(crate) mod tests {
         // Valid magic header but no PDF objects at all.
         let res = parse_pdf(b"%PDF-1.7\njust plain text disguised as pdf");
         assert!(matches!(res, Err(OfficeError::InvalidFormat(_))));
+    }
+
+    /// Builds a valid PDF 1.4 document whose content streams are compressed with `/FlateDecode`.
+    pub(crate) fn build_flate_pdf(
+        title: &str,
+        pages_streams: &[&str],
+    ) -> Result<Vec<u8>, std::io::Error> {
+        use std::io::Write;
+
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+
+        let mut encoded_streams: Vec<Vec<u8>> = Vec::with_capacity(pages_streams.len());
+        for stream in pages_streams {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(stream.as_bytes())?;
+            encoded_streams.push(enc.finish()?);
+        }
+        Ok(build_filtered_pdf(title, "/FlateDecode", &encoded_streams))
+    }
+
+    fn build_filtered_pdf(title: &str, filter: &str, raw_streams: &[Vec<u8>]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"%PDF-1.4\n");
+
+        let mut offsets: Vec<usize> = Vec::new();
+        let page_count = raw_streams.len();
+        let kids: Vec<String> = (0..page_count)
+            .map(|i| format!("{} 0 R", 5 + i * 2))
+            .collect();
+
+        offsets.push(buf.len());
+        buf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets.push(buf.len());
+        buf.extend_from_slice(
+            format!(
+                "2 0 obj\n<< /Type /Pages /Kids [{}] /Count {} >>\nendobj\n",
+                kids.join(" "),
+                page_count
+            )
+            .as_bytes(),
+        );
+        offsets.push(buf.len());
+        buf.extend_from_slice(
+            b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        );
+        offsets.push(buf.len());
+        buf.extend_from_slice(format!("4 0 obj\n<< /Title ({title}) >>\nendobj\n").as_bytes());
+
+        for (i, stream_bytes) in raw_streams.iter().enumerate() {
+            let page_obj = 5 + i * 2;
+            let content_obj = 6 + i * 2;
+            offsets.push(buf.len());
+            buf.extend_from_slice(
+                format!(
+                    "{page_obj} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj} 0 R >>\nendobj\n"
+                )
+                .as_bytes(),
+            );
+            offsets.push(buf.len());
+            buf.extend_from_slice(
+                format!(
+                    "{content_obj} 0 obj\n<< /Filter {filter} /Length {} >>\nstream\n",
+                    stream_bytes.len()
+                )
+                .as_bytes(),
+            );
+            buf.extend_from_slice(stream_bytes);
+            buf.extend_from_slice(b"\nendstream\nendobj\n");
+        }
+
+        let xref_offset = buf.len();
+        buf.extend_from_slice(format!("xref\n0 {}\n", offsets.len() + 1).as_bytes());
+        buf.extend_from_slice(b"0000000000 65535 f \n");
+        for off in &offsets {
+            buf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        buf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R /Info 4 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                offsets.len() + 1
+            )
+            .as_bytes(),
+        );
+        buf
+    }
+
+    #[test]
+    fn pdf_decompresses_flate_decode_streams_and_extracts_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let p1 = "BT /F1 18 Tf 72 720 Td (Compressed Report) Tj /F1 12 Tf 0 -24 Td (Revenue grew 42% YoY.) Tj ET";
+        let pdf_bytes = build_flate_pdf("Compressed Report", &[p1])?;
+        let ir = parse_pdf(&pdf_bytes)?;
+        assert_eq!(ir.format, DocFormat::Pdf);
+        assert_eq!(ir.title, "Compressed Report");
+        assert_eq!(ir.headings, vec!["Compressed Report"]);
+        assert_eq!(ir.chunks.len(), 2);
+        assert_eq!(ir.chunks[0].text, "Compressed Report");
+        assert_eq!(ir.chunks[1].text, "Revenue grew 42% YoY.");
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_rejects_corrupt_flate_decode_and_unsupported_filters_explicitly() {
+        let corrupt_flate =
+            build_filtered_pdf("Corrupt", "/FlateDecode", &[b"not-valid-zlib".to_vec()]);
+        let err = parse_pdf(&corrupt_flate);
+        assert!(
+            matches!(err, Err(OfficeError::InvalidFormat(_))),
+            "expected corrupt FlateDecode stream to return InvalidFormat, got {err:?}"
+        );
+
+        let lzw_pdf = build_filtered_pdf("Legacy LZW", "/LZWDecode", &[vec![0x80, 0x0b, 0x60]]);
+        let lzw_err = parse_pdf(&lzw_pdf);
+        assert!(
+            matches!(lzw_err, Err(OfficeError::InvalidFormat(_))),
+            "expected unsupported LZWDecode filter to return InvalidFormat, got {lzw_err:?}"
+        );
+    }
+
+    #[test]
+    fn pdf_rejects_flate_decode_decompression_bomb() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        let chunk = vec![b' '; 1024 * 1024];
+        for _ in 0..66 {
+            enc.write_all(&chunk)?;
+        }
+        let bomb_stream = enc.finish()?;
+        let bomb_pdf = build_filtered_pdf("Bomb", "/FlateDecode", &[bomb_stream]);
+
+        let err = parse_pdf(&bomb_pdf);
+        assert!(
+            matches!(err, Err(OfficeError::ArchiveTooLarge { .. })),
+            "expected FlateDecode bomb to be rejected with ArchiveTooLarge, got {err:?}"
+        );
+        Ok(())
     }
 
     #[test]

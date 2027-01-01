@@ -15,10 +15,13 @@ use fdbase_plugin_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
-use crate::extractor::{BatchExtractRequest, ExtractedRow, MAX_BATCH_BYTES, extract_batch};
+use crate::extractor::{
+    BatchExtractRequest, ExtractedRow, ExtractorError, MAX_BATCH_BYTES, extract_batch_cancellable,
+};
 use crate::schema::{MatrixTableSchema, is_valid_table_name};
 
 const EMBEDDED_MANIFEST_JSON: &str = include_str!("../fdbase-extension.json");
@@ -210,6 +213,7 @@ fn tool_descriptor_by_name(
 
 async fn handle_extract_batch_tool(
     params: WireToolInvokeParams,
+    cancel: CancellationToken,
 ) -> Result<WireToolResultParams, SdkError> {
     let request: BatchExtractRequest = match serde_json::from_value(params.arguments) {
         Ok(req) => req,
@@ -223,7 +227,7 @@ async fn handle_extract_batch_tool(
         }
     };
 
-    match extract_batch(request).await {
+    match extract_batch_cancellable(request, cancel).await {
         Ok(result) => {
             let summary = format!(
                 "extracted {} row(s) into '{}' ({} complete, {} incomplete, {} cells, {} missing required)",
@@ -244,6 +248,7 @@ async fn handle_extract_batch_tool(
                 result_json,
             })
         }
+        Err(ExtractorError::Cancelled) => Err(SdkError::Cancelled),
         Err(err) => Ok(WireToolResultParams {
             tool_name: Some(params.tool_name),
             ok: false,
@@ -345,6 +350,7 @@ async fn handle_commit_rows_tool(
 async fn handle_http_request(
     req: WireHttpInvokeParams,
     version: &str,
+    cancel: CancellationToken,
 ) -> Result<WireHttpInvokeResult, SdkError> {
     let mut headers = HashMap::new();
     headers.insert("content-type".to_string(), "application/json".to_string());
@@ -393,7 +399,7 @@ async fn handle_http_request(
                     });
                 }
             };
-            match extract_batch(payload).await {
+            match extract_batch_cancellable(payload, cancel).await {
                 Ok(result) => {
                     let body = serde_json::to_string(&result).map_err(|err| {
                         SdkError::Protocol(format!("serialize HTTP extract response: {err}"))
@@ -404,6 +410,7 @@ async fn handle_http_request(
                         body,
                     })
                 }
+                Err(ExtractorError::Cancelled) => Err(SdkError::Cancelled),
                 Err(err) => Ok(WireHttpInvokeResult {
                     status: 400,
                     headers,
@@ -457,12 +464,7 @@ fn build_wire_client(
         .tool(
             extract_desc,
             Arc::new(|params, cancel| {
-                Box::pin(async move {
-                    tokio::select! {
-                        () = cancel.cancelled() => Err(SdkError::Cancelled),
-                        res = handle_extract_batch_tool(params) => res,
-                    }
-                })
+                Box::pin(async move { handle_extract_batch_tool(params, cancel).await })
             }),
         )
         .tool(
@@ -490,12 +492,7 @@ fn build_wire_client(
         )
         .on_http(Arc::new(move |req, cancel| {
             let ver = http_version.clone();
-            Box::pin(async move {
-                tokio::select! {
-                    () = cancel.cancelled() => Err(SdkError::Cancelled),
-                    res = handle_http_request(req, &ver) => res,
-                }
-            })
+            Box::pin(async move { handle_http_request(req, &ver, cancel).await })
         }))
         .on_health(Arc::new(move || {
             let ver = health_version.clone();
@@ -642,25 +639,28 @@ mod tests {
         assert_eq!(val_res.result_json["valid"], json!(true));
 
         // 2. Extract batch tool
-        let extract_res = handle_extract_batch_tool(WireToolInvokeParams {
-            tool_name: TOOL_EXTRACT_BATCH.to_string(),
-            space_id: "space-1".to_string(),
-            arguments: json!({
-                "schema": schema_json,
-                "documents": [
-                    {
-                        "doc_id": "c-1",
-                        "source_uri": "file:///contracts/c-1.md",
-                        "content": "合同编号：HT-2026-01\n合同金额：CNY 52,000.00\n签订日期：2026-03-01\n"
-                    },
-                    {
-                        "doc_id": "c-2",
-                        "source_uri": "file:///contracts/c-2.md",
-                        "content": "Contract No.: SC-2026-02\nTotal Amount: USD 18,900.00\n"
-                    }
-                ]
-            }),
-        })
+        let extract_res = handle_extract_batch_tool(
+            WireToolInvokeParams {
+                tool_name: TOOL_EXTRACT_BATCH.to_string(),
+                space_id: "space-1".to_string(),
+                arguments: json!({
+                    "schema": schema_json,
+                    "documents": [
+                        {
+                            "doc_id": "c-1",
+                            "source_uri": "file:///contracts/c-1.md",
+                            "content": "合同编号：HT-2026-01\n合同金额：CNY 52,000.00\n签订日期：2026-03-01\n"
+                        },
+                        {
+                            "doc_id": "c-2",
+                            "source_uri": "file:///contracts/c-2.md",
+                            "content": "Contract No.: SC-2026-02\nTotal Amount: USD 18,900.00\n"
+                        }
+                    ]
+                }),
+            },
+            CancellationToken::new(),
+        )
         .await?;
         assert!(extract_res.ok);
         assert_eq!(
@@ -743,6 +743,7 @@ mod tests {
                 body: None,
             },
             "0.1.0",
+            CancellationToken::new(),
         )
         .await?;
         assert_eq!(health.status, 200);
@@ -786,6 +787,7 @@ mod tests {
                 body: Some(body),
             },
             "0.1.0",
+            CancellationToken::new(),
         )
         .await?;
         assert_eq!(extract_resp.status, 200);
@@ -809,10 +811,42 @@ mod tests {
                 body: None,
             },
             "0.1.0",
+            CancellationToken::new(),
         )
         .await?;
         assert_eq!(method_not_allowed.status, 405);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn extract_batch_tool_honors_rpc_cancellation_token()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+
+        let err = handle_extract_batch_tool(
+            WireToolInvokeParams {
+                tool_name: TOOL_EXTRACT_BATCH.to_string(),
+                space_id: "space-1".to_string(),
+                arguments: json!({
+                    "schema": {
+                        "table_name": "invoices",
+                        "fields": [{ "key": "id", "label": "Invoice ID", "field_type": "text", "required": true }]
+                    },
+                    "documents": [{
+                        "doc_id": "d-1",
+                        "source_uri": "file:///d-1.txt",
+                        "content": "Invoice ID: INV-01"
+                    }]
+                }),
+            },
+            cancel,
+        )
+        .await
+        .err()
+        .ok_or("expected cancelled error")?;
+        assert!(matches!(err, SdkError::Cancelled));
         Ok(())
     }
 

@@ -499,3 +499,131 @@ async fn wire_client_full_e2e_protocol_flow() {
         "unexpected client error: {client_res:?}"
     );
 }
+
+#[tokio::test]
+async fn wire_client_reports_oversized_outbound_response_and_resets_reconnect_backoff() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shutdown = CancellationToken::new();
+
+    // Server accepts 3 connections:
+    // Conn 1: closes before handshake ack (simulates transient failure; backoff grows)
+    // Conn 2: completes handshake, triggers an oversized tool response -> expects explicit JSON-RPC error frame, then closes (established -> backoff resets!)
+    // Conn 3: completes handshake promptly and signals test completion.
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        // Conn 1: drop immediately before handshake ack.
+        let (stream1, _) = listener.accept().await.unwrap();
+        let ws1 = tokio_tungstenite::accept_async(stream1).await.unwrap();
+        drop(ws1);
+
+        // Conn 2: complete handshake, invoke oversized tool, assert error response (never silently dropped!).
+        let (stream2, _) = listener.accept().await.unwrap();
+        let ws2 = tokio_tungstenite::accept_async(stream2).await.unwrap();
+        let (mut sink2, mut source2) = ws2.split();
+        if let Some(Ok(Message::Text(reg_txt))) = source2.next().await {
+            let reg: WireFrame = serde_json::from_str(reg_txt.as_str()).unwrap();
+            let ack = WireFrame::ok_result(reg.id, json!({"ok": true}));
+            sink2
+                .send(Message::Text(serde_json::to_string(&ack).unwrap().into()))
+                .await
+                .unwrap();
+        }
+        let big_req = WireFrame::request(
+            "big-1",
+            "tool.invoke",
+            json!({"tool_name": "big_blob", "space_id": "sp-1", "arguments": {}}),
+        );
+        sink2
+            .send(Message::Text(
+                serde_json::to_string(&big_req).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+        let resp_msg = tokio::time::timeout(Duration::from_secs(3), source2.next())
+            .await
+            .expect("host must receive explicit frame-too-large error instead of hanging")
+            .unwrap()
+            .unwrap();
+        let Message::Text(resp_txt) = resp_msg else {
+            panic!("expected text frame");
+        };
+        let resp_frame: WireFrame = serde_json::from_str(resp_txt.as_str()).unwrap();
+        assert_eq!(resp_frame.id, Some(json!("big-1")));
+        let rpc_err = resp_frame.error.expect("expected error on oversized frame");
+        assert_eq!(rpc_err.code, rpc_code::INVALID_REQUEST);
+        assert!(rpc_err.message.contains("exceeds max"));
+        drop(sink2);
+        drop(source2);
+
+        // Conn 3: must reconnect quickly (backoff reset to initial 30ms instead of growing to 60ms+).
+        let t_conn2_closed = std::time::Instant::now();
+        let (stream3, _) = listener.accept().await.unwrap();
+        let elapsed = t_conn2_closed.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "expected prompt reconnect after backoff reset, got {elapsed:?}"
+        );
+        let ws3 = tokio_tungstenite::accept_async(stream3).await.unwrap();
+        let (mut sink3, mut source3) = ws3.split();
+        if let Some(Ok(Message::Text(reg_txt))) = source3.next().await {
+            let reg: WireFrame = serde_json::from_str(reg_txt.as_str()).unwrap();
+            let ack = WireFrame::ok_result(reg.id, json!({"ok": true}));
+            sink3
+                .send(Message::Text(serde_json::to_string(&ack).unwrap().into()))
+                .await
+                .unwrap();
+        }
+        let _ = done_tx.send(());
+    });
+
+    let mut cfg = WireClientConfig::new(
+        format!("ws://{addr}/api/v1/ext/wire/ws"),
+        "tok",
+        "backoff-test",
+        "1.0.0",
+    );
+    cfg.max_frame_bytes = 2048;
+    cfg.reconnect_initial_delay = Duration::from_millis(30);
+    cfg.reconnect_max_delay = Duration::from_secs(5);
+    cfg.heartbeat_interval = Duration::from_secs(60);
+
+    let big_desc = ToolDescriptor {
+        name: "big_blob".to_string(),
+        module_id: "backoff-test".to_string(),
+        description: "Returns payload larger than max_frame_bytes".to_string(),
+        risk_level: ToolRiskLevel::ReadOnly,
+        parameters_schema: json!({"type": "object"}),
+    };
+    let client = WireClient::builder(cfg)
+        .tool(
+            big_desc,
+            Arc::new(|params, _cancel| {
+                Box::pin(async move {
+                    Ok(WireToolResultParams {
+                        tool_name: Some(params.tool_name),
+                        ok: true,
+                        summary: "huge".to_string(),
+                        result_json: json!({ "blob": "A".repeat(4096) }),
+                    })
+                })
+            }),
+        )
+        .build()
+        .unwrap();
+
+    let client_shutdown = shutdown.clone();
+    let client_task = tokio::spawn(async move { client.run_with_reconnect(client_shutdown).await });
+
+    tokio::time::timeout(Duration::from_secs(5), done_rx)
+        .await
+        .expect("reconnect & oversized-frame e2e timed out")
+        .unwrap();
+    shutdown.cancel();
+    server_task.await.unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(5), client_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(res.is_ok(), "unexpected client shutdown error: {res:?}");
+}

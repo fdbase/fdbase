@@ -18,6 +18,7 @@ use fdbase_plugin_sdk::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 use crate::docir::{DocIrTable, MAX_ARCHIVE_BYTES, OfficeError, parse_document, sha256_hex};
@@ -420,6 +421,56 @@ fn handle_http_request(req: WireHttpInvokeParams) -> WireHttpInvokeResult {
     }
 }
 
+async fn dispatch_tool_async(
+    params: WireToolInvokeParams,
+    cancel: CancellationToken,
+) -> Result<WireToolResultParams, SdkError> {
+    if cancel.is_cancelled() {
+        return Err(SdkError::Cancelled);
+    }
+    let cancel_inner = cancel.clone();
+    let mut blocking = tokio::task::spawn_blocking(move || {
+        if cancel_inner.is_cancelled() {
+            return Err(SdkError::Cancelled);
+        }
+        dispatch_tool(params)
+    });
+    tokio::select! {
+        () = cancel.cancelled() => {
+            blocking.abort();
+            Err(SdkError::Cancelled)
+        }
+        joined = &mut blocking => {
+            joined.map_err(|err| SdkError::Protocol(format!("blocking office tool task failed: {err}")))?
+        }
+    }
+}
+
+async fn handle_http_request_async(
+    req: WireHttpInvokeParams,
+    cancel: CancellationToken,
+) -> Result<WireHttpInvokeResult, SdkError> {
+    if cancel.is_cancelled() {
+        return Err(SdkError::Cancelled);
+    }
+    let cancel_inner = cancel.clone();
+    let mut blocking = tokio::task::spawn_blocking(move || {
+        if cancel_inner.is_cancelled() {
+            return Err(SdkError::Cancelled);
+        }
+        Ok(handle_http_request(req))
+    });
+    tokio::select! {
+        () = cancel.cancelled() => {
+            blocking.abort();
+            Err(SdkError::Cancelled)
+        }
+        joined = &mut blocking => {
+            joined.map_err(|err| SdkError::Protocol(format!("blocking office HTTP task failed: {err}")))?
+        }
+    }
+}
+
 fn build_wire_client(
     endpoint: String,
     token: String,
@@ -435,25 +486,13 @@ fn build_wire_client(
     for descriptor in build_tool_descriptors(&plugin_id) {
         builder = builder.tool(
             descriptor,
-            Arc::new(|params, cancel| {
-                Box::pin(async move {
-                    if cancel.is_cancelled() {
-                        return Err(SdkError::Cancelled);
-                    }
-                    dispatch_tool(params)
-                })
-            }),
+            Arc::new(|params, cancel| Box::pin(dispatch_tool_async(params, cancel))),
         );
     }
 
     builder
         .on_http(Arc::new(|req, cancel| {
-            Box::pin(async move {
-                if cancel.is_cancelled() {
-                    return Err(SdkError::Cancelled);
-                }
-                Ok(handle_http_request(req))
-            })
+            Box::pin(handle_http_request_async(req, cancel))
         }))
         .on_health(Arc::new(|| {
             Box::pin(async move {
@@ -767,6 +806,65 @@ mod tests {
         assert_eq!(docir.tables[1].locator, "sheet:2#table:1");
         assert!(docir.markdown_summary.contains("## Sheet 1: 报价单"));
         assert!(docir.markdown_summary.contains("## Sheet 2: 条款"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn async_dispatch_offloads_to_blocking_pool_and_honors_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let flate_pdf = crate::pdf::tests::build_flate_pdf(
+            "Compressed Brief",
+            &[
+                "BT /F1 16 Tf 72 720 Td (FlateDecode Heading) Tj /F1 12 Tf 0 -20 Td (Compressed body text.) Tj ET",
+            ],
+        )?;
+        let b64 = BASE64_STANDARD.encode(&flate_pdf);
+
+        let parsed = dispatch_tool_async(
+            WireToolInvokeParams {
+                tool_name: "office_parse_docir".to_string(),
+                space_id: "sp-1".to_string(),
+                arguments: json!({ "content_base64": b64 }),
+            },
+            CancellationToken::new(),
+        )
+        .await?;
+        assert!(parsed.ok);
+        let docir: DocIr = serde_json::from_value(parsed.result_json)?;
+        assert_eq!(docir.chunks.len(), 2);
+        assert_eq!(docir.chunks[0].text, "FlateDecode Heading");
+        assert_eq!(docir.chunks[1].text, "Compressed body text.");
+
+        // Cancelled token returns SdkError::Cancelled without executing CPU work.
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let tool_err = dispatch_tool_async(
+            WireToolInvokeParams {
+                tool_name: "office_parse_docir".to_string(),
+                space_id: "sp-1".to_string(),
+                arguments: json!({ "content_base64": b64 }),
+            },
+            cancelled.clone(),
+        )
+        .await
+        .err()
+        .ok_or("expected cancelled tool error")?;
+        assert!(matches!(tool_err, SdkError::Cancelled));
+
+        let http_err = handle_http_request_async(
+            WireHttpInvokeParams {
+                method: "POST".to_string(),
+                path: "/api/office/parse".to_string(),
+                query: HashMap::new(),
+                headers: HashMap::new(),
+                body: Some(json!({ "content_base64": b64 }).to_string()),
+            },
+            cancelled,
+        )
+        .await
+        .err()
+        .ok_or("expected cancelled http error")?;
+        assert!(matches!(http_err, SdkError::Cancelled));
         Ok(())
     }
 }

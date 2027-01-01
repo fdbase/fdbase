@@ -363,20 +363,42 @@ impl WireClient {
     /// Connects once, completes the `plugin.register` handshake, and runs until
     /// `shutdown` is cancelled or the WebSocket session terminates.
     pub async fn connect_and_run(&self, shutdown: CancellationToken) -> Result<(), SdkError> {
-        if let Some(ref manifest) = self.config.manifest {
-            manifest.validate()?;
+        let (_established, res) = self.connect_and_run_session(shutdown).await;
+        res
+    }
+
+    async fn connect_and_run_session(
+        &self,
+        shutdown: CancellationToken,
+    ) -> (bool, Result<(), SdkError>) {
+        if let Some(ref manifest) = self.config.manifest
+            && let Err(err) = manifest.validate()
+        {
+            return (false, Err(err));
         }
 
         let max_bytes = self.config.effective_max_frame_bytes();
-        let mut request = self
-            .config
-            .endpoint
-            .as_str()
-            .into_client_request()
-            .map_err(|err| SdkError::Transport(format!("invalid wire endpoint: {err}")))?;
+        let mut request = match self.config.endpoint.as_str().into_client_request() {
+            Ok(req) => req,
+            Err(err) => {
+                return (
+                    false,
+                    Err(SdkError::Transport(format!("invalid wire endpoint: {err}"))),
+                );
+            }
+        };
 
-        let token_val = HeaderValue::from_str(&self.config.token)
-            .map_err(|err| SdkError::Auth(format!("invalid plugin token header: {err}")))?;
+        let token_val = match HeaderValue::from_str(&self.config.token) {
+            Ok(val) => val,
+            Err(err) => {
+                return (
+                    false,
+                    Err(SdkError::Auth(format!(
+                        "invalid plugin token header: {err}"
+                    ))),
+                );
+            }
+        };
         request
             .headers_mut()
             .insert(HeaderName::from_static(PLUGIN_TOKEN_HEADER), token_val);
@@ -385,9 +407,11 @@ impl WireClient {
             .max_frame_size(Some(max_bytes))
             .max_message_size(Some(max_bytes));
 
-        let (ws_stream, _response) = connect_async_with_config(request, Some(ws_config), false)
-            .await
-            .map_err(map_connect_error)?;
+        let (ws_stream, _response) =
+            match connect_async_with_config(request, Some(ws_config), false).await {
+                Ok(pair) => pair,
+                Err(err) => return (false, Err(map_connect_error(err))),
+            };
 
         let (mut ws_sink, mut ws_source) = ws_stream.split();
 
@@ -404,17 +428,28 @@ impl WireClient {
             manifest: self.config.manifest.clone(),
         };
         let reg_id = Value::String("register-1".to_string());
-        let reg_frame = WireFrame::request(
-            reg_id.clone(),
-            "plugin.register",
-            serde_json::to_value(reg_params)
-                .map_err(|err| SdkError::Protocol(format!("serialize plugin.register: {err}")))?,
-        );
-        let reg_text = serialize_frame(&reg_frame, max_bytes)?;
-        ws_sink
-            .send(Message::Text(reg_text.into()))
-            .await
-            .map_err(|err| SdkError::Transport(format!("send plugin.register: {err}")))?;
+        let reg_payload = match serde_json::to_value(reg_params) {
+            Ok(v) => v,
+            Err(err) => {
+                return (
+                    false,
+                    Err(SdkError::Protocol(format!(
+                        "serialize plugin.register: {err}"
+                    ))),
+                );
+            }
+        };
+        let reg_frame = WireFrame::request(reg_id.clone(), "plugin.register", reg_payload);
+        let reg_text = match serialize_frame(&reg_frame, max_bytes) {
+            Ok(t) => t,
+            Err(err) => return (false, Err(err)),
+        };
+        if let Err(err) = ws_sink.send(Message::Text(reg_text.into())).await {
+            return (
+                false,
+                Err(SdkError::Transport(format!("send plugin.register: {err}"))),
+            );
+        }
 
         let reg_key = WireIdKey::from_value(&reg_id);
         let handshake_fut = async {
@@ -455,14 +490,19 @@ impl WireClient {
             ))
         };
 
-        tokio::time::timeout(self.config.handshake_timeout, handshake_fut)
-            .await
-            .map_err(|_| {
-                SdkError::Timeout(format!(
-                    "plugin.register handshake timed out after {}ms",
-                    self.config.handshake_timeout.as_millis()
-                ))
-            })??;
+        match tokio::time::timeout(self.config.handshake_timeout, handshake_fut).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return (false, Err(err)),
+            Err(_) => {
+                return (
+                    false,
+                    Err(SdkError::Timeout(format!(
+                        "plugin.register handshake timed out after {}ms",
+                        self.config.handshake_timeout.as_millis()
+                    ))),
+                );
+            }
+        }
 
         // 2. Handshake succeeded — spawn writer & heartbeat tasks and install active session.
         let session_shutdown = shutdown.child_token();
@@ -481,6 +521,7 @@ impl WireClient {
         }
 
         let writer_shutdown = session_shutdown.clone();
+        let writer_pending = Arc::clone(&pending_host_calls);
         let writer_task = tokio::spawn(async move {
             while let Some(frame) = outbound_rx.recv().await {
                 match serialize_frame(&frame, max_bytes) {
@@ -492,6 +533,33 @@ impl WireClient {
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "wire writer rejected oversized/invalid frame");
+                        if frame.method.is_some() {
+                            if let Some(key) = frame.id.as_ref().and_then(WireIdKey::from_value) {
+                                let sender = {
+                                    let mut guard = writer_pending.lock().await;
+                                    guard.remove(&key)
+                                };
+                                if let Some(tx) = sender {
+                                    let _ = tx.send(Err(err));
+                                }
+                            }
+                        } else if frame.id.is_some() {
+                            let err_frame = WireFrame::err_result(
+                                frame.id,
+                                rpc_code::INVALID_REQUEST,
+                                err.to_string(),
+                            );
+                            if let Ok(encoded_err) = serialize_frame(&err_frame, max_bytes)
+                                && let Err(send_err) =
+                                    ws_sink.send(Message::Text(encoded_err.into())).await
+                            {
+                                tracing::warn!(
+                                    error = %send_err,
+                                    "wire writer failed sending frame-too-large error response"
+                                );
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -531,29 +599,19 @@ impl WireClient {
                 maybe_msg = ws_source.next() => {
                     match maybe_msg {
                         Some(Ok(Message::Text(text))) => {
-                            if text.len() > max_bytes {
-                                tracing::warn!(bytes = text.len(), max_bytes, "dropping oversized frame");
-                                continue;
-                            }
-                            match serde_json::from_str::<WireFrame>(text.as_str()) {
-                                Ok(frame) => {
-                                    self.dispatch_frame(
-                                        frame,
-                                        &outbound_tx,
-                                        &pending_host_calls,
-                                        &in_flight,
-                                        &session_shutdown,
-                                    ).await;
-                                }
-                                Err(err) => {
-                                    let _ = outbound_tx
-                                        .send(WireFrame::err_result(
-                                            None,
-                                            rpc_code::PARSE_ERROR,
-                                            format!("invalid JSON-RPC frame: {err}"),
-                                        ))
-                                        .await;
-                                }
+                            if let Err(err) = self
+                                .handle_inbound_text_frame(
+                                    text.as_str(),
+                                    max_bytes,
+                                    &outbound_tx,
+                                    &pending_host_calls,
+                                    &in_flight,
+                                    &session_shutdown,
+                                )
+                                .await
+                            {
+                                loop_result = Err(err);
+                                break;
                             }
                         }
                         Some(Ok(Message::Close(_))) => {
@@ -566,7 +624,21 @@ impl WireClient {
                         }
                         Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_))) => {}
                         Some(Err(err)) => {
-                            loop_result = Err(SdkError::Transport(format!("wire read error: {err}")));
+                            if matches!(err, tokio_tungstenite::tungstenite::Error::Capacity(_)) {
+                                let msg = format!(
+                                    "inbound wire frame exceeded max {max_bytes} bytes: {err}"
+                                );
+                                let _ = outbound_tx
+                                    .send(WireFrame::err_result(
+                                        None,
+                                        rpc_code::INVALID_REQUEST,
+                                        msg.clone(),
+                                    ))
+                                    .await;
+                                loop_result = Err(SdkError::Protocol(msg));
+                            } else {
+                                loop_result = Err(SdkError::Transport(format!("wire read error: {err}")));
+                            }
                             break;
                         }
                         None => {
@@ -606,25 +678,80 @@ impl WireClient {
         let _ = heartbeat_task.await;
         let _ = writer_task.await;
 
-        loop_result
+        (true, loop_result)
+    }
+
+    async fn handle_inbound_text_frame(
+        &self,
+        text: &str,
+        max_bytes: usize,
+        outbound_tx: &mpsc::Sender<WireFrame>,
+        pending_host_calls: &PendingHostCalls,
+        in_flight: &InFlightTasks,
+        session_shutdown: &CancellationToken,
+    ) -> Result<(), SdkError> {
+        if text.len() > max_bytes {
+            let msg = format!(
+                "inbound wire frame size {} exceeds max {max_bytes} bytes",
+                text.len()
+            );
+            tracing::error!(
+                bytes = text.len(),
+                max_bytes,
+                "rejecting oversized inbound frame"
+            );
+            let _ = outbound_tx
+                .send(WireFrame::err_result(
+                    None,
+                    rpc_code::INVALID_REQUEST,
+                    msg.clone(),
+                ))
+                .await;
+            return Err(SdkError::Protocol(msg));
+        }
+
+        match serde_json::from_str::<WireFrame>(text) {
+            Ok(frame) => {
+                self.dispatch_frame(
+                    frame,
+                    outbound_tx,
+                    pending_host_calls,
+                    in_flight,
+                    session_shutdown,
+                )
+                .await;
+            }
+            Err(err) => {
+                let _ = outbound_tx
+                    .send(WireFrame::err_result(
+                        None,
+                        rpc_code::PARSE_ERROR,
+                        format!("invalid JSON-RPC frame: {err}"),
+                    ))
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     /// Runs [`WireClient::connect_and_run`] in an exponential-backoff reconnect loop with jitter
-    /// until `shutdown` is cancelled.
+    /// until `shutdown` is cancelled, resetting the backoff delay after each established session.
     pub async fn run_with_reconnect(&self, shutdown: CancellationToken) -> Result<(), SdkError> {
         if let Some(ref manifest) = self.config.manifest {
             manifest.validate()?;
         }
 
-        let mut delay = self.config.reconnect_initial_delay;
-        let max_delay = self.config.reconnect_max_delay.max(delay);
+        let initial_delay = self.config.reconnect_initial_delay;
+        let mut delay = initial_delay;
+        let max_delay = self.config.reconnect_max_delay.max(initial_delay);
 
         loop {
             if shutdown.is_cancelled() {
                 return Ok(());
             }
 
-            match self.connect_and_run(shutdown.clone()).await {
+            let (established, res) = self.connect_and_run_session(shutdown.clone()).await;
+            match res {
                 Ok(()) => return Ok(()),
                 Err(SdkError::Auth(msg)) => return Err(SdkError::Auth(msg)),
                 Err(SdkError::InvalidManifest(msg)) => return Err(SdkError::InvalidManifest(msg)),
@@ -632,9 +759,13 @@ impl WireClient {
                     if shutdown.is_cancelled() {
                         return Ok(());
                     }
+                    if established {
+                        delay = initial_delay;
+                    }
                     let jittered = apply_jitter(delay);
                     tracing::warn!(
                         error = %err,
+                        established,
                         retry_in_ms = jittered.as_millis(),
                         "wire session disconnected; scheduling reconnect"
                     );
@@ -642,7 +773,7 @@ impl WireClient {
                         () = shutdown.cancelled() => return Ok(()),
                         () = tokio::time::sleep(jittered) => {}
                     }
-                    delay = delay.saturating_mul(2).min(max_delay);
+                    delay = next_reconnect_delay(delay, initial_delay, max_delay, false);
                 }
             }
         }
@@ -695,7 +826,8 @@ impl WireClient {
                     .await;
             }
             "plugin.health" => {
-                self.handle_plugin_health(frame.id, outbound_tx).await;
+                self.handle_plugin_health(frame.id, outbound_tx, in_flight, session_shutdown)
+                    .await;
             }
             "tool.invoke" => {
                 self.handle_tool_invoke(
@@ -794,23 +926,54 @@ impl WireClient {
         }
     }
 
-    async fn handle_plugin_health(&self, id: Option<Value>, outbound_tx: &mpsc::Sender<WireFrame>) {
-        let resp = if let Some(ref handler) = self.health_handler {
-            match handler().await {
-                Ok(val) => WireFrame::ok_result(id, val),
-                Err(err) => WireFrame::err_result(id, rpc_code::INTERNAL_ERROR, err.to_string()),
-            }
-        } else {
-            WireFrame::ok_result(
-                id,
-                json!({
-                    "ok": true,
-                    "plugin_id": self.config.plugin_id,
-                    "version": self.config.version,
-                }),
-            )
+    async fn handle_plugin_health(
+        &self,
+        id: Option<Value>,
+        outbound_tx: &mpsc::Sender<WireFrame>,
+        in_flight: &InFlightTasks,
+        session_shutdown: &CancellationToken,
+    ) {
+        let Some(ref handler) = self.health_handler else {
+            let _ = outbound_tx
+                .send(WireFrame::ok_result(
+                    id,
+                    json!({
+                        "ok": true,
+                        "plugin_id": self.config.plugin_id,
+                        "version": self.config.version,
+                    }),
+                ))
+                .await;
+            return;
         };
-        let _ = outbound_tx.send(resp).await;
+
+        let handler = Arc::clone(handler);
+        let req_token = session_shutdown.child_token();
+        let id_key = id.as_ref().and_then(WireIdKey::from_value);
+        if let Some(ref key) = id_key {
+            let mut guard = in_flight.lock().await;
+            guard.insert(key.clone(), req_token.clone());
+        }
+
+        let out_tx = outbound_tx.clone();
+        let in_flight_ref = Arc::clone(in_flight);
+        // Spawn off the read loop so slow custom health probes never block inbound frames.
+        tokio::spawn(async move {
+            let resp = tokio::select! {
+                () = req_token.cancelled() => {
+                    WireFrame::err_result(id, rpc_code::CANCELLED, "health probe cancelled")
+                }
+                outcome = handler() => match outcome {
+                    Ok(val) => WireFrame::ok_result(id, val),
+                    Err(err) => WireFrame::err_result(id, rpc_code::INTERNAL_ERROR, err.to_string()),
+                }
+            };
+            if let Some(ref key) = id_key {
+                let mut guard = in_flight_ref.lock().await;
+                guard.remove(key);
+            }
+            let _ = out_tx.send(resp).await;
+        });
     }
 
     async fn handle_tool_invoke(
@@ -1068,6 +1231,19 @@ fn map_connect_error(err: tokio_tungstenite::tungstenite::Error) -> SdkError {
     SdkError::Transport(format!("wire websocket connect failed: {err}"))
 }
 
+fn next_reconnect_delay(
+    current: Duration,
+    initial: Duration,
+    max: Duration,
+    established: bool,
+) -> Duration {
+    if established {
+        initial
+    } else {
+        current.saturating_mul(2).min(max.max(initial))
+    }
+}
+
 fn apply_jitter(base: Duration) -> Duration {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1077,4 +1253,155 @@ fn apply_jitter(base: Duration) -> Duration {
     let quarter = (base_ms / 4).max(1);
     let jitter_ms = nanos % quarter;
     Duration::from_millis(base_ms.saturating_add(jitter_ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::Notify;
+
+    use super::*;
+
+    fn test_client() -> Result<WireClient, SdkError> {
+        let cfg = WireClientConfig::new(
+            "ws://127.0.0.1:9999/api/v1/ext/wire/ws",
+            "test-token",
+            "sdk-unit-test",
+            "1.0.0",
+        );
+        WireClient::builder(cfg).build()
+    }
+
+    #[tokio::test]
+    async fn oversized_inbound_frame_returns_explicit_protocol_error_and_notifies_peer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let client = test_client()?;
+        let (tx, mut rx) = mpsc::channel(8);
+        let pending: PendingHostCalls = Arc::new(Mutex::new(HashMap::new()));
+        let in_flight: InFlightTasks = Arc::new(Mutex::new(HashMap::new()));
+        let shutdown = CancellationToken::new();
+
+        let oversized = "x".repeat(2049);
+        let err = client
+            .handle_inbound_text_frame(&oversized, 2048, &tx, &pending, &in_flight, &shutdown)
+            .await
+            .err()
+            .ok_or("expected oversized inbound frame to return Err")?;
+        assert!(matches!(err, SdkError::Protocol(_)));
+        assert!(err.to_string().contains("exceeds max 2048"));
+
+        let reply = rx.try_recv()?;
+        let rpc_err = reply.error.ok_or("expected JSON-RPC error frame")?;
+        assert_eq!(rpc_err.code, rpc_code::INVALID_REQUEST);
+        assert!(rpc_err.message.contains("exceeds max 2048"));
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_backoff_doubles_on_failure_and_resets_after_established_session() {
+        let initial = Duration::from_secs(1);
+        let max = Duration::from_secs(30);
+
+        let d1 = next_reconnect_delay(initial, initial, max, false);
+        assert_eq!(d1, Duration::from_secs(2));
+        let d2 = next_reconnect_delay(d1, initial, max, false);
+        assert_eq!(d2, Duration::from_secs(4));
+        let d_cap = next_reconnect_delay(Duration::from_secs(20), initial, max, false);
+        assert_eq!(d_cap, Duration::from_secs(30));
+
+        // After a healthy established session, backoff resets back to initial delay.
+        let d_reset = next_reconnect_delay(d_cap, initial, max, true);
+        assert_eq!(d_reset, initial);
+    }
+
+    #[tokio::test]
+    async fn slow_health_handler_does_not_block_dispatch_read_loop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gate = Arc::new(Notify::new());
+        let gate_for_health = Arc::clone(&gate);
+        let health_started = Arc::new(Notify::new());
+        let health_started_clone = Arc::clone(&health_started);
+
+        let cfg = WireClientConfig::new(
+            "ws://127.0.0.1:9999/api/v1/ext/wire/ws",
+            "test-token",
+            "sdk-health-test",
+            "1.0.0",
+        );
+        let echo_desc = ToolDescriptor {
+            name: "fast_echo".to_string(),
+            module_id: "sdk-health-test".to_string(),
+            description: "Fast echo".to_string(),
+            risk_level: crate::ToolRiskLevel::ReadOnly,
+            parameters_schema: json!({"type": "object"}),
+        };
+        let client = WireClient::builder(cfg)
+            .on_health(Arc::new(move || {
+                let g = Arc::clone(&gate_for_health);
+                let started = Arc::clone(&health_started_clone);
+                Box::pin(async move {
+                    started.notify_one();
+                    g.notified().await;
+                    Ok(json!({ "ok": true, "probe": "slow" }))
+                })
+            }))
+            .tool(
+                echo_desc,
+                Arc::new(|params, _cancel| {
+                    Box::pin(async move {
+                        Ok(WireToolResultParams {
+                            tool_name: Some(params.tool_name),
+                            ok: true,
+                            summary: "fast".to_string(),
+                            result_json: json!({ "fast": true }),
+                        })
+                    })
+                }),
+            )
+            .build()?;
+
+        let (tx, mut rx) = mpsc::channel(8);
+        let pending: PendingHostCalls = Arc::new(Mutex::new(HashMap::new()));
+        let in_flight: InFlightTasks = Arc::new(Mutex::new(HashMap::new()));
+        let shutdown = CancellationToken::new();
+
+        // Dispatch slow plugin.health — must return immediately without awaiting handler.
+        let health_frame = WireFrame::request("h-1", "plugin.health", json!({}));
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            client.dispatch_frame(health_frame, &tx, &pending, &in_flight, &shutdown),
+        )
+        .await?;
+        tokio::time::timeout(Duration::from_secs(1), health_started.notified()).await?;
+
+        // While plugin.health is still blocked, dispatch fast_echo and confirm it replies first.
+        let tool_frame = WireFrame::request(
+            "t-1",
+            "tool.invoke",
+            json!({ "tool_name": "fast_echo", "space_id": "sp-1", "arguments": {} }),
+        );
+        client
+            .dispatch_frame(tool_frame, &tx, &pending, &in_flight, &shutdown)
+            .await;
+
+        let first_reply = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or("expected tool reply")?;
+        assert_eq!(first_reply.id, Some(json!("t-1")));
+        assert_eq!(
+            first_reply.result.as_ref().map(|r| &r["ok"]),
+            Some(&json!(true))
+        );
+
+        // Unblock health handler and confirm its response arrives cleanly.
+        gate.notify_one();
+        let second_reply = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or("expected health reply")?;
+        assert_eq!(second_reply.id, Some(json!("h-1")));
+        assert_eq!(
+            second_reply.result.as_ref().map(|r| &r["probe"]),
+            Some(&json!("slow"))
+        );
+        Ok(())
+    }
 }
