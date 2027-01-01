@@ -37,6 +37,7 @@ import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTree
 import { SourcePreviewSheet } from '../components/SourcePreviewSheet';
 import { BlockWorkspaceEditor } from '../components/workspace/BlockWorkspaceEditor';
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
+import { guardFormImeEnter } from '../lib/ime';
 import { Dialog, Popover, Select } from '../primitives';
 import { useAppState } from '../state/app-store';
 import './kb-view.css';
@@ -791,7 +792,10 @@ export function KbView({
             </div>
 
             {modal.kind === 'new_folder' ? (
-              <form onSubmit={(e) => void kb.handleCreateFolder(e)}>
+              <form
+                onSubmit={(e) => void kb.handleCreateFolder(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
@@ -890,7 +894,10 @@ export function KbView({
             </div>
 
             {modal.kind === 'new_doc' ? (
-              <form onSubmit={(e) => void kb.handleCreateDoc(e)}>
+              <form
+                onSubmit={(e) => void kb.handleCreateDoc(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
@@ -991,7 +998,10 @@ export function KbView({
             </div>
 
             {modal.kind === 'rename' ? (
-              <form onSubmit={(e) => void kb.handleRenameSubmit(e)}>
+              <form
+                onSubmit={(e) => void kb.handleRenameSubmit(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">

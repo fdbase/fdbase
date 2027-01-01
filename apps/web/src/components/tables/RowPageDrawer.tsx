@@ -30,6 +30,7 @@ import {
   parseChoicesInput,
 } from '../../hooks/useTables';
 import { Select, Sheet } from '../../primitives';
+import { guardFormImeEnter } from '../../lib/ime';
 import { MarkdownText } from '../../views/chat/MarkdownText';
 import './row-page-drawer.css';
 
@@ -327,7 +328,12 @@ export function RowPageDrawer({
       className="rpd-sheet"
     >
       {record ? (
-        <form ref={formRef} onSubmit={onSave} className="rpd-form">
+        <form
+          ref={formRef}
+          onSubmit={onSave}
+          onKeyDown={guardFormImeEnter}
+          className="rpd-form"
+        >
           {/* Obsidian Markdown Projection Toolbar */}
           <div className="rpd-obsidian-bar">
             <span className="rpd-uri-label">

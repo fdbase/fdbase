@@ -521,7 +521,7 @@
   padding: var(--space-6) var(--space-10);
   border-radius: var(--radius-s);
   background-color: var(--field);
-  color: var(--text-tertiary);
+  color: var(--tertiary);
   font-size: var(--text-caption);
   font-weight: 500;
 }
@@ -532,7 +532,7 @@
 }
 
 .setup-step-item.is-done {
-  color: var(--text-secondary);
+  color: var(--secondary);
 }
 
 .setup-step-num {
@@ -584,7 +584,7 @@
   padding: 0 var(--space-10);
   border-radius: var(--radius-s);
   background-color: transparent;
-  color: var(--text-secondary);
+  color: var(--secondary);
   font-size: var(--text-caption);
   font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
@@ -646,7 +646,7 @@
 .setup-template-desc {
   margin: 0;
   font-size: var(--text-caption);
-  color: var(--text-secondary);
+  color: var(--secondary);
   line-height: 1.45;
 }
 
@@ -705,7 +705,7 @@
   padding: var(--space-2) var(--space-6);
   border-radius: var(--radius-xs);
   background-color: var(--surface);
-  color: var(--text-secondary);
+  color: var(--secondary);
   font-family: var(--mono);
   font-size: var(--badge-text);
 }
@@ -716,7 +716,7 @@
   padding: var(--space-2) var(--space-8);
   border-radius: var(--radius-pill);
   background-color: var(--surface);
-  color: var(--text-secondary);
+  color: var(--secondary);
   font-size: var(--badge-text);
   font-weight: 500;
 }
@@ -749,7 +749,7 @@
   padding: var(--space-24) var(--space-16);
   border-radius: var(--radius-m);
   background-color: var(--field);
-  color: var(--text-secondary);
+  color: var(--secondary);
   font-size: var(--text-callout);
 }
 

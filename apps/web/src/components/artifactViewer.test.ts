@@ -162,10 +162,11 @@ test('enforces exact 5 MiB UTF-8 byte ceiling and strict opaque-origin sandbox p
   assert.equal(drawerMod.MAX_ARTIFACT_HTML_BYTES, 5 * 1024 * 1024);
   assert.equal(drawerMod.ARTIFACT_FOLLOWUP_MAX_WIDTH_PX, 480);
 
-  // Sandbox must never allow same-origin or top-navigation
+  // Sandbox must never allow same-origin, top-navigation, or unsolicited downloads
   assert.equal(drawerMod.ARTIFACT_SANDBOX_ATTR.includes('allow-scripts'), true);
   assert.equal(drawerMod.ARTIFACT_SANDBOX_ATTR.includes('allow-same-origin'), false);
   assert.equal(drawerMod.ARTIFACT_SANDBOX_ATTR.includes('allow-top-navigation'), false);
+  assert.equal(drawerMod.ARTIFACT_SANDBOX_ATTR.includes('allow-downloads'), false);
 
   // Empty HTML rejected
   assert.equal(drawerMod.validateArtifactHtml('   ').ok, false);

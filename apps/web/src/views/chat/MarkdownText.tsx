@@ -22,6 +22,8 @@ export interface MarkdownTextProps {
   content: string;
   className?: string;
   isStreaming?: boolean;
+  /** Whether to parse declarative chat cards and diff patch cards. Set false for untrusted public shares. */
+  allowArtifacts?: boolean;
   onArtifactAction?: (
     action: DeclarativeCardAction,
     spec: DeclarativeCardSpec,
@@ -202,6 +204,7 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
 function renderBlock(
   block: MarkdownBlock,
   key: string,
+  allowArtifacts: boolean,
   onOpenFdbUri?: (uri: string, label?: string) => void,
   onPreviewDiff?: (payload: {
     path: string;
@@ -212,7 +215,11 @@ function renderBlock(
   switch (block.type) {
     case 'code': {
       const normalizedLang = block.language.trim().toLowerCase();
-      if (!block.unclosed && (normalizedLang === 'diff' || normalizedLang === 'patch')) {
+      if (
+        allowArtifacts &&
+        !block.unclosed &&
+        (normalizedLang === 'diff' || normalizedLang === 'patch')
+      ) {
         const headerMatch = block.code.match(/^(?:\+\+\+|diff --git a\/.+? b\/)\s*(.+)$/m);
         const inferredPath = headerMatch?.[1]?.replace(/^b\//, '').trim() || 'diff.patch';
         return (
@@ -330,10 +337,23 @@ export function MarkdownText({
   content,
   className,
   isStreaming = false,
+  allowArtifacts = true,
   onArtifactAction,
   onOpenFdbUri,
   onPreviewDiff,
 }: MarkdownTextProps) {
+  if (!allowArtifacts) {
+    const blocks = parseMarkdownBlocks(content, isStreaming);
+    if (blocks.length === 0) return null;
+    return (
+      <div className={className ? `md-root ${className}` : 'md-root'}>
+        {blocks.map((block, index) =>
+          renderBlock(block, `b-${index}`, false, onOpenFdbUri, onPreviewDiff),
+        )}
+      </div>
+    );
+  }
+
   const segments = parseChatArtifacts(content);
 
   if (segments.length === 0) {
@@ -356,7 +376,13 @@ export function MarkdownText({
 
         const blocks = parseMarkdownBlocks(segment.content, isStreaming);
         return blocks.map((block, index) =>
-          renderBlock(block, `s-${segIdx}-b-${index}`, onOpenFdbUri, onPreviewDiff),
+          renderBlock(
+            block,
+            `s-${segIdx}-b-${index}`,
+            true,
+            onOpenFdbUri,
+            onPreviewDiff,
+          ),
         );
       })}
     </div>

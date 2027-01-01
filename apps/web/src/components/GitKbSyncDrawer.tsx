@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { GitKbAuthKind, GitKbSyncStatus } from '../api/gitkb';
 import { useGitKb } from '../hooks/useGitKb';
+import { guardFormImeEnter } from '../lib/ime';
 import { BaseSwitch, Select, Sheet, type SelectOption } from '../primitives';
 import './gitkb-drawer.css';
 
@@ -169,7 +170,11 @@ export function GitKbSyncDrawer({
     : '将当前知识空间与远端 Git 仓库双向同步 Markdown 文档';
 
   const renderConfigForm = () => (
-    <form className="gitkb-form" onSubmit={(e) => void handleSaveSubmit(e)}>
+    <form
+      className="gitkb-form"
+      onSubmit={(e) => void handleSaveSubmit(e)}
+      onKeyDown={guardFormImeEnter}
+    >
       <div className="gitkb-field">
         <label className="gitkb-label" htmlFor="gitkb-remote-url">
           远端仓库地址

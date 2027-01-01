@@ -56,6 +56,7 @@ import {
   type LiveSettingsSection,
 } from '../hooks/useSettings';
 import { useSettingsBackupUpdater } from '../hooks/useSettingsBackupUpdater';
+import { guardFormImeEnter } from '../lib/ime';
 import { BaseSwitch, Dialog, Select } from '../primitives';
 import { WhatsNewSheet } from '../shell/WhatsNewSheet';
 import { ApprovalsView } from './ApprovalsView';
@@ -370,7 +371,10 @@ function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
                 <X size={16} strokeWidth={1.75} />
               </Dialog.Close>
             </div>
-            <form onSubmit={(e) => void handleSaveSpace(e)}>
+            <form
+              onSubmit={(e) => void handleSaveSpace(e)}
+              onKeyDown={guardFormImeEnter}
+            >
               <div className="settings-dialog-body">
                 <div className="settings-field">
                   <label className="settings-label" htmlFor="space-name-input">
@@ -461,6 +465,7 @@ function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
                 <form
                   className="settings-form-grid"
                   onSubmit={(e) => void handleUpsertSpaceMember(e)}
+                  onKeyDown={guardFormImeEnter}
                 >
                   <div className="settings-field">
                     <label
@@ -781,7 +786,10 @@ function MembersSection({
                 <X size={16} strokeWidth={1.75} />
               </Dialog.Close>
             </div>
-            <form onSubmit={(e) => void handleCreateMember(e)}>
+            <form
+              onSubmit={(e) => void handleCreateMember(e)}
+              onKeyDown={guardFormImeEnter}
+            >
               <div className="settings-dialog-body">
                 <div className="settings-field">
                   <label className="settings-label" htmlFor="member-name-input">
@@ -2051,6 +2059,7 @@ function GeneralUpdatesSection({
       <form
         className="settings-card"
         onSubmit={(e) => void handleSaveSettings(e)}
+        onKeyDown={guardFormImeEnter}
       >
         <div className="settings-row-stack">
           <div className="settings-form-grid">
@@ -3537,7 +3546,10 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                 <X size={16} strokeWidth={1.75} />
               </Dialog.Close>
             </div>
-            <form onSubmit={(e) => void handleCreateToken(e)}>
+            <form
+              onSubmit={(e) => void handleCreateToken(e)}
+              onKeyDown={guardFormImeEnter}
+            >
               <div className="settings-dialog-body">
                 <div className="settings-field">
                   <label className="settings-label" htmlFor="api-token-name">
@@ -3630,7 +3642,10 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                 <X size={16} strokeWidth={1.75} />
               </Dialog.Close>
             </div>
-            <form onSubmit={(e) => void handleCreateShare(e)}>
+            <form
+              onSubmit={(e) => void handleCreateShare(e)}
+              onKeyDown={guardFormImeEnter}
+            >
               <div className="settings-dialog-body">
                 {shareResources.error ? (
                   <div className="settings-notice is-error" role="alert">
@@ -3816,7 +3831,10 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                 <X size={16} strokeWidth={1.75} />
               </Dialog.Close>
             </div>
-            <form onSubmit={(e) => void handleCreateOidc(e)}>
+            <form
+              onSubmit={(e) => void handleCreateOidc(e)}
+              onKeyDown={guardFormImeEnter}
+            >
               <div className="settings-dialog-body">
                 <div className="settings-form-grid">
                   <div className="settings-field">

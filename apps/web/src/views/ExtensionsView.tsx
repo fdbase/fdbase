@@ -57,6 +57,7 @@ import type {
 } from '../api/types';
 import { LocalHarnessSection } from '../components/extensions/LocalHarnessSection';
 import { UnifiedCatalogTab } from '../components/extensions/UnifiedCatalogTab';
+import { guardFormImeEnter } from '../lib/ime';
 import { BaseSwitch, Select } from '../primitives';
 import { useAppState } from '../state/app-store';
 import './extensions-view.css';
@@ -1388,7 +1389,10 @@ function SpaceSkillsTab() {
           if (!isBusy) setModal({ kind: 'closed' });
         }}
       >
-        <form onSubmit={(e) => void handleSaveSkill(e)}>
+        <form
+          onSubmit={(e) => void handleSaveSkill(e)}
+          onKeyDown={guardFormImeEnter}
+        >
           <div className="ext-dialog-body">
             <div className="ext-form-grid">
               <div className="ext-field">

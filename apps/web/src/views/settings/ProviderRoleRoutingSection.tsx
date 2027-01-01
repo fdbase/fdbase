@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { ProviderSummary } from '../../api/types';
 import type { ModelRoleFormState } from '../../hooks/useSettings';
+import { guardFormImeEnter } from '../../lib/ime';
 import { Select } from '../../primitives';
 
 export interface ProviderRoleRoutingSectionProps {
@@ -145,6 +146,7 @@ export function ProviderRoleRoutingSection({
         <form
           className="provider-disclosure-body"
           onSubmit={(e) => onSave(e)}
+          onKeyDown={guardFormImeEnter}
         >
           <p className="provider-role-hint">
             未指定角色跟随默认模型，停用或删除时自动回退。

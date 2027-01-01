@@ -21,6 +21,7 @@ import type {
   UpdateCheckResponse,
 } from '../api/types';
 import { SPACE_SWATCH_VARS, useSplitCard } from '../hooks/useSplitCard';
+import { guardFormImeEnter } from '../lib/ime';
 import { Dialog, Popover, Select } from '../primitives';
 import {
   formatApprovalCopy,
@@ -544,7 +545,10 @@ export function SplitCard({
               </Dialog.Close>
             </div>
 
-            <form onSubmit={(e) => void handleCreateConversation(e)}>
+            <form
+              onSubmit={(e) => void handleCreateConversation(e)}
+              onKeyDown={guardFormImeEnter}
+            >
               <div className="roster-dialog-body">
                 {createDialog?.error ? (
                   <div className="roster-dialog-error" role="alert">
@@ -665,7 +669,10 @@ export function SplitCard({
               </Dialog.Close>
             </div>
 
-            <form onSubmit={(e) => void handleRenameSubmit(e)}>
+            <form
+              onSubmit={(e) => void handleRenameSubmit(e)}
+              onKeyDown={guardFormImeEnter}
+            >
               <div className="roster-dialog-body">
                 {renameDialog?.error ? (
                   <div className="roster-dialog-error" role="alert">

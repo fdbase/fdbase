@@ -53,7 +53,7 @@
 .button-shortcut {
   font-size: var(--text-caption);
   font-weight: 500;
-  opacity: 0.55;
+  color: var(--tertiary);
 }
 
 .spinner {

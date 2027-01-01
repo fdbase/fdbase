@@ -41,6 +41,7 @@ import type {
 } from '../api/types';
 import { RowPageDrawer } from '../components/tables/RowPageDrawer';
 import { TableMultiViews } from '../components/tables/TableMultiViews';
+import { guardFormImeEnter } from '../lib/ime';
 import {
   evaluateWebFilterGroup,
   type WebFilterGroup,
@@ -1169,7 +1170,10 @@ export function TablesView({
             </div>
 
             {modal.kind === 'create_table' ? (
-              <form onSubmit={(e) => void state.handleCreateTableSubmit(e)}>
+              <form
+                onSubmit={(e) => void state.handleCreateTableSubmit(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
@@ -1325,7 +1329,10 @@ export function TablesView({
             </div>
 
             {modal.kind === 'rename_table' ? (
-              <form onSubmit={(e) => void state.handleRenameTableSubmit(e)}>
+              <form
+                onSubmit={(e) => void state.handleRenameTableSubmit(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
@@ -1486,7 +1493,10 @@ export function TablesView({
             </div>
 
             {modal.kind === 'field' ? (
-              <form onSubmit={(e) => void state.handleSaveFieldSubmit(e)}>
+              <form
+                onSubmit={(e) => void state.handleSaveFieldSubmit(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
@@ -1686,7 +1696,10 @@ export function TablesView({
             </div>
 
             {modal.kind === 'create_record' ? (
-              <form onSubmit={(e) => void state.handleCreateRecordSubmit(e)}>
+              <form
+                onSubmit={(e) => void state.handleCreateRecordSubmit(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
@@ -1756,7 +1769,10 @@ export function TablesView({
             </div>
 
             {modal.kind === 'import' ? (
-              <form onSubmit={(e) => void state.handleImportSubmit(e)}>
+              <form
+                onSubmit={(e) => void state.handleImportSubmit(e)}
+                onKeyDown={guardFormImeEnter}
+              >
                 <div className="roster-dialog-body">
                   {modal.error ? (
                     <div className="roster-dialog-error" role="alert">
@@ -1860,6 +1876,7 @@ export function TablesView({
               {modal.kind === 'detail_sheet' ? (
                 <form
                   onSubmit={(e) => void state.handleSaveDetailSheet(e)}
+                  onKeyDown={guardFormImeEnter}
                   className="ws-row-modal-scroll"
                 >
                   {modal.error ? (

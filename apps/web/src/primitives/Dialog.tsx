@@ -1,11 +1,62 @@
-import { useEffect, type KeyboardEvent, type ReactNode } from 'react';
-import { Dialog } from '@base-ui/react/dialog';
+import {
+  useEffect,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
+import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { X } from 'lucide-react';
-import { isKeyCaptureTarget } from '../lib/borrow-focus';
 import { ensureCutTextInstalled } from '../lib/cut-text';
+import {
+  isImeComposingKeyEvent,
+  shouldIgnoreDialogEscape,
+  type ImeKeyEventLike,
+} from '../lib/ime';
 import './primitives.css';
 
-export { Dialog };
+function ImeSafeDialogRoot<Payload = unknown>({
+  onOpenChange,
+  ...props
+}: ComponentProps<typeof BaseDialog.Root<Payload>>) {
+  const handleOpenChange: ComponentProps<
+    typeof BaseDialog.Root<Payload>
+  >['onOpenChange'] = (nextOpen, eventDetails) => {
+    if (
+      !nextOpen &&
+      eventDetails?.reason === 'escape-key' &&
+      isImeComposingKeyEvent(eventDetails.event as ImeKeyEventLike)
+    ) {
+      eventDetails.cancel();
+      return;
+    }
+    onOpenChange?.(nextOpen, eventDetails);
+  };
+
+  return <BaseDialog.Root {...props} onOpenChange={handleOpenChange} />;
+}
+
+function ImeSafeDialogPopup({
+  onKeyDown,
+  ...props
+}: ComponentProps<typeof BaseDialog.Popup>) {
+  const handleKeyDown: ComponentProps<typeof BaseDialog.Popup>['onKeyDown'] = (
+    event,
+  ) => {
+    if (shouldIgnoreDialogEscape(event)) {
+      event.preventBaseUIHandler();
+      event.stopPropagation();
+    }
+    onKeyDown?.(event);
+  };
+
+  return <BaseDialog.Popup {...props} onKeyDown={handleKeyDown} />;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- Compound Dialog namespace re-export
+export const Dialog = {
+  ...BaseDialog,
+  Root: ImeSafeDialogRoot,
+  Popup: ImeSafeDialogPopup,
+};
 
 let openDialogCount = 0;
 
@@ -49,12 +100,6 @@ export function ModalDialog({
     };
   }, [open]);
 
-  const handlePopupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape' && isKeyCaptureTarget(event.target)) {
-      event.stopPropagation();
-    }
-  };
-
   const popupClass = [
     'tone-dialog-popup',
     fit ? 'tone-dialog-popup--fit' : '',
@@ -64,10 +109,10 @@ export function ModalDialog({
     .join(' ');
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={(nextOpen) => onOpenChange(nextOpen)}>
       <Dialog.Portal>
         <Dialog.Backdrop className="tone-dialog-backdrop" />
-        <Dialog.Popup className={popupClass} onKeyDown={handlePopupKeyDown}>
+        <Dialog.Popup className={popupClass}>
           <div className="tone-dialog-header">
             <Dialog.Title className="tone-dialog-title">{title}</Dialog.Title>
             <Dialog.Close className="tone-dialog-close" aria-label="关闭">

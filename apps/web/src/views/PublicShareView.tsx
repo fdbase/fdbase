@@ -1,11 +1,9 @@
 import {
-  Fragment,
   useEffect,
   useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
-  type ReactNode,
 } from 'react';
 import {
   AlertCircle,
@@ -26,7 +24,7 @@ import type {
   PublicSharedTable,
   TableFieldView,
 } from '../api/types';
-import { isWebLink } from './chat/MarkdownText';
+import { MarkdownText } from './chat/MarkdownText';
 import './public-share-view.css';
 
 export interface PublicShareViewProps {
@@ -43,282 +41,6 @@ type PublicShareViewState =
   | { status: 'not_found' }
   | { status: 'error'; message: string }
   | { status: 'ready'; content: PublicShareContent };
-
-type ShareMarkdownBlock =
-  | { type: 'code'; language: string; code: string }
-  | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
-  | { type: 'blockquote'; lines: string[] }
-  | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
-  | { type: 'paragraph'; lines: string[] };
-
-const SHARE_INLINE_TOKEN_RE =
-  /(`[^`\n]+`)|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*\*([^*\n]+)\*\*\*)|(\*\*([^*\n]+)\*\*)|((?<![A-Za-z0-9])__([^_\n]+)__(?![A-Za-z0-9]))|(\*([^*\n]+)\*)|((?<![A-Za-z0-9])_([^_\n]+)_(?![A-Za-z0-9]))|(~~([^~\n]+)~~)/g;
-
-function parseShareMarkdownBlocks(raw: string): ShareMarkdownBlock[] {
-  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = normalized.split('\n');
-  const blocks: ShareMarkdownBlock[] = [];
-
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-
-    if (line.trim() === '') {
-      i += 1;
-      continue;
-    }
-
-    const fenceMatch = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
-    if (fenceMatch) {
-      const language = fenceMatch[1] ?? '';
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].match(/^```\s*$/)) {
-        codeLines.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) {
-        i += 1;
-      }
-      blocks.push({ type: 'code', language, code: codeLines.join('\n') });
-      continue;
-    }
-
-    const headingMatch = line.match(/^(#{1,4})\s+(.+?)\s*#*$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length as 1 | 2 | 3 | 4;
-      blocks.push({ type: 'heading', level, text: headingMatch[2] });
-      i += 1;
-      continue;
-    }
-
-    if (line.match(/^>\s?/)) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].match(/^>\s?/)) {
-        quoteLines.push(lines[i].replace(/^>\s?/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'blockquote', lines: quoteLines });
-      continue;
-    }
-
-    if (line.match(/^\s*[-*+]\s+/)) {
-      const items: string[] = [];
-      while (i < lines.length && lines[i].match(/^\s*[-*+]\s+/)) {
-        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'ul', items });
-      continue;
-    }
-
-    if (line.match(/^\s*\d+\.\s+/)) {
-      const items: string[] = [];
-      while (i < lines.length && lines[i].match(/^\s*\d+\.\s+/)) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
-        i += 1;
-      }
-      blocks.push({ type: 'ol', items });
-      continue;
-    }
-
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !lines[i].match(/^```/) &&
-      !lines[i].match(/^#{1,4}\s+/) &&
-      !lines[i].match(/^>\s?/) &&
-      !lines[i].match(/^\s*[-*+]\s+/) &&
-      !lines[i].match(/^\s*\d+\.\s+/)
-    ) {
-      paraLines.push(lines[i]);
-      i += 1;
-    }
-    if (paraLines.length > 0) {
-      blocks.push({ type: 'paragraph', lines: paraLines });
-    }
-  }
-
-  return blocks;
-}
-
-function renderShareInline(text: string, keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let tokenIdx = 0;
-
-  SHARE_INLINE_TOKEN_RE.lastIndex = 0;
-  while ((match = SHARE_INLINE_TOKEN_RE.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-
-    const key = `${keyPrefix}-${tokenIdx}`;
-    tokenIdx += 1;
-
-    if (match[1]) {
-      nodes.push(
-        <code key={key} className="md-inline-code">
-          {match[1].slice(1, -1)}
-        </code>,
-      );
-    } else if (match[2]) {
-      const label = match[3] ?? '';
-      const href = match[4] ?? '';
-      if (isWebLink(href)) {
-        const isMailto = /^mailto:/i.test(href.trim());
-        nodes.push(
-          <a
-            key={key}
-            href={href.trim()}
-            className="md-link"
-            target={isMailto ? undefined : '_blank'}
-            rel={isMailto ? undefined : 'noopener noreferrer'}
-          >
-            {label}
-          </a>,
-        );
-      } else {
-        nodes.push(
-          <span key={key} className="md-unsafe-link">
-            {label}
-          </span>,
-        );
-      }
-    } else if (match[5]) {
-      nodes.push(
-        <strong key={key}>
-          <em>{match[6]}</em>
-        </strong>,
-      );
-    } else if (match[7]) {
-      nodes.push(<strong key={key}>{match[8]}</strong>);
-    } else if (match[9]) {
-      nodes.push(<strong key={key}>{match[10]}</strong>);
-    } else if (match[11]) {
-      nodes.push(<em key={key}>{match[12]}</em>);
-    } else if (match[13]) {
-      nodes.push(<em key={key}>{match[14]}</em>);
-    } else if (match[15]) {
-      nodes.push(<del key={key}>{match[16]}</del>);
-    }
-
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-
-  return nodes;
-}
-
-function ShareMarkdown({
-  content,
-  className,
-}: {
-  content: string;
-  className?: string;
-}) {
-  const blocks = parseShareMarkdownBlocks(content);
-  if (blocks.length === 0) return null;
-
-  return (
-    <div className={className ? `md-root ${className}` : 'md-root'}>
-      {blocks.map((block, index) => {
-        const key = `sb-${index}`;
-        switch (block.type) {
-          case 'code':
-            return (
-              <div key={key} className="md-code-card">
-                <div className="md-code-header">
-                  <span className="md-code-lang">
-                    {block.language || 'text'}
-                  </span>
-                </div>
-                <pre className="md-code-pre">
-                  <code>{block.code}</code>
-                </pre>
-              </div>
-            );
-          case 'heading': {
-            const inner = renderShareInline(block.text, key);
-            if (block.level === 1) {
-              return (
-                <h1 key={key} className="md-h1">
-                  {inner}
-                </h1>
-              );
-            }
-            if (block.level === 2) {
-              return (
-                <h2 key={key} className="md-h2">
-                  {inner}
-                </h2>
-              );
-            }
-            if (block.level === 3) {
-              return (
-                <h3 key={key} className="md-h3">
-                  {inner}
-                </h3>
-              );
-            }
-            return (
-              <h4 key={key} className="md-h4">
-                {inner}
-              </h4>
-            );
-          }
-          case 'blockquote':
-            return (
-              <blockquote key={key} className="md-blockquote">
-                {block.lines.map((line, lineIdx) => (
-                  <p key={`${key}-q-${lineIdx}`} className="md-paragraph">
-                    {renderShareInline(line, `${key}-q-${lineIdx}`)}
-                  </p>
-                ))}
-              </blockquote>
-            );
-          case 'ul':
-            return (
-              <ul key={key} className="md-list md-ul">
-                {block.items.map((item, itemIdx) => (
-                  <li key={`${key}-u-${itemIdx}`}>
-                    {renderShareInline(item, `${key}-u-${itemIdx}`)}
-                  </li>
-                ))}
-              </ul>
-            );
-          case 'ol':
-            return (
-              <ol key={key} className="md-list md-ol">
-                {block.items.map((item, itemIdx) => (
-                  <li key={`${key}-o-${itemIdx}`}>
-                    {renderShareInline(item, `${key}-o-${itemIdx}`)}
-                  </li>
-                ))}
-              </ol>
-            );
-          case 'paragraph':
-            return (
-              <p key={key} className="md-paragraph">
-                {block.lines.map((line, lineIdx) => (
-                  <Fragment key={`${key}-l-${lineIdx}`}>
-                    {lineIdx > 0 ? <br /> : null}
-                    {renderShareInline(line, `${key}-l-${lineIdx}`)}
-                  </Fragment>
-                ))}
-              </p>
-            );
-        }
-      })}
-    </div>
-  );
-}
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '永不过期';
@@ -705,9 +427,10 @@ export function PublicShareView({ token }: PublicShareViewProps) {
               </div>
             )
           ) : documentBody.trim().length > 0 ? (
-            <ShareMarkdown
+            <MarkdownText
               content={documentBody}
               className="public-share-markdown"
+              allowArtifacts={false}
             />
           ) : (
             <div className="public-share-empty">该文档暂无正文内容。</div>

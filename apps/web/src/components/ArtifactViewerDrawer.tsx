@@ -6,7 +6,7 @@ import './ArtifactViewerDrawer.css';
 export const MAX_ARTIFACT_HTML_BYTES = 5 * 1024 * 1024;
 export const ARTIFACT_FOLLOWUP_MAX_WIDTH_PX = 480;
 export const ARTIFACT_LINK_GESTURE_WINDOW_MS = 1000;
-export const ARTIFACT_SANDBOX_ATTR = 'allow-scripts allow-forms allow-downloads';
+export const ARTIFACT_SANDBOX_ATTR = 'allow-scripts allow-forms';
 export const ARTIFACT_INSET_COLLAPSED_BOTTOM_PX = 16;
 export const ARTIFACT_INSET_EXPANDED_BOTTOM_PX = 84;
 

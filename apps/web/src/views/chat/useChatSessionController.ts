@@ -54,6 +54,7 @@ import {
   type EnabledLocalHarness,
   type LocalRunPermissionItem,
   type LocalRunTurn,
+  type RawLocalRunEvent,
 } from '../chat-local-harness';
 import {
   parseFdbResourceUri,
@@ -103,6 +104,24 @@ export interface UseChatSessionControllerOptions {
   readonly onOpenDocument?: (documentId: DocumentId) => void;
   readonly onOpenTable?: (tableId: TableId) => void;
   readonly onNavigateSection?: (section: NavSection) => void;
+}
+
+/**
+ * Pure state transition for applying a local harness run event to `localTurns`
+ * without triggering side effects or nested `setState` calls inside updaters.
+ */
+export function applyLocalRunEventToTurns(
+  prev: readonly LocalRunTurn[],
+  runId: string,
+  ev: RawLocalRunEvent,
+): LocalRunTurn[] {
+  let matched = false;
+  const next = prev.map((turn) => {
+    if (turn.runId !== runId) return turn;
+    matched = true;
+    return applyLocalRunEventToTurn(turn, ev);
+  });
+  return matched ? next : (prev as LocalRunTurn[]);
 }
 
 export function useChatSessionController({
@@ -248,23 +267,19 @@ export function useChatSessionController({
   }, [desktop, refreshFolders, refreshLocalHarnesses]);
 
   useEffect(() => {
+    if (!activeLocalRunId) return;
+    const activeTurn = localTurns.find((turn) => turn.runId === activeLocalRunId);
+    if (activeTurn && activeTurn.status !== 'streaming') {
+      setActiveLocalRunId(null);
+    }
+  }, [activeLocalRunId, localTurns]);
+
+  useEffect(() => {
     if (!desktop) return;
     const unsubRun = subscribeLocalHarnessRunEvents((ev) => {
       const runId = typeof ev.runId === 'string' ? ev.runId : '';
       if (!runId) return;
-      setLocalTurns((prev) => {
-        let matched = false;
-        const next = prev.map((turn) => {
-          if (turn.runId !== runId) return turn;
-          matched = true;
-          const updated = applyLocalRunEventToTurn(turn, ev);
-          if (updated.status !== 'streaming' && activeLocalRunIdRef.current === runId) {
-            setActiveLocalRunId(null);
-          }
-          return updated;
-        });
-        return matched ? next : prev;
-      });
+      setLocalTurns((prev) => applyLocalRunEventToTurns(prev, runId, ev));
     });
 
     const unsubEdge = subscribeEdgeEvents((ev) => {
