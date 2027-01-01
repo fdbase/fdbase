@@ -15,6 +15,7 @@ pub mod local_server;
 pub mod oidc;
 pub mod runtime;
 pub mod speech;
+pub mod voice_shortcut;
 pub mod workspace_cap;
 
 use std::cell::Cell;
@@ -1787,6 +1788,17 @@ impl Edge {
         let dirs = capture_nsh_dirs();
         let st = with_ctx(dirs, |ctx| async move { ctx.speech.cancel().await }).await?;
         to_json_string(&st)
+    }
+
+    /// Returns zero-permission macOS double-tap `⌘` voice shortcut configuration and status.
+    pub fn voice_shortcut_status() -> Result<String, JsError> {
+        to_json_string(&crate::voice_shortcut::current_status())
+    }
+
+    /// Updates zero-permission macOS double-tap `⌘` voice shortcut configuration.
+    pub fn voice_shortcut_configure(cfg_json: String) -> Result<String, JsError> {
+        let cfg: crate::voice_shortcut::VoiceShortcutConfig = parse_json_arg(&cfg_json)?;
+        to_json_string(&crate::voice_shortcut::update_config(cfg))
     }
 
     /// Returns local voice dictation engine availability (`{ available, engineId, models, readyForDispatch }`).

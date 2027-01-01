@@ -71,6 +71,10 @@ targets:
         product: FDBAppShell
       - target: FDBaseWidgets
         embed: true
+      - target: FDBaseNotificationService
+        embed: true
+      - target: FDBaseShare
+        embed: true
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -132,6 +136,96 @@ targets:
           - "@executable_path/../../Frameworks"
         MARKETING_VERSION: "0.1.0"
         PRODUCT_BUNDLE_IDENTIFIER: com.fdbase.mobile.widgets
+        PRODUCT_NAME: "$(TARGET_NAME)"
+        SKIP_INSTALL: YES
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        SUPPORTS_MACCATALYST: NO
+        SWIFT_EMIT_LOC_STRINGS: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+      configs:
+        Release:
+          DEAD_CODE_STRIPPING: YES
+          LLVM_LTO: YES_THIN
+
+  FDBaseNotificationService:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Extensions/NotificationService
+        excludes:
+          - Info.plist
+      - path: Extensions/NotificationService/Info.plist
+        buildPhase: none
+    dependencies:
+      - package: FDBase
+        product: FDBCore
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        CURRENT_PROJECT_VERSION: 1
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Extensions/NotificationService/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+        MARKETING_VERSION: "0.1.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.fdbase.mobile.notification-service
+        PRODUCT_NAME: "$(TARGET_NAME)"
+        SKIP_INSTALL: YES
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        SUPPORTS_MACCATALYST: NO
+        SWIFT_EMIT_LOC_STRINGS: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+      configs:
+        Release:
+          DEAD_CODE_STRIPPING: YES
+          LLVM_LTO: YES_THIN
+
+  FDBaseShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Extensions/Share
+        excludes:
+          - Info.plist
+      - path: Extensions/Share/Info.plist
+        buildPhase: none
+    dependencies:
+      - package: FDBase
+        product: FDBCore
+      - package: FDBase
+        product: FeatureBots
+      - package: FDBase
+        product: ToneUI
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        CURRENT_PROJECT_VERSION: 1
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Extensions/Share/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+        MARKETING_VERSION: "0.1.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.fdbase.mobile.share
         PRODUCT_NAME: "$(TARGET_NAME)"
         SKIP_INSTALL: YES
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
