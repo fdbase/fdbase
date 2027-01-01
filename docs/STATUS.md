@@ -9,20 +9,22 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 ## 当前正式版本基线
 
 - **最新正式版本**：`v1.0.0+`（6 合 1 纯 Rust Apache-2.0 Monorepo：`server/`、`plugins/`、`apps/{web,NSH,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`）
-- **核心引擎**：单一纯 Rust `fdbase`（`fdbased`，Release 单二进制基线 `22.7 MiB` / `23,826,560 B` arm64，警戒红线 `<= 26 MiB`，零 SQLite / 零 `aws-lc-rs`）+ PostgreSQL 17（支持 `fdbase local` 免 Docker 便携运行与 `--features embed-web`）、15 个可开关 Core Plugins、去 SQLite 内置默认 Agent（`fdbase-agent-zeroclaw`）、`MemoryHub` 热冷分层记忆中枢、3 个零厂商纯 Rust 官方引擎与 OpenAPI 3.1（`docs/openapi.json`）
+- **核心引擎**：单一纯 Rust `fdbase`（`fdbased`，Release 单二进制基线 `22.7 MiB` / `23,826,560 B` arm64，警戒红线 `<= 26 MiB`，零 SQLite / 零 `aws-lc-rs`）+ PostgreSQL 17（支持 `fdbase local` 免 Docker 便携运行与 `--features embed-web`）、15 个可开关 Core Plugins、去 SQLite 内置默认 Agent（`fdbase-agent-zeroclaw`）、`MemoryHub` 热冷分层记忆中枢、3 个零厂商纯 Rust 官方引擎与 OpenAPI 3.1（`docs/openapi.json`，219 路径）
 - **文档治理**：全中文 L0–L4 五层上下文体系（总览见 [docs/README.md](README.md)，已定决策见 [docs/DECISIONS.md](DECISIONS.md)，完整路线见 [ROADMAP.md](../ROADMAP.md)）
 
 ## 已成型主干能力（ADR-0001 – ADR-0007）
 
-1. **NSH 原生桌面与内置 ZeroClaw（[ADR-0001](adr/0001-desktop-agent-harness-and-plugin-convergence.md)、[ADR-0003](adr/0003-nsh-native-desktop-architecture.md)、[ADR-0007](adr/0007-builtin-zeroclaw-default-agent.md)）**：`apps/NSH/` 全面取代旧 Electron，进程内 `fdbase-nshm` 嵌入 `edge-core`/`edge-audio` 与便携 PG17；内置 `fdbase-agent-zeroclaw`（Phase 1 + Phase 2 `Z-01`–`Z-06` 全部落地，零 SQLite 门禁）统一接管云端沙箱（含 `SKILL.md` 注入、`SopGraph` DAG、`node_run_task` RBAC+HITL 委托与真实 LLM `summarize()`）与本机默认 Harness（`zeroclaw_local/` 12 模块 `<= 600` 行、接通 Space `MemoryHub`、空 `PATH` 自动默认置顶），并保留 `claude`/`codex`/`pi`/ACP/PTY 自由切换。
-2. **双对话核心插件与 ZCode 级对话体验（`core.chat` & `core.bots`）**：独立双入口共享对话底座；`core.bots` 支持群聊 `@mention`/`@all`、8 项能力矩阵、7×24 Cron/事件触发守护进程、ReAct 工具调用与内联 HITL 审批；Web + NSH 双端已落地流式思维链（`thinking_delta` / `reasoning_effort`）、`GET /api/v1/gateway/models` 能力目录、连续工具折叠组、单框 Composer 与分组模型选择器。
-3. **双容器工作台与记忆中枢（[ADR-0002](adr/0002-unified-workspace-and-plugin-constitution.md)、[ADR-0004](adr/0004-composable-widget-canvas-and-home.md)、[ADR-0005](adr/0005-unified-knowledge-workspace-and-resource-plugins.md)、[ADR-0006](adr/0006-memory-hub-tiered-architecture-and-harness-isolation.md)）**：落地 `ManifestV2` 宪法、可编排 Bento 主页（8 Core Plugin 小组件 + 双向 Wire 同步）、Notion 级统一工作区全量打磨（[WORKSPACE_NOTION_POLISH_TASKS.md](WORKSPACE_NOTION_POLISH_TASKS.md) `W1`–`W30`：零 Emoji 单色线性图标与 `repo-lint` 双门禁、树拖拽/快捷键/回收站、块手柄拖拽/Callout/Toggle/LaTeX/Mermaid/版本历史、Excel 级多维表/公式/Rollup/AND-OR 筛选/Row-as-Page 三态/仪表盘、`fdb-embed` 活互嵌/选区 AI/HITL 知识流管道、Web 端对齐与全媒体子插件优雅降级）及 `MemoryHub` 热冷分层与本地 Harness 记忆隔离。
+1. **NSH 原生桌面与内置 ZeroClaw（[ADR-0001](adr/0001-desktop-agent-harness-and-plugin-convergence.md)、[ADR-0003](adr/0003-nsh-native-desktop-architecture.md)、[ADR-0007](adr/0007-builtin-zeroclaw-default-agent.md)）**：`apps/NSH/` 全面取代旧 Electron，进程内 `fdbase-nshm` 嵌入 `edge-core`/`edge-audio` 与便携 PG17；内置 `fdbase-agent-zeroclaw`（Phase 1 + Phase 2 `Z-01`–`Z-06` 全部落地，零 SQLite 门禁）统一接管云端沙箱与本机默认 Harness（`zeroclaw_local/` 接通 Space `MemoryHub`、空 `PATH` 自动置顶、直写后台 Shell 与 `agent-shim` 保活），并支持 `claude`/`codex`/`pi`/ACP/PTY 自由切换与 `inspectEffectiveRuntime` 透明诊断。
+2. **ZCode 级桌面交互与全链路配置闭环（[ZCODE_DESKTOP_POLISH_TASKS.md](ZCODE_DESKTOP_POLISH_TASKS.md) `ZC-01`–`ZC-33`）**：
+   - **对话流、动效与壳层**：WCAG AA 对比度校准与 GPUI 原生动效底座（`reduceMotion` 守卫、零闪屏 `ToneDialog`、方向感知 `<Popover>`、30Hz 节电与失焦停表）、Scroll-Aware 自适应合批（16–20ms/80ms）、统一 Markdown/代码块工具栏与安全送终端、分类工具专卡/Subagent 下钻、三合一 `HitlApprovalCard` + `AskUserQuestion` 5 分钟自动继续、单框 Steer/Queue/草稿历史/中文 `@` 与 `、` 别名/全窗 Dropzone/15KB 富粘贴、5 层 `EscapeDismissStack`、SSE 断线/429 行内恢复、Turn Checkpoint 冲突预检回滚、Git Stage/Discard/Commit 闭环与 `path:line` 高亮预览、页内 `⌘F` 与原生 OS 通知。
+   - **供应商网关与多作用域配置**：PG17 Gateway 支持 `openai_responses`/Gemini 补全/`ttft_ms` 探针/流前 `Retry-After` 重试/单模型 Overlay/服务端零明文克隆；PG17 MCP 单工具裁剪与统计 + Dry-Run 三态导入；`SettingsView` 三层作用域隔离（当前实例含非管理员只读 / 本机 Edge 含策略锁 / 应用偏好）、按角色与 Bot 岗位模型分派、受信任代理/CA 与 Worktree 生命周期闸门/孤儿清理。
+3. **双容器工作台与记忆中枢（[ADR-0002](adr/0002-unified-workspace-and-plugin-constitution.md)、[ADR-0004](adr/0004-composable-widget-canvas-and-home.md)、[ADR-0005](adr/0005-unified-knowledge-workspace-and-resource-plugins.md)、[ADR-0006](adr/0006-memory-hub-tiered-architecture-and-harness-isolation.md)）**：落地 `ManifestV2` 宪法、可编排 Bento 主页（8 Core Plugin 小组件 + 双向 Wire 同步）、Notion 级统一工作区全量打磨（[WORKSPACE_NOTION_POLISH_TASKS.md](WORKSPACE_NOTION_POLISH_TASKS.md) `W1`–`W30`）及 `MemoryHub` 热冷分层与本地 Harness 记忆隔离。
 
 ## 当前主线推进焦点（详单见 [ROADMAP.md §7](../ROADMAP.md)）
 
-- **P0（立即收口）**：对话基座第二层打磨（文件与图片附件、`@` 工作区资源引用、右侧实时资产/Diff 分屏预览、编辑重发与压缩分割线）；（知识工作区 `W1`–`W30` 全量工程与无头验证已收口，待 `install-ui` 真机 5 项视觉复核；Bento Home & 多维表第 5 视图「仪表盘」`T1`–`T10` 已收口）。
+- **P0（收口验证）**：ZCode 桌面打磨 `ZC-01`–`ZC-33`（Wave 1–4 工程实现与回归单测已落地，待最终 `make -C apps/NSH fast` 终验与 `install-ui` 亮/暗真机目视冒烟）；知识工作区 `W1`–`W30` 与 Bento Home / 多维表仪表盘 `T1`–`T10` 已收口。
 - **P1（核心护城河）**：`core.bots` 面板绑定本机 Harness 路由；NSH Meetings 离线录音纪要闭环与全局 Approvals / UI 槽位；外部认证浏览器按 MCP/插件解耦接入；1–2 个高频 IM 审批通道与 iOS `FeatureBots` 补齐（Android 战略暂缓）。
-- **P2（对外开放准备）**：60 秒开箱引导与本机常见 AI 工具模型配置一键导入；macOS 签名公证 + `fdbase-updater` 应用内自动更新；便携 PG17 加密备份与恢复；`ChatCanvas.tsx` 薄视图瘦身。
+- **P2（对外开放准备）**：60 秒开箱引导完善；macOS 签名公证 + `fdbase-updater` 应用内自动更新；便携 PG17 加密备份与恢复；`ChatCanvas.tsx` 薄视图瘦身。
 
 ## 常用本地校验命令速查
 

@@ -12,6 +12,8 @@
  */
 import { Clipboard, computed, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { resolvedLocale } from "../../lib/i18n";
+import { navigate } from "../../lib/store";
 import type {
   BotPluginBinding,
   BotSummary,
@@ -20,9 +22,13 @@ import type {
   BotTriggerEventType,
   BotTriggerKind,
   BotTriggerRunDto,
+  GatewayModelItem,
+  McpServerSummary,
+  ProviderSummary,
   RunBotTriggerResponse,
 } from "../../lib/types";
 import {
+  G2,
   MOTION,
   ToneBadge,
   ToneButton,
@@ -46,17 +52,20 @@ import {
   type BotTriggerWithSop,
   computeAllowedToolsForBindings,
   computeNextCronRuns,
+  evaluateTriggerPreflight,
   EVENT_TRIGGER_TEMPLATES,
   type EventTriggerTemplate,
   formatTriggerDateTime,
   humanizeCronExpr,
   summarizeTriggerSopGraph,
   triggerKindLabel,
+  type TriggerPreflightIssue,
   triggerSourceLabel,
   triggerStatusDotClass,
   triggerStatusLabel,
   validateCronExpr,
 } from "./botsData";
+import { bt } from "./botsI18n";
 import {
   buildDefaultSopDoc,
   parseSopJsonSafe,
@@ -74,6 +83,11 @@ export interface BotsTriggersSectionProps {
   saving: boolean;
   threads?: BotThreadSummary[];
   bindings?: BotPluginBinding[];
+  providers?: ProviderSummary[];
+  providersLoaded?: boolean;
+  gatewayModels?: GatewayModelItem[];
+  mcpServers?: McpServerSummary[];
+  onNavigateSettings?: (section: "ai" | "plugins") => void;
   onSelectBot: (botId: string) => void;
   onCreateTrigger: (botId: string, req: CreateBotTriggerFullRequest) => Promise<boolean>;
   onUpdateTrigger?: (triggerId: string, req: UpdateBotTriggerFullRequest) => Promise<void>;
@@ -88,31 +102,34 @@ export interface BotsTriggersSectionProps {
 type CronBuilderMode = "simple" | "advanced";
 type CronCadence = "every_n_min" | "hourly" | "daily" | "weekdays" | "weekly";
 
-const CRON_MODE_ITEMS: readonly ToneSegmentedItem<CronBuilderMode>[] = [
-  { value: "simple", label: "周期微调", testID: "bots-trigger-cron-mode-simple" },
-  { value: "advanced", label: "高级 Cron", testID: "bots-trigger-cron-mode-advanced" },
+const cronModeItems = (): readonly ToneSegmentedItem<CronBuilderMode>[] => [
+  { value: "simple", label: bt("triggers.cronModeSimple"), testID: "bots-trigger-cron-mode-simple" },
+  { value: "advanced", label: bt("triggers.cronModeAdvanced"), testID: "bots-trigger-cron-mode-advanced" },
 ];
 
-const CRON_CADENCE_OPTIONS: readonly { id: CronCadence; label: string }[] = [
-  { id: "every_n_min", label: "每 N 分钟" },
-  { id: "hourly", label: "每小时" },
-  { id: "daily", label: "每天" },
-  { id: "weekdays", label: "工作日" },
-  { id: "weekly", label: "每周" },
+const cronCadenceOptions = (): readonly { id: CronCadence; label: string }[] => [
+  { id: "every_n_min", label: bt("triggers.cadence.every_n_min") },
+  { id: "hourly", label: bt("triggers.cadence.hourly") },
+  { id: "daily", label: bt("triggers.cadence.daily") },
+  { id: "weekdays", label: bt("triggers.cadence.weekdays") },
+  { id: "weekly", label: bt("triggers.cadence.weekly") },
 ];
 
 const INTERVAL_MIN_OPTIONS: readonly number[] = [5, 10, 15, 30];
 const HOUR_OPTIONS: readonly number[] = [8, 9, 10, 12, 14, 18, 21];
 const MINUTE_OPTIONS: readonly number[] = [0, 15, 30, 45];
-const WEEKDAY_OPTIONS: readonly { value: number; label: string }[] = [
-  { value: 1, label: "周一" },
-  { value: 2, label: "周二" },
-  { value: 3, label: "周三" },
-  { value: 4, label: "周四" },
-  { value: 5, label: "周五" },
-  { value: 6, label: "周六" },
-  { value: 0, label: "周日" },
-];
+const weekdayOptions = (): readonly { value: number; label: string }[] => {
+  const en = resolvedLocale() === "en";
+  return [
+    { value: 1, label: en ? "Mon" : "周一" },
+    { value: 2, label: en ? "Tue" : "周二" },
+    { value: 3, label: en ? "Wed" : "周三" },
+    { value: 4, label: en ? "Thu" : "周四" },
+    { value: 5, label: en ? "Fri" : "周五" },
+    { value: 6, label: en ? "Sat" : "周六" },
+    { value: 0, label: en ? "Sun" : "周日" },
+  ];
+};
 
 function buildCronFromSimple(
   cadence: CronCadence,
@@ -210,9 +227,39 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
   const cronHumanized = computed<string>(() =>
     kindInput() === "cron" && cronValidation().valid
-      ? humanizeCronExpr(cronInput(), "zh-CN")
+      ? humanizeCronExpr(cronInput(), resolvedLocale())
       : "",
   );
+
+  // ZC-32: Duty trigger preflight check (enabled Provider, valid Bot model, non-tripped MCP server)
+  const preflight = computed(() =>
+    evaluateTriggerPreflight({
+      providers: props.providers,
+      providersLoaded: props.providersLoaded,
+      gatewayModels: props.gatewayModels,
+      selectedBot: props.selectedBot,
+      mcpServers: props.mcpServers,
+      bindings: props.bindings,
+    }),
+  );
+
+  const preflightIssueText = (issue: TriggerPreflightIssue): string => {
+    if (issue.code === "no_enabled_provider") {
+      return bt("triggers.preflight.noProvider");
+    }
+    if (issue.code === "invalid_bot_model") {
+      return bt("triggers.preflight.invalidModel", { model: issue.detail ?? "" });
+    }
+    return bt("triggers.preflight.trippedMcp", { names: issue.detail ?? "" });
+  };
+
+  const openPreflightSettings = (section: "ai" | "plugins") => {
+    if (props.onNavigateSettings) {
+      props.onNavigateSettings(section);
+      return;
+    }
+    navigate("settings", { settingsSection: section });
+  };
 
   const nextCronRuns = computed<Date[]>(() =>
     kindInput() === "cron" && cronValidation().valid
@@ -335,7 +382,8 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     const cur = promptInput();
     if (cur.includes(token)) return;
     const sep = cur.length === 0 || /\s$/.test(cur) ? "" : "\n";
-    promptInput.set(`${cur}${sep}事件上下文：${token}`);
+    const label = resolvedLocale() === "en" ? "Event context: " : "事件上下文：";
+    promptInput.set(`${cur}${sep}${label}${token}`);
   };
 
   const toggleSopSection = () => {
@@ -359,7 +407,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     }
     const parsed = parseSopJsonSafe(raw);
     if (!parsed.ok || !parsed.doc) {
-      sopSubmitError.set(parsed.error ?? "SOP 流程 JSON 格式无效，请修正后再提交");
+      sopSubmitError.set(parsed.error ?? bt("triggers.sopInvalidJson"));
       return { ok: false };
     }
     const validation = validateSopDoc(
@@ -367,9 +415,12 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
       props.bindings ? allowedTools() : undefined,
     );
     if (!validation.valid) {
-      const firstMsg = validation.issues[0]?.message ?? "SOP 流程校验未通过";
+      const firstMsg = validation.issues[0]?.message ?? bt("triggers.sopInvalidJson");
       sopSubmitError.set(
-        `SOP 校验失败（共 ${validation.issues.length} 处）：${firstMsg}`,
+        bt("triggers.sopInvalidCount", {
+          count: validation.issues.length,
+          detail: firstMsg,
+        }),
       );
       return { ok: false };
     }
@@ -438,10 +489,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     if (!res) return;
     const msg =
       res.posted_messages.length > 0
-        ? "已试跑并同步至对话流"
+        ? bt("triggers.feedbackSynced")
         : res.run.status === "failed"
-          ? "试跑失败，请展开查看原因"
-          : "已试跑完成";
+          ? bt("triggers.feedbackFailed")
+          : bt("triggers.feedbackDone");
     feedbackById.update((prev) => ({ ...prev, [triggerId]: msg }));
     expandedRunsId.set(triggerId);
   };
@@ -450,7 +501,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     const ctx = sandboxContextInput().trim() || undefined;
     if (props.onRunTriggerWithContext) {
       await props.onRunTriggerWithContext(triggerId, ctx);
-      feedbackById.update((prev) => ({ ...prev, [triggerId]: "已携带测试上下文试跑" }));
+      feedbackById.update((prev) => ({ ...prev, [triggerId]: bt("triggers.feedbackSandbox") }));
       sandboxTriggerId.set(null);
       sandboxContextInput.set("");
       expandedRunsId.set(triggerId);
@@ -474,23 +525,23 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
   const scheduleSummary = (trig: BotTriggerDto): string => {
     if (trig.kind === "cron") {
-      return trig.cron_expr || "未设置 Cron";
+      return trig.cron_expr || bt("triggers.cronUnset");
     }
     if (trig.kind === "event" && trig.event_type) {
       return BOT_TRIGGER_EVENT_LABELS[trig.event_type] ?? trig.event_type;
     }
-    return "手动点击试跑";
+    return bt("triggers.manualHint");
   };
 
   const scheduleHumanized = (trig: BotTriggerDto): string => {
     if (trig.kind === "cron" && trig.cron_expr) {
-      return humanizeCronExpr(trig.cron_expr, "zh-CN");
+      return humanizeCronExpr(trig.cron_expr, resolvedLocale());
     }
     return "";
   };
 
   const threadTitleById = (threadId?: string | null): string => {
-    if (!threadId) return "自动值班专窗";
+    if (!threadId) return bt("triggers.threadAuto");
     const found = (props.threads ?? []).find((th) => th.id === threadId);
     return found ? found.title : threadId;
   };
@@ -499,7 +550,9 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     <View testID="bots-triggers-drawer" class="gap-4">
       <If when={props.bots.length > 1}>
         <View class="gap-1.5">
-          <Text class="text-xs font-medium text-ink-secondary">切换同事</Text>
+          <Text class="text-xs font-medium text-ink-secondary">
+            {bt("drawer.switchBot")}
+          </Text>
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={props.bots} key={(b) => b.id}>
               {(bot) => (
@@ -521,19 +574,66 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
         when={Boolean(props.selectedBot)}
         else={
           <ToneEmpty
-            title="未选择 AI 同事"
-            description="暂无可配置值班的同事，请先在左侧名册选择或创建 AI 同事。"
+            title={bt("drawer.emptyBotTitle")}
+            description={bt("drawer.emptyBotDesc")}
           />
         }
       >
         <View class="gap-3">
+          {/* ZC-32: Restrained Inline Trigger Readiness Preflight Warning Bar */}
+          <If when={!preflight().ready}>
+            <View
+              testID="bots-triggers-preflight-warning"
+              style={G2}
+              class="rounded-[10px] border border-warning/35 bg-warning/10 px-3 py-2.5 gap-2"
+            >
+              <View class="flex-row items-center gap-1.5">
+                <ToneIcon name="alert-circle" size={13} class="tint-attention shrink-0" />
+                <Text class="text-xs font-semibold text-attention">
+                  {bt("triggers.preflight.title")}
+                </Text>
+              </View>
+              <View class="gap-1.5">
+                <Each of={preflight().issues} key={(it) => `${it.code}:${it.detail ?? ""}`}>
+                  {(issue) => (
+                    <View
+                      testID={`bots-triggers-preflight-${issue().code}`}
+                      class="flex-row items-center justify-between gap-2 flex-wrap"
+                    >
+                      <Text class="text-xs text-foreground flex-1 min-w-[180px]">
+                        {preflightIssueText(issue())}
+                      </Text>
+                      <ToneButton
+                        size="sm"
+                        variant="secondary"
+                        label={
+                          issue().settingsSection === "plugins"
+                            ? bt("triggers.preflight.openPlugins")
+                            : bt("triggers.preflight.openProviders")
+                        }
+                        testID={`bots-triggers-preflight-fix-${issue().code}`}
+                        onPress={() => openPreflightSettings(issue().settingsSection)}
+                      />
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </View>
+          </If>
+
           {/* Toolbar */}
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs font-medium text-ink-secondary">值班触发器</Text>
+            <Text class="text-xs font-medium text-ink-secondary">
+              {bt("triggers.title")}
+            </Text>
             <ToneButton
               size="sm"
               variant="secondary"
-              label={formOpen() && !editingTriggerId() ? "收起表单" : "+ 新建触发器"}
+              label={
+                formOpen() && !editingTriggerId()
+                  ? bt("triggers.collapseForm")
+                  : bt("triggers.new")
+              }
               testID="bots-trigger-new-btn"
               onPress={openCreateForm}
             />
@@ -547,16 +647,20 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
             >
               <View class="flex-row items-center justify-between">
                 <Text class="text-xs font-medium text-foreground">
-                  {editingTriggerId() ? "编辑值班触发器" : "新建值班触发器"}
+                  {editingTriggerId()
+                    ? bt("triggers.editTitle")
+                    : bt("triggers.createTitle")}
                 </Text>
                 <If when={Boolean(editingTriggerId())}>
-                  <ToneBadge label="编辑中" tone="accent" />
+                  <ToneBadge label={bt("triggers.editingBadge")} tone="accent" />
                 </If>
               </View>
 
               <If when={!editingTriggerId()}>
                 <View class="gap-1.5">
-                  <Text class="text-xs font-medium text-ink-secondary">一键预设</Text>
+                  <Text class="text-xs font-medium text-ink-secondary">
+                    {bt("triggers.presetLabel")}
+                  </Text>
                   <View class="flex-row flex-wrap gap-1.5">
                     <Each of={BOT_TRIGGER_PRESETS} key={(p) => p.id}>
                       {(preset) => (
@@ -575,16 +679,18 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               </If>
 
               <ToneInput
-                label="触发器名称"
+                label={bt("triggers.nameLabel")}
                 value={nameInput()}
-                placeholder="例如：每日早报、新文件自动整理"
+                placeholder={bt("triggers.namePlaceholder")}
                 testID="bots-trigger-name-input"
                 onChange={(v) => nameInput.set(v)}
                 onSubmit={() => void handleSubmitForm()}
               />
 
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">触发方式</Text>
+                <Text class="text-xs font-medium text-ink-secondary">
+                  {bt("triggers.kindLabel")}
+                </Text>
                 <View class="flex-row items-center gap-1.5">
                   <Each of={BOT_TRIGGER_KIND_OPTIONS} key={(k) => k}>
                     {(kindOpt) => (
@@ -595,10 +701,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         selected={kindInput() === kindOpt()}
                         label={
                           kindOpt() === "cron"
-                            ? "定时巡检"
+                            ? bt("triggers.kind.cron")
                             : kindOpt() === "event"
-                              ? "事件触发"
-                              : "手动触发"
+                              ? bt("triggers.kind.event")
+                              : bt("triggers.kind.manual")
                         }
                         testID={`bots-trigger-kind-${kindOpt()}`}
                         onPress={() => kindInput.set(kindOpt())}
@@ -612,18 +718,18 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               <If when={kindInput() === "cron"}>
                 <View testID="bots-trigger-cron-builder" class="gap-2">
                   <ToneSegmented
-                    items={CRON_MODE_ITEMS}
+                    items={cronModeItems()}
                     value={() => cronMode()}
                     onChange={(next) => cronMode.set(next)}
                     size="sm"
-                    accessibilityLabel="切换 Cron 编辑模式"
+                    accessibilityLabel={bt("triggers.cronModeA11y")}
                     testID="bots-trigger-cron-mode"
                   />
 
                   <If when={cronMode() === "simple"}>
                     <View class="gap-2">
                       <View class="flex-row flex-wrap gap-1.5">
-                        <Each of={CRON_CADENCE_OPTIONS} key={(c) => c.id}>
+                        <Each of={cronCadenceOptions()} key={(c) => c.id}>
                           {(opt) => (
                             <ToneButton
                               size="sm"
@@ -639,14 +745,16 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       <If when={cronCadence() === "every_n_min"}>
                         <View class="flex-row items-center flex-wrap gap-1.5">
-                          <Text class="text-xs text-ink-secondary">间隔：</Text>
+                          <Text class="text-xs text-ink-secondary">
+                            {bt("triggers.intervalLabel")}
+                          </Text>
                           <Each of={INTERVAL_MIN_OPTIONS} key={(n) => String(n)}>
                             {(n) => (
                               <ToneButton
                                 size="sm"
                                 variant="secondary"
                                 selected={cronIntervalMin() === n()}
-                                label={`${n()} 分钟`}
+                                label={bt("triggers.intervalUnit", { n: n() })}
                                 testID={`bots-trigger-interval-${n()}`}
                                 onPress={() => syncSimpleCron("every_n_min", n())}
                               />
@@ -657,7 +765,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       <If when={cronCadence() === "weekly"}>
                         <View class="flex-row items-center flex-wrap gap-1">
-                          <Each of={WEEKDAY_OPTIONS} key={(d) => String(d.value)}>
+                          <Each of={weekdayOptions()} key={(d) => String(d.value)}>
                             {(day) => (
                               <ToneButton
                                 size="sm"
@@ -688,7 +796,9 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         }
                       >
                         <View class="flex-row items-center flex-wrap gap-1">
-                          <Text class="text-xs text-ink-secondary">小时：</Text>
+                          <Text class="text-xs text-ink-secondary">
+                            {bt("triggers.hourLabel")}
+                          </Text>
                           <Each of={HOUR_OPTIONS} key={(h) => String(h)}>
                             {(h) => (
                               <ToneButton
@@ -714,14 +824,18 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       <If when={cronCadence() !== "every_n_min"}>
                         <View class="flex-row items-center flex-wrap gap-1">
-                          <Text class="text-xs text-ink-secondary">分钟：</Text>
+                          <Text class="text-xs text-ink-secondary">
+                            {bt("triggers.minuteLabel")}
+                          </Text>
                           <Each of={MINUTE_OPTIONS} key={(m) => String(m)}>
                             {(m) => (
                               <ToneButton
                                 size="sm"
                                 variant="secondary"
                                 selected={cronMinute() === m()}
-                                label={`${String(m()).padStart(2, "0")} 分`}
+                                label={bt("triggers.minuteUnit", {
+                                  n: String(m()).padStart(2, "0"),
+                                })}
                                 testID={`bots-trigger-min-${m()}`}
                                 onPress={() =>
                                   syncSimpleCron(
@@ -742,7 +856,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                   <If when={cronMode() === "advanced"}>
                     <ToneInput
-                      label="Cron 表达式（分 时 日 月 周）"
+                      label={bt("triggers.cronLabel")}
                       value={cronInput()}
                       placeholder="0 9 * * *"
                       error={cronValidation().valid ? null : (cronValidation().reason ?? null)}
@@ -762,24 +876,26 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         <Text class="text-xs font-medium text-foreground">
                           {cronHumanized()}
                         </Text>
-                        <Text class="text-[11px] font-mono text-ink-tertiary">
+                        <Text class="text-xs font-mono text-ink-tertiary">
                           {cronInput().trim()}
                         </Text>
                       </View>
                       <If when={nextCronRuns().length > 0}>
                         <View class="flex-row flex-wrap items-center gap-1.5">
-                          <Text class="text-[11px] text-ink-tertiary">未来 3 次：</Text>
+                          <Text class="text-xs text-ink-tertiary">
+                            {bt("triggers.nextRunsTitle")}
+                          </Text>
                           <Each of={nextCronRuns()} key={(d) => d.toISOString()}>
                             {(dt) => (
-                              <Text class="text-[11px] text-ink-secondary tabular-nums">
+                              <Text class="text-xs text-ink-secondary tabular-nums">
                                 {formatTriggerDateTime(dt().toISOString())}
                               </Text>
                             )}
                           </Each>
                         </View>
                       </If>
-                      <Text class="text-[11px] text-ink-tertiary">
-                        服务端按 UTC 时区调度，以上预览已换算为您本机时区。
+                      <Text class="text-xs text-ink-tertiary">
+                        {bt("triggers.cronUtcHint")}
                       </Text>
                     </View>
                   </If>
@@ -790,7 +906,9 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               <If when={kindInput() === "event"}>
                 <View class="gap-2">
                   <View class="gap-1.5">
-                    <Text class="text-xs font-medium text-ink-secondary">订阅事件</Text>
+                    <Text class="text-xs font-medium text-ink-secondary">
+                      {bt("triggers.eventLabel")}
+                    </Text>
                     <View class="flex-row flex-wrap gap-1.5">
                       <Each of={BOT_TRIGGER_EVENT_OPTIONS} key={(ev) => ev}>
                         {(ev) => (
@@ -819,21 +937,27 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         <ToneButton
                           size="sm"
                           variant="secondary"
-                          label={`+ 插入 ${activeEventTemplate()?.variableToken ?? "{{input_context}}"}`}
+                          label={bt("triggers.eventInsertVar", {
+                            token: activeEventTemplate()?.variableToken ?? "{{input_context}}",
+                          })}
                           testID="bots-trigger-insert-context-var"
                           onPress={insertContextVariable}
                         />
                         <ToneButton
                           size="sm"
                           variant="ghost"
-                          label={showEventPayload() ? "收起载荷示例" : "查看载荷示例"}
+                          label={
+                            showEventPayload()
+                              ? bt("triggers.eventHidePayload")
+                              : bt("triggers.eventShowPayload")
+                          }
                           testID="bots-trigger-toggle-payload-sample"
                           onPress={() => showEventPayload.update((v) => !v)}
                         />
                       </View>
                       <If when={showEventPayload()}>
                         <View class="rounded-[6px] bg-code-bg px-2 py-1.5">
-                          <Text class="text-[11px] font-mono text-ink-secondary">
+                          <Text class="text-xs font-mono text-ink-secondary">
                             {activeEventTemplate()?.samplePayload ?? ""}
                           </Text>
                         </View>
@@ -845,13 +969,15 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
               {/* Target Delivery Room (thread_id) */}
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">汇报投递房间</Text>
+                <Text class="text-xs font-medium text-ink-secondary">
+                  {bt("triggers.threadLabel")}
+                </Text>
                 <View class="flex-row flex-wrap gap-1.5">
                   <ToneButton
                     size="sm"
                     variant="secondary"
                     selected={threadIdInput() === ""}
-                    label="自动值班专窗"
+                    label={bt("triggers.threadAuto")}
                     testID="bots-trigger-thread-auto"
                     onPress={() => threadIdInput.set("")}
                   />
@@ -871,10 +997,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               </View>
 
               <ToneInput
-                label="执行指令模板"
+                label={bt("triggers.promptLabel")}
                 value={promptInput()}
                 multiline={true}
-                placeholder="触发时交给 AI 同事执行的任务指令…"
+                placeholder={bt("triggers.promptPlaceholder")}
                 testID="bots-trigger-prompt-input"
                 onChange={(v) => promptInput.set(v)}
               />
@@ -893,14 +1019,18 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                       size={12}
                       class="tint-ink-secondary"
                     />
-                    <Text class="text-xs font-medium text-foreground">多步 SOP 流程编排</Text>
-                    <Text class="text-[11px] text-ink-tertiary">（可选）</Text>
+                    <Text class="text-xs font-medium text-foreground">
+                      {bt("triggers.sopTitle")}
+                    </Text>
+                    <Text class="text-xs text-ink-tertiary">
+                      {bt("triggers.sopOptional")}
+                    </Text>
                   </Button>
                   <If when={sopExpanded() && sopJsonInput().trim().length > 0}>
                     <ToneButton
                       size="sm"
                       variant="ghost"
-                      label="清空 SOP"
+                      label={bt("triggers.sopClear")}
                       testID="bots-trigger-sop-clear"
                       onPress={() => {
                         sopJsonInput.set("");
@@ -921,6 +1051,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                       }}
                       triggerLabel={nameInput().trim() || undefined}
                       allowedTools={props.bindings ? allowedTools() : undefined}
+                      locale={resolvedLocale()}
                     />
                     <If when={Boolean(sopSubmitError())}>
                       <View
@@ -937,11 +1068,13 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               </View>
 
               <View class="flex-row items-center justify-between pt-0.5">
-                <Text class="text-xs font-medium text-ink-secondary">执行前需人工审批</Text>
+                <Text class="text-xs font-medium text-ink-secondary">
+                  {bt("triggers.requireHitl")}
+                </Text>
                 <ToneSwitch
                   size="sm"
                   checked={requireHitlInput()}
-                  accessibilityLabel="执行前需人工审批"
+                  accessibilityLabel={bt("triggers.requireHitl")}
                   testID="bots-trigger-hitl-switch"
                   onChange={(next) => requireHitlInput.set(next)}
                 />
@@ -951,7 +1084,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                 <ToneButton
                   size="sm"
                   variant="ghost"
-                  label="取消"
+                  label={bt("confirm.cancel")}
                   testID="bots-trigger-create-cancel"
                   onPress={() => {
                     resetForm();
@@ -961,7 +1094,11 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                 <ToneButton
                   size="sm"
                   variant="primary"
-                  label={editingTriggerId() ? "保存修改" : "创建触发器"}
+                  label={
+                    editingTriggerId()
+                      ? bt("triggers.saveEdit")
+                      : bt("triggers.submitCreate")
+                  }
                   busy={props.saving}
                   disabled={!canSubmit()}
                   testID="bots-trigger-create-submit"
@@ -976,8 +1113,8 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
             when={botTriggers().length > 0}
             else={
               <ToneEmpty
-                title="尚未配置值班触发器"
-                description={`点击上方「+ 新建触发器」或选择预设，即可让 ${props.selectedBot!.name} 自动值班。`}
+                title={bt("triggers.empty")}
+                description={bt("triggers.emptyDesc", { name: props.selectedBot!.name })}
               />
             }
           >
@@ -1013,7 +1150,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         <ToneSwitch
                           size="sm"
                           checked={trig().enabled}
-                          accessibilityLabel={`启用或停用触发器 ${trig().name}`}
+                          accessibilityLabel={bt("triggers.toggleA11y", { name: trig().name })}
                           testID={`bots-trigger-toggle-${trig().id}`}
                           onChange={(checked) => void props.onToggleTrigger(trig().id, checked)}
                         />
@@ -1036,8 +1173,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       {/* Target delivery room indicator */}
                       <If when={Boolean(trig().thread_id) || (props.threads?.length ?? 0) > 0}>
-                        <Text class="text-[11px] text-ink-tertiary truncate">
-                          {`投递房间：${threadTitleById(trig().thread_id)}`}
+                        <Text class="text-xs text-ink-tertiary truncate">
+                          {bt("triggers.threadDelivery", {
+                            title: threadTitleById(trig().thread_id),
+                          })}
                         </Text>
                       </If>
 
@@ -1047,10 +1186,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           testID={`bots-trigger-sop-${trig().id}`}
                           class="flex-row items-center gap-1.5"
                         >
-                          <Text class="text-[11px] font-medium text-ink-secondary shrink-0 tabular-nums">
+                          <Text class="text-xs font-medium text-ink-secondary shrink-0 tabular-nums">
                             {sopSummary()?.badgeLabel ?? ""}
                           </Text>
-                          <Text class="text-[11px] text-ink-tertiary truncate flex-1">
+                          <Text class="text-xs text-ink-tertiary truncate flex-1">
                             {sopSummary()?.detailText ?? ""}
                           </Text>
                         </View>
@@ -1058,12 +1197,16 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       {/* Last / Next run timestamps */}
                       <View class="flex-row items-center gap-3">
-                        <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                          {`上次：${formatTriggerDateTime(trig().last_run_at)}`}
+                        <Text class="text-xs text-ink-tertiary tabular-nums">
+                          {bt("triggers.lastRun", {
+                            time: formatTriggerDateTime(trig().last_run_at),
+                          })}
                         </Text>
                         <If when={trig().kind === "cron" && Boolean(trig().next_run_at)}>
-                          <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                            {`下次：${formatTriggerDateTime(trig().next_run_at)}`}
+                          <Text class="text-xs text-ink-tertiary tabular-nums">
+                            {bt("triggers.nextRun", {
+                              time: formatTriggerDateTime(trig().next_run_at),
+                            })}
                           </Text>
                         </If>
                       </View>
@@ -1078,7 +1221,9 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           <ToneButton
                             size="sm"
                             variant="secondary"
-                            label={isRunning() ? "试跑中…" : "立即试跑"}
+                            label={
+                              isRunning() ? bt("triggers.running") : bt("triggers.runNow")
+                            }
                             busy={isRunning()}
                             disabled={isRunning() || props.saving}
                             testID={`bots-trigger-run-${trig().id}`}
@@ -1087,7 +1232,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           <ToneButton
                             size="sm"
                             variant="ghost"
-                            label="带参数试跑"
+                            label={bt("triggers.runWithContext")}
                             selected={isSandboxOpen()}
                             disabled={isRunning() || props.saving}
                             testID={`bots-trigger-sandbox-toggle-${trig().id}`}
@@ -1106,7 +1251,9 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             onPress={() => handleToggleRuns(trig().id)}
                             class="flex-row items-center gap-1 rounded-[8px] px-2 py-1 hover:bg-tint-field"
                           >
-                            <Text class="text-xs text-ink-secondary">最近记录</Text>
+                            <Text class="text-xs text-ink-secondary">
+                              {bt("triggers.history")}
+                            </Text>
                             <ToneIcon
                               name={isExpanded() ? "chevron-down" : "chevron-right"}
                               size={12}
@@ -1120,7 +1267,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             <ToneButton
                               size="sm"
                               variant="ghost"
-                              label="编辑"
+                              label={bt("triggers.edit")}
                               disabled={props.saving}
                               testID={`bots-trigger-edit-${trig().id}`}
                               onPress={() => openEditForm(trig())}
@@ -1134,7 +1281,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                 <ToneButton
                                   size="sm"
                                   variant="danger"
-                                  label="确认删除？"
+                                  label={bt("triggers.confirmDelete")}
                                   disabled={props.saving}
                                   testID={`bots-trigger-delete-confirm-${trig().id}`}
                                   onPress={() => {
@@ -1145,7 +1292,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                 <ToneButton
                                   size="sm"
                                   variant="ghost"
-                                  label="取消"
+                                  label={bt("confirm.cancel")}
                                   testID={`bots-trigger-delete-cancel-${trig().id}`}
                                   onPress={() => confirmDeleteId.set(null)}
                                 />
@@ -1155,7 +1302,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             <ToneButton
                               size="sm"
                               variant="ghost"
-                              label="删除"
+                              label={bt("triggers.delete")}
                               disabled={props.saving}
                               testID={`bots-trigger-delete-${trig().id}`}
                               onPress={() => confirmDeleteId.set(trig().id)}
@@ -1171,10 +1318,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           class="rounded-[10px] bg-tint-group p-2.5 gap-2"
                         >
                           <ToneInput
-                            label="测试输入上下文（input_context）"
+                            label={bt("triggers.sandboxLabel")}
                             value={sandboxContextInput()}
                             multiline={true}
-                            placeholder='例如：{"file_name":"demo.pdf"} 或任意测试文本…'
+                            placeholder={bt("triggers.sandboxPlaceholder")}
                             testID={`bots-trigger-sandbox-input-${trig().id}`}
                             onChange={(v) => sandboxContextInput.set(v)}
                           />
@@ -1182,13 +1329,13 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             <ToneButton
                               size="sm"
                               variant="ghost"
-                              label="取消"
+                              label={bt("confirm.cancel")}
                               onPress={() => sandboxTriggerId.set(null)}
                             />
                             <ToneButton
                               size="sm"
                               variant="primary"
-                              label="开始沙盒试跑"
+                              label={bt("triggers.sandboxRun")}
                               busy={isRunning()}
                               disabled={isRunning() || props.saving}
                               testID={`bots-trigger-sandbox-run-${trig().id}`}
@@ -1207,12 +1354,18 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           <If
                             when={!isLoadingRuns()}
                             else={
-                              <Text class="text-xs text-ink-tertiary">正在加载运行记录…</Text>
+                              <Text class="text-xs text-ink-tertiary">
+                                {bt("triggers.loadingRuns")}
+                              </Text>
                             }
                           >
                             <If
                               when={runs().length > 0}
-                              else={<Text class="text-xs text-ink-tertiary">暂无运行记录</Text>}
+                              else={
+                                <Text class="text-xs text-ink-tertiary">
+                                  {bt("triggers.noRuns")}
+                                </Text>
+                              }
                             >
                               <Each of={runs()} key={(r) => r.id}>
                                 {(run) => {
@@ -1239,20 +1392,22 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                             accessibilityLabel={triggerStatusLabel(run().status)}
                                             class={`h-1.5 w-1.5 rounded-full shrink-0 ${triggerStatusDotClass(run().status)}`}
                                           />
-                                          <Text class="text-[11px] font-medium text-ink-secondary shrink-0">
+                                          <Text class="text-xs font-medium text-ink-secondary shrink-0">
                                             {triggerSourceLabel(run().trigger_source)}
                                           </Text>
                                           <Text class="text-xs text-foreground truncate flex-1">
-                                            {run().error_message || run().summary || "执行完成"}
+                                            {run().error_message ||
+                                              run().summary ||
+                                              bt("triggers.runDone")}
                                           </Text>
                                         </View>
                                         <View class="flex-row items-center gap-2 shrink-0">
                                           <If when={duration().length > 0}>
-                                            <Text class="text-[11px] text-ink-secondary tabular-nums">
+                                            <Text class="text-xs text-ink-secondary tabular-nums">
                                               {duration()}
                                             </Text>
                                           </If>
-                                          <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                                          <Text class="text-xs text-ink-tertiary tabular-nums">
                                             {formatTriggerDateTime(run().started_at)}
                                           </Text>
                                         </View>
@@ -1279,8 +1434,8 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                                   variant="ghost"
                                                   label={
                                                     copiedErrorRunId() === run().id
-                                                      ? "已复制错误栈"
-                                                      : "复制错误栈"
+                                                      ? bt("triggers.copiedErr")
+                                                      : bt("triggers.copyErr")
                                                   }
                                                   testID={`bots-trigger-run-copy-err-${run().id}`}
                                                   onPress={() =>
@@ -1304,7 +1459,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                               <ToneButton
                                                 size="sm"
                                                 variant="ghost"
-                                                label="跳转到对话消息 →"
+                                                label={bt("triggers.jumpToMessage")}
                                                 testID={`bots-trigger-run-jump-${run().id}`}
                                                 onPress={() =>
                                                   props.onJumpToMessage?.(

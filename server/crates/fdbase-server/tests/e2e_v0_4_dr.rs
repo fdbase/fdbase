@@ -649,8 +649,12 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
             default_model: "mock-gpt".to_string(),
             models: Some(vec!["mock-gpt".to_string()]),
             api_key: Some(provider_api_key.to_string()),
+            clone_secret_from_provider_id: None,
             is_default: Some(true),
             enabled: Some(true),
+            extra_headers: None,
+            model_configs: None,
+            sort_order: None,
         }),
         StatusCode::CREATED,
     )

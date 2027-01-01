@@ -276,7 +276,7 @@ describe("edgeEventReducer: events, transcript, compaction & edit/regenerate", (
     expect(p2.permissions.length).toBe(1);
     expect(p2.permissions[0].riskLevel).toBe("high");
 
-    // Recoverable error keeps streaming=true and finished=false
+    // Recoverable error keeps streaming=true, finished=false, and stores structured streamError (ZC-29: never pollutes content)
     const recErr = applyEdgeEventToMessages(
       p2.messages,
       p2.permissions,
@@ -290,7 +290,12 @@ describe("edgeEventReducer: events, transcript, compaction & edit/regenerate", (
     );
     expect(recErr.finished).toBe(false);
     expect(recErr.messages[0].streaming).toBe(true);
-    expect(recErr.messages[0].content).toContain("retrying");
+    expect(recErr.messages[0].content).toBe("");
+    expect(recErr.streamError?.message).toBe("retrying");
+    expect(
+      (recErr.messages[0].metadata as { streamError?: { message?: string } } | undefined)
+        ?.streamError?.message,
+    ).toBe("retrying");
   });
 
   test("merges messages without duplicates and persists/clears transcripts with 200 cap", async () => {

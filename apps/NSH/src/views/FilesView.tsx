@@ -28,6 +28,7 @@ import {
   activeRouteParams,
   activeSpaceId,
   dataRefreshTick,
+  navigate,
   newItemRequest,
   pushToast,
   toastUndo,
@@ -37,10 +38,13 @@ import type { KbNode, TrustedFolder, WorkspaceDirEntry } from "../lib/types";
 import { resolveMonoFontFamily } from "../lib/typography";
 import {
   animateLayout,
+  buildToneMarkdownClasses,
+  buildToneMarkdownStyles,
   FileTypeIcon,
   G2,
   MOTION,
   ToneButton,
+  ToneCopyButton,
   ToneDialog,
   ToneEmpty,
   ToneIcon,
@@ -49,6 +53,7 @@ import {
   type ToneSegmentedItem,
   ToneTooltip,
 } from "../ui";
+import { CodeBlockCard } from "./bots/MessageRichBlocks";
 import { StyledSelect } from "./workspace/StyledSelect";
 import {
   detectCodeLanguage,
@@ -709,14 +714,36 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
     return { lines, chars: text.length };
   });
 
-  const handleCopyRefinerySummary = async () => {
-    const summary = refinerySummaryText();
-    if (!summary) return;
+  const handleSaveCodeAsPage = async (code: string, language: string) => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) return;
+    const zh = resolvedLocale() === "zh-CN";
+    const sourceTitle = selectedItem()?.name ?? (zh ? "代码片段" : "Code Snippet");
+    const pageTitle = zh
+      ? `${sourceTitle} · 代码片段 (${language || "text"})`
+      : `${sourceTitle} · Snippet (${language || "text"})`;
+    const markdown = `\`\`\`${language || "text"}\n${code}\n\`\`\`\n`;
     try {
-      await Clipboard.writeText(summary);
-      pushToast({ title: filesCopy().refineryCopiedToast, severity: "success", timeout: 2200 });
-    } catch {
-      // ignore clipboard errors
+      const created = await apiClient.createKbNode(spaceId, {
+        title: pageTitle,
+        kind: "page",
+        content_markdown: markdown,
+      });
+      pushToast({
+        title: zh ? `已存为空间文档：${created.title}` : `Saved as page: ${created.title}`,
+        severity: "success",
+        actionLabel: zh ? "前往查看" : "Open Page",
+        onAction: () =>
+          navigate("workspace", {
+            workspaceKind: "page",
+            pageId: created.id,
+          }),
+      });
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : zh ? "存为文档失败" : "Failed to save page",
+        severity: "danger",
+      });
     }
   };
 
@@ -1170,12 +1197,21 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                         </Text>
                       </View>
                       <If when={Boolean(refinerySummaryText())}>
-                        <ToneButton
+                        <ToneCopyButton
+                          text={() => refinerySummaryText()}
                           label={filesCopy().refineryCopySummary}
+                          copiedLabel={filesCopy().refineryCopiedToast}
+                          minWidthClass="min-w-[88px]"
                           variant="secondary"
                           size="sm"
                           testID="files-refinery-copy-btn"
-                          onPress={() => void handleCopyRefinerySummary()}
+                          onCopied={() =>
+                            pushToast({
+                              title: filesCopy().refineryCopiedToast,
+                              severity: "success",
+                              timeout: 2200,
+                            })
+                          }
                         />
                       </If>
                     </View>
@@ -1286,26 +1322,25 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
                 </Scroll>
               </If>
 
-              {/* Dual Face A: Original Native Preview */}
+              {/* Dual Face A: Original Native Preview (ZC-03 unified Tone Markdown preset) */}
               <If when={previewFace() === "preview" && previewKind() === "markdown"}>
                 <Scroll class="flex-1" contentClass="p-6 items-center" testID="files-preview-markdown">
                   <View class="w-full max-w-[780px]">
                     <TextView
                       markdown={previewText() || t("files.emptyFileMd")}
                       selectable={true}
-                      classes={{
-                        heading1: "text-2xl font-semibold text-foreground",
-                        heading2: "text-xl font-semibold text-foreground",
-                        code: "font-mono bg-code-bg px-1 rounded-sm text-sm",
-                      }}
-                      styles={{
-                        root: { fontWeight: typographyPrefs().uiFontWeight },
-                        heading: { fontWeight: typographyPrefs().headingFontWeight },
-                        code: {
-                          fontSize: typographyPrefs().codeFontSize,
-                          fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                        },
-                      }}
+                      codeBlockLanguageLabel={false}
+                      classes={buildToneMarkdownClasses()}
+                      styles={buildToneMarkdownStyles(typographyPrefs())}
+                      renderCodeBlock={(block) => (
+                        <CodeBlockCard
+                          language={block.language || "text"}
+                          code={block.code}
+                          meta={block.meta}
+                          streaming={false}
+                          onSaveAsPage={handleSaveCodeAsPage}
+                        />
+                      )}
                     />
                   </View>
                 </Scroll>

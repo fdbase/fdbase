@@ -1,7 +1,9 @@
 /**
  * TerminalPane — Native GPUI `<Terminal>` wired directly to real zero-IPC `fdbase-native` PTY.
  * Auto-spawns immediately for trusted workspaces (or selected worktree cwd); renders calm inline
- * `选择目录` picker when untrusted (zero red error toast) and cleans up cleanly on unmount.
+ * folder picker when untrusted (zero red error toast), cleans up cleanly on unmount, and exposes
+ * `insertCommandText(cmd)` (via `handleRef` or `pendingCommandInsert`) that writes raw text to the
+ * PTY and NEVER appends `\r` or `\n` so the user manually reviews and presses Enter (ZC-03).
  */
 import { cleanup, colorScheme, effect, type JSX, signal, Text, View } from "nsh";
 import { Button, Terminal, type TerminalPalette, type TerminalRef } from "nsh/base";
@@ -14,8 +16,38 @@ import { ToneEmpty } from "../../ui";
 import type { AgentWorkbenchStore } from "./agentState";
 import { AGENT_MOTION } from "./motionPresets";
 
+/**
+ * Sanitizes command text before inserting into the PTY: strips any trailing CR/LF
+ * so it NEVER auto-executes, while preserving the command text for user review.
+ */
+export function sanitizeInsertedCommandText(cmd: string): string {
+  return cmd.replace(/[\r\n]+$/g, "");
+}
+
+export interface TerminalPaneHandle {
+  /**
+   * Writes raw command text to the active PTY via `ptyWrite` and NEVER appends `\r` or `\n`.
+   * If the PTY is still spawning, queues the text and flushes immediately once spawned.
+   */
+  insertCommandText(cmd: string): Promise<boolean>;
+  focus(): void;
+  clear(): void;
+  getSessionId(): string | null;
+}
+
+export interface TerminalCommandInsertRequest {
+  text: string;
+  seq: number;
+}
+
 export interface TerminalPaneProps {
   store: AgentWorkbenchStore;
+  /** Optional imperative handle callback exposing `insertCommandText(cmd)` (ZC-03). */
+  handleRef?: (handle: TerminalPaneHandle | null) => void;
+  /** Optional declarative command insertion request (`{ text, seq }`). */
+  pendingCommandInsert?: TerminalCommandInsertRequest | null;
+  /** Optional callback fired after `insertCommandText` writes to the PTY. */
+  onCommandInserted?: (sanitizedText: string) => void;
 }
 
 const ZCODE_DARK_TERMINAL_PALETTE: TerminalPalette = {
@@ -78,6 +110,8 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   const rows = signal(24);
   let termRef: TerminalRef | null = null;
   let lastSpawnedCwd = "";
+  let queuedInsertText: string | null = null;
+  let lastHandledInsertSeq = 0;
 
   const stopOutputSub = subscribeEdgeEvent("pty.output", (ev) => {
     const sid = String(ev.payload.sessionId ?? ev.payload.session_id ?? "");
@@ -94,6 +128,37 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
     running.set(false);
     termRef?.write(`\r\n[${t("agent.terminal.shellExited")}]\r\n`);
   });
+
+  /**
+   * Inserts raw command text into the active PTY without appending `\r` or `\n`.
+   * User manually reviews and presses Enter to execute (ZC-03).
+   */
+  const insertCommandText = async (cmd: string): Promise<boolean> => {
+    const sanitized = sanitizeInsertedCommandText(cmd);
+    if (!sanitized) return false;
+    const sid = sessionId();
+    if (!sid || !running()) {
+      queuedInsertText = sanitized;
+      return false;
+    }
+    try {
+      await nativeBridge.ptyWrite(sid, sanitized);
+      termRef?.focus();
+      props.onCommandInserted?.(sanitized);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const paneHandle: TerminalPaneHandle = {
+    insertCommandText,
+    focus: () => termRef?.focus(),
+    clear: () => termRef?.reset(),
+    getSessionId: () => sessionId(),
+  };
+
+  props.handleRef?.(paneHandle);
 
   const spawnSession = async (explicitCwd?: string) => {
     const prev = sessionId();
@@ -129,6 +194,13 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
       running.set(true);
       termRef?.reset();
       termRef?.focus();
+
+      if (queuedInsertText) {
+        const pending = queuedInsertText;
+        queuedInsertText = null;
+        await nativeBridge.ptyWrite(res.sessionId, pending).catch(() => undefined);
+        props.onCommandInserted?.(pending);
+      }
     } catch (err) {
       running.set(false);
       if (isFolderUntrustedError(err)) {
@@ -173,7 +245,18 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
     });
   });
 
+  // Declarative command-insert bridge (ZC-03)
+  effect(() => {
+    const req = props.pendingCommandInsert;
+    if (!req || !req.text || req.seq === lastHandledInsertSeq) return;
+    lastHandledInsertSeq = req.seq;
+    queueMicrotask(() => {
+      void insertCommandText(req.text);
+    });
+  });
+
   cleanup(() => {
+    props.handleRef?.(null);
     stopOutputSub();
     stopExitSub();
     const sid = sessionId();

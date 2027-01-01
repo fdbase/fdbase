@@ -1,10 +1,14 @@
 /**
- * Pure TypeScript conversation state, streaming coalescing, reasoning lifecycle,
- * consecutive read/search tool grouping, model-effort synchronization, and queued
- * follow-up message helpers shared by both `ChatStreamPane` and `BotsStreamPane`.
+ * Pure TypeScript conversation state, Scroll-Aware streaming delta coalescing (ZC-02),
+ * scroll follow state reconciliation, reasoning lifecycle & live tail excerpt (ZC-04),
+ * categorized tool grouping (`explore`/`change`/`run`) & `parentToolCallId` subagent
+ * pairing (ZC-04 & ZC-26), bounded rolling summary controller, model-effort synchronization,
+ * queued follow-up message helpers, and bilingual approval presentation (ZC-14)
+ * shared by both `ChatStreamPane` and `BotsStreamPane`.
  *
  * Interaction design inspired by zai-org/ZCode (Apache-2.0).
  */
+import { localePreference } from "../../lib/i18n";
 import type {
   ChatToolCall,
   GatewayModelItem,
@@ -12,39 +16,93 @@ import type {
 } from "../../lib/types";
 import type { ToolTraceStep } from "../bots/MessageRichBlocks";
 
-/* ── 1. Streaming Delta Coalescing / Batching ─────────────────────────── */
+/* ── 1. Scroll-Aware Adaptive Streaming Delta Coalescing (ZC-02) ──────── */
+
+/** Default batch window while following the bottom of the stream (16–24ms target). */
+export const DEFAULT_FOLLOWING_COALESCE_MS = 20;
+/** Relaxed batch window when user has scrolled up (>48px) to preserve wheel budget. */
+export const SCROLLED_UP_COALESCE_MS = 80;
 
 export interface CoalescedDeltaChunk {
   text: string;
   thinking: string;
 }
 
+export interface DeltaCoalescerOptions {
+  /** Legacy/base batch window in ms when following bottom (default 20ms). */
+  windowMs?: number;
+  /** Explicit batch window while following bottom (16–24ms, default `windowMs ?? 20`). */
+  followingWindowMs?: number;
+  /** Relaxed batch window when scrolled up away from bottom (default 80ms). */
+  scrolledUpWindowMs?: number;
+  /** Reactive/callback predicate indicating whether viewport is following bottom. */
+  isFollowingBottom?: () => boolean;
+}
+
 export interface DeltaCoalescer {
   pushText(chunk: string): void;
   pushThinking(chunk: string): void;
+  /** Updates scroll-following state; returning to bottom immediately flushes buffered deltas. */
+  setFollowingBottom(following: boolean): void;
+  /** Returns the currently active coalescing window in milliseconds. */
+  getActiveWindowMs(): number;
   flush(): void;
   dispose(): void;
   hasPending(): boolean;
 }
 
 /**
- * Coalesces rapid streaming `text` and `thinking` deltas into frame-paced batches
- * (default 16ms) to minimize signal write churn while preserving ordering.
+ * Scroll-Aware adaptive delta coalescer (`ZC-02`):
+ * - Follows bottom at `16–24ms` (default 20ms) for crisp streaming cadence.
+ * - Drops to `80ms` when user scrolls up away from the bottom anchor so scrolling stays smooth.
+ * - Immediately flushes buffered deltas on return to bottom, stream completion, or before dispose.
+ * - Accepts either a legacy numeric `windowMs` or `DeltaCoalescerOptions`.
  */
 export function createDeltaCoalescer(
   onFlush: (chunk: CoalescedDeltaChunk) => void,
-  windowMs = 16,
+  windowMsOrOptions: number | DeltaCoalescerOptions = DEFAULT_FOLLOWING_COALESCE_MS,
 ): DeltaCoalescer {
+  const opts: DeltaCoalescerOptions =
+    typeof windowMsOrOptions === "number"
+      ? { windowMs: windowMsOrOptions }
+      : windowMsOrOptions;
+
+  const followingWindowMs =
+    typeof opts.followingWindowMs === "number"
+      ? opts.followingWindowMs
+      : typeof opts.windowMs === "number"
+        ? opts.windowMs
+        : DEFAULT_FOLLOWING_COALESCE_MS;
+
+  const scrolledUpWindowMs =
+    typeof opts.scrolledUpWindowMs === "number"
+      ? opts.scrolledUpWindowMs
+      : Math.max(followingWindowMs, SCROLLED_UP_COALESCE_MS);
+
+  let followingBottom = true;
   let pendingText = "";
   let pendingThinking = "";
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
+
+  const isFollowing = (): boolean => {
+    if (typeof opts.isFollowingBottom === "function") {
+      return Boolean(opts.isFollowingBottom());
+    }
+    return followingBottom;
+  };
+
+  const getActiveWindowMs = (): number => {
+    if (followingWindowMs <= 0) return 0;
+    return isFollowing() ? followingWindowMs : scrolledUpWindowMs;
+  };
 
   const flushNow = () => {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
-    if (!pendingText && !pendingThinking) return;
+    if (disposed || (!pendingText && !pendingThinking)) return;
     const chunk: CoalescedDeltaChunk = {
       text: pendingText,
       thinking: pendingThinking,
@@ -55,27 +113,39 @@ export function createDeltaCoalescer(
   };
 
   const schedule = () => {
-    if (windowMs <= 0) {
+    if (disposed) return;
+    const delay = getActiveWindowMs();
+    if (delay <= 0) {
       flushNow();
       return;
     }
     if (timer !== null) return;
-    timer = setTimeout(flushNow, windowMs);
+    timer = setTimeout(flushNow, delay);
   };
 
   return {
     pushText(chunk: string) {
-      if (!chunk) return;
+      if (!chunk || disposed) return;
       pendingText += chunk;
       schedule();
     },
     pushThinking(chunk: string) {
-      if (!chunk) return;
+      if (!chunk || disposed) return;
       pendingThinking += chunk;
       schedule();
     },
+    setFollowingBottom(nextFollowing: boolean) {
+      const wasFollowing = followingBottom;
+      followingBottom = Boolean(nextFollowing);
+      if (!wasFollowing && followingBottom) {
+        // Returning to bottom flushes immediately so user sees zero lag or dropped chars.
+        flushNow();
+      }
+    },
+    getActiveWindowMs,
     flush: flushNow,
     dispose() {
+      disposed = true;
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -89,7 +159,78 @@ export function createDeltaCoalescer(
   };
 }
 
-/* ── 2. Reasoning Elapsed Timer & Auto-Collapse State Machine ─────────── */
+/* ── 1b. Stream Scroll Follow State Reconciliation (ZC-02) ────────────── */
+
+/** Distance threshold (px) from the bottom edge still considered anchored at bottom. */
+export const BOTTOM_ANCHOR_EPSILON_PX = 48;
+/** Time window (ms) honoring explicit user upward scroll intent before auto-follow resumes. */
+export const SCROLL_INTENT_TTL_MS = 1200;
+
+export interface StreamScrollFollowInput {
+  /** Distance from the visual bottom of the timeline in points/pixels (`>= 0`). */
+  distanceFromBottomPx: number;
+  /** True while user is actively dragging/wheeling the list. */
+  isUserDragging?: boolean;
+  /** Timestamp (ms) of the most recent explicit upward scroll gesture by the user. */
+  lastUserScrollUpAtMs?: number | null;
+  /** Current clock timestamp (ms), injectable for deterministic unit tests. */
+  nowMs?: number;
+  /** Override bottom anchor epsilon (default `BOTTOM_ANCHOR_EPSILON_PX = 48`). */
+  epsilonPx?: number;
+  /** Override user intent TTL (default `SCROLL_INTENT_TTL_MS = 1200`). */
+  intentTtlMs?: number;
+}
+
+export interface StreamScrollFollowState {
+  atBottom: boolean;
+  shouldAutoFollow: boolean;
+  showScrollToBottomPill: boolean;
+  distanceFromBottomPx: number;
+  intentActive: boolean;
+}
+
+/**
+ * Pure scroll ownership reconciler shared by `ChatStreamPane` and `BotsStreamPane`:
+ * - Users scrolled `> 48px` away from bottom keep full scroll control (never stolen by chunks).
+ * - Recent upward scroll intent (`< 1200ms`) suppresses auto-follow even near the bottom edge.
+ */
+export function resolveStreamScrollFollowState(
+  input: StreamScrollFollowInput,
+): StreamScrollFollowState {
+  const epsilon =
+    typeof input.epsilonPx === "number" && Number.isFinite(input.epsilonPx)
+      ? Math.max(0, input.epsilonPx)
+      : BOTTOM_ANCHOR_EPSILON_PX;
+  const ttl =
+    typeof input.intentTtlMs === "number" && Number.isFinite(input.intentTtlMs)
+      ? Math.max(0, input.intentTtlMs)
+      : SCROLL_INTENT_TTL_MS;
+
+  const rawDist = Number.isFinite(input.distanceFromBottomPx)
+    ? Math.max(0, input.distanceFromBottomPx)
+    : 0;
+  const atBottom = rawDist <= epsilon;
+  const now = typeof input.nowMs === "number" && Number.isFinite(input.nowMs)
+    ? input.nowMs
+    : Date.now();
+  const intentActive =
+    typeof input.lastUserScrollUpAtMs === "number" &&
+    Number.isFinite(input.lastUserScrollUpAtMs) &&
+    now - input.lastUserScrollUpAtMs >= 0 &&
+    now - input.lastUserScrollUpAtMs < ttl;
+
+  const shouldAutoFollow = atBottom && !input.isUserDragging && !intentActive;
+
+  return {
+    atBottom,
+    shouldAutoFollow,
+    showScrollToBottomPill: !atBottom,
+    distanceFromBottomPx: rawDist,
+    intentActive,
+  };
+}
+
+/* ── 2. Reasoning Elapsed Timer, Tail Excerpt & Collapse State Machine ── */
 
 export interface ReasoningCollapseState {
   expanded: boolean;
@@ -110,10 +251,9 @@ export type ReasoningCollapseEvent =
   | { type: "toggle" };
 
 /**
- * ZCode reasoning expansion invariant:
- * - Auto-expanded while streaming (unless the user explicitly toggled it).
- * - Auto-collapses into a compact summary line once streaming transitions true -> false,
- *   without overriding an explicit manual user toggle.
+ * Reasoning expansion reducer:
+ * - Preserves explicit user toggles across streaming transitions.
+ * - Auto-collapses into a compact summary line when streaming transitions true -> false.
  */
 export function reduceReasoningCollapseState(
   prev: ReasoningCollapseState,
@@ -140,7 +280,6 @@ export function reduceReasoningCollapseState(
     };
   }
 
-  // Transitioned from streaming -> finished: auto-collapse unless user manually interacted.
   return {
     expanded: prev.userToggled ? prev.expanded : false,
     userToggled: prev.userToggled,
@@ -184,9 +323,43 @@ export function resolveReasoningLiveSummary(thinking: string): string {
   return "";
 }
 
-/* ── 3. Consecutive Read/Search Tool Grouping ─────────────────────────── */
+/**
+ * Extracts a single-line compact tail excerpt (`ZC-04`) for the collapsed `<=32px`
+ * `ReasoningBlock` pill: strips leading markdown markers (`#`, `-`, `*`, `>`), collapses
+ * whitespace, and clips cleanly to `maxChars` showing the freshest tail words.
+ */
+export function resolveReasoningLiveTailExcerpt(
+  thinking: string,
+  maxChars = 72,
+): string {
+  const latest = resolveReasoningLiveSummary(thinking);
+  if (!latest) return "";
+  const stripped = latest
+    .replace(/^(?:#{1,6}|[-*+>]|\d+[.)])\s+/, "")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!stripped) return "";
+  const limit = Math.max(12, Math.floor(maxChars));
+  if (stripped.length <= limit) return stripped;
+  return `…${stripped.slice(stripped.length - (limit - 1)).trimStart()}`;
+}
+
+/* ── 3. Categorized Tool Grouping (`explore`/`change`/`run`) & Subagent Pairing ── */
 
 export type UnifiedToolStatus = "running" | "completed" | "failed" | "pending_approval";
+
+export type ToolStepCategory = "explore" | "change" | "run" | "mcp" | "subagent" | "other";
+
+export type GroupableToolCategory = "explore" | "change" | "run";
+
+export type SubagentTypeState = "known" | "general" | "unknown";
+
+export interface ResolvedSubagentType {
+  state: SubagentTypeState;
+  rawType: string | null;
+  label: string;
+}
 
 export interface UnifiedToolStep {
   id: string;
@@ -198,12 +371,34 @@ export interface UnifiedToolStep {
   error?: string;
   durationMs?: number;
   approvalId?: string | null;
+  /** Optional parent tool call ID when this tool ran inside a subagent (ZC-26). */
+  parentToolCallId?: string | null;
+  /** Optional raw `subagent_type` metadata for subagent steps (ZC-26). */
+  subagentType?: string | null;
+  /** Optional subagent task prompt for `SubagentInspectorPane`. */
+  subagentPrompt?: string | null;
+  /** Optional subagent final summary for `SubagentInspectorPane`. */
+  subagentSummary?: string | null;
+  /** Paired child tool calls attached by `pairSubagentToolSteps` (never rendered inline in parent). */
+  childSteps?: UnifiedToolStep[];
+  /** Explicit semantic hints for specialized tool renderers (ZC-04). */
+  category?: ToolStepCategory;
+  filePath?: string | null;
+  lineRange?: string | null;
+  addedLines?: number;
+  deletedLines?: number;
+  diffPatch?: string | null;
+  command?: string | null;
+  exitCode?: number | null;
+  mcpServer?: string | null;
+  mcpTool?: string | null;
 }
 
 export type ToolStepBlock =
   | {
       kind: "group";
       id: string;
+      category: GroupableToolCategory;
       steps: UnifiedToolStep[];
       status: UnifiedToolStatus;
       totalDurationMs: number;
@@ -214,7 +409,7 @@ export type ToolStepBlock =
       step: UnifiedToolStep;
     };
 
-const READ_SEARCH_PATTERNS: readonly RegExp[] = [
+const EXPLORE_PATTERNS: readonly RegExp[] = [
   /\bread\b/i,
   /\bsearch\b/i,
   /\bgrep\b/i,
@@ -238,27 +433,174 @@ const READ_SEARCH_PATTERNS: readonly RegExp[] = [
   /memory\.recall/i,
 ];
 
-const MUTATING_TOOL_PATTERNS: readonly RegExp[] = [
+const CHANGE_PATTERNS: readonly RegExp[] = [
   /\bwrite\b/i,
   /\bedit\b/i,
   /\bdelete\b/i,
   /\bremove\b/i,
   /\bcreate\b/i,
   /\bupdate\b/i,
+  /\bpatch\b/i,
+  /\bapply_patch\b/i,
+  /\bstr_replace\b/i,
+  /\bmulti_edit\b/i,
+  /\bcommit\b/i,
+  /write_file/i,
+  /edit_file/i,
+];
+
+const RUN_PATTERNS: readonly RegExp[] = [
   /\bexec\b/i,
   /\bshell\b/i,
   /\bbash\b/i,
+  /\bterminal\b/i,
   /\brun\b/i,
-  /\bpatch\b/i,
-  /\bcommit\b/i,
+  /\bcommand\b/i,
+  /shell_exec/i,
+  /run_command/i,
 ];
 
-/** Returns true when a tool is a read-only / search / inspection tool eligible for consecutive grouping. */
+const SUBAGENT_TOOL_PATTERNS: readonly RegExp[] = [
+  /^subagent(?:[._:-]|$)/i,
+  /^agent(?:[._:-]|$)/i,
+  /^task$/i,
+  /^spawn_agent$/i,
+  /^invoke_subagent$/i,
+  /\bdelegate(?:_task)?\b/i,
+];
+
+const GENERAL_SUBAGENT_TYPES = new Set([
+  "general",
+  "general-purpose",
+  "general_purpose",
+  "default",
+  "assistant",
+  "worker",
+]);
+
+const KNOWN_SUBAGENT_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
+  explore: { zh: "代码探索", en: "Explore" },
+  explorer: { zh: "代码探索", en: "Explore" },
+  plan: { zh: "方案规划", en: "Plan" },
+  planner: { zh: "方案规划", en: "Plan" },
+  review: { zh: "代码审查", en: "Review" },
+  reviewer: { zh: "代码审查", en: "Review" },
+  code: { zh: "代码实现", en: "Code" },
+  coder: { zh: "代码实现", en: "Code" },
+  research: { zh: "深度调研", en: "Research" },
+  researcher: { zh: "深度调研", en: "Research" },
+  verify: { zh: "测试验证", en: "Verify" },
+  verifier: { zh: "测试验证", en: "Verify" },
+  shell: { zh: "终端执行", en: "Shell" },
+};
+
+/** Parses `mcp__<server>__<tool>` identifiers and strips the `mcp__server__` prefix. */
+export function parseMcpToolIdentity(toolName: string): {
+  isMcp: boolean;
+  server: string | null;
+  tool: string;
+} {
+  const clean = toolName.trim();
+  const match = /^mcp__([^_][^]*?)__([^]+)$/i.exec(clean);
+  if (match) {
+    return {
+      isMcp: true,
+      server: match[1].trim() || null,
+      tool: match[2].trim() || clean,
+    };
+  }
+  const colonMatch = /^mcp:([^:]+):(.+)$/i.exec(clean);
+  if (colonMatch) {
+    return {
+      isMcp: true,
+      server: colonMatch[1].trim() || null,
+      tool: colonMatch[2].trim() || clean,
+    };
+  }
+  return { isMcp: false, server: null, tool: clean };
+}
+
+/**
+ * 3-state `subagent_type` resolver (`ZC-26`):
+ * - `"known"`: recognized specialist role or explicit custom specialist type
+ * - `"general"`: general-purpose / default worker
+ * - `"unknown"`: missing / empty type metadata
+ */
+export function resolveSubagentType(
+  raw?: string | null,
+  locale?: "zh-CN" | "en",
+): ResolvedSubagentType {
+  const trimmed = (raw ?? "").trim();
+  const isEn = locale === "en";
+  if (!trimmed) {
+    return {
+      state: "unknown",
+      rawType: null,
+      label: isEn ? "Subagent" : "子代理",
+    };
+  }
+  const key = trimmed.toLowerCase();
+  if (GENERAL_SUBAGENT_TYPES.has(key)) {
+    return {
+      state: "general",
+      rawType: trimmed,
+      label: isEn ? "General" : "通用子代理",
+    };
+  }
+  const known = KNOWN_SUBAGENT_LABELS[key];
+  if (known) {
+    return {
+      state: "known",
+      rawType: trimmed,
+      label: isEn ? known.en : known.zh,
+    };
+  }
+  return {
+    state: "known",
+    rawType: trimmed,
+    label: trimmed,
+  };
+}
+
+/** Returns true when a tool is a read-only / search / inspection tool. */
 export function isReadOrSearchTool(toolName: string): boolean {
   const clean = toolName.trim();
   if (!clean) return false;
-  if (MUTATING_TOOL_PATTERNS.some((re) => re.test(clean))) return false;
-  return READ_SEARCH_PATTERNS.some((re) => re.test(clean));
+  if (CHANGE_PATTERNS.some((re) => re.test(clean))) return false;
+  if (RUN_PATTERNS.some((re) => re.test(clean))) return false;
+  return EXPLORE_PATTERNS.some((re) => re.test(clean));
+}
+
+/** Classifies a tool step into its semantic category (`explore`/`change`/`run`/`mcp`/`subagent`/`other`). */
+export function classifyToolStepCategory(
+  step: Pick<UnifiedToolStep, "name" | "category" | "subagentType" | "mcpServer" | "childSteps">,
+): ToolStepCategory {
+  if (step.category) return step.category;
+  const clean = (step.name ?? "").trim();
+  if (
+    step.subagentType ||
+    (step.childSteps && step.childSteps.length > 0) ||
+    SUBAGENT_TOOL_PATTERNS.some((re) => re.test(clean))
+  ) {
+    return "subagent";
+  }
+  if (step.mcpServer || parseMcpToolIdentity(clean).isMcp) {
+    return "mcp";
+  }
+  if (CHANGE_PATTERNS.some((re) => re.test(clean))) {
+    return "change";
+  }
+  if (RUN_PATTERNS.some((re) => re.test(clean))) {
+    return "run";
+  }
+  if (EXPLORE_PATTERNS.some((re) => re.test(clean))) {
+    return "explore";
+  }
+  return "other";
+}
+
+export function isGroupableCategory(cat: ToolStepCategory): cat is GroupableToolCategory {
+  return cat === "explore" || cat === "change" || cat === "run";
 }
 
 export function aggregateToolStatuses(statuses: readonly UnifiedToolStatus[]): UnifiedToolStatus {
@@ -269,15 +611,59 @@ export function aggregateToolStatuses(statuses: readonly UnifiedToolStatus[]): U
 }
 
 /**
- * Groups 2+ consecutive read/search tool calls (without pending approvals) into a
- * collapsible summary group card while preserving standalone mutating/approval steps.
+ * Pairs child tool steps carrying `parentToolCallId` onto their matching parent subagent step
+ * (`ZC-26`), ensuring child tool activity NEVER leaks into the parent conversation timeline.
+ */
+export function pairSubagentToolSteps(steps: readonly UnifiedToolStep[]): UnifiedToolStep[] {
+  if (steps.length === 0) return [];
+  const byId = new Map<string, UnifiedToolStep>();
+  const childrenByParent = new Map<string, UnifiedToolStep[]>();
+
+  for (const step of steps) {
+    byId.set(step.id, step);
+  }
+
+  const topLevel: UnifiedToolStep[] = [];
+  for (const step of steps) {
+    const parentId = step.parentToolCallId?.trim();
+    if (parentId && parentId !== step.id && byId.has(parentId)) {
+      const bucket = childrenByParent.get(parentId) ?? [];
+      bucket.push(step);
+      childrenByParent.set(parentId, bucket);
+    } else {
+      topLevel.push(step);
+    }
+  }
+
+  if (childrenByParent.size === 0) {
+    return topLevel;
+  }
+
+  return topLevel.map((step) => {
+    const attached = childrenByParent.get(step.id);
+    if (!attached || attached.length === 0) return step;
+    const mergedChildren = [...(step.childSteps ?? []), ...attached];
+    return {
+      ...step,
+      category: "subagent",
+      childSteps: mergedChildren,
+    };
+  });
+}
+
+/**
+ * Pairs subagent children via `parentToolCallId` and groups 2+ consecutive same-category
+ * (`explore` / `change` / `run`) tool calls (without pending approvals) into collapsible
+ * summary blocks while keeping standalone steps, MCP tools, approvals, and subagent rows distinct.
  */
 export function groupConsecutiveToolSteps(steps: readonly UnifiedToolStep[]): ToolStepBlock[] {
+  const paired = pairSubagentToolSteps(steps);
   const blocks: ToolStepBlock[] = [];
   let buffer: UnifiedToolStep[] = [];
+  let bufferCategory: GroupableToolCategory | null = null;
 
   const flushBuffer = () => {
-    if (buffer.length === 0) return;
+    if (buffer.length === 0 || !bufferCategory) return;
     if (buffer.length === 1) {
       const only = buffer[0];
       blocks.push({ kind: "single", id: only.id, step: only });
@@ -285,22 +671,34 @@ export function groupConsecutiveToolSteps(steps: readonly UnifiedToolStep[]): To
       const totalDurationMs = buffer.reduce((acc, s) => acc + (s.durationMs ?? 0), 0);
       blocks.push({
         kind: "group",
-        id: `group:${buffer[0].id}:${buffer.length}`,
+        id: `group:${bufferCategory}:${buffer[0].id}:${buffer.length}`,
+        category: bufferCategory,
         steps: buffer,
         status: aggregateToolStatuses(buffer.map((s) => s.status)),
         totalDurationMs,
       });
     }
     buffer = [];
+    bufferCategory = null;
   };
 
-  for (const step of steps) {
+  for (const step of paired) {
+    const cat = classifyToolStepCategory(step);
     const groupable =
-      isReadOrSearchTool(step.name) &&
+      isGroupableCategory(cat) &&
       !step.approvalId &&
-      step.status !== "pending_approval";
+      step.status !== "pending_approval" &&
+      !(step.childSteps && step.childSteps.length > 0);
+
     if (groupable) {
-      buffer.push(step);
+      if (bufferCategory === null || bufferCategory === cat) {
+        bufferCategory = cat;
+        buffer.push(step);
+      } else {
+        flushBuffer();
+        bufferCategory = cat;
+        buffer.push(step);
+      }
     } else {
       flushBuffer();
       blocks.push({ kind: "single", id: step.id, step });
@@ -320,28 +718,225 @@ function serializeToolField(val: unknown): string | undefined {
   }
 }
 
+function parseArgsObject(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function pickString(obj: Record<string, unknown> | null, keys: readonly string[]): string | null {
+  if (!obj) return null;
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "string" && v.trim().length > 0) {
+      return v.trim();
+    }
+  }
+  return null;
+}
+
+function pickNumber(obj: Record<string, unknown> | null, keys: readonly string[]): number | undefined {
+  if (!obj) return undefined;
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "number" && Number.isFinite(v)) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
 export function chatToolCallsToUnifiedSteps(calls: readonly ChatToolCall[]): UnifiedToolStep[] {
-  return calls.map((tc) => ({
-    id: tc.id,
-    name: tc.name,
-    summary: tc.summary,
-    status: tc.status,
-    args: serializeToolField(tc.args),
-    output: tc.status === "failed" ? undefined : tc.output,
-    error: tc.error ?? (tc.status === "failed" ? tc.output : undefined),
-    durationMs: tc.duration_ms,
-    approvalId: null,
-  }));
+  return calls.map((tc) => {
+    const extra = tc as ChatToolCall & Record<string, unknown>;
+    const argsObj = parseArgsObject(tc.args);
+    const mcp = parseMcpToolIdentity(tc.name);
+
+    const parentToolCallId =
+      pickString(extra, ["parent_tool_call_id", "parentToolCallId"]) ??
+      pickString(argsObj, ["parent_tool_call_id", "parentToolCallId"]);
+    const subagentType =
+      pickString(extra, ["subagent_type", "subagentType"]) ??
+      pickString(argsObj, ["subagent_type", "subagentType"]);
+    const subagentPrompt =
+      pickString(extra, ["subagent_prompt", "subagentPrompt"]) ??
+      pickString(argsObj, ["prompt", "description", "task"]);
+    const filePath =
+      pickString(extra, ["file_path", "filePath", "path"]) ??
+      pickString(argsObj, ["file_path", "filePath", "path", "target_file", "Path"]);
+    const command =
+      pickString(extra, ["command", "cmd"]) ??
+      pickString(argsObj, ["command", "cmd", "CommandLine"]);
+    const diffPatch = pickString(extra, ["diff", "diff_patch", "diffPatch", "patch"]);
+    const addedLines = pickNumber(extra, ["added_lines", "addedLines", "insertions"]);
+    const deletedLines = pickNumber(extra, ["deleted_lines", "deletedLines", "deletions"]);
+    const exitCode = pickNumber(extra, ["exit_code", "exitCode"]);
+
+    return {
+      id: tc.id,
+      name: tc.name,
+      summary: tc.summary,
+      status: tc.status,
+      args: serializeToolField(tc.args),
+      output: tc.status === "failed" ? undefined : tc.output,
+      error: tc.error ?? (tc.status === "failed" ? tc.output : undefined),
+      durationMs: tc.duration_ms,
+      approvalId: null,
+      parentToolCallId,
+      subagentType,
+      subagentPrompt,
+      filePath,
+      command,
+      diffPatch,
+      addedLines,
+      deletedLines,
+      exitCode: exitCode ?? null,
+      mcpServer: mcp.server,
+      mcpTool: mcp.isMcp ? mcp.tool : null,
+    };
+  });
 }
 
 export function toolTraceStepsToUnifiedSteps(steps: readonly ToolTraceStep[]): UnifiedToolStep[] {
-  return steps.map((s) => ({
-    id: s.id,
-    name: s.toolName,
-    summary: s.summary,
-    status: s.status,
-    approvalId: s.approvalId ?? null,
-  }));
+  return steps.map((s) => {
+    const mcp = parseMcpToolIdentity(s.toolName);
+    return {
+      id: s.id,
+      name: s.toolName,
+      summary: s.summary,
+      status: s.status,
+      approvalId: s.approvalId ?? null,
+      mcpServer: mcp.server,
+      mcpTool: mcp.isMcp ? mcp.tool : null,
+    };
+  });
+}
+
+/* ── 3b. Bounded Rolling Summary Controller (ZC-04) ───────────────────── */
+
+export const ROLLING_SUMMARY_INTERVAL_MS = 180;
+export const ROLLING_SUMMARY_MAX_PENDING = 2;
+export const ROLLING_SUMMARY_DRIFT_THRESHOLD_MS = 250;
+
+export interface RollingSummaryOptions {
+  intervalMs?: number;
+  maxPending?: number;
+  driftThresholdMs?: number;
+  now?: () => number;
+}
+
+export interface RollingSummaryController {
+  push(text: string): void;
+  current(): string;
+  flush(): void;
+  dispose(): void;
+}
+
+/**
+ * Bounded anti-drift rolling summary scheduler (`ZC-04`):
+ * - Steps through rapid consecutive tool summaries at `180ms` cadence.
+ * - Caps backlog to `maxPending = 2` (drops stale intermediate entries).
+ * - If main-thread timer drift exceeds `250ms`, jumps directly to the latest item.
+ */
+export function createBoundedRollingSummary(
+  onChange: (text: string) => void,
+  options?: RollingSummaryOptions,
+): RollingSummaryController {
+  const intervalMs = options?.intervalMs ?? ROLLING_SUMMARY_INTERVAL_MS;
+  const maxPending = Math.max(1, options?.maxPending ?? ROLLING_SUMMARY_MAX_PENDING);
+  const driftThresholdMs = options?.driftThresholdMs ?? ROLLING_SUMMARY_DRIFT_THRESHOLD_MS;
+  const now = options?.now ?? (() => Date.now());
+
+  let displayed = "";
+  let queue: string[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let scheduledAt = 0;
+  let disposed = false;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const emit = (next: string) => {
+    if (next === displayed) return;
+    displayed = next;
+    onChange(next);
+  };
+
+  const scheduleNext = () => {
+    if (disposed || timer !== null || queue.length === 0) return;
+    scheduledAt = now();
+    timer = setTimeout(() => {
+      timer = null;
+      if (disposed || queue.length === 0) return;
+      const elapsed = now() - scheduledAt;
+      const drift = elapsed - intervalMs;
+      if (drift > driftThresholdMs) {
+        const latest = queue[queue.length - 1];
+        queue = [];
+        emit(latest);
+        return;
+      }
+      const next = queue.shift();
+      if (next !== undefined) {
+        emit(next);
+      }
+      if (queue.length > 0) {
+        scheduleNext();
+      }
+    }, intervalMs);
+  };
+
+  return {
+    push(text: string) {
+      const clean = text.trim();
+      if (!clean || disposed) return;
+      if (!displayed) {
+        emit(clean);
+        return;
+      }
+      if (queue.length === 0 && clean === displayed) return;
+      if (queue.length > 0 && queue[queue.length - 1] === clean) return;
+      queue.push(clean);
+      if (queue.length > maxPending) {
+        queue = queue.slice(queue.length - maxPending);
+      }
+      scheduleNext();
+    },
+    current() {
+      return displayed;
+    },
+    flush() {
+      clearTimer();
+      if (disposed || queue.length === 0) return;
+      const latest = queue[queue.length - 1];
+      queue = [];
+      emit(latest);
+    },
+    dispose() {
+      disposed = true;
+      clearTimer();
+      queue = [];
+    },
+  };
 }
 
 /* ── 4. Model Selection, Provider Grouping & Effort Sync ──────────────── */
@@ -571,35 +1166,40 @@ export function removeQueuedFollowUp(
   return queue.filter((item) => item.id !== id);
 }
 
-/* ── 7. Humanized Approval & Write-Tool Presentation ──────────────────── */
+/* ── 7. Humanized Bilingual Approval & Write-Tool Presentation (ZC-14) ── */
 
-const SERVER_WRITE_TOOL_ACTIONS: Readonly<Record<string, string>> = {
-  calendar_create_event: "创建日程",
-  meetings_create_action_item: "创建会议行动项",
-  memory_ingest: "写入空间记忆",
-  memory_write: "写入空间记忆",
-  memory_forget: "删除空间记忆",
-  memory_delete: "删除空间记忆",
-  node_run_task: "委托本机节点执行任务",
-  delegate_local_task: "委托本机节点执行任务",
-  table_create_record: "写入数据表记录",
-  tables_create_record: "写入数据表记录",
-  "core.tables.write": "写入数据表记录",
-  "core.kb.write": "写入知识库文档",
-  kb_write: "写入知识库文档",
-  projects_create_task: "创建项目任务",
-  projects_batch_transition_tasks: "批量流转项目任务",
-  team_delegate_task: "委派协作任务",
-  workflow_trigger: "触发工作流",
-  ontology_execute_action: "执行本体动作",
-  gitkb_sync_push: "推送代码知识库",
-  "canvas.apply_layout": "应用画布布局",
-  "workspace.write": "写入工作区文件",
-  "workspace.write_file": "写入工作区文件",
-  write_file: "写入工作区文件",
-  "workspace.exec": "执行终端命令",
-  shell_exec: "执行终端命令",
-  bash: "执行终端命令",
+interface BilingualAction {
+  zh: string;
+  en: string;
+}
+
+const SERVER_WRITE_TOOL_ACTIONS_BILINGUAL: Readonly<Record<string, BilingualAction>> = {
+  calendar_create_event: { zh: "创建日程", en: "Create calendar event" },
+  meetings_create_action_item: { zh: "创建会议行动项", en: "Create meeting action item" },
+  memory_ingest: { zh: "写入空间记忆", en: "Write space memory" },
+  memory_write: { zh: "写入空间记忆", en: "Write space memory" },
+  memory_forget: { zh: "删除空间记忆", en: "Delete space memory" },
+  memory_delete: { zh: "删除空间记忆", en: "Delete space memory" },
+  node_run_task: { zh: "委托本机节点执行任务", en: "Run task on local node" },
+  delegate_local_task: { zh: "委托本机节点执行任务", en: "Run task on local node" },
+  table_create_record: { zh: "写入数据表记录", en: "Create table record" },
+  tables_create_record: { zh: "写入数据表记录", en: "Create table record" },
+  "core.tables.write": { zh: "写入数据表记录", en: "Write table record" },
+  "core.kb.write": { zh: "写入知识库文档", en: "Write knowledge page" },
+  kb_write: { zh: "写入知识库文档", en: "Write knowledge page" },
+  projects_create_task: { zh: "创建项目任务", en: "Create project task" },
+  projects_batch_transition_tasks: { zh: "批量流转项目任务", en: "Batch transition project tasks" },
+  team_delegate_task: { zh: "委派协作任务", en: "Delegate team task" },
+  workflow_trigger: { zh: "触发工作流", en: "Trigger workflow" },
+  ontology_execute_action: { zh: "执行本体动作", en: "Execute ontology action" },
+  gitkb_sync_push: { zh: "推送代码知识库", en: "Push Git knowledge base" },
+  "canvas.apply_layout": { zh: "应用画布布局", en: "Apply canvas layout" },
+  "workspace.write": { zh: "写入工作区文件", en: "Write workspace file" },
+  "workspace.write_file": { zh: "写入工作区文件", en: "Write workspace file" },
+  write_file: { zh: "写入工作区文件", en: "Write workspace file" },
+  "workspace.exec": { zh: "执行终端命令", en: "Execute shell command" },
+  shell_exec: { zh: "执行终端命令", en: "Execute shell command" },
+  bash: { zh: "执行终端命令", en: "Execute shell command" },
 };
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -616,10 +1216,21 @@ export function normalizeApprovalToolCode(raw?: string | null): string | null {
   return cleaned || null;
 }
 
-export function resolveWriteToolChineseAction(toolName?: string | null): string | null {
+export function resolveWriteToolAction(
+  toolName?: string | null,
+  locale: "zh-CN" | "en" = "zh-CN",
+): string | null {
   const code = normalizeApprovalToolCode(toolName);
   if (!code) return null;
-  return SERVER_WRITE_TOOL_ACTIONS[code] ?? SERVER_WRITE_TOOL_ACTIONS[code.toLowerCase()] ?? null;
+  const entry =
+    SERVER_WRITE_TOOL_ACTIONS_BILINGUAL[code] ??
+    SERVER_WRITE_TOOL_ACTIONS_BILINGUAL[code.toLowerCase()];
+  if (!entry) return null;
+  return locale === "en" ? entry.en : entry.zh;
+}
+
+export function resolveWriteToolChineseAction(toolName?: string | null): string | null {
+  return resolveWriteToolAction(toolName, "zh-CN");
 }
 
 /** Strips debug `in space <uuid>` phrases and bare UUIDs while keeping readable content intact. */
@@ -640,14 +1251,19 @@ export interface FormattedApprovalPresentation {
 }
 
 /**
- * Formats server/local HITL approval titles & payload previews into clear Chinese actions
+ * Formats server/local HITL approval titles & payload previews into clear localized actions
  * plus a concise tool code, removing `Execute tool: ...`, `in space <uuid>`, and bare UUIDs.
  */
 export function formatApprovalPresentation(input: {
   title?: string | null;
   toolName?: string | null;
   payloadPreview?: string | null;
+  locale?: "zh-CN" | "en";
 }): FormattedApprovalPresentation {
+  const effectiveLocale: "zh-CN" | "en" =
+    input.locale ?? (localePreference() === "en" ? "en" : "zh-CN");
+  const isEn = effectiveLocale === "en";
+
   const rawTitle = (input.title ?? "").trim();
   const rawPreview = (input.payloadPreview ?? "").trim();
 
@@ -659,7 +1275,8 @@ export function formatApprovalPresentation(input: {
     normalizeApprovalToolCode(execMatch?.[1]) ??
     normalizeApprovalToolCode(agentReqMatch?.[1]);
 
-  const chineseAction = resolveWriteToolChineseAction(toolCode);
+  const localizedAction = resolveWriteToolAction(toolCode, effectiveLocale);
+  const fallbackTitle = isEn ? "Execute write action" : "执行写操作";
 
   let title = rawTitle;
   const titleIsRawToolCode =
@@ -670,23 +1287,33 @@ export function formatApprovalPresentation(input: {
         title.toLowerCase() === `tool.${toolCode.toLowerCase()}`));
 
   if (titleIsRawToolCode) {
-    title = chineseAction ?? "执行写操作";
+    title = localizedAction ?? fallbackTitle;
   } else {
-    title = stripSpaceUuidArtifacts(title) || chineseAction || "执行写操作";
+    title = stripSpaceUuidArtifacts(title) || localizedAction || fallbackTitle;
   }
 
   let payloadPreview = rawPreview;
   if (agentReqMatch) {
     const reqTool = normalizeApprovalToolCode(agentReqMatch[1]) ?? toolCode;
-    const reqAction = resolveWriteToolChineseAction(reqTool) ?? chineseAction;
+    const reqAction = resolveWriteToolAction(reqTool, effectiveLocale) ?? localizedAction;
     const desc = stripSpaceUuidArtifacts(agentReqMatch[2] ?? "");
-    const hasChineseDesc = /[\u4e00-\u9fff]/.test(desc);
-    if (hasChineseDesc) {
-      payloadPreview = desc;
-    } else if (reqAction) {
-      payloadPreview = `请求执行「${reqAction}」，等待人工确认`;
+    if (isEn) {
+      if (desc) {
+        payloadPreview = desc;
+      } else if (reqAction) {
+        payloadPreview = `Requesting approval to ${reqAction.toLowerCase()}`;
+      } else {
+        payloadPreview = "Requesting approval for a sensitive write action";
+      }
     } else {
-      payloadPreview = "请求执行敏感写操作，等待人工确认";
+      const hasChineseDesc = /[\u4e00-\u9fff]/.test(desc);
+      if (hasChineseDesc) {
+        payloadPreview = desc;
+      } else if (reqAction) {
+        payloadPreview = `请求执行「${reqAction}」，等待人工确认`;
+      } else {
+        payloadPreview = "请求执行敏感写操作，等待人工确认";
+      }
     }
   } else if (payloadPreview) {
     payloadPreview = stripSpaceUuidArtifacts(payloadPreview);

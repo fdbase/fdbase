@@ -11,8 +11,16 @@
  *   duplicate (`⌘D`), rename (`⌘⇧R`), move (`⌘⇧P`), sibling reorder, trash + Undo, and footer meta
  * - Optimistic `handleUpdateNodeMeta` + `selectedNodeBreadcrumbs` bridge reserved for right-side canvases
  */
-import { cleanup, Clipboard, computed, effect, type JSX, keymap, signal, Text, View } from "nsh";
-import { Button, Popover, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { cleanup, Clipboard, computed, effect, type JSX, keymap, signal, Storage, Text, View } from "nsh";
+import {
+  Button,
+  Popover,
+  ResizablePanel,
+  ResizablePanelGroup,
+  Tree,
+  type TreeEntry,
+  type TreeItem,
+} from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { ApiError, apiClient } from "../lib/api";
 import { resolvedLocale, t } from "../lib/i18n";
@@ -117,6 +125,46 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 export function WorkspaceView(): JSX.Element {
+  // ZC-17: Resizable magnetic sidebar split state (drag 0ms vs explicit toggle 180ms)
+  const WORKSPACE_SIDEBAR_DEFAULT_WIDTH = 272;
+  const WORKSPACE_SIDEBAR_MIN_WIDTH = 200;
+  const WORKSPACE_SIDEBAR_MAX_WIDTH = 420;
+  const WORKSPACE_SIDEBAR_MAGNETIC_THRESHOLD = 148;
+  const sidebarWidth = signal<number>(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+  const lastExpandedSidebarWidth = signal<number>(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+  const sidebarCollapsedLocal = signal<boolean>(false);
+
+  const toggleWorkspaceSidebar = () => {
+    animateLayout(180);
+    if (sidebarCollapsedLocal()) {
+      sidebarCollapsedLocal.set(false);
+      sidebarWidth.set(lastExpandedSidebarWidth());
+    } else {
+      lastExpandedSidebarWidth.set(
+        Math.max(WORKSPACE_SIDEBAR_MIN_WIDTH, sidebarWidth()),
+      );
+      sidebarCollapsedLocal.set(true);
+    }
+  };
+
+  effect(() => {
+    const spaceId = activeSpaceId();
+    void Storage.getItem(`fdbase.workspace.sidebarWidth.${spaceId}`)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = Number.parseFloat(raw);
+        if (
+          Number.isFinite(parsed) &&
+          parsed >= WORKSPACE_SIDEBAR_MIN_WIDTH &&
+          parsed <= WORKSPACE_SIDEBAR_MAX_WIDTH
+        ) {
+          sidebarWidth.set(parsed);
+          lastExpandedSidebarWidth.set(parsed);
+        }
+      })
+      .catch(() => undefined);
+  });
+
   const nodes = signal<WorkspaceNode[]>([]);
   const loading = signal<boolean>(true);
   const usingFallback = signal<boolean>(false);
@@ -1548,8 +1596,39 @@ export function WorkspaceView(): JSX.Element {
 
   return (
     <View class="flex-1 flex-row bg-background overflow-hidden" testID="workspace-view">
-      {/* Left 272px Unified Knowledge Workspace Tree */}
-      <View class="w-[272px] bg-sidebar border-r border-border flex-col shrink-0">
+      <ResizablePanelGroup
+        axis="horizontal"
+        class="flex-1 min-w-0"
+        handleClass="bg-border group-hover:bg-ring/60 group-active:bg-ring"
+        handleThumbClass="h-6 w-[3px] rounded-full bg-ink-tertiary opacity-0 group-hover:opacity-60"
+        handleAccessibilityLabel={isEn() ? "Resize workspace sidebar" : "调整工作区侧栏宽度"}
+      >
+        {/* Left Magnetic Resizable Unified Knowledge Workspace Tree (ZC-17) */}
+        <ResizablePanel
+          fixed={true}
+          visible={!sidebarCollapsedLocal()}
+          size={sidebarWidth()}
+          minSize={WORKSPACE_SIDEBAR_MIN_WIDTH}
+          maxSize={WORKSPACE_SIDEBAR_MAX_WIDTH}
+          class="bg-sidebar flex-col overflow-hidden"
+          onResize={({ size }) => {
+            // Drag updates synchronously at 0ms (never call animateLayout during drag).
+            if (size <= WORKSPACE_SIDEBAR_MAGNETIC_THRESHOLD) {
+              sidebarCollapsedLocal.set(true);
+              return;
+            }
+            const clamped = Math.min(
+              WORKSPACE_SIDEBAR_MAX_WIDTH,
+              Math.max(WORKSPACE_SIDEBAR_MIN_WIDTH, Math.round(size)),
+            );
+            sidebarWidth.set(clamped);
+            lastExpandedSidebarWidth.set(clamped);
+            void Storage.setItem(
+              `fdbase.workspace.sidebarWidth.${activeSpaceId()}`,
+              String(clamped),
+            ).catch(() => undefined);
+          }}
+        >
         {/* Clean Notion-style top bar: h-[46px] flush with right WorkspacePageChrome */}
         <View
           class="h-[46px] px-3.5 border-b border-border flex-row items-center justify-between gap-2 shrink-0"
@@ -1606,6 +1685,21 @@ export function WorkspaceView(): JSX.Element {
               }}
             >
               <ToneIcon name="search" size={14} />
+            </Button>
+
+            <Button
+              testID="workspace-sidebar-collapse"
+              accessibilityLabel={isEn() ? "Collapse workspace tree" : "收起工作区目录"}
+              tooltip={
+                <ToneTooltip
+                  label={isEn() ? "Collapse tree" : "收起目录"}
+                />
+              }
+              style={MOTION.press}
+              class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={toggleWorkspaceSidebar}
+            >
+              <ToneIcon name="panel-left" size={14} class="tint-ink-secondary" />
             </Button>
 
             <Popover
@@ -2175,11 +2269,29 @@ export function WorkspaceView(): JSX.Element {
             </If>
           </Button>
         </View>
-      </View>
+        </ResizablePanel>
 
-      {/* Right Main Canvas: seamlessly renders Page / Table / File canvas by selected node kind */}
-      <View class="flex-1 flex-col overflow-hidden bg-background" testID="workspace-canvas">
-        <If when={activeCanvasKind() === "page"}>
+        {/* Right Main Canvas: seamlessly renders Page / Table / File canvas by selected node kind */}
+        <ResizablePanel
+          minSize={360}
+          class="relative flex-1 flex-col overflow-hidden bg-background"
+          testID="workspace-canvas"
+        >
+          <If when={sidebarCollapsedLocal()}>
+            <View class="absolute top-2.5 left-2.5 z-10">
+              <Button
+                testID="workspace-sidebar-expand"
+                accessibilityLabel={isEn() ? "Expand workspace tree" : "展开工作区目录"}
+                tooltip={<ToneTooltip label={isEn() ? "Show tree" : "展开目录"} />}
+                style={{ ...G2, ...MOTION.press }}
+                class="h-7 w-7 rounded-[8px] bg-panel border border-outline shadow-tone-s items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+                onPress={toggleWorkspaceSidebar}
+              >
+                <ToneIcon name="panel-left" size={14} class="tint-foreground" />
+              </Button>
+            </View>
+          </If>
+          <If when={activeCanvasKind() === "page"}>
           <View
             class="flex-1 overflow-hidden"
             testID={`workspace-page-canvas-${selectedPageTargetId() ?? "default"}`}
@@ -2279,7 +2391,8 @@ export function WorkspaceView(): JSX.Element {
             />
           </View>
         </If>
-      </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
 
       {/* Rename Node Dialog (`⌘⇧R`) */}
       <ToneDialog

@@ -1564,6 +1564,9 @@ async fn space_memory_hub_resolves_via_mcp_bridge_and_sends_hot_tier_and_since_r
             bearer_token: Some("mcp-bridge-tok".to_string()),
             space_id: "00000000-0000-0000-0000-000000000002".to_string(),
         }),
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(15_000),
     };
 

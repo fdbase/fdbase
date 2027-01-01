@@ -16,6 +16,9 @@ import type {
   BotTriggerDto,
   BotTriggerEventType,
   BotTriggerKind,
+  GatewayModelItem,
+  McpServerSummary,
+  ProviderSummary,
 } from "../../lib/types";
 import { normalizeToolStepStatus, type ToolTraceStep } from "./MessageRichBlocks";
 
@@ -182,69 +185,366 @@ export interface BotCapabilitySpec {
   pluginId: string;
   pluginDriver: string;
   label: string;
+  labelEn?: string;
+  pinned?: boolean;
+  readOnlyDefault?: boolean;
   defaultCapabilities: string[];
 }
+
+export const MEMORY_HUB_CAPABILITY_SPEC: BotCapabilitySpec = {
+  pluginId: "core.memory",
+  pluginDriver: "core",
+  label: "Space MemoryHub 只读记忆召回",
+  labelEn: "Space MemoryHub Read-Only Recall",
+  pinned: true,
+  readOnlyDefault: true,
+  defaultCapabilities: ["read"],
+};
 
 export const BOT_CAPABILITY_MATRIX: readonly BotCapabilitySpec[] = [
   {
     pluginId: "core.kb",
     pluginDriver: "core",
     label: "知识库",
+    labelEn: "Knowledge Base",
     defaultCapabilities: ["read", "write"],
   },
   {
     pluginId: "core.tables",
     pluginDriver: "core",
     label: "数据表",
+    labelEn: "Tables",
     defaultCapabilities: ["read", "write"],
   },
   {
     pluginId: "core.projects",
     pluginDriver: "core",
     label: "项目管理",
+    labelEn: "Projects",
     defaultCapabilities: ["read", "write"],
   },
   {
     pluginId: "core.gitkb",
     pluginDriver: "core",
     label: "代码知识库",
+    labelEn: "Git KB",
     defaultCapabilities: ["read"],
   },
   {
     pluginId: "mcp",
     pluginDriver: "mcp",
     label: "MCP 工具",
+    labelEn: "MCP Tools",
     defaultCapabilities: ["invoke"],
   },
   {
     pluginId: "skill",
     pluginDriver: "skill",
     label: "Skill 技能",
+    labelEn: "Skills",
     defaultCapabilities: ["invoke"],
   },
   {
     pluginId: "sidecar",
     pluginDriver: "sidecar",
     label: "Sidecar 扩展",
+    labelEn: "Sidecar Extensions",
     defaultCapabilities: ["invoke"],
   },
   {
     pluginId: "wasm",
     pluginDriver: "wasm",
     label: "Wasm 插件",
+    labelEn: "Wasm Plugins",
     defaultCapabilities: ["invoke"],
   },
+];
+
+/** Full UI capability matrix pinning `core.memory` (Space MemoryHub Read-Only Recall) at the top (`ZC-22`). */
+export const BOT_FULL_CAPABILITY_MATRIX: readonly BotCapabilitySpec[] = [
+  MEMORY_HUB_CAPABILITY_SPEC,
+  ...BOT_CAPABILITY_MATRIX,
 ];
 
 export interface CapabilityDraftRow {
   pluginId: string;
   pluginDriver: string;
   label: string;
+  labelEn?: string;
+  pinned?: boolean;
+  readOnlyDefault?: boolean;
   enabled: boolean;
   hitlRequired: boolean;
   accessLevel: RbacAccessLevel;
   allowedCapabilities: string[];
   requiredRole: string;
+}
+
+export type McpServerHealthState = "healthy" | "degraded" | "circuit_open" | "disabled";
+
+export interface McpServerCapabilityRow {
+  serverId: string;
+  pluginId: string;
+  name: string;
+  transport: string;
+  toolCount: number;
+  health: McpServerHealthState;
+  lastError?: string | null;
+  enabled: boolean;
+  hitlRequired: boolean;
+  requiredRole: string;
+}
+
+/** Evaluates live PG17 MCP server health including circuit breaker status. */
+export function resolveMcpServerHealth(
+  server: McpServerSummary,
+  nowMs = Date.now(),
+): McpServerHealthState {
+  if (!server.enabled) return "disabled";
+  if (server.circuit_open_until) {
+    const untilMs = Date.parse(server.circuit_open_until);
+    if (Number.isFinite(untilMs) && untilMs > nowMs) {
+      return "circuit_open";
+    }
+  }
+  if (server.consecutive_failures >= 3) {
+    return "circuit_open";
+  }
+  if (server.consecutive_failures > 0 || server.last_error) {
+    return "degraded";
+  }
+  return "healthy";
+}
+
+/** Builds live PG17 MCP server capability rows merged with a bot's existing bindings (`ZC-22`). */
+export function buildMcpCapabilityRows(
+  mcpServers: readonly McpServerSummary[],
+  bindings: readonly BotPluginBinding[],
+  nowMs = Date.now(),
+): McpServerCapabilityRow[] {
+  const byPlugin = new Map<string, BotPluginBinding>();
+  for (const b of bindings) {
+    byPlugin.set(b.plugin_id, b);
+  }
+  return mcpServers.map((srv) => {
+    const pluginId = `mcp:${srv.id}`;
+    const existing = byPlugin.get(pluginId) ?? byPlugin.get(`mcp.${srv.id}`);
+    return {
+      serverId: srv.id,
+      pluginId,
+      name: srv.name,
+      transport: srv.transport,
+      toolCount: Array.isArray(srv.discovered_tools) ? srv.discovered_tools.length : 0,
+      health: resolveMcpServerHealth(srv, nowMs),
+      lastError: srv.last_error ?? null,
+      enabled: existing ? existing.enabled : false,
+      hitlRequired: existing ? existing.hitl_required : true,
+      requiredRole: existing?.required_role ?? "member",
+    };
+  });
+}
+
+/** Serializes enabled MCP server capability rows into `BotPluginBindingInput[]`. */
+export function toMcpBindingInputs(
+  rows: readonly McpServerCapabilityRow[],
+): BotPluginBindingInput[] {
+  return rows
+    .filter((row) => row.enabled)
+    .map((row) => ({
+      plugin_id: row.pluginId,
+      plugin_driver: "mcp",
+      allowed_capabilities: ["read", "invoke"],
+      required_role: row.requiredRole,
+      hitl_required: row.hitlRequired,
+      enabled: true,
+    }));
+}
+
+export type TriggerPreflightIssueCode =
+  | "no_enabled_provider"
+  | "invalid_bot_model"
+  | "tripped_mcp_server";
+
+export interface TriggerPreflightIssue {
+  code: TriggerPreflightIssueCode;
+  settingsSection: "ai" | "plugins";
+  detail?: string;
+}
+
+export interface TriggerPreflightResult {
+  ready: boolean;
+  issues: TriggerPreflightIssue[];
+}
+
+/**
+ * ZC-32 Trigger Readiness Preflight:
+ * Checks enabled AI Provider, valid Bot model binding, and non-tripped MCP servers
+ * before creating or enabling an autonomous duty trigger.
+ */
+export function evaluateTriggerPreflight(input: {
+  providers?: readonly ProviderSummary[];
+  providersLoaded?: boolean;
+  gatewayModels?: readonly GatewayModelItem[];
+  selectedBot: BotSummary | null;
+  mcpServers?: readonly McpServerSummary[];
+  bindings?: readonly BotPluginBinding[];
+  nowMs?: number;
+}): TriggerPreflightResult {
+  const issues: TriggerPreflightIssue[] = [];
+  const providers = input.providers ?? [];
+  const gatewayModels = input.gatewayModels ?? [];
+  const enabledProviders = providers.filter((p) => p.enabled);
+
+  if (
+    input.providersLoaded &&
+    enabledProviders.length === 0 &&
+    gatewayModels.length === 0
+  ) {
+    issues.push({
+      code: "no_enabled_provider",
+      settingsSection: "ai",
+    });
+  }
+
+  const boundModel = input.selectedBot?.model?.trim();
+  if (boundModel && gatewayModels.length > 0) {
+    const exists = gatewayModels.some((m) => m.id === boundModel);
+    if (!exists) {
+      issues.push({
+        code: "invalid_bot_model",
+        settingsSection: "ai",
+        detail: boundModel,
+      });
+    }
+  }
+
+  const mcpServers = input.mcpServers ?? [];
+  if (mcpServers.length > 0) {
+    const bindings = input.bindings ?? [];
+    const enabledBindingIds = new Set(
+      bindings.filter((b) => b.enabled).map((b) => b.plugin_id),
+    );
+    const usesAnyMcp = enabledBindingIds.has("mcp");
+    const trippedNames: string[] = [];
+    for (const srv of mcpServers) {
+      const bound =
+        usesAnyMcp ||
+        enabledBindingIds.has(`mcp:${srv.id}`) ||
+        enabledBindingIds.has(`mcp.${srv.id}`);
+      if (!bound) continue;
+      if (resolveMcpServerHealth(srv, input.nowMs) === "circuit_open") {
+        trippedNames.push(srv.name);
+      }
+    }
+    if (trippedNames.length > 0) {
+      issues.push({
+        code: "tripped_mcp_server",
+        settingsSection: "plugins",
+        detail: trippedNames.join(", "),
+      });
+    }
+  }
+
+  return {
+    ready: issues.length === 0,
+    issues,
+  };
+}
+
+export const BOTS_BOTTOM_ANCHOR_EPSILON_PX = 48;
+
+/** ZC-02 unified scroll-follow state resolver for inverted `<List>`. */
+export function resolveBotsScrollFollowState(
+  offsetY: number,
+  epsilonPx = BOTS_BOTTOM_ANCHOR_EPSILON_PX,
+): { atBottom: boolean; awayFromBottom: boolean } {
+  const safeOffset = Number.isFinite(offsetY) ? Math.max(0, offsetY) : 0;
+  const awayFromBottom = safeOffset > epsilonPx;
+  return {
+    atBottom: !awayFromBottom,
+    awayFromBottom,
+  };
+}
+
+export interface AdaptiveBotsDeltaCoalescer {
+  pushText(chunk: string): void;
+  pushThinking(chunk: string): void;
+  setAwayFromBottom(away: boolean): void;
+  flush(): void;
+  dispose(): void;
+  hasPending(): boolean;
+}
+
+/**
+ * ZC-02 Scroll-Aware adaptive delta coalescer:
+ * - 16ms cadence while following the bottom
+ * - 80ms cadence while scrolled away so wheel scrolling retains frame budget
+ * - Flushes immediately when returning to the bottom
+ */
+export function createAdaptiveBotsDeltaCoalescer(
+  onFlush: (chunk: { text: string; thinking: string }) => void,
+  options?: { activeWindowMs?: number; awayWindowMs?: number },
+): AdaptiveBotsDeltaCoalescer {
+  const activeMs = options?.activeWindowMs ?? 16;
+  const awayMs = options?.awayWindowMs ?? 80;
+  let awayFromBottom = false;
+  let pendingText = "";
+  let pendingThinking = "";
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushNow = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (!pendingText && !pendingThinking) return;
+    const payload = { text: pendingText, thinking: pendingThinking };
+    pendingText = "";
+    pendingThinking = "";
+    onFlush(payload);
+  };
+
+  const schedule = () => {
+    const windowMs = awayFromBottom ? awayMs : activeMs;
+    if (windowMs <= 0) {
+      flushNow();
+      return;
+    }
+    if (timer !== null) return;
+    timer = setTimeout(flushNow, windowMs);
+  };
+
+  return {
+    pushText(chunk: string) {
+      if (!chunk) return;
+      pendingText += chunk;
+      schedule();
+    },
+    pushThinking(chunk: string) {
+      if (!chunk) return;
+      pendingThinking += chunk;
+      schedule();
+    },
+    setAwayFromBottom(away: boolean) {
+      const prev = awayFromBottom;
+      awayFromBottom = away;
+      if (prev && !away && (pendingText.length > 0 || pendingThinking.length > 0)) {
+        flushNow();
+      }
+    },
+    flush: flushNow,
+    dispose() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      pendingText = "";
+      pendingThinking = "";
+    },
+    hasPending() {
+      return pendingText.length > 0 || pendingThinking.length > 0;
+    },
+  };
 }
 
 /** Converts a 3-tier RBAC access level (`read` / `write` / `admin`) to capability tokens. */
@@ -285,14 +585,15 @@ export function capabilitiesToAccessLevel(
   return "read";
 }
 
-export function buildCapabilityDraft(
+function buildCapabilityDraftFromSpecs(
+  specs: readonly BotCapabilitySpec[],
   bindings: BotPluginBinding[],
 ): CapabilityDraftRow[] {
   const byPlugin = new Map<string, BotPluginBinding>();
   for (const b of bindings) {
     byPlugin.set(b.plugin_id, b);
   }
-  return BOT_CAPABILITY_MATRIX.map((spec) => {
+  return specs.map((spec) => {
     const existing = byPlugin.get(spec.pluginId);
     const allowedCapabilities =
       existing && existing.allowed_capabilities.length > 0
@@ -302,6 +603,9 @@ export function buildCapabilityDraft(
       pluginId: spec.pluginId,
       pluginDriver: existing?.plugin_driver ?? spec.pluginDriver,
       label: spec.label,
+      labelEn: spec.labelEn,
+      pinned: spec.pinned,
+      readOnlyDefault: spec.readOnlyDefault,
       enabled: existing ? existing.enabled : false,
       hitlRequired: existing ? existing.hitl_required : false,
       accessLevel: capabilitiesToAccessLevel(allowedCapabilities),
@@ -309,6 +613,19 @@ export function buildCapabilityDraft(
       requiredRole: existing?.required_role ?? "member",
     };
   });
+}
+
+export function buildCapabilityDraft(
+  bindings: BotPluginBinding[],
+): CapabilityDraftRow[] {
+  return buildCapabilityDraftFromSpecs(BOT_CAPABILITY_MATRIX, bindings);
+}
+
+/** Builds capability rows with Space MemoryHub Read-Only Recall (`core.memory`) pinned first (`ZC-22`). */
+export function buildFullCapabilityDraft(
+  bindings: BotPluginBinding[],
+): CapabilityDraftRow[] {
+  return buildCapabilityDraftFromSpecs(BOT_FULL_CAPABILITY_MATRIX, bindings);
 }
 
 const VALID_SERVER_PLUGIN_DRIVERS = new Set([

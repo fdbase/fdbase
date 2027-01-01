@@ -1,4 +1,4 @@
--- 0031_gateway_provider_extensions.sql
+-- 0032_gateway_provider_extensions.sql
 -- Extends llm_providers with openai_responses protocol, extra headers, sparse model config overlays,
 -- sort order, and enriches llm_usage_ledger with retry/error diagnostics.
 -- Pure standard PostgreSQL 17, idempotent.

@@ -12,20 +12,32 @@ import { localePreference, setLocalePreference } from "../../lib/i18n";
 import type { BotPluginBinding, BotThreadMessage } from "../../lib/types";
 import {
   accessLevelToCapabilities,
+  BOT_FULL_CAPABILITY_MATRIX,
   BOT_ROLE_PRESETS,
+  buildMcpCapabilityRows,
   capabilitiesToAccessLevel,
   computeAllowedToolsForBindings,
   computeNextCronRuns,
+  createAdaptiveBotsDeltaCoalescer,
+  evaluateTriggerPreflight,
   EVENT_TRIGGER_TEMPLATES,
   formatHarnessEngineLabel,
   HARNESS_ENGINES,
   humanizeCronExpr,
   normalizeHarnessEngine,
   parseSopGraph,
+  resolveBotsScrollFollowState,
+  resolveMcpServerHealth,
   serializeSopGraph,
   type SopGraphDoc,
+  toMcpBindingInputs,
   validateSopGraphClient,
 } from "./botsData";
+import {
+  isShellCodeLanguage,
+  sanitizeTerminalInsertText,
+  splitToolTraceMarkdownChunks,
+} from "./MessageRichBlocks";
 import { bt, btForLocale } from "./botsI18n";
 import {
   clearThreadQueuedMessages,
@@ -535,5 +547,150 @@ describe("botsRichHelpers message parsing, quotes & date dividers", () => {
     expect(isBotSummaryMessage({ ...summaryMsg, is_summary: false })).toBe(
       false,
     );
+  });
+});
+
+describe("ZC-02 / ZC-03 / ZC-22 / ZC-32 pure helpers", () => {
+  test("splits tool_trace fences while keeping normal code fences intact and never appends \\r for terminal insert", () => {
+    const md = [
+      "Intro paragraph.",
+      "```tool_trace",
+      '[{"tool_name":"kb.search","summary":"Search docs","status":"completed"}]',
+      "```",
+      "Run this command:",
+      "```bash",
+      "git status\r\n",
+      "```",
+    ].join("\n");
+
+    const chunks = splitToolTraceMarkdownChunks(md);
+    expect(chunks.length).toBe(3);
+    expect(chunks[0].kind).toBe("markdown");
+    expect(chunks[1].kind).toBe("tool_trace");
+    expect(chunks[2].kind).toBe("markdown");
+    if (chunks[2].kind === "markdown") {
+      expect(chunks[2].content).toContain("```bash");
+    }
+
+    expect(isShellCodeLanguage("bash")).toBe(true);
+    expect(isShellCodeLanguage("zsh")).toBe(true);
+    expect(isShellCodeLanguage("typescript")).toBe(false);
+    expect(sanitizeTerminalInsertText("echo hi\r\n")).toBe("echo hi");
+    expect(sanitizeTerminalInsertText("echo hi\r")).toBe("echo hi");
+  });
+
+  test("pins core.memory at top of full capability matrix and evaluates PG17 MCP health & trigger preflight", () => {
+    expect(BOT_FULL_CAPABILITY_MATRIX[0].pluginId).toBe("core.memory");
+    expect(BOT_FULL_CAPABILITY_MATRIX[0].pinned).toBe(true);
+
+    const mcpServers = [
+      {
+        id: "srv-1",
+        name: "GitHub MCP",
+        transport: "http" as const,
+        args: [],
+        has_headers_secret: false,
+        enabled: true,
+        allow_private: false,
+        consecutive_failures: 0,
+        discovered_tools: [{ name: "list_prs", description: "List PRs", input_schema: {} }],
+        created_at: "2026-04-01T00:00:00Z",
+        updated_at: "2026-04-01T00:00:00Z",
+      },
+      {
+        id: "srv-2",
+        name: "Broken MCP",
+        transport: "http" as const,
+        args: [],
+        has_headers_secret: false,
+        enabled: true,
+        allow_private: false,
+        consecutive_failures: 4,
+        discovered_tools: [],
+        created_at: "2026-04-01T00:00:00Z",
+        updated_at: "2026-04-01T00:00:00Z",
+      },
+    ];
+
+    expect(resolveMcpServerHealth(mcpServers[0])).toBe("healthy");
+    expect(resolveMcpServerHealth(mcpServers[1])).toBe("circuit_open");
+
+    const rows = buildMcpCapabilityRows(mcpServers, [
+      {
+        id: "b-mcp",
+        org_id: "org-1",
+        bot_id: "bot-1",
+        plugin_id: "mcp:srv-2",
+        plugin_driver: "mcp",
+        allowed_capabilities: ["read", "invoke"],
+        required_role: "member",
+        hitl_required: true,
+        enabled: true,
+        created_at: "2026-04-01T00:00:00Z",
+        updated_at: "2026-04-01T00:00:00Z",
+      },
+    ]);
+    expect(rows.length).toBe(2);
+    expect(rows[0].toolCount).toBe(1);
+    expect(rows[1].enabled).toBe(true);
+    expect(toMcpBindingInputs(rows).map((r) => r.plugin_id)).toEqual(["mcp:srv-2"]);
+
+    const preflight = evaluateTriggerPreflight({
+      providers: [],
+      providersLoaded: true,
+      gatewayModels: [],
+      selectedBot: {
+        id: "bot-1",
+        org_id: "org-1",
+        space_id: "default",
+        slug: "dev",
+        name: "Dev",
+        description: "",
+        system_prompt: "",
+        harness_engine: "zeroclaw",
+        model: "missing-model",
+        enabled: true,
+        created_by: "u1",
+        created_at: "2026-04-01T00:00:00Z",
+        updated_at: "2026-04-01T00:00:00Z",
+      },
+      mcpServers,
+      bindings: [
+        {
+          id: "b-mcp",
+          org_id: "org-1",
+          bot_id: "bot-1",
+          plugin_id: "mcp:srv-2",
+          plugin_driver: "mcp",
+          allowed_capabilities: ["read", "invoke"],
+          required_role: "member",
+          hitl_required: true,
+          enabled: true,
+          created_at: "2026-04-01T00:00:00Z",
+          updated_at: "2026-04-01T00:00:00Z",
+        },
+      ],
+    });
+    expect(preflight.ready).toBe(false);
+    expect(preflight.issues.map((i) => i.code)).toContain("no_enabled_provider");
+    expect(preflight.issues.map((i) => i.code)).toContain("tripped_mcp_server");
+  });
+
+  test("resolves scroll-follow state and flushes adaptive delta coalescer on return to bottom", () => {
+    expect(resolveBotsScrollFollowState(10)).toEqual({ atBottom: true, awayFromBottom: false });
+    expect(resolveBotsScrollFollowState(80)).toEqual({ atBottom: false, awayFromBottom: true });
+
+    const chunks: string[] = [];
+    const coalescer = createAdaptiveBotsDeltaCoalescer((c) => chunks.push(c.text), {
+      activeWindowMs: 16,
+      awayWindowMs: 80,
+    });
+    coalescer.setAwayFromBottom(true);
+    coalescer.pushText("hello ");
+    coalescer.pushText("world");
+    expect(chunks.length).toBe(0);
+    coalescer.setAwayFromBottom(false);
+    expect(chunks).toEqual(["hello world"]);
+    coalescer.dispose();
   });
 });

@@ -2,9 +2,10 @@
  * Zero-IPC bridge to `fdbase-native` Rust `nshm` crate (in-process `edge-core` + `edge-audio` +
  * `LocalServerSupervisor` + `cap-std` workspace handles + live PTY + Git ops + atomic prefs).
  *
- * ZERO production mock/fake-success fallbacks: if the native `Edge` module or method is missing,
- * every call rejects/throws `NativeBridgeUnavailableError`. Unit tests must explicitly register
- * test doubles via `setNativeBridgeForTest` / `setNativeBridgeMock` inside `*.test.tsx` harnesses.
+ * Production native methods reject/throw `NativeBridgeUnavailableError` when the `Edge` module
+ * is missing. Newly-added Wave 1 inspection/read/optional capabilities degrade gracefully when a
+ * headless test runtime runs against an older prebuilt native binary lacking those exports.
+ * Unit tests can install explicit test doubles via `setNativeBridgeForTest` / `setNativeBridgeMock`.
  */
 import * as rawFdbaseNative from "fdbase-native";
 import type {
@@ -78,6 +79,296 @@ export interface SessionExchangeResult {
   org?: Record<string, unknown> | null;
 }
 
+/* ── Wave 1 Native Capability Types (ZC-11,12,18,19,22,23,24,28,32) ────── */
+
+export type OwnMemoryMode = "fdbase_managed" | "harness_own" | "both_warned";
+export type PermissionMode = "ask" | "guarded" | "auto";
+export type PermissionRuleKind = "bash_prefix" | "mcp_tool" | "tool_name";
+
+export interface LocalHarnessMcpServerConfig {
+  name: string;
+  type?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
+export interface MemoryHubMcpBridgeConfig {
+  endpointUrl: string;
+  bearerToken?: string | null;
+  spaceId: string;
+}
+
+export interface NativeRunStartRequest extends RunStartRequest {
+  env?: Record<string, string>;
+  mcpServers?: LocalHarnessMcpServerConfig[];
+  externalSessionId?: string | null;
+  ownMemoryMode?: OwnMemoryMode;
+  strictSettingSources?: boolean;
+  memoryHubMcp?: MemoryHubMcpBridgeConfig | null;
+  reasoningEffort?: string | null;
+  planMode?: boolean;
+  permissionMode?: PermissionMode;
+  keepaliveViaShim?: boolean;
+  billingMode?: string | null;
+  allowPersonalCliOptIn?: boolean;
+  leaseEpoch?: number;
+  externalMessageId?: string | null;
+  timeoutMs?: number;
+}
+
+export interface RunRespondPermissionRequest {
+  runId: string;
+  requestId: string;
+  decision: "approve_once" | "allow_once" | "allow_workspace" | "deny";
+  reason?: string;
+  serverId?: string;
+}
+
+export interface PermissionRule {
+  id: string;
+  workspaceRoot: string;
+  kind: PermissionRuleKind;
+  pattern: string;
+  createdAt: string;
+  note?: string | null;
+}
+
+export interface PermissionRuleUpsertInput {
+  workspaceRoot: string;
+  kind: PermissionRuleKind;
+  pattern: string;
+  note?: string | null;
+}
+
+export interface GitCommitResult {
+  sha: string;
+  shortSha: string;
+  subject: string;
+}
+
+export interface TurnCheckpointCaptureRequest {
+  repoRoot: string;
+  turnId: string;
+  files: string[];
+}
+
+export interface TurnCheckpointSealRequest {
+  repoRoot: string;
+  turnId: string;
+}
+
+export interface TurnCheckpointSnapshotSummary {
+  turnId: string;
+  repoRoot: string;
+  capturedFiles: string[];
+  skippedFiles: string[];
+}
+
+export interface TurnCheckpointFileStatus {
+  path: string;
+  existedBefore: boolean;
+  preSha256?: string | null;
+  expectedSha256?: string | null;
+  currentSha256?: string | null;
+  reason?: string | null;
+}
+
+export interface TurnCheckpointPreflightRequest {
+  repoRoot: string;
+  turnId: string;
+  ignorePaths?: string[];
+  expectedHashes?: Record<string, string>;
+}
+
+export interface TurnCheckpointPreflightResult {
+  turnId: string;
+  repoRoot: string;
+  safeFiles: TurnCheckpointFileStatus[];
+  unsafeFiles: TurnCheckpointFileStatus[];
+  ignoredFiles: string[];
+}
+
+export interface TurnCheckpointRollbackRequest {
+  repoRoot: string;
+  turnId: string;
+  ignorePaths?: string[];
+  forcePaths?: string[];
+  expectedHashes?: Record<string, string>;
+}
+
+export interface TurnCheckpointRollbackResult {
+  turnId: string;
+  restoredFiles: string[];
+  removedFiles: string[];
+  skippedUnsafeFiles: string[];
+  ignoredFiles: string[];
+}
+
+export interface FallbackClearHealthResult {
+  cleared: boolean;
+  profiles?: FallbackProfile[];
+}
+
+export interface DiagnosticsPreferencesPatch {
+  crashReportingEnabled?: boolean;
+  telemetryEnabled?: boolean;
+  offlineMode?: boolean;
+  ingestUrl?: string;
+}
+
+export interface PendingCrashReport {
+  crashId: string;
+  fingerprint: string;
+  source: string;
+  appVersion: string;
+  os: string;
+  arch: string;
+  message: string;
+  stackTrace?: string | null;
+  occurredAt: string;
+  metadata?: Record<string, string>;
+}
+
+export interface SubmitCrashResponse {
+  ok: boolean;
+  crashId: string;
+  ticketCode?: string | null;
+  errorCode?: string | null;
+}
+
+export interface NetworkProxyConfig {
+  enabled: boolean;
+  httpProxy?: string | null;
+  httpsProxy?: string | null;
+  allProxy?: string | null;
+  noProxy?: string | null;
+  customCaPemPath?: string | null;
+  /** Optional snake_case compatibility aliases for legacy callers. */
+  http_proxy?: string;
+  https_proxy?: string;
+  all_proxy?: string;
+  no_proxy?: string;
+  custom_ca_pem_path?: string;
+}
+
+export interface NetworkProxySetResult {
+  config: NetworkProxyConfig;
+  configEpoch: number;
+}
+
+export interface RedactedEnvEntry {
+  key: string;
+  value: string;
+  redacted: boolean;
+  source: string;
+}
+
+export interface BlockedEnvEntry {
+  key: string;
+  reason: string;
+}
+
+export interface EffectiveMcpServerSummary {
+  name: string;
+  transport: string;
+  source: string;
+}
+
+export interface InspectEffectiveRuntimeRequest {
+  engine: string;
+  cwd?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  planMode?: boolean;
+  permissionMode?: PermissionMode | null;
+  env?: Record<string, string>;
+  mcpServers?: LocalHarnessMcpServerConfig[];
+  ownMemoryMode?: OwnMemoryMode;
+  strictSettingSources?: boolean;
+  memoryHubMcp?: MemoryHubMcpBridgeConfig | null;
+}
+
+export interface EffectiveRuntimeSnapshot {
+  engine: string;
+  protocol: string;
+  resolvedBinary?: string | null;
+  workingDir: string;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  planMode: boolean;
+  permissionMode: PermissionMode;
+  folderTrustLevel?: FolderTrustLevel | null;
+  ownMemoryMode: OwnMemoryMode;
+  ownMemoryEffective: string;
+  memoryHubMcpAttached: boolean;
+  appliedEnv: RedactedEnvEntry[];
+  blockedEnv: BlockedEnvEntry[];
+  mcpServers: EffectiveMcpServerSummary[];
+  networkProxy: NetworkProxyConfig;
+  configEpoch: number;
+  warnings?: string[];
+}
+
+export interface LocalImportCandidate {
+  kind: string;
+  provider: string;
+  label: string;
+  baseUrl?: string | null;
+  model?: string | null;
+  envVar?: string | null;
+  detected: boolean;
+}
+
+export interface LocalImportScanResult {
+  scannedAt: string;
+  candidates: LocalImportCandidate[];
+}
+
+export type WorktreeHealthStatus = "ok" | "prunable" | "orphan_leftover";
+
+export interface WorktreeHealthEntry {
+  threadId: string;
+  path: string;
+  branch?: string | null;
+  status: WorktreeHealthStatus;
+  diskBytes: number;
+  occupiedBy?: string | null;
+}
+
+export interface WorktreeScanReport {
+  repoRoot: string;
+  totalDiskBytes: number;
+  entries: WorktreeHealthEntry[];
+}
+
+export interface WorktreePruneResult {
+  removedOrphans: string[];
+  skippedOccupied: string[];
+  reclaimedBytes: number;
+  prunedGitMetadata: boolean;
+}
+
+export interface WorktreeRemovalGateResult {
+  blocked: boolean;
+  occupiedBy: string | null;
+  entry: WorktreeHealthEntry | null;
+  report: WorktreeScanReport;
+}
+
+export interface WorktreeCreateInput {
+  repoRoot: string;
+  threadId: string;
+  baseRef?: string;
+  baseBranch?: string;
+  /** Carry dirty tracked + safe untracked edits into the new worktree (ZC-24). */
+  carryChanges?: boolean;
+  /** Optional `.worktreeinclude` hint paths (repo `.worktreeinclude` is also applied natively). */
+  worktreeInclude?: string[];
+}
+
 export interface NativeBridge {
   // Lifecycle
   shutdown(): Promise<void>;
@@ -117,6 +408,11 @@ export interface NativeBridge {
   appStatePatch(patch: Partial<DesktopPrefs>): Promise<DesktopPrefs>;
   desktopSnapshot(serverId?: string): Promise<DesktopSnapshot>;
   diagnosticsPreferences(): Promise<DiagnosticsPreferences>;
+  diagnosticsPreferencesPatch(patch: DiagnosticsPreferencesPatch): Promise<DiagnosticsPreferences>;
+  diagnosticsCrashesList(): Promise<PendingCrashReport[]>;
+  diagnosticsCrashesSubmit(id: string, serverId?: string): Promise<SubmitCrashResponse>;
+  diagnosticsCrashesDismiss(id: string): Promise<boolean>;
+  diagnosticsResetInstallId(): Promise<DiagnosticsPreferences>;
   openExternal(url: string): Promise<boolean>;
   revealInFinder(path: string): Promise<boolean>;
   openLocalPath(path: string): Promise<boolean>;
@@ -125,6 +421,9 @@ export interface NativeBridge {
   trustList(): Promise<TrustedFolder[]>;
   trustGrant(path: string, level: FolderTrustLevel, label?: string): Promise<TrustedFolder>;
   trustRevoke(path: string): Promise<boolean>;
+  permissionRulesList(): Promise<PermissionRule[]>;
+  permissionRulesUpsert(req: PermissionRuleUpsertInput): Promise<PermissionRule>;
+  permissionRulesRemove(id: string): Promise<boolean>;
   workspaceListDir(rootPath: string, relPath?: string): Promise<WorkspaceDirEntry[]>;
   workspaceReadFile(
     rootPath: string,
@@ -139,6 +438,24 @@ export interface NativeBridge {
   ): Promise<GitDiffResult>;
   gitLog(repoRoot: string, limit?: number): Promise<GitCommitInfo[]>;
   gitBranches(repoRoot: string): Promise<{ current: string | null; branches: string[] }>;
+  gitStage(repoRoot: string, paths?: string[] | null): Promise<GitStatusInfo>;
+  gitUnstage(repoRoot: string, paths?: string[] | null): Promise<GitStatusInfo>;
+  gitDiscard(repoRoot: string, paths: string[]): Promise<GitStatusInfo>;
+  gitCommit(repoRoot: string, message: string): Promise<GitCommitResult>;
+
+  // Turn checkpoint snapshots & conflict-checked rollback (ZC-18)
+  turnCheckpointCapture(req: TurnCheckpointCaptureRequest): Promise<TurnCheckpointSnapshotSummary>;
+  turnCheckpointSeal(req: TurnCheckpointSealRequest): Promise<TurnCheckpointSnapshotSummary>;
+  turnCheckpointPreflight(
+    req: TurnCheckpointPreflightRequest,
+  ): Promise<TurnCheckpointPreflightResult>;
+  turnCheckpointRollback(
+    req: TurnCheckpointRollbackRequest,
+  ): Promise<TurnCheckpointRollbackResult>;
+  /** Alias for `turnCheckpointRollback`. */
+  turnCheckpointRewind(
+    req: TurnCheckpointRollbackRequest,
+  ): Promise<TurnCheckpointRollbackResult>;
 
   // Native Local File Upload & Base64 Preview (O_NOFOLLOW + sensitive denylist + <=25 MiB)
   uploadLocalFile(req: LocalFileUploadRequest): Promise<Record<string, unknown>>;
@@ -149,20 +466,24 @@ export interface NativeBridge {
   memoryDriverStatus?(req?: MemoryDriverProbeRequest): Promise<MemoryDriverStatus>;
   memoryDriverSwitch?(req: MemoryDriverSwitchRequest): Promise<MemoryDriverStatus>;
 
-  // Agent Harness, Runs, Fallback, Usage Limits, Voice Dictation, PTY, Shim, Git Worktrees
+  // Agent Harness, Runs, Runtime Inspector, Network Proxy, Discovery, Fallback, Usage, PTY, Shim, Worktrees
   harnessRegistry(): Promise<HarnessAgentInfo[]>;
   harnessUpsertAgent(req: HarnessAgentUpsertInput): Promise<HarnessAgentInfo>;
   harnessRemoveAgent(id: string): Promise<boolean>;
-  runStart(req: RunStartRequest): Promise<{ runId: string; [key: string]: unknown }>;
+  harnessInspectEffectiveRuntime(
+    req: InspectEffectiveRuntimeRequest,
+  ): Promise<EffectiveRuntimeSnapshot>;
+  networkProxyGet(): Promise<NetworkProxyConfig>;
+  networkProxySet(cfg: NetworkProxyConfig): Promise<NetworkProxySetResult>;
+  discoveryRedetect(): Promise<LocalIntelligenceDiscoveryResult>;
+  discoveryScanLocalModels(): Promise<LocalImportScanResult>;
+  runStart(req: NativeRunStartRequest): Promise<{ runId: string; [key: string]: unknown }>;
   runSteer(runId: string, prompt: string, mode?: string): Promise<void>;
   runCancel(runId: string, reason?: string): Promise<void>;
-  runRespondPermission(req: {
-    runId: string;
-    requestId: string;
-    decision: "approve_once" | "allow_workspace" | "deny";
-  }): Promise<void>;
+  runRespondPermission(req: RunRespondPermissionRequest): Promise<void>;
   fallbackStatus(): Promise<FallbackProfile[]>;
   fallbackSetProfiles(profiles: FallbackProfile[]): Promise<{ profiles: FallbackProfile[] }>;
+  fallbackClearHealth(profileId?: string): Promise<FallbackClearHealthResult>;
   usageLimits(): Promise<UsageLimitSnapshot[]>;
   voiceDictationStatus(): Promise<VoiceDictationStatus>;
   voiceDictationDispatch(req: VoiceDictationDispatchRequest): Promise<VoiceDictationDispatchResult>;
@@ -184,14 +505,20 @@ export interface NativeBridge {
   shimSignal(sessionId: string, signal: "SIGINT" | "SIGTERM" | "SIGKILL"): Promise<void>;
 
   worktreeList(repoRoot: string): Promise<WorktreeInfo[]>;
-  worktreeCreate(req: {
+  worktreeCreate(req: WorktreeCreateInput): Promise<WorktreeInfo>;
+  worktreeDiff(repoRoot: string, threadId: string): Promise<WorktreeDiffResult>;
+  worktreeCleanup(req: {
     repoRoot: string;
     threadId: string;
-    baseRef?: string;
-    baseBranch?: string;
-  }): Promise<WorktreeInfo>;
-  worktreeDiff(repoRoot: string, threadId: string): Promise<WorktreeDiffResult>;
-  worktreeCleanup(req: { repoRoot: string; threadId: string; force?: boolean }): Promise<void>;
+    force?: boolean;
+    deleteBranch?: boolean;
+  }): Promise<void>;
+  worktreeScan(repoRoot: string): Promise<WorktreeScanReport>;
+  worktreeCheckRemovalGate(
+    repoRoot: string,
+    threadId?: string,
+  ): Promise<WorktreeRemovalGateResult>;
+  worktreeCleanOrphans(repoRoot: string): Promise<WorktreePruneResult>;
 
   // Compute Node & SSH
   nodeStatus(serverId?: string): Promise<ComputeNodeStatus>;
@@ -247,6 +574,11 @@ function getRawEdge(): RawEdgeApi | null {
   return mod?.Edge ?? null;
 }
 
+function hasRawMethod(method: string): boolean {
+  const edge = getRawEdge();
+  return typeof edge?.[method] === "function";
+}
+
 async function invokeRaw<T>(method: string, args: unknown[]): Promise<T> {
   const edge = getRawEdge();
   const fn = edge?.[method];
@@ -262,6 +594,114 @@ async function invokeRaw<T>(method: string, args: unknown[]): Promise<T> {
     }
   }
   return result as T;
+}
+
+function normalizeNetworkProxyConfig(raw: unknown): NetworkProxyConfig {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const httpProxy =
+    typeof obj.httpProxy === "string"
+      ? obj.httpProxy
+      : typeof obj.http_proxy === "string"
+        ? obj.http_proxy
+        : null;
+  const httpsProxy =
+    typeof obj.httpsProxy === "string"
+      ? obj.httpsProxy
+      : typeof obj.https_proxy === "string"
+        ? obj.https_proxy
+        : null;
+  const allProxy =
+    typeof obj.allProxy === "string"
+      ? obj.allProxy
+      : typeof obj.all_proxy === "string"
+        ? obj.all_proxy
+        : null;
+  const noProxy =
+    typeof obj.noProxy === "string"
+      ? obj.noProxy
+      : typeof obj.no_proxy === "string"
+        ? obj.no_proxy
+        : null;
+  const customCaPemPath =
+    typeof obj.customCaPemPath === "string"
+      ? obj.customCaPemPath
+      : typeof obj.custom_ca_pem_path === "string"
+        ? obj.custom_ca_pem_path
+        : null;
+  const enabled =
+    typeof obj.enabled === "boolean"
+      ? obj.enabled
+      : Boolean(httpProxy || httpsProxy || allProxy || customCaPemPath);
+  return {
+    enabled,
+    httpProxy,
+    httpsProxy,
+    allProxy,
+    noProxy,
+    customCaPemPath,
+    http_proxy: httpProxy ?? "",
+    https_proxy: httpsProxy ?? "",
+    all_proxy: allProxy ?? "",
+    no_proxy: noProxy ?? "",
+    custom_ca_pem_path: customCaPemPath ?? "",
+  };
+}
+
+function toRustNetworkProxyPayload(cfg: NetworkProxyConfig): Record<string, unknown> {
+  const httpProxy = (cfg.httpProxy ?? cfg.http_proxy ?? "").trim() || null;
+  const httpsProxy = (cfg.httpsProxy ?? cfg.https_proxy ?? "").trim() || null;
+  const allProxy = (cfg.allProxy ?? cfg.all_proxy ?? "").trim() || null;
+  const noProxy = (cfg.noProxy ?? cfg.no_proxy ?? "").trim() || null;
+  const customCaPemPath = (cfg.customCaPemPath ?? cfg.custom_ca_pem_path ?? "").trim() || null;
+  const enabled =
+    typeof cfg.enabled === "boolean"
+      ? cfg.enabled
+      : Boolean(httpProxy || httpsProxy || allProxy || customCaPemPath);
+  return {
+    enabled,
+    ...(httpProxy ? { httpProxy } : {}),
+    ...(httpsProxy ? { httpsProxy } : {}),
+    ...(allProxy ? { allProxy } : {}),
+    ...(noProxy ? { noProxy } : {}),
+    ...(customCaPemPath ? { customCaPemPath } : {}),
+  };
+}
+
+function normalizeWorktreeHealthEntry(raw: unknown): WorktreeHealthEntry {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const rawStatus = String(obj.status ?? "ok");
+  const status: WorktreeHealthStatus =
+    rawStatus === "prunable" || rawStatus === "orphan_leftover" ? rawStatus : "ok";
+  return {
+    threadId: String(obj.threadId ?? obj.thread_id ?? ""),
+    path: String(obj.path ?? obj.worktreePath ?? obj.worktree_path ?? ""),
+    branch: typeof obj.branch === "string" ? obj.branch : null,
+    status,
+    diskBytes: Number(obj.diskBytes ?? obj.disk_bytes ?? 0) || 0,
+    occupiedBy:
+      typeof obj.occupiedBy === "string"
+        ? obj.occupiedBy
+        : typeof obj.occupied_by === "string"
+          ? obj.occupied_by
+          : null,
+  };
+}
+
+function normalizeWorktreeScanReport(raw: unknown, fallbackRepoRoot: string): WorktreeScanReport {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const rawEntries = Array.isArray(obj.entries) ? obj.entries : [];
+  const entries = rawEntries.map(normalizeWorktreeHealthEntry);
+  const totalDiskBytes =
+    typeof obj.totalDiskBytes === "number"
+      ? obj.totalDiskBytes
+      : typeof obj.total_disk_bytes === "number"
+        ? obj.total_disk_bytes
+        : entries.reduce((sum, e) => sum + e.diskBytes, 0);
+  return {
+    repoRoot: String(obj.repoRoot ?? obj.repo_root ?? fallbackRepoRoot),
+    totalDiskBytes,
+    entries,
+  };
 }
 
 function normalizeMemoryKind(raw: unknown): MemoryKind {
@@ -530,6 +970,53 @@ const defaultBridge: NativeBridge = {
   desktopSnapshot: (serverId) =>
     invokeRaw<DesktopSnapshot>("desktopSnapshot", [serverId ?? null]),
   diagnosticsPreferences: () => invokeRaw<DiagnosticsPreferences>("diagnosticsPreferences", []),
+  diagnosticsPreferencesPatch: async (patch) => {
+    if (!hasRawMethod("diagnosticsPreferencesPatch")) {
+      const current = await activeBridge.diagnosticsPreferences().catch(() => ({
+        installId: "",
+        crashReportingEnabled: false,
+        telemetryEnabled: false,
+        offlineMode: true,
+        ingestUrl: "",
+        lastTelemetrySentAt: null,
+      }));
+      return { ...current, ...patch };
+    }
+    return invokeRaw<DiagnosticsPreferences>("diagnosticsPreferencesPatch", [
+      JSON.stringify(patch),
+    ]);
+  },
+  diagnosticsCrashesList: async () => {
+    if (!hasRawMethod("diagnosticsCrashesList")) return [];
+    const raw = await invokeRaw<{ crashes?: PendingCrashReport[] } | PendingCrashReport[]>(
+      "diagnosticsCrashesList",
+      [],
+    );
+    return Array.isArray(raw) ? raw : Array.isArray(raw?.crashes) ? raw.crashes : [];
+  },
+  diagnosticsCrashesSubmit: async (id, serverId) => {
+    if (!hasRawMethod("diagnosticsCrashesSubmit")) {
+      return { ok: false, crashId: id, errorCode: "NATIVE_METHOD_UNAVAILABLE" };
+    }
+    return invokeRaw<SubmitCrashResponse>("diagnosticsCrashesSubmit", [id, serverId ?? null]);
+  },
+  diagnosticsCrashesDismiss: async (id) => {
+    if (!hasRawMethod("diagnosticsCrashesDismiss")) return false;
+    return invokeRaw<boolean>("diagnosticsCrashesDismiss", [id]);
+  },
+  diagnosticsResetInstallId: async () => {
+    if (!hasRawMethod("diagnosticsResetInstallId")) {
+      return activeBridge.diagnosticsPreferences().catch(() => ({
+        installId: "",
+        crashReportingEnabled: false,
+        telemetryEnabled: false,
+        offlineMode: true,
+        ingestUrl: "",
+        lastTelemetrySentAt: null,
+      }));
+    }
+    return invokeRaw<DiagnosticsPreferences>("diagnosticsResetInstallId", []);
+  },
   openExternal: (url) => invokeRaw<boolean>("openExternal", [url]),
   revealInFinder: (path) => invokeRaw<boolean>("revealInFinder", [path]),
   openLocalPath: (path) => invokeRaw<boolean>("openLocalPath", [path]),
@@ -538,6 +1025,31 @@ const defaultBridge: NativeBridge = {
   trustGrant: (path, level, label) =>
     invokeRaw<TrustedFolder>("trustGrant", [path, level, label ?? null]),
   trustRevoke: (path) => invokeRaw<boolean>("trustRevoke", [path]),
+  permissionRulesList: async () => {
+    if (!hasRawMethod("trustPermissionRulesList")) return [];
+    const raw = await invokeRaw<{ rules?: PermissionRule[] } | PermissionRule[]>(
+      "trustPermissionRulesList",
+      [],
+    );
+    return Array.isArray(raw) ? raw : Array.isArray(raw?.rules) ? raw.rules : [];
+  },
+  permissionRulesUpsert: async (req) => {
+    if (!hasRawMethod("trustPermissionRulesAdd")) {
+      return {
+        id: `perm-fallback-${Date.now()}`,
+        workspaceRoot: req.workspaceRoot,
+        kind: req.kind,
+        pattern: req.pattern,
+        createdAt: new Date().toISOString(),
+        note: req.note ?? null,
+      };
+    }
+    return invokeRaw<PermissionRule>("trustPermissionRulesAdd", [JSON.stringify(req)]);
+  },
+  permissionRulesRemove: async (id) => {
+    if (!hasRawMethod("trustPermissionRulesRevoke")) return false;
+    return invokeRaw<boolean>("trustPermissionRulesRevoke", [id]);
+  },
   workspaceListDir: (rootPath, relPath = "") =>
     invokeRaw<WorkspaceDirEntry[]>("workspaceListDir", [rootPath, relPath]),
   workspaceReadFile: (rootPath, relPath, maxBytes = 262144) =>
@@ -555,11 +1067,162 @@ const defaultBridge: NativeBridge = {
   gitLog: (repoRoot, limit = 20) => invokeRaw<GitCommitInfo[]>("gitLog", [repoRoot, limit]),
   gitBranches: (repoRoot) =>
     invokeRaw<{ current: string | null; branches: string[] }>("gitBranches", [repoRoot]),
+  gitStage: async (repoRoot, paths) => {
+    if (!hasRawMethod("gitStage")) {
+      throw new NativeBridgeUnavailableError("gitStage");
+    }
+    const pathsArg = paths && paths.length > 0 ? JSON.stringify(paths) : null;
+    return invokeRaw<GitStatusInfo>("gitStage", [repoRoot, pathsArg]);
+  },
+  gitUnstage: async (repoRoot, paths) => {
+    if (!hasRawMethod("gitUnstage")) {
+      throw new NativeBridgeUnavailableError("gitUnstage");
+    }
+    const pathsArg = paths && paths.length > 0 ? JSON.stringify(paths) : null;
+    return invokeRaw<GitStatusInfo>("gitUnstage", [repoRoot, pathsArg]);
+  },
+  gitDiscard: async (repoRoot, paths) => {
+    if (!hasRawMethod("gitDiscard")) {
+      throw new NativeBridgeUnavailableError("gitDiscard");
+    }
+    return invokeRaw<GitStatusInfo>("gitDiscard", [repoRoot, JSON.stringify(paths)]);
+  },
+  gitCommit: async (repoRoot, message) => {
+    if (!hasRawMethod("gitCommit")) {
+      throw new NativeBridgeUnavailableError("gitCommit");
+    }
+    return invokeRaw<GitCommitResult>("gitCommit", [repoRoot, message]);
+  },
+
+  turnCheckpointCapture: async (req) => {
+    if (!hasRawMethod("turnCheckpointCapture")) {
+      return {
+        turnId: req.turnId,
+        repoRoot: req.repoRoot,
+        capturedFiles: [],
+        skippedFiles: req.files,
+      };
+    }
+    return invokeRaw<TurnCheckpointSnapshotSummary>("turnCheckpointCapture", [JSON.stringify(req)]);
+  },
+  turnCheckpointSeal: async (req) => {
+    if (!hasRawMethod("turnCheckpointSeal")) {
+      return {
+        turnId: req.turnId,
+        repoRoot: req.repoRoot,
+        capturedFiles: [],
+        skippedFiles: [],
+      };
+    }
+    return invokeRaw<TurnCheckpointSnapshotSummary>("turnCheckpointSeal", [JSON.stringify(req)]);
+  },
+  turnCheckpointPreflight: async (req) => {
+    if (!hasRawMethod("turnCheckpointPreflight")) {
+      return {
+        turnId: req.turnId,
+        repoRoot: req.repoRoot,
+        safeFiles: [],
+        unsafeFiles: [],
+        ignoredFiles: req.ignorePaths ?? [],
+      };
+    }
+    return invokeRaw<TurnCheckpointPreflightResult>("turnCheckpointPreflight", [
+      JSON.stringify(req),
+    ]);
+  },
+  turnCheckpointRollback: async (req) => {
+    if (!hasRawMethod("turnCheckpointRollback")) {
+      return {
+        turnId: req.turnId,
+        restoredFiles: [],
+        removedFiles: [],
+        skippedUnsafeFiles: [],
+        ignoredFiles: req.ignorePaths ?? [],
+      };
+    }
+    return invokeRaw<TurnCheckpointRollbackResult>("turnCheckpointRollback", [JSON.stringify(req)]);
+  },
+  turnCheckpointRewind: (req) => activeBridge.turnCheckpointRollback(req),
 
   harnessRegistry: () => invokeRaw<HarnessAgentInfo[]>("harnessRegistry", []),
   harnessUpsertAgent: (req) =>
     invokeRaw<HarnessAgentInfo>("harnessUpsertAgent", [JSON.stringify(req)]),
   harnessRemoveAgent: (id) => invokeRaw<boolean>("harnessRemoveAgent", [id]),
+  harnessInspectEffectiveRuntime: async (req) => {
+    if (!hasRawMethod("harnessInspectEffectiveRuntime")) {
+      return {
+        engine: req.engine,
+        protocol: "unknown",
+        resolvedBinary: null,
+        workingDir: req.cwd ?? ".",
+        model: req.model ?? null,
+        reasoningEffort: req.reasoningEffort ?? null,
+        planMode: Boolean(req.planMode),
+        permissionMode: req.permissionMode ?? "guarded",
+        folderTrustLevel: null,
+        ownMemoryMode: req.ownMemoryMode ?? "fdbase_managed",
+        ownMemoryEffective: req.ownMemoryMode ?? "fdbase_managed",
+        memoryHubMcpAttached: Boolean(req.memoryHubMcp),
+        appliedEnv: [],
+        blockedEnv: [],
+        mcpServers: [],
+        networkProxy: normalizeNetworkProxyConfig(null),
+        configEpoch: 0,
+        warnings: [],
+      };
+    }
+    const raw = await invokeRaw<EffectiveRuntimeSnapshot>("harnessInspectEffectiveRuntime", [
+      JSON.stringify(req),
+    ]);
+    return {
+      ...raw,
+      networkProxy: normalizeNetworkProxyConfig(raw?.networkProxy),
+    };
+  },
+  networkProxyGet: async () => {
+    if (!hasRawMethod("networkProxyGet")) {
+      return normalizeNetworkProxyConfig(null);
+    }
+    const raw = await invokeRaw<unknown>("networkProxyGet", []);
+    return normalizeNetworkProxyConfig(raw);
+  },
+  networkProxySet: async (cfg) => {
+    const payload = toRustNetworkProxyPayload(cfg);
+    if (!hasRawMethod("networkProxySet")) {
+      return {
+        config: normalizeNetworkProxyConfig(payload),
+        configEpoch: 0,
+      };
+    }
+    const raw = await invokeRaw<{ config?: unknown; configEpoch?: number }>("networkProxySet", [
+      JSON.stringify(payload),
+    ]);
+    return {
+      config: normalizeNetworkProxyConfig(raw?.config ?? raw),
+      configEpoch: Number(raw?.configEpoch ?? 0) || 0,
+    };
+  },
+  discoveryRedetect: async () => {
+    if (!hasRawMethod("nodeDiscover")) {
+      return {
+        discovered_at: new Date().toISOString(),
+        installed_agents: [],
+        cli_agents: [],
+        local_models: [],
+        local_asr: null,
+      };
+    }
+    return invokeRaw<LocalIntelligenceDiscoveryResult>("nodeDiscover", [true]);
+  },
+  discoveryScanLocalModels: async () => {
+    if (!hasRawMethod("discoveryScanImportCandidates")) {
+      return {
+        scannedAt: new Date().toISOString(),
+        candidates: [],
+      };
+    }
+    return invokeRaw<LocalImportScanResult>("discoveryScanImportCandidates", []);
+  },
   runStart: (req) =>
     invokeRaw<{ runId: string; [key: string]: unknown }>("runStart", [JSON.stringify(req)]),
   runSteer: async (runId, prompt, mode = "append") => {
@@ -574,6 +1237,20 @@ const defaultBridge: NativeBridge = {
   fallbackStatus: () => invokeRaw<FallbackProfile[]>("fallbackStatus", []),
   fallbackSetProfiles: (profiles) =>
     invokeRaw<{ profiles: FallbackProfile[] }>("fallbackSetProfiles", [JSON.stringify(profiles)]),
+  fallbackClearHealth: async (profileId) => {
+    if (!hasRawMethod("fallbackClearHealth")) {
+      const profiles = await activeBridge.fallbackStatus().catch(() => [] as FallbackProfile[]);
+      return { cleared: false, profiles };
+    }
+    const res = await invokeRaw<{ cleared?: boolean }>("fallbackClearHealth", [
+      profileId ?? null,
+    ]);
+    const profiles = await activeBridge.fallbackStatus().catch(() => [] as FallbackProfile[]);
+    return {
+      cleared: Boolean(res?.cleared ?? true),
+      profiles,
+    };
+  },
   usageLimits: () => invokeRaw<UsageLimitSnapshot[]>("usageLimits", []),
   voiceDictationStatus: () => invokeRaw<VoiceDictationStatus>("voiceDictationStatus", []),
   voiceDictationDispatch: (req) =>
@@ -608,6 +1285,59 @@ const defaultBridge: NativeBridge = {
     invokeRaw<WorktreeDiffResult>("worktreeDiff", [repoRoot, threadId]),
   worktreeCleanup: async (req) => {
     await invokeRaw<void>("worktreeCleanup", [JSON.stringify(req)]);
+  },
+  worktreeScan: async (repoRoot) => {
+    if (!hasRawMethod("worktreeScan")) {
+      return {
+        repoRoot,
+        totalDiskBytes: 0,
+        entries: [],
+      };
+    }
+    const raw = await invokeRaw<unknown>("worktreeScan", [repoRoot]);
+    return normalizeWorktreeScanReport(raw, repoRoot);
+  },
+  worktreeCheckRemovalGate: async (repoRoot, threadId) => {
+    const report = await activeBridge.worktreeScan(repoRoot).catch(() => ({
+      repoRoot,
+      totalDiskBytes: 0,
+      entries: [] as WorktreeHealthEntry[],
+    }));
+    const entry = threadId
+      ? report.entries.find((e) => e.threadId === threadId) ?? null
+      : report.entries.find((e) => Boolean(e.occupiedBy)) ?? null;
+    const occupiedBy = entry?.occupiedBy ?? null;
+    return {
+      blocked: Boolean(occupiedBy),
+      occupiedBy,
+      entry,
+      report,
+    };
+  },
+  worktreeCleanOrphans: async (repoRoot) => {
+    if (!hasRawMethod("worktreePruneOrphans")) {
+      return {
+        removedOrphans: [],
+        skippedOccupied: [],
+        reclaimedBytes: 0,
+        prunedGitMetadata: false,
+      };
+    }
+    const raw = await invokeRaw<Record<string, unknown>>("worktreePruneOrphans", [repoRoot]);
+    return {
+      removedOrphans: Array.isArray(raw?.removedOrphans)
+        ? raw.removedOrphans.map(String)
+        : Array.isArray(raw?.removed_orphans)
+          ? raw.removed_orphans.map(String)
+          : [],
+      skippedOccupied: Array.isArray(raw?.skippedOccupied)
+        ? raw.skippedOccupied.map(String)
+        : Array.isArray(raw?.skipped_occupied)
+          ? raw.skipped_occupied.map(String)
+          : [],
+      reclaimedBytes: Number(raw?.reclaimedBytes ?? raw?.reclaimed_bytes ?? 0) || 0,
+      prunedGitMetadata: Boolean(raw?.prunedGitMetadata ?? raw?.pruned_git_metadata ?? true),
+    };
   },
 
   nodeStatus: (serverId) => invokeRaw<ComputeNodeStatus>("nodeStatus", [serverId ?? null]),

@@ -303,7 +303,9 @@ describe("Agent Workbench pure reducers & store invariants", () => {
     );
     expect(errRes.finished).toBe(true);
     expect(errRes.messages[0].streaming).toBe(false);
-    expect(errRes.messages[0].content).toContain("process exited with code 1");
+    // ZC-29: structured streamError never pollutes message.content
+    expect(errRes.messages[0].content).toBe("");
+    expect(errRes.streamError?.message).toContain("process exited with code 1");
   });
 
   test("merges server and persisted local harness messages without duplicates", () => {
@@ -894,11 +896,17 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     await app.press("id:agent-effort-cycle");
     await app.waitUntil(() => app.texts().includes("低"));
 
-    // 3. ReasoningBlock auto-expands while streaming thinking_delta, then auto-collapses on finish
+    // 3. ZC-04: ReasoningBlock defaults to collapsed <=32px live tail excerpt while streaming,
+    //    expands on click to reveal full reasoning, and collapses cleanly when toggled or finished.
     await app.press("id:harness-emit-thinking-start");
     await app.waitFor("id:agent-msg-run-zcode-1-reasoning");
+    await app.waitFor("id:agent-msg-run-zcode-1-reasoning-tail");
+    expect(app.shows("id:agent-msg-run-zcode-1-reasoning-content")).toBe(false);
+    await app.press("id:agent-msg-run-zcode-1-reasoning-toggle");
     await app.waitFor("id:agent-msg-run-zcode-1-reasoning-content");
     expect(app.texts().join(" ")).toContain("梳理架构边界与依赖关系");
+    await app.press("id:agent-msg-run-zcode-1-reasoning-toggle");
+    await app.waitUntil(() => !app.shows("id:agent-msg-run-zcode-1-reasoning-content"));
 
     // 4. Consecutive read/search tools group into collapsible ToolGroupBlock
     await app.press("id:harness-emit-tool-group");
@@ -906,8 +914,8 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     expect(app.texts().join(" ")).toContain("已读取 2 项资源");
     await app.press("id:agent-msg-run-zcode-1-group-toggle");
     await app.waitFor("id:agent-msg-run-zcode-1-group-list");
-    expect(app.texts()).toContain("读取 ChatStreamPane.tsx");
-    expect(app.texts()).toContain("检索 Tone UI 规范");
+    expect(app.texts().join(" ")).toContain("ChatStreamPane.tsx");
+    expect(app.texts().join(" ")).toContain("检索 Tone UI 规范");
 
     // Finish thinking -> ReasoningBlock auto-collapses cleanly into summary pill
     await app.press("id:harness-emit-thinking-done");

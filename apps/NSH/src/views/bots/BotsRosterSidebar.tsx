@@ -47,6 +47,7 @@ export interface BotsRosterSidebarProps {
   onOpenCreateBot: (presetId?: BotRolePreset["id"]) => void;
   onOpenCreateRoom: () => void;
   onRequestDeleteThread?: (thread: BotThreadSummary) => void;
+  onCollapseSidebar?: () => void;
 }
 
 type RosterIndicatorState = "failed" | "pending_approval" | "running" | "unread" | "none";
@@ -286,50 +287,65 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
   return (
     <View
       testID="bots-roster-pane"
-      class="w-[272px] border-r border-border bg-surface flex-col shrink-0"
+      class="w-full flex-1 bg-surface flex-col min-w-0"
     >
       {/* Top Search + Single-Primary CTA Actions + Quick Filter Capsules */}
       <View class="p-3 gap-2 border-b border-border">
-        <ToneInput
-          value={props.searchQuery !== undefined ? props.searchQuery : searchInput()}
-          placeholder={bt("roster.searchPlaceholder")}
-          testID="bots-roster-search"
-          prefix={<ToneIcon name="search" size={14} class="tint-ink-tertiary" />}
-          suffix={
-            <If
-              when={
-                (props.searchQuery !== undefined ? props.searchQuery : searchInput()).length > 0
+        <View class="flex-row items-center gap-1.5">
+          <View class="flex-1 min-w-0">
+            <ToneInput
+              value={props.searchQuery !== undefined ? props.searchQuery : searchInput()}
+              placeholder={bt("roster.searchPlaceholder")}
+              testID="bots-roster-search"
+              prefix={<ToneIcon name="search" size={14} class="tint-ink-tertiary" />}
+              suffix={
+                <If
+                  when={
+                    (props.searchQuery !== undefined ? props.searchQuery : searchInput()).length > 0
+                  }
+                >
+                  <Button
+                    testID="bots-roster-search-clear"
+                    accessibilityLabel={bt("roster.searchClearA11y")}
+                    style={MOTION.press}
+                    onPress={handleClearSearch}
+                    class="h-5 w-5 rounded-full items-center justify-center hover:bg-tint-strong"
+                  >
+                    <ToneIcon name="x" size={12} class="tint-ink-tertiary" />
+                  </Button>
+                </If>
               }
+              onChange={(v) => {
+                searchInput.set(v);
+                if (v === "") {
+                  committedSearch.set("");
+                  props.onChangeSearch?.("");
+                }
+              }}
+              onCommittedChange={(v) => {
+                committedSearch.set(v);
+                props.onChangeSearch?.(v);
+              }}
+            />
+          </View>
+          <If when={Boolean(props.onCollapseSidebar)}>
+            <Button
+              testID="bots-roster-collapse-btn"
+              accessibilityLabel={bt("roster.collapseA11y")}
+              style={MOTION.press}
+              onPress={() => props.onCollapseSidebar?.()}
+              class="h-8 w-8 rounded-[8px] items-center justify-center hover:bg-tint-field active:scale-[0.95] shrink-0 focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <Button
-                testID="bots-roster-search-clear"
-                accessibilityLabel="清空搜索"
-                style={MOTION.press}
-                onPress={handleClearSearch}
-                class="h-5 w-5 rounded-full items-center justify-center hover:bg-tint-strong"
-              >
-                <ToneIcon name="x" size={12} class="tint-ink-tertiary" />
-              </Button>
-            </If>
-          }
-          onChange={(v) => {
-            searchInput.set(v);
-            if (v === "") {
-              committedSearch.set("");
-              props.onChangeSearch?.("");
-            }
-          }}
-          onCommittedChange={(v) => {
-            committedSearch.set(v);
-            props.onChangeSearch?.(v);
-          }}
-        />
+              <ToneIcon name="panel-left" size={14} class="tint-ink-secondary" />
+            </Button>
+          </If>
+        </View>
 
         <View class="flex-row items-center gap-1.5">
           <ToneButton
             variant="primary"
             size="sm"
-            label="+ 同事"
+            label={bt("roster.newBotShort")}
             testID="bots-new-bot-btn"
             class="flex-1"
             onPress={() => props.onOpenCreateBot()}
@@ -337,7 +353,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
           <ToneButton
             variant="secondary"
             size="sm"
-            label="+ 群聊"
+            label={bt("roster.newRoomShort")}
             testID="bots-new-room-btn"
             class="flex-1"
             onPress={props.onOpenCreateRoom}
@@ -345,7 +361,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
         </View>
 
         {/* Quick Filter Capsules */}
-        <View testID="bots-roster-filters" class="flex-row items-center gap-1">
+        <View testID="bots-roster-filters" class="flex-row items-center gap-1 flex-wrap">
           <Button
             selected={activeFilter() === "all"}
             testID="bots-filter-all"
@@ -354,7 +370,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             class={`rounded-full border px-2 py-0.5 flex-row items-center gap-1 ${filterPillClass("all", false)}`}
           >
             <Text
-              class={`text-[11px] ${
+              class={`text-xs ${
                 activeFilter() === "all"
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -378,7 +394,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
               <View class="h-1.5 w-1.5 rounded-full bg-warning shrink-0" />
             </If>
             <Text
-              class={`text-[11px] tabular-nums ${
+              class={`text-xs tabular-nums ${
                 activeFilter() === "pending_approval" || pendingApprovalCount() > 0
                   ? "font-medium text-foreground"
                   : "text-ink-tertiary"
@@ -398,7 +414,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             class={`rounded-full border px-2 py-0.5 flex-row items-center gap-1 ${filterPillClass("duty", false)}`}
           >
             <Text
-              class={`text-[11px] tabular-nums ${
+              class={`text-xs tabular-nums ${
                 activeFilter() === "duty"
                   ? "font-medium text-foreground"
                   : "text-ink-secondary"
@@ -424,7 +440,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                   <Text class="text-xs font-medium text-ink-tertiary">
                     {bt("roster.group.rooms")}
                   </Text>
-                  <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                  <Text class="text-xs text-ink-tertiary tabular-nums">
                     {String(filteredRooms().length)}
                   </Text>
                 </View>
@@ -436,7 +452,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                       <Text class="text-xs text-ink-tertiary">
                         {activeQuery() || activeFilter() !== "all"
                           ? bt("roster.empty")
-                          : "暂无协作群聊"}
+                          : bt("roster.emptyRooms")}
                       </Text>
                     </View>
                   }
@@ -499,7 +515,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     {th().title}
                                   </Text>
                                 </View>
-                                <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                                <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                                   {formatShortTime(th().updated_at)}
                                 </Text>
                               </View>
@@ -509,8 +525,8 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                   <View class="flex-row items-center shrink-0">
                                     <Each of={memberAvatars()} key={(m) => m.id}>
                                       {(m) => (
-                                        <View class="h-4 w-4 rounded-full bg-tint-group border border-surface items-center justify-center -ml-1 first:ml-0">
-                                          <Text class="text-[9px] text-ink-secondary">
+                                        <View class="h-5 w-5 rounded-full bg-tint-group border border-surface items-center justify-center -ml-1 first:ml-0">
+                                          <Text class="text-xs text-ink-secondary">
                                             {m().glyph}
                                           </Text>
                                         </View>
@@ -518,7 +534,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     </Each>
                                   </View>
                                 </If>
-                                <Text class="text-[11px] text-ink-tertiary shrink-0 tabular-nums">
+                                <Text class="text-xs text-ink-tertiary shrink-0 tabular-nums">
                                   {bt("roster.memberCount", {
                                     count: th().participant_bot_ids.length,
                                   })}
@@ -532,7 +548,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                             <If when={Boolean(props.onRequestDeleteThread)}>
                               <Button
                                 testID={`bots-thread-delete-${th().id}`}
-                                accessibilityLabel={`删除群聊 ${th().title}`}
+                                accessibilityLabel={bt("roster.deleteRoomA11y", { title: th().title })}
                                 style={MOTION.press}
                                 onPress={() => props.onRequestDeleteThread?.(th())}
                                 class="mt-1.5 mr-1.5 h-6 w-6 rounded-[6px] items-center justify-center opacity-50 hover:opacity-100 hover:bg-tint-strong shrink-0"
@@ -554,7 +570,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                   <Text class="text-xs font-medium text-ink-tertiary">
                     {bt("roster.group.bots")}
                   </Text>
-                  <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                  <Text class="text-xs text-ink-tertiary tabular-nums">
                     {String(filteredBots().length)}
                   </Text>
                 </View>
@@ -621,19 +637,19 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                 </Text>
                                 <View class="flex-row items-center gap-1.5 shrink-0">
                                   <If when={indicator() === "running"}>
-                                    <Text class="text-[11px] font-medium text-primary">
+                                    <Text class="text-xs font-medium text-primary">
                                       {bt("msg.streaming")}
                                     </Text>
                                   </If>
                                   <If when={!bot().enabled}>
-                                    <Text class="text-[11px] text-ink-tertiary">
+                                    <Text class="text-xs text-ink-tertiary">
                                       {bt("roster.disabledBadge")}
                                     </Text>
                                   </If>
                                   <If when={bot().enabled && isOnDuty()}>
                                     <Text
                                       testID={`bots-duty-${bot().id}`}
-                                      class="text-[11px] font-medium text-ink-secondary"
+                                      class="text-xs font-medium text-ink-secondary"
                                     >
                                       {bt("roster.onDutyBadge")}
                                     </Text>
@@ -680,7 +696,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                       <Text class="text-xs font-medium text-foreground truncate">
                         {preset().label}
                       </Text>
-                      <Text class="text-[11px] text-ink-tertiary truncate">
+                      <Text class="text-xs text-ink-tertiary truncate">
                         {preset().description}
                       </Text>
                     </View>

@@ -10,8 +10,10 @@
  * destructuring, independent `signal("")` per controlled input, `<If when={...}>` conditional
  * mounting, and Tone UI 90/9/1 restraint without nested card boxes.
  */
-import { Clipboard, computed, effect, type JSX, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { resolvedLocale } from "../../lib/i18n";
+import { navigate } from "../../lib/store";
 import type {
   BotPluginBinding,
   BotPluginBindingInput,
@@ -21,6 +23,8 @@ import type {
   BotTriggerDto,
   BotTriggerRunDto,
   GatewayModelItem,
+  McpServerSummary,
+  ProviderSummary,
   RunBotTriggerResponse,
   UpdateBotRequest,
 } from "../../lib/types";
@@ -28,6 +32,7 @@ import {
   MOTION,
   ToneBadge,
   ToneButton,
+  ToneCopyButton,
   ToneEmpty,
   ToneIcon,
   ToneInput,
@@ -47,28 +52,32 @@ import type {
 import { BotsTriggersSection } from "./BotsTriggersSection";
 import {
   accessLevelToCapabilities,
-  BOT_CAPABILITY_MATRIX,
-  buildCapabilityDraft,
+  BOT_FULL_CAPABILITY_MATRIX,
+  buildFullCapabilityDraft,
+  buildMcpCapabilityRows,
   type CapabilityDraftRow,
   CURATED_BOT_AVATARS,
   DEFAULT_BOT_AVATAR,
   formatHarnessEngineLabel,
   formatShortTime,
   type HarnessEngineOption,
+  type McpServerCapabilityRow,
   normalizeHarnessEngine,
   type RbacAccessLevel,
   taskStatusLabel,
   taskStatusTone,
   toBindingInputs,
+  toMcpBindingInputs,
 } from "./botsData";
+import { bt } from "./botsI18n";
 
 export type BotsDrawerTab = "settings" | "triggers" | "tasks";
 export type BotsDrawerMode = BotsDrawerTab | null;
 
-const DRAWER_MODE_ITEMS: readonly ToneSegmentedItem<BotsDrawerTab>[] = [
-  { value: "settings", label: "设定与能力", testID: "bots-drawer-tab-settings" },
-  { value: "triggers", label: "自动化值班", testID: "bots-drawer-tab-triggers" },
-  { value: "tasks", label: "协作派活", testID: "bots-drawer-tab-tasks" },
+const drawerModeItems = (): readonly ToneSegmentedItem<BotsDrawerTab>[] => [
+  { value: "settings", label: bt("drawer.tab.settings"), testID: "bots-drawer-tab-settings" },
+  { value: "triggers", label: bt("drawer.tab.triggers"), testID: "bots-drawer-tab-triggers" },
+  { value: "tasks", label: bt("drawer.tab.tasks"), testID: "bots-drawer-tab-tasks" },
 ];
 
 const CURATED_AVATAR_EMOJIS: readonly string[] = CURATED_BOT_AVATARS.slice(0, 8);
@@ -82,22 +91,22 @@ const EXTERNAL_HARNESS_ENGINES: readonly HarnessEngineOption[] = [
   "react",
 ];
 
-const ACCESS_LEVEL_OPTIONS: readonly { value: RbacAccessLevel; label: string }[] = [
-  { value: "read", label: "只读" },
-  { value: "write", label: "读写" },
-  { value: "admin", label: "管理" },
+const accessLevelOptions = (): readonly { value: RbacAccessLevel; label: string }[] => [
+  { value: "read", label: bt("drawer.rbac.read") },
+  { value: "write", label: bt("drawer.rbac.write") },
+  { value: "admin", label: bt("drawer.rbac.admin") },
 ];
 
 const EVAL_CAPABILITY_OPTIONS: readonly string[] = ["read", "write", "invoke", "admin"];
 
 type TaskStatusFilter = "all" | "pending" | "in_progress" | "completed" | "failed_cancelled";
 
-const TASK_FILTER_OPTIONS: readonly { id: TaskStatusFilter; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "pending", label: "待执行" },
-  { id: "in_progress", label: "进行中" },
-  { id: "completed", label: "已完成" },
-  { id: "failed_cancelled", label: "失败·取消" },
+const taskFilterOptions = (): readonly { id: TaskStatusFilter; label: string }[] => [
+  { id: "all", label: bt("tasks.filterAll") },
+  { id: "pending", label: bt("tasks.status.pending") },
+  { id: "in_progress", label: bt("tasks.status.in_progress") },
+  { id: "completed", label: bt("tasks.status.completed") },
+  { id: "failed_cancelled", label: bt("tasks.filterFailed") },
 ];
 
 export interface BotsDrawerProps {
@@ -115,9 +124,13 @@ export interface BotsDrawerProps {
   activeThreadId: string | null;
   threads?: BotThreadSummary[];
   gatewayModels?: GatewayModelItem[];
+  providers?: ProviderSummary[];
+  providersLoaded?: boolean;
+  mcpServers?: McpServerSummary[];
   harnessReadiness?: Record<string, { installed: boolean; detail?: string }>;
   canManageBindings?: boolean;
   spaceSkills?: SpaceSkillSummary[];
+  onNavigateSettings?: (section: "ai" | "plugins") => void;
   onChangeMode: (mode: BotsDrawerTab) => void;
   onSelectBot: (botId: string) => void;
   onSaveBotAndBindings: (
@@ -147,20 +160,6 @@ export interface BotsDrawerProps {
   onClose: () => void;
 }
 
-async function copyTextSafe(text: string): Promise<void> {
-  try {
-    if (typeof Clipboard.writeText === "function") {
-      await Clipboard.writeText(text);
-      return;
-    }
-    if (typeof Clipboard.write === "function") {
-      await Clipboard.write({ text });
-    }
-  } catch {
-    // Keep UI feedback intact in headless environments without OS clipboard
-  }
-}
-
 export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
   return (
     <If when={props.mode !== null}>
@@ -179,9 +178,13 @@ export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
         activeThreadId={props.activeThreadId}
         threads={props.threads}
         gatewayModels={props.gatewayModels}
+        providers={props.providers}
+        providersLoaded={props.providersLoaded}
+        mcpServers={props.mcpServers}
         harnessReadiness={props.harnessReadiness}
         canManageBindings={props.canManageBindings}
         spaceSkills={props.spaceSkills}
+        onNavigateSettings={props.onNavigateSettings}
         onChangeMode={props.onChangeMode}
         onSelectBot={props.onSelectBot}
         onSaveBotAndBindings={props.onSaveBotAndBindings}
@@ -222,14 +225,17 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const engineDraft = signal<HarnessEngineOption>(
     normalizeHarnessEngine(props.selectedBot?.harness_engine),
   );
-  const capRows = signal<CapabilityDraftRow[]>(buildCapabilityDraft(props.bindings));
+  const capRows = signal<CapabilityDraftRow[]>(buildFullCapabilityDraft(props.bindings));
+  const mcpRows = signal<McpServerCapabilityRow[]>(
+    buildMcpCapabilityRows(props.mcpServers ?? [], props.bindings),
+  );
   const bindingsDirty = signal(false);
-  const slugCopied = signal(false);
   const saving = signal(false);
+  const isEn = () => resolvedLocale() === "en";
 
   // Tab 1: RBAC dry-run evaluator micro-panel
   const evalOpen = signal(false);
-  const evalPluginId = signal<string>(BOT_CAPABILITY_MATRIX[0].pluginId);
+  const evalPluginId = signal<string>(BOT_FULL_CAPABILITY_MATRIX[0].pluginId);
   const evalCapability = signal<string>("write");
   const evaluating = signal(false);
   const evalResult = signal<{
@@ -281,12 +287,29 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   });
 
   effect(() => {
-    const nextDraft = buildCapabilityDraft(props.bindings);
+    const nextDraft = buildFullCapabilityDraft(props.bindings);
+    const nextMcp = buildMcpCapabilityRows(props.mcpServers ?? [], props.bindings);
     queueMicrotask(() => {
       capRows.set(nextDraft);
+      mcpRows.set(nextMcp);
       bindingsDirty.set(false);
     });
   });
+
+  const boundModelMissing = computed<boolean>(() => {
+    const id = modelDraft().trim();
+    const models = props.gatewayModels ?? [];
+    if (!id || models.length === 0) return false;
+    return !models.some((m) => m.id === id);
+  });
+
+  const navigateSettings = (section: "ai" | "plugins") => {
+    if (props.onNavigateSettings) {
+      props.onNavigateSettings(section);
+      return;
+    }
+    navigate("settings", { settingsSection: section });
+  };
 
   const canManage = computed(() => props.canManageBindings !== false);
 
@@ -353,12 +376,22 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
     );
   };
 
-  const handleCopySlug = async () => {
-    const bot = props.selectedBot;
-    if (!bot) return;
-    await copyTextSafe(`@${bot.slug}`);
-    slugCopied.set(true);
-    setTimeout(() => slugCopied.set(false), 1600);
+  const toggleMcpEnabled = (serverId: string) => {
+    if (!canManage()) return;
+    bindingsDirty.set(true);
+    mcpRows.update((rows) =>
+      rows.map((r) => (r.serverId === serverId ? { ...r, enabled: !r.enabled } : r)),
+    );
+  };
+
+  const toggleMcpHitl = (serverId: string) => {
+    if (!canManage()) return;
+    bindingsDirty.set(true);
+    mcpRows.update((rows) =>
+      rows.map((r) =>
+        r.serverId === serverId ? { ...r, hitlRequired: !r.hitlRequired } : r,
+      ),
+    );
   };
 
   const handleSaveSettings = async () => {
@@ -375,13 +408,17 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
         model: modelDraft().trim() || null,
         enabled: enabledDraft(),
       };
+      const allBindingInputs: BotPluginBindingInput[] = [
+        ...toBindingInputs(capRows()),
+        ...toMcpBindingInputs(mcpRows()),
+      ];
       if (props.onUpdateBotFull) {
         await props.onUpdateBotFull(bot.id, fullPatch);
         if (canManage() && bindingsDirty()) {
-          await props.onSaveBotAndBindings(bot.id, fullPatch, toBindingInputs(capRows()));
+          await props.onSaveBotAndBindings(bot.id, fullPatch, allBindingInputs);
         }
       } else {
-        await props.onSaveBotAndBindings(bot.id, fullPatch, toBindingInputs(capRows()));
+        await props.onSaveBotAndBindings(bot.id, fullPatch, allBindingInputs);
       }
       bindingsDirty.set(false);
     } finally {
@@ -443,7 +480,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   };
 
   const botNameById = (id?: string | null): string => {
-    if (!id) return "我";
+    if (!id) return bt("tasks.me");
     const found = props.bots.find((b) => b.id === id);
     return found ? `${found.name} (@${found.slug})` : id;
   };
@@ -451,7 +488,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const threadTitleById = (threadId?: string | null): string => {
     if (!threadId) return "";
     const found = (props.threads ?? []).find((th) => th.id === threadId);
-    return found ? found.title : "关联房间";
+    return found ? found.title : bt("tasks.linkedRoom");
   };
 
   const isTaskActionable = (status: string): boolean => {
@@ -461,23 +498,23 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
   const sheetTitle = () =>
     props.mode === "settings"
-      ? "同事设定与能力"
+      ? bt("drawer.title")
       : props.mode === "triggers"
-        ? "自动化值班"
-        : "协作派活";
+        ? bt("drawer.tab.triggers")
+        : bt("drawer.tab.tasks");
 
   const sheetSubtitle = () => {
     if (props.mode === "settings") {
       return props.selectedBot
         ? `${props.selectedBot.name} · @${props.selectedBot.slug}`
-        : "选择一位 AI 同事配置档案、引擎与能力矩阵";
+        : bt("drawer.subtitle.settings");
     }
     if (props.mode === "triggers") {
       return props.selectedBot
-        ? `${props.selectedBot.name} · 定时巡检、事件响应与 SOP 编排`
-        : "为 AI 同事配置自主值班触发器";
+        ? `${props.selectedBot.name} · ${bt("drawer.subtitle.triggers")}`
+        : bt("drawer.subtitle.triggersEmpty");
     }
-    return `共 ${props.tasks.length} 项协作任务`;
+    return bt("drawer.subtitle.tasksCount", { count: props.tasks.length });
   };
 
   return (
@@ -492,13 +529,13 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
           <>
             <ToneButton
               variant="ghost"
-              label="关闭"
+              label={bt("drawer.close")}
               testID="bots-settings-close-btn"
               onPress={props.onClose}
             />
             <ToneButton
               variant="primary"
-              label="保存设定"
+              label={bt("drawer.save")}
               busy={saving()}
               testID="bots-settings-save-btn"
               onPress={() => void handleSaveSettings()}
@@ -509,10 +546,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
     >
       <View class="gap-4">
         <ToneSegmented
-          items={DRAWER_MODE_ITEMS}
+          items={drawerModeItems()}
           value={() => props.mode}
           onChange={(next) => props.onChangeMode(next)}
-          accessibilityLabel="切换抽屉面板"
+          accessibilityLabel={bt("drawer.tabSwitchA11y")}
           testID="bots-drawer-mode-switch"
         />
 
@@ -521,7 +558,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
           <View testID="bots-settings-drawer" class="gap-5">
             <If when={props.bots.length > 1}>
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">切换同事</Text>
+                <Text class="text-xs font-medium text-ink-secondary">
+                  {bt("drawer.switchBot")}
+                </Text>
                 <View class="flex-row flex-wrap gap-1.5">
                   <Each of={props.bots} key={(b) => b.id}>
                     {(bot) => (
@@ -543,15 +582,17 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
               when={Boolean(props.selectedBot)}
               else={
                 <ToneEmpty
-                  title="未选择 AI 同事"
-                  description="请先在左侧名册选择或创建同事。"
+                  title={bt("drawer.emptyBotTitle")}
+                  description={bt("drawer.emptyBotDesc")}
                 />
               }
             >
               <View class="gap-5">
                 {/* Section 1: Identity Profile & Model */}
                 <View testID="bots-section-identity" class="gap-3">
-                  <Text class="text-xs font-medium text-ink-secondary">身份档案与模型</Text>
+                  <Text class="text-xs font-medium text-ink-secondary">
+                    {bt("drawer.section.persona")}
+                  </Text>
 
                   {/* Curated Avatar Emoji Picker */}
                   <View class="flex-row items-center flex-wrap gap-1.5">
@@ -574,31 +615,33 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   </View>
 
                   <ToneInput
-                    label="展示名称"
+                    label={bt("drawer.persona.name")}
                     value={nameDraft()}
-                    placeholder="输入 AI 同事名称"
+                    placeholder={bt("drawer.persona.namePlaceholder")}
                     testID="bots-settings-name-input"
                     onChange={(v) => nameDraft.set(v)}
                   />
 
-                  {/* Read-only @slug + Copy button */}
+                  {/* Read-only @slug + Fixed-width Copy button */}
                   <View class="flex-row items-center justify-between rounded-[8px] bg-tint-field px-2.5 py-1.5 gap-2">
                     <Text class="text-xs font-mono text-ink-secondary truncate flex-1">
                       {`@${props.selectedBot!.slug}`}
                     </Text>
-                    <ToneButton
+                    <ToneCopyButton
+                      text={() => `@${props.selectedBot?.slug ?? ""}`}
+                      label={bt("drawer.persona.copySlug")}
+                      copiedLabel={bt("drawer.persona.copiedSlug")}
+                      minWidthClass="min-w-[64px]"
                       size="sm"
                       variant="ghost"
-                      label={slugCopied() ? "已复制" : "复制"}
                       testID="bots-settings-copy-slug"
-                      onPress={() => void handleCopySlug()}
                     />
                   </View>
 
                   <ToneInput
-                    label="一句话职责描述"
+                    label={bt("drawer.persona.description")}
                     value={descDraft()}
-                    placeholder="简述这位同事负责的业务领域…"
+                    placeholder={bt("drawer.persona.descPlaceholder")}
                     testID="bots-settings-desc-input"
                     onChange={(v) => descDraft.set(v)}
                   />
@@ -617,32 +660,36 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           size={12}
                           class="tint-ink-tertiary"
                         />
-                        <Text class="text-xs font-medium text-ink-secondary">系统提示词</Text>
+                        <Text class="text-xs font-medium text-ink-secondary">
+                          {bt("drawer.persona.systemPrompt")}
+                        </Text>
                       </Button>
-                      <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                        {`${promptDraft().length} 字`}
+                      <Text class="text-xs text-ink-tertiary tabular-nums">
+                        {bt("drawer.persona.charCount", { count: promptDraft().length })}
                       </Text>
                     </View>
                     <If when={promptExpanded()}>
                       <ToneInput
                         value={promptDraft()}
                         multiline={true}
-                        placeholder="设定角色人设、输出风格与工作守则…"
+                        placeholder={bt("drawer.persona.promptPlaceholder")}
                         testID="bots-settings-prompt-input"
                         onChange={(v) => promptDraft.set(v)}
                       />
                     </If>
                   </View>
 
-                  {/* Default Model Selector */}
-                  <View class="gap-1.5">
-                    <Text class="text-xs font-medium text-ink-secondary">默认模型</Text>
+                  {/* ZC-22: Per-Bot Dedicated Model Selector (defaults to global role policy) */}
+                  <View class="gap-1.5" testID="bots-settings-model-section">
+                    <Text class="text-xs font-medium text-ink-secondary">
+                      {bt("drawer.section.model")}
+                    </Text>
                     <View class="flex-row flex-wrap gap-1.5">
                       <ToneButton
                         size="sm"
                         variant="secondary"
                         selected={modelDraft() === ""}
-                        label="跟随空间默认"
+                        label={bt("drawer.model.auto")}
                         testID="bots-settings-model-default"
                         onPress={() => modelDraft.set("")}
                       />
@@ -659,6 +706,16 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         )}
                       </Each>
                     </View>
+                    <If when={boundModelMissing()}>
+                      <View
+                        testID="bots-settings-model-missing"
+                        class="rounded-[8px] bg-warning/10 border border-warning/30 px-2.5 py-1.5"
+                      >
+                        <Text class="text-xs text-attention">
+                          {bt("drawer.model.missingHint", { model: modelDraft().trim() })}
+                        </Text>
+                      </View>
+                    </If>
                   </View>
                 </View>
 
@@ -667,7 +724,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   testID="bots-section-harness"
                   class="gap-2.5 border-t border-border pt-4"
                 >
-                  <Text class="text-xs font-medium text-ink-secondary">Harness 执行引擎</Text>
+                  <Text class="text-xs font-medium text-ink-secondary">
+                    {bt("drawer.section.harness")}
+                  </Text>
 
                   {/* Pinned ZeroClaw (Recommended) */}
                   <Button
@@ -683,10 +742,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     <View class="gap-0.5 flex-1 min-w-0">
                       <View class="flex-row items-center gap-1.5">
                         <Text class="text-sm font-medium text-foreground">ZeroClaw</Text>
-                        <ToneBadge label="推荐" tone="accent" />
+                        <ToneBadge label={bt("drawer.harness.recommended")} tone="accent" />
                       </View>
                       <Text class="text-xs text-ink-secondary">
-                        服务端内置执行引擎，免本机安装与环境配置
+                        {bt("drawer.harness.serverBuiltin")}
                       </Text>
                     </View>
                     <If when={engineDraft() === "zeroclaw"}>
@@ -741,23 +800,23 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   >
                     <Text class="text-xs text-ink-tertiary">
                       {props.harnessReadiness?.[engineDraft()]?.installed
-                        ? `本机已就绪${props.harnessReadiness?.[engineDraft()]?.detail ? ` · ${props.harnessReadiness?.[engineDraft()]?.detail}` : ""}`
-                        : `本机未检测到 ${formatHarnessEngineLabel(engineDraft())}${props.harnessReadiness?.[engineDraft()]?.detail ? ` · ${props.harnessReadiness?.[engineDraft()]?.detail}` : ""}`}
+                        ? `${bt("drawer.harness.ready")}${props.harnessReadiness?.[engineDraft()]?.detail ? ` · ${props.harnessReadiness?.[engineDraft()]?.detail}` : ""}`
+                        : `${bt("drawer.harness.unavailable")} ${formatHarnessEngineLabel(engineDraft())}${props.harnessReadiness?.[engineDraft()]?.detail ? ` · ${props.harnessReadiness?.[engineDraft()]?.detail}` : ""}`}
                     </Text>
                   </If>
                 </View>
 
-                {/* Section 3: 3-Tier RBAC Matrix + Access Dry-Run Evaluator */}
+                {/* Section 3: Capabilities, Pinned Space MemoryHub Recall & Live PG17 MCP Servers (ZC-22) */}
                 <View
                   testID="bots-section-rbac"
                   class="gap-2.5 border-t border-border pt-4"
                 >
                   <View class="flex-row items-center justify-between">
                     <Text class="text-xs font-medium text-ink-secondary">
-                      三元 RBAC 权限矩阵（8 项）
+                      {bt("drawer.section.rbac")}
                     </Text>
                     <If when={props.bindingsLoading}>
-                      <Text class="text-xs text-ink-tertiary">同步中…</Text>
+                      <Text class="text-xs text-ink-tertiary">{bt("drawer.rbac.syncing")}</Text>
                     </If>
                   </View>
 
@@ -767,97 +826,237 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       class="rounded-[8px] bg-tint-group px-3 py-2"
                     >
                       <Text class="text-xs text-ink-secondary">
-                        当前角色仅支持查看权限配置，如需调整请联系空间管理员。
+                        {bt("drawer.rbac.readonlyHint")}
                       </Text>
                     </View>
                   </If>
 
                   <View class="gap-1">
                     <Each of={capRows()} key={(row) => row.pluginId}>
-                      {(row) => (
-                        <View
-                          testID={`bots-cap-row-${row().pluginId}`}
-                          class="py-2.5 border-b border-border last:border-b-0 gap-2"
-                        >
-                          <View class="flex-row items-center justify-between gap-2">
-                            <View class="min-w-0 flex-1 gap-0.5">
-                              <Text class="text-sm font-medium text-foreground truncate">
-                                {row().label}
-                              </Text>
-                              <Text class="text-[11px] font-mono text-ink-tertiary truncate">
-                                {row().pluginId}
-                              </Text>
+                      {(row) => {
+                        const rowLabel = () =>
+                          isEn() && row().labelEn ? row().labelEn! : row().label;
+                        return (
+                          <View
+                            testID={`bots-cap-row-${row().pluginId}`}
+                            class={`py-2.5 border-b border-border last:border-b-0 gap-2 ${
+                              row().pinned ? "rounded-[10px] bg-tint-group/70 px-2.5 mb-1 border-b-0" : ""
+                            }`}
+                          >
+                            <View class="flex-row items-center justify-between gap-2">
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <View class="flex-row items-center gap-1.5 min-w-0">
+                                  <Text class="text-sm font-medium text-foreground truncate">
+                                    {rowLabel()}
+                                  </Text>
+                                  <If when={Boolean(row().pinned)}>
+                                    <ToneBadge
+                                      label={bt("drawer.rbac.memoryPinnedBadge")}
+                                      tone="accent"
+                                    />
+                                  </If>
+                                </View>
+                                <Text class="text-xs font-mono text-ink-tertiary truncate">
+                                  {row().pinned ? bt("drawer.rbac.memoryDesc") : row().pluginId}
+                                </Text>
+                              </View>
+
+                              <ToneSwitch
+                                size="sm"
+                                checked={row().enabled}
+                                disabled={!canManage()}
+                                accessibilityLabel={bt("drawer.rbac.toggleA11y", { label: rowLabel() })}
+                                testID={`bots-cap-${row().pluginId}`}
+                                onChange={() => toggleCapEnabled(row().pluginId)}
+                              />
                             </View>
 
-                            <ToneSwitch
-                              size="sm"
-                              checked={row().enabled}
-                              disabled={!canManage()}
-                              accessibilityLabel={`切换 ${row().label} 权限`}
-                              testID={`bots-cap-${row().pluginId}`}
-                              onChange={() => toggleCapEnabled(row().pluginId)}
-                            />
-                          </View>
+                            <If when={row().enabled}>
+                              <View class="flex-row items-center justify-between gap-2 flex-wrap">
+                                <View class="flex-row items-center gap-1">
+                                  <Each of={accessLevelOptions()} key={(lvl) => lvl.value}>
+                                    {(lvl) => (
+                                      <Button
+                                        disabled={!canManage()}
+                                        selected={row().accessLevel === lvl().value}
+                                        testID={`bots-cap-level-${row().pluginId}-${lvl().value}`}
+                                        style={MOTION.press}
+                                        onPress={() =>
+                                          setCapAccessLevel(row().pluginId, lvl().value)
+                                        }
+                                        class={`h-6 px-2 rounded-full items-center justify-center ${
+                                          row().accessLevel === lvl().value
+                                            ? "bg-tint-strong border border-outline"
+                                            : "bg-tint-field hover:bg-tint-strong"
+                                        }`}
+                                      >
+                                        <Text
+                                          class={`text-xs ${
+                                            row().accessLevel === lvl().value
+                                              ? "font-medium text-foreground"
+                                              : "text-ink-secondary"
+                                          }`}
+                                        >
+                                          {lvl().label}
+                                        </Text>
+                                      </Button>
+                                    )}
+                                  </Each>
+                                </View>
 
-                          <If when={row().enabled}>
-                            <View class="flex-row items-center justify-between gap-2 flex-wrap">
-                              <View class="flex-row items-center gap-1">
-                                <Each of={ACCESS_LEVEL_OPTIONS} key={(lvl) => lvl.value}>
-                                  {(lvl) => (
+                                <Button
+                                  disabled={!canManage()}
+                                  testID={`bots-cap-hitl-${row().pluginId}`}
+                                  style={MOTION.press}
+                                  onPress={() => toggleCapHitl(row().pluginId)}
+                                  class={`rounded-full px-2 py-0.5 border ${
+                                    row().hitlRequired
+                                      ? "bg-warning/15 border-warning/40"
+                                      : "bg-tint-field border-border"
+                                  }`}
+                                >
+                                  <Text
+                                    class={`text-xs font-medium ${
+                                      row().hitlRequired
+                                        ? "text-attention"
+                                        : "text-ink-secondary"
+                                    }`}
+                                  >
+                                    {row().hitlRequired
+                                      ? bt("drawer.rbac.hitl")
+                                      : bt("drawer.rbac.hitlOff")}
+                                  </Text>
+                                </Button>
+                              </View>
+                            </If>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+
+                  {/* ZC-22: Dynamic Real PG17 MCP Servers (health indicator + tool count + HITL toggle) */}
+                  <View
+                    testID="bots-mcp-servers-matrix"
+                    class="gap-2 pt-2 border-t border-border/70"
+                  >
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-xs font-medium text-ink-secondary">
+                        {bt("drawer.rbac.mcpServersHeading")}
+                      </Text>
+                      <ToneButton
+                        size="sm"
+                        variant="ghost"
+                        label={bt("drawer.rbac.mcpManage")}
+                        testID="bots-mcp-manage-btn"
+                        onPress={() => navigateSettings("plugins")}
+                      />
+                    </View>
+
+                    <If
+                      when={mcpRows().length > 0}
+                      else={
+                        <Text class="text-xs text-ink-tertiary">
+                          {bt("drawer.rbac.mcpEmpty")}
+                        </Text>
+                      }
+                    >
+                      <View class="gap-1.5">
+                        <Each of={mcpRows()} key={(srv) => srv.serverId}>
+                          {(srv) => {
+                            const dotClass = () =>
+                              srv().health === "healthy"
+                                ? "bg-added"
+                                : srv().health === "circuit_open"
+                                  ? "bg-destructive"
+                                  : srv().health === "degraded"
+                                    ? "bg-warning"
+                                    : "bg-ink-tertiary";
+                            const healthLabel = () =>
+                              srv().health === "healthy"
+                                ? bt("drawer.rbac.mcpHealthy")
+                                : srv().health === "circuit_open"
+                                  ? bt("drawer.rbac.mcpCircuitOpen")
+                                  : srv().health === "degraded"
+                                    ? bt("drawer.rbac.mcpDegraded")
+                                    : bt("drawer.rbac.mcpDisabled");
+                            return (
+                              <View
+                                testID={`bots-mcp-row-${srv().serverId}`}
+                                class="rounded-[10px] bg-tint-group px-3 py-2 gap-1.5"
+                              >
+                                <View class="flex-row items-center justify-between gap-2">
+                                  <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                                    <View
+                                      class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`}
+                                    />
+                                    <Text class="text-xs font-medium text-foreground truncate">
+                                      {srv().name}
+                                    </Text>
+                                    <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
+                                      {bt("drawer.rbac.mcpToolCount", {
+                                        count: srv().toolCount,
+                                      })}
+                                    </Text>
+                                    <Text
+                                      class={`text-xs shrink-0 ${
+                                        srv().health === "circuit_open"
+                                          ? "text-destructive font-medium"
+                                          : "text-ink-tertiary"
+                                      }`}
+                                    >
+                                      {healthLabel()}
+                                    </Text>
+                                  </View>
+
+                                  <ToneSwitch
+                                    size="sm"
+                                    checked={srv().enabled}
+                                    disabled={!canManage()}
+                                    accessibilityLabel={bt("drawer.rbac.toggleA11y", {
+                                      label: srv().name,
+                                    })}
+                                    testID={`bots-mcp-toggle-${srv().serverId}`}
+                                    onChange={() => toggleMcpEnabled(srv().serverId)}
+                                  />
+                                </View>
+
+                                <If when={srv().enabled}>
+                                  <View class="flex-row items-center justify-between gap-2">
+                                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                                      {`${srv().transport} · ${srv().pluginId}`}
+                                    </Text>
                                     <Button
                                       disabled={!canManage()}
-                                      selected={row().accessLevel === lvl().value}
-                                      testID={`bots-cap-level-${row().pluginId}-${lvl().value}`}
+                                      testID={`bots-mcp-hitl-${srv().serverId}`}
                                       style={MOTION.press}
-                                      onPress={() =>
-                                        setCapAccessLevel(row().pluginId, lvl().value)
-                                      }
-                                      class={`h-6 px-2 rounded-full items-center justify-center ${
-                                        row().accessLevel === lvl().value
-                                          ? "bg-tint-strong border border-outline"
-                                          : "bg-tint-field hover:bg-tint-strong"
+                                      onPress={() => toggleMcpHitl(srv().serverId)}
+                                      class={`rounded-full px-2 py-0.5 border ${
+                                        srv().hitlRequired
+                                          ? "bg-warning/15 border-warning/40"
+                                          : "bg-tint-field border-border"
                                       }`}
                                     >
                                       <Text
-                                        class={`text-[11px] ${
-                                          row().accessLevel === lvl().value
-                                            ? "font-medium text-foreground"
+                                        class={`text-xs font-medium ${
+                                          srv().hitlRequired
+                                            ? "text-attention"
                                             : "text-ink-secondary"
                                         }`}
                                       >
-                                        {lvl().label}
+                                        {srv().hitlRequired
+                                          ? bt("drawer.rbac.hitl")
+                                          : bt("drawer.rbac.hitlOff")}
                                       </Text>
                                     </Button>
-                                  )}
-                                </Each>
+                                  </View>
+                                </If>
                               </View>
-
-                              <Button
-                                disabled={!canManage()}
-                                testID={`bots-cap-hitl-${row().pluginId}`}
-                                style={MOTION.press}
-                                onPress={() => toggleCapHitl(row().pluginId)}
-                                class={`rounded-full px-2 py-0.5 border ${
-                                  row().hitlRequired
-                                    ? "bg-warning/15 border-warning/40"
-                                    : "bg-tint-field border-border"
-                                }`}
-                              >
-                                <Text
-                                  class={`text-[11px] font-medium ${
-                                    row().hitlRequired
-                                      ? "text-attention"
-                                      : "text-ink-secondary"
-                                  }`}
-                                >
-                                  {row().hitlRequired ? "写入需审批" : "免审批"}
-                                </Text>
-                              </Button>
-                            </View>
-                          </If>
-                        </View>
-                      )}
-                    </Each>
+                            );
+                          }}
+                        </Each>
+                      </View>
+                    </If>
                   </View>
 
                   {/* Collapsible RBAC Dry-Run Evaluator */}
@@ -874,7 +1073,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           size={12}
                           class="tint-ink-tertiary"
                         />
-                        <Text class="text-xs font-medium text-ink-secondary">权限试算</Text>
+                        <Text class="text-xs font-medium text-ink-secondary">
+                          {bt("drawer.rbac.testTitle")}
+                        </Text>
                       </Button>
 
                       <If when={evalOpen()}>
@@ -883,13 +1084,13 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                           class="rounded-[10px] bg-tint-group p-2.5 gap-2"
                         >
                           <View class="flex-row flex-wrap gap-1">
-                            <Each of={BOT_CAPABILITY_MATRIX} key={(c) => c.pluginId}>
+                            <Each of={BOT_FULL_CAPABILITY_MATRIX} key={(c) => c.pluginId}>
                               {(spec) => (
                                 <ToneButton
                                   size="sm"
                                   variant="secondary"
                                   selected={evalPluginId() === spec().pluginId}
-                                  label={spec().label}
+                                  label={isEn() && spec().labelEn ? spec().labelEn! : spec().label}
                                   testID={`bots-rbac-eval-plugin-${spec().pluginId}`}
                                   onPress={() => evalPluginId.set(spec().pluginId)}
                                 />
@@ -915,7 +1116,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                             <ToneButton
                               size="sm"
                               variant="primary"
-                              label="立即试算"
+                              label={bt("drawer.rbac.testRun")}
                               busy={evaluating()}
                               testID="bots-rbac-eval-run"
                               onPress={() => void handleRunAccessEval()}
@@ -930,10 +1131,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                               <ToneBadge
                                 label={
                                   !evalResult()?.allowed
-                                    ? "已拦截"
+                                    ? bt("drawer.rbac.testDenied")
                                     : evalResult()?.hitl_required
-                                      ? "允许（需审批）"
-                                      : "允许执行"
+                                      ? bt("drawer.rbac.testHitl")
+                                      : bt("drawer.rbac.testAllowed")
                                 }
                                 tone={
                                   !evalResult()?.allowed
@@ -944,7 +1145,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                 }
                               />
                               <Text class="text-xs text-ink-secondary flex-1 truncate">
-                                {evalResult()?.reason || "校验完成"}
+                                {evalResult()?.reason || bt("drawer.rbac.testDone")}
                               </Text>
                             </View>
                           </If>
@@ -962,10 +1163,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   >
                     <View class="flex-row items-center justify-between">
                       <Text class="text-xs font-medium text-ink-secondary">
-                        空间技能（SKILL.md）
+                        {bt("drawer.section.skills")}
                       </Text>
-                      <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                        {`${(props.spaceSkills ?? []).length} 项`}
+                      <Text class="text-xs text-ink-tertiary tabular-nums">
+                        {bt("drawer.skills.count", { count: (props.spaceSkills ?? []).length })}
                       </Text>
                     </View>
 
@@ -973,7 +1174,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       when={(props.spaceSkills?.length ?? 0) > 0}
                       else={
                         <Text class="text-xs text-ink-tertiary">
-                          当前空间暂无可用 SKILL.md 技能。
+                          {bt("drawer.skills.empty")}
                         </Text>
                       }
                     >
@@ -998,13 +1199,17 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                       {skill().name}
                                     </Text>
                                     <If when={Boolean(skill().slug)}>
-                                      <Text class="text-[11px] font-mono text-ink-tertiary truncate">
+                                      <Text class="text-xs font-mono text-ink-tertiary truncate">
                                         {skill().slug ?? ""}
                                       </Text>
                                     </If>
                                   </View>
                                   <ToneBadge
-                                    label={skill().enabled === false ? "已停用" : "安全通过"}
+                                    label={
+                                      skill().enabled === false
+                                        ? bt("drawer.skills.disabled")
+                                        : bt("drawer.skills.safe")
+                                    }
                                     tone={skill().enabled === false ? "neutral" : "success"}
                                   />
                                 </Button>
@@ -1012,13 +1217,15 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                 <If when={isOpen()}>
                                   <View class="border-t border-border pt-1.5 gap-1">
                                     <Text class="text-xs text-ink-secondary">
-                                      {skill().description || "暂无技能正文说明。"}
+                                      {skill().description || bt("drawer.skills.noDesc")}
                                     </Text>
                                     <If when={Boolean(skill().version || skill().source)}>
-                                      <Text class="text-[11px] text-ink-tertiary">
+                                      <Text class="text-xs text-ink-tertiary">
                                         {[
                                           skill().version ? `v${skill().version}` : "",
-                                          skill().source ? `来源：${skill().source}` : "",
+                                          skill().source
+                                            ? bt("drawer.skills.source", { source: skill().source! })
+                                            : "",
                                         ]
                                           .filter(Boolean)
                                           .join(" · ")}
@@ -1042,35 +1249,41 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                 >
                   <View class="flex-row items-center justify-between rounded-[10px] bg-tint-group px-3 py-2.5 gap-2">
                     <View class="gap-0.5 flex-1">
-                      <Text class="text-xs font-medium text-foreground">自动化值班</Text>
+                      <Text class="text-xs font-medium text-foreground">
+                        {bt("drawer.section.duty")}
+                      </Text>
                       <Text class="text-xs text-ink-secondary tabular-nums">
                         {enabledTriggerCount() > 0
-                          ? `已启用 ${enabledTriggerCount()} 项定时 / 事件触发器`
-                          : "尚未启用值班触发器"}
+                          ? bt("drawer.duty.enabledCount", { count: enabledTriggerCount() })
+                          : bt("drawer.duty.none")}
                       </Text>
                     </View>
                     <ToneButton
                       size="sm"
                       variant="secondary"
-                      label="管理值班 →"
+                      label={bt("drawer.duty.manage")}
                       testID="bots-settings-goto-triggers"
                       onPress={() => props.onChangeMode("triggers")}
                     />
                   </View>
 
                   <View class="border-t border-border pt-3 gap-3">
-                    <Text class="text-xs font-medium text-ink-secondary">状态与危险操作</Text>
+                    <Text class="text-xs font-medium text-ink-secondary">
+                      {bt("drawer.section.danger")}
+                    </Text>
 
                     <View class="flex-row items-center justify-between gap-3">
                       <View class="gap-0.5 flex-1">
-                        <Text class="text-sm font-medium text-foreground">启用该同事</Text>
+                        <Text class="text-sm font-medium text-foreground">
+                          {bt("drawer.persona.enabled")}
+                        </Text>
                         <Text class="text-xs text-ink-secondary">
-                          停用后不再响应 @mention 自动派发
+                          {bt("drawer.persona.enabledHint")}
                         </Text>
                       </View>
                       <ToneSwitch
                         checked={enabledDraft()}
-                        accessibilityLabel="启用该同事"
+                        accessibilityLabel={bt("drawer.persona.enabled")}
                         testID="bots-settings-enabled-switch"
                         onChange={(next) => enabledDraft.set(next)}
                       />
@@ -1079,15 +1292,17 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     <If when={Boolean(props.onRequestDeleteBot)}>
                       <View class="flex-row items-center justify-between gap-3">
                         <View class="gap-0.5 flex-1">
-                          <Text class="text-sm font-medium text-destructive">删除该同事</Text>
+                          <Text class="text-sm font-medium text-destructive">
+                            {bt("drawer.danger.deleteBot")}
+                          </Text>
                           <Text class="text-xs text-ink-secondary">
-                            移除后将停止所有值班触发器，此操作不可撤销
+                            {bt("drawer.danger.deleteBotDesc")}
                           </Text>
                         </View>
                         <ToneButton
                           size="sm"
                           variant="danger"
-                          label="删除同事"
+                          label={bt("drawer.danger.deleteBotBtn")}
                           testID="bots-settings-delete-btn"
                           onPress={() => props.onRequestDeleteBot?.(props.selectedBot!)}
                         />
@@ -1112,6 +1327,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             saving={props.triggerSaving}
             threads={props.threads}
             bindings={props.bindings}
+            providers={props.providers}
+            providersLoaded={props.providersLoaded}
+            gatewayModels={props.gatewayModels}
+            mcpServers={props.mcpServers}
+            onNavigateSettings={navigateSettings}
             onSelectBot={props.onSelectBot}
             onCreateTrigger={props.onCreateTrigger}
             onUpdateTrigger={props.onUpdateTrigger}
@@ -1130,7 +1350,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             {/* Status filter pills + Room-only toggle */}
             <View class="gap-2">
               <View class="flex-row flex-wrap gap-1.5">
-                <Each of={TASK_FILTER_OPTIONS} key={(f) => f.id}>
+                <Each of={taskFilterOptions()} key={(f) => f.id}>
                   {(opt) => (
                     <ToneButton
                       size="sm"
@@ -1146,11 +1366,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
               <If when={Boolean(props.activeThreadId)}>
                 <View class="flex-row items-center justify-between">
-                  <Text class="text-xs text-ink-secondary">仅看当前房间</Text>
+                  <Text class="text-xs text-ink-secondary">{bt("tasks.roomOnly")}</Text>
                   <ToneSwitch
                     size="sm"
                     checked={taskRoomOnly()}
-                    accessibilityLabel="仅看当前房间协作任务"
+                    accessibilityLabel={bt("tasks.roomOnlyA11y")}
                     testID="bots-task-room-only-switch"
                     onChange={(next) => taskRoomOnly.set(next)}
                   />
@@ -1160,18 +1380,18 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
             {/* Full Delegation Form */}
             <View class="rounded-[12px] border border-border bg-tint-group p-3 gap-2.5">
-              <Text class="text-xs font-medium text-ink-secondary">协作派活</Text>
+              <Text class="text-xs font-medium text-ink-secondary">{bt("tasks.title")}</Text>
 
               <If when={props.bots.length > 0}>
                 <View class="gap-2">
                   <View class="gap-1">
-                    <Text class="text-[11px] text-ink-tertiary">发起方</Text>
+                    <Text class="text-xs text-ink-tertiary">{bt("tasks.fromBot")}</Text>
                     <View class="flex-row flex-wrap gap-1">
                       <ToneButton
                         size="sm"
                         variant="secondary"
                         selected={taskFromBotId() === ""}
-                        label="我"
+                        label={bt("tasks.me")}
                         testID="bots-task-from-me"
                         onPress={() => taskFromBotId.set("")}
                       />
@@ -1191,7 +1411,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   </View>
 
                   <View class="gap-1">
-                    <Text class="text-[11px] text-ink-tertiary">执行同事</Text>
+                    <Text class="text-xs text-ink-tertiary">{bt("tasks.assignee")}</Text>
                     <View class="flex-row flex-wrap gap-1">
                       <Each of={props.bots} key={(b) => b.id}>
                         {(bot) => (
@@ -1212,7 +1432,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
               <ToneInput
                 value={taskTitle()}
-                placeholder="输入要委派的任务目标…"
+                placeholder={bt("tasks.titlePlaceholder")}
                 testID="bots-task-title-input"
                 onChange={(v) => taskTitle.set(v)}
                 onSubmit={() => void handleCreateTask()}
@@ -1230,13 +1450,15 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                     size={12}
                     class="tint-ink-tertiary"
                   />
-                  <Text class="text-xs text-ink-secondary">详细指令（可选）</Text>
+                  <Text class="text-xs text-ink-secondary">
+                    {bt("tasks.instructionsToggle")}
+                  </Text>
                 </Button>
                 <If when={taskInstructionsOpen()}>
                   <ToneInput
                     value={taskInstructions()}
                     multiline={true}
-                    placeholder="补充验收口径、参考资料或约束条件…"
+                    placeholder={bt("tasks.instructionsPlaceholder")}
                     testID="bots-task-instructions-input"
                     onChange={(v) => taskInstructions.set(v)}
                   />
@@ -1247,7 +1469,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                 <ToneButton
                   variant="primary"
                   size="sm"
-                  label="派发任务"
+                  label={bt("tasks.new")}
                   busy={delegating()}
                   disabled={taskTitle().trim().length === 0 || props.bots.length === 0}
                   testID="bots-task-create-btn"
@@ -1259,9 +1481,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
             {/* Task List */}
             <View class="gap-2">
               <View class="flex-row items-center justify-between">
-                <Text class="text-xs font-medium text-ink-secondary">空间协作任务</Text>
-                <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                  {`${filteredTasks().length} 项`}
+                <Text class="text-xs font-medium text-ink-secondary">
+                  {bt("tasks.spaceTasks")}
+                </Text>
+                <Text class="text-xs text-ink-tertiary tabular-nums">
+                  {bt("drawer.skills.count", { count: filteredTasks().length })}
                 </Text>
               </View>
 
@@ -1269,8 +1493,8 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                 when={filteredTasks().length > 0}
                 else={
                   <ToneEmpty
-                    title="暂无匹配的协作任务"
-                    description="可在上方派发新任务，或切换状态筛选查看全部记录。"
+                    title={bt("tasks.empty")}
+                    description={bt("tasks.emptyDesc")}
                   />
                 }
               >
@@ -1298,7 +1522,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                             <Text class="text-xs text-ink-secondary truncate flex-1">
                               {`${botNameById(task().from_bot_id)} → ${botNameById(task().to_bot_id)}`}
                             </Text>
-                            <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                            <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                               {formatShortTime(task().updated_at)}
                             </Text>
                           </View>
@@ -1350,7 +1574,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                   <ToneButton
                                     size="sm"
                                     variant="ghost"
-                                    label="取消"
+                                    label={bt("tasks.cancel")}
                                     disabled={isUpdating()}
                                     testID={`bots-task-cancel-${task().id}`}
                                     onPress={() =>
@@ -1360,7 +1584,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                                   <ToneButton
                                     size="sm"
                                     variant="secondary"
-                                    label="标为完成"
+                                    label={bt("tasks.markDone")}
                                     busy={isUpdating()}
                                     disabled={isUpdating()}
                                     testID={`bots-task-complete-${task().id}`}

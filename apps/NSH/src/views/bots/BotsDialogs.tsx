@@ -11,23 +11,26 @@
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { resolvedLocale } from "../../lib/i18n";
 import type {
   BotPluginBindingInput,
   BotSummary,
   CreateBotRequest,
   CreateBotThreadRequest,
   GatewayModelItem,
+  McpServerSummary,
 } from "../../lib/types";
 import { MOTION, ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput } from "../../ui";
 import {
   accessLevelToCapabilities,
-  BOT_CAPABILITY_MATRIX,
+  BOT_FULL_CAPABILITY_MATRIX,
   BOT_ROLE_PRESETS,
   type BotRolePreset,
   CURATED_BOT_AVATARS,
   formatHarnessEngineLabel,
   HARNESS_ENGINES,
   type HarnessEngineOption,
+  resolveMcpServerHealth,
   slugifyBotName,
 } from "./botsData";
 import { bt } from "./botsI18n";
@@ -45,28 +48,46 @@ function resolveInitialPreset(presetId?: string | null): BotRolePreset {
 function buildBindingsFromSelection(
   preset: BotRolePreset,
   selectedIds: readonly string[],
+  mcpServers: readonly McpServerSummary[] = [],
 ): BotPluginBindingInput[] {
   const recByPlugin = new Map(
     preset.recommendedCapabilities.map((cap) => [cap.pluginId, cap]),
   );
-  const specByPlugin = new Map(BOT_CAPABILITY_MATRIX.map((spec) => [spec.pluginId, spec]));
+  const specByPlugin = new Map(
+    BOT_FULL_CAPABILITY_MATRIX.map((spec) => [spec.pluginId, spec]),
+  );
+  const mcpByPluginId = new Map(
+    mcpServers.map((srv) => [`mcp:${srv.id}`, srv]),
+  );
   const result: BotPluginBindingInput[] = [];
 
   for (const pluginId of selectedIds) {
     const spec = specByPlugin.get(pluginId);
-    if (!spec) continue;
-    const rec = recByPlugin.get(pluginId);
-    const allowedCapabilities = rec
-      ? accessLevelToCapabilities(rec.accessLevel, spec.pluginDriver)
-      : [...spec.defaultCapabilities];
-    result.push({
-      plugin_id: spec.pluginId,
-      plugin_driver: spec.pluginDriver,
-      allowed_capabilities: allowedCapabilities,
-      required_role: "member",
-      hitl_required: rec ? rec.hitlRequired : false,
-      enabled: true,
-    });
+    if (spec) {
+      const rec = recByPlugin.get(pluginId);
+      const allowedCapabilities = rec
+        ? accessLevelToCapabilities(rec.accessLevel, spec.pluginDriver)
+        : [...spec.defaultCapabilities];
+      result.push({
+        plugin_id: spec.pluginId,
+        plugin_driver: spec.pluginDriver,
+        allowed_capabilities: allowedCapabilities,
+        required_role: "member",
+        hitl_required: rec ? rec.hitlRequired : false,
+        enabled: true,
+      });
+      continue;
+    }
+    if (mcpByPluginId.has(pluginId)) {
+      result.push({
+        plugin_id: pluginId,
+        plugin_driver: "mcp",
+        allowed_capabilities: ["read", "invoke"],
+        required_role: "member",
+        hitl_required: true,
+        enabled: true,
+      });
+    }
   }
   return result;
 }
@@ -76,6 +97,7 @@ export interface CreateBotDialogProps {
   onClose: () => void;
   onCreate: (payload: CreateBotRequest) => Promise<void>;
   gatewayModels?: GatewayModelItem[];
+  mcpServers?: McpServerSummary[];
   onCreateWithBindings?: (
     req: CreateBotRequest,
     bindings: BotPluginBindingInput[],
@@ -90,6 +112,7 @@ export function CreateBotDialog(props: CreateBotDialogProps): JSX.Element {
         onClose={props.onClose}
         onCreate={props.onCreate}
         gatewayModels={props.gatewayModels}
+        mcpServers={props.mcpServers}
         onCreateWithBindings={props.onCreateWithBindings}
         initialPresetId={props.initialPresetId}
       />
@@ -101,6 +124,7 @@ interface CreateBotDialogInnerProps {
   onClose: () => void;
   onCreate: (payload: CreateBotRequest) => Promise<void>;
   gatewayModels?: GatewayModelItem[];
+  mcpServers?: McpServerSummary[];
   onCreateWithBindings?: (
     req: CreateBotRequest,
     bindings: BotPluginBindingInput[],
@@ -119,12 +143,14 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
   const engine = signal<HarnessEngineOption>(initial.defaultEngine);
   const selectedModelId = signal<string | null>(null);
   const systemPrompt = signal(initial.systemPrompt);
-  const selectedCapIds = signal<string[]>(
-    initial.recommendedCapabilities.map((c) => c.pluginId),
-  );
+  const selectedCapIds = signal<string[]>([
+    "core.memory",
+    ...initial.recommendedCapabilities.map((c) => c.pluginId),
+  ]);
   const showAdvanced = signal(false);
   const submitting = signal(false);
   const errorMsg = signal<string | null>(null);
+  const isEn = () => resolvedLocale() === "en";
 
   const activePreset = computed<BotRolePreset>(
     () => BOT_ROLE_PRESETS.find((p) => p.id === selectedPresetId()) ?? BOT_ROLE_PRESETS[0],
@@ -139,7 +165,10 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
     avatarEmoji.set(preset.avatarEmoji);
     engine.set(preset.defaultEngine);
     systemPrompt.set(preset.systemPrompt);
-    selectedCapIds.set(preset.recommendedCapabilities.map((c) => c.pluginId));
+    selectedCapIds.set([
+      "core.memory",
+      ...preset.recommendedCapabilities.map((c) => c.pluginId),
+    ]);
     errorMsg.set(null);
   };
 
@@ -154,7 +183,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
   const handleSubmit = async () => {
     const trimmedName = name().trim();
     if (!trimmedName || submitting()) {
-      if (!trimmedName) errorMsg.set("请输入同事名称");
+      if (!trimmedName) errorMsg.set(bt("wizard.nameRequired"));
       return;
     }
     const finalSlug = (slug().trim() || slugifyBotName(trimmedName)).replace(/^@+/, "");
@@ -168,7 +197,11 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
       system_prompt: systemPrompt().trim() || description().trim(),
       enabled: true,
     };
-    const bindings = buildBindingsFromSelection(activePreset(), selectedCapIds());
+    const bindings = buildBindingsFromSelection(
+      activePreset(),
+      selectedCapIds(),
+      props.mcpServers ?? [],
+    );
 
     submitting.set(true);
     errorMsg.set(null);
@@ -180,7 +213,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
       }
       props.onClose();
     } catch (err) {
-      errorMsg.set(err instanceof Error ? err.message : "创建失败，请重试");
+      errorMsg.set(err instanceof Error ? err.message : bt("wizard.createFailed"));
     } finally {
       submitting.set(false);
     }
@@ -245,7 +278,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                         {preset().label}
                       </Text>
                     </View>
-                    <Text class="text-[11px] text-ink-tertiary">
+                    <Text class="text-xs text-ink-tertiary">
                       {formatHarnessEngineLabel(preset().defaultEngine, "recommended")}
                     </Text>
                   </Button>
@@ -279,24 +312,57 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
           onSubmit={() => void handleSubmit()}
         />
 
-        {/* Recommended Capability Pack Chips */}
+        {/* ZC-22: Per-Bot Dedicated Model Selector (defaults to global role policy) */}
+        <If when={Boolean(props.gatewayModels && props.gatewayModels.length > 0)}>
+          <View class="gap-1.5" testID="bots-create-model-section">
+            <Text class="text-xs font-medium text-ink-secondary">
+              {bt("wizard.modelLabel")}
+            </Text>
+            <View class="flex-row flex-wrap items-center gap-1.5">
+              <ToneButton
+                size="sm"
+                variant="secondary"
+                selected={selectedModelId() === null}
+                label={bt("wizard.modelPolicyDefault")}
+                testID="bots-create-model-default"
+                onPress={() => selectedModelId.set(null)}
+              />
+              <Each of={props.gatewayModels ?? []} key={(m) => m.id}>
+                {(model) => (
+                  <ToneButton
+                    size="sm"
+                    variant="secondary"
+                    selected={selectedModelId() === model().id}
+                    label={model().display_name || model().id}
+                    testID={`bots-create-model-${model().id}`}
+                    onPress={() => selectedModelId.set(model().id)}
+                  />
+                )}
+              </Each>
+            </View>
+          </View>
+        </If>
+
+        {/* Recommended Capability Pack Chips (core.memory pinned at top + dynamic PG17 MCP) */}
         <View class="gap-1.5" testID="bots-create-capabilities-section">
           <View class="flex-row items-center justify-between">
             <Text class="text-xs font-medium text-ink-secondary">
               {bt("wizard.recommendedCaps")}
             </Text>
-            <Text class="text-[11px] text-ink-tertiary tabular-nums">
-              {`已选 ${selectedCapIds().length} 项`}
+            <Text class="text-xs text-ink-tertiary tabular-nums">
+              {bt("wizard.selectedCount", { count: selectedCapIds().length })}
             </Text>
           </View>
           <View class="flex-row flex-wrap items-center gap-1.5">
-            <Each of={BOT_CAPABILITY_MATRIX} key={(c) => c.pluginId}>
+            <Each of={BOT_FULL_CAPABILITY_MATRIX} key={(c) => c.pluginId}>
               {(cap) => {
                 const picked = () => selectedCapIds().includes(cap().pluginId);
                 const hitlHint = () =>
                   activePreset().recommendedCapabilities.some(
                     (rc) => rc.pluginId === cap().pluginId && rc.hitlRequired,
                   );
+                const displayLabel = () =>
+                  isEn() && cap().labelEn ? cap().labelEn! : cap().label;
                 return (
                   <Button
                     selected={picked()}
@@ -317,11 +383,52 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                         picked() ? "font-medium text-foreground" : "text-ink-secondary"
                       }`}
                     >
-                      {cap().label}
+                      {displayLabel()}
                     </Text>
                     <If when={picked() && hitlHint()}>
-                      <Text class="text-[10px] text-ink-tertiary">·审批</Text>
+                      <Text class="text-xs text-ink-tertiary">{bt("wizard.hitlTag")}</Text>
                     </If>
+                  </Button>
+                );
+              }}
+            </Each>
+
+            <Each of={props.mcpServers ?? []} key={(srv) => srv.id}>
+              {(srv) => {
+                const pluginId = () => `mcp:${srv().id}`;
+                const picked = () => selectedCapIds().includes(pluginId());
+                const health = () => resolveMcpServerHealth(srv());
+                const dotClass = () =>
+                  health() === "healthy"
+                    ? "bg-added"
+                    : health() === "circuit_open"
+                      ? "bg-destructive"
+                      : health() === "degraded"
+                        ? "bg-warning"
+                        : "bg-ink-tertiary";
+                return (
+                  <Button
+                    selected={picked()}
+                    testID={`bots-create-cap-mcp-${srv().id}`}
+                    style={MOTION.press}
+                    onPress={() => toggleCapability(pluginId())}
+                    class={`rounded-full border px-2.5 py-1 flex-row items-center gap-1.5 ${
+                      picked()
+                        ? "bg-tint-strong border-outline"
+                        : "bg-tint-field border-border hover:bg-tint-strong"
+                    }`}
+                  >
+                    <View class={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass()}`} />
+                    <Text
+                      class={`text-xs ${
+                        picked() ? "font-medium text-foreground" : "text-ink-secondary"
+                      }`}
+                    >
+                      {`MCP · ${srv().name}`}
+                    </Text>
+                    <Text class="text-xs text-ink-tertiary tabular-nums">
+                      {`(${srv().discovered_tools.length})`}
+                    </Text>
                   </Button>
                 );
               }}
@@ -365,7 +472,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                       onPress={() => avatarEmoji.set("")}
                       class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-strong"
                     >
-                      <Text class="text-[11px] text-ink-tertiary">使用首字</Text>
+                      <Text class="text-xs text-ink-tertiary">{bt("wizard.useInitial")}</Text>
                     </Button>
                   </If>
                 </View>
@@ -407,43 +514,12 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
               <ToneInput
                 label={bt("wizard.promptLabel")}
                 value={systemPrompt()}
-                placeholder="描述这位同事的专业风格、输出格式与协作边界…"
+                placeholder={bt("wizard.promptPlaceholder")}
                 multiline={true}
                 inputClass="min-h-[68px]"
                 testID="bots-create-prompt-input"
                 onChange={(v) => systemPrompt.set(v)}
               />
-
-              {/* Optional Default Model Override */}
-              <If when={Boolean(props.gatewayModels && props.gatewayModels.length > 0)}>
-                <View class="gap-1.5" testID="bots-create-model-section">
-                  <Text class="text-xs font-medium text-ink-secondary">
-                    {bt("wizard.modelLabel")}
-                  </Text>
-                  <View class="flex-row flex-wrap items-center gap-1.5">
-                    <ToneButton
-                      size="sm"
-                      variant="secondary"
-                      selected={selectedModelId() === null}
-                      label={bt("drawer.model.auto")}
-                      testID="bots-create-model-default"
-                      onPress={() => selectedModelId.set(null)}
-                    />
-                    <Each of={props.gatewayModels ?? []} key={(m) => m.id}>
-                      {(model) => (
-                        <ToneButton
-                          size="sm"
-                          variant="secondary"
-                          selected={selectedModelId() === model().id}
-                          label={model().display_name || model().id}
-                          testID={`bots-create-model-${model().id}`}
-                          onPress={() => selectedModelId.set(model().id)}
-                        />
-                      )}
-                    </Each>
-                  </View>
-                </View>
-              </If>
 
               {/* Harness Engine Override (ZeroClaw pinned first) */}
               <View class="gap-1.5">
@@ -543,7 +619,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
   const handleSubmit = async () => {
     const trimmed = title().trim();
     if (!trimmed || submitting()) {
-      if (!trimmed) errorMsg.set("请输入协作群聊名称");
+      if (!trimmed) errorMsg.set(bt("room.titleRequired"));
       return;
     }
     const participantIds = selectedIds();
@@ -564,7 +640,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
       }
       props.onClose();
     } catch (err) {
-      errorMsg.set(err instanceof Error ? err.message : "创建群聊失败");
+      errorMsg.set(err instanceof Error ? err.message : bt("room.createFailed"));
     } finally {
       submitting.set(false);
     }
@@ -574,7 +650,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
     <ToneDialog
       open={true}
       title={bt("roster.newRoom")}
-      description="拉入多位 AI 同事，在统一上下文中通过 @同事名 或 @all 协同。"
+      description={bt("room.desc")}
       testID="bots-create-room-dialog"
       widthClass="w-[460px]"
       onClose={props.onClose}
@@ -588,7 +664,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
           />
           <ToneButton
             variant="primary"
-            label="创建群聊"
+            label={bt("room.submit")}
             busy={submitting()}
             disabled={title().trim().length === 0}
             testID="bots-create-room-submit"
@@ -598,9 +674,9 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
       }
     >
       <ToneInput
-        label="群聊名称"
+        label={bt("room.titleLabel")}
         value={title()}
-        placeholder="例如：版本发布评审群"
+        placeholder={bt("room.titlePlaceholder")}
         autoFocus={true}
         testID="bots-room-title-input"
         onChange={(v) => title.set(v)}
@@ -608,12 +684,14 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
       />
 
       <View class="gap-1.5">
-        <Text class="text-xs font-medium text-ink-secondary">参与同事</Text>
+        <Text class="text-xs font-medium text-ink-secondary">
+          {bt("room.participantsLabel")}
+        </Text>
         <If
           when={props.bots.length > 0}
           else={
             <Text class="text-xs text-ink-tertiary">
-              当前空间暂无 AI 同事，创建后可随时补充。
+              {bt("room.noBotsHint")}
             </Text>
           }
         >
@@ -647,7 +725,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
                         {`@${bot().slug}`}
                       </Text>
                       <If when={!bot().enabled}>
-                        <Text class="text-[11px] text-ink-tertiary shrink-0">
+                        <Text class="text-xs text-ink-tertiary shrink-0">
                           {bt("roster.disabledBadge")}
                         </Text>
                       </If>
@@ -676,9 +754,11 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
           class="gap-1.5 rounded-[10px] bg-tint-group p-2.5"
         >
           <View class="gap-0.5">
-            <Text class="text-xs font-medium text-ink-secondary">总结官（可选）</Text>
-            <Text class="text-[11px] text-ink-tertiary">
-              多位同事并行回复后，由指定同事自动输出确定性结论摘要。
+            <Text class="text-xs font-medium text-ink-secondary">
+              {bt("room.summarizerLabel")}
+            </Text>
+            <Text class="text-xs text-ink-tertiary">
+              {bt("room.summarizerHint")}
             </Text>
           </View>
           <View class="flex-row flex-wrap items-center gap-1.5">
@@ -686,7 +766,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
               size="sm"
               variant="secondary"
               selected={summarizerBotId() === null}
-              label="不指定"
+              label={bt("room.summarizerNone")}
               testID="bots-room-summarizer-none"
               onPress={() => summarizerBotId.set(null)}
             />

@@ -4,14 +4,14 @@
  * and Markdown transcript export for the FDBase NSH Agent Workbench.
  */
 import { type LocaleId, resolvedLocale, resolveLocaleFromTag } from "../../lib/i18n";
-import type { ChatMessage, ConversationItem } from "../../lib/types";
+import type { ChatMessage, ConversationItem, SkillSummary } from "../../lib/types";
 import type { ToneIconName } from "../../ui";
 import { type CompactionRecord, extractCompactionRecords, isCompactionMessage } from "./edgeEventReducer";
 
 export type FdbResourceKind = "page" | "table" | "file";
 export interface FdbResourceRef { uri: string; kind: FdbResourceKind; id: string; }
 
-export type MentionCandidateGroup = "bot" | "workspace";
+export type MentionCandidateGroup = "bot" | "workspace" | "local_file";
 export interface MentionCandidate {
   id: string;
   group: MentionCandidateGroup;
@@ -20,22 +20,29 @@ export interface MentionCandidate {
   subtitle?: string;
   resourceKind?: FdbResourceKind;
   insertText: string;
+  /** True when this `local_file` candidate has uncommitted Git changes (prioritized in ranking). */
+  gitChanged?: boolean;
+  /** Relative repository path for `local_file` candidates. */
+  path?: string;
 }
 
+export type SlashCommandGroup = "builtin" | "skill";
 export type SlashCommandId = "new" | "compact" | "summarize" | "search" | "diff" | "terminal" | "preview" | "clear";
 export interface SlashCommandSpec {
-  id: SlashCommandId;
-  command: `/${SlashCommandId}`;
+  id: SlashCommandId | string;
+  command: string;
   title: string;
   description: string;
   aliases?: readonly string[];
   icon: ToneIconName;
   shortcut?: string;
   acceptsArgs?: boolean;
+  group?: SlashCommandGroup;
+  skillSlug?: string;
 }
 export interface SlashCommandInvocation {
   command: SlashCommandSpec;
-  id: SlashCommandId;
+  id: SlashCommandId | string;
   rawCommand: string;
   args: string;
 }
@@ -82,7 +89,91 @@ function rankFiltered<T>(items: readonly T[], scoreOf: (item: T) => number, limi
   return limit !== undefined ? ordered.slice(0, limit) : ordered;
 }
 
-/** Filters and ranks `@mention` candidates (bots + workspace resources) by query relevance. */
+/**
+ * ASCII email-local characters that immediately precede `@` in email addresses (e.g. `foo@bar.com`,
+ * `a.b+c@domain.io`). Any OTHER preceding character — start-of-string, whitespace, punctuation, or
+ * CJK characters (e.g. `请总结@周报`) — cleanly triggers `@mention`!
+ */
+const EMAIL_LOCAL_CHAR_RE = /[A-Za-z0-9._%+-]/;
+
+export interface ActiveAtMentionMatch {
+  query: string;
+  /** Index of `@` in `text`. */
+  start: number;
+  /** End index (exclusive) of the active `@query` span. */
+  end: number;
+}
+
+/**
+ * Extracts active `@query` ending at `cursorPos` (defaults to `text.length`).
+ * - Triggers directly after CJK characters without a space (`请总结@周报` -> `"周报"`).
+ * - Blocks email addresses (`foo@bar.com`, `a.b@c.com`) where an ASCII email-local char precedes `@`.
+ */
+export function extractAtMentionMatch(
+  text: string,
+  cursorPos = text.length,
+): ActiveAtMentionMatch | null {
+  if (!text) return null;
+  const end = Math.max(0, Math.min(cursorPos, text.length));
+  const beforeCursor = text.slice(0, end);
+  const atIdx = beforeCursor.lastIndexOf("@");
+  if (atIdx < 0) return null;
+
+  // Query after `@` must not contain whitespace or another `@`.
+  const query = beforeCursor.slice(atIdx + 1);
+  if (/[\s@]/.test(query)) return null;
+
+  // Block email-like tokens (`foo@bar.com`, `user_1@host`).
+  if (atIdx > 0 && EMAIL_LOCAL_CHAR_RE.test(beforeCursor[atIdx - 1])) {
+    return null;
+  }
+
+  return { query, start: atIdx, end };
+}
+
+/** Builds `local_file` `@mention` candidates with Git-changed files prioritized first. */
+export function buildLocalFileMentionCandidates(
+  files: readonly { path: string; gitChanged?: boolean; status?: string }[],
+  locale?: LocaleId | string,
+): MentionCandidate[] {
+  const isZh = resolveEffectiveLocale(locale) === "zh-CN";
+  const seen = new Set<string>();
+  const normalized: { path: string; gitChanged: boolean; status?: string }[] = [];
+
+  for (const item of files) {
+    const clean = item.path.trim().replace(/^\/+/, "");
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    normalized.push({ path: clean, gitChanged: Boolean(item.gitChanged), status: item.status });
+  }
+
+  normalized.sort((a, b) => {
+    if (a.gitChanged !== b.gitChanged) return a.gitChanged ? -1 : 1;
+    return a.path.localeCompare(b.path);
+  });
+
+  return normalized.map((item) => {
+    const baseName = item.path.split("/").pop() || item.path;
+    const statusSuffix = item.gitChanged
+      ? isZh
+        ? "Git 变更"
+        : "Git changed"
+      : "";
+    return {
+      id: `local:${item.path}`,
+      group: "local_file",
+      slug: baseName,
+      label: baseName,
+      subtitle: statusSuffix ? `${item.path} · ${statusSuffix}` : item.path,
+      resourceKind: "file",
+      insertText: `file://${item.path}`,
+      gitChanged: item.gitChanged,
+      path: item.path,
+    };
+  });
+}
+
+/** Filters and ranks `@mention` candidates (bots + workspace + local_file with Git-changed priority). */
 export function filterMentionCandidates(
   candidates: readonly MentionCandidate[],
   query: string,
@@ -91,20 +182,35 @@ export function filterMentionCandidates(
   const maxItems = limit !== undefined ? Math.max(0, Math.floor(limit)) : undefined;
   if (maxItems === 0) return [];
   const q = query.trim().replace(/^@+/, "").toLowerCase();
-  if (!q) return maxItems !== undefined ? candidates.slice(0, maxItems) : [...candidates];
+  if (!q) {
+    // Keep Git-changed local files ahead of unchanged local files when unfiltered.
+    const sorted = [...candidates].sort((a, b) => {
+      if (a.group === "local_file" && b.group === "local_file") {
+        if (Boolean(a.gitChanged) !== Boolean(b.gitChanged)) {
+          return a.gitChanged ? -1 : 1;
+        }
+      }
+      return 0;
+    });
+    return maxItems !== undefined ? sorted.slice(0, maxItems) : sorted;
+  }
 
   return rankFiltered(
     candidates,
     (c) => {
       const slug = c.slug.toLowerCase();
       const label = c.label.toLowerCase();
-      if (slug === q || label === q) return 0;
-      if (slug.startsWith(q) || label.startsWith(q)) return 1;
-      if (slug.includes(q) || label.includes(q)) return 2;
+      const pathLower = (c.path ?? "").toLowerCase();
+      const gitBoost = c.group === "local_file" && c.gitChanged ? 0 : 0.25;
+      if (slug === q || label === q) return 0 + gitBoost;
+      if (slug.startsWith(q) || label.startsWith(q)) return 1 + gitBoost;
+      if (slug.includes(q) || label.includes(q) || (pathLower && pathLower.includes(q))) {
+        return 2 + gitBoost;
+      }
       const sub = (c.subtitle ?? "").toLowerCase();
       const ins = c.insertText.toLowerCase();
       const kind = (c.resourceKind ?? "").toLowerCase();
-      return sub.includes(q) || ins.includes(q) || (kind && kind.includes(q)) ? 3 : -1;
+      return sub.includes(q) || ins.includes(q) || (kind && kind.includes(q)) ? 3 + gitBoost : -1;
     },
     maxItems,
   );
@@ -149,42 +255,146 @@ export function getChatSlashCommands(locale?: LocaleId | string): SlashCommandSp
     icon,
     shortcut,
     acceptsArgs,
+    group: "builtin",
   }));
 }
 
+/**
+ * Normalizes a leading non-composing Chinese enumeration comma (`、`) into `/` (ZC-16).
+ * Strictly applies only at index 0 (never modifies mid-sentence `、` or file paths).
+ */
+export function normalizeLeadingSlashAlias(input: string, isComposing = false): string {
+  if (isComposing || !input) return input;
+  if (input.startsWith("、")) {
+    return `/${input.slice(1)}`;
+  }
+  return input;
+}
+
+/** Converts enabled Space Skills into `group: "skill"` slash commands (ZC-16). */
+export function skillsToSlashCommands(
+  skills: readonly Pick<SkillSummary, "id" | "slug" | "name" | "description" | "enabled">[],
+  locale?: LocaleId | string,
+): SlashCommandSpec[] {
+  const isZh = resolveEffectiveLocale(locale) === "zh-CN";
+  const out: SlashCommandSpec[] = [];
+  const seen = new Set<string>();
+  for (const sk of skills) {
+    if (!sk.enabled) continue;
+    const slug = sk.slug.trim().replace(/^\/+/, "");
+    if (!slug || seen.has(slug.toLowerCase())) continue;
+    seen.add(slug.toLowerCase());
+    out.push({
+      id: `skill:${slug}`,
+      command: `/${slug}`,
+      title: sk.name.trim() || slug,
+      description: sk.description.trim() || (isZh ? "空间技能" : "Space skill"),
+      aliases: [slug],
+      icon: "sparkles",
+      acceptsArgs: true,
+      group: "skill",
+      skillSlug: slug,
+    });
+  }
+  return out;
+}
+
 /** Extracts active `/<token>` autocomplete query; returns null for plain text, paths, or args. */
-export function extractSlashQuery(input: string): string | null {
-  const trimmedStart = input.trimStart();
+export function extractSlashQuery(input: string, isComposing = false): string | null {
+  if (isComposing) return null;
+  const normalized = normalizeLeadingSlashAlias(input, false);
+  const trimmedStart = normalized.trimStart();
   if (!trimmedStart.startsWith("/")) return null;
-  const match = /^\/([a-zA-Z0-9_-]*)$/.exec(trimmedStart);
+  const match = /^\/([a-zA-Z0-9_\u4e00-\u9fff-]*)$/.exec(trimmedStart);
   return match ? match[1] : null;
 }
 
-/** Filters slash commands by id, alias, title, or description with relevance ranking. */
+function scoreSlashCommandMatch(spec: SlashCommandSpec, q: string): number {
+  const id = String(spec.id).toLowerCase();
+  const cmd = spec.command.toLowerCase().replace(/^\/+/, "");
+  const slug = (spec.skillSlug ?? "").toLowerCase();
+  const aliases = (spec.aliases ?? []).map((a) => a.toLowerCase());
+  if (cmd === q || id === q || slug === q || aliases.includes(q)) return 0;
+  if (
+    cmd.startsWith(q) ||
+    id.startsWith(q) ||
+    (slug && slug.startsWith(q)) ||
+    aliases.some((a) => a.startsWith(q))
+  ) {
+    return 1;
+  }
+  if (
+    cmd.includes(q) ||
+    id.includes(q) ||
+    (slug && slug.includes(q)) ||
+    aliases.some((a) => a.includes(q)) ||
+    spec.title.toLowerCase().includes(q)
+  ) {
+    return 2;
+  }
+  return spec.description.toLowerCase().includes(q) ? 3 : -1;
+}
+
+/** Filters slash commands by id, command, skill slug, alias, title, or description with relevance ranking. */
 export function filterSlashCommands(commands: readonly SlashCommandSpec[], query: string): SlashCommandSpec[] {
   const q = query.trim().replace(/^\/+/, "").toLowerCase();
   if (!q) return [...commands];
-  return rankFiltered(commands, (spec) => {
-    const id = spec.id.toLowerCase();
-    const aliases = (spec.aliases ?? []).map((a) => a.toLowerCase());
-    if (id === q || aliases.includes(q)) return 0;
-    if (id.startsWith(q) || aliases.some((a) => a.startsWith(q))) return 1;
-    if (id.includes(q) || aliases.some((a) => a.includes(q)) || spec.title.toLowerCase().includes(q)) return 2;
-    return spec.description.toLowerCase().includes(q) ? 3 : -1;
-  });
+  return rankFiltered(commands, (spec) => scoreSlashCommandMatch(spec, q));
 }
 
-/** Parses a submitted `/command [args]` line against known slash commands and aliases. */
+/**
+ * Filters grouped built-in commands & Space Skills and computes the cross-group best match index
+ * (ZC-16) so keyboard highlight automatically lands on the strongest match even when it is a Skill.
+ */
+export function filterGroupedSlashCommands(
+  commands: readonly SlashCommandSpec[],
+  query: string,
+): {
+  builtin: SlashCommandSpec[];
+  skills: SlashCommandSpec[];
+  ordered: SlashCommandSpec[];
+  bestMatchIndex: number;
+} {
+  const q = query.trim().replace(/^\/+/, "").toLowerCase();
+  const builtinSrc = commands.filter((c) => (c.group ?? "builtin") !== "skill");
+  const skillSrc = commands.filter((c) => c.group === "skill");
+
+  const builtin = filterSlashCommands(builtinSrc, q);
+  const skills = filterSlashCommands(skillSrc, q);
+  const ordered = [...builtin, ...skills];
+
+  if (!q || ordered.length === 0) {
+    return { builtin, skills, ordered, bestMatchIndex: 0 };
+  }
+
+  let bestIdx = 0;
+  let bestScore = Infinity;
+  for (let i = 0; i < ordered.length; i += 1) {
+    const score = scoreSlashCommandMatch(ordered[i], q);
+    if (score >= 0 && score < bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return { builtin, skills, ordered, bestMatchIndex: bestIdx };
+}
+
+/** Parses a submitted `/command [args]` line against known slash commands, skills, and aliases. */
 export function parseSlashInvocation(
   input: string,
   commands?: readonly SlashCommandSpec[],
 ): SlashCommandInvocation | null {
-  const match = /^\/([a-zA-Z][a-zA-Z0-9_-]*)(?:\s+([\s\S]*))?$/.exec(input.trim());
+  const normalized = normalizeLeadingSlashAlias(input.trim(), false);
+  const match = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(normalized);
   if (!match) return null;
   const token = match[1].toLowerCase();
   const catalog = commands ?? getChatSlashCommands();
   const found = catalog.find(
-    (s) => s.id.toLowerCase() === token || (s.aliases ?? []).some((a) => a.toLowerCase() === token),
+    (s) =>
+      s.command.toLowerCase().replace(/^\/+/, "") === token ||
+      String(s.id).toLowerCase() === token ||
+      (s.skillSlug ?? "").toLowerCase() === token ||
+      (s.aliases ?? []).some((a) => a.toLowerCase() === token),
   );
   return found ? { command: found, id: found.id, rawCommand: `/${match[1]}`, args: (match[2] ?? "").trim() } : null;
 }
