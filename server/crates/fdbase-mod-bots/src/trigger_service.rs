@@ -3,6 +3,7 @@
 //! tiered retries, `setup_wait`, and nonce-fenced `progress_note` injection.
 
 use chrono::{DateTime, Utc};
+use fdbase_proto::dto::approvals::TrustCeiling;
 use fdbase_proto::dto::bots::{
     BotThreadMessageDto, BotTriggerDto, BotTriggerRunDto, CreateBotTriggerRequest,
     PostBotThreadMessageRequest, RunBotTriggerRequest, RunBotTriggerResponse,
@@ -321,8 +322,15 @@ impl BotsService {
         let now_after = Utc::now();
         let next_run_at = compute_updated_next_run(&trigger, now_after)?;
 
+        let source_ceiling = TrustCeiling::from_trigger_source(&run_record.trigger_source);
+        let effective_trigger_ceiling = if trigger.require_hitl {
+            source_ceiling.min_ceiling(TrustCeiling::Ask)
+        } else {
+            source_ceiling
+        };
+
         match self
-            .post_thread_message_with_sop(
+            .post_thread_message_with_sop_and_ceiling(
                 principal,
                 space_id,
                 thread_id,
@@ -333,6 +341,7 @@ impl BotsService {
                     attachments: Vec::new(),
                 },
                 trigger.sop_graph_json.clone(),
+                Some(effective_trigger_ceiling),
             )
             .await
         {

@@ -2,7 +2,7 @@
 //! plugin-toggle + Space RBAC enforcement and HITL interception.
 
 use fdbase_core::CoreServices;
-use fdbase_proto::dto::approvals::CreateApprovalRequest;
+use fdbase_proto::dto::approvals::{CreateApprovalRequest, TrustCeiling};
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_TABLES;
@@ -14,8 +14,9 @@ use uuid::Uuid;
 use crate::bot_tools::{
     BotToolOutcome, BotToolServices, TOOL_TABLES_AGGREGATE, TOOL_TABLES_CREATE_ROW,
     TOOL_TABLES_CREATE_TABLE, TOOL_TABLES_DELETE_ROW, TOOL_TABLES_GET_SCHEMA,
-    TOOL_TABLES_QUERY_ROWS, TOOL_TABLES_UPDATE_ROW, WritePolicyDecision, evaluate_write_policy,
-    has_plugin_read, truncate_chars,
+    TOOL_TABLES_QUERY_ROWS, TOOL_TABLES_UPDATE_ROW, WritePolicyDecision,
+    apply_trust_ceiling_to_write_policy, evaluate_write_policy, has_plugin_read,
+    stamp_trust_ceiling_on_approval_payload, truncate_chars,
 };
 use crate::tools::tables::{
     exec_table_aggregate_shared, exec_table_get_schema_shared, exec_table_query_shared,
@@ -224,11 +225,14 @@ pub(crate) async fn exec_tables_create_row(
     bot: &BotSummary,
     allowed_plugins: &[BotPluginBindingDto],
     args: &Value,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Result<BotToolOutcome, AppError> {
-    let policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let base_policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let (policy, _) = apply_trust_ceiling_to_write_policy(base_policy, trust_ceiling);
     if policy == WritePolicyDecision::Denied {
         return Err(AppError::Forbidden(
-            "bot does not have write permission for core.tables".into(),
+            "bot does not have write permission for core.tables (or capped by trust ceiling)"
+                .into(),
         ));
     }
     require_tables_bot_access(core, principal, space_id, SpaceRole::Editor).await?;
@@ -269,6 +273,7 @@ pub(crate) async fn exec_tables_create_row(
                 "table_id": table_id, "table_name": summary.name,
                 "data": data, "body_markdown": body_markdown,
             }),
+            trust_ceiling,
         )
         .await;
     }
@@ -318,11 +323,14 @@ pub(crate) async fn exec_tables_update_row(
     bot: &BotSummary,
     allowed_plugins: &[BotPluginBindingDto],
     args: &Value,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Result<BotToolOutcome, AppError> {
-    let policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let base_policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let (policy, _) = apply_trust_ceiling_to_write_policy(base_policy, trust_ceiling);
     if policy == WritePolicyDecision::Denied {
         return Err(AppError::Forbidden(
-            "bot does not have write permission for core.tables".into(),
+            "bot does not have write permission for core.tables (or capped by trust ceiling)"
+                .into(),
         ));
     }
     require_tables_bot_access(core, principal, space_id, SpaceRole::Editor).await?;
@@ -364,6 +372,7 @@ pub(crate) async fn exec_tables_update_row(
                 "table_id": table_id, "table_name": summary.name, "record_id": record_id,
                 "data": data, "body_markdown": body_markdown,
             }),
+            trust_ceiling,
         )
         .await;
     }
@@ -413,11 +422,14 @@ pub(crate) async fn exec_tables_delete_row(
     bot: &BotSummary,
     allowed_plugins: &[BotPluginBindingDto],
     args: &Value,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Result<BotToolOutcome, AppError> {
-    let policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let base_policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let (policy, _) = apply_trust_ceiling_to_write_policy(base_policy, trust_ceiling);
     if policy == WritePolicyDecision::Denied {
         return Err(AppError::Forbidden(
-            "bot does not have write permission for core.tables".into(),
+            "bot does not have write permission for core.tables (or capped by trust ceiling)"
+                .into(),
         ));
     }
     require_tables_bot_access(core, principal, space_id, SpaceRole::Editor).await?;
@@ -458,6 +470,7 @@ pub(crate) async fn exec_tables_delete_row(
                 "bot_id": bot.id, "bot_slug": bot.slug, "thread_id": thread_id,
                 "table_id": table_id, "table_name": summary.name, "record_id": record_id,
             }),
+            trust_ceiling,
         )
         .await;
     }
@@ -499,11 +512,14 @@ pub(crate) async fn exec_tables_create_table(
     bot: &BotSummary,
     allowed_plugins: &[BotPluginBindingDto],
     args: &Value,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Result<BotToolOutcome, AppError> {
-    let policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let base_policy = evaluate_write_policy(allowed_plugins, CORE_PLUGIN_TABLES);
+    let (policy, _) = apply_trust_ceiling_to_write_policy(base_policy, trust_ceiling);
     if policy == WritePolicyDecision::Denied {
         return Err(AppError::Forbidden(
-            "bot does not have write permission for core.tables".into(),
+            "bot does not have write permission for core.tables (or capped by trust ceiling)"
+                .into(),
         ));
     }
     require_tables_bot_access(core, principal, space_id, SpaceRole::Editor).await?;
@@ -534,6 +550,7 @@ pub(crate) async fn exec_tables_create_table(
                 "name": create_req.name, "description": create_req.description,
                 "icon": create_req.icon, "fields": create_req.fields,
             }),
+            trust_ceiling,
         )
         .await;
     }
@@ -573,8 +590,11 @@ async fn submit_bot_table_approval(
     summary: String,
     outcome_summary: String,
     risk_level: ApprovalRiskLevel,
-    payload: Value,
+    mut payload: Value,
+    trust_ceiling: Option<TrustCeiling>,
 ) -> Result<BotToolOutcome, AppError> {
+    stamp_trust_ceiling_on_approval_payload(&mut payload, trust_ceiling);
+    let allow_always_stripped = trust_ceiling.is_some_and(TrustCeiling::strips_allow_always);
     let approval = core
         .approvals
         .create_approval(
@@ -599,6 +619,7 @@ async fn submit_bot_table_approval(
         result_json: json!({
             "status": "pending_approval",
             "approval_id": approval_uuid,
+            "allow_always_stripped": allow_always_stripped,
             "message": "已提交人工审批，等待用户确认后执行",
         }),
     })

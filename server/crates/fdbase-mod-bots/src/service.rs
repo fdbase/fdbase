@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fdbase_platform::db::DbPool;
+use fdbase_proto::dto::approvals::TrustCeiling;
 use fdbase_proto::dto::bots::{
     BotMessageAttachmentDto, BotPluginAccessDecision, BotPluginBindingDto, BotSummary,
     BotThreadMessageDto, BotThreadSummary, CreateBotRequest, CreateBotThreadRequest,
@@ -32,7 +33,9 @@ use crate::domain::{
     validate_required_role,
 };
 use crate::repo::{BindingSpec, BotsRepo, InsertBotParams, InsertMessageParams, UpdateBotParams};
-pub use crate::service_dispatch::execute_group_turn_dispatch;
+pub use crate::service_dispatch::{
+    execute_group_turn_dispatch, execute_group_turn_dispatch_with_ceiling,
+};
 
 pub(crate) const MAX_RECENT_HISTORY_MESSAGES: usize = 20;
 
@@ -55,6 +58,7 @@ pub struct BotReplyContext {
     pub model_override: Option<String>,
     pub attachments: Vec<BotMessageAttachmentDto>,
     pub cancel_token: CancellationToken,
+    pub trust_ceiling: Option<TrustCeiling>,
 }
 
 /// Context passed to [`BotReplyExecutor::generate_summary`] when 2+ bots respond in a thread.
@@ -604,6 +608,26 @@ impl BotsService {
         req: PostBotThreadMessageRequest,
         sop_graph_json: Option<Value>,
     ) -> Result<PostBotThreadMessageResponse, AppError> {
+        self.post_thread_message_with_sop_and_ceiling(
+            principal,
+            space_id,
+            thread_id,
+            req,
+            sop_graph_json,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn post_thread_message_with_sop_and_ceiling(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        thread_id: Uuid,
+        req: PostBotThreadMessageRequest,
+        sop_graph_json: Option<Value>,
+        trust_ceiling: Option<TrustCeiling>,
+    ) -> Result<PostBotThreadMessageResponse, AppError> {
         let content = validate_non_empty_text(&req.content, "content", MAX_MESSAGE_CHARS)?;
         let reasoning_effort = req
             .reasoning_effort
@@ -724,7 +748,7 @@ impl BotsService {
             run_id,
         };
 
-        let dispatch = execute_group_turn_dispatch(
+        let dispatch = execute_group_turn_dispatch_with_ceiling(
             Arc::clone(&self.executor),
             &plan,
             principal.org_id,
@@ -740,6 +764,7 @@ impl BotsService {
             attachments,
             cancel_token,
             self.bot_reply_timeout,
+            trust_ceiling,
         )
         .await?;
 
@@ -842,6 +867,7 @@ mod tests {
                 model_override: None,
                 attachments: Vec::new(),
                 cancel_token: CancellationToken::new(),
+                trust_ceiling: None,
             })
             .await;
         assert!(reply.is_ok());

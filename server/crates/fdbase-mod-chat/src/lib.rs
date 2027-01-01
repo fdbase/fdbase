@@ -3,17 +3,28 @@
 //! `fdbase-mod-chat` stays decoupled from `fdbase-core` by communicating through the async bridge
 //! traits in [`bridge`] (`ChatLlmBridge`, `ChatApprovalBridge`, `ChatEventBridge`).
 
+pub mod agent_hub;
 pub mod bridge;
 mod domain;
 pub mod guard;
 pub mod p02;
 mod react;
 mod repo;
+mod repo_agent;
+mod repo_agent_ops;
 mod repo_p02;
+mod repo_row;
 pub mod service;
 pub mod zeroclaw;
 mod zeroclaw_adapters;
 
+pub use agent_hub::{
+    HANDOFF_RECAP_HEADER, MAX_HANDOFF_RECAP_BYTES, SUPERVISOR_DEFAULT_AGENT_COLOR,
+    SUPERVISOR_DEFAULT_AGENT_NAME, SUPERVISOR_DEFAULT_TITLE, audit_frozen_system_prefix,
+    build_handoff_recap, compute_dot_priority, derive_conversation_dot, format_executor_label,
+    format_supervisor_batch_closure_report, validate_and_normalize_executor,
+    validate_dispatch_tasks,
+};
 pub use bridge::{
     BoxFuture, ChatApprovalBridge, ChatCitationContext, ChatEventBridge, ChatHistoryMessage,
     ChatLlmBridge, ChatToolBridge, LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput,
@@ -39,7 +50,7 @@ pub use p02::{
 pub use service::{
     APPROVAL_ACTION_PLAN_PROPOSE_START_WORK, ApprovalTrigger, ChatPlanVersion, ChatService,
     PlanStatus, ProposalStatus, ProposedWorkTask, StoppedBy, TitleBy, ToolTraceStep,
-    WorkCapsuleSummary, WorkPhase, WorkTaskRecord, compact_history_for_llm,
+    WorkCapsuleSummary, WorkPhase, WorkTaskRecord, WorkerSettlementReport, compact_history_for_llm,
     compact_history_with_report, derive_history_token_budget, derive_zeroclaw_compaction_config,
     detect_approval_trigger, detect_tool_command, make_preview, topo_sort_proposed_tasks,
 };

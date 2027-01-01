@@ -30,5 +30,6 @@ pub mod tls;
 pub mod usage_limits;
 pub mod watch_folder;
 pub mod worktree;
+pub mod worktree_fill;
 
 pub use error::{EdgeError, EdgeResult};

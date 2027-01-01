@@ -9,6 +9,14 @@ use fdbase_ext::{
     WireHttpInvokeResult, WirePluginInfo,
 };
 use fdbase_mod_memory_dreamer::{DreamAction, DreamProposalDraft};
+use fdbase_proto::dto::agent::{
+    AgentWorkCapsuleDto, DispatchSupervisorWorkerTask, DispatchSupervisorWorkersRequest,
+    DispatchSupervisorWorkersResponse, HandoffRecapDto, NeedsYouApprovalItem,
+    NeedsYouApprovalSource, NeedsYouResponse, NeedsYouWorkflowItem, RewindConversationRequest,
+    RewindConversationResponse, SpaceSupervisorResponse, SwitchExecutorRequest,
+    SwitchExecutorResponse, WorkerConversationSummary,
+};
+use fdbase_proto::dto::approvals::{TrustCeiling, TrustCeilingEvaluation};
 use fdbase_proto::dto::bots::{
     BotComputeNodeOptionDto, BotHarnessStatusDto, BotMessageAttachmentDto, BotPluginAccessDecision,
     BotPluginBindingDto, BotPluginBindingInput, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
@@ -25,6 +33,9 @@ use fdbase_proto::dto::canvases::{
     ResolveCanvasResponse, ResolvedWidget, ResolvedWidgetStatus, TableFieldSource,
     TableWidgetSource, UpdateCanvasRequest, WidgetAccent, WidgetAppearance, WidgetDensity,
     WidgetPosition, WidgetPrimitive, WidgetSize, WidgetSurface,
+};
+use fdbase_proto::dto::chat::{
+    AgentDotPriority, ConversationKind, ExecutorTargetDto, WorkerConversationStatus,
 };
 use fdbase_proto::dto::compat::{
     ClientCapabilitiesResponse, ComputeNodeHeartbeatRequest, ComputeNodeHeartbeatResponse,
@@ -399,6 +410,28 @@ use crate::routes::updater::{
     WorkTaskSummaryDto,
     WorkCapsuleSummaryDto,
     WorkCapsuleResponse,
+    // Unified core.agent Hub & Trust Ceiling (ADR-0008)
+    ConversationKind,
+    WorkerConversationStatus,
+    AgentDotPriority,
+    ExecutorTargetDto,
+    TrustCeiling,
+    TrustCeilingEvaluation,
+    AgentWorkCapsuleDto,
+    WorkerConversationSummary,
+    SpaceSupervisorResponse,
+    DispatchSupervisorWorkerTask,
+    DispatchSupervisorWorkersRequest,
+    DispatchSupervisorWorkersResponse,
+    SwitchExecutorRequest,
+    HandoffRecapDto,
+    SwitchExecutorResponse,
+    RewindConversationRequest,
+    RewindConversationResponse,
+    NeedsYouApprovalSource,
+    NeedsYouApprovalItem,
+    NeedsYouWorkflowItem,
+    NeedsYouResponse,
     // Setup 60-second onboarding templates & local provider import
     PresetBotTriggerTemplate,
     PresetBotPermissionBinding,

@@ -14,7 +14,7 @@ use fdbase_agent_zeroclaw::{
 use fdbase_core::CoreServices;
 use fdbase_core::gateway::{GatewayChatMessage, StreamDelta, ToolCallRequest};
 use fdbase_ext::{ToolAccessLevel, ToolRegistry, ToolScopeCeiling};
-use fdbase_proto::dto::approvals::CreateApprovalRequest;
+use fdbase_proto::dto::approvals::{CreateApprovalRequest, TrustCeiling};
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary};
 use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::{
@@ -29,8 +29,9 @@ use crate::bot_tools::{
     BotToolServices, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS, TOOL_NODE_RUN_TASK,
     TOOL_TABLES_AGGREGATE, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_CREATE_TABLE,
     TOOL_TABLES_DELETE_ROW, TOOL_TABLES_GET_SCHEMA, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS,
-    TOOL_TABLES_UPDATE_ROW, WritePolicyDecision, binding_allows_read, evaluate_write_policy,
-    execute_bot_tool,
+    TOOL_TABLES_UPDATE_ROW, WritePolicyDecision, apply_trust_ceiling_to_write_policy,
+    binding_allows_read, evaluate_write_policy, execute_bot_tool_with_ceiling,
+    stamp_trust_ceiling_on_approval_payload,
 };
 use crate::bot_tools_node::apply_local_harness_defaults_with_compat;
 use crate::compat_state::CompatRuntimeState;
@@ -335,6 +336,7 @@ pub(crate) struct BotScopedToolRegistry {
     bot: BotSummary,
     allowed_plugins: Vec<BotPluginBindingDto>,
     descriptors: Vec<ToolDescriptor>,
+    trust_ceiling: Option<TrustCeiling>,
 }
 
 impl BotScopedToolRegistry {
@@ -362,11 +364,17 @@ impl BotScopedToolRegistry {
             bot,
             allowed_plugins,
             descriptors,
+            trust_ceiling: None,
         }
     }
 
     pub(crate) fn with_compat(mut self, compat: Option<Arc<CompatRuntimeState>>) -> Self {
         self.compat = compat;
+        self
+    }
+
+    pub(crate) const fn with_trust_ceiling(mut self, ceiling: Option<TrustCeiling>) -> Self {
+        self.trust_ceiling = ceiling;
         self
     }
 }
@@ -409,6 +417,7 @@ impl AgentToolRegistry for BotScopedToolRegistry {
         let bot = self.bot.clone();
         let allowed_plugins = self.allowed_plugins.clone();
         let descriptors = self.descriptors.clone();
+        let trust_ceiling = self.trust_ceiling;
 
         Box::pin(async move {
             if is_forbidden_server_tool(&call.name) {
@@ -431,7 +440,7 @@ impl AgentToolRegistry for BotScopedToolRegistry {
                 } else {
                     call.arguments.clone()
                 };
-                let outcome = execute_bot_tool(
+                let outcome = execute_bot_tool_with_ceiling(
                     &core,
                     &tool_services,
                     &principal,
@@ -441,6 +450,7 @@ impl AgentToolRegistry for BotScopedToolRegistry {
                     &allowed_plugins,
                     &call.name,
                     &effective_args,
+                    trust_ceiling,
                 )
                 .await;
                 let payload = serde_json::to_string(&outcome.result_json)
@@ -479,12 +489,18 @@ impl AgentToolRegistry for BotScopedToolRegistry {
             };
 
             let permitted = match desc.risk_level {
-                ToolRiskLevel::ReadOnly => allowed_plugins
-                    .iter()
-                    .any(|b| b.plugin_id == plugin_id && binding_allows_read(b)),
+                ToolRiskLevel::ReadOnly => {
+                    trust_ceiling != Some(TrustCeiling::Deny)
+                        && allowed_plugins
+                            .iter()
+                            .any(|b| b.plugin_id == plugin_id && binding_allows_read(b))
+                }
                 ToolRiskLevel::WriteRequiresApproval => {
-                    evaluate_write_policy(&allowed_plugins, plugin_id)
-                        == WritePolicyDecision::DirectWrite
+                    let (effective_policy, _) = apply_trust_ceiling_to_write_policy(
+                        evaluate_write_policy(&allowed_plugins, plugin_id),
+                        trust_ceiling,
+                    );
+                    effective_policy == WritePolicyDecision::DirectWrite
                 }
             };
             if !permitted {
@@ -576,6 +592,7 @@ pub(crate) struct BotHitlApprovalHandler {
     bot: BotSummary,
     allowed_plugins: Vec<BotPluginBindingDto>,
     descriptors: HashMap<String, ToolDescriptor>,
+    trust_ceiling: Option<TrustCeiling>,
 }
 
 impl BotHitlApprovalHandler {
@@ -606,11 +623,17 @@ impl BotHitlApprovalHandler {
             bot,
             allowed_plugins,
             descriptors: map,
+            trust_ceiling: None,
         }
     }
 
     pub(crate) fn with_compat(mut self, compat: Option<Arc<CompatRuntimeState>>) -> Self {
         self.compat = compat;
+        self
+    }
+
+    pub(crate) const fn with_trust_ceiling(mut self, ceiling: Option<TrustCeiling>) -> Self {
+        self.trust_ceiling = ceiling;
         self
     }
 }
@@ -630,12 +653,24 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
         let bot = self.bot.clone();
         let allowed_plugins = self.allowed_plugins.clone();
         let descriptor = self.descriptors.get(&request.tool_name).cloned();
+        let trust_ceiling = self.trust_ceiling;
 
         Box::pin(async move {
             if is_forbidden_server_tool(&request.tool_name) {
                 return Ok(ApprovalDecision::Deny {
                     reason: "host shell and filesystem write tools are forbidden in server mode"
                         .to_string(),
+                });
+            }
+            if let Some(c) = trust_ceiling
+                && !c.allows_write_requests()
+            {
+                return Ok(ApprovalDecision::Deny {
+                    reason: format!(
+                        "trust ceiling '{}' blocks write tool '{}'",
+                        c.as_str(),
+                        request.tool_name
+                    ),
                 });
             }
 
@@ -665,7 +700,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                     principal.org_id,
                 )
                 .await;
-                let outcome = execute_bot_tool(
+                let outcome = execute_bot_tool_with_ceiling(
                     &core,
                     &tool_services,
                     &principal,
@@ -675,6 +710,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                     &allowed_plugins,
                     &request.tool_name,
                     &effective_args,
+                    trust_ceiling,
                 )
                 .await;
                 if outcome.status == "pending_approval" {
@@ -729,9 +765,15 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                 });
             }
 
-            match evaluate_write_policy(&allowed_plugins, plugin_id) {
+            let (effective_write_policy, _) = apply_trust_ceiling_to_write_policy(
+                evaluate_write_policy(&allowed_plugins, plugin_id),
+                trust_ceiling,
+            );
+            match effective_write_policy {
                 WritePolicyDecision::Denied => Ok(ApprovalDecision::Deny {
-                    reason: format!("bot does not have write permission for '{plugin_id}'"),
+                    reason: format!(
+                        "bot does not have write permission for '{plugin_id}' (or blocked by trust ceiling)"
+                    ),
                 }),
                 WritePolicyDecision::DirectWrite => Ok(ApprovalDecision::Allow),
                 WritePolicyDecision::RequireHitl => {
@@ -742,7 +784,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                             | TOOL_TABLES_DELETE_ROW
                             | TOOL_TABLES_CREATE_TABLE
                     ) {
-                        let outcome = execute_bot_tool(
+                        let outcome = execute_bot_tool_with_ceiling(
                             &core,
                             &tool_services,
                             &principal,
@@ -752,6 +794,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                             &allowed_plugins,
                             &request.tool_name,
                             &request.arguments,
+                            trust_ceiling,
                         )
                         .await;
                         if outcome.status == "pending_approval" {
@@ -761,6 +804,8 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                                     "status": "pending_approval",
                                     "summary": outcome.summary,
                                     "approval_id": outcome.approval_id,
+                                    "allow_always_stripped": trust_ceiling
+                                        .is_some_and(TrustCeiling::strips_allow_always),
                                 })),
                             });
                         }
@@ -768,6 +813,16 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                             reason: outcome.summary,
                         });
                     }
+
+                    let mut approval_payload = json!({
+                        "tool_name": request.tool_name,
+                        "arguments": request.arguments,
+                        "bot_id": bot.id,
+                        "bot_slug": bot.slug,
+                        "thread_id": thread_id,
+                        "space_id": space_id,
+                    });
+                    stamp_trust_ceiling_on_approval_payload(&mut approval_payload, trust_ceiling);
 
                     let approval = core
                         .approvals
@@ -785,14 +840,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                                     "Bot @{} ({}) 申请执行写操作「{}」，等待人工确认后执行。",
                                     bot.slug, bot.name, request.tool_name
                                 ),
-                                payload_json: Some(json!({
-                                    "tool_name": request.tool_name,
-                                    "arguments": request.arguments,
-                                    "bot_id": bot.id,
-                                    "bot_slug": bot.slug,
-                                    "thread_id": thread_id,
-                                    "space_id": space_id,
-                                })),
+                                payload_json: Some(approval_payload),
                                 risk_level: Some(ApprovalRiskLevel::High),
                                 expires_at: None,
                             },

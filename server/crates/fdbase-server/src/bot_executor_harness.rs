@@ -6,7 +6,8 @@ use std::time::Duration;
 use fdbase_core::CoreServices;
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, sanitize_untrusted_data};
 use fdbase_mod_bots::BotReplyContext;
-use fdbase_proto::dto::bots::{BotMessageAttachmentDto, LocalHarnessBinding};
+use fdbase_proto::dto::approvals::{TrustCeiling, TrustCeilingEvaluation};
+use fdbase_proto::dto::bots::{BotMessageAttachmentDto, BotPluginBindingDto, LocalHarnessBinding};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::memory::MemoryRecallHit;
 use fdbase_proto::{AppError, OrgId, Principal, SpaceId, SpaceRole};
@@ -722,6 +723,49 @@ pub(crate) fn build_recalled_memory_user_prefix_xml(
         fdbase_core::prompt::escape_attr(nonce.as_str()),
         blocks.join("\n\n")
     ))
+}
+
+/// Returns `true` when the bot's authorized plugin bindings permit read-only memory recall.
+pub(crate) fn bot_permits_memory_recall_check(allowed_plugins: &[BotPluginBindingDto]) -> bool {
+    if allowed_plugins.is_empty() {
+        return true;
+    }
+    allowed_plugins.iter().any(|binding| {
+        if !binding.enabled {
+            return false;
+        }
+        let plugin_lower = binding.plugin_id.trim().to_ascii_lowercase();
+        let plugin_is_memory = plugin_lower == "memory"
+            || plugin_lower == "core.memory"
+            || plugin_lower.contains("memory");
+        let capability_permits_read = binding.allowed_capabilities.iter().any(|cap| {
+            matches!(
+                cap.trim().to_ascii_lowercase().as_str(),
+                "memory" | "memory.read" | "memory:read" | "memory_recall" | "read" | "*"
+            )
+        });
+        plugin_is_memory || capability_permits_read
+    })
+}
+
+/// Evaluates effective cross-trust-domain [`TrustCeiling`] for a bot reply turn by combining
+/// caller Space RBAC role with any propagated trigger/upstream ceiling.
+pub(crate) async fn resolve_effective_bot_turn_ceiling(
+    core: &CoreServices,
+    principal: &Principal,
+    space_id: SpaceId,
+    source_ceiling: Option<TrustCeiling>,
+) -> TrustCeiling {
+    let role_ceiling = match core.spaces.effective_space_role(principal, space_id).await {
+        Ok(role) => TrustCeiling::from_space_role(role),
+        Err(_) => TrustCeiling::Ask,
+    };
+    match source_ceiling {
+        Some(source) => {
+            TrustCeilingEvaluation::evaluate(source, role_ceiling, None).effective_ceiling
+        }
+        None => role_ceiling,
+    }
 }
 
 /// Formats per-turn user message attachments into a nonce-fenced `<context_data>` block and

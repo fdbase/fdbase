@@ -13,9 +13,9 @@ use fdbase_mod_chat::{
     ChatAttachment, ChatAttachmentKind, ChatCitationContext, CompactionRecord, RichMessageContext,
 };
 use fdbase_proto::dto::chat::{
-    ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
+    ChatStreamEvent, ConversationKind, ConversationSummary, CreateConversationRequest, MessageView,
     RegenerateMessageRequest as ProtoRegenerateMessageRequest, SendMessageRequest,
-    UpdateConversationRequest,
+    UpdateConversationRequest, WorkerConversationStatus,
 };
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_CHAT;
@@ -492,6 +492,8 @@ pub async fn stream_message(
     let task_services = Arc::clone(services);
     let task_cancel = cancel.clone();
     let base_req = req.base;
+    let is_worker_conv = conv.conversation_kind == ConversationKind::Worker;
+    let conv_space_id = conv.space_id;
     state.tracker.spawn(async move {
         let Some(_conv_lock) = task_state
             .acquire_conversation_stream_lock(id, &task_cancel)
@@ -520,6 +522,55 @@ pub async fn stream_message(
                 Some(compaction_tx),
             )
             .await;
+
+        if is_worker_conv {
+            match &result {
+                Ok(msg) => {
+                    let is_suspended = msg
+                        .metadata_json
+                        .get("react_state")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("suspended_for_approval")
+                        || msg.approval_id.is_some();
+                    let (status, summary, blocked) = if is_suspended {
+                        (
+                            WorkerConversationStatus::Blocked,
+                            None,
+                            Some("等待人工审批确认".to_string()),
+                        )
+                    } else {
+                        (
+                            WorkerConversationStatus::Completed,
+                            Some(fdbase_mod_chat::make_preview(&msg.content)),
+                            None,
+                        )
+                    };
+                    crate::routes::agent_hub::settle_and_broadcast_worker(
+                        &task_services,
+                        &principal,
+                        conv_space_id,
+                        id,
+                        status,
+                        summary.as_deref(),
+                        blocked.as_deref(),
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let reason = format!("直接对话执行受阻：{err}");
+                    crate::routes::agent_hub::settle_and_broadcast_worker(
+                        &task_services,
+                        &principal,
+                        conv_space_id,
+                        id,
+                        WorkerConversationStatus::Blocked,
+                        None,
+                        Some(&reason),
+                    )
+                    .await;
+                }
+            }
+        }
 
         if let Err(err) = result {
             tracing::debug!(conversation_id = %id, error = %err, "chat stream task ended with error");

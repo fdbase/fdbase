@@ -10144,6 +10144,178 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/agent/needs-you": {
+      "get": {
+        "tags": [
+          "Agent Hub"
+        ],
+        "summary": "Aggregates all items in a Space requiring human attention into one concise payload with\ncanonical single-dot priority (`needs_you` > `failed` > `unread` > `null`):\n1. Pending HITL approvals (chat + bots + workflows + plan) with `allow_always_stripped` / `held_ceiling`,\n2. Blocked worker conversations (`worker_status == \"blocked\"`),\n3. Waiting workflow runs (`status == \"waiting_approval\"`).",
+        "operationId": "get_space_needs_you",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unified Needs You aggregator response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NeedsYouResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/agent/supervisor": {
+      "get": {
+        "tags": [
+          "Agent Hub"
+        ],
+        "summary": "Idempotently retrieves or creates the Space's single pinned Super Agent conversation\n(`conversation_kind: \"supervisor\"`), along with active worker counts, Work Capsule summary,\nand canonical single-dot priority (`needs_you` > `failed` > `unread` > `null`).",
+        "operationId": "get_space_supervisor",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Space Super Agent supervisor summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceSupervisorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/agent/supervisor/dispatch": {
+      "post": {
+        "tags": [
+          "Agent Hub"
+        ],
+        "summary": "Spawns `1..=16` isolated isomorphic worker conversations (`conversation_kind: \"worker\"`)\nunder the Space's Super Agent supervisor and kicks off non-blocking background execution.",
+        "description": "Enforces explicit `Completed`/`Blocked` closure reporting and a PG17 atomic batch fan-in\nbarrier so the supervisor is woken ONCE when all siblings sharing `batch_id` have settled.\nDirect user messages into any worker conversation route straight to that worker via the\nstandard `/api/v1/conversations/{id}/messages/stream` endpoint.",
+        "operationId": "dispatch_supervisor_workers",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DispatchSupervisorWorkersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Isolated worker conversations spawned and dispatched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DispatchSupervisorWorkersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid dispatch task batch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/bots": {
       "get": {
         "tags": [
@@ -12130,6 +12302,178 @@
           },
           "404": {
             "description": "Bot, thread, or space not found, or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/chat/conversations/{id}/rewind": {
+      "post": {
+        "tags": [
+          "Agent Hub"
+        ],
+        "summary": "Rewinds a user-writable conversation back to a target user message, marking it and all\nsubsequent messages as rewound in metadata/tombstone WITHOUT hard-deleting the audit trail,\nand returning the recalled user message text for composer prefill.",
+        "operationId": "rewind_conversation",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RewindConversationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Conversation rewound with recalled message text",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RewindConversationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Target message is not a valid user message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Conversation is read-only or access forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation or message not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/chat/conversations/{id}/switch-executor": {
+      "post": {
+        "tags": [
+          "Agent Hub"
+        ],
+        "summary": "Seamlessly switches the active executor (model / local compute node / engine / project_root)\nwithin the SAME conversation, persisting metadata and generating a bounded deterministic\nHandoff Recap for the incoming executor.",
+        "operationId": "switch_conversation_executor",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchExecutorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Executor switched with deterministic Handoff Recap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SwitchExecutorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid executor configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -18171,6 +18515,53 @@
           }
         }
       },
+      "AgentDotPriority": {
+        "type": "string",
+        "description": "Canonical single-dot priority order (`needs_you` > `failed` > `unread`, ADR-0008 §5.2).",
+        "enum": [
+          "unread",
+          "failed",
+          "needs_you"
+        ]
+      },
+      "AgentWorkCapsuleDto": {
+        "type": "object",
+        "description": "Compact Work Capsule summary embedded on the Space Supervisor response.",
+        "required": [
+          "pending_approvals",
+          "running_count",
+          "queued_count",
+          "undelivered_reports",
+          "headline"
+        ],
+        "properties": {
+          "active_task_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headline": {
+            "type": "string"
+          },
+          "pending_approvals": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queued_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "running_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "undelivered_reports": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "AggregateFilter": {
         "type": "object",
         "description": "Single filter predicate for table aggregation.",
@@ -20865,6 +21256,16 @@
         "format": "uuid",
         "description": "Strongly-typed conversation identifier."
       },
+      "ConversationKind": {
+        "type": "string",
+        "description": "Structural role of a conversation inside the unified `core.agent` hub (ADR-0008).",
+        "enum": [
+          "standard",
+          "supervisor",
+          "worker",
+          "automation"
+        ]
+      },
       "ConversationPlanResponse": {
         "type": "object",
         "description": "Response returned by `GET /api/v1/conversations/{id}/plan`.",
@@ -20889,7 +21290,7 @@
       },
       "ConversationSummary": {
         "type": "object",
-        "description": "Conversation summary displayed in the Codync-style Roster, including live approval indicators.",
+        "description": "Conversation summary displayed in the unified Agent Hub sidebar, including live approval\nindicators, supervisor/worker hierarchy, active executor, and single-dot attention priority.",
         "required": [
           "id",
           "org_id",
@@ -20903,11 +21304,48 @@
           "updated_at"
         ],
         "properties": {
+          "active_executor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutorTargetDto"
+              }
+            ]
+          },
           "agent_color": {
             "type": "string"
           },
           "agent_name": {
             "type": "string"
+          },
+          "attention_dot": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDotPriority"
+              }
+            ]
+          },
+          "batch_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "conversation_kind": {
+            "$ref": "#/components/schemas/ConversationKind"
           },
           "created_at": {
             "type": "string",
@@ -20934,6 +21372,16 @@
           },
           "org_id": {
             "$ref": "#/components/schemas/OrgId"
+          },
+          "parent_conversation_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConversationId"
+              }
+            ]
           },
           "pending_approval_count": {
             "type": "integer",
@@ -20964,6 +21412,16 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "worker_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkerConversationStatus"
+              }
+            ]
           }
         }
       },
@@ -22415,6 +22873,89 @@
           }
         }
       },
+      "DispatchSupervisorWorkerTask": {
+        "type": "object",
+        "description": "Single isolated worker task specification submitted to supervisor dispatch.",
+        "required": [
+          "title",
+          "prompt"
+        ],
+        "properties": {
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "executor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutorTargetDto"
+              }
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "DispatchSupervisorWorkersRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/agent/supervisor/dispatch`.",
+        "required": [
+          "tasks"
+        ],
+        "properties": {
+          "batch_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DispatchSupervisorWorkerTask"
+            }
+          }
+        }
+      },
+      "DispatchSupervisorWorkersResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/spaces/{space_id}/agent/supervisor/dispatch`.",
+        "required": [
+          "space_id",
+          "supervisor_conversation_id",
+          "batch_id",
+          "workers"
+        ],
+        "properties": {
+          "batch_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "supervisor_conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerConversationSummary"
+            }
+          }
+        }
+      },
       "DocumentCitation": {
         "type": "object",
         "description": "Compact citation reference linking a chat message or answer back to a KB document.",
@@ -22916,6 +23457,58 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "ExecutorTargetDto": {
+        "type": "object",
+        "description": "Hot-swappable execution target for a conversation (cloud ZeroClaw/ReAct or local compute node).",
+        "properties": {
+          "approval_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compute_node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            ]
+          },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -23645,6 +24238,41 @@
             }
           },
           "query": {
+            "type": "string"
+          }
+        }
+      },
+      "HandoffRecapDto": {
+        "type": "object",
+        "description": "Bounded deterministic Handoff Recap generated when switching executors mid-session.",
+        "required": [
+          "summary_markdown",
+          "recent_user_lines",
+          "open_task_anchors",
+          "space_memory_pointer",
+          "byte_len"
+        ],
+        "properties": {
+          "byte_len": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "open_task_anchors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "recent_user_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "space_memory_pointer": {
+            "type": "string"
+          },
+          "summary_markdown": {
             "type": "string"
           }
         }
@@ -26481,6 +27109,134 @@
           }
         }
       },
+      "NeedsYouApprovalItem": {
+        "type": "object",
+        "description": "Enriched pending approval item in `GET /api/v1/spaces/{space_id}/agent/needs-you`.",
+        "required": [
+          "approval",
+          "source",
+          "allow_always_stripped"
+        ],
+        "properties": {
+          "allow_always_stripped": {
+            "type": "boolean"
+          },
+          "approval": {
+            "$ref": "#/components/schemas/ApprovalSummary"
+          },
+          "held_ceiling": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TrustCeiling"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/NeedsYouApprovalSource"
+          }
+        }
+      },
+      "NeedsYouApprovalSource": {
+        "type": "string",
+        "description": "Origin subsystem of a pending HITL approval in the Needs You aggregator.",
+        "enum": [
+          "chat",
+          "bots",
+          "workflows",
+          "plan",
+          "system"
+        ]
+      },
+      "NeedsYouResponse": {
+        "type": "object",
+        "description": "Aggregated Needs You response for a Space (`GET /api/v1/spaces/{space_id}/agent/needs-you`).",
+        "required": [
+          "space_id",
+          "total_count",
+          "pending_approvals",
+          "blocked_workers",
+          "waiting_workflows"
+        ],
+        "properties": {
+          "blocked_workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerConversationSummary"
+            }
+          },
+          "dot_priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDotPriority"
+              }
+            ]
+          },
+          "pending_approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NeedsYouApprovalItem"
+            }
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "total_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "waiting_workflows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NeedsYouWorkflowItem"
+            }
+          }
+        }
+      },
+      "NeedsYouWorkflowItem": {
+        "type": "object",
+        "description": "Waiting workflow run surfaced in `GET /api/v1/spaces/{space_id}/agent/needs-you`.",
+        "required": [
+          "run_id",
+          "workflow_id",
+          "status",
+          "trigger_source",
+          "started_at"
+        ],
+        "properties": {
+          "pending_approval_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApprovalId"
+              }
+            ]
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/WorkflowRunId"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkflowRunStatus"
+          },
+          "trigger_source": {
+            "type": "string"
+          },
+          "workflow_id": {
+            "$ref": "#/components/schemas/WorkflowId"
+          }
+        }
+      },
       "NetworkPolicy": {
         "type": "string",
         "description": "Outbound network egress policy declared inside [`crate::manifest::PermissionsSpec`].",
@@ -28542,6 +29298,65 @@
           }
         }
       },
+      "RewindConversationRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/chat/conversations/{id}/rewind`.",
+        "required": [
+          "target_message_id"
+        ],
+        "properties": {
+          "existing_draft": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_message_id": {
+            "$ref": "#/components/schemas/MessageId"
+          }
+        }
+      },
+      "RewindConversationResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/spaces/{space_id}/chat/conversations/{id}/rewind`.",
+        "required": [
+          "conversation_id",
+          "target_message_id",
+          "recalled_content",
+          "restored_draft",
+          "rewound_message_ids",
+          "rewound_count",
+          "remaining_message_count"
+        ],
+        "properties": {
+          "conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "recalled_content": {
+            "type": "string"
+          },
+          "remaining_message_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "restored_draft": {
+            "type": "string"
+          },
+          "rewound_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rewound_message_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          },
+          "target_message_id": {
+            "$ref": "#/components/schemas/MessageId"
+          }
+        }
+      },
       "RightToBeForgottenProofView": {
         "type": "object",
         "description": "Verifiable RTBF audit certificate with SHA-256 checksum (aligned with `useMemoryHub.ts`).",
@@ -29463,6 +30278,53 @@
           }
         }
       },
+      "SpaceSupervisorResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/spaces/{space_id}/agent/supervisor`.",
+        "required": [
+          "space_id",
+          "conversation",
+          "active_worker_count",
+          "blocked_worker_count",
+          "workers",
+          "work_capsule"
+        ],
+        "properties": {
+          "active_worker_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocked_worker_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "conversation": {
+            "$ref": "#/components/schemas/ConversationSummary"
+          },
+          "dot_priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDotPriority"
+              }
+            ]
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "work_capsule": {
+            "$ref": "#/components/schemas/AgentWorkCapsuleDto"
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerConversationSummary"
+            }
+          }
+        }
+      },
       "StopStreamResponse": {
         "type": "object",
         "description": "Response returned by `POST /api/v1/conversations/{id}/stop`.",
@@ -29516,6 +30378,98 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "SwitchExecutorRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/spaces/{space_id}/chat/conversations/{id}/switch-executor`.",
+        "properties": {
+          "approval_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compute_node_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProviderId"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoning_effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SwitchExecutorResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/spaces/{space_id}/chat/conversations/{id}/switch-executor`.",
+        "required": [
+          "conversation",
+          "active_executor",
+          "handoff_recap",
+          "handoff_message_id"
+        ],
+        "properties": {
+          "active_executor": {
+            "$ref": "#/components/schemas/ExecutorTargetDto"
+          },
+          "conversation": {
+            "$ref": "#/components/schemas/ConversationSummary"
+          },
+          "handoff_message_id": {
+            "$ref": "#/components/schemas/MessageId"
+          },
+          "handoff_recap": {
+            "$ref": "#/components/schemas/HandoffRecapDto"
+          },
+          "previous_executor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutorTargetDto"
+              }
+            ]
           }
         }
       },
@@ -30952,6 +31906,47 @@
             ]
           },
           "input_json": {}
+        }
+      },
+      "TrustCeiling": {
+        "type": "string",
+        "description": "Cross-trust-domain execution ceiling (`Deny < Read < Ask < Auto < Allow`, ADR-0008 §4.3).\n\nExternal triggers, webhooks, or low-role callers propagate a bounded [`TrustCeiling`] into\ndownstream bot/agent turns so they can never escalate privileges via a higher-mode bot\n(Confused Deputy defense). Turns held down to [`TrustCeiling::Ask`] automatically strip\n`allow_always` from approval cards (`allow_always_stripped: true`).",
+        "enum": [
+          "deny",
+          "read",
+          "ask",
+          "auto",
+          "allow"
+        ]
+      },
+      "TrustCeilingEvaluation": {
+        "type": "object",
+        "description": "Deterministic result of evaluating cross-trust-domain `TrustCeiling` for a turn.",
+        "required": [
+          "source_ceiling",
+          "bot_mode",
+          "effective_ceiling",
+          "held",
+          "allow_always_stripped"
+        ],
+        "properties": {
+          "allow_always_stripped": {
+            "type": "boolean",
+            "description": "`true` when HITL approval cards MUST strip the \"allow always\" option (`effective <= Ask`)."
+          },
+          "bot_mode": {
+            "$ref": "#/components/schemas/TrustCeiling"
+          },
+          "effective_ceiling": {
+            "$ref": "#/components/schemas/TrustCeiling"
+          },
+          "held": {
+            "type": "boolean",
+            "description": "`true` when the turn was held down by source/upstream/role trust (`effective <= Ask` or `< bot_mode`)."
+          },
+          "source_ceiling": {
+            "$ref": "#/components/schemas/TrustCeiling"
+          }
         }
       },
       "UiSlot": {
@@ -33453,6 +34448,81 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "WorkerConversationStatus": {
+        "type": "string",
+        "description": "Lifecycle state of an isomorphic worker conversation (ADR-0008 §3.3).",
+        "enum": [
+          "running",
+          "completed",
+          "blocked"
+        ]
+      },
+      "WorkerConversationSummary": {
+        "type": "object",
+        "description": "Summary of an isomorphic worker sub-conversation owned by a Space Supervisor.",
+        "required": [
+          "conversation",
+          "parent_conversation_id",
+          "status"
+        ],
+        "properties": {
+          "batch_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "blocked_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bot_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "closure_summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversation": {
+            "$ref": "#/components/schemas/ConversationSummary"
+          },
+          "dot_priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDotPriority"
+              }
+            ]
+          },
+          "executor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutorTargetDto"
+              }
+            ]
+          },
+          "parent_conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkerConversationStatus"
           }
         }
       },

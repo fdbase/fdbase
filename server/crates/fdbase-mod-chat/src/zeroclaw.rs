@@ -1319,4 +1319,102 @@ mod tests {
         assert_eq!(llm.recorded_compaction_notifications(), vec![conv_id]);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn zeroclaw_keeps_frozen_system_prefix_byte_identical_across_turns_with_dynamic_skills_and_history()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let p = principal();
+        let space_id = SpaceId::new();
+        let conv_id = ConversationId::new();
+        let frozen_system = "<system nonce=\"deadbeef\">Static FDBase Copilot Prefix</system>";
+        crate::agent_hub::audit_frozen_system_prefix(frozen_system)?;
+
+        let llm = Arc::new(MockChatBridges::new().with_scripted_turns(vec![
+            scripted("Turn 1 reply", Vec::new()),
+            scripted("Turn 2 reply", Vec::new()),
+        ]));
+
+        let model_provider = Arc::new(ChatLlmModelProvider::new(
+            Arc::clone(&llm) as Arc<dyn ChatLlmBridge>,
+            p.clone(),
+            space_id,
+            conv_id,
+            None,
+            None,
+            &[],
+        ));
+        let registry = Arc::new(ChatToolBridgeRegistry::new(
+            None,
+            p,
+            space_id,
+            Some(conv_id),
+            Vec::new(),
+        ));
+        let engine = FdbZeroClawEngine::new(model_provider, registry);
+
+        // Turn 1 with dynamic skills injected via `inject_skills_system_message`
+        let mut turn1_msgs = vec![
+            AgentMessage::system(frozen_system),
+            AgentMessage::user("First question"),
+        ];
+        inject_skills_system_message(
+            &mut turn1_msgs,
+            Some("<space_skills>\n- [alpha] Skill A\n</space_skills>".to_string()),
+        );
+        let _ = engine
+            .run_turn(
+                None,
+                AgentRunConfig {
+                    session_id: Some(conv_id.to_string()),
+                    system_prompt: None,
+                    skills_prompt: None,
+                    warm_patch: None,
+                    initial_messages: turn1_msgs,
+                    ..AgentRunConfig::default()
+                },
+                Arc::new(NoopEventSink),
+                CancellationToken::new(),
+            )
+            .await?;
+
+        // Turn 2 with different dynamic skills + extra history + different simulated dynamic state
+        let mut turn2_msgs = vec![
+            AgentMessage::system(frozen_system),
+            AgentMessage::user("First question"),
+            AgentMessage::assistant("Turn 1 reply"),
+            AgentMessage::user("Second question after node status changed"),
+        ];
+        inject_skills_system_message(
+            &mut turn2_msgs,
+            Some("<space_skills>\n- [beta] Skill B\n</space_skills>".to_string()),
+        );
+        let _ = engine
+            .run_turn(
+                None,
+                AgentRunConfig {
+                    session_id: Some(conv_id.to_string()),
+                    system_prompt: None,
+                    skills_prompt: None,
+                    warm_patch: None,
+                    initial_messages: turn2_msgs,
+                    ..AgentRunConfig::default()
+                },
+                Arc::new(NoopEventSink),
+                CancellationToken::new(),
+            )
+            .await?;
+
+        let recorded_turns = llm.recorded_turn_calls();
+        assert_eq!(recorded_turns.len(), 2);
+        assert_eq!(recorded_turns[0].0[0].role, MessageRole::System);
+        assert_eq!(recorded_turns[1].0[0].role, MessageRole::System);
+        assert_eq!(
+            recorded_turns[0].0[0].content.as_bytes(),
+            recorded_turns[1].0[0].content.as_bytes(),
+            "leading frozen <system> prefix MUST remain byte-identical across turns"
+        );
+        assert_eq!(recorded_turns[0].0[0].content, frozen_system);
+        crate::agent_hub::audit_frozen_system_prefix(&recorded_turns[1].0[0].content)?;
+        Ok(())
+    }
 }

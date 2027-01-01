@@ -8,7 +8,7 @@ use utoipa::ToSchema;
 
 use crate::{
     AppError, ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus, ConversationId,
-    OrgId, SpaceId, UserId,
+    OrgId, SpaceId, SpaceRole, UserId,
 };
 
 /// Unified local tool execution timeout (`270s`), intentionally below the `300s` upstream MCP limit.
@@ -164,6 +164,169 @@ impl FromStr for PermissionCeiling {
                 "invalid held_ceiling '{other}'"
             ))),
         }
+    }
+}
+
+/// Cross-trust-domain execution ceiling (`Deny < Read < Ask < Auto < Allow`, ADR-0008 §4.3).
+///
+/// External triggers, webhooks, or low-role callers propagate a bounded [`TrustCeiling`] into
+/// downstream bot/agent turns so they can never escalate privileges via a higher-mode bot
+/// (Confused Deputy defense). Turns held down to [`TrustCeiling::Ask`] automatically strip
+/// `allow_always` from approval cards (`allow_always_stripped: true`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustCeiling {
+    /// No tool execution permitted.
+    Deny,
+    /// Read-only inspection only; all mutating tools are blocked.
+    Read,
+    /// Mutating actions require explicit HITL approval and strip `allow_always`.
+    Ask,
+    /// Workspace writes may auto-approve when bot mode permits.
+    Auto,
+    /// Full execution allowed within active RBAC and OS sandbox.
+    Allow,
+}
+
+impl TrustCeiling {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Read => "read",
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Allow => "allow",
+        }
+    }
+
+    /// Combines two trust ceilings by taking the stricter (minimum) bound.
+    #[must_use]
+    pub fn min_ceiling(self, other: Self) -> Self {
+        std::cmp::min(self, other)
+    }
+
+    /// Derives the source trust ceiling from a trigger or ingress source label.
+    #[must_use]
+    pub fn from_trigger_source(source: &str) -> Self {
+        match source.trim().to_ascii_lowercase().as_str() {
+            "denied" | "blocked" => Self::Deny,
+            "anonymous" | "untrusted" | "public_read" => Self::Read,
+            "webhook" | "external" | "im" | "mcp" | "event" | "cron" | "schedule" | "trigger"
+            | "team_task" => Self::Ask,
+            "elevated" | "editor" => Self::Auto,
+            "manual" | "owner" | "admin" | "local_owner" => Self::Allow,
+            _ => Self::Ask,
+        }
+    }
+
+    /// Maps a Space RBAC role into its maximum [`TrustCeiling`].
+    #[must_use]
+    pub const fn from_space_role(role: SpaceRole) -> Self {
+        match role {
+            SpaceRole::Viewer => Self::Read,
+            SpaceRole::Editor => Self::Auto,
+            SpaceRole::Admin => Self::Allow,
+        }
+    }
+
+    /// Converts a legacy [`PermissionCeiling`] into [`TrustCeiling`].
+    #[must_use]
+    pub const fn from_permission_ceiling(ceiling: PermissionCeiling) -> Self {
+        match ceiling {
+            PermissionCeiling::ReadOnly => Self::Read,
+            PermissionCeiling::Ask => Self::Ask,
+            PermissionCeiling::Auto => Self::Auto,
+            PermissionCeiling::Full => Self::Allow,
+        }
+    }
+
+    /// Returns `true` when this ceiling strips `allow_always` from HITL approval cards.
+    #[must_use]
+    pub const fn strips_allow_always(self) -> bool {
+        matches!(self, Self::Deny | Self::Read | Self::Ask)
+    }
+
+    /// Returns `true` when write tools may at least submit HITL approvals (`>= Ask`).
+    #[must_use]
+    pub const fn allows_write_requests(self) -> bool {
+        matches!(self, Self::Ask | Self::Auto | Self::Allow)
+    }
+
+    /// Returns `true` when write tools may execute without HITL (`>= Auto`).
+    #[must_use]
+    pub const fn allows_direct_write(self) -> bool {
+        matches!(self, Self::Auto | Self::Allow)
+    }
+}
+
+impl FromStr for TrustCeiling {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "deny" => Ok(Self::Deny),
+            "read" | "read_only" => Ok(Self::Read),
+            "ask" => Ok(Self::Ask),
+            "auto" => Ok(Self::Auto),
+            "allow" | "full" => Ok(Self::Allow),
+            other => Err(AppError::BadRequest(format!(
+                "invalid trust_ceiling '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Deterministic result of evaluating cross-trust-domain `TrustCeiling` for a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TrustCeilingEvaluation {
+    pub source_ceiling: TrustCeiling,
+    pub bot_mode: TrustCeiling,
+    pub effective_ceiling: TrustCeiling,
+    /// `true` when the turn was held down by source/upstream/role trust (`effective <= Ask` or `< bot_mode`).
+    pub held: bool,
+    /// `true` when HITL approval cards MUST strip the "allow always" option (`effective <= Ask`).
+    pub allow_always_stripped: bool,
+}
+
+impl TrustCeilingEvaluation {
+    /// Evaluates `effective = min(source_ceiling, bot_mode, upstream_ceiling)` and enforces
+    /// held-turn `Ask` capping + `allow_always_stripped` propagation.
+    #[must_use]
+    pub fn evaluate(
+        source_ceiling: TrustCeiling,
+        bot_mode: TrustCeiling,
+        upstream_ceiling: Option<TrustCeiling>,
+    ) -> Self {
+        let mut effective = source_ceiling.min_ceiling(bot_mode);
+        if let Some(upstream) = upstream_ceiling {
+            effective = effective.min_ceiling(upstream);
+        }
+        let held = effective < bot_mode || effective <= TrustCeiling::Ask;
+        let effective_capped = if held && effective > TrustCeiling::Ask {
+            TrustCeiling::Ask
+        } else {
+            effective
+        };
+        Self {
+            source_ceiling,
+            bot_mode,
+            effective_ceiling: effective_capped,
+            held,
+            allow_always_stripped: effective_capped.strips_allow_always(),
+        }
+    }
+
+    /// Propagates this turn's ceiling into a downstream bot/worker invocation.
+    #[must_use]
+    pub fn propagate_downstream(self, target_bot_mode: TrustCeiling) -> Self {
+        Self::evaluate(
+            self.source_ceiling,
+            target_bot_mode,
+            Some(self.effective_ceiling),
+        )
     }
 }
 
@@ -457,5 +620,60 @@ mod tests {
             ro.filter_tools(&[("kb_search", true), ("table_create", false)]),
             vec!["kb_search"]
         );
+    }
+
+    #[test]
+    fn trust_ceiling_ordering_and_held_turn_strips_allow_always() {
+        assert!(TrustCeiling::Deny < TrustCeiling::Read);
+        assert!(TrustCeiling::Read < TrustCeiling::Ask);
+        assert!(TrustCeiling::Ask < TrustCeiling::Auto);
+        assert!(TrustCeiling::Auto < TrustCeiling::Allow);
+
+        for ceiling in [
+            TrustCeiling::Deny,
+            TrustCeiling::Read,
+            TrustCeiling::Ask,
+            TrustCeiling::Auto,
+            TrustCeiling::Allow,
+        ] {
+            assert_eq!(ceiling.as_str().parse::<TrustCeiling>().ok(), Some(ceiling));
+        }
+
+        // External webhook entering a high-privilege Auto/Allow bot caps to Ask & strips allow_always.
+        let webhook_eval = TrustCeilingEvaluation::evaluate(
+            TrustCeiling::from_trigger_source("webhook"),
+            TrustCeiling::Allow,
+            None,
+        );
+        assert_eq!(webhook_eval.effective_ceiling, TrustCeiling::Ask);
+        assert!(webhook_eval.held);
+        assert!(webhook_eval.allow_always_stripped);
+        assert!(webhook_eval.effective_ceiling.allows_write_requests());
+        assert!(!webhook_eval.effective_ceiling.allows_direct_write());
+
+        // Downstream propagation into another Allow bot stays held at Ask with allow_always stripped.
+        let downstream = webhook_eval.propagate_downstream(TrustCeiling::Allow);
+        assert_eq!(downstream.effective_ceiling, TrustCeiling::Ask);
+        assert!(downstream.held);
+        assert!(downstream.allow_always_stripped);
+
+        // Viewer role entering Allow bot is capped at Read (no writes at all).
+        let viewer_eval = TrustCeilingEvaluation::evaluate(
+            TrustCeiling::from_space_role(SpaceRole::Viewer),
+            TrustCeiling::Allow,
+            None,
+        );
+        assert_eq!(viewer_eval.effective_ceiling, TrustCeiling::Read);
+        assert!(viewer_eval.held);
+        assert!(viewer_eval.allow_always_stripped);
+        assert!(!viewer_eval.effective_ceiling.allows_write_requests());
+
+        // Trusted owner entering Auto bot stays Auto and does not strip allow_always.
+        let owner_eval =
+            TrustCeilingEvaluation::evaluate(TrustCeiling::Allow, TrustCeiling::Auto, None);
+        assert_eq!(owner_eval.effective_ceiling, TrustCeiling::Auto);
+        assert!(!owner_eval.held);
+        assert!(!owner_eval.allow_always_stripped);
+        assert!(owner_eval.effective_ceiling.allows_direct_write());
     }
 }
