@@ -1,17 +1,31 @@
 import { apiFetch, apiFetchRaw } from './client';
 import type {
+  ApplyUpdateRequest,
+  ApplyUpdateResponse,
+  ApprovalCallbackRequest,
+  ApprovalCallbackResponse,
   ApprovalId,
   ApprovalStatus,
   ApprovalSummary,
   AuditLogEntry,
   AuthResponse,
+  AutoTitleRequest,
+  BootstrapSetupTemplatesRequest,
+  BootstrapSetupTemplatesResponse,
   BulkImportRecordsRequest,
   BulkImportRecordsResponse,
+  ChannelBindingId,
+  ChannelBindingSummary,
+  ChannelImCardSummary,
+  CompactionRecord,
   ConversationId,
   ConversationSummary,
   CreateApprovalRequest,
+  CreateChannelBindingRequest,
   CreateConversationRequest,
   CreateDocumentRequest,
+  CreateEncryptedBackupRequest,
+  CreateEncryptedBackupResponse,
   CreateFieldRequest,
   CreateFolderRequest,
   CreateMemberRequest,
@@ -20,6 +34,7 @@ import type {
   CreateSpaceRequest,
   CreateTableRequest,
   DecideApprovalRequest,
+  DispatchApprovalNotificationRequest,
   DocumentDetail,
   DocumentId,
   DocumentSummary,
@@ -29,24 +44,31 @@ import type {
   GatewayModelsResponse,
   GlobalSearchResponse,
   HealthResponse,
+  ImportLocalProvidersRequest,
+  ImportLocalProvidersResponse,
   KbSearchHit,
   LoginRequest,
   MeResponse,
   MessageView,
+  OutboundApprovalCard,
   ProviderId,
   ProviderSummary,
   ProviderTestResponse,
   QueryRecordsParams,
   QueryRecordsResponse,
   RecordId,
+  RemoteSyncReceipt,
+  SearchChatMessagesResponse,
   SetupInitRequest,
   SetupInitResponse,
   SetupStatusResponse,
+  SetupTemplatesResponse,
   SignedReleaseManifest,
   SpaceId,
   SpaceMemberSummary,
   SpaceSummary,
   StopStreamResponse,
+  SyncBackupToRemoteRequest,
   SystemSettingsView,
   TableDetail,
   TableFieldView,
@@ -61,6 +83,7 @@ import type {
   UpdateFolderRequest,
   UpdateJobSummary,
   UpdateMemberRequest,
+  UpdateProgressSnapshot,
   UpdateProviderRequest,
   UpdateRecordRequest,
   UpdateSpaceRequest,
@@ -70,6 +93,10 @@ import type {
   UsageSummary,
   UserId,
   UserSummary,
+  VerifyManifestRequest,
+  VerifyManifestResponse,
+  VerifyOrRestoreBackupRequest,
+  VerifyOrRestoreBackupResponse,
   VersionInfo,
 } from './types';
 
@@ -131,6 +158,43 @@ export function initSetup(
     skipUnauthorizedHandler: true,
     signal,
   });
+}
+
+export function listSetupTemplates(
+  signal?: AbortSignal,
+): Promise<SetupTemplatesResponse> {
+  return apiFetch<SetupTemplatesResponse>('/api/v1/setup/templates', {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function bootstrapSetupTemplates(
+  body: BootstrapSetupTemplatesRequest,
+  signal?: AbortSignal,
+): Promise<BootstrapSetupTemplatesResponse> {
+  return apiFetch<BootstrapSetupTemplatesResponse>(
+    '/api/v1/setup/templates/bootstrap',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+}
+
+export function importLocalProviders(
+  body: ImportLocalProvidersRequest,
+  signal?: AbortSignal,
+): Promise<ImportLocalProvidersResponse> {
+  return apiFetch<ImportLocalProvidersResponse>(
+    '/api/v1/setup/import-local-providers',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
 }
 
 /* ==========================================================================
@@ -573,8 +637,125 @@ export function stopConversationStream(
   );
 }
 
+export function autoTitleConversation(
+  conversationId: ConversationId,
+  body: AutoTitleRequest = {},
+  signal?: AbortSignal,
+): Promise<ConversationSummary> {
+  return apiFetch<ConversationSummary>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/auto-title`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+}
+
+export function searchChatMessages(
+  spaceId: SpaceId,
+  q: string,
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<SearchChatMessagesResponse> {
+  const qs = buildQuery({ space_id: spaceId, q, limit });
+  return apiFetch<SearchChatMessagesResponse>(`/api/v1/chat/search${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function listConversationCompactions(
+  conversationId: ConversationId,
+  signal?: AbortSignal,
+): Promise<CompactionRecord[]> {
+  return apiFetch<CompactionRecord[]>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/compactions`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+}
+
 /* ==========================================================================
-   Continuous Updater
+   Channels Approval Cards & Callbacks (P1-3)
+   ========================================================================== */
+
+export function listChannelBindings(
+  spaceId: SpaceId,
+  signal?: AbortSignal,
+): Promise<ChannelBindingSummary[]> {
+  const qs = buildQuery({ space_id: spaceId });
+  return apiFetch<ChannelBindingSummary[]>(`/api/v1/channels/bindings${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function createChannelBinding(
+  body: CreateChannelBindingRequest,
+  signal?: AbortSignal,
+): Promise<ChannelBindingSummary> {
+  return apiFetch<ChannelBindingSummary>('/api/v1/channels/bindings', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function deleteChannelBinding(
+  id: ChannelBindingId,
+  signal?: AbortSignal,
+): Promise<void> {
+  return apiFetch<void>(
+    `/api/v1/channels/bindings/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+      signal,
+    },
+  );
+}
+
+export function listChannelCards(
+  spaceId: SpaceId,
+  channelId?: ChannelBindingId,
+  signal?: AbortSignal,
+): Promise<ChannelImCardSummary[]> {
+  const qs = buildQuery({ space_id: spaceId, channel_id: channelId });
+  return apiFetch<ChannelImCardSummary[]>(`/api/v1/channels/cards${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function dispatchChannelApprovalCard(
+  body: DispatchApprovalNotificationRequest,
+  signal?: AbortSignal,
+): Promise<OutboundApprovalCard> {
+  return apiFetch<OutboundApprovalCard>('/api/v1/channels/approvals/dispatch', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function submitChannelApprovalCallback(
+  body: ApprovalCallbackRequest,
+  signal?: AbortSignal,
+): Promise<ApprovalCallbackResponse> {
+  return apiFetch<ApprovalCallbackResponse>(
+    '/api/v1/channels/approvals/callback',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+}
+
+/* ==========================================================================
+   Continuous Updater & Encrypted Backups (P2-2)
    ========================================================================== */
 
 export function checkUpdates(
@@ -582,6 +763,37 @@ export function checkUpdates(
 ): Promise<UpdateCheckResponse> {
   return apiFetch<UpdateCheckResponse>('/api/v1/updater/check', {
     method: 'GET',
+    signal,
+  });
+}
+
+export function getUpdateProgress(
+  signal?: AbortSignal,
+): Promise<UpdateProgressSnapshot> {
+  return apiFetch<UpdateProgressSnapshot>('/api/v1/updater/progress', {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function verifyUpdateManifest(
+  body: VerifyManifestRequest,
+  signal?: AbortSignal,
+): Promise<VerifyManifestResponse> {
+  return apiFetch<VerifyManifestResponse>('/api/v1/updater/verify-manifest', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function applyUpdate(
+  body: ApplyUpdateRequest,
+  signal?: AbortSignal,
+): Promise<ApplyUpdateResponse> {
+  return apiFetch<ApplyUpdateResponse>('/api/v1/updater/apply', {
+    method: 'POST',
+    body: JSON.stringify(body),
     signal,
   });
 }
@@ -604,6 +816,42 @@ export function listUpdateJobs(
   const qs = buildQuery({ limit });
   return apiFetch<UpdateJobSummary[]>(`/api/v1/updater/jobs${qs}`, {
     method: 'GET',
+    signal,
+  });
+}
+
+export function createEncryptedBackup(
+  body: CreateEncryptedBackupRequest,
+  signal?: AbortSignal,
+): Promise<CreateEncryptedBackupResponse> {
+  return apiFetch<CreateEncryptedBackupResponse>('/api/v1/local/backups', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function verifyOrRestoreBackup(
+  body: VerifyOrRestoreBackupRequest,
+  signal?: AbortSignal,
+): Promise<VerifyOrRestoreBackupResponse> {
+  return apiFetch<VerifyOrRestoreBackupResponse>(
+    '/api/v1/local/backups/verify-or-restore',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
+}
+
+export function syncBackupToRemote(
+  body: SyncBackupToRemoteRequest,
+  signal?: AbortSignal,
+): Promise<RemoteSyncReceipt> {
+  return apiFetch<RemoteSyncReceipt>('/api/v1/local/backups/sync-remote', {
+    method: 'POST',
+    body: JSON.stringify(body),
     signal,
   });
 }

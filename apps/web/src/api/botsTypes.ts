@@ -24,6 +24,40 @@ export type BotTriggerStatus = 'idle' | 'running' | 'succeeded' | 'failed';
 
 export const DEFAULT_HARNESS_ENGINE = 'zeroclaw' as const;
 
+export const LOCAL_HARNESS_KINDS = [
+  'zeroclaw',
+  'claude',
+  'codex',
+  'pi',
+  'acp',
+] as const;
+
+export type LocalHarnessKind = (typeof LOCAL_HARNESS_KINDS)[number];
+
+export interface LocalHarnessBinding {
+  readonly harness: LocalHarnessKind;
+  readonly compute_node_id?: string | null;
+  readonly workspace_dir?: string | null;
+  readonly fallback_to_cloud: boolean;
+}
+
+export interface UpdateBotHarnessBindingRequest {
+  readonly local_harness_binding: LocalHarnessBinding | null;
+}
+
+export interface BotHarnessStatus {
+  readonly bot_id: string;
+  readonly bot_slug: string;
+  readonly harness_engine: string;
+  readonly local_harness_binding?: LocalHarnessBinding | null;
+  readonly node_online: boolean;
+  readonly routing_mode: string;
+  readonly status_message: string;
+  readonly node_capabilities: readonly string[];
+  readonly node_protocol_version?: string | null;
+  readonly node_last_seen_at?: string | null;
+}
+
 export const ALLOWED_HARNESS_ENGINES = [
   'zeroclaw',
   'react',
@@ -64,6 +98,7 @@ export interface BotSummary {
   readonly display_name: string;
   readonly description?: string;
   readonly harness_engine?: string;
+  readonly local_harness_binding?: LocalHarnessBinding | null;
   readonly model?: string | null;
   readonly model_hint?: string;
   readonly system_prompt?: string;
@@ -78,6 +113,7 @@ export interface CreateBotRequest {
   readonly display_name: string;
   readonly description?: string;
   readonly harness_engine?: string;
+  readonly local_harness_binding?: LocalHarnessBinding | null;
   readonly model?: string;
   readonly model_hint?: string;
   readonly system_prompt?: string;
@@ -88,6 +124,7 @@ export interface UpdateBotRequest {
   readonly display_name?: string;
   readonly description?: string;
   readonly harness_engine?: string;
+  readonly local_harness_binding?: LocalHarnessBinding | null;
   readonly model?: string;
   readonly model_hint?: string;
   readonly system_prompt?: string;

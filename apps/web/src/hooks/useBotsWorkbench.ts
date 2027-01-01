@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_HARNESS_ENGINE,
-  createBot, createBotTeamTask, createBotThread, listBotBindings,
-  listBotTeamTasks, listBotThreadMessages, listBotThreads, listBots,
-  postBotThreadMessage, updateBot, upsertBotBinding,
-  type BotBindingRole, type BotCapabilityBinding, type BotSummary,
-  type BotTeamTask, type BotThreadMessage, type BotThreadSummary,
-  type RunBotTriggerResponse,
+  createBot, createBotTeamTask, createBotThread, getBotHarnessStatus,
+  listBotBindings, listBotTeamTasks, listBotThreadMessages, listBotThreads,
+  listBots, postBotThreadMessage, updateBot, updateBotHarnessBinding,
+  upsertBotBinding,
+  type BotBindingRole, type BotCapabilityBinding, type BotHarnessStatus,
+  type BotSummary, type BotTeamTask, type BotThreadMessage,
+  type BotThreadSummary, type LocalHarnessBinding, type RunBotTriggerResponse,
 } from '../api/bots';
 import { humanizeApiError } from '../api/client';
 import { isDesktopRuntime } from '../api/desktopBridge';
@@ -39,6 +40,7 @@ export type WorkbenchPhase = 'idle' | 'loading' | 'saving' | 'sending';
 export interface CreateBotPayload {
   readonly displayName: string; readonly description?: string;
   readonly handle?: string; readonly modelHint?: string; readonly systemPrompt?: string;
+  readonly localHarnessBinding?: LocalHarnessBinding | null;
 }
 export interface CreateRoomPayload {
   readonly title: string; readonly participantBotIds: readonly string[];
@@ -69,6 +71,7 @@ export function useBotsWorkbench() {
   const [threads, setThreads] = useState<readonly BotThreadSummary[]>([]);
   const [messages, setMessages] = useState<readonly BotThreadMessage[]>([]);
   const [bindings, setBindings] = useState<readonly BotCapabilityBinding[]>([]);
+  const [harnessStatus, setHarnessStatus] = useState<BotHarnessStatus | null>(null);
   const [teamTasks, setTeamTasks] = useState<readonly BotTeamTask[]>([]);
   const [localHarnesses, setLocalHarnesses] = useState<readonly EnabledLocalHarness[]>([]);
   const [activeTarget, setActiveTarget] = useState<ActiveWorkbenchTarget>(null);
@@ -199,11 +202,18 @@ export function useBotsWorkbench() {
   }, [activeSpaceId, activeThreadId]);
 
   useEffect(() => {
-    if (!activeSpaceId || !inspectedBotId) { setBindings([]); return; }
+    if (!activeSpaceId || !inspectedBotId) {
+      setBindings([]);
+      setHarnessStatus(null);
+      return;
+    }
     let cancelled = false;
     void listBotBindings(activeSpaceId, inspectedBotId)
       .then((res) => { if (!cancelled) setBindings(res); })
       .catch((err) => { if (!cancelled) setError(humanizeApiError(err)); });
+    void getBotHarnessStatus(activeSpaceId, inspectedBotId)
+      .then((res) => { if (!cancelled) setHarnessStatus(res); })
+      .catch(() => { if (!cancelled) setHarnessStatus(null); });
     return () => { cancelled = true; };
   }, [activeSpaceId, inspectedBotId]);
 
@@ -241,6 +251,7 @@ export function useBotsWorkbench() {
       display_name: payload.displayName.trim(), handle: deriveBotHandle(payload.displayName, payload.handle),
       description: payload.description?.trim() || undefined, model_hint: payload.modelHint?.trim() || undefined,
       system_prompt: payload.systemPrompt?.trim() || undefined,
+      local_harness_binding: payload.localHarnessBinding ?? undefined,
     }));
     if (!created) return false;
     setBots((prev) => [...prev, created]); setInspectedBotId(created.id);
@@ -252,6 +263,22 @@ export function useBotsWorkbench() {
     if (!activeSpaceId) return;
     const updated = await runMutation('saving', () => updateBot(activeSpaceId, botId, patch));
     if (updated) setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+  }, [activeSpaceId, runMutation]);
+
+  const handleUpdateHarnessBinding = useCallback(async (
+    botId: string,
+    binding: LocalHarnessBinding | null,
+  ): Promise<boolean> => {
+    if (!activeSpaceId) return false;
+    const updated = await runMutation('saving', () =>
+      updateBotHarnessBinding(activeSpaceId, botId, { local_harness_binding: binding }),
+    );
+    if (!updated) return false;
+    setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    void getBotHarnessStatus(activeSpaceId, botId)
+      .then(setHarnessStatus)
+      .catch(() => {});
+    return true;
   }, [activeSpaceId, runMutation]);
 
   const handleUpsertBinding = useCallback(async (
@@ -371,13 +398,13 @@ export function useBotsWorkbench() {
   }, []);
 
   return {
-    activeSpaceId, activeSpaceName, desktop, bots, threads, messages, bindings, teamTasks,
+    activeSpaceId, activeSpaceName, desktop, bots, threads, messages, bindings, harnessStatus, teamTasks,
     botEngineOptions, activeTarget, activeThread, activeBot, inspectedBot, inspectedBotId,
     inspectorMode, dialogMode, quotedMessage, searchQuery, phase, error,
     streamingDrafts: realtime.activeDrafts, dotByBotId: realtime.dotByBotId, dotByThreadId: realtime.dotByThreadId,
     setError, setSearchQuery, setInspectedBotId, setInspectorMode, setDialogMode,
     setQuotedMessage, toggleInspector, selectThread, selectBot, startDirectChat,
-    handleCreateBot, handleUpdateBot, handleUpsertBinding, handleCreateRoom,
+    handleCreateBot, handleUpdateBot, handleUpdateHarnessBinding, handleUpsertBinding, handleCreateRoom,
     handleSendMessage, handleStopSending, handleCreateTeamTask, handleApprovalResolved,
     gatewayModels, recentModelKeys, selectedModelKey, handleSelectModelKey,
     reasoningEffort: effortSync.effectiveEffort, supportedEffortLevels: effortSync.supportedLevels,
