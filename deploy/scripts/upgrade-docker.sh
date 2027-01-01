@@ -15,6 +15,7 @@ set -euo pipefail
 # ==============================================================================
 
 COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.yml}"
+COMPOSE_PROFILE="${COMPOSE_PROFILE:-}"
 APP_SERVICE="${APP_SERVICE:-fdbased}"
 DB_SERVICE="${DB_SERVICE:-postgres}"
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
@@ -35,13 +36,14 @@ Usage: $0 [options] <target-image-tag>
 
 Options:
   -f, --compose-file <path>   Docker Compose file (default: ${COMPOSE_FILE}, env: COMPOSE_FILE)
+  -p, --profile <name>        Docker Compose profile (env: COMPOSE_PROFILE; defaults to 'standalone' on profiled deploy/docker-compose.yml)
   -t, --timeout <seconds>     Healthz poll timeout in seconds (default: ${HEALTH_TIMEOUT_SEC})
   -b, --backup-dir <dir>      Backup output directory (default: ${BACKUP_DIR})
   -h, --help                  Show this help message
 
 Example:
   $0 v0.1.1
-  $0 --compose-file deploy/docker-compose.yml v0.1.1
+  $0 --compose-file deploy/docker-compose.yml --profile standalone v0.1.1
 EOF
 }
 
@@ -58,6 +60,19 @@ while [[ $# -gt 0 ]]; do
       ;;
     --compose-file=*)
       COMPOSE_FILE="${1#*=}"
+      shift
+      ;;
+    -p|--profile)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        err "Option '$1' requires a profile name argument."
+        usage
+        exit 2
+      fi
+      COMPOSE_PROFILE="$2"
+      shift 2
+      ;;
+    --profile=*)
+      COMPOSE_PROFILE="${1#*=}"
       shift
       ;;
     -t|--timeout)
@@ -133,9 +148,12 @@ load_dotenv_without_override() {
   local line="" key="" val=""
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
-    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
-    line="${line#export }"
-    if [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]]; then
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" =~ ^export[[:space:]]+(.+)$ ]]; then
+      line="${BASH_REMATCH[1]}"
+    fi
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]]; then
       key="${BASH_REMATCH[1]}"
       val="${BASH_REMATCH[2]}"
       # Strip matching surrounding single or double quotes.
@@ -155,13 +173,32 @@ if [[ -f ".env" ]]; then
   load_dotenv_without_override ".env"
 fi
 
+# Auto-select the matching Compose profile when upgrading a profiled topology
+# (e.g. deploy/docker-compose.yml), while leaving unprofiled files untouched.
+if [[ -z "$COMPOSE_PROFILE" ]]; then
+  if [[ "$APP_SERVICE" == "fdbased" ]] && grep -qE '^[[:space:]]*profiles:[[:space:]]*\["standalone"\]' "$COMPOSE_FILE"; then
+    COMPOSE_PROFILE="standalone"
+  elif [[ "$APP_SERVICE" == "fdbased-a" || "$APP_SERVICE" == "fdbased-b" ]] && grep -qE '^[[:space:]]*profiles:[[:space:]]*\["ha"\]' "$COMPOSE_FILE"; then
+    COMPOSE_PROFILE="ha"
+  fi
+fi
+
+COMPOSE_PROFILE_DISPLAY=""
+if [[ -n "$COMPOSE_PROFILE" ]]; then
+  COMPOSE_PROFILE_DISPLAY=" --profile ${COMPOSE_PROFILE}"
+fi
+
 FDBASE_PORT="${FDBASE_PORT:-8080}"
 POSTGRES_USER="${POSTGRES_USER:-fdbase}"
 POSTGRES_DB="${POSTGRES_DB:-fdbase}"
 HEALTH_URL="http://127.0.0.1:${FDBASE_PORT}/healthz"
 
 compose() {
-  docker compose -f "$COMPOSE_FILE" "$@"
+  if [[ -n "$COMPOSE_PROFILE" ]]; then
+    docker compose -f "$COMPOSE_FILE" --profile "$COMPOSE_PROFILE" "$@"
+  else
+    docker compose -f "$COMPOSE_FILE" "$@"
+  fi
 }
 
 wait_for_health() {
@@ -188,13 +225,13 @@ print_manual_rollback_steps() {
   err "Manual rollback instructions:"
   if [[ -n "$PREVIOUS_TAG" ]]; then
     err "  1. Restore previous container image:"
-    err "     FDBASE_IMAGE_REPO=${PREVIOUS_REPO} FDBASE_IMAGE_TAG=${PREVIOUS_TAG} docker compose -f ${COMPOSE_FILE} up -d --no-deps ${APP_SERVICE}"
+    err "     FDBASE_IMAGE_REPO=${PREVIOUS_REPO} FDBASE_IMAGE_TAG=${PREVIOUS_TAG} docker compose -f ${COMPOSE_FILE}${COMPOSE_PROFILE_DISPLAY} up -d --no-deps ${APP_SERVICE}"
   else
     err "  1. Stop the failed container:"
-    err "     docker compose -f ${COMPOSE_FILE} stop ${APP_SERVICE}"
+    err "     docker compose -f ${COMPOSE_FILE}${COMPOSE_PROFILE_DISPLAY} stop ${APP_SERVICE}"
   fi
   err "  2. (If database restore is required) Restore pre-upgrade snapshot:"
-  err "     gzip -dc ${BACKUP_FILE} | docker compose -f ${COMPOSE_FILE} exec -T ${DB_SERVICE} psql -U ${POSTGRES_USER} -d ${POSTGRES_DB}"
+  err "     gzip -dc ${BACKUP_FILE} | docker compose -f ${COMPOSE_FILE}${COMPOSE_PROFILE_DISPLAY} exec -T ${DB_SERVICE} psql -U ${POSTGRES_USER} -d ${POSTGRES_DB}"
   err "  3. Verify service health:"
   err "     ./deploy/scripts/smoke-deploy.sh http://127.0.0.1:${FDBASE_PORT}"
 }
@@ -292,5 +329,5 @@ fi
 log "Upgrade to tag '${TARGET_TAG}' completed successfully."
 log "Backup retained at: ${BACKUP_FILE}"
 if [[ -n "$PREVIOUS_TAG" ]]; then
-  log "Manual rollback command if needed: FDBASE_IMAGE_REPO=${PREVIOUS_REPO} FDBASE_IMAGE_TAG=${PREVIOUS_TAG} docker compose -f ${COMPOSE_FILE} up -d --no-deps ${APP_SERVICE}"
+  log "Manual rollback command if needed: FDBASE_IMAGE_REPO=${PREVIOUS_REPO} FDBASE_IMAGE_TAG=${PREVIOUS_TAG} docker compose -f ${COMPOSE_FILE}${COMPOSE_PROFILE_DISPLAY} up -d --no-deps ${APP_SERVICE}"
 fi
