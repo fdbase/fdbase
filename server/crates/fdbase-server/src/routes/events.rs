@@ -33,6 +33,8 @@ pub struct EventsStreamQuery {
     pub token: Option<String>,
     /// Optional last received event revision for deterministic replay/resume.
     pub since: Option<u64>,
+    /// Optional server boot ID from a previous `hello` frame to detect restarts.
+    pub boot_id: Option<String>,
     /// Optional space ID filter (requires at least `Viewer` access to the space).
     pub space_id: Option<SpaceId>,
 }
@@ -103,44 +105,16 @@ pub async fn events_stream(
     };
 
     let effective_since = query.since.or_else(|| parse_last_event_id(&headers));
+    let client_boot_id = parse_boot_id_param(query.boot_id.as_deref());
     let events_bus = services.core.events.clone();
-    let (pending, rx, last_sent_rev) = match events_bus.subscribe_since(effective_since) {
-        ReplayDecision::Replay {
-            missed,
-            rx,
-            current_rev,
-        } => {
-            let visible: VecDeque<SequencedEvent> = missed
-                .into_iter()
-                .filter(|ev| {
-                    event_visible_to_subscriber(
-                        &ev.event,
-                        principal.org_id,
-                        query.space_id,
-                        accessible_spaces.as_ref(),
-                    )
-                })
-                .collect();
-            (visible, rx, current_rev)
-        }
-        ReplayDecision::ResyncRequired {
-            requested_since,
-            oldest_available_rev,
-            current_rev,
-            rx,
-        } => {
-            let mut queue = VecDeque::with_capacity(1);
-            queue.push_back(SequencedEvent {
-                rev: current_rev,
-                event: SystemEvent::ResyncRequired {
-                    requested_since,
-                    oldest_available_rev,
-                    current_rev,
-                },
-            });
-            (queue, rx, current_rev)
-        }
-    };
+    let (pending, rx, last_sent_rev) = build_initial_queue(
+        &events_bus,
+        effective_since,
+        client_boot_id,
+        principal.org_id,
+        query.space_id,
+        accessible_spaces.as_ref(),
+    );
 
     let cancel = state.shutdown.child_token();
 
@@ -165,7 +139,7 @@ pub async fn events_stream(
                 return None;
             }
             if let Some(ev) = st.pending.pop_front() {
-                let sse = encode_sequenced_event(&ev);
+                let sse = encode_sequenced_event(&ev, st.events.boot_id());
                 return Some((Ok::<Event, Infallible>(sse), st));
             }
 
@@ -179,7 +153,7 @@ pub async fn events_stream(
                         rev: st.events.current_rev(),
                         event: SystemEvent::Heartbeat { timestamp: Utc::now() },
                     };
-                    let sse = encode_sequenced_event(&event);
+                    let sse = encode_sequenced_event(&event, st.events.boot_id());
                     return Some((Ok::<Event, Infallible>(sse), st));
                 }
                 recv_res = st.rx.recv() => {
@@ -195,7 +169,7 @@ pub async fn events_stream(
                                 st.space_filter,
                                 st.accessible_spaces.as_ref(),
                             ) {
-                                let sse = encode_sequenced_event(&sequenced);
+                                let sse = encode_sequenced_event(&sequenced, st.events.boot_id());
                                 return Some((Ok::<Event, Infallible>(sse), st));
                             }
                         }
@@ -212,7 +186,7 @@ pub async fn events_stream(
                                     current_rev,
                                 },
                             };
-                            let sse = encode_sequenced_event(&resync);
+                            let sse = encode_sequenced_event(&resync, st.events.boot_id());
                             return Some((Ok::<Event, Infallible>(sse), st));
                         }
                         Err(broadcast::error::RecvError::Closed) => {
@@ -236,6 +210,83 @@ fn parse_last_event_id(headers: &HeaderMap) -> Option<u64> {
         .get(LAST_EVENT_ID_HEADER)
         .and_then(|val| val.to_str().ok())
         .and_then(|raw| raw.trim().parse::<u64>().ok())
+}
+
+fn parse_boot_id_param(raw: Option<&str>) -> Option<uuid::Uuid> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(uuid::Uuid::parse_str(trimmed).unwrap_or_else(|_| uuid::Uuid::nil()))
+}
+
+fn build_initial_queue(
+    events_bus: &EventBus,
+    effective_since: Option<u64>,
+    client_boot_id: Option<uuid::Uuid>,
+    org_id: OrgId,
+    space_filter: Option<SpaceId>,
+    accessible_spaces: Option<&HashSet<SpaceId>>,
+) -> (
+    VecDeque<SequencedEvent>,
+    broadcast::Receiver<SequencedEvent>,
+    u64,
+) {
+    match events_bus.subscribe_since_with_boot(effective_since, client_boot_id) {
+        ReplayDecision::Replay {
+            boot_id,
+            missed,
+            rx,
+            oldest_available_rev,
+            current_rev,
+        } => {
+            let visible: Vec<SequencedEvent> = missed
+                .into_iter()
+                .filter(|ev| {
+                    event_visible_to_subscriber(&ev.event, org_id, space_filter, accessible_spaces)
+                })
+                .collect();
+            let mut queue = VecDeque::with_capacity(visible.len() + 1);
+            queue.push_back(SequencedEvent {
+                rev: current_rev,
+                event: SystemEvent::Hello {
+                    boot_id,
+                    current_rev,
+                    oldest_available_rev,
+                    catch_up_count: visible.len() as u64,
+                },
+            });
+            queue.extend(visible);
+            (queue, rx, current_rev)
+        }
+        ReplayDecision::ResyncRequired {
+            boot_id,
+            requested_since,
+            oldest_available_rev,
+            current_rev,
+            rx,
+        } => {
+            let mut queue = VecDeque::with_capacity(2);
+            queue.push_back(SequencedEvent {
+                rev: current_rev,
+                event: SystemEvent::Hello {
+                    boot_id,
+                    current_rev,
+                    oldest_available_rev,
+                    catch_up_count: 0,
+                },
+            });
+            queue.push_back(SequencedEvent {
+                rev: current_rev,
+                event: SystemEvent::ResyncRequired {
+                    requested_since,
+                    oldest_available_rev,
+                    current_rev,
+                },
+            });
+            (queue, rx, current_rev)
+        }
+    }
 }
 
 fn event_scope(event: &SystemEvent) -> (Option<OrgId>, Option<SpaceId>) {
@@ -282,7 +333,8 @@ fn event_scope(event: &SystemEvent) -> (Option<OrgId>, Option<SpaceId>) {
             space_id,
             ..
         } => (Some(*ev_org), *space_id),
-        SystemEvent::UpdateAvailable { .. }
+        SystemEvent::Hello { .. }
+        | SystemEvent::UpdateAvailable { .. }
         | SystemEvent::Heartbeat { .. }
         | SystemEvent::ResyncRequired { .. } => (None, None),
     }
@@ -318,14 +370,34 @@ fn event_visible_to_subscriber(
     true
 }
 
-fn encode_sequenced_event(event: &SequencedEvent) -> Event {
-    let payload = serde_json::to_string(event).unwrap_or_else(|_| {
+fn serialize_sequenced_event(event: &SequencedEvent, boot_id: uuid::Uuid) -> String {
+    if let SystemEvent::ResyncRequired {
+        requested_since,
+        oldest_available_rev,
+        current_rev,
+    } = &event.event
+    {
+        return serde_json::json!({
+            "rev": event.rev,
+            "type": "resync_required",
+            "boot_id": boot_id,
+            "requested_since": requested_since,
+            "oldest_available_rev": oldest_available_rev,
+            "current_rev": current_rev,
+        })
+        .to_string();
+    }
+    serde_json::to_string(event).unwrap_or_else(|_| {
         format!(
             r#"{{"rev":{},"type":"heartbeat","timestamp":"{}"}}"#,
             event.rev,
             Utc::now().to_rfc3339()
         )
-    });
+    })
+}
+
+fn encode_sequenced_event(event: &SequencedEvent, boot_id: uuid::Uuid) -> Event {
+    let payload = serialize_sequenced_event(event, boot_id);
     Event::default()
         .id(event.rev.to_string())
         .event("system")
@@ -355,102 +427,44 @@ mod tests {
 
     #[test]
     fn visibility_enforces_org_and_space_isolation() {
-        let org_a = OrgId::new();
-        let org_b = OrgId::new();
-        let space_1 = SpaceId::new();
-        let space_2 = SpaceId::new();
+        let (org_a, org_b) = (OrgId::new(), OrgId::new());
+        let (space_1, space_2) = (SpaceId::new(), SpaceId::new());
         let allowed: HashSet<SpaceId> = [space_1].into_iter().collect();
-
-        let removed_s1 = SystemEvent::Removed {
-            org_id: org_a,
-            space_id: Some(space_1),
-            resource_kind: "conversation".to_string(),
-            resource_id: "c1".to_string(),
+        let mk = |org_id, space_id, kind: &str| SystemEvent::Removed {
+            org_id,
+            space_id,
+            resource_kind: kind.to_string(),
+            resource_id: "id".to_string(),
         };
-        let removed_s2 = SystemEvent::Removed {
-            org_id: org_a,
-            space_id: Some(space_2),
-            resource_kind: "kb_document".to_string(),
-            resource_id: "d2".to_string(),
-        };
-        let removed_org_b = SystemEvent::Removed {
-            org_id: org_b,
-            space_id: Some(space_1),
-            resource_kind: "table".to_string(),
-            resource_id: "t1".to_string(),
-        };
-        let removed_org_wide = SystemEvent::Removed {
-            org_id: org_a,
-            space_id: None,
-            resource_kind: "org_item".to_string(),
-            resource_id: "o1".to_string(),
-        };
-
-        // Member with access only to space_1 sees space_1 & org-wide, never space_2 or org_b.
-        assert!(event_visible_to_subscriber(
-            &removed_s1,
-            org_a,
-            None,
-            Some(&allowed)
-        ));
-        assert!(!event_visible_to_subscriber(
-            &removed_s2,
-            org_a,
-            None,
-            Some(&allowed)
-        ));
-        assert!(!event_visible_to_subscriber(
-            &removed_org_b,
-            org_a,
-            None,
-            Some(&allowed)
-        ));
-        assert!(event_visible_to_subscriber(
-            &removed_org_wide,
-            org_a,
-            Some(space_1),
-            Some(&allowed)
-        ));
-
-        // Org admin (accessible_spaces = None) sees all org spaces unless space_filter narrows it.
-        assert!(event_visible_to_subscriber(&removed_s2, org_a, None, None));
-        assert!(!event_visible_to_subscriber(
-            &removed_s2,
-            org_a,
-            Some(space_1),
-            None
-        ));
-        assert!(!event_visible_to_subscriber(
-            &removed_org_b,
-            org_a,
-            None,
-            None
-        ));
-
-        // Global system events are always visible.
-        let update = SystemEvent::UpdateAvailable {
+        let (s1, s2, ob, ow) = (
+            mk(org_a, Some(space_1), "conversation"),
+            mk(org_a, Some(space_2), "kb_document"),
+            mk(org_b, Some(space_1), "table"),
+            mk(org_a, None, "org_item"),
+        );
+        let vis = |ev, f, a| event_visible_to_subscriber(ev, org_a, f, a);
+        assert!(vis(&s1, None, Some(&allowed)));
+        assert!(!vis(&s2, None, Some(&allowed)));
+        assert!(!vis(&ob, None, Some(&allowed)));
+        assert!(vis(&ow, Some(space_1), Some(&allowed)));
+        assert!(vis(&s2, None, None));
+        assert!(!vis(&s2, Some(space_1), None));
+        assert!(!vis(&ob, None, None));
+        let upd = SystemEvent::UpdateAvailable {
             version: "1.0.0".to_string(),
         };
-        assert!(event_visible_to_subscriber(
-            &update,
-            org_a,
-            Some(space_1),
-            Some(&allowed)
-        ));
+        assert!(vis(&upd, Some(space_1), Some(&allowed)));
     }
 
     #[test]
     fn bot_events_enforce_strict_org_and_space_rbac_isolation() {
         use fdbase_proto::dto::events::AttentionDot;
 
-        let org_a = OrgId::new();
-        let org_b = OrgId::new();
-        let space_1 = SpaceId::new();
-        let space_2 = SpaceId::new();
-        let thread_id = uuid::Uuid::new_v4();
-        let bot_id = uuid::Uuid::new_v4();
+        let (org_a, org_b) = (OrgId::new(), OrgId::new());
+        let (space_1, space_2) = (SpaceId::new(), SpaceId::new());
+        let (thread_id, bot_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let allowed: HashSet<SpaceId> = [space_1].into_iter().collect();
-
+        let only_s2: HashSet<SpaceId> = [space_2].into_iter().collect();
         let events = vec![
             SystemEvent::BotReplyDelta {
                 org_id: org_a,
@@ -497,7 +511,6 @@ mod tests {
 
         for ev in &events {
             assert_eq!(event_scope(ev), (Some(org_a), Some(space_1)));
-            // Authorized space member sees event.
             assert!(event_visible_to_subscriber(ev, org_a, None, Some(&allowed)));
             assert!(event_visible_to_subscriber(
                 ev,
@@ -505,23 +518,63 @@ mod tests {
                 Some(space_1),
                 Some(&allowed)
             ));
-            // Different space filter hides event.
             assert!(!event_visible_to_subscriber(
                 ev,
                 org_a,
                 Some(space_2),
                 Some(&allowed)
             ));
-            // Member without access to space_1 cannot see event.
-            let only_s2: HashSet<SpaceId> = [space_2].into_iter().collect();
             assert!(!event_visible_to_subscriber(
                 ev,
                 org_a,
                 None,
                 Some(&only_s2)
             ));
-            // Different org cannot see event even as org admin.
             assert!(!event_visible_to_subscriber(ev, org_b, None, None));
         }
+    }
+
+    #[test]
+    fn initial_queue_emits_hello_first_and_resync_on_boot_id_mismatch() {
+        let bus = EventBus::new();
+        let org = OrgId::new();
+        let ev = SystemEvent::UpdateAvailable {
+            version: "1.0.0".to_string(),
+        };
+        let _ = bus.publish(ev.clone());
+        let _ = bus.publish(ev);
+
+        let stale_boot = uuid::Uuid::new_v4();
+        let (queue, _rx, last_rev) =
+            build_initial_queue(&bus, Some(1), Some(stale_boot), org, None, None);
+        assert_eq!((last_rev, queue.len()), (2, 2));
+        assert!(matches!(
+            queue[0].event,
+            SystemEvent::Hello { boot_id, current_rev: 2, catch_up_count: 0, .. } if boot_id == bus.boot_id()
+        ));
+        assert!(matches!(
+            queue[1].event,
+            SystemEvent::ResyncRequired {
+                requested_since: 1,
+                current_rev: 2,
+                ..
+            }
+        ));
+        let raw = serialize_sequenced_event(&queue[1], bus.boot_id());
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid resync json");
+        assert_eq!(parsed["boot_id"], bus.boot_id().to_string());
+        assert_eq!(parsed["current_rev"], 2);
+
+        // Second reconnect with the new boot_id and current_rev emits Hello only (no resync).
+        let (q2, _rx2, last_rev2) =
+            build_initial_queue(&bus, Some(2), Some(bus.boot_id()), org, None, None);
+        assert_eq!((last_rev2, q2.len()), (2, 1));
+        assert!(matches!(
+            q2[0].event,
+            SystemEvent::Hello {
+                catch_up_count: 0,
+                ..
+            }
+        ));
     }
 }
