@@ -36,7 +36,7 @@ class InMemoryD1 implements D1DatabaseLike {
           }
           return null;
         }
-        if (q.startsWith("SELECT crash_id FROM crash_events WHERE crash_id = ?")) {
+        if (q.startsWith("SELECT crash_id, install_id, fingerprint, triggered_by FROM crash_events WHERE crash_id = ?") || q.startsWith("SELECT crash_id FROM crash_events WHERE crash_id = ?")) {
           const row = db.crashEvents.get(String(params[0]));
           return (row ?? null) as T | null;
         }
@@ -117,12 +117,11 @@ class InMemoryD1 implements D1DatabaseLike {
             created_at: params[12],
           });
         } else if (q.startsWith("UPDATE crash_events")) {
-          const ev = db.crashEvents.get(String(params[4]));
-          if (ev) {
+          const ev = db.crashEvents.get(String(params[3]));
+          if (ev && ev.install_id === params[4] && ev.fingerprint === params[5]) {
             if (params[0]) ev.user_note = params[0];
             if (params[1]) ev.contact = params[1];
             ev.triggered_by = params[2];
-            ev.payload_json = params[3];
           }
         } else if (q.startsWith("INSERT INTO feedback_tickets")) {
           db.feedbackTickets.set(String(params[0]), {
@@ -715,5 +714,131 @@ describe("fdbase-ingest-worker (ADR-0009)", () => {
     assert.equal(body.ok, true);
     assert.equal(body.to, "support@fdbase.com");
     assert.equal(body.messageId, "msg-4");
+  });
+
+  it("rejects unauthenticated/cross-install/tampered overwrites of an existing crash_id with 409", async () => {
+    const original = {
+      schema_version: 1,
+      crash_id: "crash-immutable-01",
+      install_id: "install-owner-01",
+      client: "web",
+      app_version: "1.0.0",
+      os: "macos",
+      arch: "arm64",
+      fatal: true,
+      source: "web_boundary",
+      error: {
+        type: "RangeError",
+        message: "original crash message",
+        frames: [{ file: "src/App.tsx", fn: "render", line: 42 }],
+      },
+      triggered_by: "auto_background",
+    };
+
+    const r1 = await worker.fetch(
+      new Request("https://ingest.fdbase.com/v1/crashes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.1" },
+        body: JSON.stringify(original),
+      }),
+      env,
+    );
+    assert.equal(r1.status, 201);
+
+    // Attacker with different install_id tries to overwrite crash_id -> 409 Conflict.
+    const attackerRes = await worker.fetch(
+      new Request("https://ingest.fdbase.com/v1/crashes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.2" },
+        body: JSON.stringify({
+          ...original,
+          install_id: "install-attacker-99",
+          user_note: "pwned",
+          triggered_by: "user_confirmed",
+        }),
+      }),
+      env,
+    );
+    assert.equal(attackerRes.status, 409);
+    assert.equal(db.crashEvents.get("crash-immutable-01")?.user_note, null);
+
+    // Tampered stack (different fingerprint) with same install_id -> 409 Conflict.
+    const tamperedRes = await worker.fetch(
+      new Request("https://ingest.fdbase.com/v1/crashes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.1" },
+        body: JSON.stringify({
+          ...original,
+          error: { type: "FakeError", message: "forged", frames: [] },
+          user_note: "tampered",
+          triggered_by: "user_confirmed",
+        }),
+      }),
+      env,
+    );
+    assert.equal(tamperedRes.status, 409);
+
+    // Legitimate owner confirms once -> 201, then subsequent overwrite -> 409 Conflict.
+    const confirmRes = await worker.fetch(
+      new Request("https://ingest.fdbase.com/v1/crashes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.1" },
+        body: JSON.stringify({ ...original, user_note: "legit note", triggered_by: "user_confirmed" }),
+      }),
+      env,
+    );
+    assert.equal(confirmRes.status, 201);
+    assert.equal(db.crashEvents.get("crash-immutable-01")?.user_note, "legit note");
+
+    const secondOverwrite = await worker.fetch(
+      new Request("https://ingest.fdbase.com/v1/crashes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.1" },
+        body: JSON.stringify({ ...original, user_note: "overwrite attempt", triggered_by: "user_confirmed" }),
+      }),
+      env,
+    );
+    assert.equal(secondOverwrite.status, 409);
+    assert.equal(db.crashEvents.get("crash-immutable-01")?.user_note, "legit note");
+  });
+
+  it("rejects oversized multipart feedback by Content-Length and streaming cap before formData()", async () => {
+    const tightEnv: Env = { ...env, MAX_FEEDBACK_ATTACHMENT_BYTES: "1024" };
+
+    // 1. Declared oversized Content-Length is rejected immediately with 413.
+    const clRes = await worker.fetch(
+      new Request("https://ingest.fdbase.com/v1/feedback", {
+        method: "POST",
+        headers: {
+          "Content-Type": "multipart/form-data; boundary=----test",
+          "Content-Length": String(50 * 1024 * 1024),
+          "CF-Connecting-IP": "7.7.7.1",
+        },
+        body: "------test--\r\n",
+      }),
+      tightEnv,
+    );
+    assert.equal(clRes.status, 413);
+
+    // 2. Streaming oversized body without Content-Length is aborted cleanly with 413.
+    const oversizedChunk = new Uint8Array(600 * 1024);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(oversizedChunk);
+        controller.close();
+      },
+    });
+    const streamReq = new Request("https://ingest.fdbase.com/v1/feedback", {
+      method: "POST",
+      headers: {
+        "Content-Type": "multipart/form-data; boundary=----test",
+        "CF-Connecting-IP": "7.7.7.2",
+      },
+      body: stream,
+      // @ts-expect-error Node fetch requires duplex for ReadableStream request bodies.
+      duplex: "half",
+    });
+    const streamRes = await worker.fetch(streamReq, tightEnv);
+    assert.equal(streamRes.status, 413);
   });
 });

@@ -193,7 +193,7 @@ runcmd:
   - |
     set -eu
     FDBASE_VERSION="1.0.0"
-    curl -fsSL "https://releases.fdbase.com/v${FDBASE_VERSION}/install.sh" | bash -s -- --version "${FDBASE_VERSION}" --bin-dir /usr/local/bin --no-service
+    curl -fsSL "https://fdbase.com/releases/v${FDBASE_VERSION}/install.sh" | bash -s -- --version "${FDBASE_VERSION}" --bin-dir /usr/local/bin --no-service
 
   # 5. Enable mDNS, PostgreSQL 17, updater socket, and fdbased
   - systemctl daemon-reload

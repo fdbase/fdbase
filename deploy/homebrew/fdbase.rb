@@ -5,9 +5,10 @@ class Fdbase < Formula
   desc "Self-hosted Rust AI workspace microkernel backed by PostgreSQL 17"
   homepage "https://fdbase.com"
   version "1.0.0"
-  license "Apache-2.0"
+  # FDBase Open Source License (Apache-2.0 with Additional Conditions; see LICENSE)
+  license :cannot_represent
 
-  base = "https://releases.fdbase.com/v#{version}/fdbase-v#{version}"
+  base = "https://fdbase.com/releases/v#{version}/fdbase-v#{version}"
 
   on_macos do
     on_arm do

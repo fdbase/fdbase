@@ -240,11 +240,48 @@ export function detectAllowedAttachment(
   return null;
 }
 
+async function readBoundedBytes(
+  request: Request,
+  maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const rawCl = request.headers.get("Content-Length");
+  if (rawCl !== null) {
+    const cl = Number(rawCl);
+    if (!Number.isFinite(cl) || cl < 0 || cl > maxBytes) return null;
+  }
+  if (!request.body) {
+    return new Uint8Array(new ArrayBuffer(0));
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
-  const cl = Number(request.headers.get("Content-Length") || "0");
-  if (Number.isFinite(cl) && cl > maxBytes) return null;
-  const buf = new Uint8Array(await request.arrayBuffer());
-  if (buf.byteLength > maxBytes) return null;
+  const buf = await readBoundedBytes(request, maxBytes);
+  if (buf === null) return null;
   return new TextDecoder().decode(buf);
 }
 
@@ -515,24 +552,38 @@ async function handlePostCrash(
   });
 
   const existingEvent = await env.INGEST_DB.prepare(
-    "SELECT crash_id FROM crash_events WHERE crash_id = ?",
+    "SELECT crash_id, install_id, fingerprint, triggered_by FROM crash_events WHERE crash_id = ?",
   )
     .bind(crashId)
-    .first<{ crash_id: string }>();
+    .first<{
+      crash_id: string;
+      install_id: string;
+      fingerprint: string;
+      triggered_by: string;
+    }>();
 
   let isNewGroup = false;
   let nextCount = 1;
 
   if (existingEvent) {
+    // Prevent unauthenticated overwrite of existing crash_id:
+    // only the originating install_id + matching stack fingerprint may attach a user_note once
+    // to an auto_background crash event; confirmed events are immutable.
+    if (
+      existingEvent.install_id !== installId ||
+      existingEvent.fingerprint !== fingerprint ||
+      existingEvent.triggered_by === "user_confirmed"
+    ) {
+      return jsonResponse({ error: "crash_id_conflict" }, 409);
+    }
     await env.INGEST_DB.prepare(
       `UPDATE crash_events
        SET user_note = COALESCE(NULLIF(?, ''), user_note),
            contact = COALESCE(NULLIF(?, ''), contact),
-           triggered_by = ?,
-           payload_json = ?
-       WHERE crash_id = ?`,
+           triggered_by = ?
+       WHERE crash_id = ? AND install_id = ? AND fingerprint = ?`,
     )
-      .bind(userNote, contact, triggeredBy, redactedPayload, crashId)
+      .bind(userNote, contact, triggeredBy, crashId, installId, fingerprint)
       .run();
   } else {
     const existingGroup = await env.INGEST_DB.prepare(
@@ -627,9 +678,20 @@ async function handlePostFeedback(
   const pendingUploads: Array<{ name: string; bytes: Uint8Array; mime: string }> = [];
 
   if (contentType.includes("multipart/form-data")) {
+    const rawContentType = request.headers.get("Content-Type") || "multipart/form-data";
+    const maxMultipartBytes = maxAttachBytes + MAX_FEEDBACK_JSON_BYTES + 256 * 1024;
+    const boundedBody = await readBoundedBytes(request, maxMultipartBytes);
+    if (boundedBody === null) {
+      return jsonResponse({ error: "payload_too_large" }, 413);
+    }
     let form: FormData;
     try {
-      form = await request.formData();
+      const boundedReq = new Request(request.url, {
+        method: request.method,
+        headers: { "Content-Type": rawContentType },
+        body: boundedBody,
+      });
+      form = await boundedReq.formData();
     } catch {
       return jsonResponse({ error: "invalid_multipart" }, 400);
     }

@@ -1,12 +1,12 @@
 # ==============================================================================
 # FDBase Rust — Production Docker Compose Topology (Standalone & 2-Node HA)
 # ==============================================================================
-# Standalone (default):
+# Standalone (single node on :8080):
 #   POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
 #   FDBASE_PUBLIC_URL="https://fdbase.example.com" \
-#   docker compose -f deploy/docker-compose.yml up -d
+#   docker compose -f deploy/docker-compose.yml --profile standalone up -d
 #
-# 2-Node High Availability behind Caddy sticky-cookie LB:
+# 2-Node High Availability behind Caddy sticky-cookie LB (no raw :8080 exposed):
 #   POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
 #   FDBASE_PUBLIC_URL="https://fdbase.example.com" \
 #   docker compose -f deploy/docker-compose.yml --profile ha up -d
@@ -97,6 +97,7 @@ services:
 
   fdbased:
     <<: *fdbased-common
+    profiles: ["standalone"]
     depends_on:
       postgres:
         condition: service_healthy

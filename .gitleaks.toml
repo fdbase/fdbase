@@ -66,10 +66,10 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "Environment templates and documentation example files"
+description = "Environment templates and synthetic redaction/hook test fixtures"
 paths = [
   '''^\.env\.(example|sample|template)$''',
   '''^docs/examples/.*$''',
-  '''^docs/.*\.md$''',
+  '''^docs/contracts/mobile/diagnostics-redaction-golden\.json$''',
   '''^tools/hooks/.*-test\.mjs$''',
 ]

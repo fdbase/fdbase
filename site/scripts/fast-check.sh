@@ -120,22 +120,19 @@ detect_changed_files() {
 }
 
 run_site_typecheck() {
-  pnpm run typecheck >/dev/null
+  pnpm run typecheck >/dev/null && node --test scripts/safeHref.test.mjs >/dev/null
 }
 
 run_worker_gate() {
-  ./node_modules/.bin/tsc -p worker/tsconfig.json --noEmit
-  node --test worker/seo.test.ts >/dev/null
+  ./node_modules/.bin/tsc -p worker/tsconfig.json --noEmit && node --test worker/seo.test.ts >/dev/null
 }
 
 run_releases_worker_gate() {
-  ./node_modules/.bin/tsc -p releases-worker/tsconfig.json --noEmit
-  (cd releases-worker && node --test test/worker.test.ts) >/dev/null
+  ./node_modules/.bin/tsc -p releases-worker/tsconfig.json --noEmit && (cd releases-worker && node --test test/worker.test.ts) >/dev/null
 }
 
 run_ingest_worker_gate() {
-  ./node_modules/.bin/tsc -p ingest-worker/tsconfig.json --noEmit
-  (cd ingest-worker && node --test test/worker.test.ts) >/dev/null
+  ./node_modules/.bin/tsc -p ingest-worker/tsconfig.json --noEmit && (cd ingest-worker && node --test test/worker.test.ts) >/dev/null
 }
 
 # Always run hygiene

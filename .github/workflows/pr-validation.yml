@@ -1,9 +1,9 @@
 name: PR Validation
 
-# Fast (~15s) zero-trust pull request guard. Runs default-branch scripts on
-# `pull_request_target` without checking out untrusted PR code.
+# Fast (~15s) pull request metadata & outside-files guard.
+# Uses read-only `pull_request` trigger (never `pull_request_target`).
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 concurrency:

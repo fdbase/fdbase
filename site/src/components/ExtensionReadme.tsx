@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
 import type { Locale } from "../content";
 import type { ExtensionDocAsset } from "../data/extensionDocs";
+import { isSafeHref } from "../lib/safeHref";
 
 type ExtensionDocsMap = Record<string, ExtensionDocAsset>;
 
@@ -29,11 +30,6 @@ type ReadmeBlock =
 interface ReadmeSection {
   heading: string;
   blocks: ReadmeBlock[];
-}
-
-function isSafeHref(rawHref: string): boolean {
-  const href = rawHref.trim();
-  return href.startsWith("https://") || href.startsWith("http://") || href.startsWith("/");
 }
 
 function renderInlineCodeOnly(text: string, keyPrefix: string): ReactNode[] {

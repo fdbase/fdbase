@@ -8,7 +8,7 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 
 ## 当前正式版本基线
 
-- **最新正式版本**：`v1.0.0+`（6 合 1 纯 Rust Apache-2.0 Monorepo：`server/`、`plugins/`、`apps/{web,NSH,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`）
+- **最新正式版本**：`v1.0.0+`（6 合 1 纯 Rust Monorepo，核心遵循 FDBase Open Source License，SDK 与 `plugins/` 遵循纯 Apache-2.0：`server/`、`plugins/`、`apps/{web,NSH,ios,android}/`、`site/`、`deploy/`、`docs/`、`tools/`）
 - **核心引擎**：单一纯 Rust `fdbase`（`fdbased`，Release 单二进制基线 `22.7 MiB` arm64，警戒红线 `<= 26 MiB`，零 SQLite / 零 `aws-lc-rs`）+ PostgreSQL 17（支持 `fdbase local` 免 Docker 便携运行与 `--features embed-web`）、15 个可开关 Core Plugins、去 SQLite 内置默认 Agent（`fdbase-agent-zeroclaw`）、`MemoryHub` 热冷分层记忆中枢、3 个零厂商纯 Rust 官方引擎 + 2 个外部参考插件（`ext-auth-browser`、`ext-channel-im-bridge`）与 OpenAPI 3.1（`docs/openapi.json`）
 - **文档治理**：全中文 L0–L4 五层上下文体系（总览见 [docs/README.md](README.md)，已定决策见 [docs/DECISIONS.md](DECISIONS.md)，完整路线见 [ROADMAP.md](../ROADMAP.md)）
 

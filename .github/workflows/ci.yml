@@ -60,11 +60,20 @@ jobs:
       - name: Tooling unit tests
         run: make test-tools
 
+      - name: Scripts unit tests
+        run: node --test scripts/*.test.mjs
+
       - name: Web typecheck
         run: pnpm --dir apps/web typecheck
 
       - name: Web lint
         run: pnpm --dir apps/web lint
+
+      - name: Web unit tests
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/web exec vitest run --dir src --exclude "**/*.test.ts" --exclude "**/*.test.mjs" --exclude "**/*.spec.ts"
+          node --test apps/web/src/components/artifactViewer.test.ts apps/web/src/lib/c13MicroUx.test.ts apps/web/src/views/chat/c4Interactions.test.mjs
 
       - name: Web build
         run: pnpm --dir apps/web build
@@ -154,3 +163,63 @@ jobs:
       - name: Plugins tests
         working-directory: plugins
         run: cargo test --workspace
+
+      - name: Plugins registry Python tests
+        run: python3 -m unittest discover -s plugins/registry/scripts -v
+
+  site-check-and-test:
+    name: Site Typecheck, Workers & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - name: Install site dependencies
+        run: pnpm --dir site install --frozen-lockfile
+
+      - name: Site fast-all (hygiene, typecheck & worker tests)
+        run: make -C site fast-all
+
+      - name: Site build
+        run: pnpm --dir site run build
+
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Gitleaks
+        run: |
+          set -euo pipefail
+          bin="${RUNNER_TEMP}/bin"
+          mkdir -p "${bin}"
+          cd "${RUNNER_TEMP}"
+          curl -fsSLO https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          sha256sum -c - <<'SUMS'
+          551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz
+          SUMS
+          tar -xzf gitleaks_8.30.1_linux_x64.tar.gz -C "${bin}" gitleaks
+          echo "${bin}" >> "${GITHUB_PATH}"
+
+      - name: Scan working tree with Gitleaks
+        run: |
+          set -euo pipefail
+          gitleaks dir --config .gitleaks.toml --redact --verbose .

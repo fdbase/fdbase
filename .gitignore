@@ -10,6 +10,12 @@ site/dist/
 site/.wrangler/
 .env
 .env.local
+.master.key
+release.secret
+*.key
+*.pem
+!plugins/registry/public.key
+!**/public.key
 .worktrees/
 .gemini-swarm/
 .gemini-task/

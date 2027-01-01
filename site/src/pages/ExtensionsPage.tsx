@@ -35,7 +35,7 @@ type SpeciesFilter = "all" | RegistrySpecies;
 const CONTAINER = "mx-auto w-full max-w-[1040px] px-5 sm:px-8";
 const REGISTRY_PR_URL = "https://github.com/fdbase/fdbase";
 const EXTENSION_STANDARD_URL =
-  "https://github.com/fdbase/fdbase/blob/main/docs/EXTENSION_STANDARD.md";
+  "https://github.com/fdbase/fdbase/blob/main/docs/adr/0002-unified-workspace-and-plugin-constitution.md";
 
 function handleInternalLinkClick(
   e: React.MouseEvent<HTMLAnchorElement>,

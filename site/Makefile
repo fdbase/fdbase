@@ -13,6 +13,7 @@ typecheck:
 	./node_modules/.bin/tsc -p ingest-worker/tsconfig.json --noEmit
 
 test:
+	node --test scripts/safeHref.test.mjs
 	node --test worker/seo.test.ts
 	(cd releases-worker && node --test test/worker.test.ts)
 	(cd ingest-worker && node --test test/worker.test.ts)

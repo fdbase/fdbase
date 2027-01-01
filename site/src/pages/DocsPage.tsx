@@ -135,14 +135,13 @@ const DOCS_COPY: Record<Locale, DocsCopy> = {
         steps: [
           {
             title: "克隆仓库并选择部署档位",
-            body: "复制 .env.example 后可设置 FDBASE_PROFILE（支持 base、fde、workspace 三档），默认启用 Apache-2.0 RustFS 对象存储。",
+            body: "复制 .env.example 后填入强随机 POSTGRES_PASSWORD 与 FDBASE_PUBLIC_URL，再使用 deploy/workspace/docker-compose.yml（或 deploy/personal/docker-compose.yml）一键启动。",
             codeBlock: {
               title: "shell · Docker Compose",
               code: `git clone https://github.com/fdbase/fdbase.git && cd fdbase
 cp .env.example .env
-# Choose profile: base | fde | workspace
-echo "FDBASE_PROFILE=workspace" >> .env
-docker compose up -d`,
+# Generate POSTGRES_PASSWORD and set FDBASE_PUBLIC_URL in .env
+docker compose -f deploy/workspace/docker-compose.yml up -d`,
             },
           },
           {
@@ -150,7 +149,7 @@ docker compose up -d`,
             body: "容器启动后确认 fdbased 处于健康状态，随后访问 http://localhost:8080/setup 创建首位管理员与默认工作空间。",
             codeBlock: {
               title: "shell · Health & First-Run Setup",
-              code: `docker compose ps
+              code: `docker compose -f deploy/workspace/docker-compose.yml ps
 curl -fsS http://localhost:8080/healthz
 # Open http://localhost:8080/setup in your browser`,
             },
@@ -230,9 +229,9 @@ fdbase fitout rollback ontology-trade-starter`,
         num: "04",
         duration: "2 min",
         navTitle: "连接桌面与移动端",
-        title: "配对桌面端与纯原生 Android / iOS 客户端",
+        title: "配对 NSH 原生桌面端与纯原生 iOS / Android 客户端",
         summary:
-          "桌面端采用极简 Electron（< 3,000 LOC）+ Rust edge/（9.10 MiB）；移动端为纯原生 Kotlin 2/Compose 与 Swift 6，启动时自动协商 /api/v1/capabilities 与 SPKI 证书固定。",
+          "桌面端采用原生 Rust GPUI 架构（NSH，进程内零 IPC 嵌入 edge-core 与便携 PG17）；移动端为纯原生 Swift 6（iOS）与 Kotlin 2（Android），启动时自动协商 /api/v1/capabilities 与 SPKI 证书固定。",
         steps: [
           {
             title: "确认服务器能力发现端点与 TLS SPKI 指纹",
@@ -295,39 +294,39 @@ fdbase pkg sign ./dist/my-ext-0.1.0.fdbpkg --key ./publisher-ed25519.key
       subtitle: "以下文档与代码仓库保持单一真源同步，适合架构评审与二次集成开发。",
       docs: [
         {
-          file: "docs/ARCHITECTURE.md",
-          href: `${GITHUB_DOCS_BASE}/docs/ARCHITECTURE.md`,
-          title: "系统总架构与模块边界",
-          detail: "分层架构、双 UID 隔离模型、零跨模块 SQL/FK 约束与部署拓扑。",
+          file: "docs/README.md",
+          href: `${GITHUB_DOCS_BASE}/docs/README.md`,
+          title: "系统文档总览与架构索引",
+          detail: "L0–L4 分层上下文路由、核心微核边界、部署拓扑与工程约束总纲。",
         },
         {
-          file: "docs/PLUGIN_ARCHITECTURE.md",
-          href: `${GITHUB_DOCS_BASE}/docs/PLUGIN_ARCHITECTURE.md`,
-          title: "插件运行时与四物种扩展架构",
-          detail: "插件生命周期、能力契约、出网白名单强制执行与 Wire v2 fdbase-plugin-sdk 接口。",
+          file: "docs/adr/0002-unified-workspace-and-plugin-constitution.md",
+          href: `${GITHUB_DOCS_BASE}/docs/adr/0002-unified-workspace-and-plugin-constitution.md`,
+          title: "插件宪法与统一扩展架构 (ADR-0002)",
+          detail: "5 能力槽 × 5 载体、G0–G3 自由度、出网白名单强制执行与 Wire v2 fdbase-plugin-sdk 接口。",
         },
         {
-          file: "docs/FITOUT_STANDARD.md",
-          href: `${GITHUB_DOCS_BASE}/docs/FITOUT_STANDARD.md`,
-          title: "Layer 4 精装交付标准 (.fdbpkg)",
-          detail: "确定性归档规范、RFC 7396 三层叠加与 L5 租户主权保护规则。",
+          file: "docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md",
+          href: `${GITHUB_DOCS_BASE}/docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md`,
+          title: "统一知识工作区与资源插件标准 (ADR-0005)",
+          detail: "声明式组合包、空间级插件开关与 L5 租户主权保护规则。",
         },
         {
-          file: "docs/FRONTEND_DESIGN_PRINCIPLES.md",
-          href: `${GITHUB_DOCS_BASE}/docs/FRONTEND_DESIGN_PRINCIPLES.md`,
-          title: "前端设计与 Tone UI 原则",
+          file: "docs/design/visual-language.md",
+          href: `${GITHUB_DOCS_BASE}/docs/design/visual-language.md`,
+          title: "前端设计与 Tone UI 视觉规范",
           detail: "高克制信息层级、可访问性基线、浅深双色与微动效标准。",
         },
         {
-          file: "docs/UPDATE_AND_RELEASE_ARCHITECTURE.md",
-          href: `${GITHUB_DOCS_BASE}/docs/UPDATE_AND_RELEASE_ARCHITECTURE.md`,
-          title: "签名发布控制面与原子升级",
-          detail: "双层 Ed25519 信任链、seq 防回滚、30s Kill-Switch 与离线升级协议。",
+          file: "docs/WORKFLOW_EVOLUTION.md",
+          href: `${GITHUB_DOCS_BASE}/docs/WORKFLOW_EVOLUTION.md`,
+          title: "工作流演进与发布门禁体系",
+          detail: "Worktree 隔离开发、阶段分轨 CI、签名发布与确定性验证闭环。",
         },
         {
-          file: "api/openapi.json",
-          href: `${GITHUB_DOCS_BASE}/api/openapi.json`,
-          title: "OpenAPI 机器可读契约",
+          file: "docs/openapi.json",
+          href: `${GITHUB_DOCS_BASE}/docs/openapi.json`,
+          title: "OpenAPI 3.1 机器可读契约",
           detail: "完整 REST / Capabilities 端点定义，适用于原生端与第三方集成。",
         },
       ],
@@ -366,15 +365,14 @@ fdbase pkg sign ./dist/my-ext-0.1.0.fdbpkg --key ./publisher-ed25519.key
           "Boot the stack with Docker Compose, pick a progressive FDBASE_PROFILE, and complete first-run setup at /setup.",
         steps: [
           {
-            title: "Clone and choose your deployment profile",
-            body: "Copy .env.example and set FDBASE_PROFILE to base, fde, or workspace. Apache-2.0 RustFS is configured out of the box for neutral S3 blob storage.",
+            title: "Clone and launch with Docker Compose",
+            body: "Copy .env.example, set a strong POSTGRES_PASSWORD and FDBASE_PUBLIC_URL, and start the stack with deploy/workspace/docker-compose.yml (or deploy/personal/docker-compose.yml).",
             codeBlock: {
               title: "shell · Docker Compose",
               code: `git clone https://github.com/fdbase/fdbase.git && cd fdbase
 cp .env.example .env
-# Choose profile: base | fde | workspace
-echo "FDBASE_PROFILE=workspace" >> .env
-docker compose up -d`,
+# Generate POSTGRES_PASSWORD and set FDBASE_PUBLIC_URL in .env
+docker compose -f deploy/workspace/docker-compose.yml up -d`,
             },
           },
           {
@@ -382,7 +380,7 @@ docker compose up -d`,
             body: "Verify the container is healthy, then open http://localhost:8080/setup to create your admin account and first workspace.",
             codeBlock: {
               title: "shell · Health & First-Run Setup",
-              code: `docker compose ps
+              code: `docker compose -f deploy/workspace/docker-compose.yml ps
 curl -fsS http://localhost:8080/healthz
 # Open http://localhost:8080/setup in your browser`,
             },
@@ -462,9 +460,9 @@ fdbase fitout rollback ontology-trade-starter`,
         num: "04",
         duration: "2 min",
         navTitle: "Desktop & Mobile",
-        title: "Pair Desktop and pure-native Android / iOS apps",
+        title: "Pair NSH Native Desktop and pure-native iOS / Android apps",
         summary:
-          "Connect the thin Electron (< 3,000 LOC) + Rust edge/ (9.10 MiB) desktop client and pure-native Kotlin 2 / Swift 6 mobile apps via /api/v1/capabilities and TLS SPKI pinning.",
+          "Connect the native Rust GPUI desktop app (NSH, embedding edge-core and portable PG17 in-process with zero IPC) and pure-native Swift 6 (iOS) / Kotlin 2 (Android) mobile apps via /api/v1/capabilities and TLS SPKI pinning.",
         steps: [
           {
             title: "Verify /api/v1/capabilities and compute SPKI pin",
@@ -528,39 +526,39 @@ fdbase pkg sign ./dist/my-ext-0.1.0.fdbpkg --key ./publisher-ed25519.key
         "Canonical architecture documents maintained directly inside github.com/fdbase/fdbase.",
       docs: [
         {
-          file: "docs/ARCHITECTURE.md",
-          href: `${GITHUB_DOCS_BASE}/docs/ARCHITECTURE.md`,
-          title: "System Architecture & Module Boundaries",
-          detail: "Layer isolation, Dual-UID security boundary, and zero cross-module SQL/FK rules.",
+          file: "docs/README.md",
+          href: `${GITHUB_DOCS_BASE}/docs/README.md`,
+          title: "Documentation Index & Architecture Map",
+          detail: "L0–L4 layered context routing, microkernel boundaries, and deployment topologies.",
         },
         {
-          file: "docs/PLUGIN_ARCHITECTURE.md",
-          href: `${GITHUB_DOCS_BASE}/docs/PLUGIN_ARCHITECTURE.md`,
-          title: "Plugin Runtime & Four-Species Model",
-          detail: "Plugin lifecycle, capability contracts, enforced egressDomains, and Wire v2 fdbase-plugin-sdk.",
+          file: "docs/adr/0002-unified-workspace-and-plugin-constitution.md",
+          href: `${GITHUB_DOCS_BASE}/docs/adr/0002-unified-workspace-and-plugin-constitution.md`,
+          title: "Plugin Constitution & Unified Runtime (ADR-0002)",
+          detail: "Five capability slots, G0–G3 tiers, enforced egressDomains, and Wire v2 fdbase-plugin-sdk.",
         },
         {
-          file: "docs/FITOUT_STANDARD.md",
-          href: `${GITHUB_DOCS_BASE}/docs/FITOUT_STANDARD.md`,
-          title: "Layer 4 Turnkey Fit-Out Standard",
-          detail: "Deterministic .fdbpkg archive layout, RFC 7396 merging, and L5 preservation.",
+          file: "docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md",
+          href: `${GITHUB_DOCS_BASE}/docs/adr/0005-unified-knowledge-workspace-and-resource-plugins.md`,
+          title: "Unified Knowledge Workspace & Resource Plugins (ADR-0005)",
+          detail: "Declarative presets, per-space plugin toggles, and L5 tenant overlay preservation.",
         },
         {
-          file: "docs/FRONTEND_DESIGN_PRINCIPLES.md",
-          href: `${GITHUB_DOCS_BASE}/docs/FRONTEND_DESIGN_PRINCIPLES.md`,
-          title: "Frontend Design & Tone UI Principles",
+          file: "docs/design/visual-language.md",
+          href: `${GITHUB_DOCS_BASE}/docs/design/visual-language.md`,
+          title: "Frontend Design & Tone UI Visual Language",
           detail: "Visual hierarchy, accessibility guardrails, light/dark parity, and motion tokens.",
         },
         {
-          file: "docs/UPDATE_AND_RELEASE_ARCHITECTURE.md",
-          href: `${GITHUB_DOCS_BASE}/docs/UPDATE_AND_RELEASE_ARCHITECTURE.md`,
-          title: "Signed Release Control Plane",
-          detail: "Dual-layer Ed25519 trust, seq anti-rollback, 30s Kill-Switch, and offline upgrades.",
+          file: "docs/WORKFLOW_EVOLUTION.md",
+          href: `${GITHUB_DOCS_BASE}/docs/WORKFLOW_EVOLUTION.md`,
+          title: "Workflow Evolution & Release Gates",
+          detail: "Isolated worktree workflow, staged CI verification, and signed release governance.",
         },
         {
-          file: "api/openapi.json",
-          href: `${GITHUB_DOCS_BASE}/api/openapi.json`,
-          title: "OpenAPI Specification",
+          file: "docs/openapi.json",
+          href: `${GITHUB_DOCS_BASE}/docs/openapi.json`,
+          title: "OpenAPI 3.1 Specification",
           detail: "Machine-readable REST and /api/v1/capabilities contract for clients and integrations.",
         },
       ],

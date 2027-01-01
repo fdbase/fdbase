@@ -72,7 +72,8 @@ const PERSONAL_COMMANDS: Record<PersonalMethod, string> = {
 fdbase local status`,
   compose: `git clone https://github.com/fdbase/fdbase.git && cd fdbase
 POSTGRES_PASSWORD="$(openssl rand -hex 32)" \\
-  docker compose -f deploy/compose/docker-compose.personal.yml up -d`,
+  FDBASE_PUBLIC_URL="http://127.0.0.1:8080" \\
+  docker compose -f deploy/personal/docker-compose.yml up -d`,
 };
 
 const PERSONAL_COMMANDS_EN: Record<PersonalMethod, string> = {
@@ -81,7 +82,8 @@ const PERSONAL_COMMANDS_EN: Record<PersonalMethod, string> = {
 fdbase local status`,
   compose: `git clone https://github.com/fdbase/fdbase.git && cd fdbase
 POSTGRES_PASSWORD="$(openssl rand -hex 32)" \\
-  docker compose -f deploy/compose/docker-compose.personal.yml up -d`,
+  FDBASE_PUBLIC_URL="http://127.0.0.1:8080" \\
+  docker compose -f deploy/personal/docker-compose.yml up -d`,
 };
 
 const PAGE_COPY = {
@@ -95,12 +97,12 @@ const PAGE_COPY = {
       summary: "单二进制 Rust 微核 + PostgreSQL 17 + 本地存储（免 RustFS，约 512MB 内存），内置 14 项核心插件，随时可零迁移原地升级团队版。",
       cliTitle: "命令行或 Compose 本机启动",
       cliTab: "fdbase local up",
-      composeTab: "docker-compose.personal.yml",
+      composeTab: "deploy/personal/docker-compose.yml",
       cliNote: "自动生成 0600 强随机密钥并仅监听 127.0.0.1，执行 fdbase local down 时完整保留全部数据卷。",
-      desktopCardTitle: "桌面端双轨引导（零内嵌数据库）",
-      desktopCardDetail: "安装轻量化桌面端（< 3,000 LOC），首屏直通三条开箱入口，无需手动配置环境：",
+      desktopCardTitle: "NSH 原生桌面端（开箱三轨直连）",
+      desktopCardDetail: "原生 Rust GPUI 桌面旗舰（进程内零 IPC 嵌入 edge-core 与便携 PG17），首屏直通三条开箱入口：",
       desktopEntries: [
-        "本机一键引导：自动检测 Docker / OrbStack / Podman 并拉起个人底座",
+        "本机即开即用：内置便携 PG17 零 Docker 拉起本地工作区，也支持接入 Docker / OrbStack",
         "局域网发现：自动配对自有 NAS、Mac mini 或私有 VPS 服务器",
         "个人云连接：随时切换已部署的个人云或团队实例",
       ],
@@ -141,14 +143,14 @@ const PAGE_COPY = {
         "Single Rust microkernel binary + PostgreSQL 17 + local storage (~512 MB RAM, 14 built-in Core Plugins). Upgrade to Enterprise in place anytime.",
       cliTitle: "Local CLI or Personal Compose",
       cliTab: "fdbase local up",
-      composeTab: "docker-compose.personal.yml",
+      composeTab: "deploy/personal/docker-compose.yml",
       cliNote:
         "Auto-generates 0600 random secrets bound to 127.0.0.1 by default; running fdbase local down preserves all data volumes.",
-      desktopCardTitle: "Desktop Dual-Track Onboarding (Zero Embedded DB)",
+      desktopCardTitle: "NSH Native Desktop (Three-Track Onboarding)",
       desktopCardDetail:
-        "Install the thin Desktop client (< 3,000 LOC) with three clean onboarding paths built into the welcome screen:",
+        "Native Rust GPUI desktop client (in-process zero-IPC edge-core + portable PG17) with three onboarding paths on launch:",
       desktopEntries: [
-        "Local bootstrap: detects Docker / OrbStack / Podman and pairs with 127.0.0.1",
+        "Instant local workspace: starts with built-in portable PG17 (zero Docker required) or pairs with local Docker/OrbStack",
         "LAN discovery: auto-discovers your home NAS, Mac mini, or private VPS",
         "Direct server switch: switch seamlessly between Personal and Team servers",
       ],
