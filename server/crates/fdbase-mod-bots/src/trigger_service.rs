@@ -1,5 +1,6 @@
 //! Service methods for `core.bots` autonomous duty triggers (CRUD, Run-Now, Event Dispatch,
-//! and Cron Polling).
+//! and Cron Polling) with IANA timezone/DST scheduling, quiet `(pass)` handling, side-effect-aware
+//! tiered retries, `setup_wait`, and nonce-fenced `progress_note` injection.
 
 use chrono::{DateTime, Utc};
 use fdbase_proto::dto::bots::{
@@ -12,12 +13,18 @@ use uuid::Uuid;
 
 use crate::domain::{
     MAX_NAME_CHARS, MAX_TRIGGER_CONTEXT_CHARS, MAX_TRIGGER_PROMPT_CHARS, TRIGGER_STATUS_FAILED,
-    TRIGGER_STATUS_RUNNING, TRIGGER_STATUS_SUCCEEDED, compute_next_cron_run, render_trigger_prompt,
-    validate_cron_expr, validate_event_type, validate_non_empty_text, validate_optional_text,
-    validate_trigger_kind, validate_trigger_source,
+    TRIGGER_STATUS_RUNNING, TRIGGER_STATUS_SUCCEEDED, render_trigger_prompt, validate_cron_expr,
+    validate_event_type, validate_non_empty_text, validate_optional_text, validate_trigger_kind,
+    validate_trigger_source,
 };
 use crate::service::BotsService;
 use crate::trigger_domain::validate_sop_graph_json;
+use crate::trigger_reliability::{
+    TRIGGER_STATUS_PASSED, TRIGGER_STATUS_SETUP_WAIT, TriggerFailureRecovery,
+    compute_next_cron_run_in_tz, detect_acted_from_messages, is_quiet_pass_reply,
+    plan_trigger_failure_recovery, validate_progress_note, validate_time_zone,
+    wrap_progress_note_with_nonce,
+};
 use crate::trigger_repo::{
     FinishTriggerRunParams, InsertTriggerParams, InsertTriggerRunParams, UpdateTriggerParams,
     UpdateTriggerRunStateParams,
@@ -53,7 +60,6 @@ impl BotsService {
         bot_id: Uuid,
         req: CreateBotTriggerRequest,
     ) -> Result<BotTriggerDto, AppError> {
-        // Verify bot belongs to this org and space.
         let _ = self
             .repo()
             .get_bot(principal.org_id, space_id, bot_id)
@@ -69,6 +75,12 @@ impl BotsService {
         if let Some(ref sop) = req.sop_graph_json {
             validate_sop_graph_json(sop, None)?;
         }
+        let time_zone = validate_time_zone(req.time_zone.as_deref())?;
+        let quiet_pass_enabled = req.quiet_pass_enabled.unwrap_or(true);
+        let progress_note = match req.progress_note.as_deref() {
+            Some(note) => validate_progress_note(note)?,
+            None => String::new(),
+        };
         let enabled = req.enabled.unwrap_or(true);
         let require_hitl = req.require_hitl.unwrap_or(true);
 
@@ -83,6 +95,7 @@ impl BotsService {
             &kind,
             req.cron_expr.as_deref(),
             req.event_type.as_deref(),
+            &time_zone,
             enabled,
             Utc::now(),
         )?;
@@ -101,6 +114,9 @@ impl BotsService {
                 sop_graph_json: req.sop_graph_json,
                 enabled,
                 require_hitl,
+                time_zone,
+                quiet_pass_enabled,
+                progress_note,
                 next_run_at: schedule.next_run_at,
                 created_by: principal.user_id,
             })
@@ -145,6 +161,17 @@ impl BotsService {
             }
             None => existing.sop_graph_json,
         };
+        let time_zone = match req.time_zone.as_deref() {
+            Some(tz) => validate_time_zone(Some(tz))?,
+            None => validate_time_zone(Some(&existing.time_zone))?,
+        };
+        let quiet_pass_enabled = req
+            .quiet_pass_enabled
+            .unwrap_or(existing.quiet_pass_enabled);
+        let progress_note = match req.progress_note.as_deref() {
+            Some(note) => validate_progress_note(note)?,
+            None => existing.progress_note,
+        };
         let enabled = req.enabled.unwrap_or(existing.enabled);
         let require_hitl = req.require_hitl.unwrap_or(existing.require_hitl);
 
@@ -155,6 +182,7 @@ impl BotsService {
             &existing.kind,
             raw_cron.as_deref(),
             raw_event.as_deref(),
+            &time_zone,
             enabled,
             Utc::now(),
         )?;
@@ -172,6 +200,9 @@ impl BotsService {
                 sop_graph_json,
                 enabled,
                 require_hitl,
+                time_zone,
+                quiet_pass_enabled,
+                progress_note,
                 next_run_at: schedule.next_run_at,
             })
             .await
@@ -209,8 +240,9 @@ impl BotsService {
             .await
     }
 
-    /// Immediately executes a bot trigger, posting the rendered prompt into its bound (or
-    /// auto-created) duty thread, persisting the run record, and updating trigger status/schedule.
+    /// Immediately executes a bot trigger, posting the rendered prompt (with nonce-fenced
+    /// user-side `progress_note` if present) into its bound duty thread, persisting the run
+    /// record, and applying quiet `(pass)` or `acted`-aware retry/setup_wait recovery.
     pub async fn run_trigger_now(
         &self,
         principal: &Principal,
@@ -236,7 +268,6 @@ impl BotsService {
             MAX_TRIGGER_CONTEXT_CHARS,
         )?;
 
-        // Ensure the trigger has a valid duty thread in this space.
         let thread_id = self
             .resolve_or_create_duty_thread(
                 principal,
@@ -247,7 +278,6 @@ impl BotsService {
             )
             .await?;
 
-        // Mark trigger running & create run record.
         let _ = self
             .repo()
             .update_trigger_run_state(UpdateTriggerRunStateParams {
@@ -258,6 +288,9 @@ impl BotsService {
                 last_run_at: trigger.last_run_at,
                 next_run_at: trigger.next_run_at,
                 last_status: TRIGGER_STATUS_RUNNING,
+                setup_wait_reason: trigger.setup_wait_reason.as_deref(),
+                retry_attempt: trigger.retry_attempt,
+                retry_not_before: trigger.retry_not_before,
             })
             .await?;
 
@@ -273,12 +306,17 @@ impl BotsService {
             })
             .await?;
 
-        let rendered_prompt = render_trigger_prompt(
+        let mut rendered_prompt = render_trigger_prompt(
             &bot.slug,
             &trigger.name,
             &trigger.prompt_template,
             input_context.as_deref(),
         );
+        if !trigger.progress_note.trim().is_empty() {
+            let nonce = run_record.id.simple().to_string();
+            let fenced_note = wrap_progress_note_with_nonce(&trigger.progress_note, &nonce);
+            rendered_prompt = format!("{fenced_note}\n\n{rendered_prompt}");
+        }
 
         let now_after = Utc::now();
         let next_run_at = compute_updated_next_run(&trigger, now_after)?;
@@ -305,15 +343,27 @@ impl BotsService {
                     posted_messages.push(summary_msg);
                 }
 
+                let acted = detect_acted_from_messages(&posted_messages);
                 let output_msg = posted_messages
                     .iter()
                     .rev()
                     .find(|m| m.sender_type == "bot");
                 let output_message_id = output_msg.map(|m| m.id);
-                let summary = output_msg.map_or_else(
-                    || format!("Trigger '{}' executed", trigger.name),
-                    |m| truncate_summary(&m.content, 400),
-                );
+                let is_pass = trigger.quiet_pass_enabled
+                    && output_msg.is_some_and(|m| is_quiet_pass_reply(&m.content));
+
+                let (run_status, summary) = if is_pass {
+                    (
+                        TRIGGER_STATUS_PASSED,
+                        format!("值班巡检 · {}（无异常静默跳过）", trigger.name),
+                    )
+                } else {
+                    let s = output_msg.map_or_else(
+                        || format!("Trigger '{}' executed", trigger.name),
+                        |m| truncate_summary(&m.content, 400),
+                    );
+                    (TRIGGER_STATUS_SUCCEEDED, s)
+                };
 
                 let finished_run = self
                     .repo()
@@ -321,10 +371,11 @@ impl BotsService {
                         org_id: principal.org_id,
                         space_id,
                         run_id: run_record.id,
-                        status: TRIGGER_STATUS_SUCCEEDED,
+                        status: run_status,
                         summary: &summary,
                         output_message_id,
                         error_message: None,
+                        acted,
                     })
                     .await?;
 
@@ -337,7 +388,10 @@ impl BotsService {
                         thread_id: Some(thread_id),
                         last_run_at: Some(now_after),
                         next_run_at,
-                        last_status: TRIGGER_STATUS_SUCCEEDED,
+                        last_status: run_status,
+                        setup_wait_reason: None,
+                        retry_attempt: 0,
+                        retry_not_before: None,
                     })
                     .await?;
 
@@ -349,16 +403,58 @@ impl BotsService {
             }
             Err(err) => {
                 let err_text = err.to_string();
+                let acted = false;
+                let recovery = plan_trigger_failure_recovery(
+                    acted,
+                    trigger.retry_attempt,
+                    &err_text,
+                    now_after,
+                );
+                let (run_status, trigger_status, wait_reason, next_attempt, retry_at, next_sched) =
+                    match recovery {
+                        TriggerFailureRecovery::SetupWait {
+                            reason,
+                            next_probe_at,
+                        } => (
+                            TRIGGER_STATUS_SETUP_WAIT,
+                            TRIGGER_STATUS_SETUP_WAIT,
+                            Some(reason),
+                            0,
+                            None,
+                            Some(next_probe_at),
+                        ),
+                        TriggerFailureRecovery::AutoRetry {
+                            next_attempt,
+                            retry_not_before,
+                        } => (
+                            TRIGGER_STATUS_FAILED,
+                            TRIGGER_STATUS_FAILED,
+                            None,
+                            next_attempt,
+                            Some(retry_not_before),
+                            next_run_at,
+                        ),
+                        TriggerFailureRecovery::ManualRetryRequired => (
+                            TRIGGER_STATUS_FAILED,
+                            TRIGGER_STATUS_FAILED,
+                            None,
+                            trigger.retry_attempt,
+                            None,
+                            next_run_at,
+                        ),
+                    };
+
                 let _ = self
                     .repo()
                     .finish_trigger_run(FinishTriggerRunParams {
                         org_id: principal.org_id,
                         space_id,
                         run_id: run_record.id,
-                        status: TRIGGER_STATUS_FAILED,
+                        status: run_status,
                         summary: "",
                         output_message_id: None,
                         error_message: Some(&err_text),
+                        acted,
                     })
                     .await;
                 let _ = self
@@ -369,8 +465,11 @@ impl BotsService {
                         trigger_id: trigger.id,
                         thread_id: Some(thread_id),
                         last_run_at: Some(now_after),
-                        next_run_at,
-                        last_status: TRIGGER_STATUS_FAILED,
+                        next_run_at: next_sched,
+                        last_status: trigger_status,
+                        setup_wait_reason: wait_reason.as_deref(),
+                        retry_attempt: next_attempt,
+                        retry_not_before: retry_at,
                     })
                     .await;
                 Err(err)
@@ -379,7 +478,6 @@ impl BotsService {
     }
 
     /// Dispatches all enabled event triggers in `space_id` matching `event_type`.
-    /// Individual trigger failures are isolated and logged via `tracing::warn!`.
     pub async fn dispatch_event_triggers(
         &self,
         principal: &Principal,
@@ -422,7 +520,7 @@ impl BotsService {
         Ok(results)
     }
 
-    /// Polls and executes all enabled cron triggers whose `next_run_at <= now`.
+    /// Polls and executes all enabled due cron or auto-retry triggers at `now`.
     pub async fn poll_due_cron_triggers(
         &self,
         now: DateTime<Utc>,
@@ -431,8 +529,8 @@ impl BotsService {
             .await
     }
 
-    /// Polls and executes all enabled cron triggers whose `next_run_at <= now`, skipping any
-    /// trigger whose `(org_id, space_id)` does not satisfy `is_space_enabled`.
+    /// Polls and executes all enabled due cron or auto-retry triggers whose `(org_id, space_id)`
+    /// satisfies `is_space_enabled`.
     pub async fn poll_due_cron_triggers_filtered<F, Fut>(
         &self,
         now: DateTime<Utc>,
@@ -531,6 +629,7 @@ fn resolve_trigger_schedule_fields(
     kind: &str,
     cron_expr: Option<&str>,
     event_type: Option<&str>,
+    time_zone: &str,
     enabled: bool,
     now: DateTime<Utc>,
 ) -> Result<ResolvedTriggerSchedule, AppError> {
@@ -544,7 +643,7 @@ fn resolve_trigger_schedule_fields(
                 })?;
             let normalized = validate_cron_expr(raw)?;
             let next_run_at = if enabled {
-                Some(compute_next_cron_run(&normalized, now)?)
+                Some(compute_next_cron_run_in_tz(&normalized, time_zone, now)?)
             } else {
                 None
             };
@@ -587,7 +686,8 @@ fn compute_updated_next_run(
         && trigger.enabled
         && let Some(expr) = trigger.cron_expr.as_deref()
     {
-        return Ok(Some(compute_next_cron_run(expr, now)?));
+        let tz = validate_time_zone(Some(&trigger.time_zone))?;
+        return Ok(Some(compute_next_cron_run_in_tz(expr, &tz, now)?));
     }
     Ok(None)
 }
@@ -615,38 +715,53 @@ mod tests {
             .single()
             .unwrap_or_else(Utc::now);
 
-        // Cron enabled -> computes next_run_at
-        let s1 = resolve_trigger_schedule_fields("cron", Some("*/10 * * * *"), None, true, now)?;
+        let s1 = resolve_trigger_schedule_fields(
+            "cron",
+            Some("*/10 * * * *"),
+            None,
+            "Asia/Shanghai",
+            true,
+            now,
+        )?;
         assert_eq!(s1.cron_expr.as_deref(), Some("*/10 * * * *"));
         assert!(s1.event_type.is_none());
         assert!(s1.next_run_at.is_some());
 
-        // Cron disabled -> next_run_at is None
-        let s_dis =
-            resolve_trigger_schedule_fields("cron", Some("*/10 * * * *"), None, false, now)?;
+        let s_dis = resolve_trigger_schedule_fields(
+            "cron",
+            Some("*/10 * * * *"),
+            None,
+            "UTC",
+            false,
+            now,
+        )?;
         assert!(s_dis.next_run_at.is_none());
 
-        // Cron missing expression -> error
-        assert!(resolve_trigger_schedule_fields("cron", None, None, true, now).is_err());
+        assert!(resolve_trigger_schedule_fields("cron", None, None, "UTC", true, now).is_err());
 
-        // Event valid -> normalized event_type
-        let s2 =
-            resolve_trigger_schedule_fields("event", None, Some(" FILE.INGESTED "), true, now)?;
+        let s2 = resolve_trigger_schedule_fields(
+            "event",
+            None,
+            Some(" FILE.INGESTED "),
+            "UTC",
+            true,
+            now,
+        )?;
         assert!(s2.cron_expr.is_none());
         assert_eq!(s2.event_type.as_deref(), Some("file.ingested"));
         assert!(s2.next_run_at.is_none());
 
-        // Event missing or invalid -> error
-        assert!(resolve_trigger_schedule_fields("event", None, None, true, now).is_err());
+        assert!(resolve_trigger_schedule_fields("event", None, None, "UTC", true, now).is_err());
         assert!(
-            resolve_trigger_schedule_fields("event", None, Some("bad.event"), true, now).is_err()
+            resolve_trigger_schedule_fields("event", None, Some("bad.event"), "UTC", true, now)
+                .is_err()
         );
 
-        // Manual -> clears cron & event
         let s3 = resolve_trigger_schedule_fields(
             "manual",
             Some("* * * * *"),
             Some("file.ingested"),
+            "UTC",
             true,
             now,
         )?;
@@ -654,9 +769,7 @@ mod tests {
         assert!(s3.event_type.is_none());
         assert!(s3.next_run_at.is_none());
 
-        // Invalid kind -> error
-        assert!(resolve_trigger_schedule_fields("invalid", None, None, true, now).is_err());
-
+        assert!(resolve_trigger_schedule_fields("invalid", None, None, "UTC", true, now).is_err());
         Ok(())
     }
 
