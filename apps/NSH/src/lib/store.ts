@@ -4,7 +4,7 @@
  * - Persists non-secret UI preferences (`route`, `space`, `appearance`, `sidebar`) via NSH `Storage`.
  * - Subscribes to both zero-IPC `fdbase-native` EdgeEvents and `/api/v1/events/stream` SSE.
  */
-import { batch, computed, setColorScheme, signal, Storage } from "nsh";
+import { batch, setColorScheme, signal, Storage } from "nsh";
 import type {
   ExtensionSlotActionEvent,
   ExtensionSlotContribution,
@@ -13,45 +13,37 @@ import type {
 import { apiClient, configureApiClient } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
 import { nativeBridge } from "./native";
-import {
-  applyProfileOverride,
-  hasCustomProfileOverride,
-  loadUserProfileOverrides,
-  profileOverrideKey,
-  resetUserProfileOverride,
-  saveUserProfileOverride,
-  userProfileOverrides,
-} from "./profile";
+import { loadUserProfileOverrides } from "./profile";
 import { resolveResourceDeepLink } from "./resourceDeepLink";
 import { applyTypographyTheme, sanitizeTypographyPrefs } from "./typography";
 import type {
-  BootState,
-  BotActivityEvent,
-  BotAttentionDot,
-  BotReplyDeltaEvent,
-  BotStreamEvent,
-  BotThinkingDeltaEvent,
-  BotToolStepEvent,
   DesktopPrefs,
   EdgeEventEnvelope,
-  LocalServerStatus,
-  LocalUserProfileOverride,
-  NotificationDot,
-  NotificationItem,
-  ServerProfile,
   SpaceItem,
-  SystemEvent,
   UnifiedExtensionEntry,
-  UserProfile,
   WorkbenchRoute,
 } from "./types";
+import {
+  activeServer,
+  activeServerId,
+  activeSpaceId,
+  authToken,
+  bootError,
+  bootState,
+  currentUser,
+  localServerStatus,
+  markServerTokenCleared,
+  servers,
+  spaces,
+  updateLocalServerOrigin,
+} from "./store/authServer";
+import { dispatchBotStreamEvent, parseBotSystemEvent } from "./store/botEvents";
 import {
   clearReconnectBannerTimer,
   sseConnectionState,
   updateConnectionState,
 } from "./store/connection";
 import {
-  activeRoute,
   bumpNavigationGeneration,
   cleanupNavigationTimers,
   commandPaletteOpen,
@@ -69,11 +61,15 @@ import {
   toggleInspector,
   triggerDataRefresh,
   VALID_ROUTES,
-  windowActive,
-  windowFocused,
-  windowMinimized,
-  windowMode,
 } from "./store/navigation";
+import {
+  clearApprovalNotification,
+  emitOsNotificationRequest,
+  notifications,
+  pushNotification,
+  recordConversationActivity,
+  syncPendingApprovals,
+} from "./store/notification";
 import {
   activeRecording,
   activeThemePreset,
@@ -95,11 +91,29 @@ import {
   PREF_THEME_PRESET,
   PREF_TYPOGRAPHY,
   PREF_WINDOW_BOUNDS,
-  type ConversationActivityInput,
-  type OsNotificationRequest,
   type WindowBoundsRect,
 } from "./store/types";
 
+export {
+  activeServer,
+  activeServerId,
+  activeSpace,
+  activeSpaceId,
+  authToken,
+  backendConnected,
+  bootError,
+  bootState,
+  currentUser,
+  hasCustomCurrentProfile,
+  isSpacePluginEnabled,
+  localServerStatus,
+  resetCurrentUserProfile,
+  servers,
+  spaces,
+  syncSpacePluginEnabled,
+  updateCurrentUserProfile,
+} from "./store/authServer";
+export * from "./store/botEvents";
 export {
   connectionState,
   showReconnectBanner,
@@ -159,6 +173,7 @@ export {
   windowWidth,
   zenMode,
 } from "./store/navigation";
+export * from "./store/notification";
 export * from "./store/theme";
 export {
   dismissToast,
@@ -181,30 +196,6 @@ export {
   type StoreThemeSlug,
   type WindowBoundsRect,
 } from "./store/types";
-
-const DEFAULT_LOCAL_SERVER_NAMES = new Set(["", "我的本机", "Local Machine", "This Mac"]);
-const DEFAULT_PERSONAL_SPACE_NAMES = new Set(["", "个人空间", "Personal Space"]);
-
-function localizeServer(s: ServerProfile): ServerProfile {
-  if (s.id === "local" && DEFAULT_LOCAL_SERVER_NAMES.has(s.name)) {
-    return { ...s, name: t("common.localMachine") };
-  }
-  return s;
-}
-
-function localizeSpace(sp: SpaceItem): SpaceItem {
-  if (sp.id === "default" && DEFAULT_PERSONAL_SPACE_NAMES.has(sp.name)) {
-    return { ...sp, name: t("common.personalSpace") };
-  }
-  return sp;
-}
-
-function localizeUser(u: UserProfile): UserProfile {
-  if (u.id === "local-owner" && DEFAULT_LOCAL_SERVER_NAMES.has(u.name)) {
-    return { ...u, name: t("common.localMachine") };
-  }
-  return u;
-}
 
 /* ── Extension Slot Contributions ─────────────────────────────────────── */
 
@@ -338,102 +329,7 @@ export function handleExtensionSlotAction(event: ExtensionSlotActionEvent): void
   }
 }
 
-/* ── Boot, Servers, Auth & Workspace Signals ──────────────────────────── */
-
-export const bootState = signal<BootState>("ready");
-export const bootError = signal<string | null>(null);
-export const localServerStatus = signal<LocalServerStatus>({
-  phase: "stopped",
-  url: null,
-  dataDir: "",
-  pgBinDir: null,
-  bundledAvailable: false,
-  error: null,
-});
-
-const rawServers = signal<ServerProfile[]>([
-  {
-    id: "local",
-    name: "",
-    origin: "http://127.0.0.1:8787",
-    isLocal: true,
-    hasToken: true,
-    allowLocalCli: true,
-    allowLocalLlm: true,
-    allowComputeNode: true,
-  },
-]);
-const localizedServers = computed<ServerProfile[]>(() => rawServers().map(localizeServer));
-export const servers = Object.assign(() => localizedServers(), {
-  set: (next: ServerProfile[]) => rawServers.set(next),
-  update: (fn: (prev: ServerProfile[]) => ServerProfile[]) =>
-    rawServers.update((prev) => fn(prev.map(localizeServer))),
-});
-
-export const activeServerId = signal<string>("local");
-export const activeServer = computed<ServerProfile | null>(
-  () => servers().find((s) => s.id === activeServerId()) ?? servers()[0] ?? null,
-);
-export const authToken = signal<string | null>(null);
-export const backendConnected = computed<boolean>(() => Boolean(authToken()));
-
-const rawCurrentUser = signal<UserProfile>({
-  id: "local-owner",
-  email: "local@fdbase.local",
-  name: "",
-});
-const localizedCurrentUser = computed<UserProfile>(() => {
-  const base = localizeUser(rawCurrentUser());
-  const override = userProfileOverrides()[profileOverrideKey(activeServerId(), base.id)];
-  return applyProfileOverride(base, override);
-});
-export const currentUser = Object.assign(() => localizedCurrentUser(), {
-  set: (next: UserProfile) => rawCurrentUser.set(next),
-  update: (fn: (prev: UserProfile) => UserProfile) =>
-    rawCurrentUser.update((prev) => fn(localizeUser(prev))),
-});
-
-export const hasCustomCurrentProfile = computed<boolean>(() =>
-  hasCustomProfileOverride(activeServerId(), rawCurrentUser().id),
-);
-
-export async function updateCurrentUserProfile(
-  patch: Partial<LocalUserProfileOverride>,
-): Promise<void> {
-  await saveUserProfileOverride(activeServerId(), rawCurrentUser().id, patch);
-}
-
-export async function resetCurrentUserProfile(): Promise<void> {
-  await resetUserProfileOverride(activeServerId(), rawCurrentUser().id);
-}
-
-const rawSpaces = signal<SpaceItem[]>([
-  {
-    id: "default",
-    name: "",
-    slug: "personal",
-    enabled_plugins: [
-      "core.workspace",
-      "core.chat",
-      "core.tables",
-      "core.bots",
-      "core.meetings",
-      "core.workflows",
-      "core.calendar",
-    ],
-  },
-]);
-const localizedSpaces = computed<SpaceItem[]>(() => rawSpaces().map(localizeSpace));
-export const spaces = Object.assign(() => localizedSpaces(), {
-  set: (next: SpaceItem[]) => rawSpaces.set(next),
-  update: (fn: (prev: SpaceItem[]) => SpaceItem[]) =>
-    rawSpaces.update((prev) => fn(prev.map(localizeSpace))),
-});
-
-export const activeSpaceId = signal<string>("default");
-export const activeSpace = computed<SpaceItem>(
-  () => spaces().find((s) => s.id === activeSpaceId()) ?? spaces()[0],
-);
+/* ── Space Switching & Creation ───────────────────────────────────────── */
 
 export function selectSpace(spaceId: string): void {
   bumpNavigationGeneration();
@@ -455,497 +351,10 @@ export async function createSpace(name: string): Promise<SpaceItem | null> {
   return created;
 }
 
-const CORE_PLUGIN_MODULES = new Set([
-  "workspace",
-  "chat",
-  "kb",
-  "tables",
-  "bots",
-  "meetings",
-  "workflows",
-  "calendar",
-]);
-
-function normalizePluginModuleId(pluginId: string): string {
-  const trimmed = pluginId.trim();
-  return trimmed.startsWith("core.") ? trimmed.slice(5) : trimmed;
-}
-
-function canonicalPluginId(pluginId: string): string {
-  const trimmed = pluginId.trim();
-  if (!trimmed) return "";
-  if (trimmed.includes(".")) return trimmed;
-  return CORE_PLUGIN_MODULES.has(trimmed) ? `core.${trimmed}` : trimmed;
-}
-
-/** Returns whether `pluginId` (e.g. `"core.workflows"` or `"workflows"`) is enabled in the active space. */
-export function isSpacePluginEnabled(pluginId: string): boolean {
-  const space = activeSpace();
-  const enabled = space?.enabled_plugins;
-  if (!Array.isArray(enabled)) return true;
-  const targetModule = normalizePluginModuleId(pluginId);
-  return enabled.some((id) => normalizePluginModuleId(id) === targetModule);
-}
-
-export function syncSpacePluginEnabled(spaceId: string, pluginId: string, enabled: boolean): void {
-  const canonical = canonicalPluginId(pluginId);
-  if (!spaceId || !canonical) return;
-  const targetModule = normalizePluginModuleId(canonical);
-  rawSpaces.update((list) =>
-    list.map((sp) => {
-      if (sp.id !== spaceId) return sp;
-      const current = Array.isArray(sp.enabled_plugins) ? sp.enabled_plugins : [];
-      const filtered = current.filter((id) => normalizePluginModuleId(id) !== targetModule);
-      const nextPlugins = enabled ? [...filtered, canonical] : filtered;
-      return { ...sp, enabled_plugins: nextPlugins };
-    }),
-  );
-}
-
-/* ── Notifications, Domain-Isolated Dots & Focus Unread State Machine ─── */
-
-type OsNotificationListener = (req: OsNotificationRequest) => void;
-const osNotificationListeners = new Set<OsNotificationListener>();
-
-export function subscribeOsNotificationRequest(listener: OsNotificationListener): () => void {
-  osNotificationListeners.add(listener);
-  return () => {
-    osNotificationListeners.delete(listener);
-  };
-}
-
-export function emitOsNotificationRequest(req: OsNotificationRequest): void {
-  for (const fn of osNotificationListeners) {
-    fn(req);
-  }
-}
-
-export const notifications = signal<NotificationItem[]>([]);
-
-function resolveNotificationDot(list: NotificationItem[]): NotificationDot {
-  const unread = list.filter((n) => !n.read);
-  if (unread.some((n) => n.severity === "needs-you")) return "needs-you";
-  if (unread.some((n) => n.severity === "failed")) return "failed";
-  if (unread.length > 0) return "unread";
-  return "none";
-}
-
-export const notificationDot = computed<NotificationDot>(() =>
-  resolveNotificationDot(notifications()),
-);
-
-/** Domain-isolated dot for `agent` nav item (approvals & agent activity ONLY; excludes meetings). */
-export const agentNotificationDot = computed<NotificationDot>(() =>
-  resolveNotificationDot(
-    notifications().filter(
-      (n) => n.category === "approvals" || n.category === "agent" || n.route === "agent",
-    ),
-  ),
-);
-
-/** Domain-isolated dot for `settings` nav item (meetings & watch folders). */
-export const settingsNotificationDot = computed<NotificationDot>(() =>
-  resolveNotificationDot(
-    notifications().filter(
-      (n) => n.category === "meetings" || n.category === "watch_folder" || n.route === "settings",
-    ),
-  ),
-);
-
-export const unreadNotificationsCount = computed<number>(
-  () => notifications().filter((n) => !n.read).length,
-);
-
-export const pendingApprovalNotifications = computed<NotificationItem[]>(() =>
-  notifications().filter((n) => !n.read && n.category === "approvals"),
-);
-
-export const pendingApprovalsCount = computed<number>(() => pendingApprovalNotifications().length);
-
-/** Active conversation currently viewed on screen, used by the focus-aware unread state machine. */
-export const activeConversationIdForUnread = signal<string | null>(null);
-/** Conversations that finished or errored while unfocused or while user was elsewhere. */
-export const unreadConversationIds = signal<string[]>([]);
-/** Latest completion marker per conversation (`conversationId -> marker`). */
-export const conversationCompletionMarkers = signal<Record<string, string>>({});
-
-export function clearConversationUnread(conversationId: string): void {
-  const clean = conversationId.trim();
-  if (!clean) return;
-  unreadConversationIds.update((list) => list.filter((id) => id !== clean));
-  // Auto-clear non-approval unread notifications for this conversation; NEVER clear `needs-you` approvals!
-  notifications.update((list) =>
-    list.map((n) => {
-      if (n.severity === "needs-you") return n;
-      if (n.params?.conversationId === clean) return { ...n, read: true };
-      return n;
-    }),
-  );
-}
-
-export function setActiveConversationForUnread(conversationId: string | null): void {
-  const clean = conversationId?.trim() || null;
-  activeConversationIdForUnread.set(clean);
-  if (clean && windowActive()) {
-    clearConversationUnread(clean);
-  }
-}
-
-export function recordConversationActivity(input: ConversationActivityInput): void {
-  const convId = input.conversationId.trim();
-  if (!convId) return;
-  const route = input.route ?? "agent";
-  const marker = input.marker ?? new Date().toISOString();
-  conversationCompletionMarkers.update((prev) => ({ ...prev, [convId]: marker }));
-
-  const viewingInForeground =
-    windowActive() && activeRoute() === route && activeConversationIdForUnread() === convId;
-  if (viewingInForeground) {
-    return;
-  }
-
-  unreadConversationIds.update((list) => (list.includes(convId) ? list : [...list, convId]));
-
-  const sev = input.severity ?? "unread";
-  const inAppId = pushNotification({
-    title: input.title ?? t("common.unnamedConversation"),
-    body: input.body,
-    severity: sev,
-    category: "agent",
-    route,
-    params: { ...(input.params ?? {}), conversationId: convId },
-  });
-
-  if (!windowActive()) {
-    emitOsNotificationRequest({
-      kind: sev === "failed" ? "failed" : "completed",
-      title: input.title ?? t("common.unnamedConversation"),
-      body: input.body,
-      conversationId: convId,
-      inAppNotificationId: inAppId ?? undefined,
-      route,
-      params: { ...(input.params ?? {}), conversationId: convId },
-    });
-  }
-}
-
-function syncUnreadOnWindowActivated(): void {
-  const activeConv = activeConversationIdForUnread();
-  if (activeConv && (activeRoute() === "agent" || activeRoute() === "bots")) {
-    clearConversationUnread(activeConv);
-  }
-}
-
-export function handleWindowFocusChange(focused: boolean): void {
-  const wasActive = windowActive();
-  windowFocused.set(focused);
-  if (!wasActive && windowActive()) {
-    syncUnreadOnWindowActivated();
-  }
-}
-
-export function handleWindowModeChange(
-  mode: "normal" | "maximized" | "fullScreen",
-  minimized: boolean,
-): void {
-  const wasActive = windowActive();
-  windowMode.set(mode);
-  windowMinimized.set(minimized);
-  if (!wasActive && windowActive()) {
-    syncUnreadOnWindowActivated();
-  }
-}
-
-export function pushNotification(
-  item: Omit<NotificationItem, "id" | "read" | "createdAt">,
-): string | null {
-  if (item.approvalId) {
-    const exists = notifications().some(
-      (n) => !n.read && n.category === "approvals" && n.approvalId === item.approvalId,
-    );
-    if (exists) return null;
-  }
-  const id = `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const next: NotificationItem = {
-    ...item,
-    id,
-    read: false,
-    createdAt: new Date().toISOString(),
-  };
-  notifications.update((list) => [next, ...list].slice(0, 60));
-  return id;
-}
-
-export function clearApprovalNotification(approvalId?: string | null): void {
-  const cleanId = approvalId?.trim();
-  if (!cleanId) return;
-  notifications.update((list) =>
-    list.filter(
-      (n) =>
-        !(
-          n.category === "approvals" &&
-          (n.approvalId === cleanId || n.id === cleanId)
-        ),
-    ),
-  );
-}
-
-export function markNotificationRead(id: string): void {
-  notifications.update((list) => list.map((n) => (n.id === id ? { ...n, read: true } : n)));
-}
-
-export function markAllNotificationsRead(): void {
-  notifications.update((list) =>
-    list.map((n) => (n.severity === "needs-you" ? n : { ...n, read: true })),
-  );
-}
-
-export async function syncPendingApprovals(spaceId: string): Promise<void> {
-  if (!authToken() || !spaceId) return;
-  try {
-    const { approvals } = await apiClient.listApprovals(spaceId);
-    const pending = approvals.filter((a) => a.status === "pending");
-    const pendingIds = new Set(pending.map((a) => a.id));
-    notifications.update((list) => {
-      // Remove stale server approval items that are no longer pending; keep local permission prompts (no server match) intact if prefixed with req-
-      const kept = list.filter((n) => {
-        if (n.category !== "approvals" || !n.approvalId) return true;
-        if (n.approvalId.startsWith("local-perm:")) return true;
-        return pendingIds.has(n.approvalId);
-      });
-      const existingIds = new Set(
-        kept.filter((n) => n.category === "approvals" && n.approvalId).map((n) => n.approvalId!),
-      );
-      const additions: NotificationItem[] = pending
-        .filter((a) => !existingIds.has(a.id))
-        .map((a) => ({
-          id: `ntf-approval-${a.id}`,
-          approvalId: a.id,
-          title: a.title || t("common.pendingApproval"),
-          body: a.payload_preview || a.tool_name,
-          severity: "needs-you",
-          category: "approvals",
-          read: false,
-          createdAt: a.created_at || new Date().toISOString(),
-          route: "agent",
-          params: a.conversation_id ? { conversationId: a.conversation_id } : {},
-        }));
-      return [...additions, ...kept].slice(0, 60);
-    });
-  } catch {
-    // ignore if approvals endpoint is temporarily unavailable
-  }
-}
-
-/** Synchronizes live pending approvals (server + local Shim HITL) from ApprovalsView into Sidebar dot state. */
-export function syncApprovalsPendingState(
-  pendingItems: readonly { id: string; title: string; summary?: string; createdAt?: string }[],
-  opts?: { scope?: "all" | "shim_only" },
-): void {
-  const scope = opts?.scope ?? "all";
-  const pendingIds = new Set(pendingItems.map((p) => p.id));
-  notifications.update((list) => {
-    const kept = list.filter((n) => {
-      if (n.category !== "approvals" || !n.approvalId) return true;
-      if (n.approvalId.startsWith("local-perm:")) return true;
-      if (scope === "shim_only" && !n.approvalId.startsWith("shim:")) return true;
-      return pendingIds.has(n.approvalId);
-    });
-    const existingIds = new Set(
-      kept.filter((n) => n.category === "approvals" && n.approvalId).map((n) => n.approvalId!),
-    );
-    const additions: NotificationItem[] = pendingItems
-      .filter((p) => !existingIds.has(p.id))
-      .map((p) => ({
-        id: `ntf-approval-${p.id}`,
-        approvalId: p.id,
-        title: p.title || t("common.pendingApproval"),
-        body: p.summary ?? "",
-        severity: "needs-you",
-        category: "approvals",
-        read: false,
-        createdAt: p.createdAt || new Date().toISOString(),
-        route: "approvals",
-        params: {},
-      }));
-    return [...additions, ...kept].slice(0, 60);
-  });
-}
-
 /* ── Edge Event Fan-Out & System SSE Stream ───────────────────────────── */
 
 type EdgeListener = (ev: EdgeEventEnvelope) => void;
 const edgeSubscribers = new Map<string, Set<EdgeListener>>();
-
-type BotEventListener = (ev: BotStreamEvent) => void;
-const botEventSubscribers = new Set<BotEventListener>();
-let botEventSeq = 0;
-
-/** Latest real-time Bot SSE event (`bot_reply_delta` / `bot_tool_step` / `bot_activity`). */
-export const latestBotEvent = signal<(BotStreamEvent & { seq: number }) | null>(null);
-
-/** Three Dots attention state keyed by bot ID or thread ID. */
-export const botAttentionDots = signal<Record<string, BotAttentionDot>>({});
-
-/** Domain-isolated dot for `bots` nav item derived from `botAttentionDots()`. */
-export const botsNotificationDot = computed<NotificationDot>(() => {
-  const dots = Object.values(botAttentionDots());
-  if (dots.some((d) => d === "pending_approval")) return "needs-you";
-  if (dots.some((d) => d === "failed")) return "failed";
-  if (dots.some((d) => d === "unread")) return "unread";
-  return "none";
-});
-
-const BOT_DOT_PRIORITY: Record<BotAttentionDot, number> = {
-  none: 0,
-  unread: 1,
-  pending_approval: 2,
-  failed: 3,
-};
-
-export function normalizeBotAttentionDot(raw?: string | null): BotAttentionDot {
-  const val = String(raw ?? "").trim().toLowerCase();
-  if (val === "failed" || val === "error") return "failed";
-  if (val === "pending_approval" || val === "needs-you" || val === "needs_you") {
-    return "pending_approval";
-  }
-  if (val === "unread") return "unread";
-  return "none";
-}
-
-function mergeBotDot(current: BotAttentionDot | undefined, incoming: BotAttentionDot): BotAttentionDot {
-  if (incoming === "none") return "none";
-  const cur = current ?? "none";
-  return BOT_DOT_PRIORITY[incoming] >= BOT_DOT_PRIORITY[cur] ? incoming : cur;
-}
-
-export function clearBotAttentionDot(botId?: string | null, threadId?: string | null): void {
-  if (!botId && !threadId) return;
-  botAttentionDots.update((prev) => {
-    let changed = false;
-    const next = { ...prev };
-    if (botId && next[botId] && next[botId] !== "none") {
-      delete next[botId];
-      changed = true;
-    }
-    if (threadId && next[threadId] && next[threadId] !== "none") {
-      delete next[threadId];
-      changed = true;
-    }
-    return changed ? next : prev;
-  });
-}
-
-export function subscribeBotEvent(listener: BotEventListener): () => void {
-  botEventSubscribers.add(listener);
-  return () => {
-    botEventSubscribers.delete(listener);
-  };
-}
-
-export function parseBotSystemEvent(ev: SystemEvent): BotStreamEvent | null {
-  const raw = (ev.payload && typeof ev.payload === "object"
-    ? ev.payload
-    : (ev as unknown as Record<string, unknown>)) as Record<string, unknown>;
-  const spaceId = String(raw.space_id ?? ev.space_id ?? "");
-
-  if (ev.type === "bot_reply_delta") {
-    const payload: BotReplyDeltaEvent = {
-      space_id: spaceId,
-      thread_id: String(raw.thread_id ?? ""),
-      bot_id: String(raw.bot_id ?? ""),
-      bot_slug: String(raw.bot_slug ?? ""),
-      bot_name: String(raw.bot_name ?? raw.bot_slug ?? "AI 同事"),
-      delta: String(raw.delta ?? ""),
-      done: Boolean(raw.done),
-    };
-    if (!payload.thread_id || !payload.bot_id) return null;
-    return { type: "bot_reply_delta", rev: ev.rev, payload };
-  }
-
-  if (ev.type === "bot_thinking_delta") {
-    const roomId = String(raw.room_id ?? raw.thread_id ?? "");
-    const payload: BotThinkingDeltaEvent = {
-      space_id: spaceId,
-      room_id: roomId,
-      thread_id: roomId,
-      bot_id: String(raw.bot_id ?? ""),
-      message_id: raw.message_id ? String(raw.message_id) : undefined,
-      bot_slug: raw.bot_slug ? String(raw.bot_slug) : undefined,
-      bot_name: raw.bot_name ? String(raw.bot_name) : undefined,
-      delta: String(raw.delta ?? raw.text ?? ""),
-      done: Boolean(raw.done),
-      elapsed_ms: typeof raw.elapsed_ms === "number" ? raw.elapsed_ms : undefined,
-    };
-    if (!roomId || !payload.bot_id) return null;
-    return { type: "bot_thinking_delta", rev: ev.rev, payload };
-  }
-
-  if (ev.type === "bot_tool_step") {
-    const payload: BotToolStepEvent = {
-      space_id: spaceId,
-      thread_id: String(raw.thread_id ?? ""),
-      bot_id: String(raw.bot_id ?? ""),
-      bot_slug: String(raw.bot_slug ?? ""),
-      tool_name: String(raw.tool_name ?? "tool"),
-      summary: String(raw.summary ?? raw.tool_name ?? ""),
-      status: String(raw.status ?? "running"),
-      approval_id: raw.approval_id ? String(raw.approval_id) : null,
-    };
-    if (!payload.thread_id) return null;
-    return { type: "bot_tool_step", rev: ev.rev, payload };
-  }
-
-  if (ev.type === "bot_activity") {
-    const payload: BotActivityEvent = {
-      space_id: spaceId,
-      thread_id: raw.thread_id ? String(raw.thread_id) : null,
-      bot_id: raw.bot_id ? String(raw.bot_id) : null,
-      action: String(raw.action ?? ""),
-      summary: String(raw.summary ?? ""),
-      attention_dot: raw.attention_dot ? normalizeBotAttentionDot(String(raw.attention_dot)) : "none",
-    };
-    return { type: "bot_activity", rev: ev.rev, payload };
-  }
-
-  return null;
-}
-
-export function dispatchBotStreamEvent(ev: BotStreamEvent): void {
-  botEventSeq += 1;
-  latestBotEvent.set({ ...ev, seq: botEventSeq });
-
-  if (ev.type === "bot_activity") {
-    const dot = normalizeBotAttentionDot(ev.payload.attention_dot);
-    if (dot !== "none" && (ev.payload.bot_id || ev.payload.thread_id)) {
-      botAttentionDots.update((prev) => {
-        const next = { ...prev };
-        if (ev.payload.bot_id) {
-          next[ev.payload.bot_id] = mergeBotDot(prev[ev.payload.bot_id], dot);
-        }
-        if (ev.payload.thread_id) {
-          next[ev.payload.thread_id] = mergeBotDot(prev[ev.payload.thread_id], dot);
-        }
-        return next;
-      });
-    }
-  } else if (ev.type === "bot_tool_step" && (ev.payload.status === "pending_approval" || ev.payload.approval_id)) {
-    botAttentionDots.update((prev) => {
-      const next = { ...prev };
-      if (ev.payload.bot_id) {
-        next[ev.payload.bot_id] = mergeBotDot(prev[ev.payload.bot_id], "pending_approval");
-      }
-      if (ev.payload.thread_id) {
-        next[ev.payload.thread_id] = mergeBotDot(prev[ev.payload.thread_id], "pending_approval");
-      }
-      return next;
-    });
-  }
-
-  for (const fn of botEventSubscribers) {
-    fn(ev);
-  }
-}
 
 let stopSystemSse: ((() => void) & { reconnectNow?: () => void }) | null = null;
 let resyncInFlight: Promise<void> | null = null;
@@ -1496,28 +905,6 @@ export function openDeepLink(rawUri: string): void {
   applyResourceDeepLink(verdict);
 }
 
-function updateLocalServerOrigin(url: string): void {
-  servers.update((list) => {
-    const hasLocal = list.some((s) => s.id === "local" || s.isLocal);
-    if (!hasLocal) {
-      return [
-        {
-          id: "local",
-          name: "",
-          origin: url,
-          isLocal: true,
-          hasToken: true,
-          allowLocalCli: true,
-          allowLocalLlm: true,
-          allowComputeNode: true,
-        },
-        ...list,
-      ];
-    }
-    return list.map((s) => (s.id === "local" || s.isLocal ? { ...s, origin: url } : s));
-  });
-}
-
 async function restorePersistedPreferences(): Promise<DesktopPrefs> {
   try {
     const [
@@ -1880,9 +1267,7 @@ export async function disconnectRemoteServer(): Promise<void> {
     stopSystemSse = null;
   }
 
-  rawServers.update((list) =>
-    list.map((s) => (s.id === srv.id ? { ...s, hasToken: false } : s)),
-  );
+  markServerTokenCleared(srv.id);
   authToken.set(null);
 
   const localSrv = servers().find((s) => s.id === "local" || s.isLocal);
