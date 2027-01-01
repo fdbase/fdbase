@@ -4,16 +4,18 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
+use fdbase_proto::dto::plugins::CORE_PLUGIN_TABLES;
 use fdbase_proto::dto::shares::{
     AccessPublicShareRequest, CreateShareLinkRequest, CreatedShareLinkResponse, PublicShareContent,
     PublicSharedDocument, PublicSharedTable, ShareLinkSummary, ShareResourceKind,
 };
-use fdbase_proto::dto::tables::{TableFieldView, TableRecordView};
+use fdbase_proto::dto::tables::QueryRecordsRequest;
 use fdbase_proto::{
-    AppError, DocumentId, ErrorBody, FieldId, FieldType, OrgId, RecordId, SpaceId, TableId, UserId,
+    AppError, DocumentId, ErrorBody, Principal, Role, SessionId, SpaceId, TableId, UserId,
 };
 use serde::Deserialize;
 use sqlx::Row;
+use utoipa::IntoParams;
 use uuid::Uuid;
 
 use crate::auth::AuthPrincipal;
@@ -21,6 +23,15 @@ use crate::error::ApiResult;
 use crate::state::AppState;
 
 const PUBLIC_TABLE_RECORD_LIMIT: i64 = 500;
+
+/// Optional query parameters for `POST /api/v1/public/shares/{token}` table pagination.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+pub struct AccessPublicShareQuery {
+    /// Maximum number of table records to return (1..=500, default 500).
+    pub limit: Option<i64>,
+    /// Pagination offset for shared table records (default 0).
+    pub offset: Option<i64>,
+}
 
 /// Optional query parameters for `GET /api/v1/shares`.
 #[derive(Debug, Default, Deserialize)]
@@ -91,6 +102,11 @@ pub async fn create_share_link(
             doc.title
         }
         ShareResourceKind::Table => {
+            services
+                .core
+                .plugins
+                .require_plugin_enabled(principal.org_id, Some(req.space_id), CORE_PLUGIN_TABLES)
+                .await?;
             let detail = services
                 .tables
                 .get_table(&principal, TableId::from_uuid(req.resource_id))
@@ -145,7 +161,10 @@ pub async fn revoke_share_link(
     post,
     path = "/api/v1/public/shares/{token}",
     tag = "Shares",
-    params(("token" = String, Path, description = "Raw public share token")),
+    params(
+        ("token" = String, Path, description = "Raw public share token"),
+        AccessPublicShareQuery
+    ),
     request_body = AccessPublicShareRequest,
     responses(
         (status = 200, description = "Read-only shared resource content", body = PublicShareContent),
@@ -156,6 +175,7 @@ pub async fn revoke_share_link(
 pub async fn access_public_share(
     State(state): State<AppState>,
     Path(token): Path<String>,
+    Query(query): Query<AccessPublicShareQuery>,
     Json(req): Json<AccessPublicShareRequest>,
 ) -> ApiResult<Json<PublicShareContent>> {
     let services = state.require_services()?;
@@ -204,158 +224,71 @@ pub async fn access_public_share(
             }))
         }
         ShareResourceKind::Table => {
-            let table_row = sqlx::query(
-                r#"
-                SELECT id, name, description
-                FROM data_tables
-                WHERE id = $1 AND org_id = $2 AND space_id = $3
-                LIMIT 1
-                "#,
-            )
-            .bind(verified.resource_id)
-            .bind(verified.org_id.as_uuid())
-            .bind(verified.space_id.as_uuid())
-            .fetch_optional(pool)
-            .await
-            .map_err(|err| AppError::Internal(format!("failed loading shared table: {err}")))?
-            .ok_or_else(|| AppError::NotFound("shared table no longer exists".into()))?;
+            services
+                .core
+                .plugins
+                .require_plugin_enabled(
+                    verified.org_id,
+                    Some(verified.space_id),
+                    CORE_PLUGIN_TABLES,
+                )
+                .await?;
 
-            let table_id: Uuid = table_row
-                .try_get("id")
-                .map_err(map_col_err("data_tables.id"))?;
-            let table_name: String = table_row
-                .try_get("name")
-                .map_err(map_col_err("data_tables.name"))?;
-            let table_description: String = table_row
-                .try_get("description")
-                .map_err(map_col_err("data_tables.description"))?;
+            let table_id = TableId::from_uuid(verified.resource_id);
+            let share_principal = Principal {
+                user_id: UserId::from_uuid(Uuid::nil()),
+                org_id: verified.org_id,
+                role: Role::Owner,
+                email: String::new(),
+                display_name: "public-share".to_string(),
+                session_id: SessionId::from_uuid(Uuid::nil()),
+            };
 
-            let field_rows = sqlx::query(
-                r#"
-                SELECT id, table_id, org_id, space_id, key, name, field_type, required, options_json, position, width_px, created_at
-                FROM table_fields
-                WHERE table_id = $1 AND org_id = $2 AND space_id = $3
-                ORDER BY position ASC, created_at ASC
-                "#,
-            )
-            .bind(table_id)
-            .bind(verified.org_id.as_uuid())
-            .bind(verified.space_id.as_uuid())
-            .fetch_all(pool)
-            .await
-            .map_err(|err| AppError::Internal(format!("failed loading shared table fields: {err}")))?;
+            let detail = match services.tables.get_table(&share_principal, table_id).await {
+                Ok(detail) if detail.table.space_id == verified.space_id => detail,
+                Ok(_) | Err(AppError::NotFound(_)) => {
+                    return Err(AppError::NotFound("shared table no longer exists".into()).into());
+                }
+                Err(err) => return Err(err.into()),
+            };
 
-            let mut fields = Vec::with_capacity(field_rows.len());
-            for row in field_rows {
-                let field_type: FieldType = row
-                    .try_get::<String, _>("field_type")
-                    .map_err(map_col_err("table_fields.field_type"))?
-                    .parse()?;
-                fields.push(TableFieldView {
-                    id: FieldId::from_uuid(
-                        row.try_get("id").map_err(map_col_err("table_fields.id"))?,
-                    ),
-                    table_id: TableId::from_uuid(
-                        row.try_get("table_id")
-                            .map_err(map_col_err("table_fields.table_id"))?,
-                    ),
-                    org_id: OrgId::from_uuid(
-                        row.try_get("org_id")
-                            .map_err(map_col_err("table_fields.org_id"))?,
-                    ),
-                    space_id: SpaceId::from_uuid(
-                        row.try_get("space_id")
-                            .map_err(map_col_err("table_fields.space_id"))?,
-                    ),
-                    key: row
-                        .try_get("key")
-                        .map_err(map_col_err("table_fields.key"))?,
-                    name: row
-                        .try_get("name")
-                        .map_err(map_col_err("table_fields.name"))?,
-                    field_type,
-                    required: row
-                        .try_get("required")
-                        .map_err(map_col_err("table_fields.required"))?,
-                    options_json: row
-                        .try_get("options_json")
-                        .map_err(map_col_err("table_fields.options_json"))?,
-                    position: row
-                        .try_get("position")
-                        .map_err(map_col_err("table_fields.position"))?,
-                    width_px: row
-                        .try_get("width_px")
-                        .map_err(map_col_err("table_fields.width_px"))?,
-                    created_at: row
-                        .try_get("created_at")
-                        .map_err(map_col_err("table_fields.created_at"))?,
-                });
-            }
+            let limit = req
+                .limit
+                .or(query.limit)
+                .unwrap_or(PUBLIC_TABLE_RECORD_LIMIT)
+                .clamp(1, PUBLIC_TABLE_RECORD_LIMIT);
+            let offset = req.offset.or(query.offset).unwrap_or(0).max(0);
 
-            let record_rows = sqlx::query(
-                r#"
-                SELECT id, table_id, space_id, data_json, body_markdown, created_by, updated_by, created_at, updated_at
-                FROM table_records
-                WHERE table_id = $1 AND org_id = $2 AND space_id = $3
-                ORDER BY created_at ASC
-                LIMIT $4
-                "#,
-            )
-            .bind(table_id)
-            .bind(verified.org_id.as_uuid())
-            .bind(verified.space_id.as_uuid())
-            .bind(PUBLIC_TABLE_RECORD_LIMIT)
-            .fetch_all(pool)
-            .await
-            .map_err(|err| {
-                AppError::Internal(format!("failed loading shared table records: {err}"))
-            })?;
+            let mut res = services
+                .tables
+                .query_records(
+                    &share_principal,
+                    table_id,
+                    QueryRecordsRequest {
+                        sort_field: Some("created_at".to_string()),
+                        sort_dir: Some("asc".to_string()),
+                        limit: Some(limit),
+                        offset: Some(offset),
+                        ..Default::default()
+                    },
+                )
+                .await?;
 
-            let mut records = Vec::with_capacity(record_rows.len());
-            for row in record_rows {
-                let created_by: Option<Uuid> = row
-                    .try_get("created_by")
-                    .map_err(map_col_err("table_records.created_by"))?;
-                let updated_by: Option<Uuid> = row
-                    .try_get("updated_by")
-                    .map_err(map_col_err("table_records.updated_by"))?;
-                records.push(TableRecordView {
-                    id: RecordId::from_uuid(
-                        row.try_get("id").map_err(map_col_err("table_records.id"))?,
-                    ),
-                    table_id: TableId::from_uuid(
-                        row.try_get("table_id")
-                            .map_err(map_col_err("table_records.table_id"))?,
-                    ),
-                    space_id: SpaceId::from_uuid(
-                        row.try_get("space_id")
-                            .map_err(map_col_err("table_records.space_id"))?,
-                    ),
-                    data: row
-                        .try_get("data_json")
-                        .map_err(map_col_err("table_records.data_json"))?,
-                    body_markdown: row
-                        .try_get("body_markdown")
-                        .map_err(map_col_err("table_records.body_markdown"))?,
-                    created_by: created_by.map(UserId::from_uuid),
-                    updated_by: updated_by.map(UserId::from_uuid),
-                    created_at: row
-                        .try_get("created_at")
-                        .map_err(map_col_err("table_records.created_at"))?,
-                    updated_at: row
-                        .try_get("updated_at")
-                        .map_err(map_col_err("table_records.updated_at"))?,
-                });
+            // Strip internal user UUIDs before serving to anonymous public viewers.
+            for record in &mut res.records {
+                record.created_by = None;
+                record.updated_by = None;
             }
 
             Ok(Json(PublicShareContent::Table {
                 title: verified.title,
                 table: PublicSharedTable {
-                    id: table_id,
-                    name: table_name,
-                    description: table_description,
-                    fields,
-                    records,
+                    id: detail.table.id.as_uuid(),
+                    name: detail.table.name,
+                    description: detail.table.description,
+                    fields: detail.fields,
+                    records: res.records,
+                    total: res.total,
                 },
                 expires_at: verified.expires_at,
             }))

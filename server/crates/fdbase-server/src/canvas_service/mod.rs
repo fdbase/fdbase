@@ -26,6 +26,7 @@ use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::canvases::{
     CanvasScopeType, CanvasSummary, ListCanvasesResponse, UpdateCanvasRequest,
 };
+use fdbase_proto::dto::plugins::CORE_PLUGIN_TABLES;
 use fdbase_proto::{AppError, Principal, Role, SpaceId, SpaceRole, TableId};
 use uuid::Uuid;
 
@@ -107,6 +108,10 @@ impl CanvasService {
             .await?;
 
         let verified_table = if scope_type == CanvasScopeType::TableView {
+            self.core
+                .plugins
+                .require_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_TABLES)
+                .await?;
             if let Some(tid) = table_id {
                 let summary = self.tables.get_table_summary(principal, tid).await?;
                 if summary.space_id != space_id {

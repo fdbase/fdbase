@@ -6,7 +6,7 @@ use utoipa::ToSchema;
 
 use super::approvals::ApprovalSummary;
 use super::chat::ConversationSummary;
-use crate::{OrgId, SpaceId, WorkspaceNodeId};
+use crate::{FieldId, OrgId, RecordId, SpaceId, TableId, WorkspaceNodeId};
 
 /// Visual attention indicator attached to realtime events for notification dots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
@@ -44,6 +44,16 @@ pub enum SystemEvent {
         action: String,
         #[serde(default)]
         node_id: Option<WorkspaceNodeId>,
+    },
+    TableUpdated {
+        org_id: OrgId,
+        space_id: SpaceId,
+        table_id: TableId,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_id: Option<RecordId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field_id: Option<FieldId>,
     },
     Removed {
         org_id: OrgId,
@@ -251,6 +261,23 @@ mod tests {
         assert_eq!(hello_json["oldest_available_rev"], 1);
         assert_eq!(hello_json["catch_up_count"], 5);
         assert_eq!(serde_json::from_value::<SystemEvent>(hello_json)?, hello);
+
+        let table_id = TableId::new();
+        let record_id = RecordId::new();
+        let table_ev = SystemEvent::TableUpdated {
+            org_id,
+            space_id,
+            table_id,
+            action: "record_updated".to_string(),
+            record_id: Some(record_id),
+            field_id: None,
+        };
+        let table_json = serde_json::to_value(&table_ev)?;
+        assert_eq!(table_json["type"], "table_updated");
+        assert_eq!(table_json["table_id"], table_id.to_string());
+        assert_eq!(table_json["record_id"], record_id.to_string());
+        assert!(table_json.get("field_id").is_none());
+        assert_eq!(serde_json::from_value::<SystemEvent>(table_json)?, table_ev);
 
         Ok(())
     }

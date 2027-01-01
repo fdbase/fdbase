@@ -1,6 +1,8 @@
 //! W28 Controlled Workspace Knowledge Flow Pipeline
 //! (`POST /api/v1/spaces/{space_id}/workspace/knowledge-flow`).
 
+use std::sync::Arc;
+
 use axum::extract::{Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -9,6 +11,7 @@ use fdbase_proto::dto::canvases::{
     CanvasLayout, CanvasScopeType, CanvasWidget, UpdateCanvasRequest, WidgetAppearance,
     WidgetPosition, WidgetSize,
 };
+use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::kb::CreateDocumentRequest;
 use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::tables::{CreateRecordRequest, QueryRecordsRequest, TableFieldView};
@@ -23,6 +26,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::auth::AuthPrincipal;
+use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
 use crate::state::{AppState, RuntimeServices};
 
@@ -153,6 +157,10 @@ pub async fn run_workspace_knowledge_flow(
     let ext = inspect_source(svc, &p, &src).await?;
     let fields = match req.target_table_id {
         Some(tid) => {
+            svc.core
+                .plugins
+                .require_plugin_enabled(p.org_id, Some(sid), CORE_PLUGIN_TABLES)
+                .await?;
             let d = svc.tables.get_table(&p, tid).await?;
             if d.table.space_id != sid {
                 return Err(AppError::BadRequest(format!("table '{tid}' outside '{sid}'")).into());
@@ -200,7 +208,7 @@ pub async fn run_workspace_knowledge_flow(
 }
 
 async fn execute_plan(
-    svc: &RuntimeServices,
+    svc: &Arc<RuntimeServices>,
     p: &Principal,
     sid: SpaceId,
     src: &WorkspaceNode,
@@ -217,7 +225,29 @@ async fn execute_plan(
                 data: row.clone(),
                 body_markdown: Some(plan.extraction.excerpt.clone()),
             };
-            inserted_record_ids.push(svc.tables.create_record(p, tid, r).await?.id);
+            let created = svc.tables.create_record(p, tid, r).await?;
+            svc.core.events.publish(SystemEvent::TableUpdated {
+                org_id: p.org_id,
+                space_id: sid,
+                table_id: tid,
+                action: "record_created".to_string(),
+                record_id: Some(created.id),
+                field_id: None,
+            });
+            inserted_record_ids.push(created.id);
+        }
+        if !inserted_record_ids.is_empty() {
+            fire_bot_event_triggers_async(
+                Arc::clone(svc),
+                p.clone(),
+                sid,
+                "table.row_created",
+                format!(
+                    "Workspace knowledge flow inserted {} row(s) into table '{}'",
+                    inserted_record_ids.len(),
+                    tid
+                ),
+            );
         }
     }
 
@@ -287,6 +317,12 @@ async fn inspect_source(
     {
         let doc_id = DocumentId::from_uuid(u);
         if let Ok(doc) = svc.kb.get_document(p, doc_id).await {
+            if doc.space_id != src.space_id {
+                return Err(AppError::Forbidden(format!(
+                    "source document '{doc_id}' does not belong to space '{}'",
+                    src.space_id
+                )));
+            }
             if !doc.title.trim().is_empty() {
                 title = doc.title;
             }
@@ -297,8 +333,18 @@ async fn inspect_source(
     } else if kind == "table"
         && let Some(u) = extract_uuid_from_uri(&src.target_uri, &["table", "tables"])
     {
+        svc.core
+            .plugins
+            .require_plugin_enabled(p.org_id, Some(src.space_id), CORE_PLUGIN_TABLES)
+            .await?;
         let tid = TableId::from_uuid(u);
         if let Ok(d) = svc.tables.get_table(p, tid).await {
+            if d.table.space_id != src.space_id {
+                return Err(AppError::Forbidden(format!(
+                    "source table '{tid}' does not belong to space '{}'",
+                    src.space_id
+                )));
+            }
             if !d.table.name.trim().is_empty() {
                 title = d.table.name;
             }

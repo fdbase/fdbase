@@ -10,9 +10,10 @@ use fdbase_proto::dto::canvases::{
 };
 use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::tables::{QueryRecordsRequest, TableAggregateRequest};
-use fdbase_proto::{AppError, ApprovalStatus, Principal, SpaceId, SpaceRole, TableId};
+use fdbase_proto::{AppError, ApprovalStatus, FieldType, Principal, SpaceId, SpaceRole, TableId};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::CanvasService;
@@ -112,20 +113,50 @@ impl CanvasService {
             .unwrap_or(false);
         if tables_enabled
             && let Ok(table_list) = self.tables.list_tables(principal, Some(space_id)).await
+            && !table_list.is_empty()
         {
+            let table_ids: Vec<Uuid> = table_list.iter().map(|t| t.id.as_uuid()).collect();
+            let mut fields_by_table: HashMap<TableId, Vec<TableFieldSource>> = HashMap::new();
+            if let Ok(rows) = sqlx::query(
+                "SELECT table_id, key, name, field_type \
+                 FROM table_fields \
+                 WHERE org_id = $1 AND space_id = $2 AND table_id = ANY($3) \
+                 ORDER BY position ASC, created_at ASC",
+            )
+            .bind(principal.org_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .bind(&table_ids)
+            .fetch_all(self.db.pool())
+            .await
+            {
+                for row in rows {
+                    let Ok(tid) = row.try_get::<Uuid, _>("table_id") else {
+                        continue;
+                    };
+                    let Ok(key) = row.try_get::<String, _>("key") else {
+                        continue;
+                    };
+                    let Ok(name) = row.try_get::<String, _>("name") else {
+                        continue;
+                    };
+                    let Ok(ft_raw) = row.try_get::<String, _>("field_type") else {
+                        continue;
+                    };
+                    let Ok(field_type) = ft_raw.parse::<FieldType>() else {
+                        continue;
+                    };
+                    fields_by_table
+                        .entry(TableId::from_uuid(tid))
+                        .or_default()
+                        .push(TableFieldSource {
+                            key,
+                            name,
+                            field_type,
+                        });
+                }
+            }
             for tbl in table_list {
-                let fields = self
-                    .tables
-                    .list_fields(principal, tbl.id)
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|f| TableFieldSource {
-                        key: f.key,
-                        name: f.name,
-                        field_type: f.field_type,
-                    })
-                    .collect();
+                let fields = fields_by_table.remove(&tbl.id).unwrap_or_default();
                 tables.push(TableWidgetSource {
                     table_id: tbl.id,
                     name: tbl.name,
@@ -450,15 +481,24 @@ impl CanvasService {
                 .and_then(Value::as_i64)
                 .unwrap_or(6)
                 .clamp(1, 20);
+            let view_id = widget
+                .config
+                .get("view_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let res = self
                 .tables
-                .query_records(
+                .query_records_with_view(
                     principal,
                     table_id,
                     QueryRecordsRequest {
                         limit: Some(limit),
                         ..Default::default()
                     },
+                    None,
+                    None,
+                    view_id,
                 )
                 .await?;
             return Ok(ResolvedWidget {
@@ -470,6 +510,7 @@ impl CanvasService {
                     "primitive": "list",
                     "table_id": table_id,
                     "table_name": summary.name,
+                    "view_id": view_id,
                     "total": res.total,
                     "records": res.records,
                 })),

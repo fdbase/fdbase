@@ -709,6 +709,19 @@ async fn sse_stream_enforces_space_and_org_isolation_and_emits_tombstones()
         }
     );
 
+    let ev_table_created = stream_user_b.next_non_heartbeat().await?;
+    assert_eq!(
+        ev_table_created.sequenced.event,
+        SystemEvent::TableUpdated {
+            org_id: org1.org_id,
+            space_id: space_b,
+            table_id: table_b.table.id,
+            action: "table_created".to_string(),
+            record_id: None,
+            field_id: None,
+        }
+    );
+
     let ev_table_removed = stream_user_b.next_non_heartbeat().await?;
     assert_eq!(
         ev_table_removed.sequenced.event,

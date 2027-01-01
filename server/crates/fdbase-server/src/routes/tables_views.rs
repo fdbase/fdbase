@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
-use crate::routes::tables::authorize_table_access;
+use crate::routes::tables::{authorize_table_access, publish_table_updated};
 use crate::state::AppState;
 
 /// Lists all structured tables within a specific space (including `views` and `views_json`).
@@ -81,6 +81,15 @@ pub async fn update_table_views(
         .tables
         .update_table_views(&principal, id, req.views)
         .await?;
+    publish_table_updated(
+        services,
+        &principal,
+        existing.space_id,
+        id,
+        "views_updated",
+        None,
+        None,
+    );
 
     let view_count = updated.views.as_array().map_or(0, Vec::len);
     let target_id = id.to_string();

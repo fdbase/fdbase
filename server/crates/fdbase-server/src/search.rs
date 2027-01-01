@@ -1,6 +1,7 @@
 //! Global cross-module search providers wired in `fdbase-server` implementing
 //! `fdbase_ext::GlobalSearchProvider` and producing canonical `fdb://` URIs.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use fdbase_core::CoreServices;
@@ -11,9 +12,13 @@ use fdbase_mod_kb::KbService;
 use fdbase_mod_meetings::MeetingsService;
 use fdbase_mod_tables::TablesService;
 use fdbase_proto::dto::memory::{MemoryRecallHit, MemoryRecallRequest};
-use fdbase_proto::{AppError, GlobalSearchHit, Principal, SpaceId, SpaceRole};
+use fdbase_proto::{AppError, GlobalSearchHit, Principal, SpaceId, SpaceRole, TableId};
+use serde_json::Value;
+use sqlx::Row;
+use uuid::Uuid;
 
 const MAX_MEMORY_SNIPPET_CHARS: usize = 200;
+const MAX_TABLE_RECORD_SNIPPET_CHARS: usize = 180;
 
 /// Builds the default [`SearchHub`] wired to Conversations, Workspace/KB Documents, Data Tables,
 /// Team Calendar Events, Meeting Records, and Space-scoped MemoryHub entries.
@@ -143,12 +148,17 @@ impl GlobalSearchProvider for TablesSearchProvider {
         limit: i64,
     ) -> BoxFuture<'a, Result<Vec<GlobalSearchHit>, AppError>> {
         let tables = Arc::clone(&self.tables);
-        let needle = query.trim().to_lowercase();
+        let raw_query = query.trim().to_string();
+        let needle = raw_query.to_lowercase();
         Box::pin(async move {
-            let list = tables.list_tables(principal, space_id).await?;
             let max_len = usize::try_from(limit.max(0)).unwrap_or(0);
+            if max_len == 0 || needle.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let list = tables.list_tables(principal, space_id).await?;
             let mut hits = Vec::new();
-            for tbl in list {
+            for tbl in &list {
                 if hits.len() >= max_len {
                     break;
                 }
@@ -166,7 +176,7 @@ impl GlobalSearchProvider for TablesSearchProvider {
                         tbl.record_count, tbl.field_count
                     )
                 } else {
-                    tbl.description
+                    tbl.description.clone()
                 };
                 hits.push(GlobalSearchHit {
                     uri,
@@ -174,9 +184,74 @@ impl GlobalSearchProvider for TablesSearchProvider {
                     kind: "table".to_string(),
                     id: id_str,
                     space_id: tbl.space_id,
-                    title: tbl.name,
+                    title: tbl.name.clone(),
                     snippet,
                 });
+            }
+
+            let remaining = max_len.saturating_sub(hits.len());
+            if remaining > 0 && !list.is_empty() {
+                let table_map: HashMap<TableId, (&str, SpaceId)> = list
+                    .iter()
+                    .map(|t| (t.id, (t.name.as_str(), t.space_id)))
+                    .collect();
+                let authorized_table_ids: Vec<Uuid> = list.iter().map(|t| t.id.as_uuid()).collect();
+                let like_pattern = format!("%{}%", escape_ilike_literal(&raw_query));
+
+                let rows = sqlx::query(
+                    "SELECT id, table_id, data_json, body_markdown \
+                     FROM table_records \
+                     WHERE org_id = $1 AND table_id = ANY($2) \
+                       AND (data_json::text ILIKE $3 ESCAPE '\\' OR body_markdown ILIKE $3 ESCAPE '\\') \
+                     ORDER BY updated_at DESC \
+                     LIMIT $4",
+                )
+                .bind(principal.org_id.as_uuid())
+                .bind(&authorized_table_ids)
+                .bind(&like_pattern)
+                .bind(i64::try_from(remaining).unwrap_or(20))
+                .fetch_all(tables.db().pool())
+                .await
+                .map_err(|err| {
+                    AppError::Internal(format!("failed searching table records: {err}"))
+                })?;
+
+                for row in rows {
+                    let Ok(rec_uuid) = row.try_get::<Uuid, _>("id") else {
+                        continue;
+                    };
+                    let Ok(tbl_uuid) = row.try_get::<Uuid, _>("table_id") else {
+                        continue;
+                    };
+                    let tid = TableId::from_uuid(tbl_uuid);
+                    let Some(&(table_name, tbl_space_id)) = table_map.get(&tid) else {
+                        continue;
+                    };
+                    let data: Value = row
+                        .try_get("data_json")
+                        .unwrap_or_else(|_| Value::Object(Default::default()));
+                    let body: String = row.try_get("body_markdown").unwrap_or_default();
+                    let rec_id_str = rec_uuid.to_string();
+                    let uri = FdbUri::new(
+                        tbl_space_id,
+                        "tables",
+                        "record",
+                        &rec_id_str,
+                        Some(tid.to_string()),
+                    )?
+                    .to_string();
+                    let (title, snippet) =
+                        build_table_record_search_preview(table_name, &data, &body, &needle);
+                    hits.push(GlobalSearchHit {
+                        uri,
+                        module_id: "tables".to_string(),
+                        kind: "record".to_string(),
+                        id: rec_id_str,
+                        space_id: tbl_space_id,
+                        title,
+                        snippet,
+                    });
+                }
             }
             Ok(hits)
         })
@@ -366,6 +441,78 @@ impl GlobalSearchProvider for MemorySearchProvider {
             Ok(rank_and_map_memory_hits(recalled, max_len))
         })
     }
+}
+
+fn escape_ilike_literal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn build_table_record_search_preview(
+    table_name: &str,
+    data: &Value,
+    body_markdown: &str,
+    needle_lower: &str,
+) -> (String, String) {
+    let primary_label = data.as_object().and_then(|obj| {
+        obj.get("title")
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                obj.values()
+                    .find_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            })
+    });
+    let title = match primary_label {
+        Some(label) => format!("{table_name} · {}", compact_excerpt(label, 60)),
+        None => format!("{table_name} · Record"),
+    };
+
+    if let Some(obj) = data.as_object() {
+        let mut matched_cells = Vec::new();
+        for (k, v) in obj {
+            let rendered = match v {
+                Value::Null => continue,
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            if rendered.to_lowercase().contains(needle_lower) {
+                matched_cells.push(format!("{k}: {}", compact_excerpt(&rendered, 80)));
+                if matched_cells.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        if !matched_cells.is_empty() {
+            return (
+                title,
+                compact_excerpt(&matched_cells.join(" | "), MAX_TABLE_RECORD_SNIPPET_CHARS),
+            );
+        }
+    }
+
+    if !body_markdown.trim().is_empty() {
+        return (
+            title,
+            compact_excerpt(body_markdown, MAX_TABLE_RECORD_SNIPPET_CHARS),
+        );
+    }
+
+    (
+        title,
+        compact_excerpt(&data.to_string(), MAX_TABLE_RECORD_SNIPPET_CHARS),
+    )
 }
 
 fn compact_excerpt(raw: &str, max_chars: usize) -> String {
@@ -578,5 +725,28 @@ mod tests {
         assert_eq!(ranked[0].title, "Top hit");
         assert_eq!(ranked[1].title, "Tied newer");
         assert_eq!(ranked[2].title, "Tied older");
+    }
+
+    #[test]
+    fn table_record_search_preview_matches_cells_or_body_and_escapes_ilike() {
+        assert_eq!(escape_ilike_literal(r"100%_a\b"), r"100\%\_a\\b");
+
+        let (title, snippet) = build_table_record_search_preview(
+            "Deals",
+            &serde_json::json!({ "title": "Acme Corp", "notes": "Enterprise Nebula contract" }),
+            "fallback body",
+            "nebula",
+        );
+        assert_eq!(title, "Deals · Acme Corp");
+        assert!(snippet.contains("notes: Enterprise Nebula contract"));
+
+        let (title2, snippet2) = build_table_record_search_preview(
+            "Deals",
+            &serde_json::json!({ "title": "Beta Inc" }),
+            "Deep architecture memo with QuantumFlux keyword",
+            "quantumflux",
+        );
+        assert_eq!(title2, "Deals · Beta Inc");
+        assert!(snippet2.contains("QuantumFlux"));
     }
 }

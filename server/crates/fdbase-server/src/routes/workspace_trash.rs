@@ -368,6 +368,53 @@ pub async fn permanent_delete_workspace_node(
         .into());
     }
 
+    // Cascade deletion to underlying data_tables when permanently purging a table node
+    // (only when no other workspace node in this space still references that table).
+    let mut cascaded_table_id: Option<Uuid> = None;
+    if node_kind == "table"
+        && let Some(tid) = extract_table_uuid_from_uri(&target_uri)
+    {
+        let singular = format!("%/table/{tid}");
+        let plural = format!("%/tables/{tid}");
+        let still_referenced: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                 SELECT 1 FROM workspace_nodes \
+                 WHERE org_id = $1 AND space_id = $2 AND node_kind = 'table' \
+                   AND (target_uri LIKE $3 OR target_uri LIKE $4) \
+             )",
+        )
+        .bind(principal.org_id.as_uuid())
+        .bind(space_id.as_uuid())
+        .bind(&singular)
+        .bind(&plural)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!(
+                "failed checking remaining table node references: {err}"
+            ))
+        })?;
+
+        if !still_referenced {
+            let del = sqlx::query(
+                "DELETE FROM data_tables WHERE id = $1 AND org_id = $2 AND space_id = $3",
+            )
+            .bind(tid)
+            .bind(principal.org_id.as_uuid())
+            .bind(space_id.as_uuid())
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| {
+                AppError::Internal(format!(
+                    "failed cascading permanent delete to data_tables '{tid}': {err}"
+                ))
+            })?;
+            if del.rows_affected() > 0 {
+                cascaded_table_id = Some(tid);
+            }
+        }
+    }
+
     services
         .core
         .audit
@@ -383,6 +430,7 @@ pub async fn permanent_delete_workspace_node(
                 "node_kind": node_kind,
                 "target_uri": target_uri,
                 "title_cache": title_cache,
+                "cascaded_table_id": cascaded_table_id,
             }),
             None,
         )
@@ -393,6 +441,15 @@ pub async fn permanent_delete_workspace_node(
             "failed committing workspace node permanent delete: {err}"
         ))
     })?;
+
+    if let Some(tid) = cascaded_table_id {
+        services.core.events.publish(SystemEvent::Removed {
+            org_id: principal.org_id,
+            space_id: Some(space_id),
+            resource_kind: "table".to_string(),
+            resource_id: tid.to_string(),
+        });
+    }
 
     services
         .core
@@ -440,6 +497,26 @@ fn is_unique_violation(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .and_then(|db_err| db_err.code())
         .is_some_and(|code| code == "23505")
+}
+
+pub(crate) fn extract_table_uuid_from_uri(target_uri: &str) -> Option<Uuid> {
+    let trimmed = target_uri.trim();
+    let without_scheme = trimmed.strip_prefix("fdb://")?;
+    let clean = without_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(without_scheme)
+        .trim_end_matches('/');
+    let segments: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let last = segments.last()?;
+    let prev = segments.get(segments.len() - 2)?;
+    if !prev.eq_ignore_ascii_case("table") && !prev.eq_ignore_ascii_case("tables") {
+        return None;
+    }
+    Uuid::parse_str(last).ok()
 }
 
 fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
@@ -535,5 +612,23 @@ mod tests {
             Some(id.to_string().as_str())
         );
         Ok(())
+    }
+
+    #[test]
+    fn extract_table_uuid_from_uri_parses_canonical_table_uris() {
+        let tid = Uuid::new_v4();
+        let sid = Uuid::new_v4();
+        assert_eq!(
+            extract_table_uuid_from_uri(&format!("fdb://{sid}/table/{tid}")),
+            Some(tid)
+        );
+        assert_eq!(
+            extract_table_uuid_from_uri(&format!("fdb://{sid}/tables/{tid}?view=grid")),
+            Some(tid)
+        );
+        assert_eq!(
+            extract_table_uuid_from_uri(&format!("fdb://{sid}/page/{tid}")),
+            None
+        );
     }
 }

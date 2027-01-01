@@ -551,6 +551,14 @@ pub(super) fn builtin_widget_sources() -> Vec<BuiltinWidgetSource> {
             default_size: WidgetSize::S2x2,
         },
         BuiltinWidgetSource {
+            id: "table_list".to_string(),
+            primitive: WidgetPrimitive::List,
+            title: "多维表记录列表".to_string(),
+            description: "展示指定多维表的最新记录列表（支持绑定已保存视图）".to_string(),
+            supported_sizes: vec![WidgetSize::S2x1, WidgetSize::S2x2, WidgetSize::S4x1],
+            default_size: WidgetSize::S2x2,
+        },
+        BuiltinWidgetSource {
             id: "markdown_note".to_string(),
             primitive: WidgetPrimitive::Markdown,
             title: "便签公告".to_string(),
