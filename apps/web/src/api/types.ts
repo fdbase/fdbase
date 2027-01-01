@@ -1620,7 +1620,10 @@ export interface CreateMeetingRequest {
   transcript_md?: string | null;
   notes_md?: string | null;
   linked_uris?: string[] | null;
+  audio_duration_ms?: number | null;
   consent_mode?: MeetingConsentMode | null;
+  transcription_status?: MeetingProcessingStatus | null;
+  summary_status?: MeetingProcessingStatus | null;
   calendar_event_id?: string | null;
 }
 
@@ -1635,7 +1638,10 @@ export interface UpdateMeetingRequest {
   transcript_md?: string | null;
   notes_md?: string | null;
   linked_uris?: string[] | null;
+  audio_duration_ms?: number | null;
   consent_mode?: MeetingConsentMode | null;
+  transcription_status?: MeetingProcessingStatus | null;
+  summary_status?: MeetingProcessingStatus | null;
   calendar_event_id?: string | null;
 }
 

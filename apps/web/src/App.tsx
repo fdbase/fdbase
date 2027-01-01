@@ -359,6 +359,23 @@ function WorkspaceApp() {
   const [selectedMeetingId, setSelectedMeetingId] = useState<MeetingId | null>(
     () => initialRouteMeeting?.meetingId ?? null,
   );
+  const [syncedMeetingSpaceId, setSyncedMeetingSpaceId] =
+    useState<SpaceId | null>(null);
+
+  useEffect(() => {
+    if (!initialRouteMeeting || syncedMeetingSpaceId || spaces.length === 0) {
+      return;
+    }
+    const matched = spaces.find(
+      (s) =>
+        s.id === initialRouteMeeting.spaceSegment ||
+        s.slug === initialRouteMeeting.spaceSegment,
+    );
+    if (matched) {
+      setSyncedMeetingSpaceId(matched.id);
+      setActiveSpaceId(matched.id);
+    }
+  }, [initialRouteMeeting, setActiveSpaceId, spaces, syncedMeetingSpaceId]);
   const [rosterLayout, setRosterLayout] = useState<RosterLayout>('expanded');
   const [overlay, setOverlay] = useState<OverlayState>({ kind: 'none' });
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<
@@ -683,11 +700,18 @@ function WorkspaceApp() {
     if (effectiveSection === 'chat' && selectedConversation?.space_id) {
       return selectedConversation.space_id;
     }
-    if (routeSpaceId) {
+    if (routeSpaceId && !(initialRouteMeeting && syncedMeetingSpaceId)) {
       return routeSpaceId;
     }
     return activeSpaceId;
-  }, [activeSpaceId, effectiveSection, routeSpaceId, selectedConversation]);
+  }, [
+    activeSpaceId,
+    effectiveSection,
+    initialRouteMeeting,
+    routeSpaceId,
+    selectedConversation,
+    syncedMeetingSpaceId,
+  ]);
 
   useEffect(() => {
     if (resolvedSpaceId && resolvedSpaceId !== activeSpaceId) {

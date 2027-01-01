@@ -171,6 +171,16 @@ export function getChannelLabel(channel: string): string {
   return CHANNEL_LABELS[channel] ?? channel;
 }
 
+export function formatSpeakerDisplayName(rawLabel: string): string {
+  return rawLabel || '未命名发言人';
+}
+
+export function computeNextSegmentSeq(
+  segments: readonly Pick<MeetingTranscriptSegment, 'seq'>[],
+): number {
+  return segments.reduce((maxSeq, seg) => Math.max(maxSeq, seg.seq), 0) + 1;
+}
+
 /**
  * Finds the transcript segment currently active for the given playback time (ms).
  */

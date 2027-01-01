@@ -11,7 +11,9 @@ import type {
 } from '../../api/types';
 import { installMiniDom } from '../../test/miniDom';
 import {
+  computeNextSegmentSeq,
   findActiveSegmentId,
+  formatSpeakerDisplayName,
   formatTimestampMs,
   matchRouteMeetingLink,
 } from './formatters';
@@ -372,6 +374,36 @@ describe('Meetings V2 rendering, bidirectional sync helpers & deep links', () =>
       meetingId: null,
     });
     expect(matchRouteMeetingLink('/spaces/space-alpha/tables/t-1')).toBeNull();
+  });
+
+  it('computes next segment seq without colliding on gapped sequences', () => {
+    expect(computeNextSegmentSeq([])).toBe(1);
+    expect(computeNextSegmentSeq([{ seq: 1 }, { seq: 3 }])).toBe(4);
+    expect(computeNextSegmentSeq([{ seq: 5 }, { seq: 2 }])).toBe(6);
+  });
+
+  it('displays fallback label for empty speaker_label while preserving empty raw value for rename', () => {
+    expect(formatSpeakerDisplayName('')).toBe('未命名发言人');
+    expect(formatSpeakerDisplayName('张总')).toBe('张总');
+
+    const unnamedSegments = [
+      makeSegment({ id: 'seg-empty', seq: 1, speaker_label: '' }),
+    ];
+    const html = renderToStaticMarkup(
+      <MeetingTranscriptPane
+        meetingId="meet-1"
+        segments={unnamedSegments}
+        transcriptMd=""
+        activeTimeSec={0}
+        busy={false}
+        onChangeTranscriptMd={() => {}}
+        onSeekToMs={() => {}}
+        onUpsertSegments={async () => {}}
+        onRenameSpeaker={async () => {}}
+      />,
+    );
+    expect(html).toContain('未命名发言人');
+    expect(html).toContain('重命名发言人 未命名发言人');
   });
 
   it('finds active transcript segment by playback timestamp and formats MM:SS', () => {

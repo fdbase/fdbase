@@ -7,7 +7,9 @@ import type {
 } from '../../api/types';
 import { Select } from '../../primitives';
 import {
+  computeNextSegmentSeq,
   findActiveSegmentId,
+  formatSpeakerDisplayName,
   formatTimestampMs,
   getChannelLabel,
   isImeComposing,
@@ -65,8 +67,8 @@ export function MeetingTranscriptPane({
   const speakerCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const seg of segments) {
-      const label = seg.speaker_label || '未命名发言人';
-      counts.set(label, (counts.get(label) ?? 0) + 1);
+      const rawLabel = seg.speaker_label ?? '';
+      counts.set(rawLabel, (counts.get(rawLabel) ?? 0) + 1);
     }
     return counts;
   }, [segments]);
@@ -125,7 +127,7 @@ export function MeetingTranscriptPane({
     await onUpsertSegments({
       segments: [
         {
-          seq: segments.length + 1,
+          seq: computeNextSegmentSeq(segments),
           start_ms: startMs,
           end_ms: finalEndMs,
           channel: interaction.channel,
@@ -202,7 +204,8 @@ export function MeetingTranscriptPane({
           {interaction.kind === 'rename_speaker' ? (
             <div className="meet-speaker-rename-bar" role="form">
               <div className="meet-speaker-rename-info">
-                批量重命名「{interaction.fromLabel}」（共{' '}
+                批量重命名「{formatSpeakerDisplayName(interaction.fromLabel)}」
+                （共{' '}
                 <span className="tabular-nums">
                   {speakerCounts.get(interaction.fromLabel) ?? 0}
                 </span>{' '}
@@ -388,7 +391,9 @@ export function MeetingTranscriptPane({
             <div className="meet-segment-list">
               {segments.map((seg) => {
                 const isActive = seg.id === activeSegmentId;
-                const speakerName = seg.speaker_label || '未命名发言人';
+                const rawSpeakerLabel = seg.speaker_label ?? '';
+                const speakerDisplayName =
+                  formatSpeakerDisplayName(rawSpeakerLabel);
                 return (
                   <div
                     key={seg.id}
@@ -412,16 +417,16 @@ export function MeetingTranscriptPane({
                       <button
                         type="button"
                         className="meet-speaker-chip"
-                        aria-label={`重命名发言人 ${speakerName}`}
+                        aria-label={`重命名发言人 ${speakerDisplayName}`}
                         onClick={() =>
                           setInteraction({
                             kind: 'rename_speaker',
-                            fromLabel: speakerName,
-                            draftLabel: speakerName,
+                            fromLabel: rawSpeakerLabel,
+                            draftLabel: rawSpeakerLabel,
                           })
                         }
                       >
-                        <span>{speakerName}</span>
+                        <span>{speakerDisplayName}</span>
                         <Pencil size={10} strokeWidth={1.75} />
                       </button>
                     </div>
