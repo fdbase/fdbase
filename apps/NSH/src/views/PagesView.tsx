@@ -9,9 +9,8 @@
  * - One-click instant create & write (`+` / `⌘N` creates "未命名文档" and auto-focuses title input; Enter jumps to body)
  * - Top-bar breadcrumbs, width-locked save status, clickable outline scroll-to-section, `onPasteFiles` upload/insert
  */
-import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, signal, Storage, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, type InputRef, type JSX, keymap, signal, View } from "nsh";
 import {
-  Button,
   exitSuggestion,
   findNext,
   findPrev,
@@ -32,8 +31,6 @@ import {
   setSuggestionOpen,
   toggleMark,
   toggleNode,
-  Tree,
-  type TreeEntry,
   type TreeItem,
   unsetLink,
 } from "nsh/base";
@@ -53,13 +50,7 @@ import type { KbNode } from "../lib/types";
 import { resolveMonoFontFamily } from "../lib/typography";
 import {
   animateLayout,
-  G2,
-  MOTION,
-  ToneButton,
   ToneEmpty,
-  ToneIcon,
-  ToneInput,
-  ToneTooltip,
 } from "../ui";
 import {
   applyWikiLinkCompletion,
@@ -84,11 +75,9 @@ import {
   formatImageDirective,
   getSessionMarkdown,
   getStarterTemplateMarkdown,
-  insertBlockBelowWithSlash,
   isImageMime,
   jumpToHeadingPosition,
   type LatexMathBlockItem,
-  listTopLevelBlocks,
   type MarkdownImageDirective,
   type MermaidBlockItem,
   moveBlockDown,
@@ -97,13 +86,10 @@ import {
   parseFdbEmbedBlocks,
   parseLocalFileUri,
   readSelectionFormatState,
-  reorderBlockToIndex,
-  resolveActiveTopLevelBlock,
   type SelectionFormatState,
   shouldShowBubbleMenu,
   type SlashCommandDef,
   type SlashCommandId,
-  type TopLevelBlockInfo,
   turnBlockInto,
   type WikiLinkCandidate,
   type WikiLinkTriggerMatch,
@@ -112,17 +98,17 @@ import { PagesFindBar } from "./pages/PagesFindBar";
 import { PagesInlineCards } from "./pages/PagesInlineCards";
 import { PagesNodeDialogs } from "./pages/PagesNodeDialogs";
 import { PagesOutlineDrawer } from "./pages/PagesOutlineDrawer";
+import { PagesSidebar } from "./pages/PagesSidebar";
+import { createPageBlockHandles } from "./pages/pagesBlockHandles";
+import { createPageChromeMeta } from "./pages/pagesChromeMeta";
 import {
   createPageRichSession,
-  formatEmbedCellValue,
-  pageChromeStorageKey,
   SLASH_SUGGESTION_KEY,
 } from "./pages/pagesEditorHelpers";
+import { hydratePageEmbeds } from "./pages/pagesEmbedHydration";
 import { chromeCopy } from "./workspace/chrome/chromeI18n";
 import {
   type ChromeBreadcrumb,
-  type ChromeFontSize,
-  type ChromePageWidth,
   type PageChromeMeta,
   WorkspacePageChrome,
 } from "./workspace/chrome/WorkspacePageChrome";
@@ -230,18 +216,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const selectedPlainText = signal<string>("");
   const selectedRange = signal<RichRange | null>(null);
 
-  // Notion block side handles (plus & grip) tracking in `RichEditor.contentLayer` + W14 drag state
-  const activeBlock = signal<TopLevelBlockInfo | null>(null);
-  const totalBlocks = signal<number>(1);
-  const blockHandleTop = signal<number>(4);
-  const hoveredBlockPos = signal<number | null>(null);
-  const draggingBlock = signal<TopLevelBlockInfo | null>(null);
-  const dropIndicatorTop = signal<number | null>(null);
-  const dropTargetIndex = signal<number | null>(null);
-
-  // W13 reading layout & typography state
-  const pageWidth = signal<ChromePageWidth>("narrow");
-  const fontSize = signal<ChromeFontSize>("default");
 
   // W17 Image Lightbox & W18 Find/Replace + Version History state
   const lightboxImage = signal<MarkdownImageDirective | null>(null);
@@ -255,12 +229,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   const embedTableCache = signal<Record<string, EmbedTableData>>({});
   const embedFileCache = signal<Record<string, EmbedFileData>>({});
   const embedAuthFailed = signal<Record<string, boolean>>({});
-
-  // Local fallback chrome state when `PagesView` runs standalone without external `nodeMeta`
-  const localIcon = signal<string | null>(null);
-  const localCoverUrl = signal<string | null>(null);
-  const localCoverPosition = signal<number>(0.5);
-  const localIsPinned = signal<boolean>(false);
 
   // Scroll viewport tracking for floating menus & active outline heading (W18)
   const editorScrollY = signal<number>(0);
@@ -369,30 +337,21 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     buildNodeBreadcrumbs(allNodes(), selectedPage(), pageTitle()),
   );
 
-  const effectiveIcon = computed<string | null>(() => {
-    if (props.nodeMeta && props.nodeMeta.icon !== undefined) return props.nodeMeta.icon ?? null;
-    return localIcon();
-  });
-
-  const effectiveCoverUrl = computed<string | null>(() => {
-    if (props.nodeMeta && props.nodeMeta.coverUrl !== undefined) {
-      return props.nodeMeta.coverUrl ?? null;
-    }
-    return localCoverUrl();
-  });
-
-  const effectiveCoverPosition = computed<number>(() => {
-    if (props.nodeMeta && typeof props.nodeMeta.coverPosition === "number") {
-      return props.nodeMeta.coverPosition;
-    }
-    return localCoverPosition();
-  });
-
-  const effectiveIsPinned = computed<boolean>(() => {
-    if (props.nodeMeta && typeof props.nodeMeta.isPinned === "boolean") {
-      return props.nodeMeta.isPinned;
-    }
-    return localIsPinned();
+  const {
+    pageWidth,
+    fontSize,
+    effectiveIcon,
+    effectiveCoverUrl,
+    effectiveCoverPosition,
+    effectiveIsPinned,
+    loadLocalChromeMeta,
+    handleChangePageWidth,
+    handleChangeFontSize,
+    updatePageChromeMeta,
+  } = createPageChromeMeta({
+    getNodeMeta: () => props.nodeMeta,
+    getSelectedPageId: () => selectedPageId(),
+    getOnUpdateNodeMeta: () => props.onUpdateNodeMeta,
   });
 
   const chromeBreadcrumbs = computed<ChromeBreadcrumb[]>(() => {
@@ -406,124 +365,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
       icon: idx === segs.length - 1 ? effectiveIcon() : null,
     }));
   });
-
-  const loadLocalChromeMeta = async (pageId: string | null) => {
-    if (!pageId) {
-      localIcon.set(null);
-      localCoverUrl.set(null);
-      localCoverPosition.set(0.5);
-      localIsPinned.set(false);
-      pageWidth.set("narrow");
-      fontSize.set("default");
-      return;
-    }
-    try {
-      const raw = await Storage.getItem(pageChromeStorageKey(pageId));
-      if (!raw) {
-        localIcon.set(null);
-        localCoverUrl.set(null);
-        localCoverPosition.set(0.5);
-        localIsPinned.set(false);
-        pageWidth.set("narrow");
-        fontSize.set("default");
-        return;
-      }
-      const parsed = JSON.parse(raw) as {
-        icon?: string | null;
-        coverUrl?: string | null;
-        coverPosition?: number;
-        isPinned?: boolean;
-        pageWidth?: ChromePageWidth;
-        fontSize?: ChromeFontSize;
-      };
-      if (selectedPageId() !== pageId) return;
-      localIcon.set(parsed.icon ?? null);
-      localCoverUrl.set(parsed.coverUrl ?? null);
-      localCoverPosition.set(typeof parsed.coverPosition === "number" ? parsed.coverPosition : 0.5);
-      localIsPinned.set(Boolean(parsed.isPinned));
-      pageWidth.set(parsed.pageWidth === "wide" ? "wide" : "narrow");
-      fontSize.set(
-        parsed.fontSize === "small" || parsed.fontSize === "large" ? parsed.fontSize : "default",
-      );
-    } catch {
-      // ignore storage errors
-    }
-  };
-
-  const persistLocalChromeMeta = (
-    pageId: string,
-    next: {
-      icon: string | null;
-      coverUrl: string | null;
-      coverPosition: number;
-      isPinned: boolean;
-      pageWidth: ChromePageWidth;
-      fontSize: ChromeFontSize;
-    },
-  ) => {
-    void Storage.setItem(pageChromeStorageKey(pageId), JSON.stringify(next)).catch(() => undefined);
-  };
-
-  const handleChangePageWidth = (nextWidth: ChromePageWidth) => {
-    pageWidth.set(nextWidth);
-    const pid = selectedPageId();
-    if (pid) {
-      persistLocalChromeMeta(pid, {
-        icon: effectiveIcon(),
-        coverUrl: effectiveCoverUrl(),
-        coverPosition: effectiveCoverPosition(),
-        isPinned: effectiveIsPinned(),
-        pageWidth: nextWidth,
-        fontSize: fontSize(),
-      });
-    }
-  };
-
-  const handleChangeFontSize = (nextSize: ChromeFontSize) => {
-    fontSize.set(nextSize);
-    const pid = selectedPageId();
-    if (pid) {
-      persistLocalChromeMeta(pid, {
-        icon: effectiveIcon(),
-        coverUrl: effectiveCoverUrl(),
-        coverPosition: effectiveCoverPosition(),
-        isPinned: effectiveIsPinned(),
-        pageWidth: pageWidth(),
-        fontSize: nextSize,
-      });
-    }
-  };
-
-  const updatePageChromeMeta = (patch: {
-    icon?: string | null;
-    cover_url?: string | null;
-    cover_position?: number;
-    is_pinned?: boolean;
-  }) => {
-    const nextIcon = patch.icon !== undefined ? patch.icon : effectiveIcon();
-    const nextCoverUrl = patch.cover_url !== undefined ? patch.cover_url : effectiveCoverUrl();
-    const nextCoverPos =
-      patch.cover_position !== undefined ? patch.cover_position : effectiveCoverPosition();
-    const nextPinned = patch.is_pinned !== undefined ? patch.is_pinned : effectiveIsPinned();
-
-    localIcon.set(nextIcon);
-    localCoverUrl.set(nextCoverUrl);
-    localCoverPosition.set(nextCoverPos);
-    localIsPinned.set(nextPinned);
-
-    const pid = selectedPageId();
-    if (pid) {
-      persistLocalChromeMeta(pid, {
-        icon: nextIcon,
-        coverUrl: nextCoverUrl,
-        coverPosition: nextCoverPos,
-        isPinned: nextPinned,
-        pageWidth: pageWidth(),
-        fontSize: fontSize(),
-      });
-    }
-    props.onUpdateNodeMeta?.(patch);
-  };
 
   const filteredTreeItems = computed<TreeItem[]>(() => {
     const q = treeSearchCommitted().trim().toLowerCase();
@@ -623,90 +464,12 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
   });
 
   // Hydrate live table & file data for W25/W26 `fdb-embed` cards
-  effect(() => {
-    const blocks = parsedEmbedBlocks();
-    const tableCache = embedTableCache();
-    const fileCache = embedFileCache();
-    for (const block of blocks) {
-      if (!block.id) continue;
-      if (block.kind === "table" && !tableCache[block.id]) {
-        const tableId = block.id;
-        void Promise.all([
-          apiClient.getTable(tableId),
-          apiClient.listTableRecords(tableId, { limit: 25 }),
-        ])
-          .then(([schema, recRes]) => {
-            if (disposed) return;
-            const boolKey = schema.fields.find((f) => f.type === "boolean")?.key;
-            const titleKey = schema.fields[0]?.key ?? "title";
-            const data: EmbedTableData = {
-              title: schema.name,
-              activeViewId: block.view ?? schema.views?.[0]?.id ?? "grid",
-              views:
-                schema.views && schema.views.length > 0
-                  ? schema.views.map((v) => ({ id: v.id, name: v.name, type: v.viewMode }))
-                  : [{ id: "grid", name: "Grid", type: "grid" }],
-              columns: schema.fields
-                .filter((f) => f.key !== titleKey)
-                .slice(0, 3)
-                .map((f) => ({
-                  key: f.key,
-                  name: f.name,
-                  fieldType:
-                    f.type === "number"
-                      ? "number"
-                      : f.type === "select"
-                        ? "select"
-                        : f.type === "boolean"
-                          ? "checkbox"
-                          : f.type === "date"
-                            ? "date"
-                            : "text",
-                })),
-              rows: recRes.records.map((rec) => {
-                const cells = rec.cells ?? {};
-                const rawTitle = cells[titleKey] ?? cells.title ?? cells.name ?? rec.id;
-                return {
-                  id: rec.id,
-                  title: String(rawTitle ?? rec.id),
-                  checked: boolKey ? Boolean(cells[boolKey]) : false,
-                  cells: Object.fromEntries(
-                    Object.entries(cells).map(([k, v]) => [k, formatEmbedCellValue(v)]),
-                  ),
-                };
-              }),
-            };
-            embedTableCache.update((prev) => ({ ...prev, [tableId]: data }));
-          })
-          .catch((err) => {
-            if (err && typeof err === "object" && "status" in err && (err as { status?: number }).status === 403) {
-              embedAuthFailed.update((prev) => ({ ...prev, [`table:${tableId}`]: true }));
-            }
-          });
-      } else if (block.kind === "file" && !fileCache[block.id]) {
-        const fileId = block.id;
-        void apiClient
-          .getKbNode(fileId)
-          .then((node) => {
-            if (disposed) return;
-            const excerpt = (node.content_markdown ?? "").trim().slice(0, 280);
-            const data: EmbedFileData = {
-              name: node.title,
-              mimeType: node.mime_type ?? undefined,
-              sizeBytes: node.size_bytes ?? undefined,
-              previewUrl: apiClient.getKbDownloadUrl(node.id),
-              previewText: excerpt || undefined,
-              updatedAt: node.updated_at,
-            };
-            embedFileCache.update((prev) => ({ ...prev, [fileId]: data }));
-          })
-          .catch((err) => {
-            if (err && typeof err === "object" && "status" in err && (err as { status?: number }).status === 403) {
-              embedAuthFailed.update((prev) => ({ ...prev, [`file:${fileId}`]: true }));
-            }
-          });
-      }
-    }
+  hydratePageEmbeds({
+    getBlocks: () => parsedEmbedBlocks(),
+    tableCache: embedTableCache,
+    fileCache: embedFileCache,
+    authFailed: embedAuthFailed,
+    isDisposed: () => disposed,
   });
 
   const backlinks = computed<PageBacklink[]>(() => {
@@ -751,140 +514,34 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     }
   };
 
-  const syncActiveBlockHandle = (preferredPos?: number | null) => {
-    if (disposed) return;
-    try {
-      const doc = editorSession.getJSON();
-      const blocks = listTopLevelBlocks(doc);
-      totalBlocks.set(blocks.length);
-      const target = resolveActiveTopLevelBlock(
-        editorSession,
-        preferredPos !== undefined ? preferredPos : hoveredBlockPos(),
-      );
-      activeBlock.set(target);
-      if (!target) return;
-
-      let y: number | null = null;
-      try {
-        const rect = editorSession.nodeRect(target.pos) as { y?: number } | null;
-        if (rect && typeof rect.y === "number" && Number.isFinite(rect.y)) {
-          y = rect.y + 2;
-        }
-      } catch {
-        // Fallback below
-      }
-      if (y === null) {
-        try {
-          const coords = editorSession.coordsAtPos(Math.max(1, target.pos + 1)) as {
-            y?: number;
-          } | null;
-          if (coords && typeof coords.y === "number" && Number.isFinite(coords.y)) {
-            y = coords.y;
-          }
-        } catch {
-          // Fallback below
-        }
-      }
-      blockHandleTop.set(y !== null ? Math.max(0, Math.round(y)) : target.index * 28 + 2);
-    } catch {
-      // ignore if session disposed
-    }
-  };
-
-  const handleBlockAddBelow = (block: TopLevelBlockInfo) => {
-    const res = insertBlockBelowWithSlash(editorSession, block, true);
-    if (!res.applied) return;
-    refreshDocMirrors();
-    syncSelectionFormat();
-    syncActiveBlockHandle();
-    scheduleAutoSave();
-    if (res.slashRange) {
+  const {
+    activeBlock,
+    totalBlocks,
+    blockHandleTop,
+    hoveredBlockPos,
+    draggingBlock,
+    dropIndicatorTop,
+    syncActiveBlockHandle,
+    handleBlockAddBelow,
+    runBlockOperation,
+    handleDragStartBlock,
+    handleDragMoveBlock,
+    handleDragEndBlock,
+  } = createPageBlockHandles({
+    editorSession,
+    isDisposed: () => disposed,
+    refreshDocMirrors,
+    syncSelectionFormat,
+    scheduleAutoSave: () => scheduleAutoSave(),
+    openSlashAtRange: (range) => {
       slashQuery.set("");
-      slashRange.set(res.slashRange);
+      slashRange.set(range);
       slashActiveIndex.set(0);
-      slashPosition.set(computeFloatingCoords(res.slashRange.from));
+      slashPosition.set(computeFloatingCoords(range.from));
       slashActive.set(true);
-    }
-    editorRef?.focus();
-  };
-
-  const runBlockOperation = (op: () => boolean) => {
-    if (!op()) return;
-    hoveredBlockPos.set(null);
-    refreshDocMirrors();
-    syncSelectionFormat();
-    syncActiveBlockHandle(null);
-    scheduleAutoSave();
-    editorRef?.focus();
-  };
-
-  // W14: Real pointer-driven block drag-and-drop reorder
-  const handleDragStartBlock = (blk: TopLevelBlockInfo, clientY: number) => {
-    draggingBlock.set(blk);
-    dropTargetIndex.set(blk.index);
-    dropIndicatorTop.set(blockHandleTop());
-    try {
-      if (typeof editorSession.dragBlock === "function") {
-        editorSession.dragBlock(blk.pos, { x: 80, y: clientY });
-      }
-    } catch {
-      // Fallback to pointer index drop below
-    }
-  };
-
-  const handleDragMoveBlock = (clientY: number) => {
-    const dragging = draggingBlock();
-    if (!dragging) return;
-    try {
-      if (typeof editorSession.dragTo === "function") {
-        editorSession.dragTo({ x: 80, y: clientY });
-      }
-    } catch {
-      // ignore before mount
-    }
-    try {
-      const pos = editorSession.posAtPageCoords({ x: 120, y: clientY });
-      if (typeof pos === "number") {
-        const target = resolveActiveTopLevelBlock(editorSession, pos);
-        if (target) {
-          dropTargetIndex.set(target.index);
-          const rect = editorSession.nodeRect(target.pos) as { y?: number; height?: number } | null;
-          if (rect && typeof rect.y === "number") {
-            const indicatorY =
-              target.index > dragging.index && typeof rect.height === "number"
-                ? rect.y + rect.height
-                : rect.y;
-            dropIndicatorTop.set(Math.max(0, Math.round(indicatorY)));
-          }
-        }
-      }
-    } catch {
-      // ignore before mount
-    }
-  };
-
-  const handleDragEndBlock = () => {
-    const dragging = draggingBlock();
-    const targetIdx = dropTargetIndex();
-    const prevMd = getSessionMarkdown(editorSession);
-    try {
-      if (typeof editorSession.endDrag === "function") {
-        editorSession.endDrag();
-      }
-    } catch {
-      // ignore
-    }
-    const afterNativeMd = getSessionMarkdown(editorSession);
-    if (dragging && targetIdx !== null && targetIdx !== dragging.index && afterNativeMd === prevMd) {
-      reorderBlockToIndex(editorSession, dragging.index, targetIdx);
-    }
-    draggingBlock.set(null);
-    dropTargetIndex.set(null);
-    dropIndicatorTop.set(null);
-    refreshDocMirrors();
-    syncActiveBlockHandle(null);
-    scheduleAutoSave();
-  };
+    },
+    focusEditor: () => editorRef?.focus(),
+  });
 
   // W4: EmptyPageStarter handlers
   const handleStarterConvertToTable = async () => {
@@ -1761,35 +1418,6 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     editorRef?.focus();
   };
 
-  const renderTreeRow = (entry: TreeEntry): JSX.Element => (
-    <View
-      style={{ paddingLeft: 10 + entry.depth * 14 }}
-      class="flex-row items-center gap-2 py-1.5 pr-2.5"
-      testID={`pages-tree-item-${entry.id}`}
-    >
-      <View
-        style={
-          entry.folder
-            ? {
-                ...MOTION.chevron,
-                transform: [
-                  { rotate: expandedIds().includes(entry.id) ? "90deg" : "0deg" },
-                ],
-              }
-            : undefined
-        }
-        class="items-center justify-center"
-      >
-        <ToneIcon
-          name={entry.folder ? "chevron-right" : "file-text"}
-          size={14}
-          class="tint-ink-secondary"
-        />
-      </View>
-      <Text class="text-sm flex-1 truncate text-foreground">{entry.label}</Text>
-    </View>
-  );
-
   const handleDuplicateCurrentPage = async () => {
     if (props.onDuplicatePage) {
       props.onDuplicatePage();
@@ -1836,145 +1464,57 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     >
       {/* Left 272px Codync Roster (hidden when embedded in unified WorkspaceView) */}
       <If when={!props.hideSidebar}>
-        <View class="w-[272px] bg-sidebar border-r border-border flex-col" testID="pages-sidebar">
-          <View class="h-[46px] px-4 border-b border-outline/40 flex-row items-center justify-between gap-2">
-            <Text class="text-base font-semibold text-foreground">{t("pages.title")}</Text>
-            <View class="flex-row items-center gap-1.5">
-              <Button
-                testID="pages-search-toggle"
-                accessibilityLabel={t("pages.search")}
-                tooltip={<ToneTooltip label={t("pages.search")} />}
-                style={MOTION.press}
-                class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
-                onPress={() => {
-                  animateLayout(180);
-                  const next = !searchOpen();
-                  searchOpen.set(next);
-                  if (!next) {
-                    treeSearchRaw.set("");
-                    treeSearchCommitted.set("");
-                  }
-                }}
-              >
-                <ToneIcon name="search" size={14} />
-              </Button>
-              <Button
-                testID="pages-new-folder-btn"
-                accessibilityLabel={t("pages.newFolder")}
-                tooltip={<ToneTooltip label={t("pages.newFolder")} />}
-                style={MOTION.press}
-                class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
-                onPress={() => openCreateFolderDialog()}
-              >
-                <ToneIcon name="folder" size={14} />
-              </Button>
-              <Button
-                testID="pages-new-page-btn"
-                accessibilityLabel={t("pages.newDoc")}
-                tooltip={<ToneTooltip label={t("pages.newDoc")} shortcut="⌘N" />}
-                disabled={creatingPage()}
-                style={MOTION.press}
-                class="h-8 w-8 rounded-full border border-border items-center justify-center hover:bg-tint-field active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
-                onPress={() => void handleInstantCreatePage()}
-              >
-                <ToneIcon name="plus" size={14} />
-              </Button>
-            </View>
-          </View>
-
-          <If when={searchOpen()}>
-            <View class="px-3 pb-2">
-              <ToneInput
-                value={treeSearchRaw()}
-                placeholder={t("pages.filterPlaceholder")}
-                autoFocus={true}
-                testID="pages-tree-search"
-                onChange={(v) => treeSearchRaw.set(v)}
-                onCommittedChange={(v) => treeSearchCommitted.set(v)}
-              />
-            </View>
-          </If>
-
-          {/* Active folder context pill (only when a folder is selected, allows rename/delete) */}
-          <If when={Boolean(selectedFolder())}>
-            <View class="px-3 pb-1.5 flex-row items-center justify-between gap-1">
-              <Text class="text-xs text-ink-tertiary truncate flex-1">
-                {selectedFolder()?.title ?? ""}
-              </Text>
-              <ToneButton
-                label={t("common.rename")}
-                variant="ghost"
-                size="sm"
-                testID="pages-rename-folder-btn"
-                onPress={() => {
-                  const f = selectedFolder();
-                  if (!f) return;
-                  renameTarget.set(f);
-                  renameName.set(f.title);
-                  renameError.set(null);
-                }}
-              />
-              <ToneButton
-                label={t("common.delete")}
-                variant="ghost"
-                size="sm"
-                testID="pages-delete-folder-btn"
-                onPress={() => {
-                  const f = selectedFolder();
-                  if (f) handleDeleteNode(f);
-                }}
-              />
-            </View>
-          </If>
-
-          <View class="flex-1 overflow-hidden">
-            <If
-              when={!loading() || allNodes().length > 0}
-              else={
-                <View class="px-3 py-2 gap-1.5">
-                  <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
-                  <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
-                  <View style={G2} class="h-7 rounded-[8px] bg-tint-group" />
-                </View>
-              }
-            >
-              <Tree
-                class="flex-1"
-                listClass="px-2 pb-3 gap-0.5"
-                itemClass="group rounded-[8px] bg-transparent hover:bg-tint-field selected:bg-tint-strong"
-                itemStyle={G2}
-                items={filteredTreeItems()}
-                expanded={expandedIds()}
-                selected={selectedPageId() ?? selectedFolderId()}
-                reveal={true}
-                accessibilityLabel={t("pages.treeA11y")}
-                testID="pages-tree"
-                renderItem={renderTreeRow}
-                onExpandedChange={({ expanded }) => expandedIds.set(expanded)}
-                onSelectedChange={({ selected }) => {
-                  const target = allNodes().find((n) => n.id === selected);
-                  if (!target) return;
-                  if (target.kind === "folder") {
-                    selectedFolderId.set(target.id);
-                    expandedIds.update((ids) =>
-                      ids.includes(selected)
-                        ? ids.filter((id) => id !== selected)
-                        : [...ids, selected],
-                    );
-                  } else if (target.kind === "page") {
-                    selectPageById(selected, { notifyParent: true });
-                  }
-                }}
-                onAction={({ id }) => selectPageById(id, { notifyParent: true })}
-                empty={
-                  <View class="px-4 py-6">
-                    <Text class="text-xs text-ink-tertiary">{t("pages.emptyTree")}</Text>
-                  </View>
-                }
-              />
-            </If>
-          </View>
-        </View>
+        <PagesSidebar
+          searchOpen={searchOpen()}
+          searchValue={treeSearchRaw()}
+          selectedFolderTitle={selectedFolder() ? (selectedFolder()?.title ?? "") : null}
+          creatingPage={creatingPage()}
+          loading={loading()}
+          hasNodes={allNodes().length > 0}
+          treeItems={filteredTreeItems()}
+          expandedIds={expandedIds()}
+          selectedId={selectedPageId() ?? selectedFolderId()}
+          onToggleSearch={() => {
+            animateLayout(180);
+            const next = !searchOpen();
+            searchOpen.set(next);
+            if (!next) {
+              treeSearchRaw.set("");
+              treeSearchCommitted.set("");
+            }
+          }}
+          onSearchChange={(v) => treeSearchRaw.set(v)}
+          onSearchCommit={(v) => treeSearchCommitted.set(v)}
+          onNewFolder={() => openCreateFolderDialog()}
+          onNewPage={() => void handleInstantCreatePage()}
+          onRenameFolder={() => {
+            const f = selectedFolder();
+            if (!f) return;
+            renameTarget.set(f);
+            renameName.set(f.title);
+            renameError.set(null);
+          }}
+          onDeleteFolder={() => {
+            const f = selectedFolder();
+            if (f) handleDeleteNode(f);
+          }}
+          onExpandedChange={(expanded) => expandedIds.set(expanded)}
+          onSelectedChange={(selected) => {
+            const target = allNodes().find((n) => n.id === selected);
+            if (!target) return;
+            if (target.kind === "folder") {
+              selectedFolderId.set(target.id);
+              expandedIds.update((ids) =>
+                ids.includes(selected)
+                  ? ids.filter((id) => id !== selected)
+                  : [...ids, selected],
+              );
+            } else if (target.kind === "page") {
+              selectPageById(selected, { notifyParent: true });
+            }
+          }}
+          onAction={(id) => selectPageById(id, { notifyParent: true })}
+        />
       </If>
 
       {/* Main Editor Canvas */}
