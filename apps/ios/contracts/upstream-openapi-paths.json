@@ -269,6 +269,9 @@
     "/api/v1/fitout/installs/{id}/revisions": [
       "GET"
     ],
+    "/api/v1/gateway/models": [
+      "GET"
+    ],
     "/api/v1/gitkb/check": [
       "POST"
     ],
@@ -563,6 +566,41 @@
     "/api/v1/spaces/{id}": [
       "DELETE",
       "PATCH"
+    ],
+    "/api/v1/spaces/{space_id}/bots": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/bots/{bot_id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/spaces/{space_id}/bots/threads": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/bots/threads/{thread_id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/bots/triggers": [
+      "GET"
+    ],
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/run": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/runs": [
+      "GET"
     ],
     "/api/v1/spaces/{id}/members": [
       "GET",

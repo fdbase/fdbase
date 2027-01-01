@@ -470,6 +470,8 @@ public final class CalendarViewModel {
             return "查看关联实体"
         case .calendar:
             return "查看关联日程"
+        case .bots:
+            return "打开智能体频道"
         case .hub:
             return "打开指挥中心"
         case .settings:

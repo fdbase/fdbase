@@ -431,6 +431,30 @@ struct ShellBootstrapDeduplicatingAPIClient: FDBAPIClientProtocol, Sendable {
     func batchQueryOntologyObjects(endpoint: ServerEndpoint, request: OntologyBatchQueryRequest) async throws -> OntologyBatchQueryResult {
         try await underlying.batchQueryOntologyObjects(endpoint: endpoint, request: request)
     }
+    func listBots(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotSummary] {
+        try await underlying.listBots(endpoint: endpoint, spaceID: spaceID)
+    }
+    func listBotThreads(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotThreadSummary] {
+        try await underlying.listBotThreads(endpoint: endpoint, spaceID: spaceID)
+    }
+    func createBotThread(endpoint: ServerEndpoint, spaceID: String, request: CreateBotThreadRequest) async throws -> BotThreadSummary {
+        try await underlying.createBotThread(endpoint: endpoint, spaceID: spaceID, request: request)
+    }
+    func listBotThreadMessages(endpoint: ServerEndpoint, spaceID: String, threadID: String, sinceRev: Int64?) async throws -> [BotThreadMessage] {
+        try await underlying.listBotThreadMessages(endpoint: endpoint, spaceID: spaceID, threadID: threadID, sinceRev: sinceRev)
+    }
+    func postBotThreadMessage(endpoint: ServerEndpoint, spaceID: String, threadID: String, request: PostBotThreadMessageRequest) async throws -> PostBotThreadMessageResponse {
+        try await underlying.postBotThreadMessage(endpoint: endpoint, spaceID: spaceID, threadID: threadID, request: request)
+    }
+    func listSpaceBotTriggers(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotTriggerSummary] {
+        try await underlying.listSpaceBotTriggers(endpoint: endpoint, spaceID: spaceID)
+    }
+    func runBotTrigger(endpoint: ServerEndpoint, spaceID: String, triggerID: String, request: RunBotTriggerRequest) async throws -> RunBotTriggerResponse {
+        try await underlying.runBotTrigger(endpoint: endpoint, spaceID: spaceID, triggerID: triggerID, request: request)
+    }
+    func listGatewayModels(endpoint: ServerEndpoint) async throws -> [GatewayModelEntry] {
+        try await underlying.listGatewayModels(endpoint: endpoint)
+    }
 }
 
 /// Composition root container wiring all Layer 1 infrastructure implementations and system
