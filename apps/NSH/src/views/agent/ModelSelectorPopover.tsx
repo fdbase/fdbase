@@ -22,8 +22,13 @@ export interface ModelSelectorPopoverProps {
   harnesses?: HarnessAgentInfo[];
   selectedEngineId?: string;
   showSpaceDefault?: boolean;
+  runningMode?: string | null;
+  targetMode?: string | null;
+  modeWaits?: boolean;
   onSelectModel: (model: GatewayModelItem) => void;
   onSelectEngine?: (engineId: string) => void;
+  onStopAndApplyMode?: () => void;
+  onKeepRunningMode?: () => void;
   onClose: () => void;
   testID?: string;
   testIDPrefix?: string;
@@ -129,12 +134,64 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
   const isLocalHarnessActive = () =>
     Boolean(props.selectedEngineId && props.selectedEngineId.startsWith("harness:"));
 
+  const waitsForNextTurn = () =>
+    Boolean(
+      props.modeWaits ||
+        (props.runningMode && props.targetMode && props.runningMode !== props.targetMode),
+    );
+
   return (
     <View
       testID={props.testID ?? `${prefix()}-model-picker`}
       style={AGENT_MOTION.popover}
       class="w-[320px] self-start rounded-[14px] bg-panel border border-outline shadow-tone-m p-2 gap-1.5"
     >
+      {/* Deferred Mode Switch Banner (runningMode vs modeWaits) */}
+      <If when={waitsForNextTurn()}>
+        <View
+          testID={`${prefix()}-mode-waits-banner`}
+          style={G2}
+          class="px-2.5 py-2 rounded-[10px] bg-tint-field gap-1.5"
+        >
+          <View class="flex-row items-center gap-1.5">
+            <ToneIcon name="clock" size={13} class="tint-foreground shrink-0" />
+            <Text class="text-xs font-medium text-foreground flex-1 min-w-0 truncate">
+              {props.runningMode
+                ? `下一轮生效（当前运行：${props.runningMode}）`
+                : "下一轮生效"}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-1.5 flex-wrap">
+            <If when={Boolean(props.onStopAndApplyMode)}>
+              <Button
+                testID={`${prefix()}-mode-stop-apply`}
+                style={AGENT_MOTION.press}
+                onPress={() => {
+                  props.onStopAndApplyMode?.();
+                  props.onClose();
+                }}
+                class="px-2 py-1 rounded-[7px] bg-tint-strong"
+              >
+                <Text class="text-xs font-medium text-foreground">立即停止并应用</Text>
+              </Button>
+            </If>
+            <If when={Boolean(props.onKeepRunningMode)}>
+              <Button
+                testID={`${prefix()}-mode-keep-running`}
+                style={AGENT_MOTION.press}
+                onPress={() => {
+                  props.onKeepRunningMode?.();
+                  props.onClose();
+                }}
+                class="px-2 py-1 rounded-[7px] bg-transparent hover:bg-tint-strong"
+              >
+                <Text class="text-xs text-ink-secondary">保持当前模式</Text>
+              </Button>
+            </If>
+          </View>
+        </View>
+      </If>
+
       {/* Search Bar */}
       <View
         style={G2}

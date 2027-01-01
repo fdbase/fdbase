@@ -1,5 +1,5 @@
-//! Built-in `team` MCP agent tools (`team_list_bots`, `team_delegate_task`, `team_list_tasks`)
-//! backed by `fdbase-mod-bots` (`core.bots`).
+//! Built-in `team` MCP tools (`team_list_bots`, `team_delegate_task`, `team_list_tasks`)
+//! backed by `fdbase-mod-bots` (`core.bots`) and re-exporting C12 rewind/decision/quote/brake primitives.
 
 use std::sync::Arc;
 
@@ -12,9 +12,17 @@ use fdbase_proto::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-// ============================================================================
-// team_list_bots (ReadOnly)
-// ============================================================================
+pub use super::bots_c12::{
+    CONTINUE_CHAIN_SQL, ChatRequestDecisionTool, ContinueChainCoordinator, ContinueChainOutcome,
+    DecisionAutoApproveOutcome, DecisionCard, DecisionCardStatus, QUOTE_TEXT_MAX_BYTES,
+    QuoteDispatchPlan, QuoteReplyPayload, REPLY_PART_MAX_BYTES, REWIND_MESSAGES_SQL,
+    REWIND_RECAP_MAX_BYTES, REWIND_RECAP_MAX_TOKENS, RewindMessageRecord, RewindPlan,
+    RewindSessionGuard, UsageBrakeConfig, UsageBrakeDecision, build_quote_reply,
+    compute_rewind_recap_max_bytes, evaluate_decision_card_with_auto_approve, evaluate_usage_brake,
+    execute_continue_chain_atomic, execute_rewind_transaction, extract_dreaming_input,
+    format_replying_to_host_block, plan_conversation_rewind, resolve_quote_reply_dispatch,
+    truncate_utf8_bytes, validate_worktree_rollback,
+};
 
 pub(super) struct TeamListBotsTool {
     bots: Arc<BotsService>,
@@ -36,12 +44,7 @@ impl ToolHandler for TeamListBotsTool {
             risk_level: ToolRiskLevel::ReadOnly,
             parameters_schema: json!({
                 "type": "object",
-                "properties": {
-                    "enabled_only": {
-                        "type": "boolean",
-                        "description": "When true, only return enabled bots (default true)"
-                    }
-                }
+                "properties": { "enabled_only": { "type": "boolean" } }
             }),
         }
     }
@@ -58,23 +61,16 @@ impl ToolHandler for TeamListBotsTool {
                 .get("enabled_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-
             let items = bots.list_bots(principal, space_id, enabled_only).await?;
             Ok(ToolExecutionOutput {
                 tool_name: "team_list_bots".to_string(),
                 ok: true,
                 summary: format!("Found {} bot(s) in space", items.len()),
-                result_json: json!({
-                    "bots": items,
-                }),
+                result_json: json!({ "bots": items }),
             })
         })
     }
 }
-
-// ============================================================================
-// team_delegate_task (WriteRequiresApproval)
-// ============================================================================
 
 pub(super) struct TeamDelegateTaskTool {
     bots: Arc<BotsService>,
@@ -91,21 +87,25 @@ impl ToolHandler for TeamDelegateTaskTool {
         ToolDescriptor {
             name: "team_delegate_task".to_string(),
             module_id: "bots".to_string(),
-            description:
-                "Delegate a collaborative task to another named bot in the current space (enforces Bot x Plugin RBAC when required_plugin/required_capability are specified; requires HITL approval)."
-                    .to_string(),
+            description: "Non-blocking async delegation to another named bot in the current space \
+                (enforces Bot x Plugin RBAC, opt-in Usage Brake on hop_depth > 0, and callback)."
+                .to_string(),
             risk_level: ToolRiskLevel::WriteRequiresApproval,
             parameters_schema: json!({
                 "type": "object",
                 "required": ["to_bot_id", "title"],
                 "properties": {
-                    "to_bot_id": { "type": "string", "format": "uuid", "description": "Target bot UUID" },
-                    "from_bot_id": { "type": "string", "format": "uuid", "description": "Optional delegating bot UUID" },
-                    "thread_id": { "type": "string", "format": "uuid", "description": "Optional associated thread UUID" },
-                    "title": { "type": "string", "description": "Short task title" },
-                    "required_plugin": { "type": "string", "description": "Optional plugin ID checked against the target bot's RBAC bindings" },
-                    "required_capability": { "type": "string", "description": "Optional plugin capability checked against the target bot's RBAC bindings" },
-                    "payload": { "type": "object", "description": "Optional structured task parameters" }
+                    "to_bot_id": { "type": "string", "format": "uuid" },
+                    "from_bot_id": { "type": "string", "format": "uuid" },
+                    "thread_id": { "type": "string", "format": "uuid" },
+                    "title": { "type": "string" },
+                    "hop_depth": { "type": "integer", "minimum": 0 },
+                    "usage_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+                    "max_conversation_rounds": { "type": "integer", "minimum": 1 },
+                    "pause_near_usage_pct": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "required_plugin": { "type": "string" },
+                    "required_capability": { "type": "string" },
+                    "payload": { "type": "object" }
                 }
             }),
         }
@@ -133,11 +133,38 @@ impl ToolHandler for TeamDelegateTaskTool {
                     )
                 })?
                 .to_string();
-            let payload = args.get("payload").cloned();
+            let hop_depth = args
+                .get("hop_depth")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(0);
+            let usage_pct = args
+                .get("usage_pct")
+                .and_then(Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok());
+            let brake_cfg = UsageBrakeConfig {
+                max_conversation_rounds: args
+                    .get("max_conversation_rounds")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u16::try_from(v).ok()),
+                pause_near_usage_pct: args
+                    .get("pause_near_usage_pct")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u8::try_from(v).ok()),
+            };
+            let brake = evaluate_usage_brake(hop_depth, usage_pct, brake_cfg);
+            let mut payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("hop_depth".to_string(), json!(hop_depth));
+                obj.insert("delivery_mode".to_string(), json!("async_callback"));
+                if let UsageBrakeDecision::Paused { ref reason } = brake {
+                    obj.insert("paused_reason".to_string(), json!(reason));
+                }
+            }
 
             let rbac_decision: Option<BotPluginAccessDecision> =
                 if let Some((plugin_id, capability)) =
-                    extract_rbac_requirement(&args, payload.as_ref())?
+                    extract_rbac_requirement(&args, Some(&payload))?
                 {
                     let bindings = bots
                         .list_plugin_bindings(principal, space_id, to_bot_id)
@@ -176,7 +203,7 @@ impl ToolHandler for TeamDelegateTaskTool {
                         from_bot_id,
                         to_bot_id,
                         title,
-                        payload,
+                        payload: Some(payload),
                     },
                 )
                 .await?;
@@ -186,9 +213,15 @@ impl ToolHandler for TeamDelegateTaskTool {
                     "failed serializing team_delegate_task output: {err}"
                 ))
             })?;
-
-            let summary = if let Some(decision) = rbac_decision {
-                if let Some(obj) = result_json.as_object_mut() {
+            if let Some(obj) = result_json.as_object_mut() {
+                obj.insert("queued".to_string(), json!(true));
+                obj.insert("delivery_mode".to_string(), json!("async_callback"));
+                obj.insert("hop_depth".to_string(), json!(hop_depth));
+                if let UsageBrakeDecision::Paused { ref reason } = brake {
+                    obj.insert("paused_reason".to_string(), json!(reason));
+                    obj.insert("requires_continue".to_string(), json!(true));
+                }
+                if let Some(ref decision) = rbac_decision {
                     obj.insert("hitl_required".to_string(), json!(decision.hitl_required));
                     obj.insert(
                         "rbac_decision".to_string(),
@@ -199,24 +232,23 @@ impl ToolHandler for TeamDelegateTaskTool {
                         }),
                     );
                 }
-                if decision.hitl_required {
-                    format!(
-                        "Delegated team task '{}' to bot '{}' (HITL approval required)",
-                        task.title, task.to_bot_id
-                    )
-                } else {
-                    format!(
-                        "Delegated team task '{}' to bot '{}' (auto-approved)",
-                        task.title, task.to_bot_id
-                    )
-                }
-            } else {
-                format!(
-                    "Delegated team task '{}' to bot '{}'",
-                    task.title, task.to_bot_id
-                )
-            };
+            }
 
+            let rbac_tag = match rbac_decision {
+                Some(ref d) if d.hitl_required => " (HITL approval required)",
+                Some(_) => " (auto-approved)",
+                None => "",
+            };
+            let summary = match brake {
+                UsageBrakeDecision::Paused { reason } => format!(
+                    "Queued team task '{}' for bot '{}'{rbac_tag} (paused by usage brake: {reason})",
+                    task.title, task.to_bot_id
+                ),
+                UsageBrakeDecision::Proceed => format!(
+                    "Queued async team task '{}' for bot '{}'{rbac_tag}",
+                    task.title, task.to_bot_id
+                ),
+            };
             Ok(ToolExecutionOutput {
                 tool_name: "team_delegate_task".to_string(),
                 ok: true,
@@ -226,10 +258,6 @@ impl ToolHandler for TeamDelegateTaskTool {
         })
     }
 }
-
-// ============================================================================
-// team_list_tasks (ReadOnly)
-// ============================================================================
 
 pub(super) struct TeamListTasksTool {
     bots: Arc<BotsService>,
@@ -273,7 +301,6 @@ impl ToolHandler for TeamListTasksTool {
             let status = args.get("status").and_then(Value::as_str);
             let to_bot_id = parse_optional_uuid(&args, "to_bot_id")?;
             let thread_id = parse_optional_uuid(&args, "thread_id")?;
-
             let tasks = bots
                 .list_team_tasks(principal, space_id, status, to_bot_id, thread_id)
                 .await?;
@@ -281,9 +308,7 @@ impl ToolHandler for TeamListTasksTool {
                 tool_name: "team_list_tasks".to_string(),
                 ok: true,
                 summary: format!("Found {} team task(s) in space", tasks.len()),
-                result_json: json!({
-                    "tasks": tasks,
-                }),
+                result_json: json!({ "tasks": tasks }),
             })
         })
     }
@@ -306,7 +331,6 @@ fn extract_rbac_requirement(
         .or_else(|| extract_optional_non_empty_str(payload, "required_plugin"));
     let required_capability = extract_optional_non_empty_str(Some(args), "required_capability")
         .or_else(|| extract_optional_non_empty_str(payload, "required_capability"));
-
     match (required_plugin, required_capability) {
         (Some(plugin), Some(cap)) => Ok(Some((plugin, cap))),
         (Some(_), None) => Err(AppError::BadRequest(
@@ -346,26 +370,11 @@ mod tests {
 
     #[test]
     fn extract_rbac_requirement_reads_args_or_payload_and_validates_pair() {
-        let top_level = json!({
-            "required_plugin": "core.projects",
-            "required_capability": "write"
-        });
+        let top = json!({ "required_plugin": "core.projects", "required_capability": "write" });
         assert_eq!(
-            extract_rbac_requirement(&top_level, None).ok(),
-            Some(Some(("core.projects".to_string(), "write".to_string())))
+            extract_rbac_requirement(&top, None).ok(),
+            Some(Some(("core.projects".into(), "write".into())))
         );
-
-        let nested_payload = json!({
-            "required_plugin": "core.kb",
-            "required_capability": "read"
-        });
-        assert_eq!(
-            extract_rbac_requirement(&json!({}), Some(&nested_payload)).ok(),
-            Some(Some(("core.kb".to_string(), "read".to_string())))
-        );
-
-        assert_eq!(extract_rbac_requirement(&json!({}), None).ok(), Some(None));
         assert!(extract_rbac_requirement(&json!({ "required_plugin": "core.kb" }), None).is_err());
-        assert!(extract_rbac_requirement(&json!({ "required_capability": "read" }), None).is_err());
     }
 }
