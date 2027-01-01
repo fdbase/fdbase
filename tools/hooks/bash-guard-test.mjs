@@ -7,9 +7,12 @@ import { checkBashCommand } from './bash-guard.mjs';
 
 const HOOK_PATH = fileURLToPath(new URL('./bash-guard.mjs', import.meta.url));
 
-function runWithStdin(command) {
+function runWithHookStdin(command) {
   return spawnSync(process.execPath, [HOOK_PATH], {
-    input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }),
+    input: JSON.stringify({
+      hookEventName: 'PreToolUse',
+      toolCall: { id: 'tc_1', name: 'run_command', args: { CommandLine: command } },
+    }),
     encoding: 'utf8',
   });
 }
@@ -124,10 +127,23 @@ test('allows normal git commands and quoted mentions of blocked flags', () => {
   }
 });
 
-test('bash-guard CLI supports PreToolUse stdin JSON and --cmd flag', () => {
-  const rStdin = runWithStdin('pkill -f "fdbased"');
-  assert.equal(rStdin.status, 2);
-  assert.match(rStdin.stderr, /stop-port\.mjs/);
+test('bash-guard supports Agent PreToolUse stdin JSON and --cmd CLI flag', () => {
+  const rDeny = runWithHookStdin('pkill -f "fdbased"');
+  assert.equal(rDeny.status, 0);
+  const denyJson = JSON.parse(rDeny.stdout);
+  assert.equal(denyJson.decision, 'deny');
+  assert.match(denyJson.reason, /stop-port\.mjs/);
+
+  const rAllow = runWithHookStdin('node tools/stop-port.mjs 8080');
+  assert.equal(rAllow.status, 0);
+  assert.deepEqual(JSON.parse(rAllow.stdout), { decision: 'allow' });
+
+  const rInvalid = spawnSync(process.execPath, [HOOK_PATH], {
+    input: '{bad json',
+    encoding: 'utf8',
+  });
+  assert.equal(rInvalid.status, 0);
+  assert.equal(JSON.parse(rInvalid.stdout).decision, 'deny');
 
   const rCmd = runWithArgs(['--cmd', 'git commit --no-verify -m "x"']);
   assert.equal(rCmd.status, 2);
@@ -137,29 +153,34 @@ test('bash-guard CLI supports PreToolUse stdin JSON and --cmd flag', () => {
   assert.equal(rOk.status, 0);
 });
 
-test('bash-guard CLI blocks delayed async pipe stdin without EAGAIN fail-open', async () => {
+test('bash-guard blocks delayed async pipe stdin without EAGAIN fail-open', async () => {
   const result = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [HOOK_PATH], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    let stderr = '';
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
     });
     child.stdin.on('error', reject);
     child.on('error', reject);
-    child.on('close', (code) => resolve({ code, stderr }));
+    child.on('close', (code) => resolve({ code, stdout }));
 
     setTimeout(() => {
       child.stdin.end(
-        JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'pkill -f fdbased' } }),
+        JSON.stringify({
+          hookEventName: 'PreToolUse',
+          toolCall: { id: 'tc_2', name: 'run_command', args: { CommandLine: 'pkill -f fdbased' } },
+        }),
       );
     }, 50);
   });
 
-  assert.equal(result.code, 2);
-  assert.match(result.stderr, /stop-port\.mjs/);
+  assert.equal(result.code, 0);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.decision, 'deny');
+  assert.match(parsed.reason, /stop-port\.mjs/);
 });
 
 test('blocks long sleep and blocking gh CI watch polling, allows short sleep', () => {

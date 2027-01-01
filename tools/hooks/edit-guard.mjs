@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 /**
- * PreToolUse edit guard for fdbase.
+ * PreToolUse edit guard for fdbase (`.agents/hooks.json` protocol + CLI mode).
  * Blocks direct hand-edits to generated files and lockfiles, printing the exact regeneration fix.
  *
  * Input modes:
- *   1. PreToolUse stdin JSON: { "tool_input": { "file_path": "..." } } or { "tool_input": { "path": "..." } }
+ *   1. Agent PreToolUse stdin JSON:
+ *      { "hookEventName": "PreToolUse", "toolCall": { "name": "edit_file", "args": { "Path": "..." } } }
+ *      -> emits `{ "decision": "allow" }` or `{ "decision": "deny", "reason": "..." }` on stdout with exit 0.
  *   2. CLI flag: node tools/hooks/edit-guard.mjs --path <file>
- *
- * Exit codes:
- *   0 — allowed
- *   2 — blocked (message printed to stderr)
+ *      -> exits 0 when allowed, or exits 2 with reason on stderr when blocked.
  */
 
 import fs from 'node:fs';
@@ -83,39 +82,64 @@ function parseCliPath(argv) {
   return null;
 }
 
-async function readStdinPath() {
-  if (process.stdin.isTTY) return null;
+function emitHookDecision(decision, reason) {
+  const out = reason ? { decision, reason } : { decision };
+  process.stdout.write(`${JSON.stringify(out)}\n`);
+}
+
+function extractHookPath(payload) {
+  const args = payload?.toolCall?.args ?? payload?.args ?? payload;
+  const candidate =
+    args?.Path ?? args?.TargetFile ?? args?.targetFile ?? args?.path ?? args?.file_path;
+  return typeof candidate === 'string' ? candidate : null;
+}
+
+async function runHookMode() {
+  if (process.stdin.isTTY) return;
   let raw;
   try {
     raw = await text(process.stdin);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[edit-guard:stdin-error] Failed reading PreToolUse stdin: ${msg}\n`);
-    process.exit(2);
+    emitHookDecision('deny', `[edit-guard:stdin-error] Failed reading PreToolUse stdin: ${msg}`);
+    return;
   }
-  if (!raw.trim()) return null;
+  if (!raw.trim()) {
+    emitHookDecision('allow');
+    return;
+  }
   let payload;
   try {
     payload = JSON.parse(raw);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[edit-guard:stdin-invalid-json] Failed parsing PreToolUse stdin JSON: ${msg}\n`);
-    process.exit(2);
+    emitHookDecision('deny', `[edit-guard:stdin-invalid-json] Failed parsing PreToolUse stdin JSON: ${msg}`);
+    return;
   }
-  const input = payload?.tool_input ?? payload;
-  const candidate = input?.file_path ?? input?.path ?? input?.notebook_path;
-  return typeof candidate === 'string' ? candidate : null;
+  const targetPath = extractHookPath(payload);
+  if (!targetPath) {
+    emitHookDecision('allow');
+    return;
+  }
+  const result = checkEditPath(targetPath);
+  if (result.blocked) {
+    emitHookDecision('deny', `[edit-guard:${result.rule}] ${result.message}`);
+    return;
+  }
+  emitHookDecision('allow');
 }
 
 async function main() {
-  const targetPath = parseCliPath(process.argv.slice(2)) ?? (await readStdinPath());
-  if (!targetPath) return;
-
-  const result = checkEditPath(targetPath);
-  if (result.blocked) {
-    process.stderr.write(`[edit-guard:${result.rule}] ${result.message}\n`);
-    process.exit(2);
+  const cliPath = parseCliPath(process.argv.slice(2));
+  if (cliPath !== null) {
+    const result = checkEditPath(cliPath);
+    if (result.blocked) {
+      process.stderr.write(`[edit-guard:${result.rule}] ${result.message}\n`);
+      process.exit(2);
+    }
+    return;
   }
+  await runHookMode();
 }
 
 const isMain =

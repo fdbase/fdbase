@@ -20,7 +20,7 @@ description: 多 Agent Worktree-First 开发流程、本地沙箱隔离命令与
    - 创建后 `.githooks/post-checkout` 自动通过 `tools/seed-worktree.py`（APFS CoW）克隆重目录，`tools/wt.mjs add` 自动触发 `tools/sandbox-env.mjs init` 分配独立端口（`:8100–8199` / `:5200–5299`）与临时测试库（`fdbase_wt_<slug>_<hash>`）。
 2. **沙箱开发与防呆护栏**：
    - 在 Worktree 内执行 `make dev-server` / `make dev-web` 自动读取独立端口与测试库，与主仓及其他 Worktree 完全隔离。
-   - `.claude/settings.json` 实时挂载 `tools/hooks/bash-guard.mjs`（拦截 `--no-verify`、强推 `main`、裸 `pkill -f`/`killall`、长阻塞 `sleep`/`gh run watch`）与 `tools/hooks/edit-guard.mjs`（拦截手改 `docs/openapi.json` 与 lockfile）。
+   - `.agents/hooks.json` 实时挂载 `tools/hooks/bash-guard.mjs`（拦截 `--no-verify`、强推 `main`、裸 `pkill -f`/`killall`、长阻塞 `sleep`/`gh run watch`）与 `tools/hooks/edit-guard.mjs`（拦截手改 `docs/openapi.json` 与 lockfile）。
    - 重型测试通过 `make smart-fast` 内置 `tools/work-queue.mjs` 自动排队（默认 2 并发槽），避免多 Agent 并发编译撑爆本机内存。
 3. **快检与串行合主干**：
    - 提交前可运行 `make change-plan` 核对 Diff 档位、`<= 1,500` 行预算与关联文档。

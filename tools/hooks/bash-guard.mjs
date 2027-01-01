@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 /**
- * PreToolUse bash guard for fdbase.
+ * PreToolUse bash guard for fdbase (`.agents/hooks.json` protocol + CLI mode).
  * Blocks high-risk or gate-bypassing shell commands and prints an exact safe alternative.
  *
  * Input modes:
- *   1. PreToolUse stdin JSON: { "tool_input": { "command": "..." } }
+ *   1. Agent PreToolUse stdin JSON:
+ *      { "hookEventName": "PreToolUse", "toolCall": { "name": "run_command", "args": { "CommandLine": "..." } } }
+ *      -> emits `{ "decision": "allow" }` or `{ "decision": "deny", "reason": "..." }` on stdout with exit 0.
  *   2. CLI flag: node tools/hooks/bash-guard.mjs --cmd <string>
- *
- * Exit codes:
- *   0 — allowed
- *   2 — blocked (message printed to stderr)
+ *      -> exits 0 when allowed, or exits 2 with reason on stderr when blocked.
  */
 
 import fs from 'node:fs';
@@ -583,39 +582,63 @@ function parseCliCmd(argv) {
   return null;
 }
 
-async function readStdinCmd() {
-  if (process.stdin.isTTY) return null;
+function emitHookDecision(decision, reason) {
+  const out = reason ? { decision, reason } : { decision };
+  process.stdout.write(`${JSON.stringify(out)}\n`);
+}
+
+function extractHookCommand(payload) {
+  const args = payload?.toolCall?.args ?? payload?.args ?? payload;
+  const candidate = args?.CommandLine ?? args?.commandLine ?? args?.command ?? args?.cmd;
+  return typeof candidate === 'string' ? candidate : null;
+}
+
+async function runHookMode() {
+  if (process.stdin.isTTY) return;
   let raw;
   try {
     raw = await text(process.stdin);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[bash-guard:stdin-error] Failed reading PreToolUse stdin: ${msg}\n`);
-    process.exit(2);
+    emitHookDecision('deny', `[bash-guard:stdin-error] Failed reading PreToolUse stdin: ${msg}`);
+    return;
   }
-  if (!raw.trim()) return null;
+  if (!raw.trim()) {
+    emitHookDecision('allow');
+    return;
+  }
   let payload;
   try {
     payload = JSON.parse(raw);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`[bash-guard:stdin-invalid-json] Failed parsing PreToolUse stdin JSON: ${msg}\n`);
-    process.exit(2);
+    emitHookDecision('deny', `[bash-guard:stdin-invalid-json] Failed parsing PreToolUse stdin JSON: ${msg}`);
+    return;
   }
-  const input = payload?.tool_input ?? payload;
-  const candidate = input?.command ?? input?.cmd;
-  return typeof candidate === 'string' ? candidate : null;
+  const command = extractHookCommand(payload);
+  if (!command) {
+    emitHookDecision('allow');
+    return;
+  }
+  const result = checkBashCommand(command);
+  if (result.blocked) {
+    emitHookDecision('deny', `[bash-guard:${result.rule}] ${result.message}`);
+    return;
+  }
+  emitHookDecision('allow');
 }
 
 async function main() {
-  const command = parseCliCmd(process.argv.slice(2)) ?? (await readStdinCmd());
-  if (!command) return;
-
-  const result = checkBashCommand(command);
-  if (result.blocked) {
-    process.stderr.write(`[bash-guard:${result.rule}] ${result.message}\n`);
-    process.exit(2);
+  const cliCmd = parseCliCmd(process.argv.slice(2));
+  if (cliCmd !== null) {
+    const result = checkBashCommand(cliCmd);
+    if (result.blocked) {
+      process.stderr.write(`[bash-guard:${result.rule}] ${result.message}\n`);
+      process.exit(2);
+    }
+    return;
   }
+  await runHookMode();
 }
 
 const isMain =
