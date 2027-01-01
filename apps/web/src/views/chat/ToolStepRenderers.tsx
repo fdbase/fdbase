@@ -138,8 +138,10 @@ export function ToolStepRenderer({
   const itemClass = `zcode-tool-item zcode-tool-kind-${kind} is-${step.status}${nested ? ' is-nested' : ''}`;
   const chevron = expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />;
 
-  if (kind === 'read' && step.status !== 'failed') {
+  if (kind === 'read') {
     const filePath = extractFileChipPath(step);
+    const errorText = step.status === 'failed' ? formatPayloadText(step.output) : '';
+    const expandable = Boolean(errorText);
     return (
       <div className={itemClass} data-tool-kind="read">
         <div className="zcode-tool-item-trigger">
@@ -154,7 +156,18 @@ export function ToolStepRenderer({
           )}
           <span className="spacer" />
           {durationLabel ? <span className="zcode-tool-duration tabular-nums">{durationLabel}</span> : null}
+          {expandable ? (
+            <button type="button" className="thinking-row-chevron tone-focus" aria-expanded={expanded} aria-label="切换错误详情" onClick={toggleExpanded}>
+              {chevron}
+            </button>
+          ) : null}
         </div>
+        {expandable && expanded ? (
+          <div className="zcode-tool-payloads">
+            <div className="zcode-tool-payload-label">错误详情</div>
+            <pre className="zcode-tool-payload-pre selectable">{errorText}</pre>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -251,9 +264,9 @@ export function ToolStepRenderer({
   const argsText = formatPayloadText(step.arguments);
   const expandable = Boolean(outputText || argsText);
   return (
-    <div className={itemClass} data-tool-kind="mcp">
+    <div className={itemClass} data-tool-kind={kind}>
       <button type="button" className="zcode-tool-item-trigger tone-focus" disabled={!expandable} aria-expanded={expandable ? expanded : undefined} onClick={expandable ? toggleExpanded : undefined}>
-        <span className="zcode-tool-status-icon" aria-hidden="true"><StatusGlyph status={step.status} kind="mcp" /></span>
+        <span className="zcode-tool-status-icon" aria-hidden="true"><StatusGlyph status={step.status} kind={kind} /></span>
         <span className="zcode-tool-name">{mcpInfo.server ? `${mcpInfo.server} · ${mcpInfo.action}` : mcpInfo.action}</span>
         <span className={isRunning ? 'zcode-tool-summary zcode-shimmer-text' : 'zcode-tool-summary'}>
           {stripMarkdownPreview(step.summary) || (isRunning ? '执行中…' : '')}

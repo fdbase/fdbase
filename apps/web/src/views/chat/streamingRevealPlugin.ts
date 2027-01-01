@@ -267,7 +267,14 @@ function applyRevealSpans(tree: HastRootNode, revealFrom: number, delaysMs: read
         }
         return offset + len;
       }
-      const liEntry = !skip && el.tagName === 'li' ? { firstDelay: null as number | null } : null;
+      const liHasCommittedContent =
+        !skip && el.tagName === 'li'
+          ? extractHastText(el).slice(0, Math.max(0, revealFrom - offset)).trim().length > 0
+          : false;
+      const liEntry =
+        !skip && el.tagName === 'li' && !liHasCommittedContent
+          ? { firstDelay: null as number | null }
+          : null;
       if (liEntry) liStack.push(liEntry);
 
       let cur = offset;

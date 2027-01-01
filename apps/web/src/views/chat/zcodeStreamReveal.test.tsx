@@ -552,4 +552,67 @@ describe('ZCode ReasoningBlock, 6-Category ToolStepRenderers, Turn Rollup & Boun
     });
     expect(findAllNodes(container, (n) => n.getAttribute('data-zcode-reveal') !== null)).toHaveLength(0);
   });
+
+  it('does not re-flash li::marker on multi-frame list appends and tags failed read steps as data-tool-kind="read"', async () => {
+    // Frame 1: first list item arrives -> gets marker reveal
+    await act(async () => {
+      root!.render(<MarkdownText content="- Hello" isStreaming={true} />);
+    });
+    const f1Lis = findAllNodes(container, (n) => n.tagName === 'LI');
+    expect(f1Lis).toHaveLength(1);
+    expect(f1Lis[0].getAttribute('data-zcode-reveal-marker')).not.toBeNull();
+
+    // Frame 2: whitespace-only append (memoized block stays untouched without DOM churn)
+    await act(async () => {
+      root!.render(<MarkdownText content="- Hello " isStreaming={true} />);
+    });
+
+    // Frame 3: more words on already-visible li -> MUST NOT re-attach marker reveal
+    await act(async () => {
+      root!.render(<MarkdownText content="- Hello world" isStreaming={true} />);
+    });
+    const f3Lis = findAllNodes(container, (n) => n.tagName === 'LI');
+    expect(f3Lis[0].getAttribute('data-zcode-reveal-marker')).toBeNull();
+    expect(findAllNodes(container, (n) => n.getAttribute('data-zcode-reveal') !== null).map(collectText)).toEqual(['world']);
+
+    // Frame 4: brand-new second list item -> first li stays settled, second li gets marker reveal
+    await act(async () => {
+      root!.render(<MarkdownText content={'- Hello world\n- Second'} isStreaming={true} />);
+    });
+    const f4Lis = findAllNodes(container, (n) => n.tagName === 'LI');
+    expect(f4Lis).toHaveLength(2);
+    expect(f4Lis[0].getAttribute('data-zcode-reveal-marker')).toBeNull();
+    expect(f4Lis[1].getAttribute('data-zcode-reveal-marker')).not.toBeNull();
+
+    // Frame 5: appending to second list item -> neither li re-flashes marker
+    await act(async () => {
+      root!.render(<MarkdownText content={'- Hello world\n- Second item'} isStreaming={true} />);
+    });
+    const f5Lis = findAllNodes(container, (n) => n.tagName === 'LI');
+    expect(f5Lis[0].getAttribute('data-zcode-reveal-marker')).toBeNull();
+    expect(f5Lis[1].getAttribute('data-zcode-reveal-marker')).toBeNull();
+
+    // Failed read step keeps data-tool-kind="read" and surfaces error details
+    await act(async () => {
+      root!.render(
+        <ToolGroupBlock
+          steps={[
+            {
+              id: 'read-fail-1',
+              tool_name: 'read_file',
+              status: 'failed',
+              arguments: { file_path: 'src/missing.ts' },
+              output: 'ENOENT: file not found',
+            },
+          ]}
+          conversationId="conv-read-fail"
+        />,
+      );
+    });
+    const readNodes = findAllNodes(container, (n) => n.getAttribute('data-tool-kind') === 'read');
+    expect(readNodes).toHaveLength(1);
+    expect(findAllNodes(container, (n) => n.getAttribute('data-tool-kind') === 'mcp')).toHaveLength(0);
+    expect(collectText(container)).toContain('missing.ts');
+    expect(collectText(container)).toContain('ENOENT: file not found');
+  });
 });
