@@ -18,7 +18,7 @@ import type {
   ModelRoleAssignments,
   ProviderSummary,
 } from "../../lib/types";
-import { ToneButton, ToneIcon, ToneSegmented, type ToneSegmentedItem } from "../../ui";
+import { ProviderBrandIcon, ToneButton, ToneIcon, ToneSegmented, type ToneSegmentedItem } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
 import { FallbackChainSubpane } from "./FallbackChainSubpane";
 import { LocalDiscoverySubpane } from "./LocalDiscoverySubpane";
@@ -47,6 +47,7 @@ export function ModelsSettingsPane(props?: ModelsSettingsPaneProps): JSX.Element
   const discovery = signal<LocalIntelligenceDiscoveryResult | null>(null);
   const loading = signal(false);
   const scanningDiscovery = signal(false);
+  const inProviderSubView = signal(false);
   let providersActions: ProvidersPaneActions | null = null;
   let pendingOpenAdd = false;
 
@@ -146,97 +147,122 @@ export function ModelsSettingsPane(props?: ModelsSettingsPaneProps): JSX.Element
   const onlineLocalServersCount = () =>
     (discovery()?.local_models ?? []).filter((s) => isLocalServerOnline(s.status)).length;
 
+  const currentDefaultModelId = (): string | null => {
+    const preferred = preferredDefaultModelId();
+    if (preferred) return preferred;
+    const gwDefault = gatewayModels().find((m) => m.is_default);
+    if (gwDefault) return gwDefault.id;
+    return providers().find((p) => p.is_default)?.default_model ?? null;
+  };
+
+  const currentDefaultProvider = (): ProviderSummary | null =>
+    providers().find((p) => p.is_default) ?? providers()[0] ?? null;
+
+  const showTopChrome = () => !(activeTab() === "providers" && inProviderSubView());
+
   return (
     <View testID="models-settings-pane" class="gap-5">
-      <SettingsPageHeader
-        title={t("settings.nav.models")}
-        actions={
-          <>
-            <ToneButton
-              variant="ghost"
-              size="icon"
-              accessibilityLabel={t("settings.ai.refresh")}
-              tooltip={t("settings.ai.refresh")}
-              busy={loading()}
-              testID="models-refresh-btn"
-              onPress={() => {
-                providersActions?.reload();
-                void loadMeta(true);
-              }}
-            >
-              <ToneIcon name="refresh-cw" size={14} />
-            </ToneButton>
-            <If when={!isReadOnly()}>
+      <If when={showTopChrome()}>
+        <SettingsPageHeader
+          title={t("settings.nav.models")}
+          actions={
+            <>
               <ToneButton
-                variant="primary"
-                size="sm"
-                label={t("settings.providers.add")}
-                testID="models-add-provider-btn"
+                variant="ghost"
+                size="icon"
+                accessibilityLabel={t("settings.ai.refresh")}
+                tooltip={t("settings.ai.refresh")}
+                busy={loading()}
+                testID="models-refresh-btn"
                 onPress={() => {
-                  if (activeTab() === "providers" && providersActions) {
-                    providersActions.openAdd();
-                  } else {
-                    pendingOpenAdd = true;
-                    activeTab.set("providers");
-                  }
+                  providersActions?.reload();
+                  void loadMeta(true);
                 }}
-              />
-            </If>
-          </>
-        }
-      />
+              >
+                <ToneIcon name="refresh-cw" size={14} />
+              </ToneButton>
+              <If when={!isReadOnly()}>
+                <ToneButton
+                  variant="primary"
+                  size="sm"
+                  label={t("settings.providers.add")}
+                  testID="models-add-provider-btn"
+                  onPress={() => {
+                    if (activeTab() === "providers" && providersActions) {
+                      providersActions.openAdd();
+                    } else {
+                      pendingOpenAdd = true;
+                      activeTab.set("providers");
+                    }
+                  }}
+                />
+              </If>
+            </>
+          }
+        />
 
-      {/* Compact Overview Strip */}
-      <SettingsGroupCard testID="models-overview-strip" class="px-4 py-3 flex-row items-center justify-between gap-4">
-        <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.defaultModel")}</Text>
-          <Text
-            testID="models-overview-default-model"
-            class="text-sm font-medium text-foreground truncate tabular-nums"
-          >
-            {currentDefaultModelLabel()}
-          </Text>
-        </View>
-        <View class="gap-0.5 shrink-0">
-          <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.providers")}</Text>
-          <Text
-            testID="models-overview-providers-count"
-            class="text-sm font-semibold text-foreground tabular-nums"
-          >
-            {String(enabledProvidersCount())}
-          </Text>
-        </View>
-        <View class="gap-0.5 shrink-0">
-          <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.models")}</Text>
-          <Text
-            testID="models-overview-models-count"
-            class="text-sm font-semibold text-foreground tabular-nums"
-          >
-            {String(availableModelsCount())}
-          </Text>
-        </View>
-        <View class="gap-0.5 shrink-0">
-          <Text class="text-xs text-ink-tertiary">{t("settings.models.tab.discovery")}</Text>
-          <Text
-            testID="models-overview-discovery-count"
-            class="text-sm font-semibold text-foreground tabular-nums"
-          >
-            {String(onlineLocalServersCount())}
-          </Text>
-        </View>
-      </SettingsGroupCard>
+        {/* Compact Overview Strip */}
+        <SettingsGroupCard testID="models-overview-strip" class="px-4 py-3 flex-row items-center justify-between gap-4">
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <ProviderBrandIcon
+              modelId={currentDefaultModelId()}
+              preferModel={true}
+              name={currentDefaultProvider()?.name}
+              baseUrl={currentDefaultProvider()?.base_url}
+              kind={currentDefaultProvider()?.kind}
+              size={28}
+            />
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.defaultModel")}</Text>
+              <Text
+                testID="models-overview-default-model"
+                class="text-sm font-medium text-foreground truncate tabular-nums"
+              >
+                {currentDefaultModelLabel()}
+              </Text>
+            </View>
+          </View>
+          <View class="gap-0.5 shrink-0">
+            <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.providers")}</Text>
+            <Text
+              testID="models-overview-providers-count"
+              class="text-sm font-semibold text-foreground tabular-nums"
+            >
+              {String(enabledProvidersCount())}
+            </Text>
+          </View>
+          <View class="gap-0.5 shrink-0">
+            <Text class="text-xs text-ink-tertiary">{t("settings.ai.overview.models")}</Text>
+            <Text
+              testID="models-overview-models-count"
+              class="text-sm font-semibold text-foreground tabular-nums"
+            >
+              {String(availableModelsCount())}
+            </Text>
+          </View>
+          <View class="gap-0.5 shrink-0">
+            <Text class="text-xs text-ink-tertiary">{t("settings.models.tab.discovery")}</Text>
+            <Text
+              testID="models-overview-discovery-count"
+              class="text-sm font-semibold text-foreground tabular-nums"
+            >
+              {String(onlineLocalServersCount())}
+            </Text>
+          </View>
+        </SettingsGroupCard>
 
-      {/* Segmented Tabs */}
-      <ToneSegmented
-        items={tabItems()}
-        value={() => activeTab()}
-        accessibilityLabel={t("settings.nav.models")}
-        testID="models-settings-tabs"
-        onChange={(next) => {
-          animateAgentLayout(160);
-          activeTab.set(next);
-        }}
-      />
+        {/* Segmented Tabs */}
+        <ToneSegmented
+          items={tabItems()}
+          value={() => activeTab()}
+          accessibilityLabel={t("settings.nav.models")}
+          testID="models-settings-tabs"
+          onChange={(next) => {
+            animateAgentLayout(160);
+            activeTab.set(next);
+          }}
+        />
+      </If>
 
       {/* Tab 1: Providers & Keys */}
       <If when={activeTab() === "providers"}>
@@ -244,6 +270,7 @@ export function ModelsSettingsPane(props?: ModelsSettingsPaneProps): JSX.Element
           embedded={true}
           hideModelRoles={true}
           readOnly={isReadOnly()}
+          onSubViewChange={(inSub) => inProviderSubView.set(inSub)}
           onRegisterActions={(actions) => {
             providersActions = actions;
             if (actions && pendingOpenAdd) {

@@ -1,13 +1,13 @@
 /**
- * ProvidersSettingsPane — Instance-scoped PG17 LLM Providers orchestrator:
- * provider list with inline Vault-safe enable switch, dual-mode probe (TTFT + total latency),
- * 3-way concurrent speed test, redacted diagnostic copy, server-side Vault re-seal clone,
- * delete cascade warning, role-based model routing, local Ollama/Env Dry-Run import,
- * zero-secret template export/import, and 3-field quick editor (ZC-10 / ZC-20 / ZC-22 / ZC-28 / ZC-30).
+ * ProvidersSettingsPane — ZCode / `dsh-provider-studio` 4-level provider management orchestrator:
+ *   1. List (`ProviderListSection`)
+ *   2. Templates (`ProviderTemplatePickerView`)
+ *   3. Create (`ProviderCreateView`)
+ *   4. Detail (`ProviderDetailView`)
  */
-import { cleanup, Clipboard, effect, type JSX, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, type JSX, signal, View } from "nsh";
 import { apiClient } from "../../lib/api";
-import { type MessageKey, t } from "../../lib/i18n";
+import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { activeServerId, pushToast, triggerDataRefresh } from "../../lib/store";
 import type {
@@ -15,37 +15,24 @@ import type {
   ModelOverrideConfig,
   ModelRoleAssignments,
   ModelRoleKind,
-  ProviderKind,
   ProviderProbeMode,
   ProviderSummary,
   ProviderTestResponse,
 } from "../../lib/types";
-import {
-  animateLayout,
-  G2,
-  ToneBadge,
-  ToneButton,
-  ToneCopyButton,
-  ToneEmpty,
-  ToneIcon,
-  ToneSwitch,
-} from "../../ui";
-import { ProviderCloneDeleteDialogs } from "./ProviderCloneDeleteDialogs";
-import { ProviderEditorForm } from "./FallbackChainSubpane";
+import { animateLayout } from "../../ui";
 import {
   LocalImportDryRunDialog,
   ModelOverrideDialog,
   ZeroSecretTemplateDialog,
 } from "./ModelOverrideDialog";
-import {
-  buildRedactedDiagnostics,
-  exportZeroSecretTemplate,
-  runConcurrentProbes,
-} from "./providerPresets";
+import { ProviderCloneDeleteDialogs } from "./ProviderCloneDeleteDialogs";
+import { ProviderCreateView } from "./ProviderCreateView";
+import { ProviderDetailView } from "./ProviderDetailView";
+import { ProviderListSection } from "./ProviderListSection";
+import { exportZeroSecretTemplate, runConcurrentProbes } from "./providerPresets";
+import { ProviderTemplatePickerView } from "./ProviderTemplatePickerView";
+import type { ProviderTemplate } from "./providerTemplates";
 import { ModelRolesCard } from "./ProviderUsageSubpane";
-import { SettingsRowIconBadge } from "./SettingsPrimitives";
-import { SettingsHiddenDetail } from "./SettingsVisualCards";
-import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export interface ProvidersPaneActions {
   openAdd: () => void;
@@ -58,7 +45,14 @@ export interface ProvidersSettingsPaneProps {
   hideModelRoles?: boolean;
   onRegisterActions?: (actions: ProvidersPaneActions | null) => void;
   onProvidersChanged?: (providers: ProviderSummary[]) => void;
+  onSubViewChange?: (inSubView: boolean) => void;
 }
+
+type StudioLevel =
+  | { kind: "list" }
+  | { kind: "templates" }
+  | { kind: "create"; template: ProviderTemplate | null }
+  | { kind: "detail"; providerId: string };
 
 const MODEL_ROLES: readonly ModelRoleKind[] = ["default", "title", "compact", "subagent"];
 
@@ -76,10 +70,8 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
   const probingIds = signal<string[]>([]);
   const batchTesting = signal(false);
 
-  const formOpen = signal(false);
-  const editingProvider = signal<ProviderSummary | null>(null);
+  const level = signal<StudioLevel>({ kind: "list" });
   const overrideSession = signal<ActiveOverrideSession | null>(null);
-
   const cloneTarget = signal<ProviderSummary | null>(null);
   const cloneName = signal("");
   const cloning = signal(false);
@@ -96,6 +88,12 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
   let loadAbortCtrl: AbortController | null = null;
   const isReadOnly = () => Boolean(props?.readOnly);
 
+  const navigateLevel = (next: StudioLevel) => {
+    animateLayout(160);
+    level.set(next);
+    props?.onSubViewChange?.(next.kind !== "list");
+  };
+
   const cancelInFlight = () => {
     batchAbortCtrl?.abort();
     batchAbortCtrl = null;
@@ -104,7 +102,10 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
     batchTesting.set(false);
   };
 
-  cleanup(() => cancelInFlight());
+  cleanup(() => {
+    cancelInFlight();
+    props?.onSubViewChange?.(false);
+  });
 
   const loadAll = async () => {
     loadAbortCtrl?.abort();
@@ -137,12 +138,11 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
     if (sorted) props?.onProvidersChanged?.(sorted);
   };
 
-  // ZC-30: Switching activeServerId immediately invalidates unsaved drafts & reloads cleanly
   effect(() => {
     void activeServerId();
     cancelInFlight();
-    formOpen.set(false);
-    editingProvider.set(null);
+    level.set({ kind: "list" });
+    queueMicrotask(() => props?.onSubViewChange?.(false));
     overrideSession.set(null);
     probeResults.set({});
     importDialogOpen.set(false);
@@ -151,19 +151,12 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
   });
 
   props?.onRegisterActions?.({
-    openAdd: () => {
-      editingProvider.set(null);
-      animateLayout(180);
-      formOpen.set(true);
-    },
+    openAdd: () => navigateLevel({ kind: "templates" }),
     reload: () => {
       void loadAll();
     },
   });
   cleanup(() => props?.onRegisterActions?.(null));
-
-  const kindLabel = (kind: ProviderKind): string =>
-    t(`settings.providers.kind.${kind}` as MessageKey);
 
   const handleToggleEnabled = async (prov: ProviderSummary, enabled: boolean) => {
     if (isReadOnly()) return;
@@ -182,7 +175,10 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
     }
   };
 
-  const runProbeForProvider = async (prov: ProviderSummary, mode: ProviderProbeMode = "inference") => {
+  const runProbeForProvider = async (
+    prov: ProviderSummary,
+    mode: ProviderProbeMode = "inference",
+  ) => {
     probingIds.update((ids) => (ids.includes(prov.id) ? ids : [...ids, prov.id]));
     try {
       const res = await apiClient.testProvider(prov.id, { mode, model: prov.default_model });
@@ -197,7 +193,9 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
               severity: "success",
             }
           : {
-              title: t("settings.providers.testFailed", { msg: res.message || res.error_code || "Error" }),
+              title: t("settings.providers.testFailed", {
+                msg: res.message || res.error_code || "Error",
+              }),
               severity: "warning",
             },
       );
@@ -231,7 +229,10 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
         async (prov) => {
           probingIds.update((ids) => (ids.includes(prov.id) ? ids : [...ids, prov.id]));
           try {
-            return await apiClient.testProvider(prov.id, { mode: "inference", model: prov.default_model });
+            return await apiClient.testProvider(prov.id, {
+              mode: "inference",
+              model: prov.default_model,
+            });
           } catch (err) {
             return {
               ok: false,
@@ -268,6 +269,7 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
       });
       cloneTarget.set(null);
       await reloadAndNotify();
+      navigateLevel({ kind: "detail", providerId: created.id });
       triggerDataRefresh();
     } catch (err) {
       pushToast({
@@ -286,8 +288,15 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
     deleting.set(true);
     try {
       await apiClient.deleteProvider(target.id);
-      pushToast({ title: t("settings.providers.deletedToast", { name: target.name }), severity: "neutral" });
+      pushToast({
+        title: t("settings.providers.deletedToast", { name: target.name }),
+        severity: "neutral",
+      });
       deleteTarget.set(null);
+      const cur = level();
+      if (cur.kind === "detail" && cur.providerId === target.id) {
+        navigateLevel({ kind: "list" });
+      }
       await reloadAndNotify();
       triggerDataRefresh();
     } catch (err) {
@@ -324,9 +333,8 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
   };
 
   const handleExportTemplate = async () => {
-    const json = exportZeroSecretTemplate(providers());
     try {
-      await Clipboard.writeText(json);
+      await Clipboard.writeText(exportZeroSecretTemplate(providers()));
     } catch {
       // headless fallback
     }
@@ -338,252 +346,88 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
     return MODEL_ROLES.filter((r) => roles[r]?.provider_id === providerId);
   };
 
-  return (
-    <View testID="providers-settings-pane" class="gap-5">
-      {/* Header / Utility Toolbar Row */}
-      <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <If when={!props?.embedded}>
-          <Text class="text-2xl font-semibold text-foreground">{t("settings.providers.title")}</Text>
-        </If>
-        <View class="flex-row items-center gap-1.5 flex-wrap">
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={t("settings.providers.test")}
-            busy={batchTesting()}
-            disabled={providers().filter((p) => p.enabled).length === 0}
-            testID="providers-batch-test-btn"
-            onPress={() => void handleBatchSpeedTest()}
-          />
-          <If when={!isReadOnly()}>
-            <ToneButton
-              variant="ghost"
-              size="sm"
-              label={t("settings.import.scanLocal")}
-              busy={scanningLocal()}
-              testID="providers-scan-local-btn"
-              onPress={() => void handleScanLocal()}
-            />
-            <ToneButton
-              variant="ghost"
-              size="sm"
-              label={t("settings.import.exportTemplate")}
-              testID="providers-export-template-btn"
-              onPress={() => void handleExportTemplate()}
-            />
-            <ToneButton
-              variant="ghost"
-              size="sm"
-              label={t("settings.mcp.importJson")}
-              testID="providers-import-template-btn"
-              onPress={() => templateDialogOpen.set(true)}
-            />
-            <If when={!props?.embedded}>
-              <ToneButton
-                variant="primary"
-                size="sm"
-                label={t("settings.providers.add")}
-                testID="providers-add-btn"
-                onPress={() => {
-                  editingProvider.set(null);
-                  animateLayout(180);
-                  formOpen.set(true);
-                }}
-              />
-            </If>
-          </If>
-        </View>
-      </View>
+  const activeDetailProvider = (): ProviderSummary | null => {
+    const cur = level();
+    if (cur.kind !== "detail") return null;
+    return providers().find((p) => p.id === cur.providerId) ?? null;
+  };
 
-      <If when={Boolean(loadError())}>
-        <View style={G2} class="rounded-[12px] bg-surface px-4 py-3">
-          <Text class="text-xs text-destructive">{loadError()}</Text>
-        </View>
+  return (
+    <View testID="providers-settings-pane" class="gap-4">
+      <If when={level().kind === "templates"}>
+        <ProviderTemplatePickerView
+          onBack={() => navigateLevel({ kind: "list" })}
+          onPick={(tpl) => navigateLevel({ kind: "create", template: tpl })}
+        />
       </If>
 
-      {/* 3-Field Quick Create / Edit Form */}
-      <If when={formOpen()}>
-        <ProviderEditorForm
-          editingProvider={editingProvider()}
+      <If when={level().kind === "create"}>
+        <ProviderCreateView
+          template={
+            level().kind === "create"
+              ? (level() as { kind: "create"; template: ProviderTemplate | null }).template
+              : null
+          }
           readOnly={isReadOnly()}
-          onClose={() => {
-            formOpen.set(false);
-            editingProvider.set(null);
+          onBack={() => navigateLevel({ kind: "templates" })}
+          onCreated={async () => {
+            await reloadAndNotify();
+            navigateLevel({ kind: "list" });
           }}
+        />
+      </If>
+
+      <If when={level().kind === "detail" && activeDetailProvider() !== null}>
+        <ProviderDetailView
+          provider={activeDetailProvider()!}
+          readOnly={isReadOnly()}
+          onBack={() => navigateLevel({ kind: "list" })}
           onSaved={reloadAndNotify}
+          onToggleEnabled={handleToggleEnabled}
+          onRequestClone={(prov) => {
+            cloneName.set(`${prov.name} Copy`);
+            cloneTarget.set(prov);
+          }}
+          onRequestDelete={(prov) => deleteTarget.set(prov)}
           onEditModelOverride={(modelId, initial, onApply) =>
             overrideSession.set({ modelId, initial, onApply })
           }
         />
       </If>
 
-      {/* Providers List */}
-      <If
-        when={providers().length > 0}
-        else={
-          <If when={!loading() && !formOpen()}>
-            <ToneEmpty
-              title={t("settings.providers.empty")}
-              description={t("settings.providers.emptyDesc")}
-              actionLabel={!isReadOnly() ? t("settings.providers.add") : undefined}
-              onAction={
-                !isReadOnly()
-                  ? () => {
-                      editingProvider.set(null);
-                      formOpen.set(true);
-                    }
-                  : undefined
-              }
+      <If when={level().kind === "list"}>
+        <View class="gap-5">
+          <ProviderListSection
+            providers={providers()}
+            loading={loading()}
+            loadError={loadError()}
+            probeResults={probeResults()}
+            probingIds={probingIds()}
+            batchTesting={batchTesting()}
+            scanningLocal={scanningLocal()}
+            readOnly={isReadOnly()}
+            embedded={props?.embedded}
+            onOpenDetail={(providerId) => navigateLevel({ kind: "detail", providerId })}
+            onOpenAdd={() => navigateLevel({ kind: "templates" })}
+            onToggleEnabled={(prov, enabled) => void handleToggleEnabled(prov, enabled)}
+            onProbe={(prov) => void runProbeForProvider(prov, "inference")}
+            onBatchTest={() => void handleBatchSpeedTest()}
+            onScanLocal={() => void handleScanLocal()}
+            onExportTemplate={() => void handleExportTemplate()}
+            onOpenImportTemplate={() => templateDialogOpen.set(true)}
+          />
+
+          <If when={!props?.hideModelRoles}>
+            <ModelRolesCard
+              providers={providers()}
+              assignments={roleAssignments()}
+              readOnly={isReadOnly()}
+              onChange={(next) => roleAssignments.set(next)}
             />
           </If>
-        }
-      >
-        <View
-          style={G2}
-          testID="providers-list"
-          class={`rounded-[12px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "providers-list" ? "outline-2 outline-ring" : ""}`}
-        >
-          <Each of={providers()} key={(p) => p.id}>
-            {(prov, idx) => {
-              const probe = () => probeResults()[prov().id] ?? null;
-              const isProbing = () => probingIds().includes(prov().id);
-              const overrideCount = () => Object.keys(prov().model_overrides ?? {}).length;
-              return (
-                <View
-                  testID={`provider-row-${prov().id}`}
-                  class={`px-4 py-3 gap-2 ${idx() < providers().length - 1 ? "border-b border-border" : ""}`}
-                >
-                  <View class="flex-row items-center justify-between gap-3">
-                    <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                      <SettingsRowIconBadge name="cpu" />
-                      <View class="flex-1 min-w-0 gap-1">
-                        <View class="flex-row items-center gap-2 flex-wrap">
-                          <Text class="text-sm font-medium text-foreground truncate">{prov().name}</Text>
-                          <ToneBadge label={kindLabel(prov().kind)} tone="neutral" />
-                          <If when={prov().is_default}>
-                            <ToneBadge label={t("settings.providers.defaultBadge")} tone="accent" />
-                          </If>
-                          <If when={overrideCount() > 0}>
-                            <ToneBadge label={`${t("settings.providers.overrideBadge")} ${overrideCount()}`} tone="accent" />
-                          </If>
-                        </View>
-                        <View class="flex-row items-center gap-2 flex-wrap">
-                          <Text class="text-xs font-mono text-ink-secondary truncate">{prov().default_model}</Text>
-                          <SettingsHiddenDetail label={t("settings.detail.endpoint")} value={prov().base_url} icon="link" testID={`provider-endpoint-detail-${prov().id}`} />
-                        </View>
-                      </View>
-                    </View>
-                    <View class="flex-row items-center gap-1 shrink-0">
-                      <ToneButton
-                        variant="ghost"
-                        size="sm"
-                        label={t("settings.providers.testInference")}
-                        busy={isProbing()}
-                        testID={`provider-test-inf-${prov().id}`}
-                        onPress={() => void runProbeForProvider(prov(), "inference")}
-                      />
-                      <ToneButton
-                        variant="ghost"
-                        size="sm"
-                        label={t("settings.providers.testModels")}
-                        disabled={isProbing()}
-                        testID={`provider-test-models-${prov().id}`}
-                        onPress={() => void runProbeForProvider(prov(), "models")}
-                      />
-                      <ToneButton
-                        variant="ghost"
-                        size="sm"
-                        label={t("common.edit")}
-                        testID={`provider-edit-${prov().id}`}
-                        onPress={() => {
-                          editingProvider.set(prov());
-                          animateLayout(180);
-                          formOpen.set(true);
-                        }}
-                      />
-                      <If when={!isReadOnly()}>
-                        <ToneButton
-                          variant="ghost"
-                          size="sm"
-                          label={t("settings.providers.clone")}
-                          testID={`provider-clone-${prov().id}`}
-                          onPress={() => {
-                            cloneName.set(`${prov().name} Copy`);
-                            cloneTarget.set(prov());
-                          }}
-                        />
-                        <ToneSwitch
-                          size="sm"
-                          checked={prov().enabled}
-                          accessibilityLabel={prov().name}
-                          testID={`provider-switch-${prov().id}`}
-                          onChange={(checked) => void handleToggleEnabled(prov(), checked)}
-                        />
-                        <ToneButton
-                          variant="ghost"
-                          size="icon"
-                          accessibilityLabel={t("settings.providers.delete")}
-                          testID={`provider-delete-${prov().id}`}
-                          onPress={() => deleteTarget.set(prov())}
-                        >
-                          <ToneIcon name="trash-2" size={14} class="tint-ink-tertiary" />
-                        </ToneButton>
-                      </If>
-                    </View>
-                  </View>
-
-                  <If when={Boolean(probe())}>
-                    <View class="rounded-[10px] bg-background px-3 py-2 flex-row items-center justify-between gap-2 flex-wrap">
-                      <View class="flex-1 min-w-0 gap-0.5">
-                        <View class="flex-row items-center gap-2 flex-wrap">
-                          <ToneBadge
-                            label={
-                              probe()!.ok
-                                ? `TTFT ${probe()!.ttft_ms ?? probe()!.latency_ms}ms · ${probe()!.latency_ms}ms`
-                                : `${probe()!.error_code ?? "ERROR"}${probe()!.http_status ? ` (${probe()!.http_status})` : ""}`
-                            }
-                            tone={probe()!.ok ? "success" : "danger"}
-                          />
-                          <If when={Boolean(probe()!.upstream_request_id)}>
-                            <Text class="text-xs font-mono text-ink-tertiary tabular-nums">
-                              {`req:${probe()!.upstream_request_id}`}
-                            </Text>
-                          </If>
-                        </View>
-                        <If when={!probe()!.ok}>
-                          <Text class="text-xs text-destructive truncate">
-                            {probe()!.remediation || probe()!.message}
-                          </Text>
-                        </If>
-                      </View>
-                      <If when={!probe()!.ok}>
-                        <ToneCopyButton
-                          text={() => buildRedactedDiagnostics(prov(), probe()!)}
-                          label={t("settings.providers.copyDiagnostics")}
-                          copiedLabel={t("settings.diag.copied")}
-                          testID={`provider-copy-diag-${prov().id}`}
-                        />
-                      </If>
-                    </View>
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
         </View>
       </If>
 
-      {/* Role-Based Model Assignments (`ZC-22`) */}
-      <If when={!props?.hideModelRoles}>
-        <ModelRolesCard
-          providers={providers()}
-          assignments={roleAssignments()}
-          readOnly={isReadOnly()}
-          onChange={(next) => roleAssignments.set(next)}
-        />
-      </If>
-
-      {/* Dialogs */}
       <ModelOverrideDialog
         open={Boolean(overrideSession())}
         modelId={overrideSession()?.modelId ?? ""}
@@ -592,7 +436,10 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
         onClose={() => overrideSession.set(null)}
         onSave={(modelId, nextOverride) => {
           overrideSession()?.onApply(nextOverride);
-          pushToast({ title: t("settings.providers.overrideSaved", { model: modelId }), severity: "success" });
+          pushToast({
+            title: t("settings.providers.overrideSaved", { model: modelId }),
+            severity: "success",
+          });
         }}
       />
 

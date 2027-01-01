@@ -66,6 +66,15 @@ export {
   resolvePluginIconKey,
 } from "./PluginIcon";
 export {
+  PROVIDER_BRAND_ASSETS,
+  ProviderBrandIcon,
+  type ProviderBrandIconKey,
+  type ProviderBrandIconProps,
+  type ProviderIconLookup,
+  resolveModelIconKey,
+  resolveProviderIconKey,
+} from "./ProviderBrandIcon";
+export {
   AVATAR_TONE_SWATCHES,
   type AvatarTone,
   type ResolvedAvatarTone,

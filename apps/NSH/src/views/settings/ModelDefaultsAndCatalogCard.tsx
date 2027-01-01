@@ -12,7 +12,7 @@ import {
 } from "../../lib/aiSettingsPrefs";
 import { t } from "../../lib/i18n";
 import type { GatewayModelItem, ReasoningEffortLevel } from "../../lib/types";
-import { ToneBadge, ToneButton } from "../../ui";
+import { ProviderBrandIcon, ToneBadge, ToneButton } from "../../ui";
 import { StyledSelect } from "../workspace/StyledSelect";
 import { formatCompactTokenCount } from "./ai/aiSettingsHelpers";
 import {
@@ -69,7 +69,18 @@ export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardPr
         <View class="min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-1 min-w-0 gap-1">
             <View class="flex-row items-center gap-2.5">
-              <SettingsRowIconBadge name="cpu" />
+              <If
+                when={activeDefaultModel() !== null}
+                else={<SettingsRowIconBadge name="cpu" />}
+              >
+                <ProviderBrandIcon
+                  modelId={activeDefaultModel()?.id}
+                  preferModel={true}
+                  name={activeDefaultModel()?.provider_name}
+                  kind={activeDefaultModel()?.provider_kind}
+                  size={28}
+                />
+              </If>
               <Text class="text-sm font-medium text-foreground">
                 {t("settings.ai.defaults.model")}
               </Text>
@@ -145,6 +156,14 @@ export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardPr
                 {(model) => (
                   <View class="min-h-[42px] px-4 py-2 border-t border-border flex-row items-center justify-between gap-3">
                     <View class="flex-1 min-w-0 flex-row items-center flex-wrap gap-1.5">
+                      <ProviderBrandIcon
+                        modelId={model().id}
+                        preferModel={true}
+                        name={model().provider_name}
+                        kind={model().provider_kind}
+                        size={16}
+                        framed={false}
+                      />
                       <Text class="text-xs font-mono font-medium text-foreground truncate">
                         {model().display_name || model().id}
                       </Text>

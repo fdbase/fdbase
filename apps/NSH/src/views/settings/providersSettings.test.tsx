@@ -8,6 +8,15 @@ import { describe, expect, test } from "nsh/test";
 import { setLocalePreference } from "../../lib/i18n";
 import type { ProviderSummary, ProviderTestResponse } from "../../lib/types";
 import {
+  PROVIDER_BRAND_ASSETS,
+  resolveModelIconKey,
+  resolveProviderIconKey,
+} from "../../ui";
+import {
+  CURATED_PROVIDER_TEMPLATES,
+  hostOfUrl,
+} from "./providerTemplates";
+import {
   analyzeApiKeyInput,
   buildRedactedDiagnostics,
   cleanPastedBaseUrl,
@@ -361,5 +370,78 @@ describe("Three-layer scope RBAC (ZC-30) & bilingual settings fuzzy search (ZC-2
     expect(settingsHighlightAnchor()).toBe("network-proxy");
     triggerSettingsHighlight(null);
     expect(settingsHighlightAnchor()).toBeNull();
+  });
+});
+
+describe("Provider & Model brand logos and curated template gallery (dsh-provider-studio parity)", () => {
+  test("resolves provider brand logos by name, URL, model fallback, and protocol", () => {
+    expect(
+      resolveProviderIconKey({
+        name: "CherryBook DeepSeek",
+        baseUrl: "https://relay.example.com/v1",
+        kind: "openai_compatible",
+        defaultModel: "deepseek-v4.1-flash",
+      }),
+    ).toBe("deepseek");
+    expect(
+      resolveProviderIconKey({
+        name: "My Relay",
+        baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+        kind: "openai_compatible",
+      }),
+    ).toBe("bigmodel");
+    expect(
+      resolveProviderIconKey({
+        name: "Work Gateway",
+        baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        kind: "openai_compatible",
+      }),
+    ).toBe("alibaba");
+    expect(
+      resolveProviderIconKey({
+        name: "Custom Proxy",
+        baseUrl: "https://proxy.internal/v1",
+        kind: "openai_compatible",
+        defaultModel: "claude-sonnet-4-20250514",
+      }),
+    ).toBe("anthropic");
+    expect(
+      resolveProviderIconKey({
+        name: "Local",
+        baseUrl: "http://127.0.0.1:11434",
+        kind: "ollama",
+      }),
+    ).toBe("ollama");
+    expect(
+      resolveProviderIconKey({
+        name: "Unknown Gateway",
+        baseUrl: "https://custom.local/v1",
+        kind: "openai_compatible",
+        defaultModel: "my-private-model",
+      }),
+    ).toBeNull();
+  });
+
+  test("resolves model-family brand logos accurately across major labs", () => {
+    expect(resolveModelIconKey("deepseek-v4.1-flash")).toBe("deepseek");
+    expect(resolveModelIconKey("anthropic/claude-sonnet-4")).toBe("anthropic");
+    expect(resolveModelIconKey("gpt-4.1-mini")).toBe("openai");
+    expect(resolveModelIconKey("o4-mini")).toBe("openai");
+    expect(resolveModelIconKey("gemini-2.5-pro")).toBe("gemini");
+    expect(resolveModelIconKey("Qwen/Qwen2.5-72B-Instruct")).toBe("alibaba");
+    expect(resolveModelIconKey("glm-4.5")).toBe("bigmodel");
+    expect(resolveModelIconKey("kimi-k2-0711-preview")).toBe("moonshot");
+    expect(resolveModelIconKey("grok-3")).toBe("xai");
+    expect(resolveModelIconKey("meta-llama/Llama-3.3-70B-Instruct-Turbo")).toBe("meta");
+    expect(resolveModelIconKey("mistral-large-latest")).toBe("mistral");
+    expect(resolveModelIconKey("doubao-1-5-pro-32k")).toBe("volcengine");
+  });
+
+  test("every curated provider template maps to an existing bundled SVG asset and clean host", () => {
+    expect(CURATED_PROVIDER_TEMPLATES.length).toBeGreaterThanOrEqual(40);
+    for (const tpl of CURATED_PROVIDER_TEMPLATES) {
+      expect(Boolean(PROVIDER_BRAND_ASSETS[tpl.icon])).toBe(true);
+      expect(hostOfUrl(tpl.baseUrl).length).toBeGreaterThan(0);
+    }
   });
 });

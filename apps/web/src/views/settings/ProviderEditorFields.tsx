@@ -1,6 +1,7 @@
 import { Check, Download } from 'lucide-react';
 import type { ProviderKind } from '../../api/types';
 import { BaseSwitch, Select } from '../../primitives';
+import { ProviderBrandIcon } from './ProviderBrandIcon';
 import { PROVIDER_KIND_LABELS, PROVIDER_KIND_OPTIONS, PROVIDER_MODEL_PLACEHOLDERS, PROVIDER_PRESETS, PROVIDER_URL_PLACEHOLDERS, analyzeApiKeyInput } from './providerUrlAssist';
 import type { ProviderEditorAssist, ProvidersHook } from './useProviderEditorAssist';
 
@@ -30,7 +31,14 @@ export function ProviderEditorFields({ ps, assist }: { ps: ProvidersHook; assist
                             applyPresetToEditor(preset);
                           }}
                         >
-                          {preset.label}
+                          <ProviderBrandIcon
+                            name={preset.label}
+                            baseUrl={preset.baseUrl}
+                            kind={preset.kind}
+                            modelId={preset.defaultModel}
+                            size="sm"
+                          />
+                          <span>{preset.label}</span>
                         </button>
                       ))}
                     </div>

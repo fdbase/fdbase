@@ -16,7 +16,10 @@
 }
 
 .provider-preset-chip {
-  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  height: 28px;
   padding: 0 var(--space-10);
   border-radius: var(--radius-pill);
   background-color: var(--field);
@@ -24,6 +27,71 @@
   font-size: var(--text-caption);
   font-weight: 500;
   transition: background-color var(--hover), color var(--hover);
+}
+
+.provider-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  overflow: hidden;
+}
+
+.provider-brand-mark.is-md {
+  width: 32px;
+  height: 32px;
+}
+
+.provider-brand-mark.is-sm {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-xs);
+  background-color: transparent;
+}
+
+.provider-brand-mark.is-fallback {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.provider-brand-img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.provider-brand-mark.is-sm .provider-brand-img {
+  width: 14px;
+  height: 14px;
+}
+
+.provider-brand-mask {
+  display: block;
+  width: 20px;
+  height: 20px;
+  background-color: var(--text);
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+}
+
+.provider-brand-mark.is-sm .provider-brand-mask {
+  width: 14px;
+  height: 14px;
+}
+
+.provider-row-lead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-10);
+  min-width: 0;
+  flex: 1;
 }
 
 .provider-preset-chip:hover:not(:disabled) {

@@ -13,7 +13,7 @@ import type {
   LocalIntelligenceDiscoveryResult,
   ProviderSummary,
 } from "../../lib/types";
-import { ToneBadge, ToneButton } from "../../ui";
+import { ProviderBrandIcon, ToneBadge, ToneButton } from "../../ui";
 import {
   buildLocalEngineProviderPayload,
   formatByteSize,
@@ -22,7 +22,6 @@ import {
 } from "./ai/aiSettingsHelpers";
 import {
   SettingsGroupCard,
-  SettingsRowIconBadge,
   SettingsSectionHeading,
 } from "./SettingsPrimitives";
 import { SettingsHiddenDetail } from "./SettingsVisualCards";
@@ -131,7 +130,12 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
                 >
                   <View class="flex-1 min-w-0 gap-1">
                     <View class="flex-row items-center flex-wrap gap-2">
-                      <SettingsRowIconBadge name="cpu" />
+                      <ProviderBrandIcon
+                        name={srv().engine}
+                        baseUrl={srv().base_url}
+                        kind={srv().protocol}
+                        size={28}
+                      />
                       <Text class="text-sm font-medium text-foreground">{srv().engine}</Text>
                       <ToneBadge
                         label={

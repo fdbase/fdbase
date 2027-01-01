@@ -2,6 +2,7 @@ import { Activity, Check, Download, Pencil, Plus, RefreshCw, Trash2 } from 'luci
 import { useSettingsProviders } from '../../hooks/useSettings';
 import { BaseSwitch } from '../../primitives';
 import { ConfirmDialog } from './ConfirmDialog';
+import { ProviderBrandIcon } from './ProviderBrandIcon';
 import { ProviderEditorDialog } from './ProviderEditorDialog';
 import { ProviderRoleRoutingSection } from './ProviderRoleRoutingSection';
 import { ProvidersUsageCard } from './ProvidersUsageCard';
@@ -124,31 +125,40 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
             return (
               <div key={provider.id} className="settings-row-stack">
                 <div className="settings-row-top">
-                  <div className="settings-row-info">
-                    <div className="settings-badges">
-                      <span className="settings-row-title">{provider.name}</span>
-                      <span className="settings-pill">
-                        {PROVIDER_KIND_LABELS[provider.kind] ?? provider.kind}
-                      </span>
-                      {provider.is_default ? (
-                        <span className="settings-pill">默认</span>
-                      ) : null}
-                      {!provider.enabled ? (
-                        <span className="settings-pill is-warn">已停用</span>
-                      ) : null}
-                      <span
-                        className={`settings-pill${
-                          provider.has_api_key ? ' is-ok' : ''
-                        }`}
-                      >
-                        {provider.has_api_key ? '已配置密钥' : '未配置密钥'}
-                      </span>
-                    </div>
-                    <div className="settings-meta-row">
-                      <span className="settings-row-sub">
-                        默认模型：<code>{provider.default_model}</code>
-                      </span>
-                      <HiddenTechDetail label="接口地址" value={provider.base_url} />
+                  <div className="provider-row-lead">
+                    <ProviderBrandIcon
+                      name={provider.name}
+                      baseUrl={provider.base_url}
+                      kind={provider.kind}
+                      modelId={provider.default_model}
+                      size="md"
+                    />
+                    <div className="settings-row-info">
+                      <div className="settings-badges">
+                        <span className="settings-row-title">{provider.name}</span>
+                        <span className="settings-pill">
+                          {PROVIDER_KIND_LABELS[provider.kind] ?? provider.kind}
+                        </span>
+                        {provider.is_default ? (
+                          <span className="settings-pill">默认</span>
+                        ) : null}
+                        {!provider.enabled ? (
+                          <span className="settings-pill is-warn">已停用</span>
+                        ) : null}
+                        <span
+                          className={`settings-pill${
+                            provider.has_api_key ? ' is-ok' : ''
+                          }`}
+                        >
+                          {provider.has_api_key ? '已配置密钥' : '未配置密钥'}
+                        </span>
+                      </div>
+                      <div className="settings-meta-row">
+                        <span className="settings-row-sub">
+                          默认模型：<code>{provider.default_model}</code>
+                        </span>
+                        <HiddenTechDetail label="接口地址" value={provider.base_url} />
+                      </div>
                     </div>
                   </div>
 

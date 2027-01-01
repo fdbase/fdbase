@@ -173,12 +173,15 @@ describe("Unified Models & Providers Settings Hub (headless E2E)", () => {
     await app.press("id:provider-test-inf-prov-openai");
     await app.waitFor("text:TTFT 142ms · 142ms");
 
-    // 2. Add provider via DeepSeek preset + API Key -> appears in list
+    // 2. Add provider via visual template gallery -> DeepSeek -> API Key -> Create
     await app.press("id:models-add-provider-btn");
+    await app.waitFor("id:provider-template-picker");
     await app.waitFor("id:provider-preset-deepseek");
     await app.press("id:provider-preset-deepseek");
+    await app.waitFor("id:provider-create-view");
     await app.type("id:provider-form-apikey", "sk-deepseek-test-key");
     await app.press("id:provider-form-save-btn");
+    await app.waitFor("id:providers-list");
     await app.waitFor("text:DeepSeek");
 
     // 3. Switch to Local Discovery tab -> one-click import running local Ollama server
@@ -216,10 +219,13 @@ describe("Unified Models & Providers Settings Hub (headless E2E)", () => {
     await app.waitFor("text:days:7");
     await app.waitFor("text:60.0K");
 
-    // 7. Return to Models -> Providers tab and delete provider via alertdialog confirmation
+    // 7. Return to Models -> drill into provider detail view -> verify models & delete via alertdialog
     await app.press("id:settings-nav-models");
-    await app.waitFor("id:provider-delete-prov-openai");
-    await app.press("id:provider-delete-prov-openai");
+    await app.waitFor("id:provider-open-prov-openai");
+    await app.press("id:provider-open-prov-openai");
+    await app.waitFor("id:provider-detail-view");
+    await app.waitFor("id:provider-model-row-gpt-4.1");
+    await app.press("id:provider-detail-delete-prov-openai");
     await app.waitFor("id:provider-delete-confirm-btn");
     await app.press("id:provider-delete-confirm-btn");
     await app.waitFor("text:del:prov-openai");

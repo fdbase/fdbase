@@ -13,7 +13,7 @@ import type {
   ReasoningEffortLevel,
 } from "../../lib/types";
 import {
-  EngineIcon, G2, MOTION, resolveMotionStyle, ToneBadge, ToneIcon,
+  EngineIcon, G2, MOTION, ProviderBrandIcon, resolveModelIconKey, resolveMotionStyle, ToneBadge, ToneIcon,
   TonePopover, TonePopoverContent, ToneSlider,
 } from "../../ui";
 import { formatHarnessAgentName, resolveAgentEngineIconId } from "./agentState";
@@ -101,12 +101,9 @@ function ModelOptionRow(props: {
       >
         <View class="flex-1 min-w-0 gap-0.5 items-start">
           <View class="flex-row items-center gap-1.5 max-w-full">
-            <Text class="text-sm font-medium text-foreground truncate">
-              {props.model.display_name || props.model.id}
-            </Text>
-            <If when={props.model.is_default}>
-              <ToneBadge label={t("agent.model.defaultBadge")} tone="accent" />
-            </If>
+            <ProviderBrandIcon modelId={props.model.id} preferModel={true} name={props.model.provider_name} kind={props.model.provider_kind} size={15} framed={false} />
+            <Text class="text-sm font-medium text-foreground truncate">{props.model.display_name || props.model.id}</Text>
+            <If when={props.model.is_default}><ToneBadge label={t("agent.model.defaultBadge")} tone="accent" /></If>
           </View>
 
           <View class="flex-row items-center gap-1 flex-wrap">
@@ -570,12 +567,11 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
             {(group) => (
               <View class="gap-0.5">
                 <View class="px-2 py-0.5 flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-medium text-ink-tertiary truncate">
-                    {group().providerName}
-                  </Text>
-                  <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
-                    {String(group().models.length)}
-                  </Text>
+                  <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                    <ProviderBrandIcon name={group().providerName} modelId={group().models[0]?.id} size={13} framed={false} />
+                    <Text class="text-xs font-medium text-ink-tertiary truncate">{group().providerName}</Text>
+                  </View>
+                  <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">{String(group().models.length)}</Text>
                 </View>
 
                 <Each of={group().models} key={(m) => m.id}>
@@ -678,6 +674,8 @@ export interface ModelTriggerButtonProps {
 }
 
 export function ModelTriggerButton(props: ModelTriggerButtonProps): JSX.Element {
+  const isHarness = () => Boolean(props.engineId?.startsWith("harness:"));
+  const brandKey = () => (!isHarness() ? resolveModelIconKey(props.label) : null);
   return (
     <Button
       testID={props.testID}
@@ -685,22 +683,17 @@ export function ModelTriggerButton(props: ModelTriggerButtonProps): JSX.Element 
       style={resolveMotionStyle(MOTION.press)}
       class="h-7 px-2 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
     >
-      <EngineIcon engineId={resolveAgentEngineIconId(props.engineId)} size={14} />
-      <Text
-        testID={props.labelTestID}
-        class={`text-xs font-medium text-foreground truncate ${
-          props.tight ? "max-w-[96px]" : "max-w-[140px]"
-        }`}
-      >
+      <If when={brandKey() !== null} else={<EngineIcon engineId={resolveAgentEngineIconId(props.engineId)} size={14} />}>
+        <ProviderBrandIcon iconKey={brandKey()} size={14} framed={false} />
+      </If>
+      <Text testID={props.labelTestID} class={`text-xs font-medium text-foreground truncate ${props.tight ? "max-w-[96px]" : "max-w-[140px]"}`}>
         {props.label}
       </Text>
       <If when={!props.tight && Boolean(props.effortLabel)}>
         <Text class="text-xs text-ink-tertiary shrink-0">{props.effortLabel ?? ""}</Text>
       </If>
       <If when={!props.tight && Boolean(props.modeLabel)}>
-        <Text class="text-xs text-ink-tertiary truncate max-w-[68px]">
-          {props.modeLabel ?? ""}
-        </Text>
+        <Text class="text-xs text-ink-tertiary truncate max-w-[68px]">{props.modeLabel ?? ""}</Text>
       </If>
       <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary shrink-0" />
     </Button>
