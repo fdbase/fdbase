@@ -9,6 +9,12 @@ test("navigates across sidebar routes, history back/forward, inspector, and comm
   expect(baseStyle.fontFamily).toContain("Inter Variable");
   expect(baseStyle.fontFamily).toContain("MiSans VF");
 
+  await app.press("id:nav-meetings");
+  expect(app.texts()).toContain("route:meetings");
+
+  await app.press("id:nav-approvals");
+  expect(app.texts()).toContain("route:approvals");
+
   await app.press("id:nav-plugins");
   expect(app.texts()).toContain("route:plugins");
 
@@ -78,6 +84,8 @@ test("cycles sidebar through expanded (icon+label), rail (icon-only), and hidden
   // Default expanded: consolidated Knowledge Workspace label visible, legacy split labels absent
   expect(app.texts()).toContain("知识库");
   expect(app.texts()).toContain("记忆");
+  expect(app.texts()).toContain("会议");
+  expect(app.texts()).toContain("审批");
   expect(app.texts()).not.toContain("数据表");
 
   // 1st click -> rail (icon-only)

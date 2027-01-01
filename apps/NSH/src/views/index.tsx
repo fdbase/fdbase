@@ -6,9 +6,11 @@
 import { type JSX, View } from "nsh";
 import { activeRoute } from "../lib/store";
 import { AgentWorkbenchView } from "./AgentWorkbenchView";
+import { ApprovalsView } from "./ApprovalsView";
 import { BotsView } from "./BotsView";
 import { FilesView } from "./FilesView";
 import { HomeView } from "./HomeView";
+import { MeetingsView } from "./MeetingsView";
 import { MemoryView } from "./MemoryView";
 import { PageEditorCanvas, PagesView } from "./PagesView";
 import { PluginsView } from "./PluginsView";
@@ -18,9 +20,11 @@ import { WorkspaceView } from "./WorkspaceView";
 
 export {
   AgentWorkbenchView,
+  ApprovalsView,
   BotsView,
   FilesView,
   HomeView,
+  MeetingsView,
   MemoryView,
   PageEditorCanvas,
   PagesView,
@@ -52,6 +56,12 @@ export function WorkbenchViewRouter(): JSX.Element {
       </If>
       <If when={activeRoute() === "bots"}>
         <BotsView />
+      </If>
+      <If when={activeRoute() === "meetings"}>
+        <MeetingsView />
+      </If>
+      <If when={activeRoute() === "approvals"}>
+        <ApprovalsView />
       </If>
       <If when={activeRoute() === "plugins"}>
         <PluginsView />

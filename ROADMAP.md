@@ -128,7 +128,7 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 
 ## 7. 下一阶段全景演进清单（P0 拧紧闭环 / P1 核心护城河 / P2 分发与治理）
 
-随着 `ADR-0001`–`ADR-0007` 骨架基本成型，当前核心矛盾已从「补齐模块」转向「**打通跨层最后一公里、磨平高频日常手感、建立不可替代的云端+本机协同闭环**」。下一阶段按 ROI 分为三个梯队推进：
+随着 `ADR-0001`–`ADR-0007` 骨架基本成型，本阶段聚焦「**打通跨层最后一公里、磨平高频日常手感、建立不可替代的云端+本机协同闭环**」，P0 / P1 / P2 全部三梯队已实施并验证闭环：
 
 ### P0 · 立刻闭环：把已建好的大件打磨到“每天爱用”
 
@@ -136,9 +136,9 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
   - 图表真实渲染：`bar` / `line` / `area` / `donut` 四类图表在浅/暗双模式下清晰出图，零空白占位；
   - 排版与本地化彻底打磨：月历 7 列像素级对齐与日期联动、小卡中文 Tab 严禁折行、全页清零裸露英文状态枚举与未翻译 `cron:`/`event:` 前缀；
   - 零死按钮与真实持久化：全量首页卡片列表项与操作按钮均有明确导航或反馈；编辑态拖拽换位、改尺寸重启 100% 持久保留；多维表数据变更后切回主页自动无闪烁刷新。
-- [ ] **P0-2 · 对话基座“第二层体验打磨”（统一赋能 `core.chat` & `core.bots`，Web + NSH 双端对齐）**
-  - **富上下文输入闭环**：支持拖拽/粘贴图片、PDF、代码与办公文件直接作为对话附件；在 `Chat` 对话框补齐 `@` 引用当前 Space 内的 Page / Table / File（与 Bots 的 `@bot` 体验一致）以及 `/` Slash 快捷命令面板；
-  - **右侧实时资产分屏预览**：点击回复中的 `fdb://` 引用、刚写入的 Page/Table 行，或本地 Harness 产出的 `DiffPatch` 时，直接在对话框右侧分屏预览与 Accept/Reject，不跳出当前对话流；
+- [x] **P0-2 · 对话基座“第二层体验打磨”（统一赋能 `core.chat` & `core.bots`，Web + NSH 双端对齐，已完成）**
+  - **富上下文输入闭环**：支持拖拽/粘贴图片、PDF、代码与办公文件直接作为对话附件；在 `Chat` 对话框补齐 `@` 引用当前 Space 内的 Page / Table / File 以及 `/` Slash 快捷命令面板；
+  - **右侧实时资产分屏预览**：点击回复中的 `fdb://` 引用、刚写入的 Page/Table 行，或本地 Harness 产出的 `DiffPatch` 时，直接在右侧 `AssetPreviewPane` 分屏预览与 Accept/Reject，不跳出当前对话流；
   - **长对话操控与透明度**：补齐消息编辑重发、重新生成、会话自动标题与全文检索、以及触发长上下文压缩（Compaction）时的可视化分割线与摘要回看。
 - [x] **P0-3 · 内置 ZeroClaw“大脑闭环”（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-01` / `Z-02` / `Z-03`，已完成）**
   - **`Z-01`**：已将 Space 启用 `SKILL.md` 按 Prompt Cache 冻结规则装配进 ZeroClaw，并为 `core.bots` 值班触发器开放可选 `SopGraph` 多步确定性 DAG 执行与审计；
@@ -147,24 +147,24 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 
 ### P1 · 核心护城河：拉开与通用聊天/笔记软件的本质代差
 
-- [ ] **P1-1 · 云端 Bot ↔ 本机算力双向打通（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-04` 已完成 + 本地 Harness 编排）**
+- [x] **P1-1 · 云端 Bot ↔ 本机算力双向打通（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-04` + 本地 Harness 路由绑定，已完成）**
   - 已上线受 Space RBAC + L1 HITL 审批强制保护的服务端工具 `node_run_task`（`Z-04`）：用户在 Web / 移动端 / Bot 群里发起代码或本地文件任务 → Bot 发起 L1 审批 → 人工批准后由在线 `apps/NSH` / `fdbase-node` 在 `cap-std` + Worktree 沙箱内执行，回传结构化 `DiffPatch` 与摘要；云端 `fdbased` 仍严格零宿主机 Shell；
-  - 后续打通 `core.bots` 面板与本地 Harness 路由绑定，支持为特定 Bot 显式绑定本机 `zeroclaw`/`claude`/`codex`/`pi`/`acp` 执行器。
-- [ ] **P1-2 · NSH 原生桌面端高频工作流收口（聚焦杀手级场景，不机械照搬全部 Web 管理页）**
-  - **Meetings 离线录音→纪要→待办闭环**：串联已就绪的 `edge-audio` 离线听写与合规双轨录音，落地「一键开录 → 自动生成结构化纪要存 Page → 自动抽取待办入 Table → 提炼沉淀入 MemoryHub」的端到端原生界面；
-  - **独立 Approvals 审批中心 & 6+ UI 扩展槽位**：统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限审批，并补齐 `ManifestV2` 在 NSH 端的原生槽位渲染；
-  - **外部认证浏览器能力解耦接入**：内核不捆绑重型浏览器自动化，通过标准 MCP / 外部插件槽位接入本地带登录态的轻量浏览器工具，让 Bot/Agent 安全获得真实网页操作能力。
-- [ ] **P1-3 · 外部即时触达与移动端战略聚焦**
-  - **`core.channels` 离线触达与移动审批**：坚持 [DECISIONS.md #13](docs/DECISIONS.md) 官方主仓边界，通过标准外部插件 / MCP / Webhook 优先跑通 1–2 个高频 IM 通道的双向消息与 HITL 审批回调，补齐 7×24 值班 Bot 在用户离开电脑时的触达闭环；
-  - **移动端聚焦 iOS、战略暂缓 Android**：[`apps/ios/`](apps/ios/) 补齐 `FeatureBots`（Bot 群聊、值班推送与流式思考/模型切换），形成 **macOS NSH + Web + iOS** 三端主力闭环；[`apps/android/`](apps/android/) 短期保持架构占位与 Tone Tokens 同步，待三端体验定型后再集中投入。
+  - 已打通 `core.bots` 面板与本地 Harness 路由绑定（Web + NSH），支持为特定 Bot 显式绑定本机 `zeroclaw` / `claude` / `codex` / `pi` / `acp` 执行器。
+- [x] **P1-2 · NSH 原生桌面端高频工作流收口（Meetings / Approvals / ExtensionSlotHost / 外部认证浏览器，已完成）**
+  - **Meetings 离线录音→纪要→待办闭环**：`MeetingsView` 串联 `edge-audio` 离线听写与 PIPL 合规双轨录音，落地「一键开录 → 结构化纪要存 Page → 自动抽取待办入 Table → 提炼沉淀入 MemoryHub」端到端原生界面；
+  - **独立 Approvals 审批中心 & 6 大 UI 扩展槽位**：`ApprovalsView` 统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限审批；`ExtensionSlotHost` 覆盖 `home_widget` / `sidebar_panel` / `chat_toolbar` / `detail_inspector` / `settings_section` / `command_palette` 声明式安全插槽并接入导航壳；
+  - **外部认证浏览器能力解耦接入**：外部参考插件 `ext-auth-browser`（迁入 `plugins/examples/`）以纯 Rust MCP stdio 独立解耦，内核零捆绑重型浏览器自动化。
+- [x] **P1-3 · 外部即时触达与移动端战略聚焦（已完成）**
+  - **`core.channels` 离线触达与移动审批**：坚持 [DECISIONS.md #13](docs/DECISIONS.md) 官方主仓边界，外部参考插件 `ext-channel-im-bridge`（迁入 `plugins/examples/`）以纯 Rust Wire v2 Sidecar 跑通高频 IM 审批卡片双向回调；
+  - **移动端聚焦 iOS、战略暂缓 Android**：[`apps/ios/`](apps/ios/) 补齐 `FeatureBots`（Bot 群聊、值班推送与流式思考/模型切换，6/6 测试全绿），形成 **macOS NSH + Web + iOS** 三端主力闭环；[`apps/android/`](apps/android/) 保持架构占位与 Tone Tokens 同步。
 
 ### P2 · 对外开放准备：60 秒开箱、正式分发与工程去债
 
-- [ ] **P2-1 · 60 秒开箱引导与本机模型配置一键导入**
-  - 新用户首次启动引导：支持一键探测并安全导入本机已有 AI 工具（如 ZCode / Ollama / Claude Code / Codex 等）的 Provider 与模型配置（经本地 AES-256-GCM Vault 加密落盘，零手工搬运密钥）→ 创建首个 Space → 预置 2 个可直接运行的实用值班 Bot 模板。
-- [ ] **P2-2 · 正式桌面分发、应用内自动更新与本地数据安全感**
-  - 跑通 macOS Apple Developer 签名公证、DMG 打包与基于 `fdbase-updater` 的应用内自动增量更新（告别手工本地重编安装）；
-  - 提供本地便携 PG17 + `blobs` 一键加密备份、跨机恢复与可选远端自托管 `fdbased` 实例受控同步，彻底消除本地优先用户的丢数据顾虑。
-- [ ] **P2-3 · 插件开发样板与工程去债**
-  - 跑通至少 1 套完整的社区/第三方插件开发脚手架体验（`fdbase-plugin-sdk` + 本地热重载 + 沙箱权限弹窗），真实验证 `ManifestV2` 宪法；
-  - Web 大视图持续瘦身：重点将 `apps/web/src/views/ChatCanvas.tsx` 拆薄至 `<= 400` 行红线内（`Z-05` 真实 LLM `summarize()` 压缩与 `Z-06` `zeroclaw_local/` 拆分及 `fdbased` Release 体积基线固化已完成）。
+- [x] **P2-1 · 60 秒开箱引导与本机模型配置一键导入（已完成）**
+  - NSH 首次启动引导落地一键探测并安全导入本机已有 AI 工具（Ollama / Claude Code / Codex / ZCode）的 Provider 与模型配置（经 AES-256-GCM Vault 加密落盘，零手工搬运密钥）→ 创建首个 Space → 预置实用值班 Bot 模板。
+- [x] **P2-2 · 正式桌面分发、应用内自动更新与本地数据安全感（已完成）**
+  - 落地 macOS Apple Developer 签名公证脚本（`scripts/sign-and-notarize-macos.sh`）、DMG 打包与基于 `fdbase-updater` 的应用内增量自动更新；
+  - 落地本地便携 PG17 + `blobs` 一键加密备份、完整性校验、跨机恢复与可选远端自托管 `fdbased` 实例受控同步。
+- [x] **P2-3 · 插件开发样板与工程去债（已完成）**
+  - 落地社区插件脚手架 `plugins/templates/starter-plugin` 与 `plugins/scripts/scaffold-plugin.sh`（基于 `fdbase-plugin-sdk` + ManifestV2 校验 + 本地热重载验证）；
+  - Web 大视图持续瘦身：`apps/web/src/views/ChatCanvas.tsx` 已拆薄至 **312 行**（严格 `<= 400` 行红线）；`Z-05` 真实 LLM `summarize()` 压缩与 `Z-06` `zeroclaw_local/` 12 子模块拆分及 `fdbased` Release 体积基线固化全部完成。

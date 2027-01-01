@@ -10,6 +10,8 @@ import { t } from "../lib/i18n";
 import {
   activeSpaceId,
   commandPaletteOpen,
+  extensionSlotContributions,
+  handleExtensionSlotAction,
   navigate,
   quickCaptureOpen,
   requestNewItem,
@@ -19,7 +21,7 @@ import {
   zenMode,
 } from "../lib/store";
 import type { SearchHit } from "../lib/types";
-import { G2 } from "../ui";
+import { ExtensionSlotHost, G2 } from "../ui";
 
 function buildStaticActions(): CommandItem[] {
   return [
@@ -31,6 +33,8 @@ function buildStaticActions(): CommandItem[] {
     { id: "nav:memory", label: t("cmd.nav.memory"), group: t("cmd.group.nav"), keywords: ["memory", "recall", "记忆"] },
     { id: "nav:agent", label: t("cmd.nav.agent"), group: t("cmd.group.nav"), keywords: ["agent", "chat", "terminal", "diff", "对话"] },
     { id: "nav:bots", label: t("cmd.nav.bots"), group: t("cmd.group.nav"), keywords: ["bots", "colleagues", "team", "rooms", "AI 同事", "协作群"] },
+    { id: "nav:meetings", label: t("cmd.nav.meetings"), group: t("cmd.group.nav"), keywords: ["meetings", "audio", "record", "minutes", "会议", "录音", "纪要"] },
+    { id: "nav:approvals", label: t("cmd.nav.approvals"), group: t("cmd.group.nav"), keywords: ["approvals", "hitl", "review", "审批", "审批中心"] },
     { id: "nav:plugins", label: t("cmd.nav.plugins"), group: t("cmd.group.nav"), keywords: ["plugins", "marketplace", "store", "插件市场", "商店"] },
     { id: "nav:settings", label: t("cmd.nav.settings"), group: t("cmd.group.nav"), keywords: ["settings", "servers", "audio", "设置"] },
     { id: "act:new-item", label: t("cmd.act.newItem"), group: t("cmd.group.actions"), keywords: ["new", "create", "新建"] },
@@ -149,6 +153,12 @@ function CommandPaletteInner(): JSX.Element {
       case "nav:bots":
         navigate("bots");
         break;
+      case "nav:meetings":
+        navigate("meetings");
+        break;
+      case "nav:approvals":
+        navigate("approvals");
+        break;
       case "nav:plugins":
         navigate("plugins");
         break;
@@ -223,6 +233,15 @@ function CommandPaletteInner(): JSX.Element {
           onQueryChange={({ query: next }) => handleQueryChange(next)}
           onSelect={({ id }) => handleSelect(id)}
           onCancel={() => commandPaletteOpen.set(false)}
+        />
+        <ExtensionSlotHost
+          slot="command_palette"
+          contributions={extensionSlotContributions()}
+          onAction={(ev) => {
+            commandPaletteOpen.set(false);
+            handleExtensionSlotAction(ev);
+          }}
+          class="px-3 pb-3 pt-2.5 border-t border-border"
         />
       </View>
     </Dialog>
