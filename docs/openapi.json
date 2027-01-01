@@ -6971,14 +6971,11 @@
         },
         "responses": {
           "200": {
-            "description": "Updated ordered transcript segments",
+            "description": "Updated meeting detail with ordered transcript segments",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/MeetingTranscriptSegment"
-                  }
+                  "$ref": "#/components/schemas/MeetingDetail"
                 }
               }
             }

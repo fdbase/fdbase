@@ -55,7 +55,7 @@ pub async fn list_segments(
     params(("id" = MeetingId, Path, description = "Meeting ID")),
     request_body = UpsertMeetingSegmentsRequest,
     responses(
-        (status = 200, description = "Updated ordered transcript segments", body = [MeetingTranscriptSegment]),
+        (status = 200, description = "Updated meeting detail with ordered transcript segments", body = MeetingDetail),
         (status = 400, description = "Invalid segment payload", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Meeting not found or plugin disabled", body = ErrorBody)
@@ -66,7 +66,7 @@ pub async fn upsert_segments(
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<MeetingId>,
     Json(req): Json<UpsertMeetingSegmentsRequest>,
-) -> ApiResult<Json<Vec<MeetingTranscriptSegment>>> {
+) -> ApiResult<Json<MeetingDetail>> {
     let services = state.require_services()?;
     let existing = require_meeting_access(services, &principal, id, SpaceRole::Editor).await?;
     let replace = req.replace;
@@ -74,6 +74,7 @@ pub async fn upsert_segments(
         .meetings
         .upsert_segments(&principal, id, req)
         .await?;
+    let detail = services.meetings.get_meeting(&principal, id).await?;
 
     let target_id = id.to_string();
     let _ = services
@@ -91,7 +92,7 @@ pub async fn upsert_segments(
         )
         .await;
 
-    Ok(Json(segments))
+    Ok(Json(detail))
 }
 
 /// Renames a speaker label strictly within a single meeting (PIPL-compliant).

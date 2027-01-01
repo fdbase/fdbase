@@ -781,6 +781,11 @@ mod tests {
         assert!(doc["paths"]["/api/v1/local/backups/sync-remote"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/meetings/{id}/segments"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/meetings/{id}/segments"]["put"].is_object());
+        assert_eq!(
+            doc["paths"]["/api/v1/meetings/{id}/segments"]["put"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            serde_json::json!("#/components/schemas/MeetingDetail")
+        );
         assert!(doc["paths"]["/api/v1/meetings/{id}/speakers"]["patch"].is_object());
         assert!(doc["paths"]["/api/v1/meetings/{id}/generate-minutes"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/meetings/{id}/extract-actions"]["post"].is_object());

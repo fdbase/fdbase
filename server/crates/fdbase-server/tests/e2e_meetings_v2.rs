@@ -252,7 +252,7 @@ async fn pg17_meetings_v2_end_to_end_when_database_url_set()
     );
 
     // 4. Upsert structured segments + speaker rename (PIPL single-meeting scope)
-    let upserted_segs: Vec<MeetingTranscriptSegment> = send_json(
+    let upserted_detail: MeetingDetail = send_json(
         &app,
         Method::PUT,
         &format!("/api/v1/meetings/{}/segments", meeting_a.meeting.id),
@@ -283,7 +283,13 @@ async fn pg17_meetings_v2_end_to_end_when_database_url_set()
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(upserted_segs.len(), 2);
+    assert_eq!(upserted_detail.segments.len(), 2);
+    assert_eq!(upserted_detail.meeting.segment_count, 2);
+    assert!(
+        upserted_detail
+            .transcript_md
+            .contains("决策: 本周上线结构化分段与 Range 音频")
+    );
 
     let listed_segs: Vec<MeetingTranscriptSegment> = send_json::<(), _>(
         &app,
