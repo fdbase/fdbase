@@ -84,6 +84,7 @@ pub enum ChatAttachmentKindDto {
     Image,
     Pdf,
     Code,
+    #[serde(alias = "file", alias = "workspace_ref")]
     Document,
 }
 
@@ -109,7 +110,7 @@ pub struct ChatAttachmentInput {
     pub size_bytes: Option<u64>,
     #[serde(default)]
     pub blob_key: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "text_excerpt")]
     pub extracted_text: Option<String>,
 }
 
@@ -134,7 +135,7 @@ pub struct StreamMessageRequest {
     pub base: SendMessageRequest,
     #[serde(default)]
     pub attachments: Vec<ChatAttachmentInput>,
-    #[serde(default)]
+    #[serde(default, alias = "referenced_uris")]
     pub workspace_refs: Vec<String>,
 }
 
@@ -805,5 +806,29 @@ mod tests {
 
         let auto_title: AutoTitleRequest = serde_json::from_str(r#"{}"#).expect("auto-title DTO");
         assert!(!auto_title.force);
+    }
+
+    #[test]
+    fn chat_requests_accept_web_client_aliases_without_422() -> Result<(), serde_json::Error> {
+        let web_edit = r#"{
+            "content": "Re-check attached file",
+            "attachments": [
+                {
+                    "kind": "file",
+                    "name": "notes.txt",
+                    "text_excerpt": "hello"
+                }
+            ],
+            "referenced_uris": ["fdb://page/0195a3d4-0000-7000-8000-000000000001"]
+        }"#;
+        let parsed: EditMessageAndResendRequest = serde_json::from_str(web_edit)?;
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(parsed.attachments[0].kind, ChatAttachmentKindDto::Document);
+        assert_eq!(
+            parsed.attachments[0].extracted_text.as_deref(),
+            Some("hello")
+        );
+        assert_eq!(parsed.workspace_refs.len(), 1);
+        Ok(())
     }
 }

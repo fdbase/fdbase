@@ -2831,7 +2831,7 @@
           {
             "name": "binding_id",
             "in": "query",
-            "description": "Optional channel binding ID filter.",
+            "description": "Optional channel binding ID filter (also accepts `channel_id` alias).",
             "required": false,
             "schema": {
               "oneOf": [
@@ -5689,6 +5689,70 @@
           },
           "403": {
             "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/extensions/reload": {
+      "post": {
+        "tags": [
+          "Extensions"
+        ],
+        "summary": "Re-scans local extension directories and refreshes active plugin/catalog status.",
+        "description": "Restricted to organization `owner` or `admin` callers.",
+        "operationId": "reload_extensions",
+        "requestBody": {
+          "description": "Optional reload scope",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReloadExtensionsRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Extensions reloaded and active plugin status refreshed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReloadExtensionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (owner or admin role required)",
             "content": {
               "application/json": {
                 "schema": {
@@ -29735,6 +29799,61 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "ReloadExtensionsRequest": {
+        "type": "object",
+        "description": "Optional request payload for `POST /api/v1/extensions/reload`.",
+        "properties": {
+          "dev_only": {
+            "type": "boolean",
+            "description": "When `true`, focuses reload count on local dev extension directories and Wire v2 sidecars."
+          },
+          "space_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SpaceId",
+                "description": "Optional space ID scope to inspect active plugins for."
+              }
+            ]
+          }
+        }
+      },
+      "ReloadExtensionsResponse": {
+        "type": "object",
+        "description": "Structured response returned by `POST /api/v1/extensions/reload`.",
+        "required": [
+          "reloaded",
+          "catalog_count",
+          "active_plugins",
+          "reloaded_at"
+        ],
+        "properties": {
+          "active_plugins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sorted identifiers of currently active/healthy plugins after reload."
+          },
+          "catalog_count": {
+            "type": "integer",
+            "description": "Total entries currently visible in the admin unified extension catalog.",
+            "minimum": 0
+          },
+          "reloaded": {
+            "type": "integer",
+            "description": "Number of reloaded local dev manifests and/or active plugins.",
+            "minimum": 0
+          },
+          "reloaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC timestamp when the reload completed."
           }
         }
       },

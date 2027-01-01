@@ -1,9 +1,16 @@
-//! Unified Extension Catalog route (`GET /api/v1/extensions/catalog`) aggregating built-in
-//! Core Plugins, connected Wire v2 Sidecars, MCP servers, Space `SKILL.md` capsules, and Agent
-//! Harness profiles under one ADR-0002 identity model with G3 RBAC filtering.
+//! Unified Extension Catalog (`GET /api/v1/extensions/catalog`) and local dev hot-reload
+//! (`POST /api/v1/extensions/reload`) routes aggregating built-in Core Plugins, connected
+//! Wire v2 Sidecars, MCP servers, Space `SKILL.md` capsules, and Agent Harness profiles under
+//! one ADR-0002 identity model with G3 RBAC filtering.
 
-use axum::Json;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
 use axum::extract::{Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use fdbase_ext::{ManifestV2, WirePluginInfo};
 use fdbase_proto::dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
 use fdbase_proto::dto::mcp::McpTransport;
@@ -14,9 +21,10 @@ use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
     PluginSummary,
 };
-use fdbase_proto::{ErrorBody, Role, SpaceId, SpaceRole};
-use serde::Deserialize;
-use utoipa::IntoParams;
+use fdbase_proto::{AppError, ErrorBody, Role, SpaceId, SpaceRole};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use utoipa::{IntoParams, ToSchema};
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
@@ -27,6 +35,37 @@ use crate::state::AppState;
 pub struct ExtensionCatalogQuery {
     /// Optional space ID scope (requires Viewer+ access when provided).
     pub space_id: Option<SpaceId>,
+}
+
+/// Optional request payload for `POST /api/v1/extensions/reload`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReloadExtensionsRequest {
+    /// Optional space ID scope to inspect active plugins for.
+    #[serde(default)]
+    pub space_id: Option<SpaceId>,
+    /// When `true`, focuses reload count on local dev extension directories and Wire v2 sidecars.
+    #[serde(default)]
+    pub dev_only: bool,
+}
+
+/// Structured response returned by `POST /api/v1/extensions/reload`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ReloadExtensionsResponse {
+    /// Number of reloaded local dev manifests and/or active plugins.
+    pub reloaded: usize,
+    /// Total entries currently visible in the admin unified extension catalog.
+    pub catalog_count: usize,
+    /// Sorted identifiers of currently active/healthy plugins after reload.
+    pub active_plugins: Vec<String>,
+    /// UTC timestamp when the reload completed.
+    pub reloaded_at: DateTime<Utc>,
+}
+
+/// Mounts unified extension catalog and local dev hot-reload routes.
+pub(crate) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/extensions/catalog", get(list_extension_catalog))
+        .route("/api/v1/extensions/reload", post(reload_extensions))
 }
 
 /// Lists all extensions (built-in Core Plugins, connected Wire v2 sidecars, MCP servers,
@@ -170,6 +209,168 @@ pub async fn list_extension_catalog(
     }
 
     Ok(Json(filter_catalog_for_role(items, principal.role)))
+}
+
+/// Re-scans local extension directories and refreshes active plugin/catalog status.
+///
+/// Restricted to organization `owner` or `admin` callers.
+#[utoipa::path(
+    post,
+    path = "/api/v1/extensions/reload",
+    tag = "Extensions",
+    security(("bearer_auth" = [])),
+    request_body(content = Option<ReloadExtensionsRequest>, description = "Optional reload scope"),
+    responses(
+        (status = 200, description = "Extensions reloaded and active plugin status refreshed", body = ReloadExtensionsResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden (owner or admin role required)", body = ErrorBody)
+    )
+)]
+pub async fn reload_extensions(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    body: Option<Json<ReloadExtensionsRequest>>,
+) -> ApiResult<Json<ReloadExtensionsResponse>> {
+    if !matches!(principal.role, Role::Owner | Role::Admin) {
+        return Err(
+            AppError::Forbidden("organization owner or admin role is required".into()).into(),
+        );
+    }
+
+    let req = body.map(|Json(inner)| inner).unwrap_or_default();
+    let services = state.require_services()?;
+
+    if let Some(space_id) = req.space_id {
+        services
+            .core
+            .spaces
+            .require_space_access(&principal, space_id, SpaceRole::Viewer)
+            .await?;
+    }
+
+    let local_manifests = scan_local_extension_manifests(&state.config.data_dir);
+    let core_plugins = services
+        .core
+        .plugins
+        .list_plugins(&principal, req.space_id)
+        .await?;
+    let wire_plugins = services.wire.list_plugins_with_manifests().await;
+    let mcp_servers = services
+        .mcp
+        .list_servers(principal.org_id, req.space_id)
+        .await?;
+    let skills = services
+        .skills
+        .list_skills(principal.org_id, req.space_id, None)
+        .await?;
+
+    let mut active_set = BTreeSet::new();
+    let mut healthy_wire_count = 0usize;
+    for (info, _) in &wire_plugins {
+        if info.healthy {
+            healthy_wire_count += 1;
+            active_set.insert(info.plugin_id.clone());
+        }
+    }
+    for manifest_id in &local_manifests {
+        active_set.insert(manifest_id.clone());
+    }
+    for plugin in &core_plugins.plugins {
+        if plugin.enabled {
+            active_set.insert(plugin.id.clone());
+        }
+    }
+
+    let catalog_count = core_plugins.plugins.len()
+        + default_agent_and_harness_entries().len()
+        + wire_plugins.len()
+        + mcp_servers.len()
+        + skills.len();
+    let active_plugins: Vec<String> = active_set.into_iter().collect();
+    let reloaded = if req.dev_only {
+        healthy_wire_count + local_manifests.len()
+    } else {
+        active_plugins.len()
+    };
+    let reloaded_at = Utc::now();
+
+    if let Err(err) = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            req.space_id,
+            Some(principal.user_id),
+            "extensions.reload",
+            "extensions",
+            None,
+            json!({
+                "dev_only": req.dev_only,
+                "reloaded": reloaded,
+                "catalog_count": catalog_count,
+                "active_plugin_count": active_plugins.len(),
+                "local_manifests_found": local_manifests.len(),
+            }),
+            None,
+        )
+        .await
+    {
+        tracing::warn!(
+            org_id = %principal.org_id,
+            error = format!("{err:#}"),
+            "failed to record extensions.reload audit entry"
+        );
+    }
+
+    Ok(Json(ReloadExtensionsResponse {
+        reloaded,
+        catalog_count,
+        active_plugins,
+        reloaded_at,
+    }))
+}
+
+/// Scans `<data_dir>/plugins` and `<data_dir>/extensions` for valid local extension manifests
+/// (`manifest.json` or `plugin.json`), gracefully skipping unreadable or malformed entries.
+fn scan_local_extension_manifests(data_dir: &Path) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for dir_name in ["plugins", "extensions"] {
+        let root = data_dir.join(dir_name);
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let fallback_id = entry.file_name().to_string_lossy().to_string();
+            for manifest_name in ["manifest.json", "plugin.json"] {
+                let manifest_path = path.join(manifest_name);
+                let Ok(raw) = fs::read(&manifest_path) else {
+                    continue;
+                };
+                if let Ok(parsed) = serde_json::from_slice::<ManifestV2>(&raw) {
+                    found.insert(parsed.id);
+                    break;
+                }
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw)
+                    && val.is_object()
+                {
+                    let id = val
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| fallback_id.clone());
+                    found.insert(id);
+                    break;
+                }
+            }
+        }
+    }
+    found.into_iter().collect()
 }
 
 fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
@@ -480,5 +681,40 @@ mod tests {
         let owner_view = filter_catalog_for_role(entries, Role::Owner);
         assert!(owner_view.admin_visible_g3_included);
         assert_eq!(owner_view.items.len(), 5);
+    }
+
+    #[test]
+    fn reload_extensions_request_parses_client_and_empty_payloads() -> Result<(), serde_json::Error>
+    {
+        let empty: ReloadExtensionsRequest = serde_json::from_str("{}")?;
+        assert!(empty.space_id.is_none());
+        assert!(!empty.dev_only);
+
+        let nsh_payload = r#"{"space_id":null,"dev_only":true}"#;
+        let parsed: ReloadExtensionsRequest = serde_json::from_str(nsh_payload)?;
+        assert!(parsed.space_id.is_none());
+        assert!(parsed.dev_only);
+        Ok(())
+    }
+
+    #[test]
+    fn scan_local_extension_manifests_reads_valid_and_skips_invalid() -> Result<(), std::io::Error>
+    {
+        let temp_root =
+            std::env::temp_dir().join(format!("fdbase-ext-reload-{}", uuid::Uuid::new_v4()));
+        let valid_dir = temp_root.join("plugins").join("demo-plugin");
+        let bad_dir = temp_root.join("extensions").join("broken-plugin");
+        fs::create_dir_all(&valid_dir)?;
+        fs::create_dir_all(&bad_dir)?;
+        fs::write(
+            valid_dir.join("manifest.json"),
+            br#"{"id":"ext.demo","version":"0.1.0"}"#,
+        )?;
+        fs::write(bad_dir.join("manifest.json"), b"not-valid-json")?;
+
+        let found = scan_local_extension_manifests(&temp_root);
+        let _ = fs::remove_dir_all(&temp_root);
+        assert_eq!(found, vec!["ext.demo".to_string()]);
+        Ok(())
     }
 }

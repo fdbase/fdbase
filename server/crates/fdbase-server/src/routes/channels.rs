@@ -42,7 +42,8 @@ pub struct ListChannelBindingsQuery {
 pub struct ListChannelCardsQuery {
     /// Target workspace space ID.
     pub space_id: SpaceId,
-    /// Optional channel binding ID filter.
+    /// Optional channel binding ID filter (also accepts `channel_id` alias).
+    #[serde(alias = "channel_id")]
     pub binding_id: Option<ChannelBindingId>,
     /// Maximum number of cards to return (1..=200, default 50).
     pub limit: Option<usize>,

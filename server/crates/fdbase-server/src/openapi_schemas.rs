@@ -88,6 +88,7 @@ use crate::routes::chat::{
     CompactionRecordDto, EditMessageAndResendRequest, RegenerateMessageRequest,
     SearchMessagesResponse,
 };
+use crate::routes::ext_catalog::{ReloadExtensionsRequest, ReloadExtensionsResponse};
 use crate::routes::local::{
     BackupRestoreMode, CreateEncryptedBackupRequest, CreateEncryptedBackupResponse,
     SyncBackupToRemoteRequest, VerifyOrRestoreBackupRequest, VerifyOrRestoreBackupResponse,
@@ -227,6 +228,8 @@ use crate::routes::updater::{
     PluginWidgetDecl,
     UnifiedExtensionEntry,
     UnifiedExtensionCatalogResponse,
+    ReloadExtensionsRequest,
+    ReloadExtensionsResponse,
     RuntimeTier,
     TransportType,
     PgIsolationMode,

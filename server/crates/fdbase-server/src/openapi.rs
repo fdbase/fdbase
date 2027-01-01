@@ -430,6 +430,7 @@ impl Modify for BearerSecurityAddon {
         ext::list_tools,
         ext::global_search,
         ext_catalog::list_extension_catalog,
+        ext_catalog::reload_extensions,
         wire::wire_ws,
         wire::list_plugins,
         wire::invoke_plugin_http,

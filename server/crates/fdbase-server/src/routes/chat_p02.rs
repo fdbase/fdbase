@@ -52,7 +52,7 @@ pub struct EditMessageAndResendRequest {
     pub referenced_doc_ids: Vec<DocumentId>,
     #[serde(default)]
     pub attachments: Vec<ChatAttachmentInput>,
-    #[serde(default)]
+    #[serde(default, alias = "referenced_uris")]
     pub workspace_refs: Vec<String>,
 }
 

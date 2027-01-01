@@ -750,10 +750,7 @@ pub fn build_router(state: AppState) -> Router {
         // bidirectional MCP, and Space SKILL.md capsules
         .route("/api/v1/tools", get(routes::ext::list_tools))
         .route("/api/v1/search", get(routes::ext::global_search))
-        .route(
-            "/api/v1/extensions/catalog",
-            get(routes::ext_catalog::list_extension_catalog),
-        )
+        .merge(routes::ext_catalog::router())
         .route("/api/v1/ext/wire/ws", get(routes::wire::wire_ws))
         .route("/api/v1/ext/plugins", get(routes::wire::list_plugins))
         .route(
@@ -960,15 +957,95 @@ mod tests {
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
 
-        let body = to_bytes(response.into_body(), 1024 * 1024).await?;
+        let body = to_bytes(response.into_body(), 4 * 1024 * 1024).await?;
         let doc: serde_json::Value = serde_json::from_slice(&body)?;
         assert!(doc["paths"]["/healthz"].is_object());
         assert!(doc["paths"]["/api/v1/system/version"].is_object());
         assert!(doc["paths"]["/api/v1/setup/status"].is_object());
+        assert!(doc["paths"]["/api/v1/setup/templates"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/setup/templates/bootstrap"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/setup/import-local-providers"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/auth/login"].is_object());
         assert!(doc["paths"]["/api/v1/conversations/{id}/messages/stream"].is_object());
+        assert!(
+            doc["paths"]["/api/v1/conversations/{id}/messages/{message_id}/edit"]["post"]
+                .is_object()
+        );
+        assert!(
+            doc["paths"]["/api/v1/conversations/{id}/messages/{message_id}/regenerate"]["post"]
+                .is_object()
+        );
+        assert!(doc["paths"]["/api/v1/conversations/{id}/auto-title"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/conversations/{id}/compactions"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/chat/search"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["put"].is_object());
+        assert!(doc["paths"]["/api/v1/channels/webhook/inbound"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/channels/approvals/callback"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/channels/approvals/dispatch"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/extensions/catalog"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/extensions/reload"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/events/stream"].is_object());
-        assert!(doc["paths"]["/api/v1/updater/check"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/check"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/verify-manifest"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/progress"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/apply"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/local/backups"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/local/backups/verify-or-restore"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/local/backups/sync-remote"]["post"].is_object());
+
+        let schemas = &doc["components"]["schemas"];
+        for schema_name in [
+            "BotHarnessStatusDto",
+            "UpdateBotHarnessBindingRequest",
+            "LocalHarnessBinding",
+            "LocalHarnessKind",
+            "ReloadExtensionsRequest",
+            "ReloadExtensionsResponse",
+        ] {
+            assert!(
+                schemas[schema_name].is_object(),
+                "missing OpenAPI schema: {schema_name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mounted_harness_and_reload_routes_require_auth_and_never_404()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let app = test_router()?;
+        for (method, uri) in [
+            (
+                "GET",
+                "/api/v1/spaces/00000000-0000-0000-0000-000000000000/bots/00000000-0000-0000-0000-000000000000/harness",
+            ),
+            (
+                "PUT",
+                "/api/v1/spaces/00000000-0000-0000-0000-000000000000/bots/00000000-0000-0000-0000-000000000000/harness",
+            ),
+            ("POST", "/api/v1/extensions/reload"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_ne!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "{method} {uri} must be mounted (got 404)"
+            );
+            assert_ne!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {uri} method must be allowed (got 405)"
+            );
+        }
         Ok(())
     }
 
