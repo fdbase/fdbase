@@ -2,7 +2,9 @@
 
 pub mod auth;
 pub mod bot_executor;
+mod bot_executor_harness;
 pub mod bot_tools;
+mod bot_tools_node;
 pub mod bot_trigger_scheduler;
 pub mod canvas_service;
 pub mod chat_bridge;
@@ -17,6 +19,7 @@ mod spa;
 pub mod state;
 pub mod tools;
 mod zeroclaw_bot_adapters;
+mod zeroclaw_bot_sink;
 pub mod zeroclaw_bridge;
 
 use axum::Router;

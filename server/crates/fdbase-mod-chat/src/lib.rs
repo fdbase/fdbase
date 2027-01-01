@@ -9,6 +9,7 @@ pub mod guard;
 pub mod p02;
 mod react;
 mod repo;
+mod repo_p02;
 pub mod service;
 pub mod zeroclaw;
 mod zeroclaw_adapters;

@@ -6,6 +6,7 @@
 
 pub mod domain;
 mod repo;
+mod repo_threads;
 pub mod service;
 mod trigger_domain;
 mod trigger_repo;
