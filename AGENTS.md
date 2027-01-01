@@ -1,5 +1,5 @@
 ---
-description: 每次会话最先阅读的仓根宪法，包含 Monorepo 路由、核心架构模型、工程红线与质量门禁。
+description: 每次会话最先阅读的仓根宪法，包含 Monorepo 路由、核心架构模型、工程契约与常用命令。
 ---
 
 # FDBase — 6 合 1 Monorepo 工程宪法（L0）
@@ -21,14 +21,14 @@ description: 每次会话最先阅读的仓根宪法，包含 Monorepo 路由、
 | 架构决策与接口契约 | [docs/DECISIONS.md](docs/DECISIONS.md)、[docs/adr/](docs/adr/)、`docs/openapi.json` |
 | 多 Agent Worktree 与阶段分轨 CI | [docs/WORKFLOW_EVOLUTION.md](docs/WORKFLOW_EVOLUTION.md) |
 
-## 核心架构与工程红线
+## 核心架构与工程契约
 
-1. **微核与单引擎边界**：L1 微核（`server/`）保持薄且不可变；PostgreSQL 17 为唯一数据引擎（零 SQLite、零前端 Wasm）。
-2. **插件宪法与多端定位**：Core Plugins 按空间可开关且严禁跨模块互引；遵循 `ADR-0002`（5 能力槽 × 5 载体、G0–G3 自由度、禁第三方 JS 直注宿主 React DOM）；官方主仓只维护零第三方绑定的通用核心引擎（飞书/企微/邮件等走 MCP/`SKILL.md` 或外部插件）。端定位：`apps/NSH/` 为原生桌面旗舰与本机算力中枢，`apps/ios/` 与 `apps/android/` 为随身指挥台（无本地 Harness），`apps/web/` 为 React 19 远程免安装入口。
-3. **代码质量与职责隔离**：Rust 生产代码禁 `unwrap`/`expect`（统一 `thiserror` `AppError`）；严格 TypeScript；一文件一职责，视图层零直接 I/O 与重业务逻辑；优先用枚举替代零散布尔与魔法字符串；及时清理死代码与废弃垫片。
-4. **Lint before prose（机械门禁优先）**：同一错误犯两次即固化为确定性规则并给出修法。静态约束与防呆拦截由 `tools/repo-lint.mjs`（禁 SQLite、跨模块依赖、裸 `TODO`/`FIXME`、`#[allow]` 无理由、UI Token 违规）和 `.agents/hooks.json`（禁 `--no-verify`、强推 `main`、裸 `pkill -f`、手改 `openapi.json`/lockfile）自动执行。
-5. **小切片与证据闭环**：单次有效代码改动 `<= 1,500` 行，大需求拆分独立小切片；无真实命令输出或截图不得宣称「已验证」；修 Bug 必须反向验证（去修复必红、加修复必绿）并补行为命名回归测试。
-6. **Worktree-First 与快速增量门禁**：除 `<=2` 文件文档/配置微改外，功能与修 Bug 默认在隔离 Worktree 开发（`make wt-add` 自动分配隔离端口/测试库），子 Agent 不碰主仓 `main`，合回统一走带锁串行出口 `make wt-land`；日常仅跑 `make smart-fast`（内含 `tools/work-queue.mjs` 限流排队），完整流程与 CI 开关见 [docs/WORKFLOW_EVOLUTION.md](docs/WORKFLOW_EVOLUTION.md)。
+1. **微核与单引擎**：L1 微核（`server/`）保持薄且不可变；PostgreSQL 17 为唯一数据引擎（零 SQLite、零前端 Wasm）。
+2. **插件宪法与多端定位**：Core Plugins 按空间独立开关、零跨模块直连；遵循 `ADR-0002`（5 能力槽 × 5 载体、G0–G3 自由度、严禁第三方 JS 直注宿主 React DOM）；官方主仓只沉淀零第三方绑定的通用核心引擎（飞书/企微/邮件等走 MCP/`SKILL.md` 或外部插件）。端定位：`apps/NSH/` 为原生桌面旗舰与本机算力中枢，`apps/ios/` 与 `apps/android/` 为随身指挥台（无本地 Harness），`apps/web/` 为 React 19 远程免安装入口。
+3. **代码风格与职责**：Rust 生产代码统一返回 `thiserror` `AppError`；严格 TypeScript；一文件一职责，优先用枚举替代零散布尔与魔法字符串；随手清理死代码与废弃垫片。
+4. **Lint before prose（机械门禁优先）**：同一错误犯两次即固化为确定性规则并附修法；静态红线与高危操作分别由 `tools/repo-lint.mjs`、`apps/web/eslint.config.js` 和 `.agents/hooks.json` 自动拦截，遇到拦截按输出 `Fix:` 修复。
+5. **小切片与实证闭环**：单次有效改动 `<= 1,500` 行，大需求拆分为独立小切片；无真实命令输出或截图不得宣称「已验证」；修 Bug 必须反向验证（去修复必红、加修复必绿）并补行为命名回归测试。
+6. **Worktree-First 与增量快检**：除 `<=2` 文件文档/配置微改外，实质开发默认在独立 Worktree 进行（`make wt-add` 自动隔离端口与测试库），子 Agent 不碰主仓 `main`，合回统一走带锁串行出口 `make wt-land`；日常跑 `make smart-fast`（内含 `tools/work-queue.mjs` 限流），完整流程与 CI 开关见 [docs/WORKFLOW_EVOLUTION.md](docs/WORKFLOW_EVOLUTION.md)。
 
 ## 常用命令速查
 
