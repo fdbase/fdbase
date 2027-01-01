@@ -60,8 +60,6 @@ import {
   G2,
   MOTION,
   resolveMotionStyle,
-  ToneButton,
-  ToneDialog,
   ToneEmpty,
   ToneIcon,
   type ToneIconName,
@@ -79,6 +77,8 @@ import {
   WorkspaceNodeIcon,
   WorkspaceNodeMenuContent,
 } from "./workspace/WorkspaceContextMenu";
+import { WorkspaceMemoryPreview } from "./workspace/WorkspaceMemoryPreview";
+import { WorkspaceNodeDialogs } from "./workspace/WorkspaceNodeDialogs";
 import { type TrashNodeItem, WorkspaceTrashDrawer } from "./workspace/WorkspaceTrashDrawer";
 import {
   buildReorderItemsAfterDrop,
@@ -89,6 +89,7 @@ import {
   canGoForwardNav,
   computeSiblingReorderItems,
   createNavHistory,
+  createPendingDeleteQueue,
   extractTargetIdFromNode,
   filterWorkspaceNodes,
   getCurrentNavNodeId,
@@ -97,6 +98,9 @@ import {
   goBackNavHistory,
   goForwardNavHistory,
   isDescendantOrSelf,
+  isFolderLikeWorkspaceNode,
+  isVirtualMemoryFileNode,
+  isVirtualMemoryNode,
   isWorkspaceEmptyPlaceholderId,
   listWorkspaceTrashNodes,
   parseTargetUri,
@@ -104,6 +108,7 @@ import {
   permanentDeleteWorkspaceTrashNode,
   pruneNavHistory,
   pushNavHistory,
+  registerOrResolveWorkspaceNode,
   restoreWorkspaceTrashNode,
   synthesizeWorkspaceNodesFromFallback,
   type TableStarterPreset,
@@ -259,8 +264,9 @@ export function WorkspaceView(): JSX.Element {
   const moveTarget = signal<WorkspaceNode | null>(null);
   const movingNode = signal<boolean>(false);
 
-  const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingDeletes = createPendingDeleteQueue();
   const metaPatchSeq = new Map<string, number>();
+  let isUnmounted = false;
 
   const isEn = () => resolvedLocale() === "en";
 
@@ -342,9 +348,12 @@ export function WorkspaceView(): JSX.Element {
     moveTarget() !== null ||
     trashOpen();
 
-  const activeCanvasKind = computed<"page" | "table" | "file" | "empty">(() => {
+  const activeCanvasKind = computed<
+    "page" | "table" | "file" | "memory_projection" | "empty"
+  >(() => {
     const sel = selectedNode();
-    if (sel && sel.node_kind !== "folder") {
+    if (sel && !isFolderLikeWorkspaceNode(sel)) {
+      if (isVirtualMemoryFileNode(sel)) return "memory_projection";
       if (sel.node_kind === "table") return tablesEnabled() ? "table" : "empty";
       if (sel.node_kind === "file") return "file";
       return "page";
@@ -356,7 +365,11 @@ export function WorkspaceView(): JSX.Element {
     if (params.workspaceKind === "table" && tablesEnabled()) return "table";
     if (params.workspaceKind === "file") return "file";
     if (params.workspaceKind === "page") return "page";
-    return visibleNodes().some((n) => n.node_kind !== "folder") ? "page" : "empty";
+    return visibleNodes().some(
+      (n) => !isFolderLikeWorkspaceNode(n) && !isVirtualMemoryFileNode(n),
+    )
+      ? "page"
+      : "empty";
   });
 
   const selectedTableTargetId = computed<string | null>(() => {
@@ -369,6 +382,12 @@ export function WorkspaceView(): JSX.Element {
     const sel = selectedNode();
     if (sel?.node_kind === "page") return extractTargetIdFromNode(sel);
     return activeRouteParams().pageId ?? null;
+  });
+
+  const selectedFileTargetId = computed<string | null>(() => {
+    const sel = selectedNode();
+    if (sel?.node_kind === "file") return extractTargetIdFromNode(sel);
+    return activeRouteParams().fileId ?? null;
   });
 
   const ensureExpanded = (nodeId: string | null | undefined) => {
@@ -486,19 +505,24 @@ export function WorkspaceView(): JSX.Element {
     syncRoute = true,
     recordHistory = true,
   ) => {
+    const folderLike = isFolderLikeWorkspaceNode(node);
     selectedNodeId.set(node.id);
-    if (node.node_kind !== "folder") {
+    if (!folderLike) {
       persistedLastNodeId.set(node.id);
       schedulePersistWorkspaceLayout();
     }
-    if (recordHistory && node.node_kind !== "folder") {
+    if (recordHistory && !folderLike) {
       navHistory.update((h) => pushNavHistory(h, node.id));
     }
-    if (node.node_kind === "folder") {
+    if (folderLike) {
       ensureExpanded(node.id);
       return;
     }
     if (!syncRoute) return;
+    if (isVirtualMemoryFileNode(node)) {
+      navigate("workspace", { nodeId: node.id });
+      return;
+    }
     const targetId = extractTargetIdFromNode(node);
     if (node.node_kind === "table") {
       navigate("workspace", { workspaceKind: "table", tableId: targetId, nodeId: node.id });
@@ -532,7 +556,7 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const handleNodeRowPress = (node: WorkspaceNode) => {
-    if (node.node_kind === "folder") {
+    if (isFolderLikeWorkspaceNode(node)) {
       selectedNodeId.set(node.id);
       toggleNodeExpanded(node.id);
     } else {
@@ -574,12 +598,15 @@ export function WorkspaceView(): JSX.Element {
       match = usable.find((n) => n.id === persistedLastNodeId());
     }
     if (!match) {
-      match = usable.find((n) => n.node_kind !== "folder") ?? usable[0];
+      match =
+        usable.find((n) => !isFolderLikeWorkspaceNode(n) && !isVirtualMemoryNode(n)) ??
+        usable.find((n) => !isFolderLikeWorkspaceNode(n)) ??
+        usable[0];
     }
 
     if (match) {
       selectedNodeId.set(match.id);
-      if (match.node_kind !== "folder") {
+      if (!isFolderLikeWorkspaceNode(match)) {
         navHistory.update((h) => pushNavHistory(h, match.id));
       }
     } else {
@@ -674,9 +701,26 @@ export function WorkspaceView(): JSX.Element {
 
   const activeParentWorkspaceNodeId = (): string | null => {
     const sel = selectedNode();
-    if (!sel) return null;
+    if (!sel || isVirtualMemoryNode(sel)) return null;
     if (sel.node_kind === "folder") return sel.id;
-    return sel.parent_id ?? null;
+    const pid = sel.parent_id ?? null;
+    if (pid && isVirtualMemoryNode(nodeById().get(pid))) return null;
+    return pid;
+  };
+
+  const applyRegisteredNode = (
+    registered: WorkspaceNode,
+    reloadedNodes: WorkspaceNode[] | null,
+  ) => {
+    if (reloadedNodes && reloadedNodes.length > 0) {
+      nodes.set(reloadedNodes);
+      return;
+    }
+    nodes.update((list) =>
+      list.some((n) => n.id === registered.id)
+        ? list.map((n) => (n.id === registered.id ? registered : n))
+        : [...list, registered],
+    );
   };
 
   const effectiveParentWorkspaceNodeId = (explicitParentId?: string | null): string | null => {
@@ -696,7 +740,7 @@ export function WorkspaceView(): JSX.Element {
     patch: UpdateWorkspaceNodePayload,
   ): Promise<void> => {
     const existing = nodeById().get(nodeId);
-    if (!existing) return;
+    if (!existing || isVirtualMemoryNode(existing)) return;
     const seq = (metaPatchSeq.get(nodeId) ?? 0) + 1;
     metaPatchSeq.set(nodeId, seq);
     const previousSnapshot: WorkspaceNode = { ...existing };
@@ -729,6 +773,7 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const handleTogglePin = async (node: WorkspaceNode) => {
+    if (isVirtualMemoryNode(node)) return;
     const nextPinned = !node.is_pinned;
     animateLayout(150);
     await handleUpdateNodeMeta(node.id, { is_pinned: nextPinned });
@@ -744,8 +789,10 @@ export function WorkspaceView(): JSX.Element {
     createMenuOpen.set(false);
     const spaceId = activeSpaceId();
     const title = t("workspace.untitledPage");
-    const parentNodeId =
+    const rawParentId =
       explicitParentNodeId !== undefined ? explicitParentNodeId : activeParentWorkspaceNodeId();
+    const parentNodeId =
+      rawParentId && isVirtualMemoryNode(nodeById().get(rawParentId)) ? null : rawParentId;
     const parentFolderId = resolveKbFolderIdForParent(parentNodeId);
 
     try {
@@ -768,22 +815,20 @@ export function WorkspaceView(): JSX.Element {
         is_pinned: false,
         updated_at: created.updated_at,
       };
-      let registered = fallbackNode;
-      if (!usingFallback()) {
-        try {
-          registered = await apiClient.createWorkspaceNode(spaceId, {
-            parent_id: parentNodeId,
-            provider_plugin: "core.workspace",
-            node_kind: "page",
-            target_uri: fallbackNode.target_uri,
-            title_cache: created.title,
-          });
-        } catch {
-          // keep local node if backend does not persist workspace_nodes
-        }
-      }
+      const { node: registered, reloadedNodes } = await registerOrResolveWorkspaceNode({
+        spaceId,
+        createPayload: {
+          parent_id: parentNodeId,
+          provider_plugin: "core.workspace",
+          node_kind: "page",
+          target_uri: fallbackNode.target_uri,
+          title_cache: created.title,
+        },
+        fallbackNode,
+        usingFallback: usingFallback(),
+      });
       animateLayout(160);
-      nodes.update((list) => [...list, registered]);
+      applyRegisteredNode(registered, reloadedNodes);
       if (parentNodeId) ensureExpanded(parentNodeId);
       selectWorkspaceNode(registered);
       pushToast({
@@ -836,22 +881,20 @@ export function WorkspaceView(): JSX.Element {
         is_pinned: false,
         updated_at: created.updated_at,
       };
-      let registered = fallbackNode;
-      if (!usingFallback()) {
-        try {
-          registered = await apiClient.createWorkspaceNode(spaceId, {
-            parent_id: parentNodeId,
-            provider_plugin: "core.tables",
-            node_kind: "table",
-            target_uri: fallbackNode.target_uri,
-            title_cache: created.name,
-          });
-        } catch {
-          // keep fallback node
-        }
-      }
+      const { node: registered, reloadedNodes } = await registerOrResolveWorkspaceNode({
+        spaceId,
+        createPayload: {
+          parent_id: parentNodeId,
+          provider_plugin: "core.tables",
+          node_kind: "table",
+          target_uri: fallbackNode.target_uri,
+          title_cache: created.name,
+        },
+        fallbackNode,
+        usingFallback: usingFallback(),
+      });
       animateLayout(160);
-      nodes.update((list) => [...list, registered]);
+      applyRegisteredNode(registered, reloadedNodes);
       if (parentNodeId) ensureExpanded(parentNodeId);
       createTableOpen.set(false);
       pendingCreateParentId.set(undefined);
@@ -875,10 +918,12 @@ export function WorkspaceView(): JSX.Element {
     parentNodeId: string | null,
   ) => {
     const spaceId = activeSpaceId();
+    const safeParentId =
+      parentNodeId && isVirtualMemoryNode(nodeById().get(parentNodeId)) ? null : parentNodeId;
     const fallbackNode: WorkspaceNode = {
       id: `kb:${uploaded.id}`,
       space_id: spaceId,
-      parent_id: parentNodeId,
+      parent_id: safeParentId,
       position: Date.now(),
       provider_plugin: "core.workspace",
       node_kind: "file",
@@ -888,24 +933,22 @@ export function WorkspaceView(): JSX.Element {
       is_pinned: false,
       updated_at: uploaded.updated_at,
     };
-    let registered = fallbackNode;
-    if (!usingFallback()) {
-      try {
-        registered = await apiClient.createWorkspaceNode(spaceId, {
-          parent_id: parentNodeId,
-          provider_plugin: "core.workspace",
-          node_kind: "file",
-          target_uri: fallbackNode.target_uri,
-          title_cache: uploaded.title,
-          icon: "paperclip",
-        });
-      } catch {
-        // keep local node
-      }
-    }
+    const { node: registered, reloadedNodes } = await registerOrResolveWorkspaceNode({
+      spaceId,
+      createPayload: {
+        parent_id: safeParentId,
+        provider_plugin: "core.workspace",
+        node_kind: "file",
+        target_uri: fallbackNode.target_uri,
+        title_cache: uploaded.title,
+        icon: "paperclip",
+      },
+      fallbackNode,
+      usingFallback: usingFallback(),
+    });
     animateLayout(160);
-    nodes.update((list) => [...list, registered]);
-    if (parentNodeId) ensureExpanded(parentNodeId);
+    applyRegisteredNode(registered, reloadedNodes);
+    if (safeParentId) ensureExpanded(safeParentId);
     pendingCreateParentId.set(undefined);
     selectWorkspaceNode(registered);
   };
@@ -992,6 +1035,7 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const handleDuplicateNode = async (node: WorkspaceNode) => {
+    if (isVirtualMemoryNode(node)) return;
     const spaceId = activeSpaceId();
     const baseTitle = node.title_cache || t("pages.untitled");
     const copyTitle = `${baseTitle} (${t("workspace.copySuffix")})`;
@@ -1044,24 +1088,23 @@ export function WorkspaceView(): JSX.Element {
             is_pinned: false,
             updated_at: created.updated_at,
           };
-          duplicated = localCopy;
-          if (!usingFallback()) {
-            try {
-              duplicated = await apiClient.createWorkspaceNode(spaceId, {
-                parent_id: parentNodeId,
-                position: node.position + 1,
-                provider_plugin: "core.workspace",
-                node_kind: "page",
-                target_uri: localCopy.target_uri,
-                title_cache: created.title,
-                icon: node.icon ?? null,
-                cover_url: node.cover_url ?? null,
-                cover_position: node.cover_position,
-              });
-            } catch {
-              // keep local copy
-            }
-          }
+          const { node: resolvedCopy } = await registerOrResolveWorkspaceNode({
+            spaceId,
+            createPayload: {
+              parent_id: parentNodeId,
+              position: node.position + 1,
+              provider_plugin: "core.workspace",
+              node_kind: "page",
+              target_uri: localCopy.target_uri,
+              title_cache: created.title,
+              icon: node.icon ?? null,
+              cover_url: node.cover_url ?? null,
+              cover_position: node.cover_position,
+            },
+            fallbackNode: localCopy,
+            usingFallback: usingFallback(),
+          });
+          duplicated = resolvedCopy;
         } else {
           const nowIso = new Date().toISOString();
           duplicated = {
@@ -1093,6 +1136,7 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const handleOpenRename = (node: WorkspaceNode) => {
+    if (isVirtualMemoryNode(node)) return;
     renameTarget.set(node);
     renameValue.set(node.title_cache || "");
     renameError.set(null);
@@ -1131,6 +1175,7 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const handleOpenMove = (node: WorkspaceNode) => {
+    if (isVirtualMemoryNode(node)) return;
     moveTarget.set(node);
   };
 
@@ -1157,6 +1202,7 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const handleReorderSibling = async (node: WorkspaceNode, direction: "up" | "down") => {
+    if (isVirtualMemoryNode(node)) return;
     const items = computeSiblingReorderItems(nodes(), node.id, direction);
     if (!items || items.length === 0) return;
 
@@ -1199,7 +1245,7 @@ export function WorkspaceView(): JSX.Element {
     if (!canDropWorkspaceNode(all, draggedId, targetId, position)) return false;
     if (position === "inside") {
       const target = nodeById().get(targetId);
-      if (!target || target.node_kind === "file") return false;
+      if (!target || target.node_kind === "file" || isVirtualMemoryNode(target)) return false;
     }
     return true;
   };
@@ -1400,22 +1446,20 @@ export function WorkspaceView(): JSX.Element {
         is_pinned: pageNode?.is_pinned ?? false,
         updated_at: created.updated_at,
       };
-      let registered = fallbackTableNode;
-      if (!usingFallback()) {
-        try {
-          registered = await apiClient.createWorkspaceNode(spaceId, {
-            parent_id: parentNodeId,
-            position: pageNode?.position,
-            provider_plugin: "core.tables",
-            node_kind: "table",
-            target_uri: fallbackTableNode.target_uri,
-            title_cache: created.name,
-            icon: pageNode?.icon ?? null,
-          });
-        } catch {
-          // keep local node if backend does not persist workspace_nodes
-        }
-      }
+      const { node: registered } = await registerOrResolveWorkspaceNode({
+        spaceId,
+        createPayload: {
+          parent_id: parentNodeId,
+          position: pageNode?.position,
+          provider_plugin: "core.tables",
+          node_kind: "table",
+          target_uri: fallbackTableNode.target_uri,
+          title_cache: created.name,
+          icon: pageNode?.icon ?? null,
+        },
+        fallbackNode: fallbackTableNode,
+        usingFallback: usingFallback(),
+      });
 
       // Remove the replaced empty page node (best-effort server cleanup)
       if (pageNode) {
@@ -1449,6 +1493,7 @@ export function WorkspaceView(): JSX.Element {
   };
 
   const handleRunAiPipeline = (node: WorkspaceNode) => {
+    if (isVirtualMemoryNode(node)) return;
     const title = node.title_cache || t("pages.untitled");
     const uri =
       node.target_uri ||
@@ -1463,7 +1508,25 @@ export function WorkspaceView(): JSX.Element {
     navigate("agent", { initialPrompt: prompt });
   };
 
+  const commitServerDelete = (snapshot: WorkspaceNode) => {
+    if (!usingFallback()) {
+      void apiClient.deleteWorkspaceNode(snapshot.id).catch(() => {});
+      return;
+    }
+    const rawId = extractTargetIdFromNode(snapshot);
+    if (snapshot.node_kind === "table") {
+      void apiClient.deleteTable(rawId).catch(() => {});
+    } else if (snapshot.node_kind === "folder") {
+      void apiClient.deleteKbNode(rawId, "folder").catch(() => {});
+    } else if (snapshot.node_kind === "file") {
+      void apiClient.deleteKbNode(rawId, "file").catch(() => {});
+    } else {
+      void apiClient.deleteKbNode(rawId, "page").catch(() => {});
+    }
+  };
+
   const handleDeleteNode = (node: WorkspaceNode) => {
+    if (isVirtualMemoryNode(node)) return;
     const snapshot: WorkspaceNode = { ...node };
     const prevIdx = nodes().findIndex((n) => n.id === node.id);
     animateLayout(160);
@@ -1471,35 +1534,24 @@ export function WorkspaceView(): JSX.Element {
     navHistory.update((h) => pruneNavHistory(h, new Set(nodes().map((n) => n.id))));
     if (selectedNodeId() === node.id) {
       const remaining = nodes();
-      const nextSel = remaining.find((n) => n.node_kind !== "folder") ?? remaining[0] ?? null;
+      const nextSel =
+        remaining.find((n) => !isFolderLikeWorkspaceNode(n) && !isVirtualMemoryNode(n)) ??
+        remaining.find((n) => !isFolderLikeWorkspaceNode(n)) ??
+        remaining[0] ??
+        null;
       selectedNodeId.set(nextSel ? nextSel.id : null);
     }
 
-    const timer = setTimeout(() => {
-      pendingDeleteTimers.delete(snapshot.id);
-      if (!usingFallback()) {
-        void apiClient.deleteWorkspaceNode(snapshot.id).catch(() => {});
-      } else {
-        const rawId = extractTargetIdFromNode(snapshot);
-        if (snapshot.node_kind === "table") {
-          void apiClient.deleteTable(rawId).catch(() => {});
-        } else if (snapshot.node_kind === "folder") {
-          void apiClient.deleteKbNode(rawId, "folder").catch(() => {});
-        } else {
-          void apiClient.deleteKbNode(rawId, "page").catch(() => {});
-        }
-      }
-    }, 6200);
-    pendingDeleteTimers.set(snapshot.id, timer);
+    pendingDeletes.schedule(snapshot.id, () => commitServerDelete(snapshot), 6200);
 
     toastUndo(
       t("workspace.toast.deleted", { title: snapshot.title_cache || t("pages.untitled") }),
       () => {
-        const pending = pendingDeleteTimers.get(snapshot.id);
-        if (pending) {
-          clearTimeout(pending);
-          pendingDeleteTimers.delete(snapshot.id);
+        const canceledBeforeFlush = pendingDeletes.cancel(snapshot.id);
+        if (!canceledBeforeFlush && !usingFallback()) {
+          void restoreWorkspaceTrashNode(snapshot.space_id, snapshot.id).catch(() => {});
         }
+        if (isUnmounted) return;
         animateLayout(160);
         nodes.update((list) => {
           if (list.some((n) => n.id === snapshot.id)) return list;
@@ -1578,16 +1630,15 @@ export function WorkspaceView(): JSX.Element {
   });
 
   cleanup(() => {
+    isUnmounted = true;
     unbindEscape();
     unbindWorkspaceShortcuts();
     if (layoutPersistTimer) {
       clearTimeout(layoutPersistTimer);
       layoutPersistTimer = null;
     }
-    for (const timer of pendingDeleteTimers.values()) {
-      clearTimeout(timer);
-    }
-    pendingDeleteTimers.clear();
+    // Flush any pending undo-delete server calls immediately on unmount so deleted nodes never resurrect
+    pendingDeletes.flushAll();
   });
 
   let lastNewSeq = newItemRequest().seq;
@@ -2052,6 +2103,7 @@ export function WorkspaceView(): JSX.Element {
                                 onMoveDown={(n) => void handleReorderSibling(n, "down")}
                                 onDelete={(n) => handleDeleteNode(n)}
                                 onRunAiPipeline={(n) => handleRunAiPipeline(n)}
+                                onOpenInMemory={() => navigate("memory")}
                                 trigger={
                                   <Button
                                     testID={`workspace-favorite-${favNode().id}`}
@@ -2151,6 +2203,7 @@ export function WorkspaceView(): JSX.Element {
                       onMoveDown={(n) => void handleReorderSibling(n, "down")}
                       onDelete={(n) => handleDeleteNode(n)}
                       onRunAiPipeline={(n) => handleRunAiPipeline(n)}
+                      onOpenInMemory={() => navigate("memory")}
                       trigger={
                         <View
                           class={`relative h-[30px] flex-row items-center gap-0.5 pr-1.5 flex-1 min-w-0 rounded-md ${
@@ -2163,8 +2216,10 @@ export function WorkspaceView(): JSX.Element {
                           style={{ paddingLeft: 4 + entry.depth * 16 }}
                           testID={`workspace-node-row-${entry.id}`}
                           onMouseMove={(e) => {
+                            const rowNode = currentNode();
                             if (e.pressedButton === "left") {
                               if (dragCandidateId === null && !draggingNodeId()) {
+                                if (isVirtualMemoryNode(rowNode)) return;
                                 dragCandidateId = entry.id;
                                 dragOriginY = e.pagePosition.y;
                                 return;
@@ -2181,12 +2236,13 @@ export function WorkspaceView(): JSX.Element {
                               }
                               const activeDrag = draggingNodeId();
                               if (activeDrag) {
-                                if (activeDrag === entry.id) {
+                                if (activeDrag === entry.id || isVirtualMemoryNode(rowNode)) {
                                   dropTarget.set(null);
                                   return;
                                 }
                                 const y = e.position.y;
-                                const canNest = currentNode()?.node_kind !== "file";
+                                const canNest =
+                                  !isVirtualMemoryNode(rowNode) && rowNode?.node_kind !== "file";
                                 let zone: TreeDropPosition;
                                 if (y < 8) {
                                   zone = "before";
@@ -2285,7 +2341,8 @@ export function WorkspaceView(): JSX.Element {
                             <If
                               when={
                                 (workspaceEnabled() || tablesEnabled()) &&
-                                currentNode()?.node_kind !== "file"
+                                currentNode()?.node_kind !== "file" &&
+                                !isVirtualMemoryNode(currentNode())
                               }
                             >
                               <Popover
@@ -2393,6 +2450,7 @@ export function WorkspaceView(): JSX.Element {
                                 onMoveDown={(n) => void handleReorderSibling(n, "down")}
                                 onDelete={(n) => handleDeleteNode(n)}
                                 onRunAiPipeline={(n) => handleRunAiPipeline(n)}
+                                onOpenInMemory={() => navigate("memory")}
                               />
                             </Popover>
                           </View>
@@ -2406,7 +2464,7 @@ export function WorkspaceView(): JSX.Element {
                 if (isWorkspaceEmptyPlaceholderId(selected)) return;
                 const target = nodeById().get(selected);
                 if (!target) return;
-                if (target.node_kind === "folder") {
+                if (isFolderLikeWorkspaceNode(target)) {
                   selectedNodeId.set(target.id);
                 } else {
                   selectWorkspaceNode(target);
@@ -2467,6 +2525,10 @@ export function WorkspaceView(): JSX.Element {
               nodeMeta={selectedPageChromeMeta()}
               externalBreadcrumbs={canvasMetaBridge().breadcrumbs}
               onExternalBreadcrumbPress={canvasMetaBridge().onSelectBreadcrumb}
+              canNavigateBack={canGoBackNav(navHistory())}
+              canNavigateForward={canGoForwardNav(navHistory())}
+              onNavigateBack={handleNavBack}
+              onNavigateForward={handleNavForward}
               onUpdateNodeMeta={(patch) => {
                 const sel = selectedNode();
                 if (sel) void handleUpdateNodeMeta(sel.id, patch);
@@ -2525,6 +2587,10 @@ export function WorkspaceView(): JSX.Element {
             nodeMeta={selectedTableChromeMeta()}
             externalBreadcrumbs={canvasMetaBridge().breadcrumbs}
             onExternalBreadcrumbPress={canvasMetaBridge().onSelectBreadcrumb}
+            canNavigateBack={canGoBackNav(navHistory())}
+            canNavigateForward={canGoForwardNav(navHistory())}
+            onNavigateBack={handleNavBack}
+            onNavigateForward={handleNavForward}
             onUpdateNodeMeta={(patch) => {
               const sel = selectedNode();
               if (sel) void handleUpdateNodeMeta(sel.id, patch);
@@ -2542,7 +2608,40 @@ export function WorkspaceView(): JSX.Element {
 
         <If when={activeCanvasKind() === "file"}>
           <View class="flex-1 overflow-hidden" testID="workspace-file-canvas">
-            <FilesView />
+            <FilesView
+              hideSidebar={true}
+              fileId={selectedFileTargetId()}
+              onSelectFile={(fileId) => {
+                const matched = nodes().find(
+                  (n) => n.node_kind === "file" && extractTargetIdFromNode(n) === fileId,
+                );
+                if (matched) selectedNodeId.set(matched.id);
+              }}
+            />
+          </View>
+        </If>
+
+        <If
+          when={
+            activeCanvasKind() === "memory_projection" &&
+            isVirtualMemoryFileNode(selectedNode())
+          }
+        >
+          <View
+            class="flex-1 overflow-hidden"
+            testID={`workspace-memory-canvas-${selectedNode()?.id ?? "default"}`}
+          >
+            <WorkspaceMemoryPreview
+              spaceId={activeSpaceId()}
+              node={selectedNode() as WorkspaceNode}
+              breadcrumbs={canvasMetaBridge().breadcrumbs}
+              canNavigateBack={canGoBackNav(navHistory())}
+              canNavigateForward={canGoForwardNav(navHistory())}
+              onNavigateBack={handleNavBack}
+              onNavigateForward={handleNavForward}
+              onSelectBreadcrumb={canvasMetaBridge().onSelectBreadcrumb}
+              onOpenInMemory={() => navigate("memory")}
+            />
           </View>
         </If>
 
@@ -2558,44 +2657,6 @@ export function WorkspaceView(): JSX.Element {
         </View>
         </ResizablePanel>
       </ResizablePanelGroup>
-
-      {/* Rename Node Dialog (`⌘⇧R`) */}
-      <ToneDialog
-        open={renameTarget() !== null}
-        title={t("workspace.renameTitle")}
-        testID="workspace-rename-dialog"
-        onClose={() => renameTarget.set(null)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("common.cancel")}
-              variant="ghost"
-              onPress={() => renameTarget.set(null)}
-            />
-            <ToneButton
-              label={t("common.save")}
-              variant="primary"
-              busy={renamingNode()}
-              testID="workspace-confirm-rename"
-              onPress={() => void handleConfirmRename()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("pages.nameLabel")}
-          value={renameValue()}
-          placeholder={t("workspace.renamePlaceholder")}
-          error={renameError()}
-          autoFocus={true}
-          testID="workspace-rename-input"
-          onChange={(v) => {
-            renameValue.set(v);
-            if (renameError()) renameError.set(null);
-          }}
-          onSubmit={() => void handleConfirmRename()}
-        />
-      </ToneDialog>
 
       {/* Move Node Dialog (`⌘⇧P`) */}
       <MoveNodeDialog
@@ -2621,112 +2682,47 @@ export function WorkspaceView(): JSX.Element {
         onPermanentDelete={(item) => handlePermanentDeleteTrashNode(item)}
       />
 
-      {/* Create Table Dialog */}
-      <ToneDialog
-        open={createTableOpen()}
-        title={t("workspace.newTable")}
-        testID="workspace-create-table-dialog"
-        onClose={() => {
+      {/* Extracted Rename / Create Table / Fallback Upload Path dialogs */}
+      <WorkspaceNodeDialogs
+        renameOpen={renameTarget() !== null}
+        renameValue={renameValue()}
+        renameError={renameError()}
+        renamingNode={renamingNode()}
+        onRenameChange={(v) => {
+          renameValue.set(v);
+          if (renameError()) renameError.set(null);
+        }}
+        onRenameClose={() => renameTarget.set(null)}
+        onRenameConfirm={() => void handleConfirmRename()}
+        createTableOpen={createTableOpen()}
+        createTableName={createTableName()}
+        createTablePreset={createTablePreset()}
+        createTableError={createTableError()}
+        creatingTable={creatingTable()}
+        onCreateTableNameChange={(v) => {
+          createTableName.set(v);
+          if (createTableError()) createTableError.set(null);
+        }}
+        onCreateTablePresetChange={(preset) => createTablePreset.set(preset)}
+        onCreateTableClose={() => {
           createTableOpen.set(false);
           pendingCreateParentId.set(undefined);
         }}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("common.cancel")}
-              variant="ghost"
-              onPress={() => {
-                createTableOpen.set(false);
-                pendingCreateParentId.set(undefined);
-              }}
-            />
-            <ToneButton
-              label={t("common.create")}
-              variant="primary"
-              busy={creatingTable()}
-              testID="workspace-confirm-create-table"
-              onPress={() => void handleConfirmCreateTable()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("tables.tableNameLabel")}
-          value={createTableName()}
-          placeholder={t("tables.tableNamePlaceholder")}
-          error={createTableError()}
-          autoFocus={true}
-          testID="workspace-create-table-input"
-          onChange={(v) => {
-            createTableName.set(v);
-            if (createTableError()) createTableError.set(null);
-          }}
-          onSubmit={() => void handleConfirmCreateTable()}
-        />
-        <View class="gap-1.5">
-          <Text class="text-xs font-medium text-ink-secondary">{t("tables.template")}</Text>
-          <View class="flex-row gap-2">
-            <Each
-              of={getTableStarterPresets() as unknown as TableStarterPreset[]}
-              key={(p) => p.key}
-            >
-              {(preset) => (
-                <ToneButton
-                  label={preset().label}
-                  variant="secondary"
-                  size="sm"
-                  selected={createTablePreset() === preset().key}
-                  onPress={() => createTablePreset.set(preset().key)}
-                />
-              )}
-            </Each>
-          </View>
-        </View>
-      </ToneDialog>
-
-      {/* Fallback Local Path Upload Dialog */}
-      <ToneDialog
-        open={uploadDialogOpen()}
-        title={t("workspace.uploadFile")}
-        testID="workspace-upload-dialog"
-        onClose={() => {
+        onCreateTableConfirm={() => void handleConfirmCreateTable()}
+        uploadDialogOpen={uploadDialogOpen()}
+        uploadFilePath={uploadFilePath()}
+        uploadFileError={uploadFileError()}
+        uploadingFile={uploadingFile()}
+        onUploadFilePathChange={(v) => {
+          uploadFilePath.set(v);
+          if (uploadFileError()) uploadFileError.set(null);
+        }}
+        onUploadDialogClose={() => {
           uploadDialogOpen.set(false);
           pendingCreateParentId.set(undefined);
         }}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("common.cancel")}
-              variant="ghost"
-              onPress={() => {
-                uploadDialogOpen.set(false);
-                pendingCreateParentId.set(undefined);
-              }}
-            />
-            <ToneButton
-              label={t("files.upload")}
-              variant="primary"
-              busy={uploadingFile()}
-              testID="workspace-confirm-upload"
-              onPress={() => void handleConfirmUploadFilePath()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("files.filePathLabel")}
-          value={uploadFilePath()}
-          placeholder={t("files.filePathPlaceholder")}
-          error={uploadFileError()}
-          autoFocus={true}
-          testID="workspace-upload-path-input"
-          onChange={(v) => {
-            uploadFilePath.set(v);
-            if (uploadFileError()) uploadFileError.set(null);
-          }}
-          onSubmit={() => void handleConfirmUploadFilePath()}
-        />
-      </ToneDialog>
+        onUploadDialogConfirm={() => void handleConfirmUploadFilePath()}
+      />
     </View>
   );
 }

@@ -233,17 +233,15 @@ public final class SpacesViewModel {
 
     public func openTreeNode(_ node: FileTreeNode) async {
         guard let space = activeSpace else { return }
-        switch node.kind {
-        case .directory:
-            let nextStack = pathStack + [currentPath]
-            await loadTree(space: space, path: node.path, nextStack: nextStack)
-        case .file:
-            await loadFilePreview(
-                spaceSlug: space.slug,
-                path: node.path,
-                mimeTypeHint: node.mimeType,
-                sizeBytesHint: node.sizeBytes
-            )
+        switch SpacesWorkspaceNodeSupport.resolveAction(for: node, spaceSlug: space.slug, hasDeepLinkHandler: onOpenDeepLink != nil) {
+        case let .drillDown(path):
+            await loadTree(space: space, path: path, nextStack: pathStack + [currentPath])
+        case let .previewKBFile(path):
+            await loadFilePreview(spaceSlug: space.slug, path: path, mimeTypeHint: node.mimeType, sizeBytesHint: node.sizeBytes)
+        case let .openDeepLink(uri):
+            onOpenDeepLink?(uri)
+        case let .showUnsupportedMetadata(meta):
+            showUnsupportedTreePreview(meta)
         }
     }
 
@@ -604,7 +602,7 @@ public final class SpacesViewModel {
                 name: displayName,
                 mimeType: mimeTypeHint,
                 sizeBytes: sizeBytesHint,
-                isBlockedActiveType: isActiveScriptableFile(path: path, mimeType: mimeTypeHint)
+                isBlockedActiveType: SpacesWorkspaceNodeSupport.isActiveScriptableFile(path: path, mimeType: mimeTypeHint)
             )
 
         case .markdown, .text:
@@ -633,7 +631,7 @@ public final class SpacesViewModel {
                         name: file.name ?? displayName,
                         mimeType: file.mimeType,
                         sizeBytes: file.sizeBytes,
-                        isBlockedActiveType: isActiveScriptableFile(path: path, mimeType: file.mimeType)
+                        isBlockedActiveType: SpacesWorkspaceNodeSupport.isActiveScriptableFile(path: path, mimeType: file.mimeType)
                     )
                     return
                 }
@@ -753,16 +751,15 @@ public final class SpacesViewModel {
         }
     }
 
-    private func isActiveScriptableFile(path: String, mimeType: String?) -> Bool {
-        if let ext = SpaceMediaSafetyPolicy.fileExtension(for: path),
-           SpaceMediaSafetyPolicy.blockedActiveExtensions.contains(ext) {
-            return true
-        }
-        if let mime = SpaceMediaSafetyPolicy.normalizedMimeType(mimeType),
-           SpaceMediaSafetyPolicy.blockedActiveMimeTypes.contains(mime) || mime.contains("svg") {
-            return true
-        }
-        return false
+    private func showUnsupportedTreePreview(_ metadata: SpaceBinaryPreviewMetadata) {
+        pane = .filePreview
+        activePreviewPath = metadata.path
+        previewFile = nil
+        previewMarkdownBlocks = []
+        previewMedia = nil
+        unsupportedPreviewMetadata = metadata
+        isLoading = false
+        error = nil
     }
 
     private static func resolveSpaceSlots(_ manifest: UIManifest) -> ResolvedSpaceSlots {

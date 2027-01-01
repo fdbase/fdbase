@@ -9,6 +9,7 @@ private actor MockKBAPIClient: FDBAPIClientProtocol {
     var fileByPath: [String: FileContent] = [:]
     var governanceByPath: [String: KBFileGovernance] = [:]
     var searchHits: [SearchHit] = []
+    var requestedFilePaths: [String] = []
 
     func configure(
         spaces: [SpaceSummary],
@@ -54,7 +55,12 @@ private actor MockKBAPIClient: FDBAPIClientProtocol {
         treeByPath[path ?? ""] ?? []
     }
     func fetchSpaceFile(endpoint: ServerEndpoint, spaceSlug: String, path: String) async throws -> FileContent {
-        fileByPath[path] ?? FileContent(path: path, name: path, content: "")
+        requestedFilePaths.append(path)
+        return fileByPath[path] ?? FileContent(path: path, name: path, content: "")
+    }
+
+    func takeRequestedFilePaths() -> [String] {
+        requestedFilePaths
     }
     func fetchFileGovernance(endpoint: ServerEndpoint, spaceSlug: String, path: String) async throws -> KBFileGovernance? {
         governanceByPath[path]
@@ -187,5 +193,162 @@ struct FeatureKBTests {
         #expect(vm.isOffline == true)
         #expect(vm.spaces.count == 1)
         #expect(vm.error == nil)
+    }
+
+    @MainActor
+    @Test("Navigates workspace parent_id hierarchy, opens parent-page and leaf documents via backing doc ID, and handles memory_projection/table nodes safely without 404")
+    func workspaceHierarchyAndNonKBNodesSafety() async {
+        let api = MockKBAPIClient()
+        let cache = MockKBCache()
+
+        let space = SpaceSummary(id: "sp_ws", slug: "engineering", name: "工程工作区")
+        let parentPage = FileTreeNode(
+            path: "node-parent-page",
+            name: "系统架构",
+            kind: .directory,
+            workspaceNodeID: "node-parent-page",
+            position: 100,
+            providerPlugin: "core.workspace",
+            workspaceNodeKind: .page,
+            targetURI: "fdb://sp_ws/page/doc-parent-uuid",
+            backingDocumentID: "doc-parent-uuid",
+            hasChildren: true
+        )
+        let leafPage = FileTreeNode(
+            path: "doc-leaf-uuid",
+            name: "接口规范",
+            kind: .file,
+            workspaceNodeID: "node-leaf-page",
+            parentID: "node-parent-page",
+            position: 100,
+            providerPlugin: "core.workspace",
+            workspaceNodeKind: .page,
+            targetURI: "fdb://sp_ws/page/doc-leaf-uuid",
+            backingDocumentID: "doc-leaf-uuid"
+        )
+        let tableNode = FileTreeNode(
+            path: "fdb://sp_ws/table/tbl-roadmap",
+            name: "Q1 Roadmap",
+            kind: .file,
+            workspaceNodeID: "node-table-1",
+            parentID: "node-parent-page",
+            position: 200,
+            providerPlugin: "core.tables",
+            workspaceNodeKind: .table,
+            targetURI: "fdb://sp_ws/table/tbl-roadmap"
+        )
+        let unlinkedPage = FileTreeNode(
+            path: "node-unlinked",
+            name: "未关联草稿",
+            kind: .file,
+            workspaceNodeID: "node-unlinked",
+            parentID: "node-parent-page",
+            position: 300,
+            providerPlugin: "core.workspace",
+            workspaceNodeKind: .page,
+            targetURI: nil,
+            backingDocumentID: nil
+        )
+        let memFolder = FileTreeNode(
+            path: "node-mem-root",
+            name: "memory",
+            kind: .directory,
+            workspaceNodeID: "node-mem-root",
+            position: 1000,
+            providerPlugin: "core.workspace",
+            workspaceNodeKind: .memoryProjectionFolder,
+            targetURI: "fdb://sp_ws/memory-projection/memory",
+            hasChildren: true
+        )
+        let memFile = FileTreeNode(
+            path: "fdb://sp_ws/memory-projection/memory/MEMORY.md",
+            name: "MEMORY.md",
+            kind: .file,
+            workspaceNodeID: "node-mem-hot",
+            parentID: "node-mem-root",
+            position: 1100,
+            providerPlugin: "core.workspace",
+            workspaceNodeKind: .memoryProjectionFile,
+            targetURI: "fdb://sp_ws/memory-projection/memory/MEMORY.md"
+        )
+
+        await api.configure(
+            spaces: [space],
+            treeByPath: [
+                "": [parentPage, memFolder],
+                "node-parent-page": [leafPage, tableNode, unlinkedPage],
+                "node-mem-root": [memFile],
+            ],
+            fileByPath: [
+                "doc-parent-uuid": FileContent(path: "doc-parent-uuid", name: "系统架构", content: "# 系统架构总览", mimeType: "text/markdown"),
+                "doc-leaf-uuid": FileContent(path: "doc-leaf-uuid", name: "接口规范", content: "# API Spec", mimeType: "text/markdown"),
+            ]
+        )
+
+        var openedDeepLinks: [String] = []
+        let vmWithRouter = KBViewModel(
+            endpoint: endpoint,
+            apiClient: api,
+            offlineCacheStore: cache,
+            onOpenDeepLink: { uri in openedDeepLinks.append(uri) }
+        )
+
+        await vmWithRouter.load()
+        #expect(vmWithRouter.nodes.count == 2)
+
+        // 1. Drill into page-with-children -> directory title shows readable name, NOT raw UUID
+        await vmWithRouter.openNode(parentPage)
+        #expect(vmWithRouter.pane == .tree)
+        #expect(vmWithRouter.currentPath == "node-parent-page")
+        #expect(vmWithRouter.currentDirectoryTitle == "系统架构")
+        #expect(vmWithRouter.currentDirectoryNode?.resolvedKBDocumentID == "doc-parent-uuid")
+
+        // 2. Open the parent page's own document without losing access
+        await vmWithRouter.openCurrentDirectoryDocument()
+        #expect(vmWithRouter.pane == .document)
+        #expect(vmWithRouter.openedDocument?.content == "# 系统架构总览")
+        #expect(await vmWithRouter.navigateUp() == true)
+        #expect(vmWithRouter.pane == .tree)
+
+        // 3. Open leaf page -> fetches real doc-leaf-uuid (NOT node-leaf-page)
+        await vmWithRouter.openNode(leafPage)
+        #expect(vmWithRouter.pane == .document)
+        #expect(vmWithRouter.openedDocument?.content == "# API Spec")
+        #expect(await vmWithRouter.navigateUp() == true)
+
+        // 4. Tap table node -> routes to canonical tables deep link without firing fetchSpaceFile
+        await vmWithRouter.openNode(tableNode)
+        #expect(vmWithRouter.pane == .tree)
+        #expect(openedDeepLinks == ["fdb://engineering/tables/tbl-roadmap"])
+
+        // 5. Tap unlinked page -> shows calm notice without firing fetchSpaceFile
+        await vmWithRouter.openNode(unlinkedPage)
+        #expect(vmWithRouter.pane == .tree)
+        #expect(vmWithRouter.nodeNotice != nil)
+
+        // 6. Navigate up to root -> drill into memory_projection_folder -> tap memory_projection_file
+        #expect(await vmWithRouter.navigateUp() == true)
+        #expect(vmWithRouter.currentPath == "")
+        #expect(vmWithRouter.currentDirectoryNode == nil)
+
+        await vmWithRouter.openNode(memFolder)
+        #expect(vmWithRouter.currentDirectoryTitle == "memory")
+        await vmWithRouter.openNode(memFile)
+        #expect(vmWithRouter.pane == .tree)
+        #expect(openedDeepLinks == ["fdb://engineering/tables/tbl-roadmap", "fdb://engineering/memory"])
+
+        // Only real KB document IDs were ever requested from fetchSpaceFile
+        let fetched = await api.takeRequestedFilePaths()
+        #expect(fetched == ["doc-parent-uuid", "doc-leaf-uuid"])
+
+        // 7. Standalone VM without deep-link router handles non-KB nodes with calm notice & zero fetches
+        let vmStandalone = KBViewModel(endpoint: endpoint, apiClient: api, offlineCacheStore: cache)
+        await vmStandalone.load()
+        await vmStandalone.openNode(memFolder)
+        await vmStandalone.openNode(memFile)
+        #expect(vmStandalone.pane == .tree)
+        #expect(vmStandalone.error == nil)
+        #expect(vmStandalone.nodeNotice?.contains("记忆") == true)
+        #expect(await api.takeRequestedFilePaths() == ["doc-parent-uuid", "doc-leaf-uuid"])
     }
 }

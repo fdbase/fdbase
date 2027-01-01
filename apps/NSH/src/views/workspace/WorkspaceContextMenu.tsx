@@ -10,11 +10,16 @@
 import { type JSX, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
+import { tWorkspaceMemory } from "../../lib/i18n/locales/workspaceMemory";
 import type { WorkspaceNode, WorkspaceNodeKind } from "../../lib/types";
 import { MOTION, ToneIcon, type ToneIconName } from "../../ui";
 import { isToneIconName } from "../../ui/ToneIcon";
 import { parseToneIconName } from "./chrome/IconPickerPopover";
-import { defaultIconNameForWorkspaceKind, formatShortDateTime } from "./workspaceData";
+import {
+  defaultIconNameForWorkspaceKind,
+  formatShortDateTime,
+  isVirtualMemoryNode,
+} from "./workspaceData";
 
 export function defaultIconForWorkspaceNodeKind(kind: WorkspaceNodeKind): ToneIconName {
   const mapped = defaultIconNameForWorkspaceKind(kind);
@@ -57,6 +62,10 @@ function labelForWorkspaceKind(kind: WorkspaceNode["node_kind"]): string {
       return t("workspace.kind.file");
     case "folder":
       return t("workspace.kind.folder");
+    case "memory_projection_folder":
+      return tWorkspaceMemory("workspace.kind.memoryFolder");
+    case "memory_projection_file":
+      return tWorkspaceMemory("workspace.kind.memoryFile");
     default:
       return t("workspace.kind.page");
   }
@@ -84,6 +93,7 @@ export interface WorkspaceNodeMenuActionsProps {
   onMoveDown: (node: WorkspaceNode) => void;
   onDelete: (node: WorkspaceNode) => void;
   onRunAiPipeline?: (node: WorkspaceNode) => void;
+  onOpenInMemory?: (node: WorkspaceNode) => void;
 }
 
 export interface WorkspaceNodeMenuContentProps extends WorkspaceNodeMenuActionsProps {
@@ -109,13 +119,30 @@ const POPOVER_ROW_CLASS =
 const POPOVER_DESTRUCTIVE_ROW_CLASS =
   "w-full flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-destructive/10 active:bg-destructive/15 focus-visible:outline-2 focus-visible:outline-ring";
 
+function ReadOnlyMemoryMetaFooter(props: { testID: string; editedTime: string }): JSX.Element {
+  return (
+    <View class="px-2.5 py-1 gap-0.5" testID={props.testID}>
+      <View class="flex-row items-center gap-1.5">
+        <ToneIcon name="lock" size={11} class="tint-ink-tertiary shrink-0" />
+        <Text class="text-xs text-ink-tertiary">{tWorkspaceMemory("workspace.ctx.readOnlyProjection")}</Text>
+      </View>
+      <If when={Boolean(props.editedTime)}>
+        <Text class="text-xs text-ink-tertiary tabular-nums">
+          {t("workspace.ctx.lastEdited", { time: props.editedTime })}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
 /**
  * Pure menu content built with `<Button>` rows for anchoring inside a tree row's `...` `<Popover>`.
  * Shares the exact same action contract and icon semantics as right-click `<WorkspaceContextMenu>`.
  */
 export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): JSX.Element {
   const editedTime = () => formatShortDateTime(props.node.updated_at);
-  const canCreateChildren = () => props.node.node_kind !== "file";
+  const isReadOnlyMemory = () => isVirtualMemoryNode(props.node);
+  const canCreateChildren = () => !isReadOnlyMemory() && props.node.node_kind !== "file";
   const tid = (suffix: string) => `${props.testIDPrefix ?? "ctx"}-${suffix}-${props.node.id}`;
 
   const invoke = (handler: (node: WorkspaceNode) => void) => {
@@ -125,6 +152,29 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
 
   return (
     <View class="w-full flex-col gap-0.5" testID={tid("menu-content")}>
+      <If
+        when={!isReadOnlyMemory()}
+        else={
+          <>
+            <Button testID={tid("copy-link")} style={MOTION.hover} class={POPOVER_ROW_CLASS} onPress={() => invoke(props.onCopyLink)}>
+              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                <ToneIcon name="link" size={13} class="tint-ink-secondary shrink-0" />
+                <Text class="text-sm text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
+              </View>
+            </Button>
+            <If when={Boolean(props.onOpenInMemory)}>
+              <Button testID={tid("open-memory")} style={MOTION.hover} class={POPOVER_ROW_CLASS} onPress={() => { if (props.onOpenInMemory) invoke(props.onOpenInMemory); }}>
+                <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                  <ToneIcon name="brain" size={13} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-sm text-foreground truncate">{tWorkspaceMemory("workspace.ctx.openInMemory")}</Text>
+                </View>
+              </Button>
+            </If>
+            <View class="h-[1px] bg-border my-1" />
+            <ReadOnlyMemoryMetaFooter testID={tid("meta")} editedTime={editedTime()} />
+          </>
+        }
+      >
       {/* Favorites toggle */}
       <Button
         testID={tid("toggle-pin")}
@@ -314,6 +364,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
           </Text>
         </If>
       </View>
+      </If>
     </View>
   );
 }
@@ -323,7 +374,8 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
  */
 export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Element {
   const editedTime = () => formatShortDateTime(props.node.updated_at);
-  const canCreateChildren = () => props.node.node_kind !== "file";
+  const isReadOnlyMemory = () => isVirtualMemoryNode(props.node);
+  const canCreateChildren = () => !isReadOnlyMemory() && props.node.node_kind !== "file";
 
   return (
     <ContextMenu
@@ -338,6 +390,29 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       onCancel={() => props.onOpenChange(false)}
       trigger={props.trigger}
     >
+      <If
+        when={!isReadOnlyMemory()}
+        else={
+          <>
+            <MenuItem testID={`ctx-copy-link-${props.node.id}`} class={MENU_ITEM_CLASS} onSelect={() => props.onCopyLink(props.node)}>
+              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                <ToneIcon name="link" size={13} class="tint-ink-secondary shrink-0" />
+                <Text class="text-sm text-foreground truncate">{t("workspace.ctx.copyLink")}</Text>
+              </View>
+            </MenuItem>
+            <If when={Boolean(props.onOpenInMemory)}>
+              <MenuItem testID={`ctx-open-memory-${props.node.id}`} class={MENU_ITEM_CLASS} onSelect={() => props.onOpenInMemory?.(props.node)}>
+                <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                  <ToneIcon name="brain" size={13} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-sm text-foreground truncate">{tWorkspaceMemory("workspace.ctx.openInMemory")}</Text>
+                </View>
+              </MenuItem>
+            </If>
+            <MenuSeparator class="h-[1px] bg-border my-1" />
+            <ReadOnlyMemoryMetaFooter testID={`ctx-meta-${props.node.id}`} editedTime={editedTime()} />
+          </>
+        }
+      >
       {/* Favorites toggle */}
       <MenuItem
         testID={`ctx-toggle-pin-${props.node.id}`}
@@ -514,6 +589,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
           </Text>
         </If>
       </View>
+      </If>
     </ContextMenu>
   );
 }

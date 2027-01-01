@@ -805,7 +805,7 @@ export interface CreateDocumentRequest {
 export interface UpdateDocumentRequest {
   title?: string | null;
   folder_id?: FolderId | null;
-  content_md?: string | null;
+  content_md?: string | null; expected_version?: number | null;
 }
 
 export interface KbSearchHit {

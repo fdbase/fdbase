@@ -1,40 +1,22 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import {
-  BookOpen,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Download,
-  File,
-  FilePlus2,
-  FileText,
-  Folder,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Save,
-  Search,
-  Table2,
-  Trash2,
-  Upload,
-  X,
+  BookOpen, Check, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, FileText,
+  Folder, History, MoreHorizontal, Pencil, Plus, Save, Search, Table2, Trash2, Upload, X,
 } from 'lucide-react';
 import { humanizeApiError } from '../api/client';
 import { createTable } from '../api/endpoints';
-import type {
-  DocumentId,
-  DocumentSummary,
-  FolderId,
-  TableId,
-} from '../api/types';
+import type { DocumentId, DocumentSummary, FolderId, TableId } from '../api/types';
 import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTreeSection';
 import { BlockWorkspaceEditor } from '../components/workspace/BlockWorkspaceEditor';
+import { WorkspaceDrawers, WorkspaceMemoryCanvas } from '../components/workspace/WorkspaceMemoryCanvas';
+import { WorkspaceTreePanel } from '../components/workspace/WorkspaceTreePanel';
+import { isVirtualMemoryNode } from '../components/workspace/workspaceTreeModel';
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
 import { guardFormImeEnter } from '../lib/ime';
 import { Dialog, Popover, Select } from '../primitives';
 import { useAppWorkspace } from '../state/app-store';
 import './kb-view.css';
+const SAVE_STATUS_LABEL = { saved: '已保存', saving: '保存中…', unsaved: '未保存' } as const;
 
 /* ==========================================================================
    KbView Component
@@ -87,7 +69,7 @@ export function KbView({
         <button
           type="button"
           className="kb-tree-row"
-          onClick={() => onSelectDocument(doc.id)}
+          onClick={() => void kb.requestSelectDocument(doc.id)}
           aria-current={isSelected ? 'true' : undefined}
         >
           <span className="kb-tree-icon" aria-hidden="true">
@@ -271,6 +253,8 @@ export function KbView({
   };
 
   const { modal } = kb;
+  const hasWorkspaceTableNodes = kb.workspaceNodes.some((n) => !n.archived_at && n.node_kind === 'table');
+  const selectableParentNodes = kb.workspaceNodes.filter((n) => !n.archived_at && !isVirtualMemoryNode(n));
 
   return (
     <div className="kb-shell">
@@ -286,15 +270,11 @@ export function KbView({
           <div className="kb-roster-header">
             <h1 className="kb-roster-title">知识工作区</h1>
             <div className="kb-roster-actions">
-              <button
-                type="button"
-                className={`roster-circle-btn${kb.searchOpen ? ' is-active' : ''}`}
-                onClick={kb.toggleSearch}
-                aria-label="搜索知识工作区"
-                aria-pressed={kb.searchOpen}
-                title="搜索知识工作区"
-              >
+              <button type="button" className={`roster-circle-btn${kb.searchOpen ? ' is-active' : ''}`} onClick={kb.toggleSearch} aria-label="搜索知识工作区" aria-pressed={kb.searchOpen} title="搜索知识工作区">
                 <Search size={15} strokeWidth={1.75} />
+              </button>
+              <button type="button" className={`roster-circle-btn${kb.trashOpen ? ' is-active' : ''}`} onClick={kb.openTrashDrawer} disabled={!kb.effectiveSpaceId} aria-label="打开回收站" aria-pressed={kb.trashOpen} title="回收站">
+                <Trash2 size={15} strokeWidth={1.75} />
               </button>
 
               <Popover.Root
@@ -360,7 +340,7 @@ export function KbView({
                 className="kb-space-select"
                 ariaLabel="选择所属空间"
                 value={kb.effectiveSpaceId}
-                onChange={kb.handleSelectSpace}
+                onChange={(spaceId) => void kb.handleSelectSpace(spaceId)}
                 options={kb.spaces.map((space) => ({
                   value: space.id,
                   label: space.name,
@@ -425,7 +405,7 @@ export function KbView({
                         key={hit.document.id}
                         type="button"
                         className={`kb-search-hit${isSelected ? ' is-selected' : ''}`}
-                        onClick={() => onSelectDocument(hit.document.id)}
+                        onClick={() => void kb.requestSelectDocument(hit.document.id)}
                       >
                         <span className="kb-search-hit-top">
                           <span className="kb-tree-icon" aria-hidden="true">
@@ -451,20 +431,32 @@ export function KbView({
               )
             ) : (
               <>
-                {kb.loadingTree &&
-                kb.folders.length === 0 &&
-                kb.documents.length === 0 ? (
+                {kb.unifiedTree.useWorkspaceTree ? (
+                  <WorkspaceTreePanel
+                    unifiedTree={kb.unifiedTree} expandedNodes={kb.expandedNodes}
+                    selectedDocumentId={selectedDocumentId} selectedMemoryNodeId={kb.selectedMemoryNode?.id ?? null}
+                    activeDocId={kb.docDetail?.id ?? null} activeDocEditTitle={kb.editTitle} openMenuKey={kb.openMenuKey}
+                    onToggleNodeExpanded={kb.toggleNodeExpanded} onSetRowMenuOpen={kb.setRowMenuOpen}
+                    onSelectDocument={(id) => void kb.requestSelectDocument(id)} onSelectTable={onSelectTable}
+                    onSelectMemoryNode={(node) => void kb.handleSelectMemoryNode(node)}
+                    onTogglePinNode={(node) => void kb.handleTogglePinNode(node)}
+                    onCreateSubpage={(parentId) => kb.openNewDocModal('', parentId)}
+                    onUploadSubfile={(parentId) => kb.handleTriggerUpload(undefined, parentId)}
+                    onDuplicateNode={(node) => void kb.handleDuplicateNode(node)}
+                    onMoveNode={(node, dir) => void kb.handleMoveNode(node, dir)}
+                    onRenameNode={(node) => kb.openRenameModal({ kind: 'workspace_node', node })}
+                    onArchiveNode={(node) => kb.openDeleteModal({ kind: 'workspace_node', node })}
+                    renderUnindexedDocRow={renderDocRow}
+                  />
+                ) : kb.loadingTree && kb.folders.length === 0 && kb.documents.length === 0 ? (
                   <div className="kb-roster-empty">正在加载知识工作区…</div>
                 ) : kb.folders.length === 0 && kb.documents.length === 0 ? (
                   <div className="kb-roster-empty">暂无文档</div>
                 ) : (
                   renderFolderTree('root', 0)
                 )}
-                {onSelectTable && isPluginEnabled('core.tables') ? (
-                  <WorkspaceTablesTreeSection
-                    spaceId={kb.effectiveSpaceId}
-                    onSelectTable={onSelectTable}
-                  />
+                {onSelectTable && isPluginEnabled('core.tables') && !hasWorkspaceTableNodes ? (
+                  <WorkspaceTablesTreeSection spaceId={kb.effectiveSpaceId} onSelectTable={onSelectTable} />
                 ) : null}
               </>
             )}
@@ -473,7 +465,9 @@ export function KbView({
       ) : null}
 
       {/* Right KB Canvas */}
-      {!selectedDocumentId ? (
+      {kb.selectedMemoryNode && kb.memoryPreview ? (
+        <WorkspaceMemoryCanvas node={kb.selectedMemoryNode} preview={kb.memoryPreview} loading={kb.loadingMemoryPreview} error={kb.memoryPreviewError} />
+      ) : !selectedDocumentId ? (
         <div className="kb-canvas kb-canvas-empty">
           <div className="kb-empty-state">
             <div className="kb-empty-icon" aria-hidden="true">
@@ -544,16 +538,10 @@ export function KbView({
                   onCompositionEnd={kb.handleTitleCompositionEnd}
                   onKeyDown={kb.handleTitleKeyDown}
                 />
-                <span className="kb-version-pill tabular-nums">
-                  v{kb.docDetail.version}
+                <span className="kb-version-pill tabular-nums">v{kb.docDetail.version}</span>
+                <span className={`ws-save-status${kb.saveStatus === 'unsaved' ? ' is-unsaved' : ''}`} role="status" aria-live="polite" data-testid="kb-save-status">
+                  {SAVE_STATUS_LABEL[kb.saveStatus]}
                 </span>
-                {kb.isDirty ? (
-                  <span
-                    className="kb-dirty-dot"
-                    title="有未保存的更改"
-                    aria-label="有未保存的更改"
-                  />
-                ) : null}
               </div>
             </div>
 
@@ -585,14 +573,12 @@ export function KbView({
                 </div>
               ) : null}
 
-              <button
-                type="button"
-                className="kb-topbar-btn"
-                disabled={kb.downloading}
-                onClick={() => {
-                  if (kb.docDetail) void kb.handleDownload(kb.docDetail);
-                }}
-              >
+              {kb.docDetail.kind === 'markdown' ? (
+                <button type="button" className="kb-topbar-btn" aria-label="版本历史" title="查看与恢复历史版本" onClick={() => void kb.openVersionsDrawer()}>
+                  <History size={13} strokeWidth={1.85} /><span>历史</span>
+                </button>
+              ) : null}
+              <button type="button" className="kb-topbar-btn" disabled={kb.downloading} onClick={() => { if (kb.docDetail) void kb.handleDownload(kb.docDetail); }}>
                 <Download size={13} strokeWidth={1.85} />
                 <span>{kb.downloading ? '下载中…' : '下载'}</span>
               </button>
@@ -622,14 +608,10 @@ export function KbView({
             <div className="kb-doc-inner">
               {kb.docDetail.kind === 'markdown' ? (
                 <BlockWorkspaceEditor
-                  spaceId={kb.docDetail.space_id}
-                  value={kb.editContent}
-                  mode={kb.editorMode}
-                  onChange={kb.setEditContent}
-                  onCompositionStart={kb.handleEditorCompositionStart}
-                  onCompositionEnd={kb.handleEditorCompositionEnd}
-                  onKeyDown={kb.handleEditorKeyDown}
-                  onOpenTable={onSelectTable}
+                  spaceId={kb.docDetail.space_id} value={kb.editContent} mode={kb.editorMode} onChange={kb.setEditContent}
+                  onCompositionStart={kb.handleEditorCompositionStart} onCompositionEnd={kb.handleEditorCompositionEnd}
+                  onKeyDown={kb.handleEditorKeyDown} onOpenTable={onSelectTable}
+                  onOpenDocument={(id) => void kb.requestSelectDocument(id)} wikiPages={kb.wikiPages}
                 />
               ) : (
                 <>
@@ -702,6 +684,14 @@ export function KbView({
           </div>
         </div>
       ) : null}
+
+      <WorkspaceDrawers
+        trashOpen={kb.trashOpen} versionsOpen={kb.versionsOpen} onClose={kb.closeDrawer}
+        trashedNodes={kb.trashedNodes} loadingTrash={kb.loadingTrash} trashError={kb.trashError}
+        onRestoreTrash={kb.handleRestoreTrashNode} onPermanentDeleteTrash={kb.handlePermanentDeleteTrashNode}
+        spaceId={kb.docDetail?.space_id ?? kb.effectiveSpaceId} pageId={kb.docDetail?.id ?? null}
+        pageTitle={kb.docDetail?.title ?? ''} onRestoredVersion={kb.handleRestoredVersion}
+      />
 
       {/* New Folder Dialog */}
       <Dialog.Root
@@ -817,7 +807,7 @@ export function KbView({
           <Dialog.Popup className="roster-dialog-popup is-compact">
             <div className="roster-dialog-header">
               <Dialog.Title className="roster-dialog-title">
-                新建 Markdown 文档
+                {modal.kind === 'new_doc' && modal.parentNodeId ? '新建子页面' : '新建 Markdown 文档'}
               </Dialog.Title>
               <Dialog.Close className="roster-dialog-close" aria-label="关闭">
                 <X size={16} strokeWidth={1.75} />
@@ -837,26 +827,17 @@ export function KbView({
                   ) : null}
 
                   <div className="roster-dialog-field">
-                    <label
-                      htmlFor="kb-new-doc-folder"
-                      className="roster-dialog-label"
-                    >
-                      所在文件夹
+                    <label htmlFor="kb-new-doc-folder" className="roster-dialog-label">
+                      {kb.unifiedTree.useWorkspaceTree ? '上级节点' : '所在文件夹'}
                     </label>
                     <Select
                       id="kb-new-doc-folder"
-                      ariaLabel="所在文件夹"
-                      value={modal.folderId}
-                      onChange={(nextFolderId) =>
-                        kb.updateNewDocField('folderId', nextFolderId)
-                      }
-                      options={[
-                        { value: '', label: '空间根目录' },
-                        ...kb.folders.map((folder) => ({
-                          value: folder.id,
-                          label: folder.name,
-                        })),
-                      ]}
+                      ariaLabel={kb.unifiedTree.useWorkspaceTree ? '上级节点' : '所在文件夹'}
+                      value={kb.unifiedTree.useWorkspaceTree ? modal.parentNodeId : modal.folderId}
+                      onChange={(nextId) => kb.updateNewDocField(kb.unifiedTree.useWorkspaceTree ? 'parentNodeId' : 'folderId', nextId)}
+                      options={kb.unifiedTree.useWorkspaceTree
+                        ? [{ value: '', label: '工作区根目录' }, ...selectableParentNodes.map((n) => ({ value: n.id, label: n.title_cache || '未命名节点' }))]
+                        : [{ value: '', label: '空间根目录' }, ...kb.folders.map((folder) => ({ value: folder.id, label: folder.name }))]}
                       disabled={modal.phase === 'submitting'}
                     />
                   </div>
@@ -995,9 +976,7 @@ export function KbView({
           <Dialog.Popup className="roster-dialog-popup is-compact">
             <div className="roster-dialog-header">
               <Dialog.Title className="roster-dialog-title">
-                {modal.kind === 'delete' && modal.target.kind === 'folder'
-                  ? '删除文件夹'
-                  : '删除文档'}
+                {modal.kind === 'delete' && modal.target.kind === 'workspace_node' ? '移至回收站' : modal.kind === 'delete' && modal.target.kind === 'folder' ? '删除文件夹' : '删除文档'}
               </Dialog.Title>
               <Dialog.Close className="roster-dialog-close" aria-label="关闭">
                 <X size={16} strokeWidth={1.75} />
@@ -1013,9 +992,11 @@ export function KbView({
                     </div>
                   ) : null}
                   <Dialog.Description className="roster-dialog-desc">
-                    {modal.target.kind === 'folder'
-                      ? `确定删除文件夹「${modal.target.folder.name}」吗？其下子目录及文档位置将同步更新且无法撤销。`
-                      : `确定删除文档「${modal.target.doc.title}」吗？删除后无法恢复。`}
+                    {modal.target.kind === 'workspace_node'
+                      ? `确定将「${modal.target.node.title_cache || '未命名节点'}」移至回收站吗？稍后可在回收站中还原。`
+                      : modal.target.kind === 'folder'
+                        ? `确定删除文件夹「${modal.target.folder.name}」吗？其下子目录及文档位置将同步更新且无法撤销。`
+                        : `确定删除文档「${modal.target.doc.title}」吗？删除后无法恢复。`}
                   </Dialog.Description>
                 </div>
 
@@ -1032,7 +1013,7 @@ export function KbView({
                     onClick={() => void kb.handleDeleteConfirm()}
                     disabled={modal.phase === 'submitting'}
                   >
-                    {modal.phase === 'submitting' ? '删除中…' : '确认删除'}
+                    {modal.phase === 'submitting' ? '处理中…' : modal.target.kind === 'workspace_node' ? '移至回收站' : '确认删除'}
                   </button>
                 </div>
               </>
