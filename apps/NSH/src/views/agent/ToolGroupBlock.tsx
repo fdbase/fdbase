@@ -473,6 +473,8 @@ export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
           thinking={props.reasoning?.thinking ?? ""}
           streaming={Boolean(props.reasoning?.streaming)}
           elapsedMs={props.reasoning?.elapsedMs}
+          expandStore={expandStore()}
+          expandKey={`${scopePrefix()}:reasoning`}
           testIDPrefix={props.testIDPrefix}
           onUserOverrideChange={handleReasoningOverride}
         />

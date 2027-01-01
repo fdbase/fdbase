@@ -10,6 +10,7 @@
  * 4. Streaming `Enter` 排队 / `⌘Enter` 插队 micro-hint inside `ZCodeComposer` (`zh-CN` & `en`).
  */
 import { describe, expect, open, test } from "nsh/test";
+import { apiClient } from "../../lib/api";
 import { setNativeBridgeForTest } from "../../lib/native";
 import { createAgentWorkbenchStore } from "./agentState";
 import {
@@ -257,6 +258,54 @@ describe("ZCode Craft pure state machines & models", () => {
     expect(store.selectionReferences()).toEqual([]);
     store.dispose();
   });
+
+  test("AgentWorkbenchStore restores selectionReferences on server SSE error event and non-terminal EOF without partial output", async () => {
+    const origStreamChat = apiClient.streamChat.bind(apiClient);
+    let mode: "sse_error" | "eof" = "sse_error";
+    apiClient.streamChat = async (_convId, _body, onEvent) => {
+      if (mode === "sse_error") {
+        onEvent({ type: "error", message: "upstream 503", code: "upstream_error" });
+      }
+      // "eof" resolves without emitting any output or terminal event
+    };
+
+    try {
+      const store = createAgentWorkbenchStore();
+      store.conversations.set([
+        {
+          id: "conv-sse-fail",
+          space_id: "default",
+          title: "SSE Rollback Test",
+          updated_at: "2026-04-05T10:00:00Z",
+        },
+      ]);
+      store.activeConversationId.set("conv-sse-fail");
+      store.selectedEngineId.set("space:default");
+
+      const ref = createSelectionReferenceItem({
+        id: "ref-sse-1",
+        messageId: "m-sse",
+        senderLabel: "Claude",
+        content: "Quoted server context",
+        selectedText: "Quoted server context",
+      })!;
+
+      // Case 1: SSE { type: "error" } with no partial output restores chips
+      mode = "sse_error";
+      expect(store.addSelectionReference(ref)).toBe(true);
+      await store.sendPrompt("Follow up on SSE error");
+      expect(store.selectionReferences().map((r) => r.id)).toEqual(["ref-sse-1"]);
+
+      // Case 2: Non-terminal EOF with no partial output restores chips
+      mode = "eof";
+      await store.sendPrompt("Follow up on SSE EOF");
+      expect(store.selectionReferences().map((r) => r.id)).toEqual(["ref-sse-1"]);
+
+      store.dispose();
+    } finally {
+      apiClient.streamChat = origStreamChat;
+    }
+  });
 });
 
 describe("ZCode Craft headless GPUI component integration", () => {
@@ -299,6 +348,18 @@ describe("ZCode Craft headless GPUI component integration", () => {
     await app.press("id:rollup-turn-work-toggle");
     await app.waitFor("id:rollup-turn-work-content");
     await app.waitFor("id:rollup-group-toggle");
+
+    // 2b. Live -> completed turn rollup transition preserves manual ReasoningBlock expand
+    await app.waitFor("id:live-turn-reasoning-toggle");
+    expect(app.shows("id:live-turn-reasoning-content")).toBe(false);
+    await app.press("id:live-turn-reasoning-toggle");
+    await app.waitFor("id:live-turn-reasoning-content");
+    await app.press("id:ctrl-finish-live-turn");
+    await app.waitFor("id:live-turn-turn-work-toggle");
+    // BOTH outer rollup and inner ReasoningBlock stay open after remounting inside rollup!
+    await app.waitFor("id:live-turn-turn-work-content");
+    await app.waitFor("id:live-turn-reasoning-content");
+    expect(app.texts().join(" ")).toContain("Live turn reasoning that user manually expands.");
 
     // 3. Assistant 「引用追问」 captures passage excerpt & selected text into deduped removable chips
     await app.waitFor("id:agent-msg-msg-craft-asst-1-quote-followup");
@@ -354,6 +415,15 @@ describe("ZCode Craft headless GPUI component integration", () => {
     await app.waitFor("id:rollup-turn-work-toggle");
     expect(app.texts().join(" ")).toContain("Worked for 2.0s · 3 steps");
     expect(app.texts().join(" ")).toContain("Quote follow-up");
+
+    // SelectionReferenceChip-only submit (empty input text) is enabled and sends structured quote
+    await app.press("id:ctrl-set-selection");
+    await app.press("id:agent-msg-msg-craft-asst-1-quote-followup");
+    await app.waitFor("id:craft-sel-ref-strip");
+    expect(app.enabled("id:craft-send-btn")).toBe(true);
+    await app.press("id:craft-send-btn");
+    await app.waitUntil(() => !app.shows("id:craft-sel-ref-strip"));
+    expect(app.texts().join(" ")).toContain("sent:> [Quote · Claude] selected exact phrase from GPUI");
 
     await app.press("id:ctrl-toggle-stream");
     await app.waitFor("id:craft-stream-shortcut-hint");

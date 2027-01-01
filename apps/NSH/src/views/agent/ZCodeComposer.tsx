@@ -761,7 +761,8 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
 
     const atts = activeAttachments();
     const refs = activeContextRefs();
-    if (!canSubmitComposerPayload(raw, atts, refs.length)) return;
+    const selRefCount = props.selectionReferences?.length ?? 0;
+    if (!canSubmitComposerPayload(raw, atts, refs.length + selRefCount)) return;
 
     if (activeBuiltinSlashTrigger() && builtinSlashCatalog().flat.length > 0 && !opts?.fromButton) {
       const picked =
@@ -1107,7 +1108,11 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   });
 
   const canSubmit = computed<boolean>(() =>
-    canSubmitComposerPayload(composerText(), activeAttachments(), activeContextRefs().length),
+    canSubmitComposerPayload(
+      composerText(),
+      activeAttachments(),
+      activeContextRefs().length + (props.selectionReferences?.length ?? 0),
+    ),
   );
   const effectivePlaceholder = computed(() => {
     if (props.streaming) {

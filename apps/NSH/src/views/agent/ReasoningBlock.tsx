@@ -35,6 +35,7 @@ import {
   resolveMotionStyle,
 } from "./motionPresets";
 import {
+  type BoundedExpandStateStore,
   createBoundedSummaryScroller,
   formatReasoningElapsed,
   resolveReasoningLiveTailExcerpt,
@@ -44,12 +45,18 @@ export interface ReasoningBlockProps {
   thinking: string;
   streaming?: boolean;
   elapsedMs?: number | null;
+  expandStore?: BoundedExpandStateStore;
+  expandKey?: string;
   testIDPrefix?: string;
   onUserOverrideChange?: (expanded: boolean) => void;
 }
 
 export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
-  const userOverride = signal<boolean | null>(null);
+  const initialOverride =
+    props.expandStore && props.expandKey
+      ? (props.expandStore.get(props.expandKey) ?? null)
+      : null;
+  const userOverride = signal<boolean | null>(initialOverride);
   const timerElapsedMs = signal<number>(0);
   const queuedPreview = signal<string>("");
   const indicatorBreath = createMotion();
@@ -195,6 +202,9 @@ export function ReasoningBlock(props: ReasoningBlockProps): JSX.Element {
   const handleToggle = () => {
     const next = !isExpanded();
     userOverride.set(next);
+    if (props.expandStore && props.expandKey) {
+      props.expandStore.set(props.expandKey, next);
+    }
     props.onUserOverrideChange?.(next);
   };
 

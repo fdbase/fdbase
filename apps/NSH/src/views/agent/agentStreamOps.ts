@@ -8,23 +8,13 @@ import { apiClient, ApiError } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
-  activeServerId,
-  activeSpaceId,
-  pushToast,
-  registerActiveLocalRun,
-  unregisterActiveLocalRun,
+  activeServerId, activeSpaceId, pushToast,
+  registerActiveLocalRun, unregisterActiveLocalRun,
 } from "../../lib/store";
 import type {
-  ApprovalItem,
-  ChatAttachmentInput,
-  ChatMessage,
-  ChatMessageAttachment,
-  ChatStreamEvent,
-  ConversationItem,
-  ExecutionPermissionMode,
-  GatewayModelItem,
-  MemoryHubMcpBridgeConfig,
-  ReasoningEffortLevel,
+  ApprovalItem, ChatAttachmentInput, ChatMessage, ChatMessageAttachment,
+  ChatStreamEvent, ConversationItem, ExecutionPermissionMode, GatewayModelItem,
+  MemoryHubMcpBridgeConfig, ReasoningEffortLevel,
 } from "../../lib/types";
 import type { ConvIsolationRegistry } from "./agentConvIsolation";
 import { extractMentions } from "./agentEdgeReducer";
@@ -225,19 +215,23 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
         ),
       );
     };
+    let receivedError = false;
+    const dispatchEvent = (ev: ChatStreamEvent) => {
+      if (ev.type === "error") receivedError = true;
+      handler.onEvent(ev);
+    };
     try {
-      await params.execute(handler.onEvent, abort.signal);
+      await params.execute(dispatchEvent, abort.signal);
       flushAndDisposeCoalescer(convId);
+      const curId = handler.getCurrentAssistantId();
+      const curMsg = readConvMessages(convId).find((m) => m.id === curId);
+      const hasPartial = Boolean(curMsg?.content?.trim()) || handler.hasReceivedOutput();
       if (!handler.hasReceivedTerminal()) {
-        const curId = handler.getCurrentAssistantId();
-        const curMsg = readConvMessages(convId).find((m) => m.id === curId);
-        const hasPartial =
-          Boolean(curMsg?.content && curMsg.content.trim().length > 0) || handler.hasReceivedOutput();
-        if (params.rollbackSnapshot && !hasPartial) {
-          updateConvMessages(convId, () => params.rollbackSnapshot!);
-        } else {
-          settleAssistantMessage(curId);
-        }
+        if (params.rollbackSnapshot && !hasPartial) updateConvMessages(convId, () => params.rollbackSnapshot!);
+        else settleAssistantMessage(curId);
+        if (!hasPartial && !abort.signal.aborted) params.onSendFailure?.();
+      } else if (receivedError && !hasPartial) {
+        params.onSendFailure?.();
       }
       if (isActiveConv(convId)) ctx.streaming.set(false);
       ctx.markConvRunning(convId, false);

@@ -112,6 +112,7 @@ function ZCodeCraftTestHarness() {
   const selectionRefs = signal<SelectionReferenceItem[]>([]);
   const lastSentPayload = signal<string>("none");
   const sessionScope = signal<string>("conv-a");
+  const liveTurnStreaming = signal(true);
 
   const expandStore = createBoundedExpandStateStore(200);
   const motionGate = createSeenMotionGate();
@@ -203,6 +204,13 @@ function ZCodeCraftTestHarness() {
         >
           <Text class="text-xs text-foreground">SwitchConv</Text>
         </Button>
+        <Button
+          testID="ctrl-finish-live-turn"
+          onPress={() => liveTurnStreaming.set(false)}
+          class="px-2 py-1 rounded-sm bg-tint-field"
+        >
+          <Text class="text-xs text-foreground">FinishLiveTurn</Text>
+        </Button>
         <Text testID="craft-sent-log" class="text-xs font-mono text-ink-secondary">
           {`sent:${lastSentPayload()}`}
         </Text>
@@ -228,6 +236,20 @@ function ZCodeCraftTestHarness() {
           sessionKey={sessionScope()}
           isLive={false}
           testIDPrefix="rollup"
+        />
+
+        <ToolGroupBlock
+          steps={TURN_STEPS}
+          reasoning={{
+            thinking: "Live turn reasoning that user manually expands.",
+            streaming: liveTurnStreaming(),
+            elapsedMs: 900,
+          }}
+          hasFinalProse={true}
+          expandStore={expandStore}
+          sessionKey={sessionScope()}
+          isLive={liveTurnStreaming()}
+          testIDPrefix="live-turn"
         />
 
         <ChatMessageRow
