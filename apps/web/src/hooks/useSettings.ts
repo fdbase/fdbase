@@ -1,9 +1,14 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useAppActions, useAppSession } from '../state/app-store';
-import type { LiveSettingsSection } from './settings/types';
+import {
+  normalizeSettingsSection,
+  type LiveSettingsSection,
+} from './settings/types';
 
 export {
   AUDIT_PAGE_SIZE,
+  LEGACY_SETTINGS_SECTION_ALIASES,
+  normalizeSettingsSection,
   type FetchedModelsState,
   type InviteMemberDialogState,
   type LiveSettingsSection,
@@ -38,27 +43,29 @@ export {
 export { useSettingsSecurity } from './settings/useSettingsSecurity';
 
 export interface UseSettingsOptions {
-  section?: LiveSettingsSection;
-  initialSection?: LiveSettingsSection;
+  section?: LiveSettingsSection | (string & {});
+  initialSection?: LiveSettingsSection | (string & {});
   onSectionChange?: (section: LiveSettingsSection) => void;
   onOpenWhatsNew?: () => void;
 }
 
 export function useSettings({
   section,
-  initialSection = 'spaces',
+  initialSection = 'general',
   onSectionChange,
   onOpenWhatsNew,
 }: UseSettingsOptions = {}) {
-  const { user, updateCheck } = useAppSession();
+  const { user, org, updateCheck } = useAppSession();
   const { refreshUpdates } = useAppActions();
-  const [internalSection, setInternalSection] =
-    useState<LiveSettingsSection>(initialSection);
+  const [internalSection, setInternalSection] = useState<LiveSettingsSection>(
+    () => normalizeSettingsSection(initialSection),
+  );
   const [whatsNewState, setWhatsNewState] = useState<'closed' | 'open'>(
     'closed',
   );
 
-  const activeSection = section ?? internalSection;
+  const activeSection =
+    section !== undefined ? normalizeSettingsSection(section) : internalSection;
   const isAdmin = useMemo(
     () => user?.role === 'owner' || user?.role === 'admin',
     [user?.role],
@@ -67,8 +74,9 @@ export function useSettings({
 
   const handleSelectSection = useCallback(
     (next: LiveSettingsSection) => {
-      setInternalSection(next);
-      onSectionChange?.(next);
+      const normalized = normalizeSettingsSection(next);
+      setInternalSection(normalized);
+      onSectionChange?.(normalized);
     },
     [onSectionChange],
   );
@@ -89,6 +97,8 @@ export function useSettings({
     activeSection,
     isAdmin,
     currentUserId,
+    user,
+    org,
     updateCheck,
     refreshUpdates,
     localSheetOpen: whatsNewState === 'open',

@@ -2,7 +2,6 @@ import type { UpdateJobStatus } from '../../api/types';
 import type { useSettingsGeneral } from '../../hooks/useSettings';
 import { guardFormImeEnter } from '../../lib/ime';
 import { Select } from '../../primitives';
-import type { ThemePreference } from '../../state/app-store';
 import { formatDateTime } from './settingsFormat';
 
 const UPDATE_JOB_LABELS: Record<UpdateJobStatus, string> = {
@@ -27,8 +26,6 @@ export function GeneralSystemPanel({
   general,
 }: GeneralSystemPanelProps) {
   const {
-    theme,
-    setTheme,
     settings,
     form,
     jobs,
@@ -44,35 +41,11 @@ export function GeneralSystemPanel({
 
   return (
     <>
-      {/* Local Theme Preference */}
-      <div className="settings-card">
-        <div className="settings-row">
-          <div className="settings-row-info">
-            <span className="settings-row-title">当前设备主题</span>
-          </div>
-          <div
-            className="settings-segmented"
-            role="group"
-            aria-label="当前设备主题"
-          >
-            {(['system', 'light', 'dark'] as ThemePreference[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={`settings-seg-btn${theme === mode ? ' is-active' : ''}`}
-                onClick={() => setTheme(mode)}
-              >
-                {mode === 'system' ? '系统' : mode === 'light' ? '浅色' : '深色'}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
       {/* System Settings Form */}
       <h3 className="settings-section-title">站点与更新通道配置</h3>
       <form
         className="settings-card"
+        data-settings-anchor="general-site"
         onSubmit={(e) => void handleSaveSettings(e)}
         onKeyDown={guardFormImeEnter}
       >
@@ -89,26 +62,6 @@ export function GeneralSystemPanel({
                 onChange={(e) => updateFormField('siteName', e.target.value)}
                 disabled={!isAdmin || isLoading}
                 placeholder="FDBase"
-              />
-            </div>
-            <div className="settings-field">
-              <label
-                className="settings-label"
-                htmlFor="settings-default-theme"
-              >
-                组织默认主题
-              </label>
-              <Select
-                id="settings-default-theme"
-                ariaLabel="组织默认主题"
-                value={form.defaultTheme}
-                onChange={(val) => updateFormField('defaultTheme', val)}
-                disabled={!isAdmin || isLoading}
-                options={[
-                  { value: 'system', label: '跟随系统' },
-                  { value: 'light', label: '浅色' },
-                  { value: 'dark', label: '深色' },
-                ]}
               />
             </div>
             <div className="settings-field">
@@ -131,7 +84,7 @@ export function GeneralSystemPanel({
                 ]}
               />
             </div>
-            <div className="settings-field">
+            <div className="settings-field is-full">
               <label
                 className="settings-label"
                 htmlFor="settings-manifest-url"
@@ -153,7 +106,7 @@ export function GeneralSystemPanel({
             <div className="settings-row-actions">
               <button
                 type="submit"
-                className="settings-action-btn is-primary"
+                className="settings-action-btn"
                 disabled={isSaving || isLoading || !settings}
               >
                 {isSaving ? '保存中…' : '保存系统配置'}
@@ -165,7 +118,7 @@ export function GeneralSystemPanel({
 
       {/* Version Status */}
       <h3 className="settings-section-title">运行版本与升级历史</h3>
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="general-version">
         <div className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-title">当前运行版本</span>

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ApprovalId,
   CalendarEventId,
@@ -146,7 +146,10 @@ function WorkspaceApp() {
     initialRouteMeeting ? 'meetings' : 'chat',
   );
   const [activeSettingsSection, setActiveSettingsSection] =
-    useState<LiveSettingsSection>('spaces');
+    useState<LiveSettingsSection>('general');
+  const lastWorkspaceSectionRef = useRef<NavSection>(
+    initialRouteMeeting ? 'meetings' : 'chat',
+  );
   const [selectedConversationId, setSelectedConversationId] =
     useState<ConversationId | null>(null);
   const [navHistory, setNavHistory] = useState<NavHistoryState>(() => ({
@@ -219,6 +222,12 @@ function WorkspaceApp() {
   const effectiveSection: NavSection = isSectionEnabled(activeSection)
     ? activeSection
     : fallbackSection;
+  const isSettingsMode =
+    effectiveSection === 'settings' || effectiveSection === 'approvals';
+
+  useEffect(() => {
+    if (!isSettingsMode) lastWorkspaceSectionRef.current = effectiveSection;
+  }, [effectiveSection, isSettingsMode]);
 
   const pushNavHistory = useCallback(
     (section: NavSection, conversationId: ConversationId | null) => {
@@ -303,7 +312,7 @@ function WorkspaceApp() {
         setActiveSettingsSection('approvals');
       } else if (target === 'settings') {
         setActiveSettingsSection((prev) =>
-          prev === 'approvals' ? 'spaces' : prev,
+          prev === 'approvals' ? 'general' : prev,
         );
       }
       setActiveSection(target);
@@ -339,60 +348,47 @@ function WorkspaceApp() {
     [effectiveSection, fallbackSection, isSectionEnabled, pushNavHistory],
   );
 
+  const handleBackToWorkspace = useCallback(() => {
+    const prev = lastWorkspaceSectionRef.current;
+    const resolved =
+      prev !== 'settings' && prev !== 'approvals' && isSectionEnabled(prev)
+        ? prev
+        : fallbackSection;
+    setActiveSection(resolved);
+    pushNavHistory(resolved, resolved === 'chat' ? selectedConversationId : null);
+  }, [fallbackSection, isSectionEnabled, pushNavHistory, selectedConversationId]);
+
   const canGoBack = navHistory.index > 0;
   const canGoForward = navHistory.index < navHistory.entries.length - 1;
 
-  const handleGoBack = useCallback(() => {
-    if (navHistory.index <= 0) return;
-    const nextIndex = navHistory.index - 1;
-    const target = navHistory.entries[nextIndex];
-    setNavHistory((prev) => ({
-      ...prev,
-      index: Math.max(0, prev.index - 1),
-    }));
-    if (target) {
+  const stepNavHistory = useCallback(
+    (delta: -1 | 1) => {
+      const nextIndex = navHistory.index + delta;
+      if (nextIndex < 0 || nextIndex >= navHistory.entries.length) return;
+      const target = navHistory.entries[nextIndex];
+      setNavHistory((prev) => ({
+        ...prev,
+        index: Math.max(0, Math.min(prev.entries.length - 1, prev.index + delta)),
+      }));
+      if (!target) return;
       const resolvedSec = isSectionEnabled(target.section)
         ? target.section
         : fallbackSection;
       if (resolvedSec === 'approvals') {
         setActiveSettingsSection('approvals');
       } else if (resolvedSec === 'settings') {
-        setActiveSettingsSection((prev) =>
-          prev === 'approvals' ? 'spaces' : prev,
-        );
+        setActiveSettingsSection((prev) => (prev === 'approvals' ? 'general' : prev));
       }
       setActiveSection(resolvedSec);
       if (resolvedSec === 'chat') {
         setSelectedConversationId(target.conversationId);
       }
-    }
-  }, [fallbackSection, isSectionEnabled, navHistory]);
+    },
+    [fallbackSection, isSectionEnabled, navHistory],
+  );
 
-  const handleGoForward = useCallback(() => {
-    if (navHistory.index >= navHistory.entries.length - 1) return;
-    const nextIndex = navHistory.index + 1;
-    const target = navHistory.entries[nextIndex];
-    setNavHistory((prev) => ({
-      ...prev,
-      index: Math.min(prev.entries.length - 1, prev.index + 1),
-    }));
-    if (target) {
-      const resolvedSec = isSectionEnabled(target.section)
-        ? target.section
-        : fallbackSection;
-      if (resolvedSec === 'approvals') {
-        setActiveSettingsSection('approvals');
-      } else if (resolvedSec === 'settings') {
-        setActiveSettingsSection((prev) =>
-          prev === 'approvals' ? 'spaces' : prev,
-        );
-      }
-      setActiveSection(resolvedSec);
-      if (resolvedSec === 'chat') {
-        setSelectedConversationId(target.conversationId);
-      }
-    }
-  }, [fallbackSection, isSectionEnabled, navHistory]);
+  const handleGoBack = useCallback(() => stepNavHistory(-1), [stepNavHistory]);
+  const handleGoForward = useCallback(() => stepNavHistory(1), [stepNavHistory]);
 
   const showRosterToggle =
     effectiveSection === 'chat' ||
@@ -727,6 +723,7 @@ function WorkspaceApp() {
       >
         <div className="app-shell">
           <SidePaneAppFrame
+            isSettingsMode={isSettingsMode}
             windowBarProps={{
               siteName,
               contextTitle,
@@ -745,28 +742,30 @@ function WorkspaceApp() {
               onToggleRoster: handleToggleRoster,
             }}
             navRail={
-              <NavRail
-                activeSection={effectiveSection}
-                onSelectSection={handleNavigateSection}
-                enabledPlugins={enabledPlugins}
-                chatDot={chatNavDot}
-                updateCheck={updateCheck}
-                versionLabel={versionLabel}
-                resolvedTheme={resolvedTheme}
-                onToggleTheme={toggleTheme}
-                onOpenMemoryInspector={() =>
-                  setOverlay((prev) =>
-                    prev.kind === 'memory_inspector'
-                      ? { kind: 'none' }
-                      : { kind: 'memory_inspector' },
-                  )
-                }
-                onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
-                onCheckUpdates={handleCheckUpdatesFromMenu}
-                user={user}
-                org={org}
-                onSignOut={() => void signOut()}
-              />
+              !isSettingsMode ? (
+                <NavRail
+                  activeSection={effectiveSection}
+                  onSelectSection={handleNavigateSection}
+                  enabledPlugins={enabledPlugins}
+                  chatDot={chatNavDot}
+                  updateCheck={updateCheck}
+                  versionLabel={versionLabel}
+                  resolvedTheme={resolvedTheme}
+                  onToggleTheme={toggleTheme}
+                  onOpenMemoryInspector={() =>
+                    setOverlay((prev) =>
+                      prev.kind === 'memory_inspector'
+                        ? { kind: 'none' }
+                        : { kind: 'memory_inspector' },
+                    )
+                  }
+                  onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
+                  onCheckUpdates={handleCheckUpdatesFromMenu}
+                  user={user}
+                  org={org}
+                  onSignOut={() => void signOut()}
+                />
+              ) : null
             }
             mainStage={
               <SplitCard
@@ -932,6 +931,7 @@ function WorkspaceApp() {
                           : activeSettingsSection
                       }
                       onSectionChange={handleSelectSettingsSection}
+                      onBackToWorkspace={handleBackToWorkspace}
                       selectedApprovalId={selectedApprovalId}
                       onSelectApproval={setSelectedApprovalId}
                       onJumpToConversation={(convId) => {

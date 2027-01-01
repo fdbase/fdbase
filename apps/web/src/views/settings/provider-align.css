@@ -271,7 +271,7 @@
 .provider-disclosure-card {
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-l);
+  border-radius: var(--radius-m);
   background-color: var(--group);
   overflow: hidden;
 }

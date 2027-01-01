@@ -5,6 +5,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { ProviderEditorDialog } from './ProviderEditorDialog';
 import { ProviderRoleRoutingSection } from './ProviderRoleRoutingSection';
 import { ProvidersUsageCard } from './ProvidersUsageCard';
+import { SettingsPageHeader } from './SettingsPageHeader';
 import {
   PROVIDER_KIND_LABELS,
   formatProviderTestErrorCode,
@@ -48,9 +49,10 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
   return (
     <>
       <div className="live-settings-header">
-        <div>
-          <h2 className="settings-heading">模型网关与用量</h2>
-        </div>
+        <SettingsPageHeader
+          title="模型与供应商"
+          description="接入与管理大语言模型供应商、默认角色路由与近期用量。"
+        />
         <div className="live-settings-header-actions">
           <button
             type="button"
@@ -97,7 +99,7 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
 
       {/* Providers List */}
       <h3 className="settings-section-title">已配置供应商</h3>
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="providers-list">
         {isLoading && providers.length === 0 ? (
           <div className="settings-empty-state">正在加载模型供应商…</div>
         ) : providers.length === 0 ? (

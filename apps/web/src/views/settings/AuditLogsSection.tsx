@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import { AUDIT_PAGE_SIZE, useSettingsAudit } from '../../hooks/useSettings';
+import { SettingsPageHeader } from './SettingsPageHeader';
 import { formatDateTime, formatJsonDetail } from './settingsFormat';
 
 export function AuditLogsSection() {
@@ -23,11 +24,10 @@ export function AuditLogsSection() {
 
   return (
     <>
-      <div className="live-settings-header">
-        <div>
-          <h2 className="settings-heading">审计日志</h2>
-        </div>
-        <div className="live-settings-header-actions">
+      <SettingsPageHeader
+        title="审计日志"
+        description="按时间倒序查看组织管理员与关键操作的审计追踪记录。"
+        actions={
           <button
             type="button"
             className="settings-action-btn"
@@ -37,8 +37,8 @@ export function AuditLogsSection() {
             <RefreshCw size={13} strokeWidth={1.75} />
             刷新
           </button>
-        </div>
-      </div>
+        }
+      />
 
       {error ? (
         <div className="settings-notice is-error" role="alert">
@@ -46,7 +46,7 @@ export function AuditLogsSection() {
         </div>
       ) : null}
 
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="audit-logs">
         {isLoading && logs.length === 0 ? (
           <div className="settings-empty-state">正在加载审计日志…</div>
         ) : logs.length === 0 ? (

@@ -2,6 +2,7 @@ import { RefreshCw } from 'lucide-react';
 import { ParentChildPluginCards } from '../../components/plugins/ParentChildPluginCards';
 import { useSettingsPlugins } from '../../hooks/useSettings';
 import { Select } from '../../primitives';
+import { SettingsPageHeader } from './SettingsPageHeader';
 
 export function CorePluginsSection({
   isAdmin,
@@ -31,9 +32,10 @@ export function CorePluginsSection({
   return (
     <>
       <div className="live-settings-header">
-        <div>
-          <h2 className="settings-heading">核心插件</h2>
-        </div>
+        <SettingsPageHeader
+          title="插件"
+          description="按空间或组织粒度启停核心功能插件，关闭时不删除业务数据。"
+        />
         <div className="live-settings-header-actions">
           {isAdmin ? (
             <div
@@ -99,15 +101,17 @@ export function CorePluginsSection({
         </div>
       ) : null}
 
-      <ParentChildPluginCards
-        groups={pluginGroups}
-        scope={effectiveScope}
-        canEdit={canEdit}
-        updatingPluginId={updatingPluginId}
-        loading={isRefreshing}
-        onToggle={(plugin) => void handleToggle(plugin)}
-        onResetOverride={(plugin) => void handleResetOverride(plugin)}
-      />
+      <div data-settings-anchor="plugins-list">
+        <ParentChildPluginCards
+          groups={pluginGroups}
+          scope={effectiveScope}
+          canEdit={canEdit}
+          updatingPluginId={updatingPluginId}
+          loading={isRefreshing}
+          onToggle={(plugin) => void handleToggle(plugin)}
+          onResetOverride={(plugin) => void handleResetOverride(plugin)}
+        />
+      </div>
 
       <p className="settings-plugin-footnote">
         关闭父插件时，旗下子插件级联静默并保留原始开关状态；重新开启父插件后原样恢复，业务数据零丢失。

@@ -3,6 +3,7 @@ import { useSettingsSpaces } from '../../hooks/useSettings';
 import { guardFormImeEnter } from '../../lib/ime';
 import { Dialog } from '../../primitives';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SettingsPageHeader } from './SettingsPageHeader';
 import { SpaceMembersDialog } from './SpaceMembersDialog';
 
 export function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
@@ -40,9 +41,10 @@ export function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
   return (
     <>
       <div className="live-settings-header">
-        <div>
-          <h2 className="settings-heading">空间管理</h2>
-        </div>
+        <SettingsPageHeader
+          title="空间"
+          description="管理工作区空间、默认空间标识与成员访问权限。"
+        />
         <div className="live-settings-header-actions">
           <button
             type="button"
@@ -84,7 +86,7 @@ export function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
         </div>
       ) : null}
 
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="spaces-list">
         {isLoading && spaces.length === 0 ? (
           <div className="settings-empty-state">正在加载空间列表…</div>
         ) : spaces.length === 0 ? (

@@ -5,6 +5,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { CreateApiTokenDialog, CreateOidcDialog } from './SecurityFormDialogs';
 import { CreateShareDialog } from './CreateShareDialog';
 import { SecretRevealBanners } from './SecretRevealBanners';
+import { SettingsPageHeader } from './SettingsPageHeader';
 import { formatDateTime, formatNumber } from './settingsFormat';
 
 const SHARE_KIND_LABELS: Record<ShareLinkSummary['resource_kind'], string> = {
@@ -54,11 +55,10 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <>
-      <div className="live-settings-header">
-        <div>
-          <h2 className="settings-heading">安全与令牌</h2>
-        </div>
-        <div className="live-settings-header-actions">
+      <SettingsPageHeader
+        title="安全与令牌"
+        description="管理活跃登录会话、Scoped API 令牌、外部分享链与企业 OIDC SSO。"
+        actions={
           <button
             type="button"
             className="settings-action-btn"
@@ -68,8 +68,8 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
             <RefreshCw size={13} strokeWidth={1.75} />
             刷新
           </button>
-        </div>
-      </div>
+        }
+      />
 
       {actionState.status === 'error' ? (
         <div className="settings-notice is-error" role="alert">
@@ -96,7 +96,7 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
       <div className="settings-sub-header">
         <h3 className="settings-section-title">活跃会话</h3>
       </div>
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="security-sessions">
         {isRefreshing && sessions.length === 0 ? (
           <div className="settings-empty-state">正在加载活跃会话…</div>
         ) : sessions.length === 0 ? (
@@ -148,7 +148,7 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
           新建令牌
         </button>
       </div>
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="security-tokens">
         {isRefreshing && tokens.length === 0 ? (
           <div className="settings-empty-state">正在加载 API 令牌…</div>
         ) : tokens.length === 0 ? (
@@ -218,7 +218,7 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
         <h3 className="settings-section-title">外部只读分享链</h3>
         <button
           type="button"
-          className="settings-action-btn is-primary"
+          className="settings-action-btn"
           disabled={isBusy || spaces.length === 0}
           onClick={openCreateShareDialog}
         >
@@ -226,7 +226,7 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
           新建分享链接
         </button>
       </div>
-      <div className="settings-card">
+      <div className="settings-card" data-settings-anchor="security-shares">
         {isRefreshing && shares.length === 0 ? (
           <div className="settings-empty-state">正在加载外部只读分享链…</div>
         ) : shares.length === 0 ? (
@@ -294,7 +294,7 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
               添加 OIDC
             </button>
           </div>
-          <div className="settings-card">
+          <div className="settings-card" data-settings-anchor="security-oidc">
             {isRefreshing && oidcProviders.length === 0 ? (
               <div className="settings-empty-state">正在加载 OIDC 配置…</div>
             ) : oidcProviders.length === 0 ? (

@@ -8,6 +8,7 @@ export interface SidePaneAppFrameProps {
     WindowBarProps,
     'sidePaneOpen' | 'onToggleSidePane' | 'sidePaneDisabled'
   >;
+  readonly isSettingsMode?: boolean;
   readonly navRail: ReactNode;
   readonly mainStage: ReactNode;
 }
@@ -19,12 +20,14 @@ export interface SidePaneAppFrameProps {
  */
 export function SidePaneAppFrame({
   windowBarProps,
+  isSettingsMode = false,
   navRail,
   mainStage,
 }: SidePaneAppFrameProps) {
   const { state, suspended, isRenderedOpen, toggleSidePane } = useSidePane();
 
   useEffect(() => {
+    if (isSettingsMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
@@ -37,25 +40,27 @@ export function SidePaneAppFrame({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toggleSidePane]);
+  }, [isSettingsMode, toggleSidePane]);
 
   return (
     <>
       <WindowBar
         {...windowBarProps}
-        sidePaneOpen={isRenderedOpen}
-        sidePaneDisabled={suspended}
+        sidePaneOpen={isSettingsMode ? false : isRenderedOpen}
+        sidePaneDisabled={isSettingsMode || suspended}
         onToggleSidePane={toggleSidePane}
       />
-      <div className="app-body">
+      <div className={`app-body${isSettingsMode ? ' is-settings-mode' : ''}`}>
         {navRail}
         <div
           className={`app-workspace-panels${
-            isRenderedOpen && state.fullscreen ? ' is-sidepane-fullscreen' : ''
+            !isSettingsMode && isRenderedOpen && state.fullscreen
+              ? ' is-sidepane-fullscreen'
+              : ''
           }`}
         >
           {mainStage}
-          <SidePaneHost />
+          {!isSettingsMode ? <SidePaneHost /> : null}
         </div>
       </div>
     </>

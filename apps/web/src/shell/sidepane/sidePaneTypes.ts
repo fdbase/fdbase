@@ -125,6 +125,7 @@ export const SIDE_PANE_MAX_CLOSED = 20;
 
 export const SIDE_PANE_SUSPENDED_SECTIONS: ReadonlySet<NavSection> = new Set([
   'settings',
+  'approvals',
   'extensions',
 ]);
 
