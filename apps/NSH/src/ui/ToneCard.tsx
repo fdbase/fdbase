@@ -17,7 +17,7 @@ export function ToneCard(props: ToneCardProps): JSX.Element {
   return (
     <View
       style={G2}
-      class={`rounded-[16px] p-4 gap-3 ${props.elevated ? "bg-panel border border-outline shadow-tone-s" : "bg-surface"} ${props.class ?? ""}`}
+      class={`rounded-xl p-4 gap-3 ${props.elevated ? "bg-panel border border-outline shadow-tone-s" : "bg-surface"} ${props.class ?? ""}`}
     >
       <If when={Boolean(props.title || props.actions)}>
         <View class="flex-row items-center justify-between gap-3">
