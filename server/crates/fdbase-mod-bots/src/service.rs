@@ -11,34 +11,30 @@ use std::time::Duration;
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::bots::{
     BotMessageAttachmentDto, BotPluginAccessDecision, BotPluginBindingDto, BotSummary,
-    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, CreateBotRequest,
-    CreateBotTeamTaskRequest, CreateBotThreadRequest, LocalHarnessBinding,
-    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
-    UpdateBotRequest, UpdateBotTeamTaskRequest,
+    BotThreadMessageDto, BotThreadSummary, CreateBotRequest, CreateBotThreadRequest,
+    LocalHarnessBinding, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
+    SetBotPluginBindingsRequest, UpdateBotRequest,
 };
+use fdbase_proto::sync::LockExt;
 use fdbase_proto::{AppError, OrgId, Principal, SpaceId, UserId};
-use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use serde_json::Value;
+use std::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::domain::{
     DEFAULT_BOT_REPLY_TIMEOUT_SECS, GroupRoutingMode, LOCAL_HARNESS_BINDING_PLUGIN_ID,
     MAX_BINDINGS_PER_BOT, MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
-    MAX_RESULT_CHARS, MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS, evaluate_bot_plugin_access,
-    find_last_speaker_bot_id, find_pending_approval_bot_id, plan_group_routing,
-    sanitize_capabilities, synthesize_bot_reply, synthesize_summary, validate_bot_slug,
-    validate_harness_engine, validate_local_harness_binding, validate_non_empty_text,
-    validate_optional_text, validate_plugin_driver, validate_required_role,
-    validate_team_task_transition,
+    MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS, evaluate_bot_plugin_access, find_last_speaker_bot_id,
+    find_pending_approval_bot_id, plan_group_routing, sanitize_capabilities, synthesize_bot_reply,
+    synthesize_summary, validate_bot_slug, validate_harness_engine, validate_local_harness_binding,
+    validate_non_empty_text, validate_optional_text, validate_plugin_driver,
+    validate_required_role,
 };
-use crate::repo::{
-    BindingSpec, BotsRepo, InsertBotParams, InsertMessageParams, InsertTeamTaskParams,
-    UpdateBotParams,
-};
+use crate::repo::{BindingSpec, BotsRepo, InsertBotParams, InsertMessageParams, UpdateBotParams};
 pub use crate::service_dispatch::execute_group_turn_dispatch;
 
-const MAX_RECENT_HISTORY_MESSAGES: usize = 20;
+pub(crate) const MAX_RECENT_HISTORY_MESSAGES: usize = 20;
 
 /// Boxed pinned future returned by [`BotReplyExecutor`] methods (avoids `async-trait`).
 pub type BotReplyFuture<'a> = Pin<Box<dyn Future<Output = Result<String, AppError>> + Send + 'a>>;
@@ -118,13 +114,39 @@ impl BotReplyExecutor for SyntheticBotReplyExecutor {
     }
 }
 
+/// Active per-thread cancellation entry keyed by thread ID.
+#[derive(Debug, Clone)]
+struct ActiveThreadRun {
+    run_id: Uuid,
+    cancel_token: CancellationToken,
+}
+
+/// RAII guard that unregisters a thread's active cancellation token on completion or drop.
+struct ActiveThreadRunGuard {
+    active_runs: Arc<Mutex<HashMap<Uuid, ActiveThreadRun>>>,
+    thread_id: Uuid,
+    run_id: Uuid,
+}
+
+impl Drop for ActiveThreadRunGuard {
+    fn drop(&mut self) {
+        let mut guard = self.active_runs.locked();
+        if guard
+            .get(&self.thread_id)
+            .is_some_and(|entry| entry.run_id == self.run_id)
+        {
+            guard.remove(&self.thread_id);
+        }
+    }
+}
+
 /// Production PG17 service for `core.bots`.
 #[derive(Clone)]
 pub struct BotsService {
     repo: BotsRepo,
     executor: Arc<dyn BotReplyExecutor>,
     bot_reply_timeout: Duration,
-    active_runs: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
+    active_runs: Arc<Mutex<HashMap<Uuid, ActiveThreadRun>>>,
 }
 
 impl std::fmt::Debug for BotsService {
@@ -536,83 +558,27 @@ impl BotsService {
             .await
     }
 
-    /// Appends a single message to an existing thread and atomically bumps `bot_threads.rev`.
-    #[allow(clippy::too_many_arguments)]
-    // reason: typed parameters for cross-module thread appends (approvals, team task callbacks)
-    pub async fn append_thread_message(
-        &self,
-        org_id: OrgId,
-        space_id: SpaceId,
-        thread_id: Uuid,
-        sender_type: &'static str,
-        sender_user_id: Option<UserId>,
-        sender_bot_id: Option<Uuid>,
-        content: String,
-        is_summary: bool,
-    ) -> Result<(BotThreadMessageDto, i64), AppError> {
-        let normalized = validate_non_empty_text(&content, "content", MAX_MESSAGE_CHARS)?;
-        let (mut inserted, rev) = self
-            .repo
-            .append_messages(
-                org_id,
-                space_id,
-                thread_id,
-                vec![InsertMessageParams {
-                    org_id,
-                    thread_id,
-                    sender_type,
-                    sender_user_id,
-                    sender_bot_id,
-                    content: normalized,
-                    mentioned_bot_slugs: Vec::new(),
-                    is_summary,
-                }],
-            )
-            .await?;
-        let msg = inserted.pop().ok_or_else(|| {
-            AppError::Internal("append_messages returned empty batch unexpectedly".into())
-        })?;
-        Ok((msg, rev))
-    }
-
-    /// Appends a system/callback status message to a thread and bumps monotonic `rev`.
-    pub async fn append_bot_system_message(
-        &self,
-        org_id: OrgId,
-        space_id: SpaceId,
-        thread_id: Uuid,
-        sender_bot_id: Option<Uuid>,
-        content: String,
-    ) -> Result<(BotThreadMessageDto, i64), AppError> {
-        let sender_type = if sender_bot_id.is_some() {
-            "bot"
-        } else {
-            "system"
-        };
-        self.append_thread_message(
-            org_id,
-            space_id,
-            thread_id,
-            sender_type,
-            None,
-            sender_bot_id,
-            content,
-            false,
-        )
-        .await
-    }
-
     /// Cancels any active bot execution run for `thread_id`. Returns `true` if a run was active.
     pub async fn cancel_thread_run(&self, thread_id: Uuid) -> bool {
-        let token = {
-            let mut guard = self.active_runs.lock().await;
-            guard.remove(&thread_id)
-        };
-        if let Some(tok) = token {
-            tok.cancel();
+        let removed = self.active_runs.locked().remove(&thread_id);
+        if let Some(entry) = removed {
+            entry.cancel_token.cancel();
             true
         } else {
             false
+        }
+    }
+
+    /// Cancels all active bot execution runs across all threads (invoked during graceful shutdown).
+    pub async fn cancel_all_runs(&self) {
+        let entries: Vec<ActiveThreadRun> = self
+            .active_runs
+            .locked()
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        for entry in entries {
+            entry.cancel_token.cancel();
         }
     }
 
@@ -714,15 +680,51 @@ impl BotsService {
             plugins_by_bot.insert(bot.id, allowed_plugins);
         }
 
+        // Persist the user message FIRST before dispatching bots so refreshing mid-stream
+        // or cancelling execution never loses the user's message.
+        let (mut user_inserted, user_rev) = self
+            .repo
+            .append_messages(
+                principal.org_id,
+                space_id,
+                thread_id,
+                vec![InsertMessageParams {
+                    org_id: principal.org_id,
+                    thread_id,
+                    sender_type: "user",
+                    sender_user_id: Some(principal.user_id),
+                    sender_bot_id: None,
+                    content: content.clone(),
+                    mentioned_bot_slugs: plan.mentioned_slugs.clone(),
+                    is_summary: false,
+                }],
+            )
+            .await?;
+        let user_message = user_inserted.pop().ok_or_else(|| {
+            AppError::Internal("append_messages returned empty batch for user message".into())
+        })?;
+
+        let run_id = Uuid::new_v4();
         let cancel_token = CancellationToken::new();
         {
-            let mut guard = self.active_runs.lock().await;
-            if let Some(prev) = guard.insert(thread_id, cancel_token.clone()) {
-                prev.cancel();
+            let mut guard = self.active_runs.locked();
+            if let Some(prev) = guard.insert(
+                thread_id,
+                ActiveThreadRun {
+                    run_id,
+                    cancel_token: cancel_token.clone(),
+                },
+            ) {
+                prev.cancel_token.cancel();
             }
         }
+        let _run_guard = ActiveThreadRunGuard {
+            active_runs: Arc::clone(&self.active_runs),
+            thread_id,
+            run_id,
+        };
 
-        let dispatch_res = execute_group_turn_dispatch(
+        let dispatch = execute_group_turn_dispatch(
             Arc::clone(&self.executor),
             &plan,
             principal.org_id,
@@ -736,35 +738,12 @@ impl BotsService {
             Some(principal.user_id),
             model_override,
             attachments,
-            cancel_token.clone(),
+            cancel_token,
             self.bot_reply_timeout,
         )
-        .await;
-
-        {
-            let mut guard = self.active_runs.lock().await;
-            if guard
-                .get(&thread_id)
-                .is_some_and(|tok| tok.is_cancelled() == cancel_token.is_cancelled())
-            {
-                guard.remove(&thread_id);
-            }
-        }
-
-        let dispatch = dispatch_res?;
+        .await?;
 
         // Bot replies are NEVER re-scanned for `@slug` mentions (zero secondary fanout).
-        let mut batch = Vec::with_capacity(1 + dispatch.parallel_replies.len() + 1);
-        batch.push(InsertMessageParams {
-            org_id: principal.org_id,
-            thread_id,
-            sender_type: "user",
-            sender_user_id: Some(principal.user_id),
-            sender_bot_id: None,
-            content,
-            mentioned_bot_slugs: plan.mentioned_slugs,
-            is_summary: false,
-        });
         let bot_msg = |bot_id, text, is_summary| InsertMessageParams {
             org_id: principal.org_id,
             thread_id,
@@ -775,132 +754,41 @@ impl BotsService {
             mentioned_bot_slugs: Vec::new(),
             is_summary,
         };
+        let mut bot_batch = Vec::with_capacity(dispatch.parallel_replies.len() + 1);
         for (bot, reply_text) in dispatch.parallel_replies {
-            batch.push(bot_msg(bot.id, reply_text, false));
+            bot_batch.push(bot_msg(bot.id, reply_text, false));
         }
         let has_summary = dispatch.summary_reply.is_some();
         if let Some((summarizer, summary_text)) = dispatch.summary_reply {
-            batch.push(bot_msg(summarizer.id, summary_text, true));
+            bot_batch.push(bot_msg(summarizer.id, summary_text, true));
         }
 
-        let (mut inserted, final_rev) = self
+        if bot_batch.is_empty() {
+            return Ok(PostBotThreadMessageResponse {
+                user_message,
+                dispatched_bot_replies: Vec::new(),
+                summary_message: None,
+                rev: user_rev,
+            });
+        }
+
+        let (mut inserted_bots, final_rev) = self
             .repo
-            .append_messages(principal.org_id, space_id, thread_id, batch)
+            .append_messages(principal.org_id, space_id, thread_id, bot_batch)
             .await?;
 
-        let summary_message = if has_summary { inserted.pop() } else { None };
-        if inserted.is_empty() {
-            return Err(AppError::Internal(
-                "append_messages returned empty batch unexpectedly".into(),
-            ));
-        }
-        let user_message = inserted.remove(0);
-        let dispatched_bot_replies = inserted;
+        let summary_message = if has_summary {
+            inserted_bots.pop()
+        } else {
+            None
+        };
 
         Ok(PostBotThreadMessageResponse {
             user_message,
-            dispatched_bot_replies,
+            dispatched_bot_replies: inserted_bots,
             summary_message,
             rev: final_rev,
         })
-    }
-
-    // ---- Built-in `team` MCP Tasks ----
-
-    pub async fn list_team_tasks(
-        &self,
-        principal: &Principal,
-        space_id: SpaceId,
-        status: Option<&str>,
-        to_bot_id: Option<Uuid>,
-        thread_id: Option<Uuid>,
-    ) -> Result<Vec<BotTeamTaskDto>, AppError> {
-        let normalized_status = match status {
-            Some(s) if !s.trim().is_empty() => Some(validate_team_task_transition(s, s)?),
-            _ => None,
-        };
-        self.repo
-            .list_team_tasks(
-                principal.org_id,
-                space_id,
-                normalized_status.as_deref(),
-                to_bot_id,
-                thread_id,
-            )
-            .await
-    }
-
-    pub async fn create_team_task(
-        &self,
-        principal: &Principal,
-        space_id: SpaceId,
-        req: CreateBotTeamTaskRequest,
-    ) -> Result<BotTeamTaskDto, AppError> {
-        let title = validate_non_empty_text(&req.title, "title", MAX_TITLE_CHARS)?;
-        let _ = self
-            .repo
-            .get_bot(principal.org_id, space_id, req.to_bot_id)
-            .await?;
-        if let Some(from_id) = req.from_bot_id {
-            let _ = self
-                .repo
-                .get_bot(principal.org_id, space_id, from_id)
-                .await?;
-        }
-        if let Some(tid) = req.thread_id {
-            let _ = self
-                .repo
-                .get_thread(principal.org_id, space_id, tid)
-                .await?;
-        }
-        let payload = req.payload.unwrap_or_else(|| json!({}));
-        if !payload.is_object() {
-            return Err(AppError::BadRequest(
-                "team task payload must be a JSON object".into(),
-            ));
-        }
-        self.repo
-            .insert_team_task(InsertTeamTaskParams {
-                org_id: principal.org_id,
-                space_id,
-                thread_id: req.thread_id,
-                from_bot_id: req.from_bot_id,
-                to_bot_id: req.to_bot_id,
-                title,
-                payload,
-                created_by: principal.user_id,
-            })
-            .await
-    }
-
-    pub async fn update_team_task(
-        &self,
-        principal: &Principal,
-        space_id: SpaceId,
-        task_id: Uuid,
-        req: UpdateBotTeamTaskRequest,
-    ) -> Result<BotTeamTaskDto, AppError> {
-        let existing = self
-            .repo
-            .get_team_task(principal.org_id, space_id, task_id)
-            .await?;
-        let next_status = match req.status {
-            Some(ref target) => validate_team_task_transition(&existing.status, target)?,
-            None => existing.status,
-        };
-        let next_result = match req.result_text {
-            Some(v) => validate_optional_text(Some(v), "result_text", MAX_RESULT_CHARS)?,
-            None => existing.result_text,
-        };
-        self.repo
-            .update_team_task(
-                principal.org_id,
-                space_id,
-                task_id,
-                &next_status,
-                next_result.as_deref(),
-            )
-            .await
     }
 }
 
@@ -1192,5 +1080,184 @@ mod tests {
         let calls = exec.reply_calls.locked().clone();
         assert_eq!(calls.len(), 2);
         assert!(calls[0].1.contains("NEVER output `(pass)`"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_cancellation_aborts_in_flight_bots_and_skips_summary() {
+        let a = sample_bot("alpha", "Alpha", "");
+        let b = sample_bot("beta", "Beta", "");
+        let bots = vec![a.clone(), b.clone()];
+        let plan = plan_group_routing("@alpha @beta slow task", &bots, None, None, None);
+
+        let mut replies = HashMap::new();
+        replies.insert(
+            "alpha".to_string(),
+            (Duration::from_secs(5), "Slow alpha".to_string()),
+        );
+        let exec = Arc::new(ScriptedGroupExecutor {
+            replies,
+            summary_reply: "Should not run".to_string(),
+            reply_calls: std::sync::Mutex::new(Vec::new()),
+            summary_calls: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let cancel_token = CancellationToken::new();
+        let cancel_trigger = cancel_token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel_trigger.cancel();
+        });
+
+        let started = std::time::Instant::now();
+        let res = execute_group_turn_dispatch(
+            Arc::clone(&exec) as Arc<dyn BotReplyExecutor>,
+            &plan,
+            a.org_id,
+            a.space_id,
+            Uuid::new_v4(),
+            "@alpha @beta slow task",
+            &[],
+            &HashMap::new(),
+            None,
+            None,
+            Some(UserId::new()),
+            Some("gpt-4.1".to_string()),
+            Vec::new(),
+            cancel_token,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(res.is_ok());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cancellation must abort promptly instead of waiting 5s"
+        );
+        if let Ok(out) = res {
+            assert!(out.cancelled);
+            assert!(out.summary_reply.is_none());
+            assert!(exec.summary_calls.locked().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_forwards_acting_user_model_override_and_attachments() {
+        struct CapturingExecutor {
+            captured: std::sync::Mutex<Option<BotReplyContext>>,
+        }
+
+        impl BotReplyExecutor for CapturingExecutor {
+            fn generate_bot_reply<'a>(&'a self, ctx: BotReplyContext) -> BotReplyFuture<'a> {
+                *self.captured.locked() = Some(ctx);
+                Box::pin(async move { Ok("captured".to_string()) })
+            }
+
+            fn generate_summary<'a>(&'a self, _ctx: BotSummaryContext) -> BotReplyFuture<'a> {
+                Box::pin(async move { Ok(String::new()) })
+            }
+        }
+
+        let bot = sample_bot("alpha", "Alpha", "");
+        let plan = plan_group_routing(
+            "@alpha inspect file",
+            std::slice::from_ref(&bot),
+            None,
+            None,
+            None,
+        );
+        let exec = Arc::new(CapturingExecutor {
+            captured: std::sync::Mutex::new(None),
+        });
+        let acting_user = UserId::new();
+        let attachments = vec![BotMessageAttachmentDto {
+            name: "design.md".to_string(),
+            mime_type: "text/markdown".to_string(),
+            size_bytes: 256,
+            excerpt: Some("# Design".to_string()),
+            blob_id: Some("blob-123".to_string()),
+        }];
+
+        let res = execute_group_turn_dispatch(
+            Arc::clone(&exec) as Arc<dyn BotReplyExecutor>,
+            &plan,
+            bot.org_id,
+            bot.space_id,
+            Uuid::new_v4(),
+            "@alpha inspect file",
+            &[],
+            &HashMap::new(),
+            Some("high".to_string()),
+            None,
+            Some(acting_user),
+            Some("claude-sonnet-4".to_string()),
+            attachments.clone(),
+            CancellationToken::new(),
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(res.is_ok());
+
+        let captured = exec.captured.locked().clone();
+        assert!(captured.is_some());
+        if let Some(ctx) = captured {
+            assert_eq!(ctx.acting_user_id, Some(acting_user));
+            assert_eq!(ctx.model_override.as_deref(), Some("claude-sonnet-4"));
+            assert_eq!(ctx.attachments, attachments);
+            assert_eq!(ctx.reasoning_effort.as_deref(), Some("high"));
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_cancellation_unmentioned_fallback_stops_without_cascading() {
+        let a = sample_bot("alpha", "Alpha", "");
+        let b = sample_bot("beta", "Beta", "");
+        let bots = vec![a.clone(), b.clone()];
+        let plan = plan_group_routing("帮我查一下日志", &bots, None, None, None);
+
+        let mut replies = HashMap::new();
+        replies.insert(
+            "alpha".to_string(),
+            (Duration::from_secs(5), "Too slow".to_string()),
+        );
+        let exec = Arc::new(ScriptedGroupExecutor {
+            replies,
+            summary_reply: String::new(),
+            reply_calls: std::sync::Mutex::new(Vec::new()),
+            summary_calls: std::sync::Mutex::new(Vec::new()),
+        });
+
+        let cancel_token = CancellationToken::new();
+        let trigger = cancel_token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            trigger.cancel();
+        });
+
+        let res = execute_group_turn_dispatch(
+            Arc::clone(&exec) as Arc<dyn BotReplyExecutor>,
+            &plan,
+            a.org_id,
+            a.space_id,
+            Uuid::new_v4(),
+            "帮我查一下日志",
+            &[],
+            &HashMap::new(),
+            None,
+            None,
+            None,
+            None,
+            Vec::new(),
+            cancel_token,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(res.is_ok());
+        if let Ok(out) = res {
+            assert!(out.cancelled);
+            assert!(out.parallel_replies.is_empty());
+            assert!(!out.all_passed);
+            let calls = exec.reply_calls.locked().clone();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "alpha");
+        }
     }
 }

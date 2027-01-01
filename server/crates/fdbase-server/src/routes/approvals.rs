@@ -1,5 +1,8 @@
 //! Human-in-the-loop (HITL) approval workflow and Stored Actions routes.
 
+#[path = "approvals_bots.rs"]
+mod approvals_bots;
+
 use std::time::Duration;
 
 use axum::Json;
@@ -17,8 +20,10 @@ use fdbase_proto::{
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
+use uuid::Uuid;
 
 use crate::auth::AuthPrincipal;
+use crate::bot_tools::TOOL_NODE_RUN_TASK;
 use crate::error::ApiResult;
 use crate::state::AppState;
 
@@ -208,11 +213,21 @@ pub async fn decide_approval(
         None
     };
 
+    let prepared_bot_table_create = if is_approve && existing.action_kind == "bot.tables_create_row"
+    {
+        Some(approvals_bots::prepare_bot_table_create(services, &principal, &existing).await?)
+    } else {
+        None
+    };
+
     let approval = services
         .core
         .approvals
         .decide_approval(&principal, id, req)
         .await?;
+
+    let (bot_thread_id, bot_sender_id) =
+        extract_bot_approval_thread_context(&approval.payload_json);
 
     let resume_conversation_id = approval.conversation_id.or_else(|| {
         approval
@@ -229,77 +244,155 @@ pub async fn decide_approval(
             .unwrap_or(false);
 
     if approval.status == ApprovalStatus::Approved
+        && let Some(prepared) = prepared_bot_table_create
+    {
+        approvals_bots::execute_bot_table_create_approval(
+            services,
+            &principal,
+            &approval,
+            prepared,
+            bot_thread_id,
+            bot_sender_id,
+        )
+        .await;
+    } else if approval.status == ApprovalStatus::Approved
         && let Some((tool_name, arguments, ceiling)) = prepared_tool
     {
-        let timeout = Duration::from_secs(LOCAL_TOOL_TIMEOUT_SECS);
-        let output = match tokio::time::timeout(
-            timeout,
-            services.tools.execute_with_ceiling(
-                &tool_name,
+        if tool_name == TOOL_NODE_RUN_TASK
+            && let Some(thread_id) = bot_thread_id
+        {
+            approvals_bots::spawn_bot_node_run_task_approval(
+                &state,
+                services,
                 &principal,
-                approval.space_id,
+                &approval,
+                tool_name,
                 arguments,
                 ceiling,
-                true,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(out)) => out,
-            Ok(Err(err @ AppError::Forbidden(_))) => return Err(err.into()),
-            Ok(Err(err)) => {
-                tracing::warn!(
-                    approval_id = %approval.id,
-                    tool_name = %tool_name,
-                    error = %err,
-                    "approved tool execution failed with runtime/parameter error; wrapping as failed ToolExecutionOutput for chat resumption"
-                );
-                ToolExecutionOutput {
-                    tool_name: tool_name.clone(),
-                    ok: false,
-                    summary: format!("工具 `{tool_name}` 执行失败：{err}"),
-                    result_json: serde_json::json!({ "error": err.to_string() }),
-                }
-            }
-            Err(_) => {
-                tracing::warn!(
-                    approval_id = %approval.id,
-                    tool_name = %tool_name,
-                    timeout_secs = LOCAL_TOOL_TIMEOUT_SECS,
-                    "approved local tool execution exceeded 270s Stored Actions timeout"
-                );
-                ToolExecutionOutput {
-                    tool_name: tool_name.clone(),
-                    ok: false,
-                    summary: format!("工具 `{tool_name}` 执行超时（>{LOCAL_TOOL_TIMEOUT_SECS}s）"),
-                    result_json: serde_json::json!({
-                        "error": "local_tool_timeout",
-                        "timeout_secs": LOCAL_TOOL_TIMEOUT_SECS,
-                    }),
-                }
-            }
-        };
-
-        let approval_id_str = approval.id.to_string();
-        let _ = services
-            .core
-            .audit
-            .record(
-                principal.org_id,
-                Some(approval.space_id),
-                Some(principal.user_id),
-                "tool.executed_after_approval",
-                "approval",
-                Some(&approval_id_str),
-                serde_json::json!({
-                    "approval_id": approval.id,
-                    "tool_name": tool_name,
-                    "output": output,
-                }),
-                None,
+                thread_id,
+                bot_sender_id,
             )
-            .await?;
+            .await;
+        } else {
+            let timeout = Duration::from_secs(LOCAL_TOOL_TIMEOUT_SECS);
+            let output = match tokio::time::timeout(
+                timeout,
+                services.tools.execute_with_ceiling(
+                    &tool_name,
+                    &principal,
+                    approval.space_id,
+                    arguments,
+                    ceiling,
+                    true,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(out)) => out,
+                Ok(Err(err @ AppError::Forbidden(_))) => return Err(err.into()),
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        approval_id = %approval.id,
+                        tool_name = %tool_name,
+                        error = %err,
+                        "approved tool execution failed with runtime/parameter error; wrapping as failed ToolExecutionOutput for chat resumption"
+                    );
+                    ToolExecutionOutput {
+                        tool_name: tool_name.clone(),
+                        ok: false,
+                        summary: format!("工具 `{tool_name}` 执行失败：{err}"),
+                        result_json: serde_json::json!({ "error": err.to_string() }),
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        approval_id = %approval.id,
+                        tool_name = %tool_name,
+                        timeout_secs = LOCAL_TOOL_TIMEOUT_SECS,
+                        "approved local tool execution exceeded 270s Stored Actions timeout"
+                    );
+                    ToolExecutionOutput {
+                        tool_name: tool_name.clone(),
+                        ok: false,
+                        summary: format!(
+                            "工具 `{tool_name}` 执行超时（>{LOCAL_TOOL_TIMEOUT_SECS}s）"
+                        ),
+                        result_json: serde_json::json!({
+                            "error": "local_tool_timeout",
+                            "timeout_secs": LOCAL_TOOL_TIMEOUT_SECS,
+                        }),
+                    }
+                }
+            };
 
+            let approval_id_str = approval.id.to_string();
+            let _ = services
+                .core
+                .audit
+                .record(
+                    principal.org_id,
+                    Some(approval.space_id),
+                    Some(principal.user_id),
+                    "tool.executed_after_approval",
+                    "approval",
+                    Some(&approval_id_str),
+                    serde_json::json!({
+                        "approval_id": approval.id,
+                        "tool_name": tool_name,
+                        "output": output,
+                    }),
+                    None,
+                )
+                .await?;
+
+            if let Some(thread_id) = bot_thread_id {
+                approvals_bots::append_bot_tool_approval_callback(
+                    services,
+                    &principal,
+                    &approval,
+                    &tool_name,
+                    &output,
+                    thread_id,
+                    bot_sender_id,
+                )
+                .await;
+            }
+
+            if should_resume_chat && let Some(conv_id) = resume_conversation_id {
+                let bridge = std::sync::Arc::clone(&services.chat_bridge);
+                if let Err(err) = services
+                    .chat
+                    .resume_after_approval(
+                        &principal,
+                        conv_id,
+                        &approval,
+                        Some(&output),
+                        bridge.clone(),
+                        Some(bridge.clone()),
+                        bridge,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        approval_id = %approval.id,
+                        conversation_id = %conv_id,
+                        error = %err,
+                        "failed resuming chat conversation after approved tool execution"
+                    );
+                }
+            }
+        }
+    } else if approval.status == ApprovalStatus::Rejected {
+        if let Some(thread_id) = bot_thread_id {
+            approvals_bots::append_bot_rejection_callback(
+                services,
+                &principal,
+                &approval,
+                thread_id,
+                bot_sender_id,
+            )
+            .await;
+        }
         if should_resume_chat && let Some(conv_id) = resume_conversation_id {
             let bridge = std::sync::Arc::clone(&services.chat_bridge);
             if let Err(err) = services
@@ -308,7 +401,7 @@ pub async fn decide_approval(
                     &principal,
                     conv_id,
                     &approval,
-                    Some(&output),
+                    None,
                     bridge.clone(),
                     Some(bridge.clone()),
                     bridge,
@@ -319,34 +412,9 @@ pub async fn decide_approval(
                     approval_id = %approval.id,
                     conversation_id = %conv_id,
                     error = %err,
-                    "failed resuming chat conversation after approved tool execution"
+                    "failed resuming chat conversation after rejected approval"
                 );
             }
-        }
-    } else if approval.status == ApprovalStatus::Rejected
-        && should_resume_chat
-        && let Some(conv_id) = resume_conversation_id
-    {
-        let bridge = std::sync::Arc::clone(&services.chat_bridge);
-        if let Err(err) = services
-            .chat
-            .resume_after_approval(
-                &principal,
-                conv_id,
-                &approval,
-                None,
-                bridge.clone(),
-                Some(bridge.clone()),
-                bridge,
-            )
-            .await
-        {
-            tracing::warn!(
-                approval_id = %approval.id,
-                conversation_id = %conv_id,
-                error = %err,
-                "failed resuming chat conversation after rejected approval"
-            );
         }
     }
 
@@ -398,6 +466,22 @@ pub async fn decide_approval(
 pub struct AwaitApprovalQuery {
     /// Optional wait budget in seconds (clamped to `1..=270` so it never exceeds upstream 300s MCP timeout).
     pub timeout_secs: Option<u64>,
+}
+
+/// Extracts optional `(thread_id, bot_id)` callback metadata from a `core.bots` approval payload.
+#[must_use]
+pub fn extract_bot_approval_thread_context(
+    payload_json: &serde_json::Value,
+) -> (Option<Uuid>, Option<Uuid>) {
+    let thread_id = payload_json
+        .get("thread_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| raw.parse::<Uuid>().ok());
+    let bot_id = payload_json
+        .get("bot_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| raw.parse::<Uuid>().ok());
+    (thread_id, bot_id)
 }
 
 /// Clamps an await timeout to `[1, LOCAL_TOOL_TIMEOUT_SECS]` (`270s`).
@@ -497,5 +581,28 @@ mod tests {
         assert_eq!(clamp_await_timeout_secs(Some(0)), 1);
         assert_eq!(clamp_await_timeout_secs(Some(45)), 45);
         assert_eq!(clamp_await_timeout_secs(Some(600)), 270);
+    }
+
+    #[test]
+    fn extract_bot_approval_thread_context_parses_valid_uuids_and_ignores_invalid() {
+        let tid = Uuid::new_v4();
+        let bid = Uuid::new_v4();
+        let payload = serde_json::json!({
+            "thread_id": tid.to_string(),
+            "bot_id": bid.to_string(),
+        });
+        assert_eq!(
+            extract_bot_approval_thread_context(&payload),
+            (Some(tid), Some(bid))
+        );
+
+        let missing = serde_json::json!({ "conversation_id": "abc" });
+        assert_eq!(extract_bot_approval_thread_context(&missing), (None, None));
+
+        let malformed = serde_json::json!({ "thread_id": "not-a-uuid", "bot_id": 123 });
+        assert_eq!(
+            extract_bot_approval_thread_context(&malformed),
+            (None, None)
+        );
     }
 }

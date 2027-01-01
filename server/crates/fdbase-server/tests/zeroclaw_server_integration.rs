@@ -1205,7 +1205,7 @@ async fn pg17_e2e_zeroclaw_bots_rbac_hitl_and_all_fanout_summary()
         Some(&owner.token),
         Some(&PostBotThreadMessageRequest {
             content: "@zc-bot 请向多维表新增一条记录".to_string(),
-            reasoning_effort: None,
+            ..Default::default()
         }),
         StatusCode::CREATED,
     )
@@ -1256,7 +1256,7 @@ async fn pg17_e2e_zeroclaw_bots_rbac_hitl_and_all_fanout_summary()
         Some(&owner.token),
         Some(&PostBotThreadMessageRequest {
             content: "@all 请汇总上线准备度".to_string(),
-            reasoning_effort: None,
+            ..Default::default()
         }),
         StatusCode::CREATED,
     )

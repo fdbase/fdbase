@@ -16,7 +16,7 @@ use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::tables::{CreateRecordRequest, QueryRecordsRequest};
 use fdbase_proto::{
     AppError, ApprovalRiskLevel, DocumentId, Principal, SpaceId, TableId, ToolDescriptor,
-    ToolRiskLevel,
+    ToolExecutionOutput, ToolRiskLevel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -689,6 +689,105 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
+/// Formats the structured result message appended to a bot thread after an approved
+/// `tool.node_run_task` completes (including bounded stdout and fenced `diff_patch` JSON).
+#[must_use]
+pub fn format_bot_node_task_approval_result(
+    node_slug: &str,
+    harness: &str,
+    output: &ToolExecutionOutput,
+) -> String {
+    const MAX_STDOUT_CHARS: usize = 2_000;
+    const MAX_THREAD_MSG_CHARS: usize = 30_000;
+
+    let icon = if output.ok { "✅" } else { "⚠️" };
+    let status_label = if output.ok {
+        "任务执行完成"
+    } else {
+        "任务执行失败"
+    };
+    let summary_detail = output
+        .result_json
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&output.summary);
+
+    let mut sections = vec![
+        format!("{icon} 本机节点「{node_slug}」（{harness}）{status_label}"),
+        format!("摘要：{}", truncate_chars(summary_detail, 600)),
+    ];
+
+    if let Some(stdout) = output
+        .result_json
+        .get("stdout")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let bounded = truncate_chars(stdout, MAX_STDOUT_CHARS);
+        sections.push(format!("```text\n{bounded}\n```"));
+    }
+
+    if let Some(patches) = output
+        .result_json
+        .get("diff_patches")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        let payload = json!({
+            "node_slug": node_slug,
+            "harness": harness,
+            "summary": summary_detail,
+            "diff_patches": patches,
+        });
+        if let Ok(serialized) = serde_json::to_string(&payload) {
+            let candidate = format!("```diff_patch\n{serialized}\n```");
+            let current_len: usize = sections.iter().map(|s| s.chars().count() + 2).sum();
+            if current_len + candidate.chars().count() <= MAX_THREAD_MSG_CHARS {
+                sections.push(candidate);
+            } else {
+                sections.push(format!(
+                    "（已生成 {} 个文件变更补丁，因消息长度限制已省略完整 diff）",
+                    patches.len()
+                ));
+            }
+        }
+    }
+
+    let joined = sections.join("\n\n");
+    truncate_chars(&joined, MAX_THREAD_MSG_CHARS)
+}
+
+/// Formats a concise thread result message for non-node bot `tool.*` approvals.
+#[must_use]
+pub fn format_bot_tool_approval_result(tool_name: &str, output: &ToolExecutionOutput) -> String {
+    let icon = if output.ok { "✅" } else { "⚠️" };
+    let status = if output.ok {
+        "已执行"
+    } else {
+        "执行失败"
+    };
+    format!(
+        "{icon} 审批已通过，工具 `{tool_name}` {status}：{}",
+        truncate_chars(&output.summary, 1_000)
+    )
+}
+
+/// Formats a concise thread rejection notice when a user rejects any bot approval.
+#[must_use]
+pub fn format_bot_approval_rejection_notice(title: &str, note: Option<&str>) -> String {
+    let clean_title = truncate_chars(title.trim(), 200);
+    match note.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(reason) => format!(
+            "❌ 审批已拒绝：{clean_title}（备注：{}）",
+            truncate_chars(reason, 300)
+        ),
+        None => format!("❌ 审批已拒绝：{clean_title}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
@@ -820,6 +919,8 @@ mod tests {
             compute_node_id: Some("mac-studio".to_string()),
             workspace_dir: Some("repo/app".to_string()),
             fallback_to_cloud: true,
+            worktree_mode: Some("side_by_side".to_string()),
+            max_concurrent_tasks: Some(4),
         };
 
         // Without binding -> node_run_task not advertised
@@ -853,5 +954,40 @@ mod tests {
         assert_eq!(overridden["node_slug"], "linux-box");
         assert_eq!(overridden["harness"], "codex");
         assert_eq!(overridden["working_dir"], "custom/dir");
+    }
+
+    #[test]
+    fn approval_result_formatters_embed_diff_patch_and_rejection_notice() {
+        let output = ToolExecutionOutput {
+            tool_name: TOOL_NODE_RUN_TASK.to_string(),
+            ok: true,
+            summary: "Node 'mac-studio' (claude) completed".to_string(),
+            result_json: json!({
+                "summary": "Updated handler tests",
+                "stdout": "running 3 tests\ntest result: ok",
+                "diff_patches": [
+                    {
+                        "path": "src/lib.rs",
+                        "diff": "@@ -1 +1 @@\n-old\n+new",
+                        "language": "rust"
+                    }
+                ]
+            }),
+        };
+        let rendered = format_bot_node_task_approval_result("mac-studio", "claude", &output);
+        assert!(rendered.contains("✅ 本机节点「mac-studio」（claude）任务执行完成"));
+        assert!(rendered.contains("Updated handler tests"));
+        assert!(rendered.contains("```text\nrunning 3 tests"));
+        assert!(rendered.contains("```diff_patch\n"));
+        assert!(rendered.contains("\"path\":\"src/lib.rs\""));
+
+        let rejected_with_note =
+            format_bot_approval_rejection_notice("新增记录", Some("数据字段不完整"));
+        assert_eq!(
+            rejected_with_note,
+            "❌ 审批已拒绝：新增记录（备注：数据字段不完整）"
+        );
+        let rejected_plain = format_bot_approval_rejection_notice("新增记录", None);
+        assert_eq!(rejected_plain, "❌ 审批已拒绝：新增记录");
     }
 }
