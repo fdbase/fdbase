@@ -7,8 +7,10 @@ use axum::response::{IntoResponse, Response};
 
 use crate::error::EdgeError;
 
+pub mod desktop;
 pub mod diagnostics;
 pub mod fallback_usage;
+pub mod probe_pair;
 pub mod servers;
 pub mod ssh;
 pub mod watch_folders;

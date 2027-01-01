@@ -11,16 +11,19 @@ use zeroize::Zeroizing;
 use crate::agent_shim::ShimRegistry;
 use crate::compute_node::LocalCapabilities;
 use crate::credentials::EncryptedFileCredentialStore;
+use crate::desktop_ops::DesktopDropIngestRequest;
 use crate::diagnostics::{DiagnosticsManager, DiagnosticsPreferencesPatch};
 use crate::error::EdgeResult;
 use crate::fallback::{FallbackPolicy, FallbackProfile, FallbackRouter};
 use crate::folder_trust::{FolderTrustLevel, FolderTrustStore, PermissionRuleKind};
 use crate::ipc::{AddServerRequest, EdgeEventReplayRing, IpcAppState, PersistedServerPolicy};
+use crate::ipc::{PreviewPairRequest, ProbeServerRequest};
 use crate::lifecycle::ShutdownController;
 use crate::pty::{PtyManager, PtySpawnConfig};
 use crate::quick_ask::QuickAskManager;
 use crate::services::{
-    ServiceError, diagnostics, fallback_usage, servers, ssh, watch_folders, worktrees_trust,
+    ServiceError, desktop, diagnostics, fallback_usage, probe_pair, servers, ssh, watch_folders,
+    worktrees_trust,
 };
 use crate::ssh_node::{SshHostKeyPolicy, SshNodeRegistry, SshNodeTarget};
 use crate::task_executor::LocalTaskExecutor;
@@ -417,5 +420,151 @@ async fn cleanup_worktree_reports_worktree_in_use_409_with_active_pty_ids()
     let resp_bytes = resp.into_body().collect().await?.to_bytes();
     let resp_json: serde_json::Value = serde_json::from_slice(&resp_bytes)?;
     assert_eq!(resp_json, body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_ipc_desktop_service_validates_voice_dispatch_and_serves_file_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state = make_test_state(dir.path())?;
+    let dispatch = |transcript: &str, cwd: &str, engine: Option<&str>| {
+        desktop::VoiceDictationDispatchRequest {
+            transcript: transcript.to_string(),
+            cwd: cwd.to_string(),
+            engine: engine.map(ToString::to_string),
+            thread_id: Some("thr-1".into()),
+            model: Some(" gpt-x ".into()),
+        }
+    };
+
+    // Input validation: empty transcript, oversized transcript, empty cwd -> 400.
+    let empty =
+        desktop::voice_dictation_dispatch(&state, dispatch("  \u{7}  ", "/tmp", None)).await;
+    assert!(matches!(empty, Err(ref e) if e.status == StatusCode::BAD_REQUEST));
+    let huge = "a".repeat(desktop::MAX_VOICE_TRANSCRIPT_BYTES + 1);
+    let too_big = desktop::voice_dictation_dispatch(&state, dispatch(&huge, "/tmp", None)).await;
+    assert!(matches!(too_big, Err(ref e) if e.status == StatusCode::BAD_REQUEST));
+    let no_cwd = desktop::voice_dictation_dispatch(&state, dispatch("hello", "  ", None)).await;
+    assert!(matches!(no_cwd, Err(ref e) if e.status == StatusCode::BAD_REQUEST));
+
+    // Untrusted cwd is rejected with 403 before any event is emitted.
+    let ws = dir.path().join("voice-ws");
+    std::fs::create_dir_all(&ws)?;
+    let ws_str = ws.to_string_lossy().to_string();
+    let mut rx = state.events_tx.subscribe();
+    let untrusted =
+        desktop::voice_dictation_dispatch(&state, dispatch("hello", &ws_str, Some("claude"))).await;
+    assert!(matches!(untrusted, Err(ref e) if e.status == StatusCode::FORBIDDEN));
+    assert!(rx.try_recv().is_err());
+
+    // Trusted cwd: invalid engine identifier -> 400; valid -> accepted payload + EdgeEvent.
+    worktrees_trust::grant_trusted_folder(
+        &state,
+        worktrees_trust::TrustFolderGrantRequest {
+            path: ws_str.clone(),
+            trust_level: FolderTrustLevel::Standard,
+            label: None,
+            granted_by: Some("test".into()),
+        },
+    )
+    .map_err(|e| e.message)?;
+    let bad_engine =
+        desktop::voice_dictation_dispatch(&state, dispatch("hello", &ws_str, Some("bad engine!")))
+            .await;
+    assert!(matches!(bad_engine, Err(ref e) if e.status == StatusCode::BAD_REQUEST));
+    let ok =
+        desktop::voice_dictation_dispatch(&state, dispatch("hello\tworld", &ws_str, Some("codex")))
+            .await
+            .map_err(|e| e.message)?;
+    assert_eq!(ok["accepted"], true);
+    assert_eq!(ok["engine"], "codex");
+    assert_eq!(ok["prompt"], "hello\tworld");
+    assert_eq!(ok["model"], "gpt-x");
+    assert!(rx.try_recv().is_ok());
+
+    // File cache resolves to `<data_dir>/file-cache` and is empty.
+    let stats = desktop::file_cache_stats(&state, None)
+        .await
+        .map_err(|e| e.message)?;
+    assert_eq!(stats.file_count, 0);
+    let cleared = desktop::file_cache_clear(&state)
+        .await
+        .map_err(|e| e.message)?;
+    assert!(cleared.ok);
+    assert_eq!(cleared.cleared_files, 0);
+
+    // Drop ingest against an unregistered server keeps the legacy 404 JSON contract.
+    let missing = desktop::drop_ingest(
+        &state,
+        DesktopDropIngestRequest {
+            server_id: "nope".into(),
+            space_slug: "personal".into(),
+            remote_prefix: None,
+            files: Vec::new(),
+            cookie_header: None,
+            job_id: None,
+            part_size_bytes: None,
+        },
+    )
+    .await;
+    let err = match missing {
+        Err(e) => e,
+        Ok(_) => return Err("expected SERVER_NOT_FOUND".into()),
+    };
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    assert_eq!(err.code, "SERVER_NOT_FOUND");
+    assert_eq!(
+        err.body,
+        Some(serde_json::json!({ "ok": false, "errorCode": "SERVER_NOT_FOUND" }))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_ipc_probe_pair_service_rejects_invalid_origin_and_empty_pair_code()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state = make_test_state(dir.path())?;
+
+    let probe = probe_pair::probe_server(
+        &state,
+        ProbeServerRequest {
+            url: "ftp://example.com".into(),
+            server_id: None,
+            pinned_cert_spki_sha256: None,
+            timeout_ms: None,
+        },
+    )
+    .await;
+    assert_eq!(probe["ok"], false);
+    assert_eq!(probe["reachable"], false);
+    assert_eq!(probe["errorCode"], "INVALID_URL");
+
+    let bad_url = probe_pair::preview_pair(
+        &state,
+        PreviewPairRequest {
+            url: "https://user:pw@example.com".into(),
+            code: "ABC".into(),
+            server_id: None,
+            pinned_cert_spki_sha256: None,
+            timeout_ms: None,
+        },
+    )
+    .await;
+    assert_eq!(bad_url["previewError"], "INVALID_URL");
+
+    let empty_code = probe_pair::preview_pair(
+        &state,
+        PreviewPairRequest {
+            url: "https://example.com".into(),
+            code: "   ".into(),
+            server_id: None,
+            pinned_cert_spki_sha256: None,
+            timeout_ms: None,
+        },
+    )
+    .await;
+    assert_eq!(empty_code["previewError"], "INVALID_INPUT");
     Ok(())
 }

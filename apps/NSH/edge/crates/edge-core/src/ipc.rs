@@ -39,7 +39,6 @@ use zeroize::Zeroizing;
 
 use crate::compute_node::{
     ComputeNodeClient, ComputeNodeConfig, LocalCapabilities, normalize_node_slug,
-    read_reqwest_body_bounded,
 };
 #[cfg(unix)]
 use crate::credentials::ensure_private_dir;
@@ -51,22 +50,20 @@ use crate::desktop_ops::{
     DesktopAssetCachePutRequest, DesktopAssetCacheQuery, DesktopDropIngestRequest,
     DesktopSnapshotCompute, DesktopSnapshotLocalModels, DesktopSnapshotResponse,
     DesktopSnapshotWatchFolders, FileCacheDownloadRequest, FileCacheStatsQuery,
-    QuickCaptureSubmitRequest, ResolveUiRouteRequest, clear_file_cache, count_audio_spool_entries,
+    QuickCaptureSubmitRequest, ResolveUiRouteRequest, count_audio_spool_entries,
     delete_desktop_asset_cache, desktop_drop_ingest_metrics_snapshot, download_and_cache_file,
-    get_desktop_asset_cache_stats, get_file_cache_stats, get_or_revalidate_desktop_asset,
-    lookup_server_bearer_async, put_desktop_asset_cache_entry, resolve_server_ui_route,
-    stream_drop_ingest_to_vfs, submit_quick_capture,
+    get_desktop_asset_cache_stats, get_or_revalidate_desktop_asset, lookup_server_bearer_async,
+    put_desktop_asset_cache_entry, resolve_server_ui_route, submit_quick_capture,
 };
 use crate::diagnostics::{
     DiagnosticsManager, DiagnosticsPreferencesPatch, FeedbackRequest, RecordCrashInput,
     SubmitCrashInput, TelemetryFlushRequest,
 };
 use crate::discovery::{
-    LOCAL_ASR_CLI_BINARY, LOCAL_ASR_ENGINE_ID, LocalImportDryRunRequest, apply_sanitized_extra_env,
-    build_sanitized_env, cached_local_intelligence_snapshot, discover_cli_diagnostics,
+    LocalImportDryRunRequest, apply_sanitized_extra_env, build_sanitized_env,
+    cached_local_intelligence_snapshot, discover_cli_diagnostics,
     discover_local_intelligence_with_options, home_dir_fallback, is_forbidden_env_key,
-    is_scrubbed_secret_env_key, probe_local_import_candidates, redact_secret_preview,
-    resolve_binary_in_path,
+    is_scrubbed_secret_env_key, redact_secret_preview, resolve_binary_in_path,
 };
 use crate::fallback::{
     FailureClass, FallbackAttemptRecord, FallbackDecision, FallbackProfile, FallbackRouter,
@@ -74,6 +71,7 @@ use crate::fallback::{
     classify_edge_error, classify_failure, detect_streaming_quota_or_limit_text,
     probe_network_connectivity,
 };
+use crate::services::desktop::VoiceDictationDispatchRequest;
 use crate::services::fallback_usage::{
     ClearFallbackHealthRequest, RecordUsageRequest, SetFallbackProfilesRequest,
 };
@@ -103,12 +101,11 @@ use crate::harness::own_memory::{
 };
 use crate::harness::sandbox::{SandboxConfig, plan_confined_command};
 use crate::harness::types::{
-    BlockedEnvEntry, ConfigEffectScope, EffectiveExecutionPolicy, EffectiveMcpServerSummary,
-    EffectiveRuntimeSnapshot, ExecutionPermissionMode, LocalHarnessBillingMode, LocalHarnessEvent,
-    LocalHarnessEventPayload, LocalHarnessMcpServerConfig, LocalHarnessProtocol,
-    LocalHarnessRunRequest, LocalHarnessSession, LocalHarnessUsage, PermissionDecision,
-    SanitizedEnvEntry, default_runtime_effect_scopes, normalize_reasoning_effort,
-    resolve_sandboxed_cwd, sanitize_extra_args,
+    BlockedEnvEntry, EffectiveExecutionPolicy, EffectiveMcpServerSummary, EffectiveRuntimeSnapshot,
+    ExecutionPermissionMode, LocalHarnessBillingMode, LocalHarnessEvent, LocalHarnessEventPayload,
+    LocalHarnessMcpServerConfig, LocalHarnessProtocol, LocalHarnessRunRequest, LocalHarnessSession,
+    LocalHarnessUsage, PermissionDecision, SanitizedEnvEntry, default_runtime_effect_scopes,
+    normalize_reasoning_effort, resolve_sandboxed_cwd, sanitize_extra_args,
 };
 use crate::harness::zeroclaw_local::{
     cancel_background_shell, list_background_shells, read_background_shell_tail,
@@ -128,8 +125,8 @@ use crate::task_executor::{
 };
 use crate::tls::{
     TrustedNetworkProxyConfig, build_http_client, build_trusted_proxy_env,
-    bump_runtime_config_epoch, current_runtime_config_epoch, get_active_network_proxy_config,
-    load_network_proxy_config, save_network_proxy_config, set_active_network_proxy_config,
+    current_runtime_config_epoch, get_active_network_proxy_config, load_network_proxy_config,
+    set_active_network_proxy_config,
 };
 use crate::watch_folder::{
     AddWatchFolderInput, BoxFuture, SpaceVfsUploader, StreamingUploadMeta, UploadPayload,
@@ -1325,7 +1322,7 @@ pub fn classify_reqwest_probe_error(
     ("SERVER_UNREACHABLE", false, chain)
 }
 
-async fn resolve_effective_server_pin(
+pub(crate) async fn resolve_effective_server_pin(
     state: &IpcAppState,
     explicit_pin: Option<&str>,
     server_id: Option<&str>,
@@ -1353,330 +1350,14 @@ async fn handle_probe_server(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<ProbeServerRequest>,
 ) -> impl IntoResponse {
-    let t0 = std::time::Instant::now();
-    let origin = match normalize_probe_origin(&req.url) {
-        Ok(u) => u,
-        Err(detail) => {
-            return Json(serde_json::json!({
-                "ok": false,
-                "reachable": false,
-                "healthy": false,
-                "url": req.url.trim(),
-                "latencyMs": 0,
-                "errorCode": "INVALID_URL",
-                "rawDetail": detail,
-            }));
-        }
-    };
-    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(5_000).clamp(300, 30_000));
-    let pinned = resolve_effective_server_pin(
-        &state,
-        req.pinned_cert_spki_sha256.as_deref(),
-        req.server_id.as_deref(),
-        &origin,
-    )
-    .await;
-    let client = match build_http_client(pinned.as_deref(), timeout, true) {
-        Ok(c) => c,
-        Err(err) => {
-            return Json(serde_json::json!({
-                "ok": false,
-                "reachable": false,
-                "healthy": false,
-                "url": origin,
-                "latencyMs": t0.elapsed().as_millis() as u64,
-                "errorCode": "CERT_INVALID",
-                "certError": true,
-                "rawDetail": err.to_string(),
-            }));
-        }
-    };
-
-    let cap_url = format!("{origin}/api/v1/capabilities");
-    let mut resp = match client
-        .get(&cap_url)
-        .header("Accept", "application/json")
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => {
-            let (code, cert_err, detail) = classify_reqwest_probe_error(&err, pinned.is_some());
-            let mut out = serde_json::json!({
-                "ok": false,
-                "reachable": false,
-                "healthy": false,
-                "url": origin,
-                "latencyMs": t0.elapsed().as_millis() as u64,
-                "errorCode": code,
-                "rawDetail": detail,
-            });
-            if cert_err && let Some(obj) = out.as_object_mut() {
-                obj.insert("certError".to_string(), serde_json::Value::Bool(true));
-            }
-            return Json(out);
-        }
-    };
-
-    if resp.status().is_redirection() {
-        return Json(serde_json::json!({
-            "ok": false,
-            "reachable": false,
-            "healthy": false,
-            "url": origin,
-            "status": resp.status().as_u16(),
-            "latencyMs": t0.elapsed().as_millis() as u64,
-            "errorCode": "ORIGIN_MISMATCH",
-            "rawDetail": "redirect_origin_mismatch",
-        }));
-    }
-
-    if !resp.status().is_success() {
-        let health_url = format!("{origin}/api/v1/health");
-        if let Ok(fallback) = client
-            .get(&health_url)
-            .header("Accept", "application/json")
-            .send()
-            .await
-        {
-            if fallback.status().is_redirection() {
-                return Json(serde_json::json!({
-                    "ok": false,
-                    "reachable": false,
-                    "healthy": false,
-                    "url": origin,
-                    "status": fallback.status().as_u16(),
-                    "latencyMs": t0.elapsed().as_millis() as u64,
-                    "errorCode": "ORIGIN_MISMATCH",
-                    "rawDetail": "redirect_origin_mismatch",
-                }));
-            }
-            resp = fallback;
-        }
-    }
-
-    let status_code = resp.status().as_u16();
-    let is_ok = resp.status().is_success();
-    let raw_body = read_reqwest_body_bounded(resp, 256 * 1024)
-        .await
-        .unwrap_or_default();
-    let parsed_opt = serde_json::from_slice::<serde_json::Value>(&raw_body).ok();
-    if is_ok {
-        let is_valid_fdbase = parsed_opt
-            .as_ref()
-            .and_then(|v| v.as_object())
-            .is_some_and(|obj| {
-                const FDBASE_PROBE_KEYS: &[&str] = &[
-                    "status",
-                    "ok",
-                    "healthy",
-                    "version",
-                    "server_version",
-                    "serverVersion",
-                    "api_version",
-                    "apiVersion",
-                    "min_desktop_version",
-                    "minDesktopVersion",
-                    "protocol_version",
-                    "protocolVersion",
-                    "service",
-                    "brand_name",
-                    "brandName",
-                ];
-                FDBASE_PROBE_KEYS.iter().any(|k| obj.contains_key(*k))
-            });
-        if !is_valid_fdbase {
-            return Json(serde_json::json!({
-                "ok": false,
-                "reachable": true,
-                "healthy": false,
-                "url": origin,
-                "status": status_code,
-                "latencyMs": t0.elapsed().as_millis() as u64,
-                "code": "NOT_FDBASE",
-                "errorCode": "NOT_FDBASE",
-                "message": "Server responded with HTTP 200 but did not return a valid FDBase JSON capabilities/health payload",
-                "rawDetail": "not_fdbase_json",
-            }));
-        }
-    }
-    let parsed = parsed_opt.unwrap_or_default();
-
-    let str_field = |snake: &str, camel: &str| -> Option<String> {
-        parsed
-            .get(snake)
-            .or_else(|| parsed.get(camel))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    };
-
-    let server_version =
-        str_field("server_version", "serverVersion").or_else(|| str_field("version", "version"));
-    let brand_name = str_field("brand_name", "brandName");
-    let min_desktop_version = str_field("min_desktop_version", "minDesktopVersion");
-    let hard_block_below = str_field("hard_block_below", "hardBlockBelow");
-    let desktop_update_feed_url = str_field("desktop_update_feed_url", "desktopUpdateFeedUrl");
-
-    let mut out = serde_json::json!({
-        "ok": is_ok,
-        "reachable": true,
-        "healthy": is_ok,
-        "url": origin,
-        "status": status_code,
-        "latencyMs": t0.elapsed().as_millis() as u64,
-    });
-    if let Some(obj) = out.as_object_mut() {
-        if let Some(b) = brand_name {
-            obj.insert("brandName".to_string(), serde_json::Value::String(b));
-        }
-        if let Some(v) = server_version {
-            obj.insert("version".to_string(), serde_json::Value::String(v.clone()));
-            obj.insert("serverVersion".to_string(), serde_json::Value::String(v));
-        }
-        if let Some(m) = min_desktop_version {
-            obj.insert(
-                "minDesktopVersion".to_string(),
-                serde_json::Value::String(m),
-            );
-        }
-        if let Some(h) = hard_block_below {
-            obj.insert("hardBlockBelow".to_string(), serde_json::Value::String(h));
-        }
-        if let Some(f) = desktop_update_feed_url {
-            obj.insert(
-                "desktopUpdateFeedUrl".to_string(),
-                serde_json::Value::String(f),
-            );
-        }
-        if !is_ok {
-            obj.insert(
-                "errorCode".to_string(),
-                serde_json::Value::String(format!("HTTP_{status_code}")),
-            );
-            obj.insert(
-                "rawDetail".to_string(),
-                serde_json::Value::String(format!("HTTP {status_code}")),
-            );
-        }
-    }
-    Json(out)
+    Json(services::probe_pair::probe_server(&state, req).await)
 }
 
 async fn handle_preview_pair(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<PreviewPairRequest>,
 ) -> impl IntoResponse {
-    let origin = match normalize_probe_origin(&req.url) {
-        Ok(u) => u,
-        Err(detail) => {
-            return Json(serde_json::json!({
-                "ok": false,
-                "previewError": "INVALID_URL",
-                "rawDetail": detail,
-            }));
-        }
-    };
-    let code = req.code.trim();
-    if code.is_empty() {
-        return Json(serde_json::json!({
-            "ok": false,
-            "previewError": "INVALID_INPUT",
-            "rawDetail": "pair code is required",
-        }));
-    }
-    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(5_000).clamp(300, 30_000));
-    let pinned = resolve_effective_server_pin(
-        &state,
-        req.pinned_cert_spki_sha256.as_deref(),
-        req.server_id.as_deref(),
-        &origin,
-    )
-    .await;
-    let client = match build_http_client(pinned.as_deref(), timeout, true) {
-        Ok(c) => c,
-        Err(err) => {
-            return Json(serde_json::json!({
-                "ok": false,
-                "previewError": "CERT_INVALID",
-                "rawDetail": err.to_string(),
-            }));
-        }
-    };
-
-    let preview_url = format!("{origin}/api/v1/auth/pair-codes/preview");
-    let resp = match client
-        .post(&preview_url)
-        .header("Accept", "application/json")
-        .header("Origin", &origin)
-        .json(&serde_json::json!({ "code": code }))
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(err) => {
-            let (err_code, _cert_err, detail) =
-                classify_reqwest_probe_error(&err, pinned.is_some());
-            return Json(serde_json::json!({
-                "ok": false,
-                "previewError": err_code,
-                "rawDetail": detail,
-            }));
-        }
-    };
-
-    if resp.status().is_redirection() {
-        return Json(serde_json::json!({
-            "ok": false,
-            "previewError": "ORIGIN_MISMATCH",
-            "rawDetail": "redirect_origin_mismatch",
-        }));
-    }
-    if !resp.status().is_success() {
-        let sc = resp.status().as_u16();
-        return Json(serde_json::json!({
-            "ok": false,
-            "previewError": format!("HTTP_{sc}"),
-            "rawDetail": format!("HTTP {sc}"),
-        }));
-    }
-
-    let raw_body = read_reqwest_body_bounded(resp, 128 * 1024)
-        .await
-        .unwrap_or_default();
-    let parsed: serde_json::Value = serde_json::from_slice(&raw_body).unwrap_or_default();
-    let str_field = |snake: &str, camel: &str| -> Option<String> {
-        parsed
-            .get(snake)
-            .or_else(|| parsed.get(camel))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    };
-
-    let mut preview = serde_json::Map::new();
-    if let Some(v) = str_field("org_name", "orgName") {
-        preview.insert("orgName".to_string(), serde_json::Value::String(v));
-    }
-    if let Some(v) = str_field("username", "username") {
-        preview.insert("username".to_string(), serde_json::Value::String(v));
-    }
-    if let Some(v) = str_field("display_name", "displayName") {
-        preview.insert("displayName".to_string(), serde_json::Value::String(v));
-    }
-    if let Some(v) = str_field("origin", "origin") {
-        preview.insert("origin".to_string(), serde_json::Value::String(v));
-    }
-    if let Some(v) = str_field("expires_at", "expiresAt") {
-        preview.insert("expiresAt".to_string(), serde_json::Value::String(v));
-    }
-
-    Json(serde_json::json!({
-        "ok": true,
-        "preview": serde_json::Value::Object(preview),
-    }))
+    Json(services::probe_pair::preview_pair(&state, req).await)
 }
 
 async fn handle_discover_lan(Query(query): Query<DiscoverLanQuery>) -> impl IntoResponse {
@@ -4428,39 +4109,16 @@ async fn handle_file_cache_stats(
     State(state): State<Arc<IpcAppState>>,
     Query(query): Query<FileCacheStatsQuery>,
 ) -> Response {
-    let Some(cache_dir) = state.resolve_file_cache_dir() else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "file cache directory not configured" })),
-        )
-            .into_response();
-    };
-    let max_bytes = query.max_bytes;
-    match tokio::task::spawn_blocking(move || get_file_cache_stats(&cache_dir, max_bytes)).await {
+    match services::desktop::file_cache_stats(&state, query.max_bytes).await {
         Ok(stats) => Json(stats).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("file cache stats task failed: {err}") })),
-        )
-            .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_file_cache_clear(State(state): State<Arc<IpcAppState>>) -> Response {
-    let Some(cache_dir) = state.resolve_file_cache_dir() else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "file cache directory not configured" })),
-        )
-            .into_response();
-    };
-    match tokio::task::spawn_blocking(move || clear_file_cache(&cache_dir)).await {
+    match services::desktop::file_cache_clear(&state).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("file cache clear task failed: {err}") })),
-        )
-            .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -4741,29 +4399,10 @@ async fn handle_desktop_drop_ingest(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<DesktopDropIngestRequest>,
 ) -> Response {
-    let server = state
-        .servers
-        .read()
-        .await
-        .iter()
-        .find(|s| s.id == req.server_id)
-        .cloned();
-    let Some(server) = server else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "ok": false, "errorCode": "SERVER_NOT_FOUND" })),
-        )
-            .into_response();
-    };
-    let bearer = lookup_server_bearer_async(&state.credentials, &server.id).await;
-    let st_ev = state.clone();
-    let res = stream_drop_ingest_to_vfs(&server, bearer.as_deref(), req, move |ev| {
-        if let Ok(payload) = serde_json::to_value(ev) {
-            st_ev.emit_event("desktop_drop_ingest_progress", payload);
-        }
-    })
-    .await;
-    Json(res).into_response()
+    match services::desktop::drop_ingest(&state, req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => err.into_response(),
+    }
 }
 
 fn diagnostics_error_response(err: EdgeError) -> Response {
@@ -5463,67 +5102,16 @@ async fn handle_harness_diagnostics(Query(query): Query<HarnessDiagnosticsQuery>
 }
 
 async fn handle_get_network_proxy(State(state): State<Arc<IpcAppState>>) -> Response {
-    let cfg = {
-        let active = get_active_network_proxy_config();
-        if active.enabled || active.updated_at.is_some() {
-            active
-        } else if let Some(ref dir) = state.data_dir {
-            let loaded = load_network_proxy_config(dir);
-            if loaded.enabled {
-                let _ = set_active_network_proxy_config(loaded.clone());
-            }
-            loaded
-        } else {
-            active
-        }
-    };
-    Json(serde_json::json!({
-        "config": cfg,
-        "configEpoch": current_runtime_config_epoch(),
-        "effectScope": ConfigEffectScope::ReconnectRequired,
-    }))
-    .into_response()
+    Json(services::desktop::network_proxy_get(&state)).into_response()
 }
 
 async fn handle_set_network_proxy(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<TrustedNetworkProxyConfig>,
 ) -> Response {
-    let saved = match state.data_dir.clone() {
-        Some(dir) => {
-            match tokio::task::spawn_blocking(move || save_network_proxy_config(&dir, req)).await {
-                Ok(res) => res,
-                Err(err) => {
-                    return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": format!("network proxy save task failed: {err}") })),
-                )
-                    .into_response();
-                }
-            }
-        }
-        None => set_active_network_proxy_config(req),
-    };
-    match saved {
-        Ok(cfg) => {
-            let epoch = bump_runtime_config_epoch();
-            state.emit_event(
-                "runtime_config_changed",
-                serde_json::json!({
-                    "configEpoch": epoch,
-                    "effectScope": ConfigEffectScope::ReconnectRequired,
-                    "reason": "network_proxy_updated",
-                    "changedKeys": ["networkProxy", "customCaPath"],
-                }),
-            );
-            Json(serde_json::json!({
-                "config": cfg,
-                "configEpoch": epoch,
-                "effectScope": ConfigEffectScope::ReconnectRequired,
-            }))
-            .into_response()
-        }
-        Err(err) => phase1_edge_error_response(err),
+    match services::desktop::network_proxy_set(&state, req).await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5542,8 +5130,7 @@ async fn handle_discovery_import_probe(body: bytes::Bytes) -> Response {
             }
         }
     };
-    let result = probe_local_import_candidates(&req).await;
-    Json(result).into_response()
+    Json(services::desktop::import_probe(&req).await).into_response()
 }
 
 async fn handle_background_shells_list() -> Response {
@@ -6009,21 +5596,6 @@ async fn handle_shim_signal(
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VoiceDictationDispatchRequest {
-    transcript: String,
-    cwd: String,
-    #[serde(default)]
-    engine: Option<String>,
-    #[serde(default, alias = "thread_id")]
-    thread_id: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-}
-
-const MAX_VOICE_TRANSCRIPT_BYTES: usize = 32 * 1024;
-
 async fn handle_fallback_status(State(state): State<Arc<IpcAppState>>) -> Response {
     Json(services::fallback_usage::get_fallback_status(&state).await).into_response()
 }
@@ -6113,118 +5685,17 @@ async fn handle_ssh_probe_node(
 }
 
 async fn handle_voice_dictation_status() -> Response {
-    let (available, engine_id, models) = match cached_local_intelligence_snapshot()
-        .await
-        .and_then(|snap| snap.local_asr)
-    {
-        Some(asr) => (asr.available, asr.engine, asr.models),
-        None => {
-            let found = tokio::task::spawn_blocking(|| {
-                resolve_binary_in_path(LOCAL_ASR_CLI_BINARY).is_some()
-            })
-            .await
-            .unwrap_or(false);
-            (found, LOCAL_ASR_ENGINE_ID.to_string(), Vec::new())
-        }
-    };
-    Json(serde_json::json!({
-        "available": available,
-        "engineId": engine_id,
-        "models": models,
-        "readyForDispatch": true,
-    }))
-    .into_response()
+    Json(services::desktop::voice_dictation_status().await).into_response()
 }
 
 async fn handle_voice_dictation_dispatch(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<VoiceDictationDispatchRequest>,
 ) -> Response {
-    if req.transcript.len() > MAX_VOICE_TRANSCRIPT_BYTES {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": format!("transcript exceeds maximum size of {MAX_VOICE_TRANSCRIPT_BYTES} bytes")
-            })),
-        )
-            .into_response();
+    match services::desktop::voice_dictation_dispatch(&state, req).await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => err.into_response(),
     }
-    let prompt: String = req
-        .transcript
-        .trim()
-        .chars()
-        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
-        .collect();
-    if prompt.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "transcript must not be empty" })),
-        )
-            .into_response();
-    }
-    let cwd = req.cwd.trim().to_string();
-    if cwd.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "cwd must not be empty" })),
-        )
-            .into_response();
-    }
-    if let Err(err) = state
-        .folder_trust
-        .check_access(std::path::Path::new(&cwd), FolderTrustLevel::Standard)
-    {
-        return phase1_edge_error_response(err);
-    }
-    let engine = match req
-        .engine
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(explicit) => {
-            if explicit.len() > 64
-                || !explicit
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "engine must be a valid identifier" })),
-                )
-                    .into_response();
-            }
-            explicit.to_string()
-        }
-        None => {
-            let guard = state.fallback_router.read().await;
-            guard
-                .select_primary(Utc::now())
-                .map(|p| p.engine.clone())
-                .unwrap_or_else(|| "claude".to_string())
-        }
-    };
-    let mut payload = serde_json::json!({
-        "accepted": true,
-        "engine": engine,
-        "cwd": cwd,
-        "prompt": prompt,
-        "threadId": req.thread_id,
-    });
-    if let Some(model) = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert(
-            "model".to_string(),
-            serde_json::Value::String(model.to_string()),
-        );
-    }
-    state.emit_event("voice_dictation_dispatched", payload.clone());
-    Json(payload).into_response()
 }
 
 #[cfg(test)]

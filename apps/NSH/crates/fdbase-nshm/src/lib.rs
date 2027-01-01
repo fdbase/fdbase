@@ -37,8 +37,9 @@ use edge_core::folder_trust::FolderTrustLevel;
 use edge_core::ipc::PersistedServerPolicy;
 use edge_core::pty::{PtyEvent, PtySpawnConfig};
 use edge_core::services::{
-    ServiceError, diagnostics as diag_svc, fallback_usage as fb_svc, servers as srv_svc,
-    ssh as ssh_svc, watch_folders as watch_svc, worktrees_trust as wt_svc,
+    ServiceError, desktop as desk_svc, diagnostics as diag_svc, fallback_usage as fb_svc,
+    probe_pair as probe_svc, servers as srv_svc, ssh as ssh_svc, watch_folders as watch_svc,
+    worktrees_trust as wt_svc,
 };
 use edge_core::ssh_node::SshNodeTarget;
 use edge_core::tls::build_http_client;
@@ -564,10 +565,10 @@ impl Edge {
                 obj.insert("pinnedCertSpkiSha256".to_string(), pin);
             }
         }
+        let probe_req: edge_core::ipc::ProbeServerRequest = serde_json::from_value(raw)
+            .map_err(|e| js_err("INVALID_INPUT", format!("invalid probe request: {e}")))?;
         let val = with_ctx(dirs, move |ctx| async move {
-            let res = ctx
-                .dispatch_in_memory(Method::POST, "/v1/servers/probe", Some(raw))
-                .await?;
+            let res = to_json_val(&probe_svc::probe_server(&ctx.state, probe_req).await)?;
             let reachable = res
                 .get("reachable")
                 .and_then(|v| v.as_bool())
@@ -627,10 +628,9 @@ impl Edge {
     /// Previews a `fdb://pair` pairing code against a target server origin.
     pub async fn servers_preview_pair(req_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
+        let req: edge_core::ipc::PreviewPairRequest = parse_json_arg(&req_json)?;
         let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/servers/preview-pair", Some(body))
-                .await
+            Ok(probe_svc::preview_pair(&ctx.state, req).await)
         })
         .await?;
         to_json_string(&val)
@@ -1040,8 +1040,7 @@ impl Edge {
     pub async fn network_proxy_get() -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let val = with_ctx(dirs, |ctx| async move {
-            ctx.dispatch_in_memory(Method::GET, "/v1/network/proxy", None)
-                .await
+            Ok(desk_svc::network_proxy_get(&ctx.state))
         })
         .await?;
         to_json_string(&val)
@@ -1051,10 +1050,11 @@ impl Edge {
     /// settings, bumping `configEpoch` and broadcasting `runtime_config_changed` (`ZC-23`/`ZC-32`).
     pub async fn network_proxy_set(req_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
+        let req: edge_core::tls::TrustedNetworkProxyConfig = parse_json_arg(&req_json)?;
         let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::PUT, "/v1/network/proxy", Some(body))
+            desk_svc::network_proxy_set(&ctx.state, req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
         to_json_string(&val)
@@ -1064,16 +1064,16 @@ impl Edge {
     /// redacted environment variable previews without exposing full secrets (`ZC-28`).
     pub async fn discovery_import_probe(req_json: Option<String>) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body: Value = match req_json.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => parse_json_arg(s)?,
-            _ => serde_json::json!({}),
-        };
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/discovery/import-probe", Some(body))
-                .await
+        let req: edge_core::discovery::LocalImportDryRunRequest =
+            match req_json.as_deref().map(str::trim) {
+                Some(s) if !s.is_empty() => parse_json_arg(s)?,
+                _ => Default::default(),
+            };
+        let res = with_ctx(dirs, move |_| async move {
+            Ok(desk_svc::import_probe(&req).await)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&res)
     }
 
     /// Lists disk-spooled ZeroClaw background shell tasks (`ZC-28`).
@@ -2112,9 +2112,8 @@ impl Edge {
     /// Returns local voice dictation engine availability (`{ available, engineId, models, readyForDispatch }`).
     pub async fn voice_dictation_status() -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            ctx.dispatch_in_memory(Method::GET, "/v1/voice/dictation/status", None)
-                .await
+        let val = with_ctx(dirs, |_| async move {
+            Ok(desk_svc::voice_dictation_status().await)
         })
         .await?;
         to_json_string(&val)
@@ -2124,10 +2123,11 @@ impl Edge {
     /// for a trusted workspace folder and emits a `voice_dictation_dispatched` EdgeEvent.
     pub async fn voice_dictation_dispatch(req_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
+        let req: desk_svc::VoiceDictationDispatchRequest = parse_json_arg(&req_json)?;
         let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/voice/dictation/dispatch", Some(body))
+            desk_svc::voice_dictation_dispatch(&ctx.state, req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
         to_json_string(&val)
@@ -2749,10 +2749,11 @@ impl Edge {
     /// Streams dropped local files into the active space Knowledge Base VFS with secret-blacklist filtering.
     pub async fn drop_ingest(req_json: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
+        let req: edge_core::desktop_ops::DesktopDropIngestRequest = parse_json_arg(&req_json)?;
         let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/desktop/drop-ingest", Some(body))
+            desk_svc::drop_ingest(&ctx.state, req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
         to_json_string(&val)
@@ -2776,8 +2777,9 @@ impl Edge {
     pub async fn file_cache_stats() -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let val = with_ctx(dirs, |ctx| async move {
-            ctx.dispatch_in_memory(Method::GET, "/v1/file-cache/stats", None)
+            desk_svc::file_cache_stats(&ctx.state, None)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
         to_json_string(&val)
@@ -2787,8 +2789,9 @@ impl Edge {
     pub async fn file_cache_clear() -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
         let val = with_ctx(dirs, |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/file-cache/clear", None)
+            desk_svc::file_cache_clear(&ctx.state)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
         to_json_string(&val)
