@@ -115,8 +115,8 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
 
       {/* Main Card Column */}
       <View class="flex-1 min-w-0 gap-2">
-        {/* Metadata & Action Row */}
-        <View class="flex-row items-center justify-between gap-2 flex-wrap">
+        {/* Row 1: Unified Metadata Header (Left: tier/category/topic/rev/tok/badges, Right: date) */}
+        <View class="flex-row items-center justify-between gap-2">
           <View class="flex-row items-center gap-1.5 flex-wrap flex-1 min-w-0">
             <ToneBadge
               label={memoryTierLabel(props.entry.tier)}
@@ -127,7 +127,7 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
             <If when={Boolean(props.entry.topic_path)}>
               <Text
                 testID={`memory-topic-${props.entry.id}`}
-                class="text-xs font-mono text-ink-secondary truncate max-w-[200px]"
+                class="text-xs font-mono text-ink-secondary truncate max-w-[180px]"
               >
                 {props.entry.topic_path ?? ""}
               </Text>
@@ -183,7 +183,30 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
                 </If>
               </View>
             </If>
+          </View>
 
+          <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
+            {formatShortDateTime(props.entry.updated_at)}
+          </Text>
+        </View>
+
+        {/* Row 2: Clickable Body Area -> Opens Inspector */}
+        <Button
+          accessibilityLabel={t("memory.inspector.title")}
+          style={MOTION.press}
+          class="w-full items-start text-left rounded-[8px] px-1 py-0.5 -mx-1 hover:bg-tint-field/50 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-ring gap-1"
+          onPress={() => props.onSelect(props.entry)}
+        >
+          <If when={showSummary()}>
+            <Text class="text-xs font-medium text-ink-secondary">{summaryText()}</Text>
+          </If>
+
+          <Text class="text-sm text-foreground leading-relaxed">{props.entry.content}</Text>
+        </Button>
+
+        {/* Row 3: Bottom Single-Line Footer (Left: source + tags, Right: actions) */}
+        <View class="flex-row items-center justify-between gap-2 pt-1.5 border-t border-border/60">
+          <View class="flex-row items-center gap-1.5 flex-wrap flex-1 min-w-0">
             <If when={Boolean(fdbSourceUri())}>
               <Button
                 testID={`memory-source-${props.entry.id}`}
@@ -198,25 +221,30 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
                 }}
               >
                 <ToneIcon name="link" size={11} class="tint-cobalt" />
-                <Text class="text-xs text-cobalt font-mono truncate max-w-[260px]">
+                <Text class="text-xs text-cobalt font-mono truncate max-w-[200px]">
                   {sourceDisplayLabel()}
                 </Text>
               </Button>
             </If>
 
             <If when={Boolean(props.entry.source) && !fdbSourceUri()}>
-              <Text class="text-xs text-ink-tertiary font-mono truncate max-w-[260px]">
+              <Text class="text-xs text-ink-tertiary font-mono truncate max-w-[200px]">
                 {props.entry.source ?? ""}
               </Text>
             </If>
+
+            <If when={entryTags().length > 0}>
+              <Each of={entryTags()} key={(tag) => tag}>
+                {(tag) => (
+                  <View style={G2} class="rounded-full bg-tint-field px-2 py-0.5">
+                    <Text class="text-xs font-mono text-ink-secondary">{`#${tag()}`}</Text>
+                  </View>
+                )}
+              </Each>
+            </If>
           </View>
 
-          {/* Timestamp & Action Buttons */}
-          <View class="flex-row items-center gap-1 shrink-0">
-            <Text class="text-xs text-ink-tertiary tabular-nums mr-1">
-              {formatShortDateTime(props.entry.updated_at)}
-            </Text>
-
+          <View class="flex-row items-center gap-0.5 shrink-0">
             <ToneButton
               label={isHot() ? t("memory.tier.demote") : t("memory.tier.promote")}
               variant="ghost"
@@ -262,32 +290,6 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
             />
           </View>
         </View>
-
-        {/* Clickable Body Area -> Opens Inspector */}
-        <Button
-          accessibilityLabel={t("memory.inspector.title")}
-          style={MOTION.press}
-          class="w-full items-start text-left rounded-[8px] px-1 py-0.5 -mx-1 hover:bg-tint-field/50 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-ring gap-1.5"
-          onPress={() => props.onSelect(props.entry)}
-        >
-          <If when={showSummary()}>
-            <Text class="text-xs font-medium text-ink-secondary">{summaryText()}</Text>
-          </If>
-
-          <Text class="text-sm text-foreground leading-relaxed">{props.entry.content}</Text>
-
-          <If when={entryTags().length > 0}>
-            <View class="flex-row items-center gap-1.5 flex-wrap pt-0.5">
-              <Each of={entryTags()} key={(tag) => tag}>
-                {(tag) => (
-                  <View style={G2} class="rounded-full bg-tint-field px-2 py-0.5">
-                    <Text class="text-xs font-mono text-ink-secondary">{`#${tag()}`}</Text>
-                  </View>
-                )}
-              </Each>
-            </View>
-          </If>
-        </Button>
       </View>
     </View>
   );

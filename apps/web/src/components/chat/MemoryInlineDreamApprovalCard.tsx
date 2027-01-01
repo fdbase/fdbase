@@ -6,7 +6,10 @@ import type {
   MemoryDreamProposalView,
   MemoryDreamRunView,
 } from '../../hooks/useMemoryHub';
-import { buildDreamBatchDecisionPayload } from './memoryInlineHelpers';
+import {
+  buildDreamBatchDecisionPayload,
+  humanizeDreamTriggerReason,
+} from './memoryInlineHelpers';
 import './memory-inline.css';
 
 export interface MemoryInlineDreamApprovalCardProps {
@@ -147,11 +150,11 @@ export function MemoryInlineDreamApprovalCard({
         </div>
         <div className="mem-dream-context">
           <span>
-            触发原因：{run.trigger_reason || '后台整理'} · 空间 {run.space_id}
+            触发原因：{humanizeDreamTriggerReason(run.trigger_reason)}
           </span>
           <button
             type="button"
-            className="mem-inline-action-btn tone-focus"
+            className="mem-inline-action-btn mem-dream-toggle-all-btn tone-focus"
             disabled={isSubmitting}
             onClick={toggleAll}
           >

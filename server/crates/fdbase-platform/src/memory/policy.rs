@@ -34,6 +34,7 @@ pub const VALID_MEMORY_KINDS: &[&str] = &[
     "preference",
     "decision",
     "procedure",
+    "episode",
     "context",
     "project",
     "reference",
@@ -56,6 +57,7 @@ allowed_kinds:
   - preference
   - decision
   - procedure
+  - episode
   - context
   - project
   - reference
@@ -83,6 +85,7 @@ allowed_kinds:
   - fact
   - decision
   - procedure
+  - episode
   - context
   - project
   - reference

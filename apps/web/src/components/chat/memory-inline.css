@@ -180,6 +180,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color var(--hover), color var(--hover), transform var(--press);
 }
 
@@ -223,24 +225,30 @@
   transform: scale(0.98);
 }
 
-.mem-save-popover-popup {
-  width: 340px;
-  max-width: 92vw;
-  padding: var(--space-14);
-  border-radius: var(--radius-m);
-  background-color: var(--panel);
+.mem-save-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-16);
+  background-color: var(--scrim);
+}
+
+.mem-save-modal-dialog {
+  width: 440px;
+  max-width: 100%;
+  max-height: calc(100vh - var(--space-32));
+  overflow-y: auto;
+  padding: var(--space-16);
+  border-radius: var(--radius-l);
+  background-color: var(--sheet);
   border: 1px solid var(--outline);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-sheet);
   display: flex;
   flex-direction: column;
   gap: var(--space-10);
-  transition: opacity var(--morph), transform var(--morph);
-}
-
-.mem-save-popover-popup[data-starting-style],
-.mem-save-popover-popup[data-ending-style] {
-  opacity: 0;
-  transform: translateY(-4px);
 }
 
 .mem-save-popover-head {
@@ -468,24 +476,28 @@
   color: var(--tertiary);
 }
 
+.mem-dream-toggle-all-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .mem-dream-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: 0;
 }
 
 .mem-dream-row {
   display: flex;
   align-items: flex-start;
   gap: var(--space-10);
-  padding: var(--space-10);
-  border-radius: var(--radius-m);
-  background-color: var(--background);
-  transition: background-color var(--hover);
+  padding: var(--space-10) 0;
+  border-top: 1px solid var(--border);
+  background-color: transparent;
 }
 
 .mem-dream-row.is-selected {
-  background-color: var(--field);
+  background-color: transparent;
 }
 
 .mem-dream-check-btn {
@@ -536,9 +548,9 @@
 }
 
 .mem-dream-quote-well {
-  padding: var(--space-8) var(--space-10);
-  border-radius: var(--radius-s);
-  background-color: var(--field);
+  padding: var(--space-2) 0 var(--space-2) var(--space-10);
+  border-left: 2px solid var(--outline);
+  background-color: transparent;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);

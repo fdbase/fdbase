@@ -149,12 +149,12 @@ export function MemoryHotDocView(props: MemoryHotDocViewProps): JSX.Element {
 
           <ToneButton
             label={t("memory.hotDoc.copyAll")}
-            variant="primary"
+            variant="secondary"
             size="sm"
             testID="memory-hot-doc-copy"
             onPress={handleCopyAll}
           >
-            <ToneIcon name="copy" size={13} class="tint-primary-foreground" />
+            <ToneIcon name="copy" size={13} />
           </ToneButton>
         </View>
 

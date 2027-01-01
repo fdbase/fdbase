@@ -124,6 +124,22 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
     scannedItems().filter((item) => !item.blocked && selectedIds().has(item.id)),
   );
 
+  const scanStats = computed(() => {
+    const items = scannedItems();
+    let blocked = 0;
+    let redacted = 0;
+    for (const item of items) {
+      if (item.blocked) blocked += 1;
+      redacted += item.risk_lines.filter((r) => r.kind === "redacted").length;
+    }
+    return {
+      total: items.length,
+      importable: items.length - blocked,
+      blocked,
+      redacted,
+    };
+  });
+
   const toggleItemSelection = (id: string) => {
     selectedIds.update((prev) => {
       const next = new Set(prev);
@@ -245,10 +261,11 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
       title={t("memory.import.title")}
       description={t("memory.import.desc")}
       widthClass="w-[620px]"
+      showCloseButton={true}
       testID="memory-import-dialog"
       onClose={handleCancel}
       footer={
-        <View class="flex-row items-center justify-between w-full gap-2">
+        <View class="w-full border-t border-border pt-3 flex-row items-center justify-between gap-2">
           <ToneButton
             label={t("memory.import.scanBtn")}
             variant="ghost"
@@ -259,8 +276,8 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
           />
           <View class="flex-row items-center gap-2">
             <ToneButton
-              label={report() ? t("common.close") : t("common.cancel")}
-              variant="ghost"
+              label={report() ? t("memory.import.doneBtn") : t("common.cancel")}
+              variant={report() ? "primary" : "ghost"}
               disabled={importing()}
               testID="memory-import-cancel-btn"
               onPress={handleCancel}
@@ -305,14 +322,63 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
         </View>
       </If>
 
-      {/* Post-import Summary Report */}
+      {/* Compact Scan Summary Bar */}
+      <If when={!scanning() && !report() && scannedItems().length > 0}>
+        <View
+          testID="memory-import-scan-summary"
+          class="rounded-[8px] bg-tint-field/70 px-3 py-1.5 flex-row items-center justify-between gap-2"
+        >
+          <Text class="text-xs text-ink-secondary tabular-nums">
+            {t("memory.import.scanSummary", {
+              total: String(scanStats().total),
+              importable: String(scanStats().importable),
+              blocked: String(scanStats().blocked),
+              redacted: String(scanStats().redacted),
+            })}
+          </Text>
+        </View>
+      </If>
+
+      {/* Post-import Summary Report (5-column tabular-nums metric grid) */}
       <If when={Boolean(report())}>
         <View
           testID="memory-import-report"
           style={G2}
-          class="rounded-[12px] bg-panel border border-border px-3.5 py-3 gap-1.5"
+          class="rounded-[12px] bg-panel border border-border px-3.5 py-3 gap-2.5"
         >
           <Text class="text-sm font-semibold text-foreground">{t("memory.import.reportTitle")}</Text>
+          <View class="flex-row items-stretch gap-2">
+            <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
+              <Text class="text-base font-semibold text-foreground tabular-nums">
+                {String(report()!.imported_count)}
+              </Text>
+              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statImported")}</Text>
+            </View>
+            <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
+              <Text class="text-base font-semibold text-foreground tabular-nums">
+                {String(report()!.dedup_skipped_count)}
+              </Text>
+              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statDedup")}</Text>
+            </View>
+            <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
+              <Text class="text-base font-semibold text-foreground tabular-nums">
+                {String(report()!.tombstone_skipped_count)}
+              </Text>
+              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statTombstone")}</Text>
+            </View>
+            <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
+              <Text class="text-base font-semibold text-destructive tabular-nums">
+                {String(report()!.blocked_count)}
+              </Text>
+              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statBlocked")}</Text>
+            </View>
+            <View class="flex-1 rounded-[8px] bg-surface border border-border/70 px-2 py-2 items-center gap-0.5">
+              <Text class="text-base font-semibold text-attention tabular-nums">
+                {String(report()!.redacted_line_count)}
+              </Text>
+              <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statRedacted")}</Text>
+            </View>
+          </View>
           <Text class="text-xs text-ink-secondary tabular-nums">
             {t("memory.import.reportStats", {
               imported: String(report()!.imported_count),
@@ -346,7 +412,7 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
 
       {/* Grouped Preview List */}
       <If when={!scanning() && !report() && grouped().length > 0}>
-        <Scroll class="max-h-[360px]" contentClass="gap-3">
+        <Scroll class="max-h-[330px]" contentClass="gap-3">
           <Each of={grouped()} key={(g) => g.groupKey}>
             {(group) => (
               <View
@@ -460,7 +526,13 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                                   class="rounded-[6px] bg-destructive/12 border border-destructive/30 px-2.5 py-1 gap-0.5"
                                 >
                                   <Text class="text-[11px] font-medium text-destructive tabular-nums">
-                                    {`L${risk().line_number} · ${risk().reason}`}
+                                    {risk().kind === "blocked"
+                                      ? t("memory.import.riskLineBlocked", {
+                                          line: String(risk().line_number),
+                                        })
+                                      : t("memory.import.riskLineRedacted", {
+                                          line: String(risk().line_number),
+                                        })}
                                   </Text>
                                   <Text class="text-[11px] font-mono text-destructive truncate">
                                     {risk().preview}

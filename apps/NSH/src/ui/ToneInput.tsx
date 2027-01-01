@@ -69,7 +69,7 @@ export function ToneInput(props: ToneInputProps): JSX.Element {
       </If>
       <View
         style={resolveMotionStyle(MOTION.hover)}
-        class={`flex-row items-center gap-2 rounded-md bg-tint-field px-2.5 ${props.multiline ? "py-2 items-start" : "h-8"} ${focused() ? "outline-2 outline-ring bg-composer" : ""} ${props.error ? "outline-1 outline-destructive" : ""}`}
+        class={`flex-row items-center gap-2 rounded-md bg-tint-field px-2.5 ${props.multiline ? "py-2 items-start border border-border" : "h-8"} ${focused() ? "outline-2 outline-ring bg-composer" : ""} ${props.error ? "outline-1 outline-destructive" : ""}`}
       >
         <If when={Boolean(props.prefix)}>{props.prefix}</If>
         <Input
