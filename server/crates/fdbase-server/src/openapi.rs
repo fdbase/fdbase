@@ -257,6 +257,8 @@ impl Modify for BearerSecurityAddon {
         gateway::update_provider,
         gateway::delete_provider,
         gateway::test_provider,
+        gateway::fetch_provider_models,
+        gateway::fetch_draft_models,
         gateway::usage_summary,
         approvals::list_approvals,
         approvals::create_approval,

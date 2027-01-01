@@ -239,12 +239,20 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::gateway::list_providers).post(routes::gateway::create_provider),
         )
         .route(
+            "/api/v1/providers/fetch-models",
+            post(routes::gateway::fetch_draft_models),
+        )
+        .route(
             "/api/v1/providers/{id}",
             patch(routes::gateway::update_provider).delete(routes::gateway::delete_provider),
         )
         .route(
             "/api/v1/providers/{id}/test",
             post(routes::gateway::test_provider),
+        )
+        .route(
+            "/api/v1/providers/{id}/models/fetch",
+            post(routes::gateway::fetch_provider_models),
         )
         .route("/api/v1/usage", get(routes::gateway::usage_summary))
         // HITL approvals
