@@ -1,3 +1,4 @@
+import { Picker } from "nsh";
 import { apiClient } from "../../lib/api";
 import { activeServerId, activeSpace, activeSpaceId, pushToast } from "../../lib/store";
 import type { AudioSpoolItem, MeetingMinutesTemplate, MeetingSummary } from "../../lib/types";
@@ -7,6 +8,7 @@ import {
   type CaptureMode,
   type ConsentMode,
   mapConsentFromServer,
+  mapConsentToServer,
   mapLocalSegmentsToUpsert,
   mapServerSegmentToLocal,
   meetingsBridge,
@@ -26,6 +28,7 @@ export interface MeetingsActionsContext {
   isZh: () => boolean;
   recording: SignalLike<boolean>;
   busy: SignalLike<boolean>;
+  importing: SignalLike<boolean>;
   durationSec: SignalLike<number>;
   partialTranscript: SignalLike<string>;
   currentElapsedMs: () => number;
@@ -337,8 +340,97 @@ export function createMeetingsActions(ctx: MeetingsActionsContext) {
     }
   };
 
+  const handleImportMeeting = async () => {
+    if (ctx.recording() || ctx.importing()) return;
+    const spaceId = activeSpaceId();
+    if (!spaceId) {
+      pushToast({
+        title: ctx.isZh() ? "请先选择工作空间" : "Please select a workspace first",
+        severity: "warning",
+      });
+      return;
+    }
+    try {
+      const picked = await Picker.pickFiles({
+        multiple: false,
+        filters: [
+          {
+            name: ctx.isZh() ? "音视频会议文件" : "Audio & Video Files",
+            extensions: ["m4a", "mp3", "wav", "flac", "ogg", "webm", "aac", "mp4", "mov"],
+          },
+        ],
+      });
+      const first = picked[0];
+      if (!first) return;
+      if (first.status === "tooLarge" || !first.file) {
+        pushToast({
+          title: ctx.isZh() ? "文件过大，无法导入" : "Selected file is too large to import",
+          severity: "warning",
+        });
+        return;
+      }
+
+      ctx.importing.set(true);
+      const rawName = first.name || (ctx.isZh() ? "导入的会议录音" : "Imported Meeting");
+      const cleanTitle = rawName.replace(/\.[^/.]+$/, "").trim() || rawName;
+      const mimeType = first.type || "audio/mpeg";
+      const bytes = new Uint8Array(await first.file.arrayBuffer());
+
+      const created = await apiClient.createMeeting({
+        space_id: spaceId,
+        title: cleanTitle,
+        status: "completed",
+        started_at: new Date().toISOString(),
+        consent_mode: mapConsentToServer(ctx.consentMode()),
+      });
+      const uploaded = await apiClient.uploadMeetingAudio(
+        created.meeting.id,
+        bytes,
+        rawName,
+        mimeType,
+      );
+
+      ctx.activeMeetingId.set(uploaded.meeting.id);
+      ctx.sessionId.set(uploaded.meeting.id);
+      ctx.title.set(uploaded.meeting.title || cleanTitle);
+      const loadedSecs = Math.floor((uploaded.meeting.audio_duration_ms ?? 0) / 1000);
+      ctx.durationSec.set(loadedSecs);
+      recordingSeconds.set(loadedSecs);
+      ctx.setTimingState(loadedSecs * 1000, null);
+      ctx.partialTranscript.set("");
+      ctx.resetDispatchState();
+      ctx.segments.set((uploaded.segments ?? []).map(mapServerSegmentToLocal));
+      ctx.minutes.set(
+        buildMinutesFromLoadedDetail(
+          uploaded,
+          activeSpace().slug || activeSpaceId(),
+          ctx.consentMode(),
+        ),
+      );
+      ctx.serverMeetings.update((list) => [
+        uploaded.meeting,
+        ...list.filter((m) => m.id !== uploaded.meeting.id),
+      ]);
+      ctx.serverOnline.set(true);
+
+      pushToast({
+        title: ctx.isZh() ? `已导入会议「${cleanTitle}」` : `Imported "${cleanTitle}"`,
+        severity: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: ctx.isZh() ? "导入会议失败" : "Failed to import meeting audio",
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      ctx.importing.set(false);
+    }
+  };
+
   return {
     handleSelectServerMeeting,
+    handleImportMeeting,
     handleSaveTitle,
     handleDeleteCurrentMeeting,
     handleAddManualSegment,
