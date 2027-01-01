@@ -77,7 +77,7 @@ export function ChatEmptyState({
               onClick={onOpenBots}
             >
               <Bot size={14} strokeWidth={1.75} />
-              <span>多 Bot 协作</span>
+              <span>专职岗位</span>
             </button>
           ) : null}
         </div>

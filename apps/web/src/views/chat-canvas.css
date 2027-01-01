@@ -570,17 +570,25 @@
 .chat-inline-approval.is-settled {
   flex-direction: row;
   align-items: center;
-  gap: var(--space-10);
-  padding: var(--space-8) var(--space-12);
+  gap: var(--space-8);
+  padding: var(--space-4) 0;
   border-radius: var(--radius-l);
-  background-color: var(--group);
+  background-color: transparent;
 }
 
 .chat-inline-approval-settled-title {
   flex: 1;
   min-width: 0;
-  font-size: var(--text-callout);
+  font-size: var(--text-caption);
   color: var(--secondary);
+}
+
+.chat-inline-ceiling-note {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--text-caption);
+  color: var(--attention);
 }
 
 .chat-inline-approval-head {

@@ -44,9 +44,15 @@ import type {
   VersionInfo,
 } from '../api/types';
 import {
-  CORE_PLUGIN_ID_SET,
   createDefaultEnabledCorePlugins,
 } from '../plugins/corePlugins';
+import {
+  applyOptimisticPluginToggle,
+  buildEffectiveEnabledPluginMap,
+  findPluginByIdOrAlias,
+  isKnownCorePluginId,
+  resolvePluginEffectiveEnabled,
+} from '../plugins/pluginHierarchy';
 import {
   AppActionsContext,
   AppApprovalsContext,
@@ -192,23 +198,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const previousPlugins = pluginsRef.current;
 
       if (affectsCurrent && previousPlugins.length > 0) {
-        setPlugins((prev) =>
-          prev.map((item) => {
-            if (item.id !== pluginId) return item;
-            if (scope === 'org' && typeof enabled === 'boolean') {
-              return {
-                ...item,
-                org_enabled: enabled,
-                enabled: enabled && (item.space_override ?? true),
-              };
-            }
-            return {
-              ...item,
-              space_override: enabled,
-              enabled: item.org_enabled && (enabled ?? true),
-            };
-          }),
-        );
+        setPlugins((prev) => applyOptimisticPluginToggle(prev, pluginId, enabled, scope));
       }
 
       try {
@@ -441,30 +431,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setBootState('unauthenticated');
   }, [resetSessionData]);
 
-  const enabledPlugins = useMemo<Record<string, boolean>>(() => {
-    const map: Record<string, boolean> = createDefaultEnabledCorePlugins();
-    for (const plugin of plugins) {
-      if (plugin.id.startsWith('core.') && !CORE_PLUGIN_ID_SET.has(plugin.id)) {
-        continue;
-      }
-      map[plugin.id] = plugin.enabled;
-    }
-    return map;
-  }, [plugins]);
+  const enabledPlugins = useMemo<Record<string, boolean>>(
+    () => buildEffectiveEnabledPluginMap(plugins, createDefaultEnabledCorePlugins()),
+    [plugins],
+  );
 
   const isPluginEnabled = useCallback(
     (pluginId: string): boolean => {
-      if (pluginId.startsWith('core.') && !CORE_PLUGIN_ID_SET.has(pluginId)) {
+      if (pluginId.startsWith('core.') && !isKnownCorePluginId(pluginId)) {
         return false;
       }
       if (plugins.length === 0) {
-        return CORE_PLUGIN_ID_SET.has(pluginId);
+        return isKnownCorePluginId(pluginId);
       }
-      const match = plugins.find((item) => item.id === pluginId);
+      const match = findPluginByIdOrAlias(plugins, pluginId);
       if (!match) {
-        return CORE_PLUGIN_ID_SET.has(pluginId);
+        return isKnownCorePluginId(pluginId);
       }
-      return match.enabled;
+      return resolvePluginEffectiveEnabled(match, plugins, 'space');
     },
     [plugins],
   );

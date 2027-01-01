@@ -62,11 +62,11 @@ export function resolveSectionContextTitle(
 ): string {
   switch (effectiveSection) {
     case 'chat':
-      return selectedConversationTitle || '对话工作台';
+      return selectedConversationTitle || 'AI 中枢';
     case 'approvals':
       return '系统设置 · 审批记录';
     case 'bots':
-      return '多 Bot 协作';
+      return 'AI 中枢 · 专职岗位';
     case 'kb':
       return '知识工作区';
     case 'tables':
@@ -76,7 +76,7 @@ export function resolveSectionContextTitle(
     case 'meetings':
       return '会议录音与纪要';
     case 'workflows':
-      return '工作流引擎';
+      return 'AI 中枢 · 自动化与工作流';
     case 'extensions':
       return '扩展中心';
     default:

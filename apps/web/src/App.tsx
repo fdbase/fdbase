@@ -13,8 +13,15 @@ import {
   DesktopInspectorDrawer,
   type DesktopInspectorTab,
 } from './components/DesktopInspectorDrawer';
+import { AgentHubMainContent } from './components/agent-hub/AgentHubMainContent';
+import { useAgentHub } from './hooks/useAgentHub';
+import { useAppShortcuts } from './hooks/useAppShortcuts';
 import type { LiveSettingsSection } from './hooks/useSettings';
 import { TooltipProvider } from './primitives';
+import {
+  AgentHubSidebarFooter,
+  AgentHubSidebarTop,
+} from './shell/AgentHubSidebarSections';
 import { NavRail, type NavDotKind, type NavSection } from './shell/NavRail';
 import { SplitCard } from './shell/SplitCard';
 import { WhatsNewSheet } from './shell/WhatsNewSheet';
@@ -36,13 +43,9 @@ import {
 } from './lib/appSectionConfig';
 import { resolvePublicShareGate } from './components/PublicShareGate';
 import { resolveFdbUriNavigation } from './lib/fdbUriNavigation';
-import { ChatCanvas } from './views/ChatCanvas';
 import { matchRouteMeetingLink } from './views/meetings/formatters';
 import './styles/app.css';
 
-const BotsMatrixView = lazy(() =>
-  import('./views/BotsMatrixView').then((m) => ({ default: m.BotsMatrixView })),
-);
 const KbView = lazy(() =>
   import('./views/KbView').then((m) => ({ default: m.KbView })),
 );
@@ -85,12 +88,6 @@ interface NavHistoryState {
   index: number;
 }
 
-interface DesktopOsCommandBridge {
-  onOsCommand?: (
-    listener: (ev: { command?: string }) => void,
-  ) => (() => void) | void;
-}
-
 type OverlayState =
   | { kind: 'none' }
   | { kind: 'command_palette' }
@@ -124,10 +121,11 @@ function WorkspaceApp() {
   const { spaces, activeSpaceId, enabledPlugins, isPluginEnabled } =
     useAppWorkspace();
   const { conversations, attentionDots } = useAppConversations();
-  const { pendingApprovalCount } = useAppApprovals();
+  const { approvals, pendingApprovalCount } = useAppApprovals();
   const {
     setActiveSpaceId,
     toggleTheme,
+    refreshApprovals,
     refreshConversations,
     refreshUpdates,
     retryLocalWorkspace,
@@ -247,41 +245,6 @@ function WorkspaceApp() {
     [],
   );
 
-  const handleNavigateSection = useCallback(
-    (next: NavSection) => {
-      const target = isSectionEnabled(next) ? next : fallbackSection;
-      if (target === 'approvals') {
-        setActiveSettingsSection('approvals');
-      } else if (target === 'settings') {
-        setActiveSettingsSection((prev) =>
-          prev === 'approvals' ? 'spaces' : prev,
-        );
-      }
-      setActiveSection(target);
-      pushNavHistory(
-        target,
-        target === 'chat' ? selectedConversationId : null,
-      );
-    },
-    [fallbackSection, isSectionEnabled, pushNavHistory, selectedConversationId],
-  );
-
-  const handleSelectSettingsSection = useCallback(
-    (next: LiveSettingsSection) => {
-      setActiveSettingsSection(next);
-      const targetNav: NavSection =
-        next === 'approvals' ? 'approvals' : 'settings';
-      if (effectiveSection !== targetNav) {
-        const resolved = isSectionEnabled(targetNav)
-          ? targetNav
-          : fallbackSection;
-        setActiveSection(resolved);
-        pushNavHistory(resolved, null);
-      }
-    },
-    [effectiveSection, fallbackSection, isSectionEnabled, pushNavHistory],
-  );
-
   const handleSelectConversationWithHistory = useCallback(
     (convId: ConversationId, spaceId?: SpaceId) => {
       if (!isSectionEnabled('chat')) {
@@ -304,6 +267,77 @@ function WorkspaceApp() {
       pushNavHistory,
       setActiveSpaceId,
     ],
+  );
+
+  const botsChildEnabled = isSectionEnabled('bots');
+  const workflowsChildEnabled = isSectionEnabled('workflows');
+  const agentHub = useAgentHub({
+    activeSpaceId,
+    conversations,
+    approvals,
+    attentionDots,
+    botsEnabled: botsChildEnabled,
+    workflowsEnabled: workflowsChildEnabled,
+    onSelectConversation: handleSelectConversationWithHistory,
+    onRefreshConversations: () => refreshConversations(),
+  });
+
+  const handleNavigateSection = useCallback(
+    (next: NavSection) => {
+      if (next === 'bots' && botsChildEnabled && isSectionEnabled('chat')) {
+        setActiveSection('chat');
+        agentHub.setHubMode('chat');
+        agentHub.setRoleDrawerOpen(true);
+        pushNavHistory('chat', selectedConversationId);
+        return;
+      }
+      if (next === 'workflows' && workflowsChildEnabled && isSectionEnabled('chat')) {
+        setActiveSection('chat');
+        agentHub.setHubMode('workflows');
+        pushNavHistory('chat', selectedConversationId);
+        return;
+      }
+      const target = isSectionEnabled(next) ? next : fallbackSection;
+      if (target === 'chat') {
+        agentHub.setHubMode('chat');
+      } else if (target === 'approvals') {
+        setActiveSettingsSection('approvals');
+      } else if (target === 'settings') {
+        setActiveSettingsSection((prev) =>
+          prev === 'approvals' ? 'spaces' : prev,
+        );
+      }
+      setActiveSection(target);
+      pushNavHistory(
+        target,
+        target === 'chat' ? selectedConversationId : null,
+      );
+    },
+    [
+      agentHub,
+      botsChildEnabled,
+      fallbackSection,
+      isSectionEnabled,
+      pushNavHistory,
+      selectedConversationId,
+      workflowsChildEnabled,
+    ],
+  );
+
+  const handleSelectSettingsSection = useCallback(
+    (next: LiveSettingsSection) => {
+      setActiveSettingsSection(next);
+      const targetNav: NavSection =
+        next === 'approvals' ? 'approvals' : 'settings';
+      if (effectiveSection !== targetNav) {
+        const resolved = isSectionEnabled(targetNav)
+          ? targetNav
+          : fallbackSection;
+        setActiveSection(resolved);
+        pushNavHistory(resolved, null);
+      }
+    },
+    [effectiveSection, fallbackSection, isSectionEnabled, pushNavHistory],
   );
 
   const canGoBack = navHistory.index > 0;
@@ -380,117 +414,25 @@ function WorkspaceApp() {
     }
   }, [activeSection, fallbackSection, isSectionEnabled]);
 
-  // Global IME-safe shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+[, Cmd/Ctrl+], Cmd/Ctrl+,, Cmd/Ctrl+Shift+S
-  useEffect(() => {
-    if (bootState !== 'ready') return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
-
-      const key = event.key.toLowerCase();
-      if (key === 'k' && !event.shiftKey) {
-        event.preventDefault();
-        setOverlay((prev) =>
-          prev.kind === 'command_palette'
-            ? { kind: 'none' }
-            : { kind: 'command_palette' },
-        );
-        return;
-      }
-
-      if (key === '[' && !event.shiftKey) {
-        event.preventDefault();
-        handleGoBack();
-        return;
-      }
-
-      if (key === ']' && !event.shiftKey) {
-        event.preventDefault();
-        handleGoForward();
-        return;
-      }
-
-      if (key === ',' && !event.shiftKey) {
-        event.preventDefault();
-        handleNavigateSection('settings');
-        return;
-      }
-
-      if (key === 's' && event.shiftKey && showRosterToggle) {
-        event.preventDefault();
-        handleToggleRoster();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    bootState,
-    handleGoBack,
-    handleGoForward,
-    handleNavigateSection,
-    handleToggleRoster,
-    showRosterToggle,
-  ]);
-
-  // Subscribe defensively to Electron OS commands (safe no-op in regular browsers).
-  useEffect(() => {
-    if (bootState !== 'ready' || typeof window === 'undefined') return;
-    const g = window as unknown as {
-      fdbaseDesktop?: DesktopOsCommandBridge;
-      fdbaseRemote?: DesktopOsCommandBridge;
-    };
-    const onOsCommand =
-      g.fdbaseDesktop?.onOsCommand ?? g.fdbaseRemote?.onOsCommand;
-    if (typeof onOsCommand !== 'function') return;
-
-    const unsubscribe = onOsCommand((ev) => {
-      const cmd = ev?.command;
-      switch (cmd) {
-        case 'toggle-command-palette':
-          setOverlay((prev) =>
-            prev.kind === 'command_palette'
-              ? { kind: 'none' }
-              : { kind: 'command_palette' },
-          );
-          break;
-        case 'go-home':
-          handleNavigateSection('chat');
-          break;
-        case 'focus-search':
-          if (effectiveSection === 'chat') {
-            setRosterLayout('expanded');
-            setRosterSearchFocusSeq((prev) => prev + 1);
-          } else {
-            setOverlay({ kind: 'command_palette' });
-          }
-          break;
-        case 'nav-back':
-          handleGoBack();
-          break;
-        case 'nav-forward':
-          handleGoForward();
-          break;
-        case 'toggle-zen-mode':
-          handleToggleRoster();
-          break;
-        default:
-          break;
-      }
-    });
-
-    return () => {
-      if (typeof unsubscribe === 'function') {
-        unsubscribe();
-      }
-    };
-  }, [
+  useAppShortcuts({
     bootState,
     effectiveSection,
-    handleGoBack,
-    handleGoForward,
-    handleNavigateSection,
-    handleToggleRoster,
-  ]);
+    showRosterToggle,
+    onToggleCommandPalette: () =>
+      setOverlay((prev) =>
+        prev.kind === 'command_palette'
+          ? { kind: 'none' }
+          : { kind: 'command_palette' },
+      ),
+    onGoBack: handleGoBack,
+    onGoForward: handleGoForward,
+    onNavigateSection: handleNavigateSection,
+    onToggleRoster: handleToggleRoster,
+    onExpandRosterAndFocusSearch: () => {
+      setRosterLayout('expanded');
+      setRosterSearchFocusSeq((prev) => prev + 1);
+    },
+  });
 
   // Keep selected conversation valid when conversations load or change
   const selectedConversation = useMemo(() => {
@@ -533,22 +475,34 @@ function WorkspaceApp() {
     }
   }, [activeSpaceId, resolvedSpaceId, setActiveSpaceId]);
 
-  // Compute highest-priority Three Dots indicator for the Chat NavRail icon.
+  // Compute highest-priority Three Dots indicator for the unified AI Hub NavRail icon.
   const chatNavDot = useMemo<NavDotKind | null>(() => {
-    let best: NavDotKind | null = null;
+    if (agentHub.needsYouCount > 0 || agentHub.supervisorDot === 'needs_you') {
+      return 'needs-you';
+    }
+    let best: NavDotKind | null =
+      agentHub.supervisorDot === 'failed'
+        ? 'failed'
+        : agentHub.supervisorDot === 'unread'
+          ? 'unread'
+          : null;
     for (const conv of conversations) {
       const dot = attentionDots[conv.id];
-      if (conv.pending_approval_count > 0 || dot === 'pending_approval') {
+      if (
+        conv.pending_approval_count > 0 ||
+        conv.attention_dot === 'needs_you' ||
+        dot === 'pending_approval'
+      ) {
         return 'needs-you';
       }
-      if (dot === 'failed') {
+      if (conv.attention_dot === 'failed' || dot === 'failed') {
         best = 'failed';
-      } else if (dot === 'unread' && best === null) {
+      } else if ((conv.attention_dot === 'unread' || dot === 'unread') && best === null) {
         best = 'unread';
       }
     }
     return best;
-  }, [attentionDots, conversations]);
+  }, [agentHub.needsYouCount, agentHub.supervisorDot, attentionDots, conversations]);
 
   const handleFilterSpaceChange = useCallback(
     (spaceId: SpaceId | null) => {
@@ -800,12 +754,45 @@ function WorkspaceApp() {
             isLocalWorkspace={isLocalWorkspace}
             spaces={spaces}
             conversations={conversations}
+            hiddenConversationIds={agentHub.hiddenFromRegularListIds}
             attentionDots={attentionDots}
-            selectedConversationId={selectedConversation?.id ?? null}
+            selectedConversationId={
+              agentHub.hubMode === 'chat' ? (selectedConversation?.id ?? null) : null
+            }
             onSelectConversation={(id) => {
+              agentHub.setHubMode('chat');
               const matched = conversations.find((c) => c.id === id);
               handleSelectConversationWithHistory(id, matched?.space_id);
             }}
+            agentHubTop={
+              <AgentHubSidebarTop
+                hubMode={agentHub.hubMode}
+                selectedConversationId={selectedConversation?.id ?? null}
+                supervisorConversationId={agentHub.supervisorConversation?.id ?? null}
+                supervisorDot={agentHub.supervisorDot}
+                supervisorCapsule={agentHub.supervisorCapsule}
+                openingSupervisor={agentHub.openingSupervisor}
+                needsYouCount={agentHub.needsYouCount}
+                activeWorkers={agentHub.activeWorkers}
+                onOpenSupervisor={() => void agentHub.openSupervisor()}
+                onOpenNeedsYou={agentHub.openNeedsYou}
+                onOpenWorker={agentHub.openWorkerConversation}
+              />
+            }
+            agentHubFooter={
+              <AgentHubSidebarFooter
+                botsEnabled={botsChildEnabled}
+                workflowsEnabled={workflowsChildEnabled}
+                roleDrawerOpen={agentHub.roleDrawerOpen}
+                workflowsActive={agentHub.hubMode === 'workflows'}
+                onToggleRoleDrawer={() => agentHub.setRoleDrawerOpen((prev) => !prev)}
+                onToggleWorkflows={() =>
+                  agentHub.setHubMode((prev) =>
+                    prev === 'workflows' ? 'chat' : 'workflows',
+                  )
+                }
+              />
+            }
             onConversationCreated={(created) => {
               handleSelectConversationWithHistory(created.id, created.space_id);
               void refreshConversations();
@@ -853,18 +840,25 @@ function WorkspaceApp() {
             searchFocusTrigger={rosterSearchFocusSeq}
             mainContent={
               effectiveSection === 'chat' ? (
-                <ChatCanvas
-                  conversation={selectedConversation}
+                <AgentHubMainContent
+                  agentHub={agentHub}
+                  selectedConversation={selectedConversation}
+                  resolvedSpaceId={resolvedSpaceId}
+                  botsChildEnabled={botsChildEnabled}
+                  workflowsChildEnabled={workflowsChildEnabled}
                   onCreateConversation={() => handleOpenNewConversation()}
                   onSelectConversation={handleSelectConversationWithHistory}
-                  onJumpToApprovals={(approvalId) => {
-                    if (approvalId) setSelectedApprovalId(approvalId);
-                    handleNavigateSection('approvals');
-                  }}
                   onOpenDocument={handleOpenDocument}
                   onOpenTable={handleOpenTable}
                   onNavigateSection={handleNavigateSection}
                   onNavigateFdbUri={handleNavigateFdbUri}
+                  onSelectApproval={setSelectedApprovalId}
+                  onRefreshAfterResolve={() => {
+                    void refreshApprovals();
+                    void refreshConversations();
+                    agentHub.refreshHub();
+                  }}
+                  onRefreshConversations={() => void refreshConversations()}
                 />
               ) : (
                 <Suspense
@@ -874,9 +868,7 @@ function WorkspaceApp() {
                     </div>
                   }
                 >
-                  {effectiveSection === 'bots' ? (
-                    <BotsMatrixView />
-                  ) : effectiveSection === 'kb' ? (
+                  {effectiveSection === 'kb' ? (
                     <KbView
                       selectedDocumentId={selectedDocumentId}
                       onSelectDocument={setSelectedDocumentId}

@@ -1,16 +1,17 @@
-import { useRef, type ChangeEvent, type ClipboardEvent, type CompositionEvent, type KeyboardEvent, type RefObject } from 'react';
+import { useRef, useState, type ChangeEvent, type ClipboardEvent, type CompositionEvent, type KeyboardEvent, type RefObject } from 'react';
 import {
-  AtSign, Check, FolderOpen, FolderPlus, Mic, Paperclip, Plus, Search, ShieldAlert, Sparkles, Table2, Terminal, X,
+  AtSign, Mic, Paperclip, Plus, Search, ShieldAlert, Sparkles, Table2, Terminal, X,
 } from 'lucide-react';
 import type { TrustedFolderEntry, VoiceDictationStatus } from '../../api/desktopBridge';
 import type { ConversationSummary, GatewayModelEntry, ReasoningEffort, SkillSummary } from '../../api/types';
 import type { QueuedComposerMessage } from '../../hooks/streamCoalescer';
 import type { QuoteTarget, SlashCommandOption } from '../../hooks/useChatCanvas';
-import { Popover, Select } from '../../primitives';
-import { basenamePath, type EnabledLocalHarness } from '../chat-local-harness';
+import { Popover } from '../../primitives';
+import type { EnabledLocalHarness } from '../chat-local-harness';
 import { ChatAttachmentStrip } from './ChatAttachmentStrip';
 import { ChatResourceMentionPopover } from './ChatResourceMentionPopover';
 import { ChatSlashPopover } from './ChatSlashPopover';
+import { ComposerExecutorChip, type ExecutorSwitchPayload } from './ComposerExecutorChip';
 import type { ChatAttachment, MentionResourceItem } from './types';
 import { ZCodeComposer } from './ZCodeComposer';
 import type { ClipboardTextChip, ComposerPermissionMode, SelectionQuoteItem } from './zcodeComposerHelpers';
@@ -28,11 +29,8 @@ export interface ChatComposerPanelProps {
   readonly selectedEngine: string;
   readonly desktop: boolean;
   readonly localHarnesses: readonly EnabledLocalHarness[];
-  readonly engineOptions: readonly { value: string; label: string }[];
-  readonly onSelectEngine: (val: string) => void;
   readonly trustedFolders: readonly TrustedFolderEntry[];
   readonly selectedCwd: string;
-  readonly onSelectCwd: (path: string) => void;
   readonly onPickCwd: () => void;
   readonly composerMenu: 'none' | 'attach' | 'cwd';
   readonly onComposerMenuChange: (menu: 'none' | 'attach' | 'cwd') => void;
@@ -43,6 +41,12 @@ export interface ChatComposerPanelProps {
   readonly reasoningEffort: ReasoningEffort;
   readonly supportedEffortLevels: readonly ReasoningEffort[];
   readonly onReasoningEffortChange: (effort: ReasoningEffort) => void;
+  readonly switchingExecutor?: boolean;
+  readonly executorNotice?: string | null;
+  readonly onClearExecutorNotice?: () => void;
+  readonly onSwitchExecutor: (payload: ExecutorSwitchPayload) => void;
+  readonly recalledInterruptedPrompt?: string | null;
+  readonly onConsumeInterruptedPrompt?: () => void;
   readonly usedTokens: number | null;
   readonly contextWindow: number | null;
   readonly queuedMessages: readonly QueuedComposerMessage[];
@@ -107,6 +111,7 @@ export interface ChatComposerPanelProps {
 
 export function ChatComposerPanel(props: ChatComposerPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingAutoConfirm, setPendingAutoConfirm] = useState(false);
 
   const voiceTitle = !props.desktop
     ? '离线语音听写（桌面端可用）'
@@ -176,6 +181,10 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         onRemoveSelectionQuote={props.onRemoveSelectionQuote}
         permissionMode={props.permissionMode}
         onPermissionModeChange={props.onPermissionModeChange}
+        pendingAutoConfirmExternal={pendingAutoConfirm}
+        onPendingAutoConfirmExternalChange={setPendingAutoConfirm}
+        recalledInterruptedPrompt={props.recalledInterruptedPrompt}
+        onConsumeInterruptedPrompt={props.onConsumeInterruptedPrompt}
         onPasteImage={props.onPasteImage}
         onChange={props.onChange}
         onPaste={props.onPaste}
@@ -185,6 +194,29 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         onSubmit={props.onSubmit}
         onQueueSubmit={props.isLocalEngineSelected ? undefined : props.onQueueSubmit}
         onStop={props.onStop}
+        executorChip={
+          <ComposerExecutorChip
+            disabled={Boolean(props.isSubmitting)}
+            switching={props.switchingExecutor}
+            desktop={props.desktop}
+            isLocalEngineSelected={props.isLocalEngineSelected}
+            selectedEngine={props.selectedEngine}
+            activeHarnessLabel={props.activeHarnessLabel}
+            localHarnesses={props.localHarnesses}
+            trustedFolders={props.trustedFolders}
+            selectedCwd={props.selectedCwd}
+            models={props.gatewayModels}
+            selectedModelKey={props.currentModelSelectValue}
+            recentModelKeys={props.recentModelKeys}
+            fallbackModelLabel={props.conversation.model_override ?? undefined}
+            reasoningEffort={props.reasoningEffort}
+            supportedEffortLevels={props.supportedEffortLevels}
+            permissionMode={props.permissionMode ?? 'ask'}
+            onSwitchExecutor={props.onSwitchExecutor}
+            onPickCwd={props.onPickCwd}
+            onRequestAutoPermission={() => setPendingAutoConfirm(true)}
+          />
+        }
         popoverSlot={
           <>
             <ChatSlashPopover
@@ -222,6 +254,16 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
                 <button type="button" className="composer-reply-close" onClick={props.onClearError} aria-label="关闭错误提示">
                   <X size={12} strokeWidth={1.75} />
                 </button>
+              </div>
+            ) : null}
+            {props.executorNotice ? (
+              <div className="composer-reply-preview" role="status">
+                <span className="composer-reply-text">{props.executorNotice}</span>
+                {props.onClearExecutorNotice ? (
+                  <button type="button" className="composer-reply-close" onClick={props.onClearExecutorNotice} aria-label="关闭执行器提示">
+                    <X size={12} strokeWidth={1.75} />
+                  </button>
+                ) : null}
               </div>
             ) : null}
             {props.attachmentNotice ? (
@@ -285,95 +327,45 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
           </>
         }
         leftActions={
-          <>
-            <Popover.Root open={props.composerMenu === 'attach'} onOpenChange={(open) => props.onComposerMenuChange(open ? 'attach' : 'none')}>
-              <Popover.Trigger
-                className={`composer-plus-btn${props.composerMenu === 'attach' || props.slashOpen || props.skillPickerOpen || props.mentionOpen ? ' is-active' : ''}`}
-                aria-label="添加上下文、附件或命令"
-                title="添加文件附件、@ 引用、技能或 / 命令"
-              >
-                <Plus size={15} strokeWidth={1.9} />
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Positioner side="top" align="start" sideOffset={8}>
-                  <Popover.Popup className="composer-attach-menu">
-                    <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); fileInputRef.current?.click(); }}>
-                      <Paperclip size={14} strokeWidth={1.75} />
-                      <span>上传图片或文件附件</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="composer-attach-menu-item"
-                      onClick={() => {
-                        props.onComposerMenuChange('none');
-                        props.onToggleMentionPicker();
-                        requestAnimationFrame(() => props.textareaRef.current?.focus());
-                      }}
-                    >
-                      <AtSign size={14} strokeWidth={1.75} />
-                      <span>引用页面 / 数据表 / 文件</span>
-                    </button>
-                    <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); props.onToggleSkillPicker(); }}>
-                      <Sparkles size={14} strokeWidth={1.75} />
-                      <span>选用空间技能</span>
-                    </button>
-                    <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); props.onToggleSlashPopover(); }}>
-                      <Terminal size={14} strokeWidth={1.75} />
-                      <span>斜杠命令与工具</span>
-                    </button>
-                  </Popover.Popup>
-                </Popover.Positioner>
-              </Popover.Portal>
-            </Popover.Root>
-
-            {props.desktop && props.localHarnesses.length > 0 ? (
-              <Select ariaLabel="选择执行引擎" className="composer-select" value={props.selectedEngine} onChange={props.onSelectEngine} options={[...props.engineOptions]} />
-            ) : null}
-
-            {props.isLocalEngineSelected ? (
-              <Popover.Root open={props.composerMenu === 'cwd'} onOpenChange={(open) => props.onComposerMenuChange(open ? 'cwd' : 'none')}>
-                <Popover.Trigger className={`composer-cwd-pill${props.composerMenu === 'cwd' ? ' is-active' : ''}`} aria-label="选择本机工作目录" title={props.selectedCwd || '选择本机工作目录'}>
-                  <FolderOpen size={13} strokeWidth={1.75} />
-                  <span className="truncate">{props.selectedCwd ? basenamePath(props.selectedCwd) : '工作目录'}</span>
-                </Popover.Trigger>
-                <Popover.Portal>
-                  <Popover.Positioner side="top" align="start" sideOffset={8}>
-                    <Popover.Popup className="composer-cwd-menu">
-                      <div className="composer-cwd-header">本机工作目录</div>
-                      {props.trustedFolders.length > 0 ? (
-                        <div className="composer-cwd-list">
-                          {props.trustedFolders.map((folder) => {
-                            const isCurrent = props.selectedCwd === folder.path;
-                            return (
-                              <button
-                                key={folder.path}
-                                type="button"
-                                className={`composer-cwd-option${isCurrent ? ' is-selected' : ''}`}
-                                onClick={() => { props.onSelectCwd(folder.path); props.onComposerMenuChange('none'); }}
-                              >
-                                <span className="composer-cwd-option-body">
-                                  <span className="composer-cwd-option-name truncate">{folder.label || basenamePath(folder.path)}</span>
-                                  <span className="composer-cwd-option-path truncate">{folder.path}</span>
-                                </span>
-                                {isCurrent ? <Check size={13} strokeWidth={2} /> : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <div className="composer-cwd-empty">暂无已授权目录</div>
-                      )}
-                      <div className="composer-cwd-divider" />
-                      <button type="button" className="composer-attach-menu-item" onClick={props.onPickCwd}>
-                        <FolderPlus size={14} strokeWidth={1.75} />
-                        <span>选择本机目录…</span>
-                      </button>
-                    </Popover.Popup>
-                  </Popover.Positioner>
-                </Popover.Portal>
-              </Popover.Root>
-            ) : null}
-          </>
+          <Popover.Root open={props.composerMenu === 'attach'} onOpenChange={(open) => props.onComposerMenuChange(open ? 'attach' : 'none')}>
+            <Popover.Trigger
+              className={`composer-plus-btn${props.composerMenu === 'attach' || props.slashOpen || props.skillPickerOpen || props.mentionOpen ? ' is-active' : ''}`}
+              aria-label="添加上下文、附件或命令"
+              title="添加文件附件、@ 引用、技能或 / 命令"
+            >
+              <Plus size={15} strokeWidth={1.9} />
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Positioner side="top" align="start" sideOffset={8}>
+                <Popover.Popup className="composer-attach-menu">
+                  <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); fileInputRef.current?.click(); }}>
+                    <Paperclip size={14} strokeWidth={1.75} />
+                    <span>上传图片或文件附件</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="composer-attach-menu-item"
+                    onClick={() => {
+                      props.onComposerMenuChange('none');
+                      props.onToggleMentionPicker();
+                      requestAnimationFrame(() => props.textareaRef.current?.focus());
+                    }}
+                  >
+                    <AtSign size={14} strokeWidth={1.75} />
+                    <span>引用页面 / 数据表 / 文件</span>
+                  </button>
+                  <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); props.onToggleSkillPicker(); }}>
+                    <Sparkles size={14} strokeWidth={1.75} />
+                    <span>选用空间技能</span>
+                  </button>
+                  <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); props.onToggleSlashPopover(); }}>
+                    <Terminal size={14} strokeWidth={1.75} />
+                    <span>斜杠命令与工具</span>
+                  </button>
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
         }
         rightActions={
           <>

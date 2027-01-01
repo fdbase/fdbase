@@ -1,5 +1,5 @@
 import { memo, useCallback, useRef, useState, type KeyboardEvent } from 'react';
-import { Check, CornerUpLeft, FileText, MessageSquareQuote, Pencil, RotateCcw, X } from 'lucide-react';
+import { Check, CornerUpLeft, FileText, MessageSquareQuote, Pencil, RotateCcw, Undo2, X } from 'lucide-react';
 import { createImeCompositionGuard } from '../../lib/ime';
 import type {
   ApprovalId, ApprovalSummary, ConversationSummary, DocumentCitation, DocumentId, MessageId, MessageView,
@@ -48,13 +48,11 @@ export interface ChatMessageItemProps {
   readonly canRegenerate: boolean;
   readonly onQuote: (target: QuoteTarget) => void;
   readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
+  readonly onRewind?: (messageId: MessageId) => void;
   readonly onRegenerate: (assistantMessageId: MessageId) => void;
   readonly onDecideApproval: (id: ApprovalId, decision: 'approve' | 'reject') => void;
   readonly onJumpToApprovals?: (approvalId?: ApprovalId) => void;
-  readonly onArtifactAction: (
-    action: DeclarativeCardAction,
-    spec: DeclarativeCardSpec,
-  ) => void;
+  readonly onArtifactAction: (action: DeclarativeCardAction, spec: DeclarativeCardSpec) => void;
   readonly onOpenFdbUri: (uri: string, label?: string) => void;
   readonly onOpenCitation: (citation: DocumentCitation) => void;
   readonly onOpenSplitPane: (artifact: SplitPaneArtifact) => void;
@@ -64,29 +62,11 @@ export interface ChatMessageItemProps {
 }
 
 export const ChatMessageItem = memo(function ChatMessageItem({
-  message: msg,
-  conversation,
-  showTimeDivider,
-  quotedMsg,
-  linkedApproval,
-  liveToolSteps,
-  liveThinking,
-  decidingId,
-  decideError,
-  isAnyStreaming,
-  canRegenerate,
-  onQuote,
-  onEditAndResend,
-  onRegenerate,
-  onDecideApproval,
-  onJumpToApprovals,
-  onArtifactAction,
-  onOpenFdbUri,
-  onOpenCitation,
-  onOpenSplitPane,
-  onNavigateFdbUri,
-  onOpenDocument,
-  onNavigateSection,
+  message: msg, conversation, showTimeDivider, quotedMsg, linkedApproval,
+  liveToolSteps, liveThinking, decidingId, decideError, isAnyStreaming,
+  canRegenerate, onQuote, onEditAndResend, onRewind, onRegenerate, onDecideApproval,
+  onJumpToApprovals, onArtifactAction, onOpenFdbUri, onOpenCitation, onOpenSplitPane,
+  onNavigateFdbUri, onOpenDocument, onNavigateSection,
 }: ChatMessageItemProps) {
   const [editDraft, setEditDraft] = useState<string | null>(null);
   const editImeGuardRef = useRef(createImeCompositionGuard());
@@ -175,6 +155,18 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                   <Pencil size={11} strokeWidth={1.75} />
                   <span>编辑并重发</span>
                 </button>
+                {onRewind ? (
+                  <button
+                    type="button"
+                    className="chat-quote-btn"
+                    disabled={isAnyStreaming}
+                    onClick={() => onRewind(msg.id)}
+                    data-rewind-btn={msg.id}
+                  >
+                    <Undo2 size={11} strokeWidth={1.75} />
+                    <span>回滚到此</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="chat-quote-btn"

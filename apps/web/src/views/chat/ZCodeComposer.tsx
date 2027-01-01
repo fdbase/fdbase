@@ -43,6 +43,11 @@ export interface ZCodeComposerProps {
   readonly topSlot?: ReactNode;
   readonly leftActions?: ReactNode;
   readonly rightActions?: ReactNode;
+  readonly executorChip?: ReactNode;
+  readonly pendingAutoConfirmExternal?: boolean;
+  readonly onPendingAutoConfirmExternalChange?: (open: boolean) => void;
+  readonly recalledInterruptedPrompt?: string | null;
+  readonly onConsumeInterruptedPrompt?: () => void;
   readonly models?: readonly GatewayModelEntry[];
   readonly selectedModelKey?: string;
   readonly recentModelKeys?: readonly string[];
@@ -85,8 +90,10 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
     textareaRef: externalRef, draftKey, historyStore = sharedComposerHistoryStore,
     value, placeholder, ariaLabel = '消息输入框', disabled = false, isStreaming,
     isDragOver = false, hasOpenOverlay = false, popoverSlot, bannerSlot, topSlot,
-    leftActions, rightActions, models = [], selectedModelKey = '', recentModelKeys = [],
-    fallbackModelLabel, hideModelSelector = false, onModelChange, reasoningEffort = 'off',
+    leftActions, rightActions, executorChip, pendingAutoConfirmExternal,
+    onPendingAutoConfirmExternalChange, recalledInterruptedPrompt, onConsumeInterruptedPrompt,
+    models = [], selectedModelKey = '', recentModelKeys = [], fallbackModelLabel,
+    hideModelSelector = false, onModelChange, reasoningEffort = 'off',
     supportedEffortLevels = [], onReasoningEffortChange, usedTokens, contextWindow,
     queuedMessages = [], onRemoveQueued, onClearQueued, onSteerQueued, onSteerSubmit,
     clipboardChips: controlledChips, onAddClipboardChip, onRemoveClipboardChip,
@@ -104,10 +111,18 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
   const [internalChips, setInternalChips] = useState<readonly ClipboardTextChip[]>([]);
   const [previewOpenIds, setPreviewOpenIds] = useState<ReadonlySet<string>>(() => new Set());
   const [internalPermMode, setInternalPermMode] = useState<ComposerPermissionMode>('ask');
-  const [pendingAutoConfirm, setPendingAutoConfirm] = useState(false);
+  const [internalPendingAuto, setInternalPendingAuto] = useState(false);
 
   const activeChips = controlledChips ?? internalChips;
   const activePermMode = controlledPermMode ?? internalPermMode;
+  const pendingAutoConfirm = pendingAutoConfirmExternal ?? internalPendingAuto;
+  const setPendingAutoConfirm = useCallback(
+    (next: boolean) => {
+      if (pendingAutoConfirmExternal === undefined) setInternalPendingAuto(next);
+      onPendingAutoConfirmExternalChange?.(next);
+    },
+    [onPendingAutoConfirmExternalChange, pendingAutoConfirmExternal],
+  );
   const effectiveOverlayOpen = hasOpenOverlay || pendingAutoConfirm;
 
   useEffect(() => {
@@ -129,7 +144,7 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
     setPendingAutoConfirm(false);
     if (!controlledChips) setInternalChips([]);
     setPreviewOpenIds(new Set());
-  }, [controlledChips, resetDoubleEsc]);
+  }, [controlledChips, resetDoubleEsc, setPendingAutoConfirm]);
   useComposerDraftSync({
     draftKey, value, onChange, onDraftKeyReset: handleDraftKeyReset, store: historyStore,
   });
@@ -149,7 +164,7 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
     if (next === 'auto') { setPendingAutoConfirm(true); return; }
     setPendingAutoConfirm(false);
     applyPermissionMode(next);
-  }, [activePermMode, applyPermissionMode]);
+  }, [activePermMode, applyPermissionMode, setPendingAutoConfirm]);
 
   const emitSilentChange = useCallback(
     (nextValue: string, caret: number) => {
@@ -169,12 +184,7 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
 
   const handleRemoveChip = useCallback(
     (id: string) => {
-      setPreviewOpenIds((prev) => {
-        if (!prev.has(id)) return prev;
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      setPreviewOpenIds((prev) => { if (!prev.has(id)) return prev; const n = new Set(prev); n.delete(id); return n; });
       if (onRemoveClipboardChip) onRemoveClipboardChip(id);
       else setInternalChips((prev) => prev.filter((item) => item.id !== id));
     },
@@ -189,11 +199,7 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
     [emitSilentChange, handleRemoveChip, value],
   );
   const toggleChipPreview = useCallback((id: string) => {
-    setPreviewOpenIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
+    setPreviewOpenIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   }, []);
 
   const contextUsage = computeContextUsage(usedTokens, contextWindow);
@@ -212,18 +218,13 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     if (onPasteImage) {
       const imageFile = extractPastedImageFile(e.clipboardData);
-      if (imageFile) {
-        e.preventDefault();
-        onPasteImage(imageFile);
-        return;
-      }
+      if (imageFile) { e.preventDefault(); onPasteImage(imageFile); return; }
     }
     const plainText = e.clipboardData?.getData('text/plain') ?? '';
     if (isLongClipboardText(plainText)) {
       e.preventDefault();
       const chip = createClipboardTextChip(plainText);
-      if (onAddClipboardChip) onAddClipboardChip(chip);
-      else setInternalChips((prev) => [...prev, chip]);
+      if (onAddClipboardChip) onAddClipboardChip(chip); else setInternalChips((prev) => [...prev, chip]);
       return;
     }
     onPaste?.(e);
@@ -246,6 +247,12 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
       return;
     }
     if (!effectiveOverlayOpen && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      if (e.key === 'ArrowUp' && value === '' && recalledInterruptedPrompt) {
+        e.preventDefault();
+        emitSilentChange(recalledInterruptedPrompt, recalledInterruptedPrompt.length);
+        onConsumeInterruptedPrompt?.();
+        return;
+      }
       const el = e.currentTarget;
       const input = { value, selectionStart: el.selectionStart ?? value.length, selectionEnd: el.selectionEnd ?? value.length };
       const step = e.key === 'ArrowUp' ? historyNavRef.current.navigateUp(input) : historyNavRef.current.navigateDown(input);
@@ -275,13 +282,8 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       if (disabled || !hasDraft) return;
-      if (isStreaming) {
-        historyNavRef.current.reset();
-        if (value.trim()) historyStore.pushPrompt(value);
-        onQueueSubmit?.();
-      } else {
-        triggerPrimarySubmit();
-      }
+      if (isStreaming) { historyNavRef.current.reset(); if (value.trim()) historyStore.pushPrompt(value); onQueueSubmit?.(); }
+      else { triggerPrimarySubmit(); }
     }
   };
 
@@ -299,58 +301,36 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
         {selectionQuotes.length > 0 && onRemoveSelectionQuote ? (
           <SelectionReferenceChipList quotes={selectionQuotes} onRemove={onRemoveSelectionQuote} />
         ) : null}
-        <ClipboardChipStrip
-          chips={activeChips}
-          previewOpenIds={previewOpenIds}
-          onTogglePreview={toggleChipPreview}
-          onExpand={handleExpandChip}
-          onRemove={handleRemoveChip}
-        />
+        <ClipboardChipStrip chips={activeChips} previewOpenIds={previewOpenIds} onTogglePreview={toggleChipPreview} onExpand={handleExpandChip} onRemove={handleRemoveChip} />
         {topSlot}
-        <ComposerQueueStrip
-          queuedMessages={queuedMessages}
-          isStreaming={isStreaming}
-          onClearQueued={onClearQueued}
-          onSteerQueued={onSteerQueued}
-          onRemoveQueued={onRemoveQueued}
-        />
+        <ComposerQueueStrip queuedMessages={queuedMessages} isStreaming={isStreaming} onClearQueued={onClearQueued} onSteerQueued={onSteerQueued} onRemoveQueued={onRemoveQueued} />
 
         <textarea
-          ref={textareaRef}
-          key={draftKey ?? 'default'}
-          className="zcode-composer-textarea"
-          rows={1}
-          value={value}
-          placeholder={effectivePlaceholder}
-          aria-label={ariaLabel}
-          disabled={disabled}
-          onChange={handleInputChange}
-          onSelect={captureSelection}
-          onKeyUp={captureSelection}
-          onMouseUp={captureSelection}
-          onFocus={captureSelection}
-          onBlur={captureSelection}
+          ref={textareaRef} key={draftKey ?? 'default'} className="zcode-composer-textarea" rows={1}
+          value={value} placeholder={effectivePlaceholder} aria-label={ariaLabel} disabled={disabled}
+          onChange={handleInputChange} onSelect={captureSelection} onKeyUp={captureSelection}
+          onMouseUp={captureSelection} onFocus={captureSelection} onBlur={captureSelection}
           onCompositionStart={(e) => { imeGuardRef.current.onCompositionStart(); onCompositionStart?.(e); }}
           onCompositionEnd={(e) => { imeGuardRef.current.onCompositionEnd(); onCompositionEnd?.(e); }}
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
+          onPaste={handlePaste} onKeyDown={handleKeyDown}
         />
 
         <div className="zcode-composer-toolbar">
           <div className="zcode-composer-toolbar-left">
             {leftActions}
-            {!hideModelSelector && onModelChange ? (
-              <ZCodeModelSelector
-                models={models} value={selectedModelKey} recentKeys={recentModelKeys}
-                disabled={disabled} fallbackLabel={fallbackModelLabel} onChange={onModelChange}
-              />
-            ) : null}
-            {!hideModelSelector && onReasoningEffortChange && supportedEffortLevels.length > 0 ? (
-              <ThoughtLevelControl value={reasoningEffort} supportedLevels={supportedEffortLevels} disabled={disabled} onChange={onReasoningEffortChange} />
-            ) : null}
-            {showPermissionMode ? (
-              <PermissionModePill mode={activePermMode} disabled={disabled} onClick={requestCyclePermissionMode} />
-            ) : null}
+            {executorChip ?? (
+              <>
+                {!hideModelSelector && onModelChange ? (
+                  <ZCodeModelSelector models={models} value={selectedModelKey} recentKeys={recentModelKeys} disabled={disabled} fallbackLabel={fallbackModelLabel} onChange={onModelChange} />
+                ) : null}
+                {!hideModelSelector && onReasoningEffortChange && supportedEffortLevels.length > 0 ? (
+                  <ThoughtLevelControl value={reasoningEffort} supportedLevels={supportedEffortLevels} disabled={disabled} onChange={onReasoningEffortChange} />
+                ) : null}
+                {showPermissionMode ? (
+                  <PermissionModePill mode={activePermMode} disabled={disabled} onClick={requestCyclePermissionMode} />
+                ) : null}
+              </>
+            )}
           </div>
 
           <div className="zcode-composer-toolbar-right">

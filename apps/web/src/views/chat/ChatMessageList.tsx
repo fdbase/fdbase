@@ -67,6 +67,7 @@ export interface ChatMessageListProps {
   readonly onQuote: (target: QuoteTarget) => void;
   readonly onQuoteSelection?: (payload: SelectionQuotePayload) => void;
   readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
+  readonly onRewind?: (messageId: MessageId) => void;
   readonly onRegenerate: (assistantMessageId: MessageId) => void;
   readonly onDecideApproval: (id: ApprovalId, decision: 'approve' | 'reject') => void;
   readonly onRespondLocalPermission: (
@@ -88,45 +89,15 @@ export interface ChatMessageListProps {
 }
 
 export function ChatMessageList({
-  streamContainerRef,
-  conversation,
-  messages,
-  loadingMessages,
-  loadError,
-  hasMoreHistory = false,
-  loadingOlderHistory = false,
-  olderHistoryError = null,
-  compactionDividers,
-  localTurns,
-  unattachedApprovals,
-  messageById,
-  approvalById,
-  streamedToolTraces,
-  streamedThinking,
-  decidingId,
-  decideErrors,
-  diffDecisions,
-  isAnyStreaming,
-  showScrollBottom,
-  onStreamScroll,
-  onScrollToBottom,
-  onRetryLoad,
-  onLoadOlderHistory,
-  onPickStarter,
-  onQuote,
-  onQuoteSelection,
-  onEditAndResend,
-  onRegenerate,
-  onDecideApproval,
-  onRespondLocalPermission,
-  onJumpToApprovals,
-  onArtifactAction,
-  onOpenFdbUri,
-  onOpenCitation,
-  onOpenSplitPane,
-  onNavigateFdbUri,
-  onOpenDocument,
-  onNavigateSection,
+  streamContainerRef, conversation, messages, loadingMessages, loadError,
+  hasMoreHistory = false, loadingOlderHistory = false, olderHistoryError = null,
+  compactionDividers, localTurns, unattachedApprovals, messageById, approvalById,
+  streamedToolTraces, streamedThinking, decidingId, decideErrors, diffDecisions,
+  isAnyStreaming, showScrollBottom, onStreamScroll, onScrollToBottom, onRetryLoad,
+  onLoadOlderHistory, onPickStarter, onQuote, onQuoteSelection, onEditAndResend,
+  onRewind, onRegenerate, onDecideApproval, onRespondLocalPermission, onJumpToApprovals,
+  onArtifactAction, onOpenFdbUri, onOpenCitation, onOpenSplitPane, onNavigateFdbUri,
+  onOpenDocument, onNavigateSection,
 }: ChatMessageListProps) {
   const bannerCopy =
     conversation.pending_approval_count > 0 && conversation.pending_approval_title
@@ -324,6 +295,7 @@ export function ChatMessageList({
                       canRegenerate={msg.role === 'assistant' && hasPrecedingUser}
                       onQuote={onQuote}
                       onEditAndResend={onEditAndResend}
+                      onRewind={onRewind}
                       onRegenerate={onRegenerate}
                       onDecideApproval={onDecideApproval}
                       onJumpToApprovals={onJumpToApprovals}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { rewindConversation } from '../api/agentHub';
 import { stopConversationStream } from '../api/endpoints';
 import type { ConversationSummary, MessageId, MessageView, TokenUsage } from '../api/types';
 import { useAppActions, useAppApprovals, useAppSession } from '../state/app-store';
@@ -279,6 +280,39 @@ export function useChatCanvas(
     [conversation, isStreaming, messages, sendMessageText],
   );
 
+  const rewindToMessage = useCallback(
+    async (messageId: MessageId) => {
+      if (!conversation || isStreaming) return;
+      const idx = messages.findIndex((m) => m.id === messageId);
+      if (idx < 0) return;
+      const target = messages[idx];
+      try {
+        const res = await rewindConversation(
+          conversation.space_id,
+          conversation.id,
+          { target_message_id: messageId, existing_draft: draft || null },
+          target.content,
+        );
+        setMessages((prev) => prev.slice(0, idx));
+        setDraft(res.restored_draft || target.content);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        });
+        void refreshConversations();
+      } catch (err) {
+        setStreamPhase({
+          kind: 'error',
+          message: err instanceof Error ? err.message : '回滚消息失败',
+        });
+      }
+    },
+    [conversation, draft, isStreaming, messages, refreshConversations],
+  );
+
   const clearLocalView = useCallback(() => {
     if (activeStreamAbortRef.current) {
       activeStreamAbortRef.current.abort();
@@ -325,7 +359,8 @@ export function useChatCanvas(
     ...popovers,
     streamedToolTraces, streamedThinking, messageById, approvalById, unattachedApprovals,
     decidingId, decideErrors, handleDecideInline,
-    handleStopStream, handleSend, editAndResendMessage, regenerateAssistantMessage, clearLocalView,
+    handleStopStream, handleSend, editAndResendMessage, regenerateAssistantMessage,
+    rewindToMessage, clearLocalView,
     queuedMessages, handleQueueDraft, handleRemoveQueued, handleClearQueued,
     showScrollBottom, scrollToBottom, scrollToBottomIfPinned, handleStreamScroll,
     gatewayModels, recentModelKeys, currentModelSelectValue, handleModelSelectChange,

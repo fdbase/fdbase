@@ -1,0 +1,120 @@
+/* ==========================================================================
+   ADR-0008 Parent-Child Core Plugin Cards (Tone UI 90/9/1)
+   Quiet --group cards with hairline child separation; fill OR border never both.
+   ========================================================================== */
+
+.pcp-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.pcp-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-l);
+  background-color: var(--group);
+  overflow: hidden;
+}
+
+.pcp-parent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-16);
+  min-height: 56px;
+  padding: var(--space-12) var(--space-16);
+}
+
+.pcp-parent-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  min-width: 0;
+  flex: 1;
+}
+
+.pcp-collapse-btn {
+  width: 24px;
+  height: 24px;
+  margin-top: var(--space-2);
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.pcp-collapse-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.pcp-parent-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pcp-meta-count {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  white-space: nowrap;
+}
+
+.pcp-children-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.pcp-child-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-16);
+  min-height: 48px;
+  padding: var(--space-10) var(--space-16) var(--space-10) var(--space-32);
+  border-bottom: 1px solid var(--border);
+}
+
+.pcp-child-row:last-child {
+  border-bottom: none;
+}
+
+.pcp-child-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+  min-width: 0;
+  flex: 1;
+}
+
+.pcp-child-branch-icon {
+  color: var(--tertiary);
+  margin-top: var(--space-4);
+  flex-shrink: 0;
+}
+
+.pcp-child-row.is-inherited-off .settings-row-title {
+  color: var(--tertiary);
+}
+
+.pcp-child-row.is-inherited-off .settings-row-sub {
+  color: var(--tertiary);
+}
+
+.pcp-inherited-hint {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  white-space: nowrap;
+}
+
+.settings-plugin-switch.is-inherited-dim {
+  opacity: 0.4;
+}

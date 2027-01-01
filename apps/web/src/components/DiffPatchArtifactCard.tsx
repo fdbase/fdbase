@@ -100,23 +100,19 @@ export function DiffPatchArtifactCard({
   language,
   additions: explicitAdditions,
   deletions: explicitDeletions,
-  defaultCollapsed,
+  defaultCollapsed = true,
   collapseThreshold = 24,
   decisionStatus,
   onOpenPreview,
 }: DiffPatchArtifactCardProps) {
   const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
   const isLong = parsed.lines.length > collapseThreshold;
-  const [collapsed, setCollapsed] = useState<boolean>(
-    defaultCollapsed ?? isLong,
-  );
+  const [collapsed, setCollapsed] = useState<boolean>(defaultCollapsed);
   const [copied, setCopied] = useState(false);
 
   const additions = explicitAdditions ?? parsed.additions;
   const deletions = explicitDeletions ?? parsed.deletions;
-  const visibleLines = collapsed
-    ? parsed.lines.slice(0, collapseThreshold)
-    : parsed.lines;
+  const visibleLines = collapsed ? [] : parsed.lines;
 
   const handleCopy = useCallback(async () => {
     try {
@@ -190,53 +186,49 @@ export function DiffPatchArtifactCard({
             )}
           </button>
 
-          {isLong ? (
-            <button
-              type="button"
-              className="diff-card-icon-btn"
-              onClick={() => setCollapsed((prev) => !prev)}
-              aria-label={collapsed ? '展开完整变更' : '折叠变更'}
-              aria-expanded={!collapsed}
-              title={collapsed ? '展开完整变更' : '折叠变更'}
-            >
-              {collapsed ? (
-                <ChevronRight size={14} strokeWidth={1.75} />
-              ) : (
-                <ChevronDown size={14} strokeWidth={1.75} />
-              )}
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="diff-card-icon-btn"
+            onClick={() => setCollapsed((prev) => !prev)}
+            aria-label={collapsed ? '展开代码变更' : '折叠代码变更'}
+            aria-expanded={!collapsed}
+            title={collapsed ? '展开代码变更' : '折叠代码变更'}
+          >
+            {collapsed ? (
+              <ChevronRight size={14} strokeWidth={1.75} />
+            ) : (
+              <ChevronDown size={14} strokeWidth={1.75} />
+            )}
+          </button>
         </div>
       </header>
 
-      <div className="diff-card-body selectable">
-        {visibleLines.map((line, idx) => (
-          <div key={idx} className={`diff-line is-${line.kind}`}>
-            <span className="diff-line-no tabular-nums" aria-hidden="true">
-              {line.oldLine ?? ''}
-            </span>
-            <span className="diff-line-no tabular-nums" aria-hidden="true">
-              {line.newLine ?? ''}
-            </span>
-            <span className="diff-line-text">{line.text || ' '}</span>
+      {!collapsed ? (
+        <>
+          <div className="diff-card-body selectable">
+            {visibleLines.map((line, idx) => (
+              <div key={idx} className={`diff-line is-${line.kind}`}>
+                <span className="diff-line-no tabular-nums" aria-hidden="true">
+                  {line.oldLine ?? ''}
+                </span>
+                <span className="diff-line-no tabular-nums" aria-hidden="true">
+                  {line.newLine ?? ''}
+                </span>
+                <span className="diff-line-text">{line.text || ' '}</span>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
 
-      {isLong ? (
-        <button
-          type="button"
-          className="diff-card-expand-btn"
-          onClick={() => setCollapsed((prev) => !prev)}
-        >
-          {collapsed ? (
-            <span className="tabular-nums">
-              展开其余 {parsed.lines.length - collapseThreshold} 行
-            </span>
-          ) : (
-            <span>收起变更预览</span>
-          )}
-        </button>
+          {isLong ? (
+            <button
+              type="button"
+              className="diff-card-expand-btn"
+              onClick={() => setCollapsed(true)}
+            >
+              <span>收起变更预览</span>
+            </button>
+          ) : null}
+        </>
       ) : null}
     </section>
   );
