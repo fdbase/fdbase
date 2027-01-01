@@ -64,9 +64,9 @@ use crate::diagnostics::{
 use crate::discovery::{
     LOCAL_ASR_CLI_BINARY, LOCAL_ASR_ENGINE_ID, LocalImportDryRunRequest, apply_sanitized_extra_env,
     build_sanitized_env, cached_local_intelligence_snapshot, discover_cli_diagnostics,
-    discover_lan_fdbase_services, discover_local_intelligence_with_options, home_dir_fallback,
-    is_forbidden_env_key, is_scrubbed_secret_env_key, probe_local_import_candidates,
-    redact_secret_preview, resolve_binary_in_path,
+    discover_local_intelligence_with_options, home_dir_fallback, is_forbidden_env_key,
+    is_scrubbed_secret_env_key, probe_local_import_candidates, redact_secret_preview,
+    resolve_binary_in_path,
 };
 use crate::fallback::{
     FailureClass, FallbackAttemptRecord, FallbackDecision, FallbackProfile, FallbackRouter,
@@ -74,6 +74,10 @@ use crate::fallback::{
     classify_edge_error, classify_failure, detect_streaming_quota_or_limit_text,
     probe_network_connectivity,
 };
+use crate::services::fallback_usage::{
+    ClearFallbackHealthRequest, RecordUsageRequest, SetFallbackProfilesRequest,
+};
+use crate::services::{self, ServiceError};
 use crate::ssh_node::{SshNodeManager, SshNodeRegistry, SshNodeTarget, validate_ssh_target};
 use crate::usage_limits::{UsageLedger, UsageLedgerRecord, UsageLimitsCollector};
 use base64::Engine as _;
@@ -118,8 +122,7 @@ use crate::task_executor::{
 use crate::tls::{
     TrustedNetworkProxyConfig, build_http_client, build_trusted_proxy_env,
     bump_runtime_config_epoch, current_runtime_config_epoch, get_active_network_proxy_config,
-    inspect_server_tls_certificate, load_network_proxy_config, save_network_proxy_config,
-    set_active_network_proxy_config,
+    load_network_proxy_config, save_network_proxy_config, set_active_network_proxy_config,
 };
 use crate::watch_folder::{
     AddWatchFolderInput, BoxFuture, SpaceVfsUploader, StreamingUploadMeta, UploadPayload,
@@ -1209,7 +1212,7 @@ async fn handle_shutdown(State(state): State<Arc<IpcAppState>>) -> impl IntoResp
 }
 
 async fn handle_list_servers(State(state): State<Arc<IpcAppState>>) -> impl IntoResponse {
-    let list = state.servers.read().await.clone();
+    let list = services::servers::list_servers(&state).await;
     Json(serde_json::json!({ "servers": list }))
 }
 
@@ -1217,131 +1220,24 @@ async fn handle_add_server(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<AddServerRequest>,
 ) -> Response {
-    let id = req
-        .id
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let mut has_token = false;
-    if let Some(tok) = req
-        .api_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Err(err) =
-            set_secret_async(&state.credentials, &format!("server:{id}:token"), tok).await
-        {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
-        has_token = true;
-    } else if get_secret_async(&state.credentials, &format!("server:{id}:token"))
-        .await
-        .ok()
-        .flatten()
-        .is_some()
-    {
-        has_token = true;
+    match services::servers::add_server(&state, req).await {
+        Ok(profile) => (StatusCode::CREATED, Json(profile)).into_response(),
+        Err(err) => err.into_response(),
     }
-    let clean_url = req.url.trim().trim_end_matches('/').to_string();
-    let profile = ServerProfile {
-        id: id.clone(),
-        name: req.name.trim().to_string(),
-        url: clean_url.clone(),
-        pinned_cert_spki_sha256: req.pinned_cert_spki_sha256,
-        has_token,
-        created_at: Utc::now().to_rfc3339(),
-    };
-    let snapshot = {
-        let mut servers = state.servers.write().await;
-        if let Some(existing) = servers.iter_mut().find(|s| s.id == id) {
-            let created = existing.created_at.clone();
-            *existing = ServerProfile {
-                created_at: created,
-                ..profile.clone()
-            };
-        } else {
-            servers.push(profile.clone());
-        }
-        servers.clone()
-    };
-    state.persist_servers_async(snapshot).await;
-
-    // P0-3: If an existing server URL was downgraded to non-loopback plaintext http://,
-    // immediately disable dangerous local capabilities and stop any active compute node for it.
-    if !is_secure_server_origin(&clean_url) {
-        let policies_snap = {
-            let mut policies = state.server_policies.write().await;
-            if let Some(pol) = policies.get_mut(&id) {
-                pol.local_capabilities.local_cli_agents = false;
-                pol.local_capabilities.local_model_bridge = false;
-                pol.compute_enabled = false;
-                Some(policies.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(snap) = policies_snap {
-            state.persist_server_policies_async(snap).await;
-        }
-        if state.server_compute_nodes.read().await.contains_key(&id) {
-            let _ = start_or_stop_server_compute_node(&state, Some(id), false).await;
-        }
-    }
-
-    (StatusCode::CREATED, Json(profile)).into_response()
 }
 
 async fn handle_delete_server(
     State(state): State<Arc<IpcAppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> impl IntoResponse {
-    if state.server_compute_nodes.read().await.contains_key(&id) {
-        let _ = start_or_stop_server_compute_node(&state, Some(id.clone()), false).await;
-    }
-    let (deleted, servers_snap) = {
-        let mut servers = state.servers.write().await;
-        let before = servers.len();
-        servers.retain(|s| s.id != id);
-        let deleted = servers.len() != before;
-        (deleted, deleted.then(|| servers.clone()))
-    };
-    if let Some(snap) = servers_snap {
-        state.persist_servers_async(snap).await;
-    }
-    let _ = delete_secret_async(&state.credentials, &format!("server:{id}:token")).await;
-    let _ = delete_secret_async(&state.credentials, &format!("node:{id}:token")).await;
-    let _ = delete_secret_async(&state.credentials, &format!("companion:{id}:token")).await;
-    let bindings_snap = {
-        let mut bindings = state.node_bindings.write().await;
-        bindings.remove(&id).map(|_| bindings.clone())
-    };
-    if let Some(snap) = bindings_snap {
-        state.persist_bindings_async(snap).await;
-    }
-    let policies_snap = {
-        let mut policies = state.server_policies.write().await;
-        policies.remove(&id).map(|_| policies.clone())
-    };
-    if let Some(snap) = policies_snap {
-        state.persist_server_policies_async(snap).await;
-    }
-    state.quick_ask.clear_server(&id).await;
+    let deleted = services::servers::delete_server(&state, &id).await;
     Json(serde_json::json!({ "deleted": deleted }))
 }
 
 async fn handle_inspect_cert(Json(req): Json<InspectCertRequest>) -> Response {
-    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(5_000).clamp(500, 15_000));
-    match inspect_server_tls_certificate(&req.url, timeout).await {
+    match services::servers::inspect_cert(req).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -1786,10 +1682,7 @@ async fn handle_preview_pair(
 }
 
 async fn handle_discover_lan(Query(query): Query<DiscoverLanQuery>) -> impl IntoResponse {
-    let timeout = Duration::from_millis(query.timeout_ms.unwrap_or(1_200).clamp(200, 10_000));
-    let services = discover_lan_fdbase_services(timeout)
-        .await
-        .unwrap_or_default();
+    let services = services::servers::discover_lan(query.timeout_ms).await;
     Json(serde_json::json!({ "services": services }))
 }
 
@@ -2085,7 +1978,7 @@ async fn handle_node_binding(
     }
 }
 
-async fn start_or_stop_server_compute_node(
+pub(crate) async fn start_or_stop_server_compute_node(
     state: &Arc<IpcAppState>,
     requested_server_id: Option<String>,
     enabled: bool,
@@ -4906,45 +4799,13 @@ async fn handle_desktop_drop_ingest(
 }
 
 fn diagnostics_error_response(err: EdgeError) -> Response {
-    let (status, code, msg) = match &err {
-        EdgeError::Diagnostics { code, message } => {
-            let st = match *code {
-                "OFFLINE_MODE" => StatusCode::SERVICE_UNAVAILABLE,
-                "CRASH_NOT_FOUND" => StatusCode::NOT_FOUND,
-                "INVALID_CRASH_ID"
-                | "INVALID_INPUT"
-                | "INVALID_EXPORT_PATH"
-                | "INVALID_INGEST_URL"
-                | "INSECURE_INGEST_URL"
-                | "INVALID_SCREENSHOT_BASE64" => StatusCode::BAD_REQUEST,
-                "TOO_MANY_SCREENSHOTS" | "SCREENSHOT_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
-                "INGEST_UNREACHABLE" | "INGEST_HTTP_ERROR" => StatusCode::BAD_GATEWAY,
-                _ => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            (st, *code, message.clone())
-        }
-        other => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            other.to_string(),
-        ),
-    };
-    (
-        status,
-        Json(serde_json::json!({
-            "ok": false,
-            "code": code,
-            "error": msg,
-            "message": msg,
-        })),
-    )
-        .into_response()
+    ServiceError::from_diagnostics_error(err).into_response()
 }
 
 async fn handle_get_diagnostics_preferences(State(state): State<Arc<IpcAppState>>) -> Response {
-    match state.resolve_diagnostics() {
-        Ok(mgr) => Json(mgr.get_preferences().await).into_response(),
-        Err(err) => diagnostics_error_response(err),
+    match services::diagnostics::get_preferences(&state).await {
+        Ok(prefs) => Json(prefs).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -4952,35 +4813,23 @@ async fn handle_patch_diagnostics_preferences(
     State(state): State<Arc<IpcAppState>>,
     Json(patch): Json<DiagnosticsPreferencesPatch>,
 ) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
-    match mgr.update_preferences(patch).await {
+    match services::diagnostics::patch_preferences(&state, patch).await {
         Ok(prefs) => Json(prefs).into_response(),
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_reset_diagnostics_install_id(State(state): State<Arc<IpcAppState>>) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
-    match mgr.reset_install_id().await {
+    match services::diagnostics::reset_install_id(&state).await {
         Ok(prefs) => Json(prefs).into_response(),
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_list_pending_crashes(State(state): State<Arc<IpcAppState>>) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
-    match mgr.list_pending_crashes().await {
+    match services::diagnostics::list_pending_crashes(&state).await {
         Ok(crashes) => Json(serde_json::json!({ "crashes": crashes })).into_response(),
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -4988,11 +4837,7 @@ async fn handle_record_crash(
     State(state): State<Arc<IpcAppState>>,
     Json(input): Json<RecordCrashInput>,
 ) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
-    match mgr.record_crash(input).await {
+    match services::diagnostics::record_crash(&state, input).await {
         Ok(Some(crash)) => (
             StatusCode::CREATED,
             Json(serde_json::json!({ "ok": true, "recorded": true, "crash": crash })),
@@ -5000,7 +4845,7 @@ async fn handle_record_crash(
             .into_response(),
         Ok(None) => Json(serde_json::json!({ "ok": true, "recorded": false, "crash": null }))
             .into_response(),
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5009,10 +4854,6 @@ async fn handle_submit_pending_crash(
     AxumPath(id): AxumPath<String>,
     body: bytes::Bytes,
 ) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
     let input: SubmitCrashInput = if body.is_empty() {
         SubmitCrashInput::default()
     } else {
@@ -5026,9 +4867,9 @@ async fn handle_submit_pending_crash(
             }
         }
     };
-    match mgr.submit_crash(&id, input.user_note, input.contact).await {
+    match services::diagnostics::submit_pending_crash(&state, &id, input).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5036,15 +4877,11 @@ async fn handle_dismiss_pending_crash(
     State(state): State<Arc<IpcAppState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
-    match mgr.dismiss_crash(&id).await {
+    match services::diagnostics::dismiss_pending_crash(&state, &id).await {
         Ok(dismissed) => {
             Json(serde_json::json!({ "ok": true, "dismissed": dismissed })).into_response()
         }
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5052,13 +4889,9 @@ async fn handle_submit_feedback(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<FeedbackRequest>,
 ) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
-    match mgr.submit_feedback(req).await {
+    match services::diagnostics::submit_feedback(&state, req).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5066,10 +4899,6 @@ async fn handle_flush_telemetry(
     State(state): State<Arc<IpcAppState>>,
     body: bytes::Bytes,
 ) -> Response {
-    let mgr = match state.resolve_diagnostics() {
-        Ok(m) => m,
-        Err(err) => return diagnostics_error_response(err),
-    };
     let req: TelemetryFlushRequest = if body.is_empty() {
         TelemetryFlushRequest::default()
     } else {
@@ -5083,9 +4912,9 @@ async fn handle_flush_telemetry(
             }
         }
     };
-    match mgr.maybe_send_telemetry(req.counts, req.force).await {
+    match services::diagnostics::flush_telemetry(&state, req).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => diagnostics_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -5704,49 +5533,7 @@ struct ShimSignalRequest {
 }
 
 fn phase1_edge_error_response(err: EdgeError) -> Response {
-    let status = match &err {
-        EdgeError::InvalidConfig(_) => StatusCode::BAD_REQUEST,
-        EdgeError::Auth(_) => StatusCode::UNAUTHORIZED,
-        EdgeError::Sandbox { code, .. } => {
-            if matches!(
-                *code,
-                "INVALID_PATH"
-                    | "INVALID_THREAD_ID"
-                    | "INVALID_BASE_REF"
-                    | "INVALID_ENV"
-                    | "INVALID_PTY_SIZE"
-            ) {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::FORBIDDEN
-            }
-        }
-        EdgeError::Harness { code, .. } => match *code {
-            "FOLDER_UNTRUSTED" | "FOLDER_TRUST_DENIED" => StatusCode::FORBIDDEN,
-            "PTY_NOT_FOUND" | "SESSION_NOT_FOUND" | "WORKTREE_NOT_FOUND" => StatusCode::NOT_FOUND,
-            "INVALID_TRUST_PATH"
-            | "PTY_INVALID_CWD"
-            | "PTY_INPUT_TOO_LARGE"
-            | "INVALID_PTY_SIZE"
-            | "INVALID_INPUT"
-            | "UNSUPPORTED_ENGINE" => StatusCode::BAD_REQUEST,
-            "PTY_DUPLICATE_SESSION" | "PTY_CLOSED" => StatusCode::CONFLICT,
-            "PTY_LIMIT_REACHED" => StatusCode::TOO_MANY_REQUESTS,
-            "PTY_UNSUPPORTED" => StatusCode::NOT_IMPLEMENTED,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        },
-        EdgeError::TaskExecutor { code, .. } => match *code {
-            "WORKTREE_NOT_FOUND" | "NOT_FOUND" => StatusCode::NOT_FOUND,
-            "INVALID_THREAD_ID" | "INVALID_BASE_REF" | "INVALID_REPO" => StatusCode::BAD_REQUEST,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        },
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (
-        status,
-        Json(serde_json::json!({ "error": err.to_string() })),
-    )
-        .into_response()
+    ServiceError::from_phase1_edge_error(err).into_response()
 }
 
 async fn handle_harness_registry(State(state): State<Arc<IpcAppState>>) -> Response {
@@ -6481,44 +6268,6 @@ async fn handle_shim_signal(
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum SetFallbackProfilesRequest {
-    Wrapped { profiles: Vec<FallbackProfile> },
-    List(Vec<FallbackProfile>),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ClearFallbackHealthRequest {
-    #[serde(alias = "profile_id")]
-    profile_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RecordUsageRequest {
-    #[serde(default, alias = "ts_ms")]
-    ts_ms: Option<i64>,
-    provider: String,
-    #[serde(default, alias = "profile_id")]
-    profile_id: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default, alias = "billing_mode")]
-    billing_mode: Option<String>,
-    #[serde(default, alias = "input_tokens")]
-    input_tokens: u64,
-    #[serde(default, alias = "output_tokens")]
-    output_tokens: u64,
-    #[serde(default, alias = "cache_read_tokens")]
-    cache_read_tokens: u64,
-    #[serde(default, alias = "cache_write_tokens")]
-    cache_write_tokens: u64,
-    #[serde(default, alias = "cost_usd")]
-    cost_usd: Option<f64>,
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SshProbeRequest {
@@ -6541,134 +6290,34 @@ struct VoiceDictationDispatchRequest {
 
 const MAX_VOICE_TRANSCRIPT_BYTES: usize = 32 * 1024;
 
-fn contains_secret_like_token(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    const PATTERNS: &[&str] = &[
-        "sk-ant-",
-        "sk-",
-        "ghp_",
-        "github_pat_",
-        "xoxb-",
-        "bearer ",
-        "api_key=",
-        "apikey=",
-        "token=",
-        "password=",
-        "secret=",
-    ];
-    PATTERNS.iter().any(|p| lower.contains(p))
-}
-
-fn validate_fallback_profiles(profiles: &[FallbackProfile]) -> Result<(), String> {
-    let mut seen_ids = std::collections::HashSet::with_capacity(profiles.len());
-    for (idx, profile) in profiles.iter().enumerate() {
-        let id = profile.id.trim();
-        if id.is_empty() || id.len() > 64 || id.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err(format!("profile[{idx}] has invalid or empty id"));
-        }
-        if !seen_ids.insert(id.to_string()) {
-            return Err(format!("duplicate fallback profile id '{id}'"));
-        }
-        let engine = profile.engine.trim();
-        if engine.is_empty() || engine.len() > 64 || engine.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err(format!("profile '{id}' has invalid or empty engine"));
-        }
-        let label = profile.label.trim();
-        if label.is_empty() || label.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err(format!("profile '{id}' has invalid or empty label"));
-        }
-        if let Ok(serialized) = serde_json::to_string(profile)
-            && contains_secret_like_token(&serialized)
-        {
-            return Err(format!(
-                "profile '{id}' must not contain raw secrets or credentials"
-            ));
-        }
-    }
-    Ok(())
-}
-
 async fn handle_fallback_status(State(state): State<Arc<IpcAppState>>) -> Response {
-    let guard = state.fallback_router.read().await;
-    let now = Utc::now();
-    let profiles = guard.status_snapshot(now);
-    let primary_profile_id = guard.select_primary(now).map(|p| p.id.clone());
-    Json(serde_json::json!({
-        "profiles": profiles,
-        "primaryProfileId": primary_profile_id,
-    }))
-    .into_response()
+    Json(services::fallback_usage::get_fallback_status(&state).await).into_response()
 }
 
 async fn handle_fallback_set_profiles(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<SetFallbackProfilesRequest>,
 ) -> Response {
-    let profiles = match req {
-        SetFallbackProfilesRequest::Wrapped { profiles } => profiles,
-        SetFallbackProfilesRequest::List(profiles) => profiles,
-    };
-    if let Err(msg) = validate_fallback_profiles(&profiles) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": msg })),
-        )
-            .into_response();
+    match services::fallback_usage::set_fallback_profiles(&state, req).await {
+        Ok(snap) => Json(snap).into_response(),
+        Err(err) => err.into_response(),
     }
-    let now = Utc::now();
-    let (snapshot, primary_profile_id) = {
-        let mut guard = state.fallback_router.write().await;
-        let store = guard.store().clone();
-        let policy = guard.policy().clone();
-        *guard = FallbackRouter::new(profiles, store, policy);
-        (
-            guard.status_snapshot(now),
-            guard.select_primary(now).map(|p| p.id.clone()),
-        )
-    };
-    Json(serde_json::json!({
-        "profiles": snapshot,
-        "primaryProfileId": primary_profile_id,
-    }))
-    .into_response()
 }
 
 async fn handle_fallback_clear_health(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<ClearFallbackHealthRequest>,
 ) -> Response {
-    let profile_id = req.profile_id.trim().to_string();
-    if profile_id.is_empty() || profile_id.len() > 64 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "profileId must be a non-empty string" })),
-        )
-            .into_response();
-    }
-    let res = {
-        let guard = state.fallback_router.read().await;
-        guard.clear_profile_health(&profile_id)
-    };
-    match res {
+    match services::fallback_usage::clear_fallback_health(&state, &req.profile_id).await {
         Ok(cleared) => Json(serde_json::json!({ "cleared": cleared })).into_response(),
-        Err(err) => phase1_edge_error_response(err),
+        Err(err) => err.into_response(),
     }
 }
 
 async fn handle_usage_limits(State(state): State<Arc<IpcAppState>>) -> Response {
-    let collector = state.usage_collector.clone();
-    match tokio::task::spawn_blocking(move || {
-        let home = home_dir_fallback();
-        collector.collect_all(home.as_deref(), Utc::now())
-    })
-    .await
-    {
+    match services::fallback_usage::get_usage_limits(&state).await {
         Ok(providers) => Json(serde_json::json!({ "providers": providers })).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("usage collection failed: {err}") })),
-        )
-            .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 
@@ -6676,45 +6325,9 @@ async fn handle_usage_record(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<RecordUsageRequest>,
 ) -> Response {
-    let provider = req.provider.trim().to_string();
-    if provider.is_empty() || provider.len() > 64 || provider.bytes().any(|b| b < 0x20 || b == 0x7f)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "provider must be a non-empty valid identifier" })),
-        )
-            .into_response();
-    }
-    if let Some(cost) = req.cost_usd
-        && (!cost.is_finite() || cost < 0.0)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "costUsd must be a finite non-negative number" })),
-        )
-            .into_response();
-    }
-    let record = UsageLedgerRecord {
-        ts_ms: req.ts_ms.unwrap_or_else(|| Utc::now().timestamp_millis()),
-        provider,
-        profile_id: req.profile_id,
-        model: req.model,
-        billing_mode: req.billing_mode,
-        input_tokens: req.input_tokens,
-        output_tokens: req.output_tokens,
-        cache_read_tokens: req.cache_read_tokens,
-        cache_write_tokens: req.cache_write_tokens,
-        cost_usd: req.cost_usd,
-    };
-    let ledger = state.usage_ledger.clone();
-    match tokio::task::spawn_blocking(move || ledger.record(&record)).await {
-        Ok(Ok(())) => Json(serde_json::json!({ "recorded": true })).into_response(),
-        Ok(Err(err)) => phase1_edge_error_response(err),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("usage record task failed: {err}") })),
-        )
-            .into_response(),
+    match services::fallback_usage::record_usage(&state, req).await {
+        Ok(()) => Json(serde_json::json!({ "recorded": true })).into_response(),
+        Err(err) => err.into_response(),
     }
 }
 

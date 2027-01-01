@@ -36,6 +36,9 @@ use edge_core::credentials::{delete_secret_async, get_secret_async, set_secret_a
 use edge_core::folder_trust::FolderTrustLevel;
 use edge_core::ipc::PersistedServerPolicy;
 use edge_core::pty::{PtyEvent, PtySpawnConfig};
+use edge_core::services::{
+    ServiceError, diagnostics as diag_svc, fallback_usage as fb_svc, servers as srv_svc,
+};
 use edge_core::ssh_node::SshNodeTarget;
 use edge_core::tls::build_http_client;
 
@@ -450,20 +453,14 @@ impl Edge {
                 obj.insert("pinnedCertSpkiSha256".to_string(), pin);
             }
         }
+        let add_req: edge_core::ipc::AddServerRequest =
+            serde_json::from_value(raw).map_err(|e| js_err("INVALID_INPUT", e.to_string()))?;
         let val = with_ctx(dirs, move |ctx| async move {
-            let created = ctx
-                .dispatch_in_memory(Method::POST, "/v1/servers", Some(raw))
-                .await?;
-            let url = created
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let id = created
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let profile = srv_svc::add_server(&ctx.state, add_req)
+                .await
+                .map_err(ServiceError::into_code_message)?;
+            let url = profile.url.clone();
+            let id = profile.id.clone();
             let is_local = is_strict_loopback_url(&url);
 
             if !id.is_empty() {
@@ -501,13 +498,13 @@ impl Edge {
             let pol = ctx.state.server_policies.read().await.get(&id).cloned();
             Ok(serde_json::json!({
                 "id": id,
-                "name": created.get("name").cloned().unwrap_or(Value::Null),
+                "name": profile.name,
                 "origin": url,
-                "url": created.get("url").cloned().unwrap_or(Value::Null),
+                "url": profile.url,
                 "isLocal": is_local,
-                "pinnedSpkiSha256": created.get("pinnedCertSpkiSha256").cloned().unwrap_or(Value::Null),
-                "hasToken": created.get("hasToken").and_then(|v| v.as_bool()).unwrap_or(false),
-                "createdAt": created.get("createdAt").cloned().unwrap_or(Value::Null),
+                "pinnedSpkiSha256": profile.pinned_cert_spki_sha256,
+                "hasToken": profile.has_token,
+                "createdAt": profile.created_at,
                 "allowLocalCli": pol.as_ref().is_some_and(|p| p.local_capabilities.local_cli_agents),
                 "allowLocalLlm": pol.as_ref().is_some_and(|p| p.local_capabilities.local_model_bridge),
                 "allowComputeNode": pol.as_ref().is_some_and(|p| p.compute_enabled),
@@ -519,13 +516,10 @@ impl Edge {
 
     /// Removes a server profile and purges its stored credential from the OS Keychain.
     pub async fn servers_delete(id: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/servers/{}", encode_seg(&id));
-            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            Ok(srv_svc::delete_server(&ctx.state, &id).await)
         })
-        .await?;
-        Ok(val.get("deleted").and_then(|v| v.as_bool()).unwrap_or(true))
+        .await
     }
 
     /// Probes a remote or local FDBase server origin for reachability, version, capabilities,
@@ -611,14 +605,17 @@ impl Edge {
         url: String,
         timeout_ms: Option<u64>,
     ) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "url": url, "timeoutMs": timeout_ms.unwrap_or(5_000) });
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/servers/inspect-cert", Some(body))
+        let req = edge_core::ipc::InspectCertRequest {
+            url,
+            timeout_ms: Some(timeout_ms.unwrap_or(5_000)),
+        };
+        let res = with_ctx(capture_nsh_dirs(), move |_| async move {
+            srv_svc::inspect_cert(req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&res)
     }
 
     /// Previews a `fdb://pair` pairing code against a target server origin.
@@ -635,18 +632,12 @@ impl Edge {
 
     /// Browses the local LAN via mDNS (`_fdbase._tcp.local.`) for FDBase servers.
     pub async fn servers_discover_lan(timeout_ms: Option<u64>) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let ms = timeout_ms.unwrap_or(1_500);
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/servers/discover-lan?timeoutMs={ms}");
-            let res = ctx.dispatch_in_memory(Method::GET, &path, None).await?;
-            Ok(res
-                .get("services")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new())))
+        let ms = Some(timeout_ms.unwrap_or(1_500));
+        let services = with_ctx(capture_nsh_dirs(), move |_| async move {
+            Ok(srv_svc::discover_lan(ms).await)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&services)
     }
 
     /// Reads a secret from the OS Keychain / AES-256-GCM vault (`app:*`, `server:*`, `session:*`).
@@ -1265,93 +1256,84 @@ impl Edge {
 
     /// Clears cooldown/unhealthy status on a specific fallback router profile (`ZC-22`).
     pub async fn fallback_clear_health(profile_id: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "profileId": profile_id });
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/fallback/clear-health", Some(body))
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            fb_svc::clear_fallback_health(&ctx.state, &profile_id)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
-        .await?;
-        Ok(val
-            .get("cleared")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false))
+        .await
     }
 
     /// Returns the configured model/harness fallback router profiles normalized to flat camelCase
     /// (`{ id, name, label, provider, engine, model, billingMode, priority, enabled, healthy,
     /// isAvailable, healthState, cooldownUntil, cooldownRemainingSecs, healthReason }`).
     pub async fn fallback_status() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            let snap = ctx
-                .dispatch_in_memory(Method::GET, "/v1/fallback/status", None)
-                .await?;
-            let normalized: Vec<Value> = snap
-                .get("profiles")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().map(normalize_fallback_profile).collect())
-                .unwrap_or_default();
-            Ok(Value::Array(normalized))
+        let snap = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            Ok(fb_svc::get_fallback_status(&ctx.state).await)
         })
         .await?;
-        to_json_string(&val)
+        let raw =
+            serde_json::to_value(&snap).map_err(|e| js_err("INTERNAL_ERROR", e.to_string()))?;
+        let normalized: Vec<Value> = raw
+            .get("profiles")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().map(normalize_fallback_profile).collect())
+            .unwrap_or_default();
+        to_json_string(&Value::Array(normalized))
     }
 
     /// Updates fallback router profile list (accepts camelCase or snake_case profile entries)
     /// and returns `{ profiles, primaryProfileId }` with normalized profile snapshots.
     pub async fn fallback_set_profiles(profiles_json: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let raw: Value = parse_json_arg(&profiles_json)?;
-        let prepared = prepare_fallback_profiles_input(raw);
-        let body = serde_json::json!({ "profiles": prepared });
-        let val = with_ctx(dirs, move |ctx| async move {
-            let snap = ctx
-                .dispatch_in_memory(Method::POST, "/v1/fallback/profiles", Some(body))
-                .await?;
-            let normalized: Vec<Value> = snap
-                .get("profiles")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().map(normalize_fallback_profile).collect())
-                .unwrap_or_default();
-            Ok(serde_json::json!({
-                "profiles": normalized,
-                "primaryProfileId": snap.get("primaryProfileId").cloned().unwrap_or(Value::Null),
-            }))
+        let prepared = prepare_fallback_profiles_input(parse_json_arg(&profiles_json)?);
+        let req: fb_svc::SetFallbackProfilesRequest =
+            serde_json::from_value(serde_json::json!({ "profiles": prepared }))
+                .map_err(|e| js_err("INVALID_INPUT", e.to_string()))?;
+        let snap = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            fb_svc::set_fallback_profiles(&ctx.state, req)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        let raw =
+            serde_json::to_value(&snap).map_err(|e| js_err("INTERNAL_ERROR", e.to_string()))?;
+        let normalized: Vec<Value> = raw
+            .get("profiles")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().map(normalize_fallback_profile).collect())
+            .unwrap_or_default();
+        to_json_string(&serde_json::json!({
+            "profiles": normalized,
+            "primaryProfileId": snap.primary_profile_id,
+        }))
     }
 
     /// Returns aggregated local CLI/LLM usage limits and ledger snapshot with top-level
     /// `usedTokens`, `limitTokens`, `windowLabel`, `utilizationPct`, `resetAt` alongside full
     /// `ProviderUsageSnapshot` fields (`windows`, totals, `source`, `stale`).
     pub async fn usage_limits() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            let snap = ctx
-                .dispatch_in_memory(Method::GET, "/v1/usage/limits", None)
-                .await?;
-            let list = snap
-                .get("providers")
-                .or_else(|| snap.get("limits"))
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().map(normalize_usage_limit).collect())
-                .unwrap_or_default();
-            Ok(Value::Array(list))
+        let providers = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            fb_svc::get_usage_limits(&ctx.state)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        let raw = serde_json::to_value(&providers)
+            .map_err(|e| js_err("INTERNAL_ERROR", e.to_string()))?;
+        let list = raw
+            .as_array()
+            .map(|arr| arr.iter().map(normalize_usage_limit).collect())
+            .unwrap_or_default();
+        to_json_string(&Value::Array(list))
     }
 
     /// Records a token usage ledger entry.
     pub async fn usage_record(record_json: String) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&record_json)?;
-        with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/usage/record", Some(body))
+        let req: fb_svc::RecordUsageRequest = parse_json_arg(&record_json)?;
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            fb_svc::record_usage(&ctx.state, req)
                 .await
-                .map(|_| ())
+                .map_err(ServiceError::into_code_message)
         })
         .await
     }
@@ -2841,42 +2823,38 @@ impl Edge {
 
     /// Returns diagnostics & telemetry preferences JSON.
     pub async fn diagnostics_preferences() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            ctx.dispatch_in_memory(Method::GET, "/v1/diagnostics/preferences", None)
+        let prefs = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            diag_svc::get_preferences(&ctx.state)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&prefs)
     }
 
     /// Patches diagnostics & telemetry preferences (`{ offlineMode?, telemetryEnabled?,
-    /// crashReportingEnabled?, ingestUrl? }`) via `PATCH /v1/diagnostics/preferences` (`ZC-22`).
+    /// crashReportingEnabled?, ingestUrl? }`) via direct `edge_core::services::diagnostics` (`ZC-22`).
     pub async fn diagnostics_preferences_patch(patch_json: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&patch_json)?;
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::PATCH, "/v1/diagnostics/preferences", Some(body))
+        let patch: edge_core::diagnostics::DiagnosticsPreferencesPatch =
+            parse_json_arg(&patch_json)?;
+        let prefs = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            diag_svc::patch_preferences(&ctx.state, patch)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&prefs)
     }
 
     /// Lists pending sanitized crash reports awaiting user review (`ZC-22`).
     pub async fn diagnostics_pending_crashes() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            let res = ctx
-                .dispatch_in_memory(Method::GET, "/v1/diagnostics/crashes/pending", None)
-                .await?;
-            Ok(res
-                .get("crashes")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new())))
+        let crashes = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            diag_svc::list_pending_crashes(&ctx.state)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&crashes)
     }
 
     /// Submits a pending sanitized crash report by ID (`reqJson?`: `{ userNote?, contact? }`) (`ZC-22`).
@@ -2884,66 +2862,65 @@ impl Edge {
         crash_id: String,
         req_json: Option<String>,
     ) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body: Option<Value> = match req_json.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => Some(parse_json_arg(s)?),
-            _ => None,
-        };
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/diagnostics/crashes/{}/submit", encode_seg(&crash_id));
-            ctx.dispatch_in_memory(Method::POST, &path, body).await
+        let input: edge_core::diagnostics::SubmitCrashInput =
+            match req_json.as_deref().map(str::trim) {
+                Some(s) if !s.is_empty() => parse_json_arg(s)?,
+                _ => edge_core::diagnostics::SubmitCrashInput::default(),
+            };
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            diag_svc::submit_pending_crash(&ctx.state, &crash_id, input)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&res)
     }
 
     /// Dismisses and deletes a pending crash report by ID (`ZC-22`).
     pub async fn diagnostics_dismiss_crash(crash_id: String) -> Result<bool, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/diagnostics/crashes/{}", encode_seg(&crash_id));
-            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            diag_svc::dismiss_pending_crash(&ctx.state, &crash_id)
+                .await
+                .map_err(ServiceError::into_code_message)
         })
-        .await?;
-        Ok(val
-            .get("dismissed")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false))
+        .await
     }
 
-    /// Rotates the anonymous diagnostics `installId` (`POST /v1/diagnostics/reset-id`) (`ZC-22`).
+    /// Rotates the anonymous diagnostics `installId` (`ZC-22`).
     pub async fn diagnostics_reset_install_id() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/diagnostics/reset-id", None)
+        let prefs = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            diag_svc::reset_install_id(&ctx.state)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&prefs)
     }
 
     /// Records a sanitized crash report into the local pending crash queue.
     pub async fn record_crash(req_json: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/diagnostics/crashes/record", Some(body))
+        let input: edge_core::diagnostics::RecordCrashInput = parse_json_arg(&req_json)?;
+        let crash = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            diag_svc::record_crash(&ctx.state, input)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(
+            &serde_json::json!({ "ok": true, "recorded": crash.is_some(), "crash": crash }),
+        )
     }
 
     /// Submits user feedback (with optional redacted diagnostics summary).
     pub async fn submit_feedback(req_json: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body: Value = parse_json_arg(&req_json)?;
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/diagnostics/feedback", Some(body))
+        let req: edge_core::diagnostics::FeedbackRequest = parse_json_arg(&req_json)?;
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            diag_svc::submit_feedback(&ctx.state, req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&res)
     }
 
     // ── External Memory Migration (M7 Read-Only Scanner & Batch Importer) ───

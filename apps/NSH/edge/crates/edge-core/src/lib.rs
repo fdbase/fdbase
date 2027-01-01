@@ -23,6 +23,7 @@ pub mod memory_import;
 pub mod modes;
 pub mod pty;
 pub mod quick_ask;
+pub mod services;
 pub mod ssh_node;
 pub mod task_executor;
 pub mod tls;
