@@ -10,6 +10,7 @@ mod repo;
 mod repo_threads;
 pub mod service;
 mod service_dispatch;
+mod service_tasks;
 mod trigger_domain;
 pub mod trigger_reliability;
 mod trigger_repo;

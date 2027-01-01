@@ -228,6 +228,7 @@ impl Modify for BearerSecurityAddon {
         bots::delete_bot_thread,
         bots::list_bot_thread_messages,
         bots::post_bot_thread_message,
+        bots::cancel_bot_thread_run,
         bots::list_bot_team_tasks,
         bots::create_bot_team_task,
         bots::update_bot_team_task,

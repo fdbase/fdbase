@@ -301,6 +301,34 @@ impl BotsRepo {
         row_to_team_task(&row)
     }
 
+    /// Atomically claims the oldest eligible pending team task (`pending -> in_progress`) using
+    /// PostgreSQL 17 `FOR UPDATE SKIP LOCKED`, skipping tasks whose `payload->>'paused_reason'`
+    /// is non-empty.
+    pub(crate) async fn claim_next_pending_team_task(
+        &self,
+    ) -> Result<Option<BotTeamTaskDto>, AppError> {
+        let sql = "WITH next_task AS ( \
+                SELECT id FROM bot_team_tasks \
+                WHERE status = 'pending' \
+                  AND COALESCE(NULLIF(BTRIM(payload->>'paused_reason'), ''), '') = '' \
+                ORDER BY created_at ASC \
+                LIMIT 1 \
+                FOR UPDATE SKIP LOCKED \
+             ) \
+             UPDATE bot_team_tasks t \
+             SET status = 'in_progress', updated_at = NOW() \
+             FROM next_task \
+             WHERE t.id = next_task.id \
+             RETURNING t.id, t.org_id, t.space_id, t.thread_id, t.from_bot_id, t.to_bot_id, \
+                       t.title, t.payload, t.status, t.result_text, t.created_by, t.created_at, \
+                       t.updated_at";
+        let row = sqlx::query(sql)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("claiming next pending bot team task", e))?;
+        row.as_ref().map(row_to_team_task).transpose()
+    }
+
     pub(crate) async fn update_team_task(
         &self,
         org_id: OrgId,

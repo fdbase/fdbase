@@ -887,7 +887,7 @@ async fn pg17_e2e_space_skill_md_active_in_chat_and_bots_with_frozen_system_acro
             Some(&owner.token),
             Some(&PostBotThreadMessageRequest {
                 content: format!("@triage-bot Turn {turn}: triage incident #{turn}"),
-                reasoning_effort: None,
+                ..Default::default()
             }),
             StatusCode::CREATED,
         )

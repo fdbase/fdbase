@@ -218,7 +218,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
         Some(&owner.token),
         Some(&PostBotThreadMessageRequest {
             content: "@all 请给出评审意见".to_string(),
-            reasoning_effort: None,
+            ..Default::default()
         }),
         StatusCode::CREATED,
     )
@@ -241,7 +241,7 @@ async fn e2e_v0_8_bots_full_http_lifecycle_and_rbac() -> Result<(), Box<dyn std:
         Some(&owner.token),
         Some(&PostBotThreadMessageRequest {
             content: "@architect 请补充接口兼容性风险".to_string(),
-            reasoning_effort: None,
+            ..Default::default()
         }),
         StatusCode::CREATED,
     )
