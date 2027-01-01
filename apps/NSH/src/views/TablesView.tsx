@@ -5,15 +5,7 @@
  * All view renderers, in-cell popovers, modals, cross-platform wire contracts, and
  * cached formula/rollup evaluation live in cohesive modules under `./tables/`.
  */
-import {
-  cleanup,
-  computed,
-  effect,
-  type JSX,
-  signal,
-  Storage,
-  View,
-} from "nsh";
+import { cleanup, computed, effect, type JSX, signal, View } from "nsh";
 import {
   CodeBlockHighlight,
   createRichEditor,
@@ -21,7 +13,6 @@ import {
   type DataTableRef,
   type DataTableSelection,
   type DataTableSort,
-  type DataTableSortDirection,
   type RichEditorSession,
   RichLink,
   StarterKit,
@@ -29,19 +20,10 @@ import {
 } from "nsh/base";
 import { ApiError, apiClient } from "../lib/api";
 import { resolvedLocale, t } from "../lib/i18n";
-import {
-  activeRouteParams,
-  activeSpaceId,
-  currentUser,
-  dataRefreshTick,
-  newItemRequest,
-  pushToast,
-} from "../lib/store";
+import { activeSpaceId, dataRefreshTick, newItemRequest, pushToast } from "../lib/store";
 import type {
-  TableCellValue,
   TableField,
   TableRecord,
-  TableSavedView,
   TableSchema,
   TableViewMode,
 } from "../lib/types";
@@ -64,10 +46,7 @@ import {
   type ExtendedFieldKind,
   type ExtendedFieldMeta,
   type ExtendedTableSavedView,
-  extractExtendedFieldMetaFromOptions,
   formatStrongCellValue,
-  normalizeSavedView,
-  resolveExtendedFieldKind,
   type RollupAggregateOp,
   sanitizePartialRecordPatch,
   type SelectOptionItem,
@@ -75,6 +54,11 @@ import {
 } from "./tables/tableContract";
 import { createTableCrudActions } from "./tables/tableCrudActions";
 import { TableDashboardView } from "./tables/TableDashboardView";
+import {
+  createTableDataLoader,
+  deleteTableSessionCache,
+  writeTableSessionCache,
+} from "./tables/tableDataLoader";
 import { createTableExportActions } from "./tables/tableExportActions";
 import { createTableFieldActions } from "./tables/tableFieldActions";
 import { groupRecordsByConfig, TableFilterSortBar } from "./tables/TableFilterSortBar";
@@ -86,16 +70,10 @@ import { TableGalleryView } from "./tables/TableGalleryView";
 import type { GridCellRange } from "./tables/TableGridCellEditor";
 import {
   applyFrozenColumnOrder,
-  frozenColumnsStorageKey,
   getVisibleFields,
   type GridCellCoord,
-  hiddenColumnsStorageKey,
-  normalizeRowPageMode,
-  propertyOrderStorageKey,
   restoreAllHiddenColumns,
   type RowPageOpenMode,
-  rowPageModeStorageKey,
-  sanitizeHiddenColumnKeys,
   toggleColumnVisibility,
   toggleFrozenColumn,
 } from "./tables/tableGridHelpers";
@@ -108,34 +86,7 @@ import { createRelationLinkOpener } from "./tables/tableRelationLink";
 import { createTableRowDrawerActions } from "./tables/tableRowDrawerActions";
 import { createTableSavedViewActions } from "./tables/tableSavedViewActions";
 import { TablesSidebar } from "./tables/TablesSidebar";
-
-const PAGE_SIZE = 100;
-
-interface TableSessionCacheEntry {
-  schema?: TableSchema;
-  records: TableRecord[];
-  total: number;
-  fieldMeta: Record<string, ExtendedFieldMeta>;
-}
-
-/** Module-level cache so switching between pages and tables in WorkspaceView restores state instantaneously. */
-const tableSessionCache = new Map<string, TableSessionCacheEntry>();
-
-function tableCacheKey(spaceId: string, tableId: string): string {
-  return `${spaceId}:${tableId}`;
-}
-
-function fieldMetaStorageKey(spaceId: string, tableId: string): string {
-  return `fdbase.table.fieldMeta.${spaceId}.${tableId}`;
-}
-
-function savedViewsStorageKey(spaceId: string, tableId: string): string {
-  return `fdbase.table.savedViews.${spaceId}.${tableId}`;
-}
-
-function tableChromeStorageKey(tableId: string): string {
-  return `fdbase.table.chrome.${tableId}`;
-}
+import { createTableStoragePrefs } from "./tables/tableStoragePrefs";
 
 function createRowBodySession(initialMarkdown: string): RichEditorSession {
   return createRichEditor({
@@ -288,10 +239,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
   const rowEditorSession = createRowBodySession("");
   let dataTableRef: DataTableRef | null = null;
-  let tableLoadSeq = 0;
-  let spaceLoadSeq = 0;
   const recordPatchSeq = new Map<string, number>();
-  const relatedLoadingIds = new Set<string>();
 
   cleanup(() => {
     rowEditorSession.dispose();
@@ -346,513 +294,99 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     ];
   });
 
-  const writeSessionCache = (spaceId: string, tableId: string, patch: Partial<TableSessionCacheEntry>) => {
-    const key = tableCacheKey(spaceId, tableId);
-    const prev = tableSessionCache.get(key) ?? { records: [], total: 0, fieldMeta: {} };
-    tableSessionCache.set(key, { ...prev, ...patch });
-  };
+  /* ── Local Storage Preferences & Single-Shot Data Loader ───────────── */
 
-  /* ── Local Storage Preferences (non-API UI prefs) ──────────────────── */
+  const storagePrefs = createTableStoragePrefs({
+    activeTable,
+    activeTableId,
+    tables,
+    savedViews,
+    activeSavedViewId,
+    fieldMetaByKey,
+    frozenColumnKeys,
+    hiddenColumnKeys,
+    propertyOrder,
+    rowPageMode,
+    localIcon,
+    localCoverUrl,
+    localCoverPosition,
+    localIsPinned,
+    effectiveIcon,
+    effectiveCoverUrl,
+    effectiveCoverPosition,
+    effectiveIsPinned,
+    onFieldMetaCached: (spaceId, tableId, fieldMeta) =>
+      writeTableSessionCache(spaceId, tableId, { fieldMeta }),
+    ensureRelatedRecords: (targetTableId) => dataLoader.ensureRelatedRecords(targetTableId),
+    getOnUpdateNodeMeta: () => props.onUpdateNodeMeta,
+  });
 
-  const safeStorageSet = (key: string, value: string) => {
-    try {
-      void Storage.setItem(key, value).catch(() => {
-        // Storage unavailable in restricted sandbox
-      });
-    } catch {
-      // ignore
-    }
-  };
+  const dataLoader = createTableDataLoader({
+    activeTable,
+    activeTableId,
+    tables,
+    records,
+    recordsTotal,
+    loading,
+    loadingMore,
+    viewMode,
+    savedViews,
+    activeSavedViewId,
+    fieldMetaByKey,
+    relatedRecordsByTable,
+    spaceMembers,
+    tableSort,
+    tableSelection,
+    selectedRowIndex,
+    inlineBarOpen,
+    inlineFieldKey,
+    focusedCell,
+    selectionRange,
+    editingCell,
+    editSeedText,
+    filterFieldKey,
+    filterValueRaw,
+    filterValueCommitted,
+    searchRaw,
+    searchCommitted,
+    advancedFilterGroup,
+    advancedSorts,
+    groupByConfig,
+    kanbanGroupByField,
+    calendarDateField,
+    getPropTableId: () => props.tableId ?? null,
+    getOnSelectTableId: () => props.onSelectTableId,
+    onTableLoadStartPrefs: (spaceId, tableId) => {
+      void storagePrefs.loadFrozenColumnsForTable(spaceId, tableId);
+      void storagePrefs.loadPropertyOrderForTable(spaceId, tableId);
+      void storagePrefs.loadLocalTableChrome(tableId);
+    },
+    onTableLoadedHydratePrefs: (spaceId, tableId, fields, views) => {
+      void storagePrefs.loadSavedViewsForTable(spaceId, tableId, views);
+      void storagePrefs.hydrateFieldMetaFromFields(spaceId, tableId, fields);
+      void storagePrefs.loadHiddenColumnsForTable(spaceId, tableId, fields);
+    },
+  });
 
-  const loadLocalTableChrome = async (tableId: string) => {
-    try {
-      const raw = await Storage.getItem(tableChromeStorageKey(tableId));
-      if (activeTableId() !== tableId) return;
-      if (!raw) {
-        localIcon.set(null);
-        localCoverUrl.set(null);
-        localCoverPosition.set(0.5);
-        localIsPinned.set(false);
-        return;
-      }
-      const parsed = JSON.parse(raw) as {
-        icon?: string | null;
-        coverUrl?: string | null;
-        coverPosition?: number;
-        isPinned?: boolean;
-      };
-      localIcon.set(parsed.icon ?? null);
-      localCoverUrl.set(parsed.coverUrl ?? null);
-      localCoverPosition.set(typeof parsed.coverPosition === "number" ? parsed.coverPosition : 0.5);
-      localIsPinned.set(Boolean(parsed.isPinned));
-    } catch {
-      // ignore local storage error
-    }
-  };
+  const {
+    updateTableChromeMeta,
+    persistSavedViews,
+    persistFieldMeta,
+    persistFrozenColumns,
+    persistPropertyOrder,
+    persistHiddenColumns,
+    loadRowPageMode,
+    handleRowPageModeChange,
+  } = storagePrefs;
 
-  const updateTableChromeMeta = (patch: {
-    icon?: string | null;
-    cover_url?: string | null;
-    cover_position?: number;
-    is_pinned?: boolean;
-  }) => {
-    const nextIcon = patch.icon !== undefined ? patch.icon : effectiveIcon();
-    const nextCoverUrl = patch.cover_url !== undefined ? patch.cover_url : effectiveCoverUrl();
-    const nextCoverPos =
-      patch.cover_position !== undefined ? patch.cover_position : effectiveCoverPosition();
-    const nextPinned = patch.is_pinned !== undefined ? patch.is_pinned : effectiveIsPinned();
-
-    localIcon.set(nextIcon);
-    localCoverUrl.set(nextCoverUrl);
-    localCoverPosition.set(nextCoverPos);
-    localIsPinned.set(nextPinned);
-
-    const tid = activeTableId();
-    if (tid) {
-      safeStorageSet(
-        tableChromeStorageKey(tid),
-        JSON.stringify({
-          icon: nextIcon,
-          coverUrl: nextCoverUrl,
-          coverPosition: nextCoverPos,
-          isPinned: nextPinned,
-        }),
-      );
-    }
-    props.onUpdateNodeMeta?.(patch);
-  };
-
-  const loadSavedViewsForTable = async (
-    spaceId: string,
-    tableId: string,
-    serverViews?: TableSavedView[],
-  ) => {
-    activeSavedViewId.set(null);
-    let localViews: ExtendedTableSavedView[] = [];
-    try {
-      const raw = await Storage.getItem(savedViewsStorageKey(spaceId, tableId));
-      if (activeTableId() !== tableId) return;
-      if (raw) {
-        const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed)) {
-          localViews = parsed
-            .map((item, idx) => normalizeSavedView(item, idx))
-            .filter((v): v is ExtendedTableSavedView => Boolean(v));
-        }
-      }
-    } catch {
-      localViews = [];
-    }
-
-    if (activeTableId() !== tableId) return;
-    if (Array.isArray(serverViews) && serverViews.length > 0) {
-      const localById = new Map(localViews.map((v) => [v.id, v]));
-      const merged: ExtendedTableSavedView[] = serverViews.map((sv, idx) => {
-        const norm = normalizeSavedView(sv, idx);
-        const local = localById.get(sv.id);
-        return {
-          ...(norm ?? sv),
-          filter_group: norm?.filter_group ?? local?.filter_group ?? null,
-          sorts: norm?.sorts && norm.sorts.length > 0 ? norm.sorts : (local?.sorts ?? []),
-          group_by: norm?.group_by ?? local?.group_by ?? null,
-          frozen_columns: norm?.frozen_columns ?? local?.frozen_columns,
-          hidden_columns: norm?.hidden_columns ?? local?.hidden_columns,
-          kanban_group_by: norm?.kanban_group_by ?? local?.kanban_group_by,
-          calendar_date_field: norm?.calendar_date_field ?? local?.calendar_date_field,
-        };
-      });
-      savedViews.set(merged);
-      safeStorageSet(savedViewsStorageKey(spaceId, tableId), JSON.stringify(merged));
-      return;
-    }
-    savedViews.set(localViews);
-  };
-
-  const persistSavedViews = async (
-    spaceId: string,
-    tableId: string,
-    next: ExtendedTableSavedView[],
-  ) => {
-    const prev = savedViews();
-    savedViews.set(next);
-    tables.update((list) =>
-      list.map((tbl) => (tbl.id === tableId ? { ...tbl, views: next } : tbl)),
-    );
-    safeStorageSet(savedViewsStorageKey(spaceId, tableId), JSON.stringify(next));
-    try {
-      await apiClient.saveTableViews(tableId, next);
-    } catch (err) {
-      const isServerReject =
-        err instanceof ApiError &&
-        err.status !== 404 &&
-        err.status !== 405 &&
-        err.status !== 501;
-      if (isServerReject) {
-        savedViews.set(prev);
-        tables.update((list) =>
-          list.map((tbl) => (tbl.id === tableId ? { ...tbl, views: prev } : tbl)),
-        );
-        pushToast({
-          title: err.message || t("common.updateFailed"),
-          severity: "danger",
-        });
-      }
-    }
-  };
-
-  /** Hydrates extended field meta directly from `detail.fields` (ZERO redundant second GET /tables/{id}!). */
-  const hydrateFieldMetaFromFields = async (
-    spaceId: string,
-    tableId: string,
-    fields: readonly TableField[],
-  ) => {
-    const merged: Record<string, ExtendedFieldMeta> = {};
-    try {
-      const raw = await Storage.getItem(fieldMetaStorageKey(spaceId, tableId));
-      if (activeTableId() !== tableId) return;
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, ExtendedFieldMeta>;
-        if (parsed && typeof parsed === "object") Object.assign(merged, parsed);
-      }
-    } catch {
-      // ignore local storage error
-    }
-    for (const f of fields) {
-      const extracted = extractExtendedFieldMetaFromOptions(f.options_json);
-      if (extracted) {
-        merged[f.key] = { ...(merged[f.key] ?? {}), ...extracted };
-        if (extracted.relationTarget) {
-          ensureRelatedRecords(extracted.relationTarget);
-        }
-      } else if (f.relation_target) {
-        ensureRelatedRecords(f.relation_target);
-      }
-    }
-    if (activeTableId() === tableId) {
-      fieldMetaByKey.set(merged);
-      writeSessionCache(spaceId, tableId, { fieldMeta: merged });
-    }
-  };
-
-  const persistFieldMeta = (
-    spaceId: string,
-    tableId: string,
-    nextMap: Record<string, ExtendedFieldMeta>,
-  ) => {
-    fieldMetaByKey.set(nextMap);
-    writeSessionCache(spaceId, tableId, { fieldMeta: nextMap });
-    safeStorageSet(fieldMetaStorageKey(spaceId, tableId), JSON.stringify(nextMap));
-  };
-
-  const loadSpaceMembersForSpace = async (spaceId: string) => {
-    try {
-      const raw = await apiClient.get<
-        Array<{ user_id?: string; id?: string; display_name?: string; name?: string; email?: string; role?: string }>
-      >(`/api/v1/spaces/${encodeURIComponent(spaceId)}/members`);
-      if (Array.isArray(raw) && raw.length > 0) {
-        spaceMembers.set(
-          raw.map((m, idx) => ({
-            id: String(m.user_id ?? m.id ?? `m-${idx}`),
-            name: String(m.display_name ?? m.name ?? m.email ?? `Member ${idx + 1}`),
-            email: m.email,
-            role: m.role,
-          })),
-        );
-        return;
-      }
-    } catch {
-      // Fallback to signed-in user when space members endpoint is unavailable
-    }
-    const me = currentUser();
-    spaceMembers.set([
-      {
-        id: me.id || "local-user",
-        name: me.name || me.email || "Me",
-        email: me.email,
-        role: me.role,
-      },
-    ]);
-  };
-
-  const ensureRelatedRecords = (targetTableId: string) => {
-    if (!targetTableId) return;
-    if (targetTableId === activeTableId()) {
-      relatedRecordsByTable.update((prev) => ({ ...prev, [targetTableId]: records() }));
-      return;
-    }
-    if (relatedRecordsByTable()[targetTableId] || relatedLoadingIds.has(targetTableId)) return;
-    relatedLoadingIds.add(targetTableId);
-
-    const existingSchema = tables().find((tb) => tb.id === targetTableId);
-    const schemaPromise =
-      existingSchema && existingSchema.fields.length === 0
-        ? apiClient.getTable(targetTableId).then((detail) => {
-            tables.update((list) => list.map((tb) => (tb.id === detail.id ? detail : tb)));
-          })
-        : Promise.resolve();
-
-    void Promise.all([
-      schemaPromise,
-      apiClient.listTableRecords(targetTableId, { limit: PAGE_SIZE, offset: 0 }).then((res) => {
-        relatedRecordsByTable.update((prev) => ({
-          ...prev,
-          [targetTableId]: res.records ?? [],
-        }));
-      }),
-    ])
-      .catch((err) => {
-        const status = err instanceof ApiError ? err.status : undefined;
-        if (status !== 404) {
-          pushToast({
-            title: err instanceof Error ? err.message : zh() ? "加载失败" : "Load failed",
-            severity: "danger",
-          });
-        }
-      })
-      .finally(() => {
-        relatedLoadingIds.delete(targetTableId);
-      });
-  };
-
-  const loadFrozenColumnsForTable = async (spaceId: string, tableId: string) => {
-    try {
-      const raw = await Storage.getItem(frozenColumnsStorageKey(spaceId, tableId));
-      if (activeTableId() !== tableId) return;
-      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      frozenColumnKeys.set(
-        Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [],
-      );
-    } catch {
-      frozenColumnKeys.set([]);
-    }
-  };
-
-  const persistFrozenColumns = (next: string[]) => {
-    frozenColumnKeys.set(next);
-    const tbl = activeTable();
-    if (tbl) safeStorageSet(frozenColumnsStorageKey(activeSpaceId(), tbl.id), JSON.stringify(next));
-  };
-
-  const loadPropertyOrderForTable = async (spaceId: string, tableId: string) => {
-    try {
-      const raw = await Storage.getItem(propertyOrderStorageKey(spaceId, tableId));
-      if (activeTableId() !== tableId) return;
-      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      propertyOrder.set(
-        Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === "string") : [],
-      );
-    } catch {
-      propertyOrder.set([]);
-    }
-  };
-
-  const persistPropertyOrder = (next: string[]) => {
-    propertyOrder.set(next);
-    const tbl = activeTable();
-    if (tbl) safeStorageSet(propertyOrderStorageKey(activeSpaceId(), tbl.id), JSON.stringify(next));
-  };
-
-  const loadHiddenColumnsForTable = async (spaceId: string, tableId: string, fields: TableField[]) => {
-    try {
-      const raw = await Storage.getItem(hiddenColumnsStorageKey(spaceId, tableId));
-      if (activeTableId() !== tableId) return;
-      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      hiddenColumnKeys.set(
-        Array.isArray(parsed)
-          ? sanitizeHiddenColumnKeys(
-              fields,
-              parsed.filter((k): k is string => typeof k === "string"),
-            )
-          : [],
-      );
-    } catch {
-      hiddenColumnKeys.set([]);
-    }
-  };
-
-  const persistHiddenColumns = (next: string[]) => {
-    const tbl = activeTable();
-    const sanitized = tbl ? sanitizeHiddenColumnKeys(tbl.fields, next) : [];
-    hiddenColumnKeys.set(sanitized);
-    if (tbl) {
-      safeStorageSet(hiddenColumnsStorageKey(activeSpaceId(), tbl.id), JSON.stringify(sanitized));
-    }
-  };
-
-  const loadRowPageMode = async (spaceId: string) => {
-    try {
-      const raw = await Storage.getItem(rowPageModeStorageKey(spaceId));
-      rowPageMode.set(normalizeRowPageMode(raw));
-    } catch {
-      rowPageMode.set("peek");
-    }
-  };
-
-  const handleRowPageModeChange = (nextMode: RowPageOpenMode) => {
-    rowPageMode.set(nextMode);
-    safeStorageSet(rowPageModeStorageKey(activeSpaceId()), nextMode);
-  };
-
-  /* ── Single-Shot Detail + Paginated Records Loader (Stale-Switch Guarded) */
-
-  const loadRecordsForTable = async (tableId: string, serverViews?: TableSavedView[]) => {
-    const seq = ++tableLoadSeq;
-    const spaceId = activeSpaceId();
-    const cached = tableSessionCache.get(tableCacheKey(spaceId, tableId));
-
-    if (cached) {
-      if (cached.schema) {
-        tables.update((list) =>
-          list.map((tb) => (tb.id === tableId ? cached.schema! : tb)),
-        );
-      }
-      records.set(cached.records);
-      recordsTotal.set(cached.total);
-      fieldMetaByKey.set(cached.fieldMeta);
-    } else {
-      loading.set(true);
-    }
-
-    tableSelection.set(null);
-    selectedRowIndex.set(null);
-    inlineBarOpen.set(false);
-    focusedCell.set(null);
-    selectionRange.set(null);
-    editingCell.set(null);
-    editSeedText.set(null);
-
-    void loadFrozenColumnsForTable(spaceId, tableId);
-    void loadPropertyOrderForTable(spaceId, tableId);
-    void loadLocalTableChrome(tableId);
-
-    try {
-      // Single GET /tables/{id} + paginated GET /tables/{id}/records?limit=100&offset=0 in parallel
-      const [detailRes, recsRes] = await Promise.all([
-        apiClient.getTable(tableId).catch((err) => {
-          const existing = tables().find((tb) => tb.id === tableId);
-          if (existing && existing.fields.length > 0) return existing;
-          throw err;
-        }),
-        apiClient.listTableRecords(tableId, { limit: PAGE_SIZE, offset: 0 }),
-      ]);
-
-      // Guard against stale async completion after switching tables
-      if (seq !== tableLoadSeq || activeTableId() !== tableId) return;
-
-      tables.update((list) =>
-        list.some((tb) => tb.id === detailRes.id)
-          ? list.map((tb) => (tb.id === detailRes.id ? detailRes : tb))
-          : [detailRes, ...list],
-      );
-      inlineFieldKey.set(detailRes.fields[0]?.key ?? "");
-
-      const nextRecords = recsRes.records ?? [];
-      const nextTotal = typeof recsRes.total === "number" ? recsRes.total : nextRecords.length;
-      records.set(nextRecords);
-      recordsTotal.set(nextTotal);
-      writeSessionCache(spaceId, tableId, {
-        schema: detailRes,
-        records: nextRecords,
-        total: nextTotal,
-      });
-
-      void loadSavedViewsForTable(spaceId, tableId, detailRes.views ?? serverViews);
-      void hydrateFieldMetaFromFields(spaceId, tableId, detailRes.fields);
-      void loadHiddenColumnsForTable(spaceId, tableId, detailRes.fields);
-    } catch (err) {
-      if (seq !== tableLoadSeq || activeTableId() !== tableId) return;
-      records.set([]);
-      recordsTotal.set(0);
-      pushToast({
-        title: err instanceof Error ? err.message : zh() ? "加载失败" : "Load failed",
-        severity: "danger",
-      });
-    } finally {
-      if (seq === tableLoadSeq && activeTableId() === tableId) {
-        loading.set(false);
-      }
-    }
-  };
-
-  const handleLoadMoreRecords = async () => {
-    const tbl = activeTable();
-    if (!tbl || loadingMore()) return;
-    const currentCount = records().length;
-    if (currentCount >= recordsTotal()) return;
-    const tableId = tbl.id;
-    const seq = tableLoadSeq;
-    loadingMore.set(true);
-    try {
-      const res = await apiClient.listTableRecords(tableId, {
-        limit: PAGE_SIZE,
-        offset: currentCount,
-      });
-      if (seq !== tableLoadSeq || activeTableId() !== tableId) return;
-      const existingIds = new Set(records().map((r) => r.id));
-      const appended = (res.records ?? []).filter((r) => !existingIds.has(r.id));
-      const merged = [...records(), ...appended];
-      const nextTotal = typeof res.total === "number" ? res.total : merged.length;
-      records.set(merged);
-      recordsTotal.set(nextTotal);
-      writeSessionCache(activeSpaceId(), tableId, { records: merged, total: nextTotal });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : zh() ? "加载失败" : "Load failed",
-        severity: "danger",
-      });
-    } finally {
-      loadingMore.set(false);
-    }
-  };
-
-  const loadTablesForSpace = async (spaceId: string) => {
-    const seq = ++spaceLoadSeq;
-    loading.set(true);
-    let list: TableSchema[] = [];
-    try {
-      const res = await apiClient.listTables(spaceId);
-      if (seq !== spaceLoadSeq) return;
-      // Preserve already-fetched full schemas from cache so fields don't blank during refresh
-      list = (res.tables ?? []).map((summary) => {
-        const cached = tableSessionCache.get(tableCacheKey(spaceId, summary.id));
-        return cached?.schema
-          ? { ...summary, fields: cached.schema.fields }
-          : summary;
-      });
-    } catch (err) {
-      if (seq !== spaceLoadSeq) return;
-      list = [];
-      pushToast({
-        title: err instanceof Error ? err.message : zh() ? "加载失败" : "Load failed",
-        severity: "danger",
-      });
-    }
-    const propTableId = props.tableId ?? null;
-    const routeTableId = activeRouteParams().tableId;
-    const currentId = activeTableId();
-    const chosen =
-      (propTableId ? list.find((tb) => tb.id === propTableId) : null) ??
-      (routeTableId ? list.find((tb) => tb.id === routeTableId) : null) ??
-      (currentId ? list.find((tb) => tb.id === currentId) : null) ??
-      list[0] ??
-      null;
-    if (chosen) {
-      // Set activeTableId BEFORE tables.set(list) so the controlled `props.tableId` effect
-      // does not fire a redundant second loadRecordsForTable(chosen.id).
-      activeTableId.set(chosen.id);
-      tables.set(list);
-      viewMode.set(chosen.default_view ?? "grid");
-      inlineFieldKey.set(chosen.fields[0]?.key ?? "");
-      await loadRecordsForTable(chosen.id, chosen.views);
-    } else {
-      activeTableId.set(null);
-      tables.set(list);
-      records.set([]);
-      recordsTotal.set(0);
-      savedViews.set([]);
-      loading.set(false);
-    }
-  };
+  const {
+    loadSpaceMembersForSpace,
+    ensureRelatedRecords,
+    loadRecordsForTable,
+    handleLoadMoreRecords,
+    loadTablesForSpace,
+    selectTable,
+  } = dataLoader;
 
   effect(() => {
     const spaceId = activeSpaceId();
@@ -899,28 +433,6 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       }
     }
   });
-
-  const selectTable = (tbl: TableSchema, notifyParent = true) => {
-    activeTableId.set(tbl.id);
-    viewMode.set(tbl.default_view ?? "grid");
-    tableSort.set(null);
-    selectedRowIndex.set(null);
-    inlineBarOpen.set(false);
-    inlineFieldKey.set(tbl.fields[0]?.key ?? "");
-    filterFieldKey.set("__all__");
-    filterValueRaw.set("");
-    filterValueCommitted.set("");
-    searchRaw.set("");
-    searchCommitted.set("");
-    advancedFilterGroup.set(null);
-    advancedSorts.set([]);
-    groupByConfig.set(null);
-    kanbanGroupByField.set(null);
-    calendarDateField.set(null);
-    activeSavedViewId.set(null);
-    if (notifyParent) props.onSelectTableId?.(tbl.id);
-    void loadRecordsForTable(tbl.id, tbl.views);
-  };
 
   /* ── Single-Pass Memoized Rollup + Formula Computation ─────────────── */
 
@@ -1078,7 +590,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
       if (recordPatchSeq.get(recordId) !== seq) return updated;
       if (activeTableId() === tableId) {
         records.update((list) => list.map((r) => (r.id === updated.id ? updated : r)));
-        writeSessionCache(activeSpaceId(), tableId, { records: records() });
+        writeTableSessionCache(activeSpaceId(), tableId, { records: records() });
       }
       if (drawerRecord()?.id === updated.id) {
         drawerRecord.set(updated);
@@ -1248,9 +760,8 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     selectTable,
     patchRecordSafely,
     onRecordsCached: (spaceId, tableId, nextRecords, total) =>
-      writeSessionCache(spaceId, tableId, { records: nextRecords, total }),
-    onTableDeletedFromCache: (spaceId, tableId) =>
-      tableSessionCache.delete(tableCacheKey(spaceId, tableId)),
+      writeTableSessionCache(spaceId, tableId, { records: nextRecords, total }),
+    onTableDeletedFromCache: (spaceId, tableId) => deleteTableSessionCache(spaceId, tableId),
   });
   cleanup(() => crudActions.dispose());
   const {
