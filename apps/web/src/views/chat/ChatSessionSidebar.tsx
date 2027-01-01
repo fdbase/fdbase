@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { MessageSquare, Plus, Search, Sparkles, X } from 'lucide-react';
-import { listConversations } from '../../api/endpoints';
-import type { ConversationId, ConversationSummary, SpaceId } from '../../api/types';
+import { searchChatMessages } from '../../api/endpoints';
+import type {
+  ChatMessageSearchHit,
+  ConversationId,
+  ConversationSummary,
+  SpaceId,
+} from '../../api/types';
 import { stripMarkdownPreview } from './approvalCopy';
 
 export interface ChatSessionSidebarProps {
@@ -14,6 +19,12 @@ export interface ChatSessionSidebarProps {
   readonly onClose: () => void;
 }
 
+type SearchState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'ready'; readonly hits: readonly ChatMessageSearchHit[]; readonly total: number }
+  | { readonly kind: 'error'; readonly message: string };
+
 export function ChatSessionSidebar({
   open,
   spaceId,
@@ -25,9 +36,7 @@ export function ChatSessionSidebar({
 }: ChatSessionSidebarProps) {
   const [query, setQuery] = useState('');
   const [effectiveQuery, setEffectiveQuery] = useState('');
-  const [remoteMatches, setRemoteMatches] = useState<readonly ConversationSummary[] | null>(
-    null,
-  );
+  const [searchState, setSearchState] = useState<SearchState>({ kind: 'idle' });
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -38,24 +47,29 @@ export function ChatSessionSidebar({
 
   useEffect(() => {
     const trimmed = effectiveQuery.trim();
-    if (!open || !trimmed) {
-      setRemoteMatches(null);
+    if (!open || !trimmed || !spaceId) {
+      setSearchState({ kind: 'idle' });
       return;
     }
     const controller = new AbortController();
+    setSearchState({ kind: 'loading' });
     const timer = window.setTimeout(() => {
-      listConversations(
-        { space_id: spaceId ?? undefined, q: trimmed },
-        controller.signal,
-      )
+      searchChatMessages(spaceId, trimmed, 20, controller.signal)
         .then((res) => {
           if (!controller.signal.aborted) {
-            setRemoteMatches(res);
+            setSearchState({
+              kind: 'ready',
+              hits: res.hits ?? [],
+              total: res.total ?? 0,
+            });
           }
         })
         .catch(() => {
           if (!controller.signal.aborted) {
-            setRemoteMatches(null);
+            setSearchState({
+              kind: 'error',
+              message: '服务端全文检索暂不可用，已切换本地会话筛选。',
+            });
           }
         });
     }, 220);
@@ -66,16 +80,14 @@ export function ChatSessionSidebar({
     };
   }, [effectiveQuery, open, spaceId]);
 
-  const filtered = useMemo(() => {
+  const filteredConversations = useMemo(() => {
     const q = effectiveQuery.trim().toLowerCase();
-    const base = remoteMatches ?? conversations;
-    if (!q) return base;
-    if (remoteMatches) return remoteMatches;
-    return base.filter((c) => {
+    if (!q) return conversations;
+    return conversations.filter((c) => {
       const text = `${c.title} ${c.last_message_preview} ${c.agent_name}`.toLowerCase();
       return text.includes(q);
     });
-  }, [conversations, effectiveQuery, remoteMatches]);
+  }, [conversations, effectiveQuery]);
 
   if (!open) return null;
 
@@ -86,6 +98,8 @@ export function ChatSessionSidebar({
       onClose();
     }
   };
+
+  const hasQuery = effectiveQuery.trim().length > 0;
 
   return (
     <aside className="chat-session-sidebar" aria-label="会话全文检索">
@@ -124,8 +138,8 @@ export function ChatSessionSidebar({
           type="search"
           className="chat-session-search-input"
           value={query}
-          placeholder="全文检索会话标题与内容…"
-          aria-label="全文检索会话"
+          placeholder="全文检索会话标题与消息内容…"
+          aria-label="全文检索会话与消息"
           onChange={(e) => {
             const val = e.target.value;
             setQuery(val);
@@ -145,10 +159,50 @@ export function ChatSessionSidebar({
       </div>
 
       <div className="chat-session-list">
-        {filtered.length === 0 ? (
-          <div className="chat-session-empty">没有匹配的会话记录</div>
+        {hasQuery && searchState.kind === 'loading' ? (
+          <div className="chat-session-empty" role="status">
+            正在全文检索历史消息…
+          </div>
+        ) : hasQuery && searchState.kind === 'ready' ? (
+          searchState.hits.length === 0 ? (
+            <div className="chat-session-empty">没有匹配的历史消息记录</div>
+          ) : (
+            searchState.hits.map((hit) => {
+              const active = hit.conversation_id === activeConversationId;
+              const roleLabel =
+                hit.role === 'user'
+                  ? '用户'
+                  : hit.role === 'assistant'
+                    ? '助手'
+                    : '系统';
+              return (
+                <button
+                  key={`${hit.conversation_id}-${hit.message_id}`}
+                  type="button"
+                  className={`chat-session-row${active ? ' is-active' : ''}`}
+                  onClick={() => onSelectConversation?.(hit.conversation_id)}
+                >
+                  <span className="chat-session-row-head">
+                    <MessageSquare size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <span className="chat-session-row-title truncate">
+                      {hit.conversation_title || '未命名对话'}
+                    </span>
+                  </span>
+                  <span className="chat-session-row-preview truncate">
+                    {roleLabel}：{stripMarkdownPreview(hit.snippet) || '命中消息内容'}
+                  </span>
+                </button>
+              );
+            })
+          )
+        ) : filteredConversations.length === 0 ? (
+          <div className="chat-session-empty">
+            {searchState.kind === 'error'
+              ? searchState.message
+              : '没有匹配的会话记录'}
+          </div>
         ) : (
-          filtered.map((conv) => {
+          filteredConversations.map((conv) => {
             const active = conv.id === activeConversationId;
             return (
               <button
@@ -174,7 +228,11 @@ export function ChatSessionSidebar({
 
       <div className="chat-session-sidebar-foot">
         <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
-        <span>首条消息自动生成会话标题</span>
+        <span className="tabular-nums">
+          {hasQuery && searchState.kind === 'ready'
+            ? `共命中 ${searchState.total} 条历史消息`
+            : '首条消息自动生成会话标题'}
+        </span>
       </div>
     </aside>
   );

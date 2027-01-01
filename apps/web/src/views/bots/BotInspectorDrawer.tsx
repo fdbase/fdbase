@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
-import { Laptop, ShieldCheck, X } from 'lucide-react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
+import { ShieldCheck, X } from 'lucide-react';
 import {
-  BOT_PLUGIN_CATALOG, LOCAL_HARNESS_KINDS, formatHarnessEngineLabel, normalizeHarnessEngineValue,
+  BOT_PLUGIN_CATALOG, formatHarnessEngineLabel, normalizeHarnessEngineValue,
   type BotBindingRole, type BotCapabilityBinding, type BotHarnessStatus,
   type BotSummary, type BotTeamTask, type BotTrigger, type BotTriggerRun,
-  type CreateBotTriggerRequest, type LocalHarnessBinding, type LocalHarnessKind,
+  type CreateBotTriggerRequest, type LocalHarnessBinding,
   type RunBotTriggerResponse,
 } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
@@ -13,6 +13,7 @@ import type {
   CreateTeamTaskPayload, InspectorMode, OpenInspectorTab,
 } from '../../hooks/useBotsWorkbench';
 import { BaseSwitch, Select, type SelectOption } from '../../primitives';
+import { BotHarnessBindingCard } from './BotHarnessBindingSection';
 import { BotTriggersPanel } from './BotTriggersPanel';
 
 export interface BotInspectorDrawerProps {
@@ -89,50 +90,6 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
   const [fromBotId, setFromBotId] = useState('');
   const [toBotId, setToBotId] = useState('');
   const [taskTitle, setTaskTitle] = useState('');
-  const [bindLocalEnabled, setBindLocalEnabled] = useState(false);
-  const [localHarnessKind, setLocalHarnessKind] = useState<LocalHarnessKind>('zeroclaw');
-  const [computeNodeId, setComputeNodeId] = useState('');
-  const [workspaceDir, setWorkspaceDir] = useState('');
-  const [fallbackToCloud, setFallbackToCloud] = useState(true);
-
-  useEffect(() => {
-    const binding = harnessStatus?.local_harness_binding ?? inspectedBot?.local_harness_binding ?? null;
-    setBindLocalEnabled(Boolean(binding));
-    setLocalHarnessKind(binding?.harness ?? 'zeroclaw');
-    setComputeNodeId(binding?.compute_node_id ?? '');
-    setWorkspaceDir(binding?.workspace_dir ?? '');
-    setFallbackToCloud(binding?.fallback_to_cloud ?? true);
-  }, [inspectedBot?.id, inspectedBot?.local_harness_binding, harnessStatus?.local_harness_binding]);
-
-  const localHarnessOptions = useMemo<SelectOption[]>(
-    () =>
-      LOCAL_HARNESS_KINDS.map((kind) => ({
-        value: kind,
-        label: kind === 'zeroclaw' ? 'ZeroClaw（置顶默认）' : formatHarnessEngineLabel(kind),
-      })),
-    [],
-  );
-
-  const handleSaveHarnessBinding = async () => {
-    if (!inspectedBot || saving) return;
-    const nextBinding: LocalHarnessBinding | null = bindLocalEnabled
-      ? {
-          harness: localHarnessKind,
-          compute_node_id: computeNodeId.trim() || null,
-          workspace_dir: workspaceDir.trim() || null,
-          fallback_to_cloud: fallbackToCloud,
-        }
-      : null;
-    await onUpdateHarnessBinding(inspectedBot.id, nextBinding);
-  };
-
-  const handleHarnessInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposing(event)) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      void handleSaveHarnessBinding();
-    }
-  };
 
   const botSelectOptions = useMemo<SelectOption[]>(
     () => bots.map((b) => ({ value: b.id, label: `${b.display_name} (@${b.handle})` })),
@@ -249,114 +206,12 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
                   </div>
                 </section>
 
-                <section className="bots-inspector-card bots-harness-card" aria-label="本机 Harness 绑定">
-                  <div className="bots-harness-switch-row">
-                    <div className="bots-harness-title-wrap">
-                      <Laptop size={14} strokeWidth={1.75} />
-                      <span className="bots-inspector-section-title">本机 Harness 绑定</span>
-                    </div>
-                    <BaseSwitch
-                      checked={bindLocalEnabled}
-                      ariaLabel="启用本机 Harness 路由"
-                      onCheckedChange={(checked) => {
-                        if (!saving) setBindLocalEnabled(checked);
-                      }}
-                    />
-                  </div>
-
-                  {harnessStatus ? (
-                    <div className="bots-harness-status-line">
-                      <span
-                        className={`bots-status-dot ${
-                          harnessStatus.node_online
-                            ? 'is-done'
-                            : harnessStatus.local_harness_binding
-                              ? 'is-waiting'
-                              : 'is-done'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span className="bots-harness-status-text">
-                        {harnessStatus.status_message || (harnessStatus.node_online ? '本机算力节点在线' : '当前使用云端执行')}
-                      </span>
-                    </div>
-                  ) : null}
-
-                  {bindLocalEnabled ? (
-                    <div className="bots-harness-fields">
-                      <div className="bots-inspector-field">
-                        <span className="bots-inspector-label">本机执行引擎</span>
-                        <Select
-                          ariaLabel="选择本机执行引擎"
-                          className="bots-engine-select"
-                          value={localHarnessKind}
-                          onChange={(nextVal) => setLocalHarnessKind(nextVal as LocalHarnessKind)}
-                          options={localHarnessOptions}
-                          disabled={saving}
-                        />
-                      </div>
-                      <label className="bots-inspector-field">
-                        <span className="bots-inspector-label">算力节点 ID</span>
-                        <input
-                          type="text"
-                          className="bots-input"
-                          value={computeNodeId}
-                          onChange={(e) => setComputeNodeId(e.target.value)}
-                          onKeyDown={handleHarnessInputKeyDown}
-                          placeholder="例如：desktop-mac-studio（留空自动匹配）"
-                          aria-label="本机算力节点 ID"
-                          disabled={saving}
-                        />
-                      </label>
-                      <label className="bots-inspector-field">
-                        <span className="bots-inspector-label">工作区目录</span>
-                        <input
-                          type="text"
-                          className="bots-input"
-                          value={workspaceDir}
-                          onChange={(e) => setWorkspaceDir(e.target.value)}
-                          onKeyDown={handleHarnessInputKeyDown}
-                          placeholder="例如：/Users/dev/project（可选）"
-                          aria-label="本机工作区目录"
-                          disabled={saving}
-                        />
-                      </label>
-                      <div className="bots-harness-switch-row">
-                        <span className="bots-harness-hint">节点离线时自动回退云端</span>
-                        <BaseSwitch
-                          checked={fallbackToCloud}
-                          ariaLabel="离线回退云端"
-                          onCheckedChange={(checked) => {
-                            if (!saving) setFallbackToCloud(checked);
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="bots-profile-desc">未绑定本机算力节点，所有调用默认在服务端云端执行。</p>
-                  )}
-
-                  <div className="bots-harness-actions">
-                    {inspectedBot.local_harness_binding ? (
-                      <button
-                        type="button"
-                        className="bots-ghost-btn"
-                        disabled={saving}
-                        onClick={() => void onUpdateHarnessBinding(inspectedBot.id, null)}
-                      >
-                        切回纯云端
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="bots-primary-btn"
-                      disabled={saving}
-                      onClick={() => void handleSaveHarnessBinding()}
-                    >
-                      {saving ? '保存中…' : '保存绑定'}
-                    </button>
-                  </div>
-                </section>
+                <BotHarnessBindingCard
+                  inspectedBot={inspectedBot}
+                  harnessStatus={harnessStatus}
+                  saving={saving}
+                  onUpdateHarnessBinding={onUpdateHarnessBinding}
+                />
 
                 <section className="bots-inspector-section" aria-label="能力权限矩阵">
                   <div className="bots-inspector-section-title">能力权限矩阵</div>

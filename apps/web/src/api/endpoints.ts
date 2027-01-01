@@ -719,10 +719,10 @@ export function deleteChannelBinding(
 
 export function listChannelCards(
   spaceId: SpaceId,
-  channelId?: ChannelBindingId,
+  bindingId?: ChannelBindingId,
   signal?: AbortSignal,
 ): Promise<ChannelImCardSummary[]> {
-  const qs = buildQuery({ space_id: spaceId, channel_id: channelId });
+  const qs = buildQuery({ space_id: spaceId, binding_id: bindingId });
   return apiFetch<ChannelImCardSummary[]>(`/api/v1/channels/cards${qs}`, {
     method: 'GET',
     signal,

@@ -16,9 +16,17 @@ import {
   type TrustedFolderEntry,
   type VoiceDictationStatus,
 } from '../../api/desktopBridge';
-import { createConversation, updateConversation } from '../../api/endpoints';
+import {
+  autoTitleConversation,
+  createApproval,
+  createConversation,
+  decideApproval,
+  listConversationCompactions,
+  updateConversation,
+} from '../../api/endpoints';
 import type {
   ApprovalId,
+  CompactionRecord,
   ConversationId,
   ConversationSummary,
   DocumentCitation,
@@ -145,7 +153,50 @@ export function useChatSessionController({
 
   useEffect(() => {
     setSplitPaneArtifact(null);
+    if (!conversation?.id) return;
+    const convId = conversation.id;
+    const controller = new AbortController();
+    listConversationCompactions(convId, controller.signal)
+      .then((records) => {
+        if (controller.signal.aborted || records.length === 0) return;
+        const serverEntries: CompactionDividerEntry[] = records.map((rec, idx) => ({
+          id: `server-compact-${convId}-${rec.created_at}-${idx}`,
+          afterMessageId: rec.anchor_message_id ?? null,
+          createdAt: rec.created_at,
+          compactedCount: rec.compacted_count,
+          summary: rec.summary,
+          source: 'server',
+        }));
+        setCompactionsByConv((prev) => {
+          const localOnly = (prev[convId] ?? []).filter((e) => e.source === 'local');
+          return { ...prev, [convId]: [...serverEntries, ...localOnly] };
+        });
+      })
+      .catch(() => {
+        // Non-blocking when compaction history is unavailable.
+      });
+    return () => controller.abort();
   }, [conversation?.id]);
+
+  const appendServerCompaction = useCallback(
+    (rec: CompactionRecord) => {
+      if (!conversation?.id) return;
+      const convId = conversation.id;
+      const entry: CompactionDividerEntry = {
+        id: `server-compact-${convId}-${rec.created_at}-${Date.now()}`,
+        afterMessageId: rec.anchor_message_id ?? null,
+        createdAt: rec.created_at,
+        compactedCount: rec.compacted_count,
+        summary: rec.summary,
+        source: 'server',
+      };
+      setCompactionsByConv((prev) => ({
+        ...prev,
+        [convId]: [...(prev[convId] ?? []), entry],
+      }));
+    },
+    [conversation?.id],
+  );
 
   const refreshLocalHarnesses = useCallback(async () => {
     if (!desktop) return;
@@ -303,12 +354,14 @@ export function useChatSessionController({
       if (!conversation) return;
       const currentTitle = (conversation.title || '').trim();
       if (!DEFAULT_TITLES.has(currentTitle)) return;
-      const nextTitle = deriveAutoTitle(rawPrompt);
-      if (!nextTitle) return;
-      void updateConversation(conversation.id, { title: nextTitle })
+      void autoTitleConversation(conversation.id, { force: false })
         .then(() => refreshConversations())
         .catch(() => {
-          // Graceful degradation if auto-title endpoint rejects.
+          const nextTitle = deriveAutoTitle(rawPrompt);
+          if (!nextTitle) return;
+          void updateConversation(conversation.id, { title: nextTitle })
+            .then(() => refreshConversations())
+            .catch(() => {});
         });
     },
     [conversation, refreshConversations],
@@ -395,8 +448,36 @@ export function useChatSessionController({
   const handleDecideDiff = useCallback(
     (diffId: string, decision: 'accepted' | 'rejected') => {
       setDiffDecisions((prev) => ({ ...prev, [diffId]: decision }));
+      const activeDiff =
+        splitPaneArtifact?.kind === 'diff' && splitPaneArtifact.id === diffId
+          ? splitPaneArtifact
+          : null;
+      if (!conversation?.space_id) return;
+      void createApproval({
+        space_id: conversation.space_id,
+        conversation_id: conversation.id,
+        action_kind: 'chat.diff_patch',
+        title: activeDiff ? `代码变更审批：${activeDiff.path}` : `代码变更审批：${diffId}`,
+        summary: decision === 'accepted' ? '用户在分屏预览中接受代码变更' : '用户在分屏预览中拒绝代码变更',
+        payload_json: {
+          diff_id: diffId,
+          path: activeDiff?.path ?? null,
+          worktree_id: activeDiff?.worktreeId ?? null,
+          decision,
+        },
+        risk_level: 'medium',
+      })
+        .then((approval) =>
+          decideApproval(approval.id, {
+            decision: decision === 'accepted' ? 'approve' : 'reject',
+            note: decision === 'accepted' ? '接受分屏代码变更' : '拒绝分屏代码变更',
+          }),
+        )
+        .catch(() => {
+          // Keep local decision visible if approval audit endpoint is unavailable.
+        });
     },
-    [],
+    [conversation?.id, conversation?.space_id, splitPaneArtifact],
   );
 
   const triggerLocalCompaction = useCallback(
@@ -677,6 +758,7 @@ export function useChatSessionController({
     handleOpenCitation,
     handleArtifactAction,
     compactionDividers,
+    appendServerCompaction,
     triggerLocalCompaction,
     clearLocalTurnsForConversation,
     sessionSearchOpen: sidebarMode === 'open',

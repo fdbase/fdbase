@@ -59,6 +59,9 @@ export function LiveChatCanvas({
     onMessageSent: (text) => {
       session.maybeAutoTitleConversation(text);
     },
+    onCompactionRecord: (record) => {
+      session.appendServerCompaction(record);
+    },
   });
 
   const session = useChatSessionController({
@@ -85,6 +88,8 @@ export function LiveChatCanvas({
     await chat.handleSend({
       extraContext: prepared.contextBlock,
       extraDocIds: prepared.uploadedDocIds,
+      attachments: prepared.attachments,
+      workspaceRefs: prepared.workspaceRefs,
     });
   };
 

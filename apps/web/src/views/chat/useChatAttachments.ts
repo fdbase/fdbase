@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { uploadKbFile } from '../../api/endpoints';
-import type { DocumentId, SpaceId } from '../../api/types';
+import type {
+  ChatAttachmentInput,
+  ChatAttachmentKind as ApiChatAttachmentKind,
+  DocumentId,
+  SpaceId,
+} from '../../api/types';
 import { formatFileSize, type ChatAttachment, type ChatAttachmentKind } from './types';
 
 const CODE_EXTENSIONS = new Set([
@@ -98,9 +103,16 @@ async function readOptionalTextSnippet(file: File, kind: ChatAttachmentKind): Pr
   }
 }
 
+function toApiAttachmentKind(kind: ChatAttachmentKind): ApiChatAttachmentKind {
+  if (kind === 'image' || kind === 'pdf' || kind === 'code') return kind;
+  return 'document';
+}
+
 export interface PreparedAttachmentContext {
   readonly contextBlock: string;
   readonly uploadedDocIds: DocumentId[];
+  readonly attachments: ChatAttachmentInput[];
+  readonly workspaceRefs: string[];
 }
 
 export function useChatAttachments(conversationId: string | null) {
@@ -242,22 +254,41 @@ export function useChatAttachments(conversationId: string | null) {
   const prepareAttachmentsForSend = useCallback(
     async (spaceId: SpaceId | null): Promise<PreparedAttachmentContext> => {
       if (attachments.length === 0) {
-        return { contextBlock: '', uploadedDocIds: [] };
+        return {
+          contextBlock: '',
+          uploadedDocIds: [],
+          attachments: [],
+          workspaceRefs: [],
+        };
       }
       const uploadedDocIds: DocumentId[] = [];
+      const apiAttachments: ChatAttachmentInput[] = [];
+      const workspaceRefs: string[] = [];
       const lines: string[] = [];
 
       for (const att of attachments) {
         let uploadedUri = '';
+        let blobKey: string | null = null;
         if (spaceId) {
           try {
             const doc = await uploadKbFile(spaceId, att.file);
             uploadedDocIds.push(doc.id);
-            uploadedUri = ` (fdb://${spaceId}/kb/doc/${doc.id})`;
+            blobKey = doc.blob_key ?? null;
+            const fdbUri = `fdb://${spaceId}/kb/doc/${doc.id}`;
+            workspaceRefs.push(fdbUri);
+            uploadedUri = ` (${fdbUri})`;
           } catch {
             // Graceful fallback: include attachment metadata & text snippet inline.
           }
         }
+        apiAttachments.push({
+          kind: toApiAttachmentKind(att.kind),
+          name: att.name,
+          mime_type: att.mimeType || null,
+          size_bytes: att.sizeBytes,
+          blob_key: blobKey,
+          extracted_text: att.textSnippet ?? null,
+        });
         const meta = `[附件: ${att.name} · ${formatFileSize(att.sizeBytes)}${uploadedUri}]`;
         if (att.textSnippet) {
           lines.push(`${meta}\n\`\`\`\n${att.textSnippet}\n\`\`\``);
@@ -270,6 +301,8 @@ export function useChatAttachments(conversationId: string | null) {
       return {
         contextBlock: lines.join('\n\n'),
         uploadedDocIds,
+        attachments: apiAttachments,
+        workspaceRefs,
       };
     },
     [attachments, clearAttachments],

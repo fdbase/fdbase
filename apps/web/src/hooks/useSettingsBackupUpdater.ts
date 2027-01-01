@@ -345,8 +345,8 @@ export function useSettingsBackupUpdater(
         kind: 'notice',
         message:
           res.mode === 'verify_only'
-            ? `备份校验通过：包含 ${res.manifest.blob_count} 个 Blob，清单摘要已核验。`
-            : `恢复演练完成：已解包 ${res.restore_receipt?.restored_blobs ?? 0} 个 Blob。`,
+            ? `备份校验通过：包含 ${res.manifest.blob_count} 个对象附件，清单摘要已核验。`
+            : `恢复演练完成：已解包 ${res.restore_receipt?.restored_blobs ?? 0} 个对象附件。`,
       });
     } catch (err) {
       setConfirmDialog('none');

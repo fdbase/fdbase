@@ -113,7 +113,7 @@ export async function updateBotHarnessBinding(
   botId: string,
   req: UpdateBotHarnessBindingRequest,
   signal?: AbortSignal,
-): Promise<BotSummary> {
+): Promise<BotHarnessStatus> {
   const raw = await apiFetch<Record<string, unknown>>(
     `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}/harness`,
     {
@@ -122,7 +122,7 @@ export async function updateBotHarnessBinding(
       signal,
     },
   );
-  return normalizeBotSummary(raw);
+  return normalizeBotHarnessStatus(raw);
 }
 
 export async function listBotBindings(

@@ -381,16 +381,15 @@ export interface MessageView {
   created_at: string;
 }
 
-export type ChatAttachmentKind = 'image' | 'file' | 'workspace_ref';
+export type ChatAttachmentKind = 'image' | 'pdf' | 'code' | 'document';
 
 export interface ChatAttachmentInput {
   kind: ChatAttachmentKind;
   name: string;
   mime_type?: string | null;
   size_bytes?: number | null;
-  data_url?: string | null;
-  text_excerpt?: string | null;
-  source_uri?: string | null;
+  blob_key?: string | null;
+  extracted_text?: string | null;
 }
 
 export interface SendMessageRequest {
@@ -399,7 +398,7 @@ export interface SendMessageRequest {
   provider_id?: ProviderId | null;
   model_override?: string | null;
   referenced_doc_ids?: DocumentId[];
-  referenced_uris?: string[];
+  workspace_refs?: string[];
   attachments?: ChatAttachmentInput[];
   reasoning_effort?: ReasoningEffort | null;
 }
@@ -409,7 +408,7 @@ export interface EditMessageAndResendRequest {
   provider_id?: ProviderId | null;
   model_override?: string | null;
   referenced_doc_ids?: DocumentId[];
-  referenced_uris?: string[];
+  workspace_refs?: string[];
   attachments?: ChatAttachmentInput[];
   reasoning_effort?: ReasoningEffort | null;
 }
@@ -430,8 +429,8 @@ export interface ChatMessageSearchHit {
   conversation_title: string;
   space_id: SpaceId;
   role: MessageRole;
-  author_name: string;
   snippet: string;
+  rank: number;
   created_at: string;
 }
 
@@ -444,6 +443,10 @@ export interface CompactionRecord {
   summary: string;
   compacted_count: number;
   created_at: string;
+  tokens_before?: number | null;
+  tokens_after?: number | null;
+  redaction_count?: number | null;
+  anchor_message_id?: MessageId | null;
 }
 
 export interface StopStreamResponse {
@@ -485,6 +488,9 @@ export type ChatStreamEvent =
       type: 'approval_required';
       approval: ApprovalSummary;
     }
+  | ({
+      type: 'compaction';
+    } & CompactionRecord)
   | {
       type: 'completed';
       message: MessageView;
