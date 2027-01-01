@@ -116,31 +116,50 @@ export function createStreamDeltaCoalescer(
    Streaming Follow-Up Message Queue (ZCode Pattern)
    ========================================================================== */
 
-export interface QueuedComposerMessage {
+export interface QueuedComposerMessage<TPayload = unknown> {
   readonly id: string;
   readonly text: string;
   readonly createdAt: number;
+  readonly attachmentCount?: number;
+  readonly payload?: TPayload;
 }
 
-export function enqueueComposerMessage(
-  queue: readonly QueuedComposerMessage[],
+export function enqueueComposerMessage<TPayload = unknown>(
+  queue: readonly QueuedComposerMessage<TPayload>[],
   rawText: string,
-  options?: { readonly id?: string; readonly now?: number; readonly maxSize?: number },
-): readonly QueuedComposerMessage[] {
-  const text = rawText.trim();
-  if (!text) return queue;
+  options?: {
+    readonly id?: string;
+    readonly now?: number;
+    readonly maxSize?: number;
+    readonly attachmentCount?: number;
+    readonly payload?: TPayload;
+  },
+): readonly QueuedComposerMessage<TPayload>[] {
+  const trimmed = rawText.trim();
+  const attachmentCount = options?.attachmentCount ?? 0;
+  if (!trimmed && attachmentCount <= 0) return queue;
   const maxSize = options?.maxSize ?? 10;
   if (queue.length >= maxSize) return queue;
   const now = options?.now ?? Date.now();
   const id = options?.id ?? `queued-${now}-${queue.length}`;
-  return [...queue, { id, text, createdAt: now }];
+  const text = trimmed || `已附加 ${attachmentCount} 个文件`;
+  return [
+    ...queue,
+    {
+      id,
+      text,
+      createdAt: now,
+      ...(attachmentCount > 0 ? { attachmentCount } : {}),
+      ...(options?.payload !== undefined ? { payload: options.payload } : {}),
+    },
+  ];
 }
 
-export function dequeueComposerMessage(
-  queue: readonly QueuedComposerMessage[],
+export function dequeueComposerMessage<TPayload = unknown>(
+  queue: readonly QueuedComposerMessage<TPayload>[],
 ): {
-  readonly next: QueuedComposerMessage | null;
-  readonly remaining: readonly QueuedComposerMessage[];
+  readonly next: QueuedComposerMessage<TPayload> | null;
+  readonly remaining: readonly QueuedComposerMessage<TPayload>[];
 } {
   if (queue.length === 0) {
     return { next: null, remaining: queue };
@@ -151,10 +170,10 @@ export function dequeueComposerMessage(
   };
 }
 
-export function removeQueuedComposerMessage(
-  queue: readonly QueuedComposerMessage[],
+export function removeQueuedComposerMessage<TPayload = unknown>(
+  queue: readonly QueuedComposerMessage<TPayload>[],
   id: string,
-): readonly QueuedComposerMessage[] {
+): readonly QueuedComposerMessage<TPayload>[] {
   const filtered = queue.filter((item) => item.id !== id);
   return filtered.length === queue.length ? queue : filtered;
 }

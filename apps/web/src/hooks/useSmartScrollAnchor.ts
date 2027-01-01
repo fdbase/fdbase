@@ -22,31 +22,17 @@ export interface ScrollYieldInput {
   readonly thresholdPx?: number;
 }
 
-/**
- * Pure scroll-bottom distance calculation.
- * Returns 'pinned' when the viewport is within thresholdPx (default 12px) of the bottom.
- */
 export function computeScrollAnchorMode(metrics: ScrollMetrics): ScrollAnchorMode {
   if (metrics.clientHeight <= 0) return 'pinned';
   const threshold = metrics.thresholdPx ?? DEFAULT_SCROLL_THRESHOLD_PX;
-  const distance = metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
-  return distance <= threshold ? 'pinned' : 'detached';
+  return metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight <= threshold
+    ? 'pinned'
+    : 'detached';
 }
 
-/**
- * Single-ownership scroll transition:
- * - Any user upward scroll > 1px immediately yields follow ownership.
- * - Programmatic scrolls never cause spurious detachment.
- * - Reaching within thresholdPx (12px) of the bottom re-pins follow ownership.
- */
 export function resolveScrollYieldState(input: ScrollYieldInput): ScrollAnchorMode {
-  if (input.clientHeight <= 0) return input.currentMode;
-  if (input.programmatic) return input.currentMode;
-
-  if (input.scrollTop < input.lastScrollTop - UPWARD_YIELD_DELTA_PX) {
-    return 'detached';
-  }
-
+  if (input.clientHeight <= 0 || input.programmatic) return input.currentMode;
+  if (input.scrollTop < input.lastScrollTop - UPWARD_YIELD_DELTA_PX) return 'detached';
   return computeScrollAnchorMode({
     scrollTop: input.scrollTop,
     scrollHeight: input.scrollHeight,
@@ -55,23 +41,15 @@ export function resolveScrollYieldState(input: ScrollYieldInput): ScrollAnchorMo
   });
 }
 
-/**
- * Computes compensated scrollTop after prepending earlier history rows at the top.
- */
 export function computeHistoryPrependCompensation(
   prevOffsetTop: number,
   nextOffsetTop: number,
   currentScrollTop: number,
 ): number {
   const moved = nextOffsetTop - prevOffsetTop;
-  if (!Number.isFinite(moved) || moved <= 0) return currentScrollTop;
-  return currentScrollTop + moved;
+  return !Number.isFinite(moved) || moved <= 0 ? currentScrollTop : currentScrollTop + moved;
 }
 
-/**
- * Computes the maximum scrollTop allowed when an expanded `[data-toggles-row]` block
- * grows at the bottom so its top edge never scrolls above the viewport top inset.
- */
 export function computeToggledRowMaxScrollTop(
   rowTopRelativeToScrollContent: number,
   topInsetPx = 8,
@@ -86,14 +64,6 @@ export interface SmartScrollAnchorOptions {
   readonly historyAnchorCount?: number;
 }
 
-/**
- * Single-ownership scroll controller for streaming chat lists:
- * - 12px bottom-pin threshold + >1px upward scroll immediate yield
- * - ResizeObserver same-frame follow (no rAF 1-frame jitter)
- * - Short-chat `.is-quiet` state (no overflow -> zero layout jump)
- * - Top history prepend `offsetTop` compensation
- * - `[data-toggles-row]` expanded tall block top-edge protection
- */
 export function useSmartScrollAnchor({
   resetKey,
   contentSignature,
@@ -104,10 +74,35 @@ export function useSmartScrollAnchor({
   const anchorModeRef = useRef<ScrollAnchorMode>('pinned');
   const lastScrollTopRef = useRef<number>(0);
   const programmaticScrollRef = useRef<boolean>(false);
+  const smoothScrollActiveRef = useRef<boolean>(false);
+  const smoothSettleTimerRef = useRef<number | null>(null);
   const toggledRowRef = useRef<HTMLElement | null>(null);
   const historyAnchorRef = useRef<{ el: HTMLElement; offsetTop: number } | null>(null);
   const [anchorMode, setAnchorMode] = useState<ScrollAnchorMode>('pinned');
   const [isQuiet, setIsQuiet] = useState<boolean>(true);
+
+  const clearSmoothScrollLock = useCallback(() => {
+    smoothScrollActiveRef.current = false;
+    programmaticScrollRef.current = false;
+    if (smoothSettleTimerRef.current !== null) {
+      window.clearTimeout(smoothSettleTimerRef.current);
+      smoothSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSmoothSettleFallback = useCallback(
+    (delayMs: number) => {
+      if (smoothSettleTimerRef.current !== null) {
+        window.clearTimeout(smoothSettleTimerRef.current);
+      }
+      smoothSettleTimerRef.current = window.setTimeout(() => {
+        smoothSettleTimerRef.current = null;
+        smoothScrollActiveRef.current = false;
+        programmaticScrollRef.current = false;
+      }, delayMs);
+    },
+    [],
+  );
 
   const syncQuietClass = useCallback((el: HTMLElement) => {
     const quiet = el.clientHeight <= 0 || el.scrollHeight <= el.clientHeight + 1;
@@ -136,13 +131,28 @@ export function useSmartScrollAnchor({
         }
       }
 
-      programmaticScrollRef.current = true;
-      if (behavior === 'auto') {
-        el.scrollTop = targetTop;
-      } else {
-        el.scrollTo({ top: targetTop, behavior });
+      if (behavior === 'smooth') {
+        programmaticScrollRef.current = true;
+        smoothScrollActiveRef.current = true;
+        lastScrollTopRef.current = el.scrollTop;
+        if (typeof el.scrollTo === 'function') {
+          el.scrollTo({ top: targetTop, behavior: 'smooth' });
+        } else {
+          el.scrollTop = targetTop;
+        }
+        if (shouldDetachForToggledRow) {
+          anchorModeRef.current = 'detached';
+          setAnchorMode('detached');
+        }
+        // Keep programmatic lock until arrival, scrollend, user upward scroll, or fallback timeout.
+        scheduleSmoothSettleFallback(700);
+        return;
       }
-      lastScrollTopRef.current = targetTop;
+
+      clearSmoothScrollLock();
+      programmaticScrollRef.current = true;
+      el.scrollTop = targetTop;
+      lastScrollTopRef.current = el.scrollTop;
 
       if (shouldDetachForToggledRow) {
         anchorModeRef.current = 'detached';
@@ -150,10 +160,12 @@ export function useSmartScrollAnchor({
       }
 
       queueMicrotask(() => {
-        programmaticScrollRef.current = false;
+        if (!smoothScrollActiveRef.current) {
+          programmaticScrollRef.current = false;
+        }
       });
     },
-    [syncQuietClass],
+    [clearSmoothScrollLock, scheduleSmoothSettleFallback, syncQuietClass],
   );
 
   const scrollToBottom = useCallback(
@@ -163,6 +175,16 @@ export function useSmartScrollAnchor({
       toggledRowRef.current = null;
       anchorModeRef.current = 'pinned';
       setAnchorMode('pinned');
+      applyPinnedScrollSync(el, behavior);
+    },
+    [applyPinnedScrollSync],
+  );
+
+  const scrollToBottomIfPinned = useCallback(
+    (behavior: ScrollBehavior = 'auto') => {
+      if (anchorModeRef.current !== 'pinned') return;
+      const el = containerRef.current;
+      if (!el) return;
       applyPinnedScrollSync(el, behavior);
     },
     [applyPinnedScrollSync],
@@ -203,7 +225,9 @@ export function useSmartScrollAnchor({
       el.scrollTop = compensated;
       lastScrollTopRef.current = compensated;
       queueMicrotask(() => {
-        programmaticScrollRef.current = false;
+        if (!smoothScrollActiveRef.current) {
+          programmaticScrollRef.current = false;
+        }
       });
     }
   }, []);
@@ -214,6 +238,32 @@ export function useSmartScrollAnchor({
     syncQuietClass(el);
 
     const currentTop = el.scrollTop;
+
+    if (smoothScrollActiveRef.current) {
+      // User actively scrolled upward during smooth scroll -> yield immediately.
+      if (currentTop < lastScrollTopRef.current - UPWARD_YIELD_DELTA_PX) {
+        clearSmoothScrollLock();
+        anchorModeRef.current = 'detached';
+        setAnchorMode('detached');
+        lastScrollTopRef.current = currentTop;
+        return;
+      }
+      const reachedBottom =
+        computeScrollAnchorMode({
+          scrollTop: currentTop,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+          thresholdPx,
+        }) === 'pinned';
+      lastScrollTopRef.current = currentTop;
+      if (reachedBottom) {
+        clearSmoothScrollLock();
+      } else {
+        scheduleSmoothSettleFallback(180);
+      }
+      return;
+    }
+
     const nextMode = resolveScrollYieldState({
       currentMode: anchorModeRef.current,
       lastScrollTop: lastScrollTopRef.current,
@@ -229,7 +279,22 @@ export function useSmartScrollAnchor({
       setAnchorMode(nextMode);
     }
     lastScrollTopRef.current = currentTop;
-  }, [syncQuietClass, thresholdPx]);
+  }, [clearSmoothScrollLock, scheduleSmoothSettleFallback, syncQuietClass, thresholdPx]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onScrollEnd = () => {
+      if (smoothScrollActiveRef.current) {
+        clearSmoothScrollLock();
+      }
+    };
+    el.addEventListener('scrollend', onScrollEnd);
+    return () => {
+      el.removeEventListener('scrollend', onScrollEnd);
+      clearSmoothScrollLock();
+    };
+  }, [clearSmoothScrollLock, resetKey]);
 
   // Track clicks on `[data-toggles-row]` expandable blocks while pinned.
   useEffect(() => {
@@ -323,6 +388,7 @@ export function useSmartScrollAnchor({
     showScrollBottom: anchorMode === 'detached' && !isQuiet,
     handleScroll,
     scrollToBottom,
+    scrollToBottomIfPinned,
     pinToBottom,
     captureHistoryAnchor,
     restoreHistoryAnchor,

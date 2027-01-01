@@ -41,6 +41,9 @@ export interface ChatMessageListProps {
   readonly messages: readonly MessageView[];
   readonly loadingMessages: boolean;
   readonly loadError: string | null;
+  readonly hasMoreHistory?: boolean;
+  readonly loadingOlderHistory?: boolean;
+  readonly olderHistoryError?: string | null;
   readonly compactionDividers: readonly CompactionDividerEntry[];
   readonly localTurns: readonly LocalRunTurn[];
   readonly unattachedApprovals: readonly ApprovalSummary[];
@@ -56,6 +59,7 @@ export interface ChatMessageListProps {
   readonly onStreamScroll: () => void;
   readonly onScrollToBottom: () => void;
   readonly onRetryLoad: () => void;
+  readonly onLoadOlderHistory?: () => void;
   readonly onPickStarter: (prompt: string) => void;
   readonly onQuote: (target: QuoteTarget) => void;
   readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
@@ -85,6 +89,9 @@ export function ChatMessageList({
   messages,
   loadingMessages,
   loadError,
+  hasMoreHistory = false,
+  loadingOlderHistory = false,
+  olderHistoryError = null,
   compactionDividers,
   localTurns,
   unattachedApprovals,
@@ -100,6 +107,7 @@ export function ChatMessageList({
   onStreamScroll,
   onScrollToBottom,
   onRetryLoad,
+  onLoadOlderHistory,
   onPickStarter,
   onQuote,
   onEditAndResend,
@@ -120,20 +128,49 @@ export function ChatMessageList({
       ? formatApprovalCopy({ title: conversation.pending_approval_title })
       : null;
 
-  const trailingDividers = compactionDividers.filter(
-    (entry) =>
-      !entry.afterMessageId ||
-      !messages.some((m) => m.id === entry.afterMessageId),
-  );
+  const messageIdSet = new Set(messages.map((m) => m.id));
+  const seenTrailingServerKeys = new Set<string>();
+  const trailingDividers = compactionDividers.filter((entry) => {
+    if (entry.afterMessageId && messageIdSet.has(entry.afterMessageId)) {
+      return false;
+    }
+    if (entry.source === 'server') {
+      const dedupKey = entry.afterMessageId
+        ? `anchor:${entry.afterMessageId}`
+        : `summary:${entry.createdAt}:${entry.summary}`;
+      if (seenTrailingServerKeys.has(dedupKey)) return false;
+      seenTrailingServerKeys.add(dedupKey);
+    }
+    return true;
+  });
+
+  let seenPrecedingUser = false;
 
   return (
-    <>
+    <div className="chat-stream-stage">
       <div
         ref={streamContainerRef}
         className="chat-stream"
         onScroll={onStreamScroll}
       >
         <div className="chat-stream-inner">
+          {(hasMoreHistory || loadingOlderHistory) && onLoadOlderHistory ? (
+            <div className="chat-load-older-wrap">
+              <button
+                type="button"
+                className="chat-load-older-btn"
+                disabled={loadingOlderHistory}
+                onClick={onLoadOlderHistory}
+              >
+                {loadingOlderHistory ? '正在加载更早消息…' : '加载更早消息'}
+              </button>
+              {olderHistoryError ? (
+                <span className="chat-inline-error" role="alert">
+                  {olderHistoryError}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {conversation.pending_approval_count > 0 ? (
             <div className="chat-approval-banner" role="status">
               <span className="chat-approval-banner-left">
@@ -198,23 +235,37 @@ export function ChatMessageList({
               msg.id,
               msg.created_at,
             );
-            const attachedDividers = compactionDividers.filter(
-              (entry) => entry.afterMessageId === msg.id,
+            const serverDividerFromList = serverCompaction
+              ? null
+              : (compactionDividers.find(
+                  (entry) =>
+                    entry.source === 'server' && entry.afterMessageId === msg.id,
+                ) ?? null);
+            const dividerAbove = serverCompaction ?? serverDividerFromList;
+            const localDividersBelow = compactionDividers.filter(
+              (entry) =>
+                entry.source === 'local' && entry.afterMessageId === msg.id,
             );
             const prevMsg = index > 0 ? messages[index - 1] : undefined;
             const showDivider = shouldShowTimeDivider(
               prevMsg?.created_at,
               msg.created_at,
             );
-            const hasPrecedingUser = messages
-              .slice(0, index)
-              .some((m) => m.role === 'user' && m.content.trim().length > 0);
+            const hasPrecedingUser = seenPrecedingUser;
+            if (msg.role === 'user' && msg.content.trim().length > 0) {
+              seenPrecedingUser = true;
+            }
+            const isLegacySystemCompactionOnly =
+              msg.role === 'system' &&
+              msg.content.trim().length === 0 &&
+              Boolean(serverCompaction);
 
             return (
               <Fragment key={msg.id}>
-                {serverCompaction ? (
-                  <ChatCompactionDivider entry={serverCompaction} />
-                ) : (
+                {dividerAbove ? (
+                  <ChatCompactionDivider entry={dividerAbove} />
+                ) : null}
+                {!isLegacySystemCompactionOnly ? (
                   <ChatMessageItem
                     message={msg}
                     conversation={conversation}
@@ -248,8 +299,8 @@ export function ChatMessageList({
                     onOpenDocument={onOpenDocument}
                     onNavigateSection={onNavigateSection}
                   />
-                )}
-                {attachedDividers.map((div) => (
+                ) : null}
+                {localDividersBelow.map((div) => (
                   <ChatCompactionDivider key={div.id} entry={div} />
                 ))}
               </Fragment>
@@ -299,6 +350,6 @@ export function ChatMessageList({
           </button>
         </div>
       ) : null}
-    </>
+    </div>
   );
 }

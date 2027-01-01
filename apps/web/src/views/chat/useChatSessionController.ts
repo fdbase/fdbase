@@ -55,12 +55,13 @@ import {
   type LocalRunTurn,
 } from '../chat-local-harness';
 import {
+  appendDedupServerCompaction,
   applyLocalRunEventToTurns,
+  buildLocalCompactionEntry,
   DEFAULT_TITLES,
   deriveAutoTitle,
   VALID_NAV_SECTIONS,
 } from './chatSessionHelpers';
-export { applyLocalRunEventToTurns, deriveAutoTitle };
 import {
   parseFdbResourceUri,
   type CompactionDividerEntry,
@@ -68,6 +69,8 @@ import {
   type SplitPaneArtifact,
   type StarterPrompt,
 } from './types';
+
+export { applyLocalRunEventToTurns, deriveAutoTitle };
 
 const pendingStarterPrompts = new Map<ConversationId, string>();
 
@@ -77,7 +80,9 @@ export interface UseChatSessionControllerOptions {
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly handleComposerChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
   readonly scrollToBottom: (behavior?: ScrollBehavior) => void;
+  readonly scrollToBottomIfPinned: (behavior?: ScrollBehavior) => void;
   readonly onCreateConversation?: () => void;
+  readonly onSelectConversation?: (id: ConversationId) => void;
   readonly onJumpToApprovals?: (approvalId?: ApprovalId) => void;
   readonly onOpenDocument?: (documentId: DocumentId) => void;
   readonly onOpenTable?: (tableId: TableId) => void;
@@ -91,7 +96,9 @@ export function useChatSessionController({
   textareaRef,
   handleComposerChange,
   scrollToBottom,
+  scrollToBottomIfPinned,
   onCreateConversation,
+  onSelectConversation,
   onJumpToApprovals,
   onOpenDocument,
   onNavigateSection,
@@ -112,10 +119,13 @@ export function useChatSessionController({
   const [trustedFolders, setTrustedFolders] = useState<readonly TrustedFolderEntry[]>([]);
   const [selectedCwd, setSelectedCwd] = useState<string>('');
   const [localTurns, setLocalTurns] = useState<readonly LocalRunTurn[]>([]);
-  const [activeLocalRunId, setActiveLocalRunId] = useState<string | null>(null);
+  const [activeLocalRunByConv, setActiveLocalRunByConv] = useState<
+    Record<ConversationId, string>
+  >({});
   const [localRunError, setLocalRunError] = useState<string | null>(null);
   const engineTouchedRef = useRef(false);
-  const activeLocalRunIdRef = useRef<string | null>(null);
+  const activeLocalRunByConvRef = useRef<Record<ConversationId, string>>({});
+  const activeConvIdRef = useRef<ConversationId | null>(conversation?.id ?? null);
 
   // Right split-pane preview & DiffPatch decisions
   const [splitPaneArtifact, setSplitPaneArtifact] = useState<SplitPaneArtifact | null>(null);
@@ -129,9 +139,17 @@ export function useChatSessionController({
   // Quick session search sidebar state
   const [sidebarMode, setSidebarMode] = useState<'closed' | 'open'>('closed');
 
+  const activeLocalRunId = conversation
+    ? (activeLocalRunByConv[conversation.id] ?? null)
+    : null;
+
   useEffect(() => {
-    activeLocalRunIdRef.current = activeLocalRunId;
-  }, [activeLocalRunId]);
+    activeLocalRunByConvRef.current = activeLocalRunByConv;
+  }, [activeLocalRunByConv]);
+
+  useEffect(() => {
+    activeConvIdRef.current = conversation?.id ?? null;
+  }, [conversation?.id]);
 
   useEffect(() => {
     setSplitPaneArtifact(null);
@@ -164,18 +182,10 @@ export function useChatSessionController({
     (rec: CompactionRecord) => {
       if (!conversation?.id) return;
       const convId = conversation.id;
-      const entry: CompactionDividerEntry = {
-        id: `server-compact-${convId}-${rec.created_at}-${Date.now()}`,
-        afterMessageId: rec.anchor_message_id ?? null,
-        createdAt: rec.created_at,
-        compactedCount: rec.compacted_count,
-        summary: rec.summary,
-        source: 'server',
-      };
-      setCompactionsByConv((prev) => ({
-        ...prev,
-        [convId]: [...(prev[convId] ?? []), entry],
-      }));
+      setCompactionsByConv((prev) => {
+        const nextList = appendDedupServerCompaction(prev[convId] ?? [], convId, rec);
+        return nextList === prev[convId] ? prev : { ...prev, [convId]: nextList };
+      });
     },
     [conversation?.id],
   );
@@ -230,12 +240,21 @@ export function useChatSessionController({
   }, [desktop, refreshFolders, refreshLocalHarnesses]);
 
   useEffect(() => {
-    if (!activeLocalRunId) return;
-    const activeTurn = localTurns.find((turn) => turn.runId === activeLocalRunId);
-    if (activeTurn && activeTurn.status !== 'streaming') {
-      setActiveLocalRunId(null);
+    const entries = Object.entries(activeLocalRunByConv);
+    if (entries.length === 0) return;
+    let changed = false;
+    const next = { ...activeLocalRunByConv };
+    for (const [convId, runId] of entries) {
+      const activeTurn = localTurns.find((turn) => turn.runId === runId);
+      if (activeTurn && activeTurn.status !== 'streaming') {
+        delete next[convId];
+        changed = true;
+      }
     }
-  }, [activeLocalRunId, localTurns]);
+    if (changed) {
+      setActiveLocalRunByConv(next);
+    }
+  }, [activeLocalRunByConv, localTurns]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -248,7 +267,12 @@ export function useChatSessionController({
     const unsubEdge = subscribeEdgeEvents((ev) => {
       const notice = extractFallbackNotice(ev);
       if (!notice) return;
-      const targetRunId = notice.runId ?? activeLocalRunIdRef.current;
+      const currentConvId = activeConvIdRef.current;
+      const fallbackRunId =
+        (currentConvId ? activeLocalRunByConvRef.current[currentConvId] : null) ??
+        Object.values(activeLocalRunByConvRef.current)[0] ??
+        null;
+      const targetRunId = notice.runId ?? fallbackRunId;
       if (!targetRunId) return;
       setLocalTurns((prev) =>
         prev.map((turn) =>
@@ -275,9 +299,9 @@ export function useChatSessionController({
 
   useEffect(() => {
     if (conversationLocalTurns.length > 0) {
-      requestAnimationFrame(() => scrollToBottom('auto'));
+      requestAnimationFrame(() => scrollToBottomIfPinned('auto'));
     }
-  }, [conversationLocalTurns, scrollToBottom]);
+  }, [conversationLocalTurns, scrollToBottomIfPinned]);
 
   const fillComposerDraft = useCallback(
     (text: string) => {
@@ -318,13 +342,21 @@ export function useChatSessionController({
         });
         pendingStarterPrompts.set(created.id, starter.prompt);
         await refreshConversations();
+        onSelectConversation?.(created.id);
       } catch {
         onCreateConversation?.();
       } finally {
         setStartingStarterId(null);
       }
     },
-    [activeSpaceId, onCreateConversation, refreshConversations, spaces, startingStarterId],
+    [
+      activeSpaceId,
+      onCreateConversation,
+      onSelectConversation,
+      refreshConversations,
+      spaces,
+      startingStarterId,
+    ],
   );
 
   const maybeAutoTitleConversation = useCallback(
@@ -382,7 +414,7 @@ export function useChatSessionController({
     setSplitPaneArtifact({
       kind: 'document',
       title: citation.title,
-      uri: `fdb://${citation.space_id}/kb/doc/${citation.document_id}`,
+      uri: `fdb://${citation.space_id}/page/${citation.document_id}`,
       spaceId: citation.space_id,
       documentId: citation.document_id,
       fallbackContent: citation.excerpt,
@@ -465,28 +497,7 @@ export function useChatSessionController({
   const triggerLocalCompaction = useCallback(
     (messages: readonly MessageView[]) => {
       if (!conversation) return;
-      const lastMsg = messages[messages.length - 1] ?? null;
-      const userCount = messages.filter((m) => m.role === 'user').length;
-      const assistantCount = messages.filter((m) => m.role === 'assistant').length;
-      const recentTopics = messages
-        .filter((m) => m.role === 'user' && m.content.trim().length > 0)
-        .slice(-3)
-        .map((m) => `• ${m.content.replace(/\s+/g, ' ').slice(0, 72)}`)
-        .join('\n');
-      const summary =
-        messages.length === 0
-          ? '当前会话暂无历史消息，已创建空白压缩锚点。'
-          : `已压缩此前 ${messages.length} 条对话记录（用户 ${userCount} 条 / 助手 ${assistantCount} 条）。\n近期关键议题：\n${recentTopics || '• 对话上下文已归档'}`;
-
-      const entry: CompactionDividerEntry = {
-        id: `local-compact-${Date.now()}`,
-        afterMessageId: lastMsg?.id ?? null,
-        createdAt: new Date().toISOString(),
-        compactedCount: messages.length,
-        summary,
-        source: 'local',
-      };
-
+      const entry = buildLocalCompactionEntry(messages);
       setCompactionsByConv((prev) => ({
         ...prev,
         [conversation.id]: [...(prev[conversation.id] ?? []), entry],
@@ -543,8 +554,9 @@ export function useChatSessionController({
       permissions: [],
     };
 
+    const convId = conversation.id;
     setLocalRunError(null);
-    setActiveLocalRunId(runId);
+    setActiveLocalRunByConv((prev) => ({ ...prev, [convId]: runId }));
     setLocalTurns((prev) => [...prev, newTurn]);
     maybeAutoTitleConversation(trimmed);
     handleComposerChange({
@@ -555,7 +567,7 @@ export function useChatSessionController({
     try {
       const started = await startLocalHarnessRun({
         runId,
-        conversationId: conversation.id,
+        conversationId: convId,
         engine: selectedEngine,
         prompt: trimmed,
         cwd: targetCwd,
@@ -569,7 +581,12 @@ export function useChatSessionController({
         err instanceof Error && err.message
           ? err.message
           : '启动本机引擎失败，请检查工作目录与引擎配置。';
-      setActiveLocalRunId((prev) => (prev === runId ? null : prev));
+      setActiveLocalRunByConv((prev) => {
+        if (prev[convId] !== runId) return prev;
+        const next = { ...prev };
+        delete next[convId];
+        return next;
+      });
       setLocalRunError(message);
       setLocalTurns((prev) =>
         prev.map((turn) =>
@@ -590,9 +607,15 @@ export function useChatSessionController({
   ]);
 
   const handleStopLocalRun = useCallback(async () => {
+    const convId = conversation?.id;
     const runId = activeLocalRunId;
-    if (!runId) return;
-    setActiveLocalRunId(null);
+    if (!convId || !runId) return;
+    setActiveLocalRunByConv((prev) => {
+      if (prev[convId] !== runId) return prev;
+      const next = { ...prev };
+      delete next[convId];
+      return next;
+    });
     setLocalTurns((prev) =>
       prev.map((turn) =>
         turn.runId === runId && turn.status === 'streaming'
@@ -601,7 +624,7 @@ export function useChatSessionController({
       ),
     );
     await cancelLocalHarnessRun(runId, 'user_cancelled');
-  }, [activeLocalRunId]);
+  }, [activeLocalRunId, conversation?.id]);
 
   const handleRespondLocalPermission = useCallback(
     async (

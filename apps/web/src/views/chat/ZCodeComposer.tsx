@@ -137,7 +137,7 @@ export function ZCodeComposer({
 
   const contextUsage = computeContextUsage(usedTokens, contextWindow);
   const hasDraft = canSubmit ?? value.trim().length > 0;
-  const canQueue = isStreaming && value.trim().length > 0 && Boolean(onQueueSubmit);
+  const canQueue = isStreaming && hasDraft && Boolean(onQueueSubmit);
   const effectivePlaceholder = resolveComposerPlaceholder(
     isStreaming,
     Boolean(onQueueSubmit),

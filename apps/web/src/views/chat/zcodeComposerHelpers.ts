@@ -139,21 +139,20 @@ export function useComposerDraftSync({
   const prevDraftKeyRef = useRef<string | undefined>(draftKey);
 
   useEffect(() => {
-    if (!draftKey || prevDraftKeyRef.current === draftKey) return;
-    prevDraftKeyRef.current = draftKey;
-    onDraftKeyReset();
-    const restored = sharedComposerDraftStore.get(draftKey);
-    if (restored !== value) {
-      onChange({
-        target: { value: restored, selectionStart: restored.length },
-      } as ChangeEvent<HTMLTextAreaElement>);
-    }
-  }, [draftKey, onChange, onDraftKeyReset, value]);
-
-  useEffect(() => {
     if (!draftKey) return;
+    if (prevDraftKeyRef.current !== draftKey) {
+      prevDraftKeyRef.current = draftKey;
+      onDraftKeyReset();
+      const restored = sharedComposerDraftStore.get(draftKey);
+      if (restored !== value) {
+        onChange({
+          target: { value: restored, selectionStart: restored.length },
+        } as ChangeEvent<HTMLTextAreaElement>);
+      }
+      return;
+    }
     sharedComposerDraftStore.set(draftKey, value);
-  }, [draftKey, value]);
+  }, [draftKey, onChange, onDraftKeyReset, value]);
 }
 
 export function useTextareaAutoHeight(

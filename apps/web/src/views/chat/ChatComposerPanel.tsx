@@ -1,26 +1,9 @@
 import { useRef, type ChangeEvent, type ClipboardEvent, type CompositionEvent, type KeyboardEvent, type RefObject } from 'react';
 import {
-  AtSign,
-  Check,
-  FolderOpen,
-  FolderPlus,
-  Mic,
-  Paperclip,
-  Plus,
-  Search,
-  ShieldAlert,
-  Sparkles,
-  Table2,
-  Terminal,
-  X,
+  AtSign, Check, FolderOpen, FolderPlus, Mic, Paperclip, Plus, Search, ShieldAlert, Sparkles, Table2, Terminal, X,
 } from 'lucide-react';
 import type { TrustedFolderEntry, VoiceDictationStatus } from '../../api/desktopBridge';
-import type {
-  ConversationSummary,
-  GatewayModelEntry,
-  ReasoningEffort,
-  SkillSummary,
-} from '../../api/types';
+import type { ConversationSummary, GatewayModelEntry, ReasoningEffort, SkillSummary } from '../../api/types';
 import type { QueuedComposerMessage } from '../../hooks/streamCoalescer';
 import type { QuoteTarget, SlashCommandOption } from '../../hooks/useChatCanvas';
 import { Popover, Select } from '../../primitives';
@@ -36,6 +19,8 @@ export interface ChatComposerPanelProps {
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
   readonly draft: string;
   readonly isAnyStreaming: boolean;
+  readonly isSubmitting?: boolean;
+  readonly hasSplitPane?: boolean;
   readonly isLocalEngineSelected: boolean;
   readonly activeHarnessLabel?: string;
   readonly selectedEngine: string;
@@ -81,6 +66,8 @@ export interface ChatComposerPanelProps {
   readonly onToggleSlashPopover: () => void;
   readonly activeError: string | null;
   readonly onClearError: () => void;
+  readonly attachmentNotice?: string | null;
+  readonly onClearAttachmentNotice?: () => void;
   readonly voiceStatus: VoiceDictationStatus | null;
   readonly voiceNotice: string | null;
   readonly onClearVoiceNotice: () => void;
@@ -95,6 +82,7 @@ export interface ChatComposerPanelProps {
   readonly onRemoveCitedResource: (id: string) => void;
   readonly attachments: readonly ChatAttachment[];
   readonly onAddFiles: (files: FileList) => void;
+  readonly onPasteImage?: (file: File) => void;
   readonly onRemoveAttachment: (id: string) => void;
   readonly onChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
   readonly onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
@@ -118,7 +106,15 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
       : '离线语音听写未启用';
 
   const canSubmit =
-    props.draft.trim().length > 0 || props.attachments.length > 0;
+    !props.isSubmitting &&
+    (props.draft.trim().length > 0 || props.attachments.length > 0);
+  const hasOpenOverlay =
+    props.slashOpen ||
+    props.skillPickerOpen ||
+    props.mentionOpen ||
+    props.composerMenu !== 'none' ||
+    props.sessionSearchOpen ||
+    Boolean(props.hasSplitPane);
 
   return (
     <>
@@ -139,13 +135,16 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
 
       <ZCodeComposer
         textareaRef={props.textareaRef}
+        draftKey={props.conversation.id}
         value={props.draft}
         placeholder={
           props.isLocalEngineSelected
             ? `向本机 ${props.activeHarnessLabel ?? props.selectedEngine} 发送任务，Enter 执行…`
             : '输入消息，/ 命令，@ 引用…'
         }
+        disabled={Boolean(props.isSubmitting)}
         isStreaming={props.isAnyStreaming}
+        hasOpenOverlay={hasOpenOverlay}
         canSubmit={canSubmit}
         models={props.gatewayModels}
         selectedModelKey={props.currentModelSelectValue}
@@ -161,6 +160,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         queuedMessages={props.isLocalEngineSelected ? [] : props.queuedMessages}
         onRemoveQueued={props.onRemoveQueued}
         onClearQueued={props.onClearQueued}
+        onPasteImage={props.onPasteImage}
         onChange={props.onChange}
         onPaste={props.onPaste}
         onCompositionStart={props.onCompositionStart}
@@ -201,25 +201,25 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
               <div className="composer-error-bar" role="alert">
                 <ShieldAlert size={13} strokeWidth={1.75} />
                 <span>{props.activeError}</span>
-                <button
-                  type="button"
-                  className="composer-reply-close"
-                  onClick={props.onClearError}
-                  aria-label="关闭错误提示"
-                >
+                <button type="button" className="composer-reply-close" onClick={props.onClearError} aria-label="关闭错误提示">
                   <X size={12} strokeWidth={1.75} />
                 </button>
+              </div>
+            ) : null}
+            {props.attachmentNotice ? (
+              <div className="composer-reply-preview" role="status">
+                <span className="composer-reply-text">{props.attachmentNotice}</span>
+                {props.onClearAttachmentNotice ? (
+                  <button type="button" className="composer-reply-close" onClick={props.onClearAttachmentNotice} aria-label="关闭附件提示">
+                    <X size={12} strokeWidth={1.75} />
+                  </button>
+                ) : null}
               </div>
             ) : null}
             {props.voiceNotice ? (
               <div className="composer-reply-preview" role="status">
                 <span className="composer-reply-text">{props.voiceNotice}</span>
-                <button
-                  type="button"
-                  className="composer-reply-close"
-                  onClick={props.onClearVoiceNotice}
-                  aria-label="关闭语音提示"
-                >
+                <button type="button" className="composer-reply-close" onClick={props.onClearVoiceNotice} aria-label="关闭语音提示">
                   <X size={12} strokeWidth={1.75} />
                 </button>
               </div>

@@ -146,40 +146,61 @@ export const CodeBlockCard = memo(function CodeBlockCard({
           </button>
         </div>
       </div>
-      <div className={`md-code-body${wrapped ? ' is-wrapped' : ''}`}>
+      <div className={`md-code-body${wrapped ? ' is-wrapped' : ''}${showLineNumbers ? ' has-line-numbers' : ''}`}>
         {showLineNumbers ? (
-          <div className="md-code-gutter tabular-nums" aria-hidden="true">
-            {visibleLines.map((_, lineIdx) => (
-              <span key={lineIdx} className="md-code-gutter-num">
-                {lineIdx + 1}
-              </span>
+          <div className={`md-code-grid${wrapped ? ' is-wrapped' : ''}`}>
+            {visibleLines.map((lineTokens, lineIdx) => (
+              <div key={lineIdx} className="md-code-grid-row">
+                <span className="md-code-gutter-num tabular-nums" aria-hidden="true">
+                  {lineIdx + 1}
+                </span>
+                <code className={`md-code-grid-cell${wrapped ? ' is-wrapped' : ''}`}>
+                  {lineTokens.length === 0 ? (
+                    '\n'
+                  ) : (
+                    <>
+                      {lineTokens.map((tok, tokIdx) =>
+                        tok.kind === 'plain' ? (
+                          tok.text
+                        ) : (
+                          <span key={tokIdx} className={`md-tok-${tok.kind}`}>
+                            {tok.text}
+                          </span>
+                        ),
+                      )}
+                      {lineIdx < visibleLines.length - 1 ? '\n' : null}
+                    </>
+                  )}
+                </code>
+              </div>
             ))}
           </div>
-        ) : null}
-        <pre className={`md-code-pre${wrapped ? ' is-wrapped' : ''}`}>
-          <code>
-            {visibleLines.map((lineTokens, lineIdx) => (
-              <span key={lineIdx} className="md-code-line">
-                {lineTokens.length === 0 ? (
-                  '\n'
-                ) : (
-                  <>
-                    {lineTokens.map((tok, tokIdx) =>
-                      tok.kind === 'plain' ? (
-                        tok.text
-                      ) : (
-                        <span key={tokIdx} className={`md-tok-${tok.kind}`}>
-                          {tok.text}
-                        </span>
-                      ),
-                    )}
-                    {lineIdx < visibleLines.length - 1 ? '\n' : null}
-                  </>
-                )}
-              </span>
-            ))}
-          </code>
-        </pre>
+        ) : (
+          <pre className={`md-code-pre${wrapped ? ' is-wrapped' : ''}`}>
+            <code>
+              {visibleLines.map((lineTokens, lineIdx) => (
+                <span key={lineIdx} className="md-code-line">
+                  {lineTokens.length === 0 ? (
+                    '\n'
+                  ) : (
+                    <>
+                      {lineTokens.map((tok, tokIdx) =>
+                        tok.kind === 'plain' ? (
+                          tok.text
+                        ) : (
+                          <span key={tokIdx} className={`md-tok-${tok.kind}`}>
+                            {tok.text}
+                          </span>
+                        ),
+                      )}
+                      {lineIdx < visibleLines.length - 1 ? '\n' : null}
+                    </>
+                  )}
+                </span>
+              ))}
+            </code>
+          </pre>
+        )}
       </div>
       {isCollapsed ? (
         <button

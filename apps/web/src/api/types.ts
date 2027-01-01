@@ -526,9 +526,7 @@ export interface CompactionRecord {
   anchor_message_id?: MessageId | null;
 }
 
-export interface StopStreamResponse {
-  stopped: boolean;
-}
+export interface StopStreamResponse { stopped: boolean; }
 
 export interface TokenUsage {
   prompt_tokens: number;
@@ -541,6 +539,7 @@ export type ChatStreamEvent =
   | {
       type: 'message_started';
       message_id: MessageId;
+      user_message_id?: MessageId;
       conversation_id: ConversationId;
     }
   | {

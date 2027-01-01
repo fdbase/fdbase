@@ -1,12 +1,23 @@
 import { act, useEffect, type ChangeEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatStreamEvent, ConversationSummary } from '../api/types';
+import type {
+  ChatStreamEvent,
+  ConversationSummary,
+  DocumentSummary,
+  MessageView,
+  TableSummary,
+} from '../api/types';
 import { installMiniDom } from '../test/miniDom';
 
 const mockState = vi.hoisted(() => ({
-  listMessages: vi.fn(async () => []),
+  listMessages: vi.fn(async (): Promise<MessageView[]> => []),
+  listKbDocuments: vi.fn(async (): Promise<DocumentSummary[]> => []),
+  listTables: vi.fn(async (): Promise<TableSummary[]> => []),
+  uploadKbFile: vi.fn(),
   streamChatMessage: vi.fn(),
+  editMessageAndResend: vi.fn(),
+  regenerateMessage: vi.fn(),
   refreshApprovals: vi.fn(async () => {}),
   refreshConversations: vi.fn(async () => {}),
   clearConversationPendingApproval: vi.fn(),
@@ -50,19 +61,20 @@ vi.mock('./useGatewayModels', () => ({
 
 vi.mock('../api/endpoints', () => ({
   decideApproval: vi.fn(async () => ({})),
-  listKbDocuments: vi.fn(async () => []),
+  listKbDocuments: mockState.listKbDocuments,
   listMessages: mockState.listMessages,
-  listTables: vi.fn(async () => []),
+  listTables: mockState.listTables,
   listTools: vi.fn(async () => []),
   stopConversationStream: vi.fn(async () => ({ stopped: true })),
+  uploadKbFile: mockState.uploadKbFile,
 }));
 
 vi.mock('../api/client', () => ({
-  editMessageAndResend: vi.fn(async () => {}),
+  editMessageAndResend: mockState.editMessageAndResend,
   humanizeApiError: (err: unknown) =>
     err instanceof Error ? err.message : String(err),
   listSkills: vi.fn(async () => []),
-  regenerateMessage: vi.fn(async () => {}),
+  regenerateMessage: mockState.regenerateMessage,
   streamChatMessage: mockState.streamChatMessage,
 }));
 
@@ -240,5 +252,491 @@ describe('useChatCanvas P1-W1 regression: conversation object-identity refresh d
     await act(async () => {
       resolveStream?.();
     });
+  });
+
+  it('builds canonical 3-segment workspace_refs for pages, files, and tables and caps mention navigation to 10 items', async () => {
+    const docs: DocumentSummary[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: `doc-${idx}`,
+      org_id: 'org-1',
+      space_id: 'space-1',
+      title: idx === 0 ? 'spec.pdf' : `Page ${idx}`,
+      kind: idx === 0 ? 'file' : 'markdown',
+      mime_type: idx === 0 ? 'application/pdf' : 'text/markdown',
+      size_bytes: 128,
+      excerpt: `Excerpt ${idx}`,
+      version: 1,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    }));
+    const tables: TableSummary[] = [
+      {
+        id: 'tbl-1',
+        org_id: 'org-1',
+        space_id: 'space-1',
+        name: 'Orders',
+        slug: 'orders',
+        description: 'Order table',
+        icon: 'table',
+        record_count: 0,
+        field_count: 2,
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+    ];
+    mockState.listKbDocuments.mockResolvedValueOnce(docs);
+    mockState.listTables.mockResolvedValueOnce(tables);
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    expect(latestHook!.spaceResources[0].uri).toBe('fdb://space-1/file/doc-0');
+    expect(latestHook!.spaceResources[1].uri).toBe('fdb://space-1/page/doc-1');
+    expect(
+      latestHook!.spaceResources.find((r) => r.kind === 'table')?.uri,
+    ).toBe('fdb://space-1/table/tbl-1');
+    expect(
+      latestHook!.spaceResources.every((r) => !r.uri.includes('/kb/doc/')),
+    ).toBe(true);
+    expect(latestHook!.filteredMentionResources).toHaveLength(10);
+  });
+
+  it('syncs optimistic local-user UUID from SSE message_started user_message_id', async () => {
+    mockState.streamChatMessage.mockImplementationOnce(
+      async (
+        _convId: string,
+        _body: unknown,
+        onEvent: (ev: ChatStreamEvent) => void,
+      ) => {
+        onEvent({
+          type: 'message_started',
+          message_id: 'srv-asst-uuid-1',
+          user_message_id: 'srv-user-uuid-1',
+          conversation_id: 'conv-1',
+        });
+        onEvent({ type: 'delta', text: '收到' });
+        onEvent({
+          type: 'completed',
+          message: {
+            id: 'srv-asst-uuid-1',
+            conversation_id: 'conv-1',
+            org_id: 'org-1',
+            space_id: 'space-1',
+            role: 'assistant',
+            author_name: 'FDBase Agent',
+            content: '收到',
+            status: 'completed',
+            metadata_json: null,
+            created_at: '2026-01-01T00:00:02Z',
+          },
+        });
+      },
+    );
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    await act(async () => {
+      latestHook!.handleComposerChange({
+        target: { value: '测试消息', selectionStart: 4 },
+      } as unknown as ChangeEvent<HTMLTextAreaElement>);
+    });
+
+    await act(async () => {
+      await latestHook!.handleSend();
+    });
+
+    expect(latestHook!.messages).toHaveLength(2);
+    expect(latestHook!.messages[0].id).toBe('srv-user-uuid-1');
+    expect(latestHook!.messages[1].id).toBe('srv-asst-uuid-1');
+    expect(latestHook!.messages[1].status).toBe('completed');
+  });
+
+  it('rolls back truncated history and surfaces error when editAndResend or regenerate fails', async () => {
+    const initialHistory: MessageView[] = [
+      {
+        id: 'u-1',
+        conversation_id: 'conv-1',
+        org_id: 'org-1',
+        space_id: 'space-1',
+        role: 'user',
+        author_name: 'Alice',
+        content: '原问题',
+        status: 'completed',
+        metadata_json: null,
+        created_at: '2026-01-01T00:00:01Z',
+      },
+      {
+        id: 'a-1',
+        conversation_id: 'conv-1',
+        org_id: 'org-1',
+        space_id: 'space-1',
+        role: 'assistant',
+        author_name: 'Agent',
+        content: '原回答',
+        status: 'completed',
+        metadata_json: null,
+        created_at: '2026-01-01T00:00:02Z',
+      },
+    ];
+    mockState.listMessages.mockResolvedValueOnce(initialHistory);
+    mockState.editMessageAndResend.mockRejectedValueOnce(new Error('编辑请求被拒绝'));
+    mockState.regenerateMessage.mockImplementationOnce(
+      async (
+        _convId: string,
+        _msgId: string,
+        _body: unknown,
+        onEvent: (ev: ChatStreamEvent) => void,
+      ) => {
+        onEvent({ type: 'error', code: 'provider_error', message: '模型重生成失败' });
+      },
+    );
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+    expect(latestHook!.messages.map((m) => m.id)).toEqual(['u-1', 'a-1']);
+
+    await act(async () => {
+      await latestHook!.editAndResendMessage('u-1', '修改后的问题');
+    });
+    expect(latestHook!.messages.map((m) => m.id)).toEqual(['u-1', 'a-1']);
+    expect(latestHook!.streamError).toBe('编辑请求被拒绝');
+
+    await act(async () => {
+      await latestHook!.regenerateAssistantMessage('a-1');
+    });
+    expect(latestHook!.messages.map((m) => m.id)).toEqual(['u-1', 'a-1']);
+    expect(latestHook!.streamError).toBe('模型重生成失败');
+  });
+
+  it('converges message status and running tools on early SSE EOF without terminal event', async () => {
+    mockState.streamChatMessage.mockImplementationOnce(
+      async (
+        _convId: string,
+        _body: unknown,
+        onEvent: (ev: ChatStreamEvent) => void,
+      ) => {
+        onEvent({
+          type: 'message_started',
+          message_id: 'srv-asst-eof',
+          user_message_id: 'srv-user-eof',
+          conversation_id: 'conv-1',
+        });
+        onEvent({
+          type: 'tool_started',
+          tool_name: 'kb.search',
+          arguments: { q: 'roadmap' },
+        });
+        onEvent({ type: 'delta', text: '部分回复' });
+        // Stream terminates EOF without completed / done / cancelled / error.
+      },
+    );
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    await act(async () => {
+      await latestHook!.handleSend({ extraContext: '测试早断' });
+    });
+
+    const assistant = latestHook!.messages.find((m) => m.id === 'srv-asst-eof');
+    expect(assistant).toBeDefined();
+    expect(assistant!.status).toBe('cancelled');
+    expect(assistant!.content).toBe('部分回复');
+    expect(latestHook!.streamedToolTraces['srv-asst-eof'][0].status).toBe('failed');
+    expect(latestHook!.isStreaming).toBe(false);
+  });
+
+  it('preserves queued attachments during active stream and uploads with 3-segment URI on drain', async () => {
+    let resolveFirstStream: (() => void) | null = null;
+    const sentBodies: unknown[] = [];
+
+    mockState.streamChatMessage.mockImplementation(
+      (
+        _convId: string,
+        body: unknown,
+        onEvent: (ev: ChatStreamEvent) => void,
+      ) => {
+        sentBodies.push(body);
+        if (sentBodies.length === 1) {
+          return new Promise<void>((resolve) => {
+            resolveFirstStream = () => {
+              onEvent({ type: 'done' });
+              resolve();
+            };
+          });
+        }
+        onEvent({ type: 'done' });
+        return Promise.resolve();
+      },
+    );
+
+    mockState.uploadKbFile.mockResolvedValueOnce({
+      id: 'doc-uploaded-99',
+      kind: 'file',
+      blob_key: 'blob-99',
+    });
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    await act(async () => {
+      void latestHook!.handleSend({ extraContext: '第一条消息' });
+    });
+    expect(latestHook!.isStreaming).toBe(true);
+
+    const mockFile = new File(['hello'], 'notes.pdf', { type: 'application/pdf' });
+    await act(async () => {
+      latestHook!.handleQueueDraft([
+        {
+          id: 'att-1',
+          file: mockFile,
+          name: 'notes.pdf',
+          sizeBytes: 5,
+          mimeType: 'application/pdf',
+          kind: 'pdf',
+        },
+      ]);
+    });
+    expect(latestHook!.queuedMessages).toHaveLength(1);
+    expect(latestHook!.queuedMessages[0].attachmentCount).toBe(1);
+
+    await act(async () => {
+      resolveFirstStream?.();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    expect(mockState.uploadKbFile).toHaveBeenCalledTimes(1);
+    expect(sentBodies).toHaveLength(2);
+    const secondBody = sentBodies[1] as { workspace_refs?: string[]; attachments?: unknown[] };
+    expect(secondBody.workspace_refs).toEqual(['fdb://space-1/file/doc-uploaded-99']);
+    expect(secondBody.attachments).toHaveLength(1);
+  });
+
+  it('loads earlier messages via before cursor and deduplicates prepended rows', async () => {
+    const initialBatch: MessageView[] = Array.from({ length: 100 }, (_, i) => ({
+      id: `msg-${i + 100}`,
+      conversation_id: 'conv-1',
+      org_id: 'org-1',
+      space_id: 'space-1',
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      author_name: 'Tester',
+      content: `Message ${i + 100}`,
+      status: 'completed',
+      metadata_json: null,
+      created_at: '2026-01-01T00:00:00Z',
+    }));
+    const olderBatch: MessageView[] = [
+      {
+        id: 'msg-98',
+        conversation_id: 'conv-1',
+        org_id: 'org-1',
+        space_id: 'space-1',
+        role: 'user',
+        author_name: 'Tester',
+        content: 'Earlier 98',
+        status: 'completed',
+        metadata_json: null,
+        created_at: '2025-12-31T23:58:00Z',
+      },
+      initialBatch[0], // duplicate overlap should be filtered out
+    ];
+    mockState.listMessages
+      .mockResolvedValueOnce(initialBatch)
+      .mockResolvedValueOnce(olderBatch);
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    expect(latestHook!.hasMoreHistory).toBe(true);
+    await act(async () => {
+      await latestHook!.loadOlderHistory();
+    });
+
+    expect(mockState.listMessages).toHaveBeenNthCalledWith(2, 'conv-1', {
+      limit: 100,
+      before: 'msg-100',
+    });
+    expect(latestHook!.messages).toHaveLength(101);
+    expect(latestHook!.messages[0].id).toBe('msg-98');
+    expect(latestHook!.hasMoreHistory).toBe(false);
+  });
+
+  it('flushes buffered tail deltas and settles running tools on manual stop', async () => {
+    let emitStreamEvent: ((ev: ChatStreamEvent) => void) | null = null;
+
+    mockState.streamChatMessage.mockImplementationOnce(
+      (
+        _convId: string,
+        _body: unknown,
+        onEvent: (ev: ChatStreamEvent) => void,
+        signal?: AbortSignal,
+      ) => {
+        emitStreamEvent = onEvent;
+        return new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      },
+    );
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    await act(async () => {
+      void latestHook!.handleSend({ extraContext: '启动工具任务' });
+    });
+
+    await act(async () => {
+      emitStreamEvent!({
+        type: 'message_started',
+        message_id: 'srv-stop-1',
+        user_message_id: 'srv-user-stop-1',
+        conversation_id: 'conv-1',
+      });
+      emitStreamEvent!({
+        type: 'tool_started',
+        tool_name: 'tables.query',
+        arguments: {},
+      });
+      emitStreamEvent!({ type: 'delta', text: '尾帧内容不应丢失' });
+      await latestHook!.handleStopStream();
+    });
+
+    const assistant = latestHook!.messages.find((m) => m.id === 'srv-stop-1');
+    expect(assistant).toBeDefined();
+    expect(assistant!.status).toBe('cancelled');
+    expect(assistant!.content).toContain('尾帧内容不应丢失');
+    expect(latestHook!.streamedToolTraces['srv-stop-1'][0].status).toBe('failed');
+  });
+
+  it('reconciles optimistic local-user UUID on completed fallback when message_started omits user_message_id', async () => {
+    mockState.streamChatMessage.mockImplementationOnce(
+      async (
+        _convId: string,
+        _body: unknown,
+        onEvent: (ev: ChatStreamEvent) => void,
+      ) => {
+        onEvent({
+          type: 'message_started',
+          message_id: 'srv-asst-fallback',
+          conversation_id: 'conv-1',
+        });
+        onEvent({
+          type: 'completed',
+          message: {
+            id: 'srv-asst-fallback',
+            conversation_id: 'conv-1',
+            org_id: 'org-1',
+            space_id: 'space-1',
+            role: 'assistant',
+            author_name: 'Agent',
+            content: '完成',
+            status: 'completed',
+            metadata_json: { user_message_id: 'srv-user-from-meta' },
+            created_at: '2026-01-01T00:00:03Z',
+          },
+        });
+      },
+    );
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    await act(async () => {
+      await latestHook!.handleSend({ extraContext: '兜底对齐' });
+    });
+
+    expect(latestHook!.messages[0].id).toBe('srv-user-from-meta');
+    expect(latestHook!.messages[1].id).toBe('srv-asst-fallback');
+  });
+
+  it('surfaces attachment upload failures instead of silently swallowing errors', async () => {
+    const { prepareChatAttachmentBatch } = await import(
+      '../views/chat/useChatAttachments'
+    );
+    mockState.uploadKbFile.mockRejectedValueOnce(new Error('413 Payload Too Large'));
+    const file = new File(['abc'], 'broken.pdf', { type: 'application/pdf' });
+    const result = await prepareChatAttachmentBatch(
+      [
+        {
+          id: 'att-fail',
+          file,
+          name: 'broken.pdf',
+          sizeBytes: 3,
+          mimeType: 'application/pdf',
+          kind: 'pdf',
+        },
+      ],
+      'space-1',
+    );
+    expect(result.failedUploads).toEqual([
+      { name: 'broken.pdf', reason: '413 Payload Too Large' },
+    ]);
+    expect(result.workspaceRefs).toEqual([]);
   });
 });
