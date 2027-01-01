@@ -6,6 +6,7 @@ import { ProviderEditorDialog } from './ProviderEditorDialog';
 import { ProviderRoleRoutingSection } from './ProviderRoleRoutingSection';
 import { ProvidersUsageCard } from './ProvidersUsageCard';
 import { SettingsPageHeader } from './SettingsPageHeader';
+import { HiddenTechDetail, SettingsAdvancedDetails } from './SettingsVisualControls';
 import {
   PROVIDER_KIND_LABELS,
   formatProviderTestErrorCode,
@@ -28,7 +29,6 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
     roleForm,
     deleteTarget,
     loadData,
-    showDevMockHint,
     handleToggleProviderEnabled,
     handleTestProvider,
     handleFetchProviderModels,
@@ -101,15 +101,7 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
           <div className="settings-empty-state">正在加载模型供应商…</div>
         ) : providers.length === 0 ? (
           <div className="settings-empty-state">
-            {showDevMockHint ? (
-              <>
-                尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、OpenAI
-                Responses、Anthropic、Gemini 或 Ollama，或使用{' '}
-                <code>mock://local</code> 进行本地测试。
-              </>
-            ) : (
-              '尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、OpenAI Responses、Anthropic、Gemini 或 Ollama。'
-            )}
+            尚未配置模型供应商，请点击「添加供应商」接入 OpenAI、Anthropic、Gemini 或 Ollama。
           </div>
         ) : (
           providers.map((provider) => {
@@ -152,10 +144,12 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                         {provider.has_api_key ? '已配置密钥' : '未配置密钥'}
                       </span>
                     </div>
-                    <span className="settings-row-sub">
-                      默认模型：<code>{provider.default_model}</code> · 接口：
-                      <code>{provider.base_url}</code>
-                    </span>
+                    <div className="settings-meta-row">
+                      <span className="settings-row-sub">
+                        默认模型：<code>{provider.default_model}</code>
+                      </span>
+                      <HiddenTechDetail label="接口地址" value={provider.base_url} />
+                    </div>
                   </div>
 
                   <div className="settings-row-actions">
@@ -259,19 +253,22 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
 
                     {testResult.resolved_url ||
                     testResult.upstream_request_id ? (
-                      <div className="provider-test-meta">
-                        {testResult.resolved_url ? (
-                          <span>
-                            探测地址：<code>{testResult.resolved_url}</code>
-                          </span>
-                        ) : null}
-                        {testResult.upstream_request_id ? (
-                          <span>
-                            请求 ID：
-                            <code>{testResult.upstream_request_id}</code>
-                          </span>
-                        ) : null}
-                      </div>
+                      <SettingsAdvancedDetails summary="技术详情" variant="inline">
+                        <div className="provider-test-meta">
+                          {testResult.resolved_url ? (
+                            <HiddenTechDetail
+                              label="探测地址"
+                              value={testResult.resolved_url}
+                            />
+                          ) : null}
+                          {testResult.upstream_request_id ? (
+                            <HiddenTechDetail
+                              label="请求 ID"
+                              value={testResult.upstream_request_id}
+                            />
+                          ) : null}
+                        </div>
+                      </SettingsAdvancedDetails>
                     ) : null}
                   </div>
                 ) : null}

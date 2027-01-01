@@ -21,6 +21,12 @@ const mockStore = vi.hoisted(() => ({
   refreshUpdates: vi.fn(async () => {}),
   refreshSpaces: vi.fn(async () => {}),
   setPluginEnabled: vi.fn(async () => ({})),
+  listProviders: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  testProvider: vi.fn(async () => ({})),
+  listSessions: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  listApiTokens: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  listShareLinks: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  listOidcProviders: vi.fn(async () => [] as Array<Record<string, unknown>>),
 }));
 
 vi.mock('../../state/app-store', () => ({
@@ -59,7 +65,12 @@ vi.mock('../../state/app-store', () => ({
 }));
 
 vi.mock('../../api/client', () => ({
-  apiClient: {},
+  apiClient: {
+    listSessions: mockStore.listSessions,
+    listApiTokens: mockStore.listApiTokens,
+    listShareLinks: mockStore.listShareLinks,
+    listOidcProviders: mockStore.listOidcProviders,
+  },
   humanizeApiError: (err: unknown) =>
     err instanceof Error ? err.message : String(err),
 }));
@@ -88,11 +99,12 @@ vi.mock('../../api/endpoints', () => ({
   getUpdateProgress: vi.fn(async () => null),
   listAuditLogs: vi.fn(async () => []),
   listMembers: vi.fn(async () => []),
-  listProviders: vi.fn(async () => []),
+  listProviders: mockStore.listProviders,
   listSpaces: vi.fn(async () => []),
   listUpdateJobs: vi.fn(async () => []),
   listUpdateReleases: vi.fn(async () => []),
   syncBackupToRemote: vi.fn(async () => ({})),
+  testProvider: mockStore.testProvider,
   updateSettings: vi.fn(async (body: Record<string, unknown>) => ({
     site_name: body.site_name ?? 'FDBase',
     default_theme: body.default_theme ?? 'system',
@@ -104,6 +116,7 @@ vi.mock('../../api/endpoints', () => ({
 }));
 
 import { SettingsView } from '../SettingsView';
+import { HiddenTechDetail, SettingsOptionCards } from './SettingsVisualControls';
 
 function collectText(node: MiniNode): string {
   if (node.nodeType === 3) return node.nodeValue ?? '';
@@ -413,5 +426,263 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     expect(settingsCss).toContain('max-width: 740px;');
     expect(settingsCss).toContain('max-width: 920px;');
     expect(settingsCss).toContain('height: 34px;');
+  });
+
+  it('renders Nano Banana visual theme cards in Appearance, channel/mode cards in General & Backup, and collapsible advanced options', async () => {
+    await act(async () => {
+      root!.render(<SettingsView section="appearance" />);
+    });
+
+    const themeRadios = findAllNodes(
+      container!,
+      (n) => n.getAttribute('role') === 'radio',
+    );
+    // 3 cards for device theme + 3 cards for org default theme
+    expect(themeRadios).toHaveLength(6);
+
+    const previewImgs = findAllNodes(
+      container!,
+      (n) => n.tagName === 'IMG' && (n.getAttribute('class') ?? '').includes('settings-option-card-img'),
+    );
+    expect(previewImgs).toHaveLength(6);
+    expect(previewImgs.map((img) => img.getAttribute('src'))).toEqual([
+      '/settings/theme-system.png',
+      '/settings/theme-light.png',
+      '/settings/theme-dark.png',
+      '/settings/theme-system.png',
+      '/settings/theme-light.png',
+      '/settings/theme-dark.png',
+    ]);
+    // Zero redundant subtitles on Appearance page
+    expect(
+      findAllNodes(container!, (n) =>
+        (n.getAttribute('class') ?? '').includes('settings-desc'),
+      ),
+    ).toHaveLength(0);
+    expect(
+      findAllNodes(container!, (n) =>
+        (n.getAttribute('class') ?? '').includes('settings-row-sub'),
+      ),
+    ).toHaveLength(0);
+
+    // Click dark theme card -> updates device theme
+    await act(async () => {
+      (getReactProps(themeRadios[2]).onClick as () => void)();
+    });
+    expect(mockStore.setTheme).toHaveBeenCalledWith('dark');
+
+    // Keyboard ArrowRight on SettingsOptionCards selects next option
+    const onSelect = vi.fn();
+    await act(async () => {
+      root!.render(
+        <SettingsOptionCards
+          ariaLabel="测试选项"
+          value="a"
+          onChange={onSelect}
+          options={[
+            { value: 'a', title: '选项 A' },
+            { value: 'b', title: '选项 B' },
+            { value: 'c', title: '选项 C' },
+          ]}
+        />,
+      );
+    });
+    const testRadios = findAllNodes(
+      container!,
+      (n) => n.getAttribute('role') === 'radio',
+    );
+    expect(String(testRadios[0].getAttribute('aria-checked'))).toBe('true');
+    await act(async () => {
+      (getReactProps(testRadios[0]).onKeyDown as (e: unknown) => void)({
+        key: 'ArrowRight',
+        preventDefault: vi.fn(),
+      });
+    });
+    expect(onSelect).toHaveBeenCalledWith('b');
+
+    // General page uses SettingsOptionCards for update channel & mode and collapses low-level params in <details>
+    await act(async () => {
+      root!.render(<SettingsView section="general" />);
+    });
+    const generalRadios = findAllNodes(
+      container!,
+      (n) => n.getAttribute('role') === 'radio',
+    );
+    // 3 update channels + 2 update modes
+    expect(generalRadios).toHaveLength(5);
+    const generalDetails = findAllNodes(
+      container!,
+      (n) => n.tagName === 'DETAILS',
+    );
+    expect(generalDetails.length).toBeGreaterThanOrEqual(3);
+    expect(
+      findAllNodes(container!, (n) =>
+        (n.getAttribute('class') ?? '').includes('settings-row-icon'),
+      ).length,
+    ).toBeGreaterThanOrEqual(3);
+
+    // Backup page uses SettingsOptionCards for restore mode
+    await act(async () => {
+      root!.render(<SettingsView section="backup" />);
+    });
+    const backupRadios = findAllNodes(
+      container!,
+      (n) => n.getAttribute('role') === 'radio',
+    );
+    expect(backupRadios).toHaveLength(2);
+  });
+
+  it('hides raw technical values by default in HiddenTechDetail, ProvidersSection, and SecuritySection with copy + eye reveal', async () => {
+    const writeText = vi.fn(async () => {});
+    const prevNavigator = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      // 1. Direct HiddenTechDetail behavior: hidden by default, copy works, eye toggles reveal
+      await act(async () => {
+        root!.render(
+          <HiddenTechDetail
+            label="接口地址"
+            value="https://secret-gateway.internal/v1"
+          />,
+        );
+      });
+      expect(collectText(container!)).toContain('接口地址');
+      expect(collectText(container!)).not.toContain('https://secret-gateway.internal/v1');
+
+      const copyBtn = findAllNodes(
+        container!,
+        (n) => n.getAttribute('aria-label') === '复制接口地址',
+      )[0];
+      expect(copyBtn).toBeDefined();
+      await act(async () => {
+        await (getReactProps(copyBtn).onClick as () => Promise<void>)();
+      });
+      expect(writeText).toHaveBeenCalledWith('https://secret-gateway.internal/v1');
+      expect(
+        findAllNodes(
+          container!,
+          (n) => n.getAttribute('aria-label') === '已复制接口地址',
+        ),
+      ).toHaveLength(1);
+
+      const revealBtn = findAllNodes(
+        container!,
+        (n) => n.getAttribute('aria-label') === '查看接口地址',
+      )[0];
+      expect(revealBtn).toBeDefined();
+      await act(async () => {
+        (getReactProps(revealBtn).onClick as () => void)();
+      });
+      expect(collectText(container!)).toContain('https://secret-gateway.internal/v1');
+
+      const hideBtn = findAllNodes(
+        container!,
+        (n) => n.getAttribute('aria-label') === '隐藏接口地址',
+      )[0];
+      expect(hideBtn).toBeDefined();
+      await act(async () => {
+        (getReactProps(hideBtn).onClick as () => void)();
+      });
+      expect(collectText(container!)).not.toContain('https://secret-gateway.internal/v1');
+
+      // 2. ProvidersSection: empty state omits mock://local; populated state hides base_url & collapses test tech details
+      mockStore.listProviders.mockResolvedValueOnce([]);
+      await act(async () => {
+        root!.render(<SettingsView section="providers" />);
+      });
+      expect(collectText(container!)).not.toContain('mock://local');
+
+      mockStore.listProviders.mockResolvedValueOnce([
+        {
+          id: 'prov-1',
+          org_id: 'org-1',
+          name: 'OpenAI Prod',
+          kind: 'openai_compatible',
+          base_url: 'https://api.openai.com/v1',
+          default_model: 'gpt-4o',
+          models: ['gpt-4o'],
+          is_default: true,
+          enabled: true,
+          has_api_key: true,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ]);
+      mockStore.testProvider.mockResolvedValueOnce({
+        ok: true,
+        message: '连接成功',
+        latency_ms: 120,
+        ttft_ms: 45,
+        tested_model: 'gpt-4o',
+        resolved_url: 'https://api.openai.com/v1/chat/completions',
+        upstream_request_id: 'req_secret_987',
+      });
+      await act(async () => {
+        root!.render(<SettingsView section="appearance" />);
+      });
+      await act(async () => {
+        root!.render(<SettingsView section="providers" />);
+      });
+      expect(collectText(container!)).toContain('OpenAI Prod');
+      expect(collectText(container!)).toContain('接口地址');
+      expect(collectText(container!)).not.toContain('https://api.openai.com/v1');
+
+      const testBtn = findAllNodes(
+        container!,
+        (n) => n.tagName === 'BUTTON' && collectText(n).includes('测试连通性'),
+      )[0];
+      expect(testBtn).toBeDefined();
+      await act(async () => {
+        await (getReactProps(testBtn).onClick as () => Promise<void>)();
+      });
+      expect(collectText(container!)).toContain('技术详情');
+      expect(collectText(container!)).not.toContain('https://api.openai.com/v1/chat/completions');
+      expect(collectText(container!)).not.toContain('req_secret_987');
+
+      // 3. SecuritySection: hides raw session IP, OIDC issuer_url & client_id by default
+      mockStore.listSessions.mockResolvedValueOnce([
+        {
+          id: 'sess-1',
+          user_agent: 'Safari on macOS',
+          ip_addr: '203.0.113.42',
+          is_current: true,
+          created_at: '2026-01-01T00:00:00Z',
+          expires_at: '2026-02-01T00:00:00Z',
+        },
+      ]);
+      mockStore.listOidcProviders.mockResolvedValueOnce([
+        {
+          id: 'oidc-1',
+          slug: 'okta',
+          display_name: 'Okta SSO',
+          issuer_url: 'https://acme.okta.com/oauth2/default',
+          client_id: '0oa1234567890abcdef',
+          auto_provision: true,
+          has_client_secret: true,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ]);
+      await act(async () => {
+        root!.render(<SettingsView section="security" />);
+      });
+      const secText = collectText(container!);
+      expect(secText).toContain('登录 IP');
+      expect(secText).toContain('身份源地址');
+      expect(secText).toContain('客户端标识');
+      expect(secText).not.toContain('203.0.113.42');
+      expect(secText).not.toContain('https://acme.okta.com/oauth2/default');
+      expect(secText).not.toContain('0oa1234567890abcdef');
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: prevNavigator,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

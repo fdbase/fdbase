@@ -6,6 +6,7 @@ import { CreateApiTokenDialog, CreateOidcDialog } from './SecurityFormDialogs';
 import { CreateShareDialog } from './CreateShareDialog';
 import { SecretRevealBanners } from './SecretRevealBanners';
 import { SettingsPageHeader } from './SettingsPageHeader';
+import { HiddenTechDetail } from './SettingsVisualControls';
 import { formatDateTime, formatNumber } from './settingsFormat';
 
 const SHARE_KIND_LABELS: Record<ShareLinkSummary['resource_kind'], string> = {
@@ -112,19 +113,19 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                     <span className="settings-pill is-ok">当前会话</span>
                   ) : null}
                 </div>
-                <span className="settings-row-sub tabular-nums">
-                  IP：{session.ip_addr?.trim() || '未记录'} · 过期时间：
-                  {formatDateTime(session.expires_at)}
-                </span>
+                <div className="settings-meta-row">
+                  <HiddenTechDetail label="登录 IP" value={session.ip_addr} emptyLabel="未记录" />
+                  <span className="settings-row-sub tabular-nums">
+                    过期时间：{formatDateTime(session.expires_at)}
+                  </span>
+                </div>
               </div>
               <div className="settings-row-actions">
                 <button
                   type="button"
                   className="settings-action-btn is-danger"
                   disabled={isBusy}
-                  onClick={() =>
-                    setConfirmTarget({ kind: 'session', item: session })
-                  }
+                  onClick={() => setConfirmTarget({ kind: 'session', item: session })}
                 >
                   吊销会话
                 </button>
@@ -324,22 +325,17 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
                           : 'PKCE 公开客户端'}
                       </span>
                     </div>
-                    <span className="settings-row-sub">
-                      Issuer：<code>{provider.issuer_url}</code> · Client ID：
-                      <code>{provider.client_id}</code>
-                    </span>
+                    <div className="settings-meta-row">
+                      <HiddenTechDetail label="身份源地址" value={provider.issuer_url} />
+                      <HiddenTechDetail label="客户端标识" value={provider.client_id} />
+                    </div>
                   </div>
                   <div className="settings-row-actions">
                     <button
                       type="button"
                       className="settings-action-btn is-danger"
                       disabled={isBusy}
-                      onClick={() =>
-                        setConfirmTarget({
-                          kind: 'oidc_delete',
-                          item: provider,
-                        })
-                      }
+                      onClick={() => setConfirmTarget({ kind: 'oidc_delete', item: provider })}
                     >
                       <Trash2 size={13} strokeWidth={1.75} />
                       删除
