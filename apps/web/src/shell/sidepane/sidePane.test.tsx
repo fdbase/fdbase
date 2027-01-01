@@ -1030,7 +1030,6 @@ describe('Global Companion Side Pane — Component Behavior (IME, Auto-Suspend, 
               activeSection="chat"
               onSelectSection={onSelectSection}
               updateCheck={null}
-              versionLabel="v1.0.0"
               resolvedTheme="light"
               onToggleTheme={vi.fn()}
               onOpenCommandPalette={onOpenCommandPalette}
@@ -1062,7 +1061,6 @@ describe('Global Companion Side Pane — Component Behavior (IME, Auto-Suspend, 
                 status: 'active',
                 created_at: '2027-01-01T00:00:00Z',
               }}
-              org={null}
               onSignOut={vi.fn()}
             />
           }

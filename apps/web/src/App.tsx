@@ -112,7 +112,6 @@ function WorkspaceApp() {
     setupStatus,
     versionInfo,
     user,
-    org,
     updateCheck,
     resolvedTheme,
   } = useAppSession();

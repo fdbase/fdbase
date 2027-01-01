@@ -12,7 +12,7 @@
 import { cleanup, type JSX, signal, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem, TitleBar } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
-import { getRouteShortcutLabel } from "../lib/shortcuts";
+import { getRouteShortcutLabel, getWorkbenchShortcutLabel } from "../lib/shortcuts";
 import {
   activeRecording,
   activeRoute,
