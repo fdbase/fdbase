@@ -81,6 +81,7 @@ export const PREF_THEME_PRESET = "fdbase.pref.themePreset";
 export const PREF_TYPOGRAPHY = "fdbase.pref.typography";
 export const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
 export const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";
+export const PREF_NAV_ORDER = "fdbase.pref.navOrder";
 export const PREF_SPACE = "fdbase.pref.activeSpaceId";
 export const PREF_ROUTE = "fdbase.pref.activeRoute";
 export const PREF_WINDOW_BOUNDS = "fdbase.pref.windowBounds";

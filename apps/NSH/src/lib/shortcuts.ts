@@ -30,8 +30,10 @@ import {
   goBack,
   goForward,
   inspectorFullView,
+  isSpacePluginEnabled,
   navigate,
   notificationsOpen,
+  primaryNavOrder,
   quickCaptureOpen,
   quitConfirmOpen,
   requestNewItem,
@@ -141,19 +143,45 @@ export const WORKBENCH_COMMAND_MAP: Readonly<Record<WorkbenchCommandId, Workbenc
     Record<WorkbenchCommandId, WorkbenchCommandSpec>
   >;
 
-const ROUTE_TO_COMMAND_ID: Partial<Record<WorkbenchRoute, WorkbenchCommandId>> = {
-  agent: "nav.route_1",
-  home: "nav.route_2",
-  workspace: "nav.route_3",
-  pages: "nav.route_3",
-  tables: "nav.route_3",
-  files: "nav.route_3",
-  memory: "nav.route_4",
-  bots: "nav.route_5",
-  meetings: "nav.route_6",
-  plugins: "nav.route_7",
-  settings: "nav.preferences",
+const NUMBERED_ROUTE_COMMAND_IDS: readonly WorkbenchCommandId[] = [
+  "nav.route_1",
+  "nav.route_2",
+  "nav.route_3",
+  "nav.route_4",
+  "nav.route_5",
+  "nav.route_6",
+  "nav.route_7",
+] as const;
+
+const ROUTE_PLUGIN_GATE: Partial<Record<WorkbenchRoute, string>> = {
+  agent: "core.chat",
+  calendar: "core.calendar",
 };
+
+function canonicalPrimaryRoute(route: WorkbenchRoute): WorkbenchRoute {
+  if (route === "pages" || route === "tables" || route === "files") return "workspace";
+  if (route === "bots" || route === "workflows") return "agent";
+  return route;
+}
+
+/** Returns currently visible primary sidebar routes in the user's active display order. */
+export function getOrderedVisiblePrimaryRoutes(): WorkbenchRoute[] {
+  return primaryNavOrder().filter((route) => {
+    const pluginId = ROUTE_PLUGIN_GATE[route];
+    return !pluginId || isSpacePluginEnabled(pluginId);
+  });
+}
+
+function resolveRouteCommandId(route: WorkbenchRoute): WorkbenchCommandId | undefined {
+  if (route === "settings") return "nav.preferences";
+  const canonical = canonicalPrimaryRoute(route);
+  const visible = getOrderedVisiblePrimaryRoutes();
+  const idx = visible.indexOf(canonical);
+  if (idx >= 0 && idx < NUMBERED_ROUTE_COMMAND_IDS.length) {
+    return NUMBERED_ROUTE_COMMAND_IDS[idx];
+  }
+  return undefined;
+}
 
 /** Returns the NSH `keymap` chord string for a registered workbench command. */
 export function getWorkbenchShortcutCombo(id: WorkbenchCommandId): string {
@@ -170,15 +198,15 @@ export function getWorkbenchShortcutLabel(id: WorkbenchCommandId): string {
   }
 }
 
-/** Returns the NSH `keymap` chord string for a primary navigation route, if assigned. */
+/** Returns the NSH `keymap` chord string for a primary navigation route, following user nav order. */
 export function getRouteShortcutCombo(route: WorkbenchRoute): string | undefined {
-  const cmdId = ROUTE_TO_COMMAND_ID[route];
+  const cmdId = resolveRouteCommandId(route);
   return cmdId ? getWorkbenchShortcutCombo(cmdId) : undefined;
 }
 
-/** Returns the platform-formatted keycap hint for a primary navigation route, if assigned. */
+/** Returns the platform-formatted keycap hint for a primary navigation route, following user nav order. */
 export function getRouteShortcutLabel(route: WorkbenchRoute): string | undefined {
-  const cmdId = ROUTE_TO_COMMAND_ID[route];
+  const cmdId = resolveRouteCommandId(route);
   return cmdId ? getWorkbenchShortcutLabel(cmdId) : undefined;
 }
 
@@ -255,9 +283,14 @@ export function registerWorkbenchShortcuts(): () => void {
     },
   };
 
-  NUMBERED_ROUTES.forEach((route, idx) => {
-    bindings[`mod+${idx + 1}`] = () => navigate(route);
+  NUMBERED_ROUTE_COMMAND_IDS.forEach((_, idx) => {
+    bindings[`mod+${idx + 1}`] = () => {
+      const visible = getOrderedVisiblePrimaryRoutes();
+      const target = visible[idx];
+      if (target) navigate(target);
+    };
   });
+  bindings["mod+8"] = () => navigate("settings");
 
   const unbindKeys = keymap.bind(bindings, { scope: "app" });
   setWorkbenchEscapeBound(true);

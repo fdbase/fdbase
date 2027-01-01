@@ -610,4 +610,37 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.waitFor("text:route:settings");
     expect(app.texts().some((line) => line.includes('"settingsSection":"approvals"'))).toBe(true);
   });
+
+  test("reordering sidebar keeps all nav items visible and clickable without blanking out", async () => {
+    const app = await open("./ShellTestHarness.tsx", { ...DESKTOP_VIEWPORT, platform: "macos" });
+    expect(app.texts()).toContain("对话");
+    expect(app.texts()).toContain("记忆");
+    expect(app.texts()).toContain("设置");
+
+    // Drag "记忆" directly onto "对话" via real pointer drag gesture
+    await app.drag("id:nav-memory", "id:nav-agent");
+    await app.waitFor("text:navOrder:memory,agent,home,workspace,calendar,meetings,plugins|custom:yes");
+    // Dragging must not accidentally navigate to the dragged route
+    expect(app.texts()).toContain("route:home");
+
+    // All nav items must stay rendered and interactive after switching to custom order
+    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "设置"]) {
+      expect(app.texts()).toContain(label);
+    }
+    await app.wait(80);
+    await app.press("id:nav-memory");
+    await app.waitFor("text:route:memory");
+
+    // Right-click a customized nav item to reset back to default order via ContextMenu
+    await app.rightClick("id:nav-memory");
+    await app.waitFor("id:nav-reset-order-memory");
+    await app.press("id:nav-reset-order-memory");
+    await app.waitFor("text:navOrder:agent,home,workspace,memory,calendar,meetings,plugins|custom:no");
+
+    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "设置"]) {
+      expect(app.texts()).toContain(label);
+    }
+    await app.press("id:nav-agent");
+    await app.waitFor("text:route:agent");
+  });
 });

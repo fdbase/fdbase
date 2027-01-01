@@ -57,6 +57,40 @@
   color: var(--text);
 }
 
+/* Magnetic drag-and-drop reorder (Arc / macOS Dock feel, zero chrome) */
+.nav-rail-btn.is-magnetic-sibling {
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color var(--hover),
+    color var(--hover);
+}
+
+.nav-rail-btn.is-dragging {
+  position: relative;
+  z-index: 40;
+  background-color: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-m);
+  cursor: grabbing;
+  transition: box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.nav-rail-btn.is-drag-cancelled {
+  opacity: 0.58;
+  box-shadow: var(--shadow-s);
+}
+
+.nav-rail-context-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 156px;
+  padding: var(--space-4);
+  border-radius: var(--radius-l);
+  background-color: var(--panel);
+  border: 1px solid var(--outline);
+  box-shadow: var(--shadow-m);
+}
+
 /* Exact Codync Three Dots position: top 5px, right 5px — NO numeric counters */
 .nav-rail-dot {
   position: absolute;

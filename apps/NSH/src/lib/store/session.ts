@@ -45,6 +45,7 @@ import { activeThemePreset, appearanceMode, typographyPrefs } from "./theme";
 import { cleanupToastTimer, pushToast } from "./toast";
 import {
   PREF_APPEARANCE,
+  PREF_NAV_ORDER,
   PREF_ROUTE,
   PREF_SIDEBAR,
   PREF_SIDEBAR_MODE,
@@ -54,6 +55,7 @@ import {
   PREF_WINDOW_BOUNDS,
   type WindowBoundsRect,
 } from "./types";
+import { restorePrimaryNavOrder } from "./navOrder";
 
 async function restorePersistedPreferences(): Promise<DesktopPrefs> {
   try {
@@ -68,6 +70,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       savedLocale,
       savedBoundsRaw,
       savedSpace,
+      savedNavOrderRaw,
     ] = await Promise.all([
       nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
       Storage.getItem(PREF_APPEARANCE).catch(() => null),
@@ -79,6 +82,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       Storage.getItem(PREF_LOCALE).catch(() => null),
       Storage.getItem(PREF_WINDOW_BOUNDS).catch(() => null),
       Storage.getItem(PREF_SPACE).catch(() => null),
+      Storage.getItem(PREF_NAV_ORDER).catch(() => null),
       loadUserProfileOverrides().catch(() => undefined),
     ]);
     const mode = prefs.appearanceMode ?? savedAppearance;
@@ -122,6 +126,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     } else if (prefs.sidebarCollapsed === true || savedSidebar === "1") {
       sidebarMode.set("hidden");
     }
+    restorePrimaryNavOrder(savedNavOrderRaw);
     const restoredSpace = savedSpace ?? prefs.activeSpaceId ?? null;
     if (restoredSpace) {
       activeSpaceId.set(restoredSpace);
