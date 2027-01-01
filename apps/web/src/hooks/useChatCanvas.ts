@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type CompositionEvent,
-  type KeyboardEvent,
-} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   editMessageAndResend,
   humanizeApiError,
@@ -16,7 +7,6 @@ import {
   streamChatMessage,
 } from '../api/client';
 import {
-  decideApproval,
   listKbDocuments,
   listMessages,
   listTables,
@@ -24,53 +14,31 @@ import {
   stopConversationStream,
 } from '../api/endpoints';
 import type {
-  ApprovalId,
-  ApprovalSummary,
-  ChatAttachmentInput,
   ChatStreamEvent,
-  CompactionRecord,
   ConversationSummary,
   DocumentCitation,
   DocumentSummary,
   MessageId,
   MessageView,
-  ProviderId,
-  ReasoningEffort,
   SkillSummary,
   TableSummary,
   TokenUsage,
   ToolDescriptor,
-  ToolRiskLevel,
 } from '../api/types';
 import {
   useAppActions,
   useAppApprovals,
   useAppSession,
 } from '../state/app-store';
-import type { ToolTraceStep } from '../views/chat/ThinkingRow';
 import type { ChatAttachment, MentionResourceItem } from '../views/chat/types';
+import { prepareChatAttachmentBatch } from '../views/chat/useChatAttachments';
 import {
-  buildCanonicalWorkspaceRef,
-  prepareChatAttachmentBatch,
-} from '../views/chat/useChatAttachments';
-import {
-  decodeModelKey,
-  encodeModelKey,
-  findSelectedModel,
-  syncEffortWithModel,
-} from '../views/chat/modelCatalog';
-import {
-  buildSlashCommandOptions,
-  buildSpaceMentionResources,
-  detectMentionTrigger,
-  detectSlashFilter,
   extractCitations,
   extractPersistedThinking,
   extractPersistedToolSteps,
   extractUserMessageIdFromMetadata,
   findMatchingServerUserMessageId,
   HISTORY_PAGE_SIZE,
-  MAX_MENTION_RESULTS,
   settleRunningToolSteps,
   type MentionTrigger,
 } from './chatCanvasHelpers';
@@ -86,8 +54,25 @@ import {
   removeQueuedComposerMessage,
   type QueuedComposerMessage,
 } from './streamCoalescer';
-import { useGatewayModels } from './useGatewayModels';
 import { useSmartScrollAnchor } from './useSmartScrollAnchor';
+import type {
+  ChatHistoryPhase,
+  ChatStreamPhase,
+  ComposerPopoverState,
+  LiveToolTraceStep,
+  LocalSlashAction,
+  MessageThinkingState,
+  ModelSelectOption,
+  OlderHistoryPhase,
+  QueuedChatPayload,
+  QuoteTarget,
+  SendMessageExtras,
+  SlashCommandOption,
+  UseChatCanvasOptions,
+} from './chat/chatCanvasTypes';
+import { useChatApprovals } from './chat/useChatApprovals';
+import { useChatModels } from './chat/useChatModels';
+import { useChatPopovers } from './chat/useChatPopovers';
 
 export {
   extractCitations,
@@ -95,100 +80,21 @@ export {
   extractPersistedToolSteps,
   type MentionTrigger,
 };
-
-/* ==========================================================================
-   Discriminated Union State Types & Shared Interfaces
-   ========================================================================== */
-
-export interface QuoteTarget {
-  messageId: MessageId;
-  author: string;
-  excerpt: string;
-}
-
-export interface LiveToolTraceStep extends ToolTraceStep {
-  startedAt?: number;
-}
-
-export interface MessageThinkingState {
-  readonly content: string;
-  readonly isStreaming: boolean;
-  readonly elapsedMs: number;
-}
-
-export type LocalSlashAction = 'new' | 'compact' | 'clear' | 'search';
-
-export interface SendMessageExtras {
-  readonly extraContext?: string;
-  readonly extraDocIds?: readonly string[];
-  readonly attachments?: readonly ChatAttachmentInput[];
-  readonly workspaceRefs?: readonly string[];
-  readonly citedDocs?: readonly DocumentSummary[];
-  readonly citedResources?: readonly MentionResourceItem[];
-  readonly activeSkill?: SkillSummary | null;
-  readonly replyTo?: QuoteTarget | null;
-}
-
-export interface QueuedChatPayload {
-  readonly rawText: string;
-  readonly rawAttachments?: readonly ChatAttachment[];
-  readonly citedDocs: readonly DocumentSummary[];
-  readonly citedResources: readonly MentionResourceItem[];
-  readonly activeSkill: SkillSummary | null;
-  readonly replyTo: QuoteTarget | null;
-}
-
-export type OlderHistoryPhase =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'available' }
-  | { readonly kind: 'loading' }
-  | { readonly kind: 'error'; readonly message: string };
-
-export interface UseChatCanvasOptions {
-  readonly onLocalSlashCommand?: (action: LocalSlashAction) => void;
-  readonly onMessageSent?: (text: string) => void;
-  readonly onCompactionRecord?: (record: CompactionRecord) => void;
-}
-
-export interface SlashCommandOption {
-  id: string;
-  display: string;
-  insertText: string;
-  description: string;
-  badge: string;
-  riskLevel: ToolRiskLevel;
-  isBuiltin?: boolean;
-  localAction?: LocalSlashAction;
-  skill?: SkillSummary;
-}
-
-export type ChatHistoryPhase =
-  | { kind: 'idle' }
-  | { kind: 'loading' }
-  | { kind: 'error'; message: string };
-
-export type ChatStreamPhase =
-  | { kind: 'idle' }
-  | { kind: 'streaming' }
-  | { kind: 'error'; message: string };
-
-export type ComposerPopoverState =
-  | { kind: 'none' }
-  | { kind: 'slash'; activeIdx: number }
-  | { kind: 'skills'; activeIdx: number }
-  | {
-      kind: 'kb_mentions';
-      query: string;
-      trigger: MentionTrigger | null;
-      activeIdx: number;
-    };
-
-export interface ModelSelectOption {
-  value: string;
-  providerId: ProviderId;
-  model: string;
-  label: string;
-}
+export type {
+  ChatHistoryPhase,
+  ChatStreamPhase,
+  ComposerPopoverState,
+  LiveToolTraceStep,
+  LocalSlashAction,
+  MessageThinkingState,
+  ModelSelectOption,
+  OlderHistoryPhase,
+  QueuedChatPayload,
+  QuoteTarget,
+  SendMessageExtras,
+  SlashCommandOption,
+  UseChatCanvasOptions,
+};
 
 /* ==========================================================================
    useChatCanvas Hook
@@ -224,15 +130,20 @@ export function useChatCanvas(
     kind: 'idle',
   });
 
-  const {
-    models: gatewayModels,
-    recentKeys: recentModelKeys,
-    markRecentModel,
-  } = useGatewayModels();
-  const [selectedProviderId, setSelectedProviderId] = useState<ProviderId>('');
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
   const [lastUsage, setLastUsage] = useState<TokenUsage | null>(null);
+  const {
+    gatewayModels,
+    recentModelKeys,
+    modelOptions,
+    selectedProviderId,
+    selectedModel,
+    currentModelSelectValue,
+    handleModelSelectChange,
+    effortSync,
+    setReasoningEffort,
+    usedTokens,
+    contextWindow,
+  } = useChatModels(conversation, lastUsage);
   const [queuedMessages, setQueuedMessages] = useState<
     readonly QueuedComposerMessage<QueuedChatPayload>[]
   >([]);
@@ -247,10 +158,6 @@ export function useChatCanvas(
   const [activeSkill, setActiveSkill] = useState<SkillSummary | null>(null);
   const [availableTools, setAvailableTools] = useState<ToolDescriptor[]>([]);
 
-  const [popover, setPopover] = useState<ComposerPopoverState>({
-    kind: 'none',
-  });
-
   const [streamedToolTraces, setStreamedToolTraces] = useState<
     Record<MessageId, LiveToolTraceStep[]>
   >({});
@@ -259,23 +166,58 @@ export function useChatCanvas(
     Record<MessageId, MessageThinkingState>
   >({});
 
-  const [streamedApprovals, setStreamedApprovals] = useState<
-    Record<ApprovalId, ApprovalSummary>
-  >({});
-  const [decidingId, setDecidingId] = useState<ApprovalId | null>(null);
-  const [decideErrors, setDecideErrors] = useState<Record<ApprovalId, string>>(
-    {},
-  );
-
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const isComposingRef = useRef(false);
   const activeStreamAbortRef = useRef<AbortController | null>(null);
-  const approvalResyncTimerRef = useRef<number | null>(null);
   const manualStopRef = useRef(false);
   const sendingRef = useRef(false);
   const drainingQueueRef = useRef(false);
   const drainTokenRef = useRef(0);
   const conversationIdRef = useRef<string | null>(conversation?.id ?? null);
+  const loadHistoryRef = useRef<
+    (convId: string, signal?: AbortSignal, silent?: boolean) => Promise<void>
+  >(async () => {});
+  const onLocalSlashCommandRef = useRef<
+    ((action: LocalSlashAction) => void) | undefined
+  >(options?.onLocalSlashCommand);
+  onLocalSlashCommandRef.current = options?.onLocalSlashCommand;
+  const onSubmitRef = useRef<() => void>(() => {});
+
+  const {
+    streamedApprovals,
+    setStreamedApprovals,
+    approvalById,
+    unattachedApprovals,
+    decidingId,
+    decideErrors,
+    handleDecideInline,
+  } = useChatApprovals({
+    conversation,
+    conversationIdRef,
+    messages,
+    approvals,
+    loadHistoryRef,
+    refreshApprovals,
+    refreshConversations,
+    clearConversationPendingApproval,
+  });
+
+  const popovers = useChatPopovers({
+    draft,
+    setDraft,
+    textareaRef,
+    spaceDocs,
+    spaceTables,
+    spaceSkills,
+    availableTools,
+    citedDocs,
+    setCitedDocs,
+    citedResources,
+    setCitedResources,
+    setActiveSkill,
+    onLocalSlashCommandRef,
+    onSubmitRef,
+  });
+  const { closePopover } = popovers;
 
   useEffect(() => {
     conversationIdRef.current = conversation?.id ?? null;
@@ -295,16 +237,6 @@ export function useChatCanvas(
       });
     return () => controller.abort();
   }, []);
-
-  // Sync provider/model override defaults when switching conversation.
-  useEffect(() => {
-    setSelectedProviderId(conversation?.provider_id ?? '');
-    setSelectedModel(conversation?.model_override ?? '');
-  }, [
-    conversation?.id,
-    conversation?.provider_id,
-    conversation?.model_override,
-  ]);
 
   // Load KB documents, Space tables & enabled Space skills for the current conversation's Space.
   useEffect(() => {
@@ -397,6 +329,7 @@ export function useChatCanvas(
     },
     [pinToBottom, scrollToBottom],
   );
+  loadHistoryRef.current = loadHistory;
 
   const conversationId = conversation?.id ?? null;
 
@@ -447,7 +380,7 @@ export function useChatCanvas(
     setCitedDocs([]);
     setCitedResources([]);
     setActiveSkill(null);
-    setPopover({ kind: 'none' });
+    closePopover();
     setStreamedToolTraces({});
     setStreamedThinking({});
     setStreamedApprovals({});
@@ -465,29 +398,16 @@ export function useChatCanvas(
     return () => {
       controller.abort();
     };
-  }, [conversationId, loadHistory]);
+  }, [closePopover, conversationId, loadHistory, setStreamedApprovals]);
 
-  // Cleanup active stream & follow-up timers on unmount or conversation switch.
-  useEffect(() => {
-    return () => {
-      if (approvalResyncTimerRef.current !== null) {
-        window.clearTimeout(approvalResyncTimerRef.current);
-        approvalResyncTimerRef.current = null;
-      }
-    };
-  }, [conversation?.id]);
-
+  // Cleanup active stream on unmount.
   useEffect(() => {
     return () => {
       activeStreamAbortRef.current?.abort();
-      if (approvalResyncTimerRef.current !== null) {
-        window.clearTimeout(approvalResyncTimerRef.current);
-        approvalResyncTimerRef.current = null;
-      }
     };
   }, []);
 
-  // Build lookup maps for quote-replies and approvals.
+  // Build lookup map for quote-replies.
   const messageById = useMemo(() => {
     const map = new Map<MessageId, MessageView>();
     for (const msg of messages) {
@@ -495,104 +415,6 @@ export function useChatCanvas(
     }
     return map;
   }, [messages]);
-
-  const approvalById = useMemo(() => {
-    const map = new Map<ApprovalId, ApprovalSummary>();
-    for (const item of Object.values(streamedApprovals)) {
-      map.set(item.id, item);
-    }
-    for (const item of approvals) {
-      map.set(item.id, item);
-    }
-    return map;
-  }, [approvals, streamedApprovals]);
-
-  // Extra pending approvals for this conversation not directly attached to a rendered message.
-  const unattachedApprovals = useMemo(() => {
-    if (!conversation) return [];
-    const attachedIds = new Set(
-      messages
-        .map((m) => m.approval_id)
-        .filter((id): id is string => Boolean(id)),
-    );
-    const merged = Array.from(approvalById.values());
-    return merged.filter(
-      (item) =>
-        item.conversation_id === conversation.id &&
-        item.status === 'pending' &&
-        !attachedIds.has(item.id),
-    );
-  }, [approvalById, conversation, messages]);
-
-  const handleDecideInline = useCallback(
-    async (id: ApprovalId, decision: 'approve' | 'reject') => {
-      const targetConvId = conversation?.id ?? null;
-      setDecidingId(id);
-      setDecideErrors((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      try {
-        const updated = await decideApproval(id, { decision });
-        setStreamedApprovals((prev) => ({ ...prev, [updated.id]: updated }));
-        const resolvedConvId = updated.conversation_id ?? targetConvId;
-        if (resolvedConvId) {
-          clearConversationPendingApproval(resolvedConvId);
-        }
-        const refreshTasks: Promise<unknown>[] = [
-          refreshApprovals(),
-          refreshConversations(),
-        ];
-        if (targetConvId) {
-          refreshTasks.push(loadHistory(targetConvId, undefined, true));
-        }
-        await Promise.all(refreshTasks);
-        if (targetConvId && decision === 'approve') {
-          if (approvalResyncTimerRef.current !== null) {
-            window.clearTimeout(approvalResyncTimerRef.current);
-          }
-          approvalResyncTimerRef.current = window.setTimeout(() => {
-            approvalResyncTimerRef.current = null;
-            if (conversationIdRef.current !== targetConvId) return;
-            void Promise.all([
-              loadHistory(targetConvId, undefined, true),
-              refreshConversations(),
-            ]);
-          }, 1500);
-        }
-      } catch (err) {
-        setDecideErrors((prev) => ({
-          ...prev,
-          [id]: humanizeApiError(err),
-        }));
-      } finally {
-        setDecidingId(null);
-      }
-    },
-    [
-      clearConversationPendingApproval,
-      conversation?.id,
-      loadHistory,
-      refreshApprovals,
-      refreshConversations,
-    ],
-  );
-
-  const currentModelSelectValue = encodeModelKey(
-    selectedProviderId,
-    selectedModel,
-  );
-
-  const activeModelEntry = useMemo(
-    () => findSelectedModel(gatewayModels, currentModelSelectValue),
-    [gatewayModels, currentModelSelectValue],
-  );
-
-  const effortSync = useMemo(
-    () => syncEffortWithModel(reasoningEffort, activeModelEntry),
-    [reasoningEffort, activeModelEntry],
-  );
 
   const handleStopStream = useCallback(async () => {
     if (!conversation) return;
@@ -763,7 +585,7 @@ export function useChatCanvas(
         setCitedDocs([]);
         setCitedResources([]);
         setActiveSkill(null);
-        setPopover({ kind: 'none' });
+        closePopover();
       }
       if (streamMode.kind === 'send') {
         optionsRef.current?.onMessageSent?.(displayPrompt);
@@ -1228,10 +1050,10 @@ export function useChatCanvas(
       }
     },
     [
-      activeSkill, citedDocs, citedResources, conversation,
+      activeSkill, citedDocs, citedResources, closePopover, conversation,
       effortSync.effectiveEffort, effortSync.visible, pinToBottom,
       refreshApprovals, refreshConversations, replyTo, selectedModel,
-      selectedProviderId, user?.display_name, user?.id,
+      selectedProviderId, setStreamedApprovals, user?.display_name, user?.id,
     ],
   );
 
@@ -1256,9 +1078,9 @@ export function useChatCanvas(
       setCitedDocs([]);
       setCitedResources([]);
       setActiveSkill(null);
-      setPopover({ kind: 'none' });
+      closePopover();
     },
-    [activeSkill, citedDocs, citedResources, draft, replyTo],
+    [activeSkill, citedDocs, citedResources, closePopover, draft, replyTo],
   );
 
   const handleRemoveQueued = useCallback((id: string) => {
@@ -1286,6 +1108,9 @@ export function useChatCanvas(
     },
     [conversation, draft, handleQueueDraft, isStreaming, sendMessageText],
   );
+  onSubmitRef.current = () => {
+    void handleSend();
+  };
 
   const editAndResendMessage = useCallback(
     async (messageId: MessageId, nextContent: string) => {
@@ -1337,13 +1162,13 @@ export function useChatCanvas(
     setCitedDocs([]);
     setCitedResources([]);
     setActiveSkill(null);
-    setPopover({ kind: 'none' });
+    closePopover();
     setStreamedToolTraces({});
     setStreamedThinking({});
     setStreamedApprovals({});
     setQueuedMessages([]);
     setLastUsage(null);
-  }, []);
+  }, [closePopover, setStreamedApprovals]);
 
   // Auto-drain next queued message sequentially when active stream completes cleanly.
   useEffect(() => {
@@ -1408,429 +1233,6 @@ export function useChatCanvas(
     })();
   }, [conversation, queueDrainTick, queuedMessages, sendMessageText, streamPhase.kind]);
 
-  const slashOptions = useMemo<SlashCommandOption[]>(
-    () => buildSlashCommandOptions(spaceSkills, availableTools),
-    [availableTools, spaceSkills],
-  );
-
-  const slashFilter = useMemo(() => detectSlashFilter(draft), [draft]);
-  const slashOpen = popover.kind === 'slash' && slashFilter !== null;
-  const skillPickerOpen = popover.kind === 'skills';
-  const mentionOpen = popover.kind === 'kb_mentions';
-
-  const filteredSlashOptions = useMemo(() => {
-    if (slashFilter === null) return [];
-    if (!slashFilter) return slashOptions;
-    return slashOptions.filter(
-      (opt) =>
-        opt.display.toLowerCase().includes(slashFilter) ||
-        opt.insertText.toLowerCase().includes(slashFilter) ||
-        opt.description.toLowerCase().includes(slashFilter),
-    );
-  }, [slashFilter, slashOptions]);
-
-  const clampedSlashIdx =
-    filteredSlashOptions.length === 0 || popover.kind !== 'slash'
-      ? 0
-      : Math.min(popover.activeIdx, filteredSlashOptions.length - 1);
-
-  const clampedSkillIdx =
-    spaceSkills.length === 0 || popover.kind !== 'skills'
-      ? 0
-      : Math.min(popover.activeIdx, spaceSkills.length - 1);
-
-  const mentionQuery = popover.kind === 'kb_mentions' ? popover.query : '';
-
-  const spaceResources = useMemo<MentionResourceItem[]>(
-    () => buildSpaceMentionResources(spaceDocs, spaceTables),
-    [spaceDocs, spaceTables],
-  );
-
-  const filteredMentionResources = useMemo(() => {
-    const citedSet = new Set(citedResources.map((r) => `${r.kind}:${r.id}`));
-    const q = mentionQuery.trim().toLowerCase();
-    return spaceResources
-      .filter((item) => {
-        if (citedSet.has(`${item.kind}:${item.id}`)) return false;
-        if (!q) return true;
-        return (
-          item.title.toLowerCase().includes(q) ||
-          item.subtitle.toLowerCase().includes(q) ||
-          item.kind.includes(q)
-        );
-      })
-      .slice(0, MAX_MENTION_RESULTS);
-  }, [citedResources, mentionQuery, spaceResources]);
-
-  const filteredMentionDocs = useMemo(() => {
-    const citedSet = new Set(citedDocs.map((d) => d.id));
-    const q = mentionQuery.trim().toLowerCase();
-    return spaceDocs.filter((doc) => {
-      if (citedSet.has(doc.id)) return false;
-      if (!q) return true;
-      return (
-        doc.title.toLowerCase().includes(q) ||
-        doc.excerpt.toLowerCase().includes(q)
-      );
-    });
-  }, [citedDocs, mentionQuery, spaceDocs]);
-
-  const clampedMentionIdx =
-    filteredMentionResources.length === 0 || popover.kind !== 'kb_mentions'
-      ? 0
-      : Math.min(popover.activeIdx, filteredMentionResources.length - 1);
-
-  const handleSelectSkill = useCallback(
-    (skill: SkillSummary, clearSlash: boolean) => {
-      setActiveSkill(skill);
-      setPopover({ kind: 'none' });
-      if (clearSlash) {
-        setDraft('');
-      }
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    },
-    [],
-  );
-
-  const handleSelectSlashOption = useCallback(
-    (opt: SlashCommandOption) => {
-      if (opt.skill) {
-        handleSelectSkill(opt.skill, true);
-        return;
-      }
-      if (opt.localAction) {
-        setDraft('');
-        setPopover({ kind: 'none' });
-        optionsRef.current?.onLocalSlashCommand?.(opt.localAction);
-        requestAnimationFrame(() => textareaRef.current?.focus());
-        return;
-      }
-      setDraft(opt.insertText);
-      setPopover({ kind: 'none' });
-      requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus();
-        const emptyStrIdx = opt.insertText.indexOf('""');
-        if (emptyStrIdx >= 0) {
-          el.setSelectionRange(emptyStrIdx + 1, emptyStrIdx + 1);
-        } else {
-          const len = opt.insertText.length;
-          el.setSelectionRange(len, len);
-        }
-      });
-    },
-    [handleSelectSkill],
-  );
-
-  const handleSelectMentionResource = useCallback(
-    (item: MentionResourceItem) => {
-      setCitedResources((prev) =>
-        prev.some((existing) => existing.kind === item.kind && existing.id === item.id)
-          ? prev
-          : [...prev, item],
-      );
-      if (item.doc) {
-        const doc = item.doc;
-        setCitedDocs((prev) =>
-          prev.some((existing) => existing.id === doc.id) ? prev : [...prev, doc],
-        );
-      }
-      const trigger = popover.kind === 'kb_mentions' ? popover.trigger : null;
-      if (trigger) {
-        const nextDraft =
-          draft.slice(0, trigger.start) + draft.slice(trigger.end);
-        setDraft(nextDraft);
-        const targetCaret = trigger.start;
-        requestAnimationFrame(() => {
-          const el = textareaRef.current;
-          if (el) {
-            el.focus();
-            el.setSelectionRange(targetCaret, targetCaret);
-          }
-        });
-      } else {
-        requestAnimationFrame(() => textareaRef.current?.focus());
-      }
-      setPopover({ kind: 'none' });
-    },
-    [draft, popover],
-  );
-
-  const handleSelectMentionDoc = useCallback(
-    (doc: DocumentSummary) => {
-      const refKind = doc.kind === 'file' ? 'file' : 'page';
-      handleSelectMentionResource({
-        id: doc.id,
-        kind: refKind,
-        title: doc.title,
-        subtitle: doc.excerpt || (refKind === 'file' ? '空间文件' : '知识库页面'),
-        spaceId: doc.space_id,
-        uri: buildCanonicalWorkspaceRef(doc.space_id, doc.id, refKind),
-        doc,
-      });
-    },
-    [handleSelectMentionResource],
-  );
-
-  const syncPopoverFromText = useCallback((value: string, caret: number) => {
-    setPopover((prev) => {
-      const trigger = detectMentionTrigger(value, caret);
-      if (trigger) {
-        return {
-          kind: 'kb_mentions',
-          query: trigger.query,
-          trigger,
-          activeIdx: 0,
-        };
-      }
-      if (prev.kind === 'skills') {
-        return prev;
-      }
-      if (detectSlashFilter(value) !== null) {
-        return { kind: 'slash', activeIdx: 0 };
-      }
-      if (prev.kind === 'kb_mentions' && prev.trigger) {
-        return { kind: 'none' };
-      }
-      if (prev.kind === 'slash') {
-        return { kind: 'none' };
-      }
-      return prev;
-    });
-  }, []);
-
-  const handleComposerChange = useCallback(
-    (e: ChangeEvent<HTMLTextAreaElement>) => {
-      const val = e.target.value;
-      setDraft(val);
-      if (!isComposingRef.current) {
-        syncPopoverFromText(val, e.target.selectionStart ?? val.length);
-      }
-    },
-    [syncPopoverFromText],
-  );
-
-  const handleComposerCompositionStart = useCallback(() => {
-    isComposingRef.current = true;
-  }, []);
-
-  const handleComposerCompositionEnd = useCallback(
-    (e: CompositionEvent<HTMLTextAreaElement>) => {
-      isComposingRef.current = false;
-      const val = e.currentTarget.value;
-      syncPopoverFromText(val, e.currentTarget.selectionStart ?? val.length);
-    },
-    [syncPopoverFromText],
-  );
-
-  const handleComposerKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (
-        isComposingRef.current ||
-        e.nativeEvent.isComposing ||
-        e.keyCode === 229
-      ) {
-        return;
-      }
-
-      if (skillPickerOpen) {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          if (spaceSkills.length > 0) {
-            setPopover((prev) =>
-              prev.kind === 'skills'
-                ? {
-                    ...prev,
-                    activeIdx: (prev.activeIdx + 1) % spaceSkills.length,
-                  }
-                : prev,
-            );
-          }
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (spaceSkills.length > 0) {
-            setPopover((prev) =>
-              prev.kind === 'skills'
-                ? {
-                    ...prev,
-                    activeIdx:
-                      (prev.activeIdx - 1 + spaceSkills.length) %
-                      spaceSkills.length,
-                  }
-                : prev,
-            );
-          }
-          return;
-        }
-        if ((e.key === 'Enter' && !e.shiftKey && !e.altKey) || e.key === 'Tab') {
-          const target = spaceSkills[clampedSkillIdx];
-          if (target) {
-            e.preventDefault();
-            handleSelectSkill(target, draft.trim() === '/');
-            return;
-          }
-        }
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setPopover({ kind: 'none' });
-          return;
-        }
-      }
-
-      if (mentionOpen) {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          if (filteredMentionResources.length > 0) {
-            setPopover((prev) =>
-              prev.kind === 'kb_mentions'
-                ? {
-                    ...prev,
-                    activeIdx:
-                      (prev.activeIdx + 1) % filteredMentionResources.length,
-                  }
-                : prev,
-            );
-          }
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (filteredMentionResources.length > 0) {
-            setPopover((prev) =>
-              prev.kind === 'kb_mentions'
-                ? {
-                    ...prev,
-                    activeIdx:
-                      (prev.activeIdx - 1 + filteredMentionResources.length) %
-                      filteredMentionResources.length,
-                  }
-                : prev,
-            );
-          }
-          return;
-        }
-        if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
-          const target = filteredMentionResources[clampedMentionIdx];
-          if (target) {
-            e.preventDefault();
-            handleSelectMentionResource(target);
-            return;
-          }
-        }
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setPopover({ kind: 'none' });
-          return;
-        }
-      }
-
-      if (slashOpen) {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          if (filteredSlashOptions.length > 0) {
-            setPopover((prev) =>
-              prev.kind === 'slash'
-                ? {
-                    ...prev,
-                    activeIdx:
-                      (prev.activeIdx + 1) % filteredSlashOptions.length,
-                  }
-                : prev,
-            );
-          }
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (filteredSlashOptions.length > 0) {
-            setPopover((prev) =>
-              prev.kind === 'slash'
-                ? {
-                    ...prev,
-                    activeIdx:
-                      (prev.activeIdx - 1 + filteredSlashOptions.length) %
-                      filteredSlashOptions.length,
-                  }
-                : prev,
-            );
-          }
-          return;
-        }
-        if ((e.key === 'Enter' && !e.shiftKey && !e.altKey) || e.key === 'Tab') {
-          const target = filteredSlashOptions[clampedSlashIdx];
-          if (target) {
-            e.preventDefault();
-            handleSelectSlashOption(target);
-            return;
-          }
-        }
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setPopover({ kind: 'none' });
-          return;
-        }
-      }
-
-      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        void handleSend();
-      }
-    },
-    [
-      clampedMentionIdx,
-      clampedSkillIdx,
-      clampedSlashIdx,
-      draft,
-      filteredMentionResources,
-      filteredSlashOptions,
-      handleSelectMentionResource,
-      handleSelectSkill,
-      handleSelectSlashOption,
-      handleSend,
-      mentionOpen,
-      skillPickerOpen,
-      slashOpen,
-      spaceSkills,
-    ],
-  );
-
-  const closePopover = useCallback(() => {
-    setPopover({ kind: 'none' });
-  }, []);
-
-  const setPopoverActiveIdx = useCallback((idx: number) => {
-    setPopover((prev) => (prev.kind === 'none' ? prev : { ...prev, activeIdx: idx }));
-  }, []);
-
-  const toggleSlashPopover = useCallback(() => {
-    if (slashOpen) {
-      setPopover({ kind: 'none' });
-      return;
-    }
-    setPopover({ kind: 'slash', activeIdx: 0 });
-    if (!draft.startsWith('/')) {
-      setDraft('/');
-    }
-    requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [draft, slashOpen]);
-
-  const toggleSkillPicker = useCallback(() => {
-    setPopover((prev) =>
-      prev.kind === 'skills' ? { kind: 'none' } : { kind: 'skills', activeIdx: 0 },
-    );
-  }, []);
-
-  const toggleMentionPicker = useCallback(() => {
-    setPopover((prev) =>
-      prev.kind === 'kb_mentions'
-        ? { kind: 'none' }
-        : { kind: 'kb_mentions', query: '', trigger: null, activeIdx: 0 },
-    );
-  }, []);
-
   const removeCitedDoc = useCallback((docId: string) => {
     setCitedDocs((prev) => prev.filter((item) => item.id !== docId));
     setCitedResources((prev) => prev.filter((item) => item.id !== docId));
@@ -1851,42 +1253,10 @@ export function useChatCanvas(
     setStreamPhase({ kind: 'error', message });
   }, []);
 
-  const handleModelSelectChange = useCallback(
-    (raw: string) => {
-      const decoded = decodeModelKey(raw);
-      if (!decoded) {
-        setSelectedProviderId('');
-        setSelectedModel('');
-        return;
-      }
-      setSelectedProviderId(decoded.providerId);
-      setSelectedModel(decoded.modelId);
-      markRecentModel(raw);
-    },
-    [markRecentModel],
-  );
-
   const handleQuoteMessage = useCallback((target: QuoteTarget) => {
     setReplyTo(target);
     textareaRef.current?.focus();
   }, []);
-
-  const modelOptions = useMemo<ModelSelectOption[]>(() => {
-    return gatewayModels.map((entry) => ({
-      value: encodeModelKey(entry.provider_id, entry.id),
-      providerId: entry.provider_id,
-      model: entry.id,
-      label: `${entry.provider_name} · ${entry.display_name}`,
-    }));
-  }, [gatewayModels]);
-
-  const usedTokens =
-    lastUsage
-      ? (lastUsage.total_tokens ??
-          lastUsage.prompt_tokens + lastUsage.completion_tokens)
-      : null;
-  const contextWindow =
-    lastUsage?.context_window ?? activeModelEntry?.context_window ?? null;
 
   return {
     streamContainerRef, textareaRef, messages, loadHistory, loadOlderHistory,
@@ -1898,14 +1268,9 @@ export function useChatCanvas(
     draft, replyTo, setReplyTo, handleQuoteMessage, isStreaming,
     streamError: streamPhase.kind === 'error' ? streamPhase.message : null,
     clearStreamError, reportStreamError,
-    spaceDocs, spaceResources, citedDocs, citedResources, removeCitedDoc, removeCitedResource,
+    spaceDocs, citedDocs, citedResources, removeCitedDoc, removeCitedResource,
     spaceSkills, activeSkill, setActiveSkill,
-    slashOpen, skillPickerOpen, mentionOpen,
-    filteredSlashOptions, clampedSlashIdx, clampedSkillIdx,
-    filteredMentionDocs, filteredMentionResources, clampedMentionIdx,
-    closePopover, setPopoverActiveIdx, toggleSlashPopover, toggleSkillPicker, toggleMentionPicker,
-    handleSelectSkill, handleSelectSlashOption, handleSelectMentionDoc, handleSelectMentionResource,
-    handleComposerChange, handleComposerCompositionStart, handleComposerCompositionEnd, handleComposerKeyDown,
+    ...popovers,
     streamedToolTraces, streamedThinking, messageById, approvalById, unattachedApprovals,
     decidingId, decideErrors, handleDecideInline,
     handleStopStream, handleSend, editAndResendMessage, regenerateAssistantMessage, clearLocalView,
