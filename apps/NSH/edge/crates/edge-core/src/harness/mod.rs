@@ -8,6 +8,7 @@ pub mod claude_byok;
 pub mod codex_app_server;
 pub mod own_memory;
 pub mod pi_rpc;
+pub mod runtime_inspector;
 pub mod sandbox;
 pub mod spool;
 pub mod sync_replayer;
@@ -15,12 +16,14 @@ pub mod types;
 pub mod zeroclaw_local;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 
 use crate::discovery::{home_dir_fallback, resolve_binary_in_path};
 use crate::error::{EdgeError, EdgeResult};
+use crate::folder_trust::FolderTrustStore;
 use crate::harness::acp_registry::{BUILTIN_ACP_AGENT_CATALOG, resolve_acp_engine};
 use crate::harness::acp_stdio::{AcpStdioAdapter, get_acp_engine_spec};
 use crate::harness::claude_byok::ClaudeByokAdapter;
@@ -31,6 +34,7 @@ use crate::harness::types::{
     LocalHarnessRunRequest, LocalHarnessSession, resolve_sandboxed_cwd,
 };
 use crate::harness::zeroclaw_local::ZeroClawLocalAdapter;
+use crate::permission_rules::PermissionRulesStore;
 
 /// Resolves the canonical protocol and binary name for any supported local harness engine ID.
 pub fn resolve_engine_protocol_and_binary(
@@ -90,6 +94,18 @@ pub async fn start_harness_session(
     allowed_roots: &[PathBuf],
     event_tx: mpsc::Sender<LocalHarnessEvent>,
 ) -> EdgeResult<LocalHarnessSession> {
+    start_harness_session_with_context(request, allowed_roots, None, None, event_tx).await
+}
+
+/// Starts a sandboxed local harness session with explicit `FolderTrustStore` and
+/// `PermissionRulesStore` injection (enforcing `ReadOnly` folder trust and workspace allowlists).
+pub async fn start_harness_session_with_context(
+    request: LocalHarnessRunRequest,
+    allowed_roots: &[PathBuf],
+    folder_trust: Option<Arc<FolderTrustStore>>,
+    permission_rules: Option<Arc<PermissionRulesStore>>,
+    event_tx: mpsc::Sender<LocalHarnessEvent>,
+) -> EdgeResult<LocalHarnessSession> {
     let (protocol, binary_name) = resolve_engine_protocol_and_binary_owned(&request.engine)?;
     let raw_cwd = request.cwd.clone();
     let roots_owned = allowed_roots.to_vec();
@@ -122,7 +138,10 @@ pub async fn start_harness_session(
     };
 
     match protocol {
-        LocalHarnessProtocol::ZeroClawBuiltin => ZeroClawLocalAdapter::start(ctx).await,
+        LocalHarnessProtocol::ZeroClawBuiltin => {
+            ZeroClawLocalAdapter::start_with_trust_and_rules(ctx, folder_trust, permission_rules)
+                .await
+        }
         LocalHarnessProtocol::PiRpc => PiRpcAdapter::start(ctx).await,
         LocalHarnessProtocol::CodexAppServer => CodexAppServerAdapter::start(ctx).await,
         LocalHarnessProtocol::ClaudeByok => ClaudeByokAdapter::start(ctx).await,

@@ -117,6 +117,9 @@ mod tests {
             has_api_key: true,
             is_default: true,
             enabled: true,
+            extra_headers: std::collections::BTreeMap::new(),
+            model_configs: std::collections::BTreeMap::new(),
+            sort_order: 0,
             created_at: now,
             updated_at: now,
         };
@@ -856,6 +859,8 @@ mod tests {
             last_error: None,
             last_healthy_at: Some(now),
             discovered_tools: vec![tool],
+            disabled_tools: vec!["danger_tool".to_string()],
+            tool_stats: std::collections::BTreeMap::new(),
             created_at: now,
             updated_at: now,
         };
@@ -902,6 +907,7 @@ mod tests {
             enabled: Some(true),
             allow_private: Some(true),
             reset_circuit: Some(true),
+            disabled_tools: Some(vec!["danger_tool".to_string()]),
         };
         let decoded_update: mcp::UpdateMcpServerRequest =
             serde_json::from_str(&serde_json::to_string(&update_req)?)?;
@@ -938,6 +944,7 @@ mod tests {
             content: json!([{"type": "text", "text": "ok"}]),
             circuit_open: false,
             error: None,
+            latency_ms: 42,
         };
         let decoded_call: mcp::McpToolCallResponse =
             serde_json::from_str(&serde_json::to_string(&call_resp)?)?;

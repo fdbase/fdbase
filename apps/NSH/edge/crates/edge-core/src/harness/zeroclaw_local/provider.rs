@@ -107,6 +107,12 @@ impl EdgeHttpModelProvider {
         if let Some(max_tokens) = request.max_tokens {
             payload["max_tokens"] = serde_json::json!(max_tokens);
         }
+        if let Some(ref effort) = self.config.reasoning_effort {
+            let trimmed = effort.trim();
+            if !trimmed.is_empty() {
+                payload["reasoning_effort"] = serde_json::json!(trimmed);
+            }
+        }
 
         let mut req = self
             .http

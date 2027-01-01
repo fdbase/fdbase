@@ -65,12 +65,22 @@ test("creates and switches to a new space from TitleBar workspace popover", asyn
   await app.waitFor("text:space:研发空间");
 });
 
-test("opens quick capture dialog from user popover menu", async () => {
+test("opens quick capture dialog from user popover menu and preserves draft across cancel", async () => {
   const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
   await app.press("id:nav-user-menu");
   await app.waitFor("text:快速捕获");
   await app.press("id:open-quick-capture");
   await app.waitFor("text:随手记");
+
+  // Type draft, cancel without submitting -> draft preserved
+  await app.type("id:quick-capture-input", "未提交的草稿");
+  await app.press("id:quick-capture-cancel");
+  await app.waitFor("text:qcDraft:未提交的草稿");
+
+  // Reopen -> draft still present
+  await app.press("id:direct-open-qc");
+  await app.waitFor("id:quick-capture-clear");
+  expect(app.texts()).toContain("qcDraft:未提交的草稿");
 });
 
 test("commits input text cleanly through ToneInput", async () => {
@@ -250,4 +260,92 @@ test("apiClient serializes updateMemory pinned, exports Obsidian markdown, and f
 
   await app.press("id:test-api-methods");
   await app.waitFor("text:log:api:pinned=true|files=1|img=true");
+});
+
+test("ZC-08: 5-layer EscapeDismissStack consumes only one innermost layer per Escape", async () => {
+  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+  await app.press("id:test-escape-stack");
+  await app.waitFor("text:log:esc:popover>stream>zen|true,true,true");
+  expect(app.texts()).toContain("zen:off");
+});
+
+test("ZC-08: Sidebar attention dots are domain-isolated across Agent, Bots, and Settings", async () => {
+  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+  expect(app.texts()).toContain("dots:agent=none|bots=none|settings=none");
+
+  await app.press("id:test-domain-dots");
+  await app.waitFor("text:dots:agent=needs-you|bots=unread|settings=unread");
+  await app.waitFor("id:nav-dot-agent");
+  await app.waitFor("id:nav-dot-bots");
+  await app.waitFor("id:nav-dot-settings");
+});
+
+test("ZC-17/ZC-31: narrow-screen yielding is non-destructive, Zen mode has exit chrome, and active runs trigger Quit Guard", async () => {
+  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+  expect(app.texts()).toContain("sidebar:expanded|effective:expanded");
+
+  // <960px yields expanded -> rail without mutating persisted sidebarMode
+  await app.press("id:test-narrow-screen");
+  await app.waitFor("text:sidebar:expanded|effective:rail");
+
+  // Restoring wide screen automatically returns to expanded
+  await app.press("id:test-wide-screen");
+  await app.waitFor("text:sidebar:expanded|effective:expanded");
+
+  // Zen mode displays dedicated transparent titlebar with exit button
+  await app.press("id:test-enter-zen");
+  await app.waitFor("id:zen-titlebar");
+  await app.waitFor("id:zen-exit-btn");
+  await app.press("id:zen-exit-btn");
+  await app.waitFor("text:zen:off");
+
+  // Active run triggers Quit Guard
+  await app.press("id:test-active-run-quit");
+  await app.waitFor("text:quitGuard:active|runs:2");
+  await app.waitFor("id:quit-guard-keep-btn");
+  await app.press("id:quit-guard-keep-btn");
+});
+
+test("ZC-29: TitleBar renders connectionState reconnect micro-bar on failure and hides on recovery", async () => {
+  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+  expect(app.texts()).toContain("reconnect:hidden");
+
+  await app.press("id:test-reconnect-bar");
+  await app.waitFor("text:reconnect:shown");
+  await app.waitFor("id:connection-reconnect-bar");
+  await app.waitFor("id:connection-reconnect-btn");
+
+  await app.press("id:test-reconnect-recover");
+  await app.waitFor("text:reconnect:hidden");
+});
+
+test("ZC-27: cold-start pendingDeepLink queue respects generation and 15s TTL, and ServerOnboardingView syncs phase & async bootError", async () => {
+  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+  await app.press("id:test-cold-deeplink");
+  await app.waitFor("text:log:cold:true|true:workspace:tbl-cold-1|false:plugins|false");
+
+  // Booting phase rendered in ServerOnboardingView
+  await app.press("id:test-boot-phase-sync");
+  await app.waitFor("id:boot-phase-label");
+
+  // Async bootError synced reactively into onboarding-error via computed displayedError
+  const app2 = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+  await app2.press("id:test-async-boot-error");
+  await app2.waitFor("id:onboarding-error");
+  expect(app2.texts()).toContain("OIDC state mismatch");
+});
+
+test("ZC-32 & ZC-33: configEffectScope classifies settings and desktopNotifications enforces gating, dedupe, press navigation, tray cap, and progress", async () => {
+  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+  await app.press("id:test-config-scope");
+  await app.waitFor("text:log:scope:immediate|next_turn|reconnect_required|reconnect_required|true");
+
+  await app.press("id:test-desktop-notifs");
+  await app.waitFor(
+    'text:log:notif:false,true,false,true,false,true|sent=3|restored=1|tray=4|prog={"state":"indeterminate"}:{"value":0.6}',
+  );
+  await app.waitFor("text:route:agent");
+  await app.waitFor("text:highlight:req-1");
 });

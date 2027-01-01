@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -12,6 +13,7 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Eye,
   EyeOff,
@@ -36,8 +38,23 @@ import type {
   ImportLocalProvidersResponse,
   PresetBotTemplate,
   ProviderKind,
+  ProviderTestResponse,
   SetupInitResponse,
 } from '../api/types';
+import {
+  analyzeSmartPasteBaseUrl,
+  buildDesensitizedProviderDiagnostic,
+  detectApiKeyProtocolMismatch,
+  findProviderPreset,
+  PROVIDER_KIND_LABELS,
+  PROVIDER_MODEL_PLACEHOLDERS,
+  PROVIDER_PRESETS,
+  PROVIDER_PROTOCOLS,
+  PROVIDER_URL_PLACEHOLDERS,
+  resolveProviderEndpointPreview,
+  sanitizeApiKeyInput,
+  type SmartPasteAssist,
+} from '../hooks/providerPresets';
 import { ActionTooltip, Select } from '../primitives';
 import './auth-views.css';
 
@@ -58,12 +75,6 @@ type SetupBusyPhase =
   | 'loading_templates'
   | 'bootstrapping_bots';
 
-type SetupProviderProtocol =
-  | 'openai_compatible'
-  | 'openai'
-  | 'anthropic'
-  | 'ollama';
-
 interface SetupFieldErrors {
   site_name?: string;
   admin_email?: string;
@@ -82,33 +93,49 @@ interface LocalImportCandidate extends DetectedLocalProviderInput {
   urlPlaceholder: string;
 }
 
+interface ManualProviderResult {
+  ok: boolean;
+  message: string;
+  latencyMs: number;
+  ttftMs?: number | null;
+  providerId?: string;
+  testResult?: ProviderTestResponse;
+}
+
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const PROVIDER_DEFAULTS: Record<
-  SetupProviderProtocol,
-  { name: string; model: string; apiKind: ProviderKind }
+const PROTOCOL_DEFAULTS: Record<
+  ProviderKind,
+  { name: string; model: string; baseUrl: string }
 > = {
   openai_compatible: {
     name: 'OpenAI 兼容服务',
-    model: 'gpt-4o-mini',
-    apiKind: 'openai_compatible',
+    model: 'gpt-4.1',
+    baseUrl: 'https://api.openai.com/v1',
   },
-  openai: {
-    name: 'OpenAI',
-    model: 'gpt-4o-mini',
-    apiKind: 'openai_compatible',
+  openai_responses: {
+    name: 'OpenAI Responses',
+    model: 'gpt-5',
+    baseUrl: 'https://api.openai.com/v1',
   },
   anthropic: {
-    name: 'Anthropic',
+    name: 'Anthropic Claude',
     model: 'claude-sonnet-4-20250514',
-    apiKind: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+  },
+  gemini: {
+    name: 'Google Gemini',
+    model: 'gemini-2.5-pro',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
   },
   ollama: {
     name: 'Ollama 本地模型',
-    model: 'qwen2.5:7b',
-    apiKind: 'ollama',
+    model: 'qwen2.5:14b',
+    baseUrl: 'http://localhost:11434',
   },
 };
+
+const QUICK_SETUP_PRESETS = PROVIDER_PRESETS.slice(0, 8);
 
 const INITIAL_LOCAL_IMPORT_CANDIDATES: LocalImportCandidate[] = [
   {
@@ -205,7 +232,7 @@ const FALLBACK_PRESET_TEMPLATES: PresetBotTemplate[] = [
     slug: 'knowledge-curator',
     name: '知识库整理与审批守门员',
     description:
-      '定期扫描新增对话沉淀与待审变更，按空间规范归档并触发 HITL 确认。',
+      '定期扫描新增对话沉淀与待审变更，按空间规范归档并触发人工确认。',
     avatar_emoji: '🛡️',
     system_prompt: '你是知识库与审批值班助手，负责沉淀结构化结论并守好写入审批。',
     harness_engine: 'builtin',
@@ -228,6 +255,18 @@ const FALLBACK_PRESET_TEMPLATES: PresetBotTemplate[] = [
     },
   },
 ];
+
+async function copyDiagnosticText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 export function SetupView({
   versionLabel,
@@ -259,22 +298,26 @@ export function SetupView({
   const [importResult, setImportResult] =
     useState<ImportLocalProvidersResponse | null>(null);
 
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [providerName, setProviderName] = useState(
-    PROVIDER_DEFAULTS.openai_compatible.name,
+    PROTOCOL_DEFAULTS.openai_compatible.name,
   );
   const [providerProtocol, setProviderProtocol] =
-    useState<SetupProviderProtocol>('openai_compatible');
+    useState<ProviderKind>('openai_compatible');
   const [providerBaseUrl, setProviderBaseUrl] = useState('');
   const [providerDefaultModel, setProviderDefaultModel] = useState(
-    PROVIDER_DEFAULTS.openai_compatible.model,
+    PROTOCOL_DEFAULTS.openai_compatible.model,
   );
   const [providerApiKey, setProviderApiKey] = useState('');
-  const [manualResult, setManualResult] = useState<{
-    ok: boolean;
-    message: string;
-    latencyMs?: number;
-    providerId?: string;
-  } | null>(null);
+  const [smartPasteAssist, setSmartPasteAssist] =
+    useState<SmartPasteAssist | null>(null);
+  const [keySanitizeNotice, setKeySanitizeNotice] = useState<string | null>(
+    null,
+  );
+  const [diagnosticCopied, setDiagnosticCopied] = useState(false);
+  const [manualResult, setManualResult] = useState<ManualProviderResult | null>(
+    null,
+  );
 
   // Step 3: Preset Duty Bot Templates
   const [templates, setTemplates] = useState<PresetBotTemplate[]>([]);
@@ -314,6 +357,21 @@ export function SetupView({
       void loadTemplates();
     }
   }, [step, templates.length, templatesLoading, loadTemplates]);
+
+  const endpointPreview = useMemo(
+    () =>
+      resolveProviderEndpointPreview(
+        providerBaseUrl,
+        providerProtocol,
+        providerDefaultModel,
+      ),
+    [providerBaseUrl, providerDefaultModel, providerProtocol],
+  );
+
+  const keyMismatchWarning = useMemo(
+    () => detectApiKeyProtocolMismatch(providerApiKey, providerProtocol),
+    [providerApiKey, providerProtocol],
+  );
 
   const clearFieldError = (field: keyof SetupFieldErrors) => {
     if (fieldErrors[field]) {
@@ -444,9 +502,24 @@ export function SetupView({
     }
   };
 
-  const handleProtocolChange = (nextProtocol: SetupProviderProtocol) => {
-    const prevDefaults = PROVIDER_DEFAULTS[providerProtocol];
-    const nextDefaults = PROVIDER_DEFAULTS[nextProtocol];
+  const handleApplyPreset = (presetId: string) => {
+    const preset = findProviderPreset(presetId);
+    if (!preset) return;
+    setSelectedPresetId(preset.id);
+    setProviderName(preset.label);
+    setProviderProtocol(preset.kind);
+    setProviderBaseUrl(preset.baseUrl);
+    setProviderDefaultModel(preset.defaultModel);
+    setSmartPasteAssist(null);
+    setManualResult(null);
+    clearFieldError('provider_name');
+    clearFieldError('provider_base_url');
+    clearFieldError('provider_default_model');
+  };
+
+  const handleProtocolChange = (nextProtocol: ProviderKind) => {
+    const prevDefaults = PROTOCOL_DEFAULTS[providerProtocol];
+    const nextDefaults = PROTOCOL_DEFAULTS[nextProtocol];
     setProviderProtocol(nextProtocol);
     if (!providerName.trim() || providerName === prevDefaults.name) {
       setProviderName(nextDefaults.name);
@@ -457,13 +530,71 @@ export function SetupView({
     ) {
       setProviderDefaultModel(nextDefaults.model);
     }
+    if (!providerBaseUrl.trim() || providerBaseUrl === prevDefaults.baseUrl) {
+      setProviderBaseUrl(nextDefaults.baseUrl);
+    }
   };
 
-  const handleManualProviderSubmit = async (
-    event: FormEvent<HTMLFormElement>,
-  ) => {
-    event.preventDefault();
-    if (isComposingRef.current || manualBusy) return;
+  const handleBaseUrlChange = (rawValue: string) => {
+    const assist = analyzeSmartPasteBaseUrl(rawValue, providerProtocol);
+    if (assist.didStrip) {
+      setProviderBaseUrl(assist.cleanedBaseUrl);
+      setSmartPasteAssist(assist);
+    } else {
+      setProviderBaseUrl(rawValue);
+      setSmartPasteAssist((prev) =>
+        prev && rawValue === prev.originalUrl
+          ? { ...prev, restored: true }
+          : null,
+      );
+    }
+    clearFieldError('provider_base_url');
+  };
+
+  const handleRestoreOriginalUrl = () => {
+    if (!smartPasteAssist) return;
+    const rawOriginal = smartPasteAssist.originalUrl;
+    setProviderBaseUrl(
+      rawOriginal.endsWith('#') ? rawOriginal : `${rawOriginal}#`,
+    );
+    setSmartPasteAssist((prev) => (prev ? { ...prev, restored: true } : null));
+  };
+
+  const handleApiKeyChange = (rawValue: string) => {
+    const sanitized = sanitizeApiKeyInput(rawValue);
+    setProviderApiKey(sanitized.cleaned);
+    setKeySanitizeNotice(
+      sanitized.wasSanitized
+        ? `已本地清洗 ${sanitized.reasons.join('、')}（零外发）。`
+        : null,
+    );
+  };
+
+  const handleCopyFailedDiagnostic = async () => {
+    if (!manualResult || manualResult.ok) return;
+    const result: ProviderTestResponse = manualResult.testResult ?? {
+      ok: false,
+      latency_ms: manualResult.latencyMs,
+      message: manualResult.message,
+    };
+    const text = buildDesensitizedProviderDiagnostic(
+      {
+        name: providerName.trim() || PROTOCOL_DEFAULTS[providerProtocol].name,
+        kind: providerProtocol,
+        base_url: providerBaseUrl.trim(),
+        default_model: providerDefaultModel.trim(),
+      },
+      result,
+    );
+    const ok = await copyDiagnosticText(text);
+    if (ok) {
+      setDiagnosticCopied(true);
+      window.setTimeout(() => setDiagnosticCopied(false), 1800);
+    }
+  };
+
+  const runManualProviderTest = async () => {
+    if (manualBusy) return;
 
     const errors: SetupFieldErrors = {};
     if (!providerName.trim()) {
@@ -480,20 +611,22 @@ export function SetupView({
       return;
     }
 
+    const cleanedKey = sanitizeApiKeyInput(providerApiKey).cleaned;
+
     setFieldErrors({});
     setServerError(null);
     setNoticeMessage(null);
     setBusyPhase('testing_manual_provider');
+    let providerId = manualResult?.providerId;
     try {
-      let providerId = manualResult?.providerId;
       if (!providerId) {
         const created = await createProvider({
           name: providerName.trim(),
-          kind: PROVIDER_DEFAULTS[providerProtocol].apiKind,
+          kind: providerProtocol,
           base_url: providerBaseUrl.trim(),
           default_model: providerDefaultModel.trim(),
           models: [providerDefaultModel.trim()],
-          api_key: providerApiKey.trim() || null,
+          api_key: cleanedKey || null,
           is_default: true,
           enabled: true,
         });
@@ -505,20 +638,41 @@ export function SetupView({
         ok: testRes.ok,
         message: testRes.message,
         latencyMs: testRes.latency_ms,
+        ttftMs: testRes.ttft_ms,
         providerId,
+        testResult: testRes,
       });
       if (testRes.ok) {
+        const ttftPart =
+          typeof testRes.ttft_ms === 'number'
+            ? `TTFT ${testRes.ttft_ms}ms · `
+            : '';
         setNoticeMessage(
-          `模型服务连通测试通过（${testRes.latency_ms} ms），可进入下一步启用值班机器人。`,
+          `模型服务连通测试通过（${ttftPart}${testRes.latency_ms} ms），可进入下一步启用值班机器人。`,
         );
       } else {
         setServerError(testRes.message || '模型服务连通性验证未通过。');
       }
     } catch (err) {
-      setServerError(humanizeApiError(err));
+      const reason = humanizeApiError(err);
+      setManualResult({
+        ok: false,
+        message: reason,
+        latencyMs: 0,
+        providerId,
+      });
+      setServerError(reason);
     } finally {
       setBusyPhase('idle');
     }
+  };
+
+  const handleManualProviderSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+  ) => {
+    event.preventDefault();
+    if (isComposingRef.current || manualBusy) return;
+    await runManualProviderTest();
   };
 
   const toggleTemplateSelection = (templateId: string) => {
@@ -635,7 +789,7 @@ export function SetupView({
           })}
         </ol>
 
-        {serverError ? (
+        {serverError && !(step === 2 && providerMode === 'manual' && manualResult && !manualResult.ok) ? (
           <div
             className="auth-banner auth-banner-error"
             role="alert"
@@ -1073,6 +1227,82 @@ export function SetupView({
                 }}
                 noValidate
               >
+                {manualResult && !manualResult.ok ? (
+                  <div
+                    className="auth-provider-result"
+                    role="alert"
+                    aria-live="polite"
+                  >
+                    <div className="auth-provider-result-head">
+                      <AlertCircle
+                        size={15}
+                        strokeWidth={1.75}
+                        className="auth-banner-icon"
+                      />
+                      <span>{manualResult.message}</span>
+                    </div>
+                    <div className="auth-provider-result-actions">
+                      <button
+                        type="button"
+                        className="auth-secondary-btn"
+                        onClick={() => void handleCopyFailedDiagnostic()}
+                      >
+                        {diagnosticCopied ? (
+                          <>
+                            <Check size={13} strokeWidth={2} />
+                            <span>已复制诊断</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} strokeWidth={1.75} />
+                            <span>复制脱敏诊断</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="auth-secondary-btn"
+                        disabled={manualBusy}
+                        onClick={() => void runManualProviderTest()}
+                      >
+                        <RefreshCw size={13} strokeWidth={1.75} />
+                        <span>重试测试</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="auth-continue-btn"
+                        disabled={manualBusy}
+                        onClick={() => {
+                          setServerError(null);
+                          setStep(3);
+                        }}
+                      >
+                        跳过，稍后在设置调整
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div
+                  className="auth-preset-strip"
+                  role="group"
+                  aria-label="快速供应商预设"
+                >
+                  {QUICK_SETUP_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`auth-preset-chip${
+                        selectedPresetId === preset.id ? ' is-active' : ''
+                      }`}
+                      disabled={manualBusy}
+                      onClick={() => handleApplyPreset(preset.id)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="auth-field-row">
                   <div className="auth-field">
                     <label htmlFor="setup-provider-name" className="auth-label">
@@ -1111,15 +1341,13 @@ export function SetupView({
                       className="auth-select"
                       value={providerProtocol}
                       onChange={(val) =>
-                        handleProtocolChange(val as SetupProviderProtocol)
+                        handleProtocolChange(val as ProviderKind)
                       }
                       disabled={manualBusy}
-                      options={[
-                        { value: 'openai_compatible', label: 'OpenAI 兼容' },
-                        { value: 'openai', label: 'OpenAI' },
-                        { value: 'anthropic', label: 'Anthropic' },
-                        { value: 'ollama', label: 'Ollama 本地' },
-                      ]}
+                      options={PROVIDER_PROTOCOLS.map((proto) => ({
+                        value: proto.kind,
+                        label: proto.label,
+                      }))}
                     />
                   </div>
                 </div>
@@ -1136,14 +1364,61 @@ export function SetupView({
                     type="url"
                     className="auth-input"
                     value={providerBaseUrl}
-                    onChange={(e) => {
-                      setProviderBaseUrl(e.target.value);
-                      clearFieldError('provider_base_url');
-                    }}
-                    placeholder="输入模型服务接口 Base URL"
+                    onChange={(e) => handleBaseUrlChange(e.target.value)}
+                    placeholder={PROVIDER_URL_PLACEHOLDERS[providerProtocol]}
                     disabled={manualBusy}
                     aria-invalid={Boolean(fieldErrors.provider_base_url)}
                   />
+                  {endpointPreview.resolvedUrl ? (
+                    <div className="auth-url-preview" role="status">
+                      <span>实际请求地址：</span>
+                      <code className="selectable">
+                        {endpointPreview.resolvedUrl}
+                      </code>
+                    </div>
+                  ) : null}
+                  {smartPasteAssist && !smartPasteAssist.restored ? (
+                    <div className="auth-smart-assist" role="status">
+                      <span>
+                        已自动剥离尾路径{' '}
+                        <code>{smartPasteAssist.strippedSuffix}</code>
+                      </span>
+                      <div className="auth-smart-assist-actions">
+                        <button
+                          type="button"
+                          className="auth-secondary-btn"
+                          onClick={handleRestoreOriginalUrl}
+                        >
+                          还原原址
+                        </button>
+                        {smartPasteAssist.suggestedKind ? (
+                          <button
+                            type="button"
+                            className="auth-secondary-btn"
+                            onClick={() => {
+                              if (smartPasteAssist.suggestedKind) {
+                                handleProtocolChange(
+                                  smartPasteAssist.suggestedKind,
+                                );
+                                setSmartPasteAssist((prev) =>
+                                  prev
+                                    ? { ...prev, suggestedKind: null }
+                                    : null,
+                                );
+                              }
+                            }}
+                          >
+                            切换为{' '}
+                            {
+                              PROVIDER_KIND_LABELS[
+                                smartPasteAssist.suggestedKind
+                              ]
+                            }
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
                   {fieldErrors.provider_base_url ? (
                     <p className="auth-field-error">
                       {fieldErrors.provider_base_url}
@@ -1168,7 +1443,9 @@ export function SetupView({
                         setProviderDefaultModel(e.target.value);
                         clearFieldError('provider_default_model');
                       }}
-                      placeholder="gpt-4o-mini"
+                      placeholder={
+                        PROVIDER_MODEL_PLACEHOLDERS[providerProtocol]
+                      }
                       disabled={manualBusy}
                       aria-invalid={Boolean(fieldErrors.provider_default_model)}
                     />
@@ -1188,7 +1465,7 @@ export function SetupView({
                       type="password"
                       className="auth-input"
                       value={providerApiKey}
-                      onChange={(e) => setProviderApiKey(e.target.value)}
+                      onChange={(e) => handleApiKeyChange(e.target.value)}
                       placeholder={
                         providerProtocol === 'ollama' ? '本地可留空' : 'sk-...'
                       }
@@ -1197,6 +1474,28 @@ export function SetupView({
                     />
                   </div>
                 </div>
+
+                {keySanitizeNotice ? (
+                  <span className="auth-hint" role="status">
+                    {keySanitizeNotice}
+                  </span>
+                ) : null}
+
+                {keyMismatchWarning ? (
+                  <div className="auth-smart-assist is-warn" role="status">
+                    <span>{keyMismatchWarning.message}</span>
+                    <button
+                      type="button"
+                      className="auth-secondary-btn"
+                      onClick={() =>
+                        handleProtocolChange(keyMismatchWarning.suggestedKind)
+                      }
+                    >
+                      切换为{' '}
+                      {PROVIDER_KIND_LABELS[keyMismatchWarning.suggestedKind]}
+                    </button>
+                  </div>
+                ) : null}
 
                 <div className="setup-wizard-actions">
                   <button

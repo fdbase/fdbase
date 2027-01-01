@@ -190,6 +190,7 @@ define_str_enum! {
     /// Supported upstream LLM provider protocols.
     pub enum ProviderKind {
         OpenaiCompatible => "openai_compatible",
+        OpenaiResponses => "openai_responses",
         Anthropic => "anthropic",
         Ollama => "ollama",
         Gemini => "gemini",

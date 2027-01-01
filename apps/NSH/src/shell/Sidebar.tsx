@@ -3,20 +3,27 @@
  * - `expanded` (164px): icon + label rows + compact user row
  * - `rail` (60px): 40x40 monochrome icon rail with right-side shortcut tooltips
  * - `hidden` (0px): unmounted by `WorkbenchShell` for distraction-free canvas
+ * ZC-08 & ZC-17:
+ * - Reads `effectiveSidebarMode()` (non-destructive `<960px` rail yielding).
+ * - Domain-isolated attention dots (`agent` / `bots` / `settings`).
+ * - Zero hardcoded shortcut strings (all resolved via `getWorkbenchShortcutLabel`).
  */
 import { type JSX, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
+import { getWorkbenchShortcutLabel, type WorkbenchCommandId } from "../lib/shortcuts";
 import {
   activeRoute,
+  agentAttentionDot,
+  botsAttentionDot,
+  effectiveSidebarMode,
   extensionSlotContributions,
   handleExtensionSlotAction,
   navigate,
-  notificationDot,
   pendingApprovalsCount,
-  sidebarMode,
+  settingsAttentionDot,
 } from "../lib/store";
-import type { WorkbenchRoute } from "../lib/types";
+import type { NotificationDot, WorkbenchRoute } from "../lib/types";
 import { ExtensionSlotHost, MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
 import { UserAccountPopover } from "./UserAccountPopover";
 
@@ -24,18 +31,18 @@ interface NavItemSpec {
   route: WorkbenchRoute;
   labelKey: MessageKey;
   icon: ToneIconName;
-  shortcut: string;
+  commandId: WorkbenchCommandId;
 }
 
 const PRIMARY_ITEMS: NavItemSpec[] = [
-  { route: "agent", labelKey: "nav.agent", icon: "message-square", shortcut: "⌘1" },
-  { route: "home", labelKey: "nav.home", icon: "home", shortcut: "⌘2" },
-  { route: "workspace", labelKey: "nav.workspace", icon: "book-open", shortcut: "⌘3" },
-  { route: "memory", labelKey: "nav.memory", icon: "brain", shortcut: "⌘4" },
-  { route: "bots", labelKey: "nav.bots", icon: "users", shortcut: "⌘5" },
-  { route: "meetings", labelKey: "nav.meetings", icon: "mic", shortcut: "⌘6" },
-  { route: "approvals", labelKey: "nav.approvals", icon: "shield", shortcut: "⌘7" },
-  { route: "plugins", labelKey: "nav.plugins", icon: "blocks", shortcut: "⌘8" },
+  { route: "agent", labelKey: "nav.agent", icon: "message-square", commandId: "navAgent" },
+  { route: "home", labelKey: "nav.home", icon: "home", commandId: "navHomeSlot" },
+  { route: "workspace", labelKey: "nav.workspace", icon: "book-open", commandId: "navWorkspace" },
+  { route: "memory", labelKey: "nav.memory", icon: "brain", commandId: "navMemory" },
+  { route: "bots", labelKey: "nav.bots", icon: "users", commandId: "navBots" },
+  { route: "meetings", labelKey: "nav.meetings", icon: "mic", commandId: "navMeetings" },
+  { route: "approvals", labelKey: "nav.approvals", icon: "shield", commandId: "navApprovals" },
+  { route: "plugins", labelKey: "nav.plugins", icon: "blocks", commandId: "navPlugins" },
 ];
 
 function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): boolean {
@@ -50,8 +57,24 @@ function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): bo
   return current === itemRoute;
 }
 
+function getRouteDot(route: WorkbenchRoute): NotificationDot {
+  if (route === "agent") return agentAttentionDot();
+  if (route === "bots") return botsAttentionDot();
+  if (route === "approvals") return pendingApprovalsCount() > 0 ? "needs-you" : "none";
+  if (route === "settings") return settingsAttentionDot();
+  return "none";
+}
+
+function dotColorClass(dot: NotificationDot): string {
+  if (dot === "needs-you") return "bg-warning";
+  if (dot === "failed") return "bg-dot-failed";
+  return "bg-foreground";
+}
+
 export function Sidebar(): JSX.Element {
-  const isExpanded = () => sidebarMode() === "expanded";
+  const isExpanded = () => effectiveSidebarMode() === "expanded";
+  const settingsDot = () => getRouteDot("settings");
+  const settingsShortcut = () => getWorkbenchShortcutLabel("openSettings");
 
   return (
     <View
@@ -64,26 +87,19 @@ export function Sidebar(): JSX.Element {
         <Each of={PRIMARY_ITEMS} key={(item) => item.route}>
           {(item) => {
             const isSelected = () => isRouteSelected(item().route, activeRoute());
-            const showDot = () =>
-              (item().route === "approvals" && pendingApprovalsCount() > 0) ||
-              (item().route === "agent" &&
-                (pendingApprovalsCount() > 0 || notificationDot() !== "none"));
-            const dotClass = () =>
-              item().route === "approvals" || pendingApprovalsCount() > 0
-                ? "bg-warning"
-                : notificationDot() === "failed"
-                  ? "bg-dot-failed"
-                  : "bg-foreground";
+            const dot = () => getRouteDot(item().route);
+            const showDot = () => dot() !== "none";
+            const shortcut = () => getWorkbenchShortcutLabel(item().commandId);
 
             return (
               <Button
                 selected={isSelected()}
-                accessibilityLabel={`${t(item().labelKey)} (${item().shortcut})`}
+                accessibilityLabel={`${t(item().labelKey)} (${shortcut()})`}
                 tooltip={
                   isExpanded() ? undefined : (
                     <ToneTooltip
                       label={t(item().labelKey)}
-                      shortcut={item().shortcut}
+                      shortcut={shortcut()}
                       placement="right"
                       offset={8}
                     />
@@ -113,7 +129,8 @@ export function Sidebar(): JSX.Element {
                       />
                       <If when={showDot()}>
                         <View
-                          class={`absolute top-[5px] right-[5px] h-2 w-2 rounded-full ${dotClass()}`}
+                          testID={`nav-dot-${item().route}`}
+                          class={`absolute top-[5px] right-[5px] h-2 w-2 rounded-full ${dotColorClass(dot())}`}
                         />
                       </If>
                     </>
@@ -134,7 +151,10 @@ export function Sidebar(): JSX.Element {
                     </Text>
                   </View>
                   <If when={showDot()}>
-                    <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
+                    <View
+                      testID={`nav-dot-${item().route}`}
+                      class={`h-2 w-2 rounded-full shrink-0 ${dotColorClass(dot())}`}
+                    />
                   </If>
                 </If>
               </Button>
@@ -155,10 +175,15 @@ export function Sidebar(): JSX.Element {
       <View class={isExpanded() ? "gap-1" : "items-center gap-1.5"}>
         <Button
           selected={activeRoute() === "settings"}
-          accessibilityLabel={t("nav.settingsShortcut")}
+          accessibilityLabel={`${t("nav.settings")} (${settingsShortcut()})`}
           tooltip={
             isExpanded() ? undefined : (
-              <ToneTooltip label={t("nav.settings")} shortcut="⌘," placement="right" offset={8} />
+              <ToneTooltip
+                label={t("nav.settings")}
+                shortcut={settingsShortcut()}
+                placement="right"
+                offset={8}
+              />
             )
           }
           testID="nav-settings"
@@ -166,33 +191,58 @@ export function Sidebar(): JSX.Element {
           style={MOTION.press}
           class={
             isExpanded()
-              ? `w-full h-9 px-2.5 flex-row items-center gap-2.5 rounded-[10px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
+              ? `w-full h-9 px-2.5 flex-row items-center justify-between rounded-[10px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
                   activeRoute() === "settings"
                     ? "bg-tint-strong"
                     : "bg-transparent hover:bg-tint-field"
                 }`
-              : `h-10 w-10 items-center justify-center rounded-[10px] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+              : `relative h-10 w-10 items-center justify-center rounded-[10px] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
                   activeRoute() === "settings"
                     ? "bg-tint-strong"
                     : "bg-transparent hover:bg-tint-field"
                 }`
           }
         >
-          <ToneIcon
-            name="settings"
-            size={isExpanded() ? 16 : 17}
-            class={activeRoute() === "settings" ? "tint-foreground" : "tint-ink-secondary"}
-          />
-          <If when={isExpanded()}>
-            <Text
-              class={`text-sm truncate ${
-                activeRoute() === "settings"
-                  ? "font-medium text-foreground"
-                  : "text-ink-secondary"
-              }`}
-            >
-              {t("nav.settings")}
-            </Text>
+          <If
+            when={isExpanded()}
+            else={
+              <>
+                <ToneIcon
+                  name="settings"
+                  size={17}
+                  class={activeRoute() === "settings" ? "tint-foreground" : "tint-ink-secondary"}
+                />
+                <If when={settingsDot() !== "none"}>
+                  <View
+                    testID="nav-dot-settings"
+                    class={`absolute top-[5px] right-[5px] h-2 w-2 rounded-full ${dotColorClass(settingsDot())}`}
+                  />
+                </If>
+              </>
+            }
+          >
+            <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+              <ToneIcon
+                name="settings"
+                size={16}
+                class={activeRoute() === "settings" ? "tint-foreground" : "tint-ink-secondary"}
+              />
+              <Text
+                class={`text-sm truncate ${
+                  activeRoute() === "settings"
+                    ? "font-medium text-foreground"
+                    : "text-ink-secondary"
+                }`}
+              >
+                {t("nav.settings")}
+              </Text>
+            </View>
+            <If when={settingsDot() !== "none"}>
+              <View
+                testID="nav-dot-settings"
+                class={`h-2 w-2 rounded-full shrink-0 ${dotColorClass(settingsDot())}`}
+              />
+            </If>
           </If>
         </Button>
 

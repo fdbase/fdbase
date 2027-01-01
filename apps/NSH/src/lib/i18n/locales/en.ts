@@ -152,20 +152,56 @@ export const en: MessageCatalog = {
   "tray.stopRecording": "Stop Recording",
   "tray.audioSettings": "Audio Settings",
   "tray.settings": "Settings…",
+  "tray.pendingApprovalsHeader": "Pending Approvals ({count})",
+  "tray.approvalItem": "Approve: {title}",
   "deeplink.blocked": "Blocked invalid fdb:// link",
 
   /* ── Quit Guard ──────────────────────────────────────────────────── */
   "quit.recordingTitle": "Meeting Recording in Progress",
   "quit.recordingDesc": "Quitting will stop recording and save it to the offline queue.",
+  "quit.activeRunsTitle": "Active Agent Runs in Progress",
+  "quit.activeRunsDesc": "{count} agent run(s) are currently running. Quitting will interrupt them.",
+  "quit.recordingAndRunsTitle": "Recording & Active Runs in Progress",
+  "quit.recordingAndRunsDesc": "Meeting audio recording and {count} active agent run(s) are in progress. Quitting will stop both.",
   "quit.keepRecording": "Keep Recording",
+  "quit.keepWorking": "Keep Working",
   "quit.stopAndQuit": "Stop & Quit",
+
+  /* ── Connection Status (ZC-29) ───────────────────────────────────── */
+  "conn.reconnecting": "Connection lost, reconnecting…",
+  "conn.reconnectingAttempt": "Reconnecting (attempt {attempt})",
+  "conn.offline": "Offline",
+  "conn.retryNow": "Retry now",
+
+  /* ── Zen Mode Chrome (ZC-17) ─────────────────────────────────────── */
+  "zen.exit": "Exit Focus",
+  "zen.exitHint": "Exit focus mode ({shortcut})",
+
+  /* ── OS Notifications (ZC-33) ────────────────────────────────────── */
+  "osNotif.approvalTitle": "Approval Required",
+  "osNotif.approvalBody": "{tool} is waiting for your confirmation",
+  "osNotif.runDoneTitle": "Agent Run Completed",
+  "osNotif.runDoneBody": "{title}",
+  "osNotif.runFailedTitle": "Agent Run Failed",
+  "osNotif.runFailedBody": "{title}",
+
+  /* ── Config Effect Scope (ZC-32) ─────────────────────────────────── */
+  "configEffect.immediate.label": "Immediate",
+  "configEffect.immediate.desc": "Applies right away without restarting or starting a new turn.",
+  "configEffect.nextTurn.label": "Next Turn",
+  "configEffect.nextTurn.desc": "Takes effect on the next conversation turn or model request.",
+  "configEffect.reconnectRequired.label": "Reconnect Required",
+  "configEffect.reconnectRequired.desc": "Active local harnesses or sessions must reconnect to apply this change.",
 
   /* ── Command Palette ─────────────────────────────────────────────── */
   "cmd.a11y": "Command Palette",
-  "cmd.placeholder": "Search pages, tables, chats, or run a command…",
+  "cmd.placeholder": "Search pages, tables, chats, or type > commands / # spaces / @ servers…",
   "cmd.noResults": "No matching results",
+  "cmd.group.recent": "Recent",
   "cmd.group.nav": "Navigation",
   "cmd.group.actions": "Actions",
+  "cmd.group.spaces": "Switch Space",
+  "cmd.group.servers": "Switch Server",
   "cmd.group.appearance": "Appearance",
   "cmd.group.search": "Workspace Search",
   "cmd.nav.home": "Go to Home",
@@ -180,12 +216,20 @@ export const en: MessageCatalog = {
   "cmd.nav.approvals": "Open Approval Center (HITL)",
   "cmd.nav.plugins": "Open Plugin Marketplace",
   "cmd.nav.settings": "Open Settings",
-  "cmd.act.newItem": "New in Current View (⌘N)",
+  "cmd.act.newItem": "New in Current View",
   "cmd.act.newBot": "New AI Colleague",
-  "cmd.act.quickCapture": "Quick Capture (⌥Space)",
-  "cmd.act.sidebar": "Cycle Sidebar (⌘\\)",
-  "cmd.act.inspector": "Toggle Inspector (⌘J)",
-  "cmd.act.zen": "Toggle Focus Mode (⌘⇧Z)",
+  "cmd.act.quickCapture": "Quick Capture",
+  "cmd.act.sidebar": "Cycle Sidebar",
+  "cmd.act.inspector": "Toggle Inspector",
+  "cmd.act.zen": "Toggle Focus Mode",
+  "cmd.act.prevTab": "Previous Tab",
+  "cmd.act.nextTab": "Next Tab",
+  "cmd.act.globalSearch": "Global Workspace Search",
+  "cmd.act.findInPage": "Find in Page",
+  "cmd.act.selectModel": "Select Model",
+  "cmd.act.cycleEffort": "Cycle Reasoning Effort",
+  "cmd.act.switchPermission": "Switch Permission Mode",
+  "cmd.act.settingsSearch": "Search Settings",
   "cmd.act.themeLight": "Switch to Light Appearance",
   "cmd.act.themeDark": "Switch to Dark Appearance",
   "cmd.act.themeSystem": "Match System Appearance",
@@ -216,6 +260,8 @@ export const en: MessageCatalog = {
   "capture.savedMemory": "Saved to Memory",
   "capture.pasteClipboard": "Paste Clipboard",
   "capture.titlePlaceholder": "Title (optional)",
+  "capture.clearDraft": "Clear Draft",
+  "capture.draftPreserved": "Draft preserved",
 
   /* ── Server Onboarding ───────────────────────────────────────────── */
   "onboarding.title": "Connect Server",
@@ -238,6 +284,10 @@ export const en: MessageCatalog = {
   "onboarding.localFailedTitle": "Local server failed to start",
   "onboarding.retryLocal": "Retry Local Server",
   "onboarding.booting": "Starting local server…",
+  "onboarding.phase.stopped": "Phase: Preparing local database and server",
+  "onboarding.phase.starting": "Phase: Starting portable PG17 and local server…",
+  "onboarding.phase.running": "Phase: Local server ready, syncing workspace…",
+  "onboarding.phase.error": "Phase: Startup encountered an error",
 
   /* ── Home View ───────────────────────────────────────────────────── */
   "home.loadFailed": "Failed to load workspace",

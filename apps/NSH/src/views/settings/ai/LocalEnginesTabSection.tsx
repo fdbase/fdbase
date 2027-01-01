@@ -1,6 +1,6 @@
 /**
  * LocalEnginesTabSection — Built-in ZeroClaw, local CLI Agent harnesses, and
- * automatic multi-engine fallback routing in Tone UI grouped rows.
+ * FallbackChainSubpane (reorder + clear cooldown) in Tone UI grouped rows.
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { t } from "../../../lib/i18n";
@@ -18,13 +18,11 @@ import {
   ToneBadge,
   ToneButton,
   ToneDialog,
-  ToneIcon,
   ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
-  ToneSwitch,
 } from "../../../ui";
-import { reorderFallbackProfiles } from "./aiSettingsHelpers";
+import { FallbackChainSubpane } from "./FallbackChainSubpane";
 
 export interface LocalEnginesTabSectionProps {
   harnesses: () => HarnessAgentInfo[];
@@ -59,7 +57,6 @@ export function LocalEnginesTabSection(props: LocalEnginesTabSectionProps): JSX.
 
   const removeTarget = signal<MergedCliEngine | null>(null);
   const removing = signal(false);
-  const mutatingFallback = signal(false);
 
   const tierItems: ToneSegmentedItem<"L1" | "L2" | "L3">[] = [
     { value: "L1", label: "L1" },
@@ -113,9 +110,6 @@ export function LocalEnginesTabSection(props: LocalEnginesTabSectionProps): JSX.
 
     return result;
   };
-
-  const sortedFallbackProfiles = (): FallbackProfile[] =>
-    [...props.fallbackProfiles()].sort((a, b) => a.priority - b.priority);
 
   const openRegisterDialog = () => {
     customId.set("");
@@ -190,44 +184,6 @@ export function LocalEnginesTabSection(props: LocalEnginesTabSectionProps): JSX.
       });
     } finally {
       removing.set(false);
-    }
-  };
-
-  const handleMoveFallback = async (id: string, direction: "up" | "down") => {
-    if (mutatingFallback()) return;
-    mutatingFallback.set(true);
-    try {
-      const next = reorderFallbackProfiles(props.fallbackProfiles(), id, direction);
-      await nativeBridge.fallbackSetProfiles(next);
-      await props.onRefresh();
-    } catch (err) {
-      pushToast({
-        title: t("settings.ai.fallback.saveFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      mutatingFallback.set(false);
-    }
-  };
-
-  const handleToggleFallback = async (id: string, nextEnabled: boolean) => {
-    if (mutatingFallback()) return;
-    mutatingFallback.set(true);
-    try {
-      const next = sortedFallbackProfiles().map((fp) =>
-        fp.id === id ? { ...fp, enabled: nextEnabled } : fp,
-      );
-      await nativeBridge.fallbackSetProfiles(next);
-      await props.onRefresh();
-    } catch (err) {
-      pushToast({
-        title: t("settings.ai.fallback.saveFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      mutatingFallback.set(false);
     }
   };
 
@@ -351,128 +307,11 @@ export function LocalEnginesTabSection(props: LocalEnginesTabSectionProps): JSX.
         </View>
       </View>
 
-      {/* Section 3: Automatic Failover & Fallback Routing */}
-      <View class="gap-2">
-        <Text class="text-xs font-medium text-ink-tertiary px-1">
-          {t("settings.ai.fallback.section")}
-        </Text>
-
-        <View
-          style={G2}
-          class="rounded-[12px] bg-tint-group border border-border overflow-hidden"
-        >
-          <If when={sortedFallbackProfiles().length === 0}>
-            <View class="px-4 py-3">
-              <Text class="text-xs text-ink-secondary">
-                {t("settings.ai.fallback.empty")}
-              </Text>
-            </View>
-          </If>
-
-          <If when={sortedFallbackProfiles().length > 0}>
-            <Each of={sortedFallbackProfiles()} key={(fp) => fp.id}>
-              {(fp, idx) => {
-                const healthBadge = (): {
-                  label: string;
-                  tone: "success" | "warning" | "danger";
-                } => {
-                  const state = fp().healthState;
-                  if (state === "quota_cooldown") {
-                    return {
-                      label: t("settings.ai.fallback.cooldown", {
-                        secs: Math.max(0, Math.round(fp().cooldownRemainingSecs ?? 0)),
-                      }),
-                      tone: "warning",
-                    };
-                  }
-                  if (state === "auth_blocked") {
-                    return {
-                      label: t("settings.ai.fallback.authBlocked"),
-                      tone: "danger",
-                    };
-                  }
-                  return {
-                    label: t("settings.ai.fallback.healthy"),
-                    tone: "success",
-                  };
-                };
-
-                const metaLine = () =>
-                  [fp().engine || fp().provider, fp().model]
-                    .filter((part): part is string => Boolean(part && part.trim()))
-                    .join(" · ");
-
-                return (
-                  <View
-                    testID={`ai-fallback-row-${fp().id}`}
-                    class={`min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 ${idx() > 0 ? "border-t border-border" : ""}`}
-                  >
-                    <View class="flex-1 min-w-0 flex-row items-center gap-3">
-                      <Text class="text-xs font-mono font-medium text-ink-tertiary tabular-nums w-6">
-                        {`#${fp().priority}`}
-                      </Text>
-                      <View class="flex-1 min-w-0 gap-0.5">
-                        <View class="flex-row items-center flex-wrap gap-1.5">
-                          <Text class="text-sm font-medium text-foreground">
-                            {fp().name || fp().label || fp().id}
-                          </Text>
-                          <ToneBadge
-                            label={healthBadge().label}
-                            tone={healthBadge().tone}
-                          />
-                        </View>
-                        <If when={Boolean(metaLine())}>
-                          <Text class="text-xs font-mono text-ink-tertiary truncate">
-                            {metaLine()}
-                          </Text>
-                        </If>
-                      </View>
-                    </View>
-
-                    <View class="flex-row items-center gap-1 shrink-0">
-                      <ToneButton
-                        variant="ghost"
-                        size="icon"
-                        accessibilityLabel={t("settings.ai.fallback.moveUp")}
-                        disabled={idx() === 0 || mutatingFallback()}
-                        testID={`ai-fallback-up-${fp().id}`}
-                        onPress={() => void handleMoveFallback(fp().id, "up")}
-                      >
-                        <ToneIcon name="arrow-up" size={14} />
-                      </ToneButton>
-
-                      <ToneButton
-                        variant="ghost"
-                        size="icon"
-                        accessibilityLabel={t("settings.ai.fallback.moveDown")}
-                        disabled={
-                          idx() === sortedFallbackProfiles().length - 1 ||
-                          mutatingFallback()
-                        }
-                        testID={`ai-fallback-down-${fp().id}`}
-                        onPress={() => void handleMoveFallback(fp().id, "down")}
-                      >
-                        <ToneIcon name="arrow-down" size={14} />
-                      </ToneButton>
-
-                      <ToneSwitch
-                        size="sm"
-                        checked={fp().enabled !== false}
-                        disabled={mutatingFallback()}
-                        accessibilityLabel={fp().name || fp().label || fp().id}
-                        testID={`ai-fallback-toggle-${fp().id}`}
-                        onChange={(checked) =>
-                          void handleToggleFallback(fp().id, checked)
-                        }
-                      />
-                    </View>
-                  </View>
-                );
-              }}
-            </Each>
-          </If>
-        </View>
-      </View>
+      {/* Section 3: Automatic Failover & Fallback Routing (ZC-22) */}
+      <FallbackChainSubpane
+        profiles={props.fallbackProfiles}
+        onRefresh={props.onRefresh}
+      />
 
       {/* Register Custom CLI Engine Dialog */}
       <If when={registerOpen()}>

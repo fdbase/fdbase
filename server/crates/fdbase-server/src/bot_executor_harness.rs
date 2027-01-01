@@ -192,3 +192,112 @@ pub fn format_local_harness_status_notice(status: &LocalHarnessRoutingStatus) ->
         }
     }
 }
+
+/// Publishes SSE events for an offline local compute node (`LocalUnavailable`) and returns the notice.
+pub fn publish_local_harness_unavailable(
+    events: &fdbase_core::events::EventBus,
+    ctx: &fdbase_mod_bots::BotReplyContext,
+    status: &LocalHarnessRoutingStatus,
+) -> String {
+    let notice =
+        format_local_harness_status_notice(status).unwrap_or_else(|| status.status_message());
+    events.publish(fdbase_proto::dto::events::SystemEvent::BotReplyDelta {
+        org_id: ctx.org_id,
+        space_id: ctx.space_id,
+        thread_id: ctx.thread_id,
+        bot_id: ctx.bot.id,
+        bot_slug: ctx.bot.slug.clone(),
+        bot_name: ctx.bot.name.clone(),
+        delta: notice.clone(),
+        done: false,
+    });
+    events.publish(fdbase_proto::dto::events::SystemEvent::BotReplyDelta {
+        org_id: ctx.org_id,
+        space_id: ctx.space_id,
+        thread_id: ctx.thread_id,
+        bot_id: ctx.bot.id,
+        bot_slug: ctx.bot.slug.clone(),
+        bot_name: ctx.bot.name.clone(),
+        delta: String::new(),
+        done: true,
+    });
+    notice
+}
+
+/// Builds initial ZeroClaw `AgentMessage` history for a bot reply turn.
+#[must_use]
+pub fn build_zeroclaw_initial_messages(
+    system_prompt: String,
+    ctx: &fdbase_mod_bots::BotReplyContext,
+) -> Vec<fdbase_agent_zeroclaw::AgentMessage> {
+    let mut messages = Vec::with_capacity(ctx.recent_history.len() + 2);
+    messages.push(fdbase_agent_zeroclaw::AgentMessage::system(system_prompt));
+    for msg in &ctx.recent_history {
+        if msg.sender_type == "user" {
+            messages.push(fdbase_agent_zeroclaw::AgentMessage::user(
+                msg.content.clone(),
+            ));
+        } else {
+            messages.push(fdbase_agent_zeroclaw::AgentMessage::assistant(
+                msg.content.clone(),
+            ));
+        }
+    }
+    messages.push(fdbase_agent_zeroclaw::AgentMessage::user(
+        ctx.user_prompt.clone(),
+    ));
+    messages
+}
+
+/// Builds initial Gateway `GatewayChatMessage` history for a ReAct bot reply turn.
+#[must_use]
+pub fn build_react_initial_messages(
+    system_prompt: String,
+    ctx: &fdbase_mod_bots::BotReplyContext,
+) -> Vec<fdbase_core::gateway::GatewayChatMessage> {
+    let mut messages = Vec::with_capacity(ctx.recent_history.len() + 2);
+    messages.push(fdbase_core::gateway::GatewayChatMessage::text(
+        "system",
+        system_prompt,
+    ));
+    for msg in &ctx.recent_history {
+        let role = if msg.sender_type == "user" {
+            "user"
+        } else {
+            "assistant"
+        };
+        messages.push(fdbase_core::gateway::GatewayChatMessage::text(
+            role,
+            msg.content.clone(),
+        ));
+    }
+    messages.push(fdbase_core::gateway::GatewayChatMessage::text(
+        "user",
+        ctx.user_prompt.clone(),
+    ));
+    messages
+}
+
+/// Builds the system and user messages for a multi-bot summary turn.
+#[must_use]
+pub fn build_bot_summary_messages(
+    ctx: &fdbase_mod_bots::BotSummaryContext,
+) -> Vec<fdbase_core::gateway::GatewayChatMessage> {
+    let mut system_prompt = format!(
+        "You are @{} ({}), acting as the final summarizer for a multi-bot thread. Consolidate the responses concisely without inventing facts.",
+        ctx.summarizer.slug, ctx.summarizer.name
+    );
+    let custom = ctx.summarizer.system_prompt.trim();
+    if !custom.is_empty() {
+        system_prompt.push_str("\n\nAdditional instructions:\n");
+        system_prompt.push_str(custom);
+    }
+    let mut body = format!("User request:\n{}\n\nBot responses:\n", ctx.user_prompt);
+    for (bot, reply) in &ctx.bot_replies {
+        body.push_str(&format!("- @{} ({}): {}\n", bot.slug, bot.name, reply));
+    }
+    vec![
+        fdbase_core::gateway::GatewayChatMessage::text("system", system_prompt),
+        fdbase_core::gateway::GatewayChatMessage::text("user", body),
+    ]
+}

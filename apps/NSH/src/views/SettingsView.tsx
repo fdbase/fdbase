@@ -1,13 +1,15 @@
 /**
- * SettingsView — Codync / macOS-aligned Settings:
- * - Left 200px sidebar with single-line 32px items grouped under `通用` & `本机` (zero hints)
- * - Right canvas (`max-w-[720px]` / `max-w-[780px]` for AI / `max-w-[980px]` for Plugins) with conditionally mounted `<If>` sections
+ * SettingsView — ZC-30 Three-Layer Orthogonal Scope Architecture & ZC-27 Global Fuzzy Search (`⌘/`):
+ * - Layer 1: Current Instance (dynamic instance name): `ai` (Models & Providers) / `plugins` (Plugins, MCP & Skills) / `servers` (Servers & Proxy)
+ * - Layer 2: Local Edge (cross-instance `0600`): `harness` / `trust` / `compute` / `diagnostics`
+ * - Layer 3: App Preferences: `appearance` / `audio`
+ * - Global fuzzy search bar (`⌘/`) with instant jump and 2s target highlight
  */
-import { type JSX, linkedSignal, Scroll, Text, View } from "nsh";
+import { type JSX, linkedSignal, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { type MessageKey, t } from "../lib/i18n";
-import { activeRouteParams } from "../lib/store";
-import type { SettingsSection } from "../lib/types";
+import { type MessageKey, resolvedLocale, t } from "../lib/i18n";
+import { activeRouteParams, activeServer } from "../lib/store";
+import { G2, ToneIcon, ToneInput } from "../ui";
 import { AGENT_MOTION, animateAgentLayout } from "./agent/motionPresets";
 import { AiSettingsPane } from "./settings/AiSettingsPane";
 import {
@@ -16,40 +18,92 @@ import {
 } from "./settings/AppearanceAndDiagnosticsPane";
 import { AudioSettingsPane } from "./settings/AudioSettingsPane";
 import { ComputeSettingsPane } from "./settings/ComputeSettingsPane";
+import { HarnessSettingsPane } from "./settings/HarnessSettingsPane";
 import { PluginsSettingsPane } from "./settings/PluginsSettingsPane";
 import { ServersSettingsPane } from "./settings/ServersSettingsPane";
+import { st } from "./settings/settingsI18n";
+import {
+  type ExtendedSettingsSection,
+  searchSettingsIndex,
+  type SettingsSearchEntry,
+  triggerSettingHighlight,
+} from "./settings/settingsSearchIndex";
 import { TrustSettingsPane } from "./settings/TrustSettingsPane";
 
 interface SectionNavItem {
-  id: SettingsSection;
-  labelKey: MessageKey;
+  id: ExtendedSettingsSection;
+  labelKey?: MessageKey;
+  customLabel?: () => string;
 }
 
-const GENERAL_SECTIONS: SectionNavItem[] = [
-  { id: "appearance", labelKey: "settings.nav.appearance" },
+const INSTANCE_SECTIONS: SectionNavItem[] = [
   { id: "ai", labelKey: "settings.nav.ai" },
-  { id: "servers", labelKey: "settings.nav.servers" },
   { id: "plugins", labelKey: "settings.nav.plugins" },
+  { id: "servers", labelKey: "settings.nav.servers" },
 ];
 
-const LOCAL_SECTIONS: SectionNavItem[] = [
+const EDGE_SECTIONS: SectionNavItem[] = [
+  { id: "harness", customLabel: () => st("scope.nav.harness") },
   { id: "trust", labelKey: "settings.nav.trust" },
-  { id: "audio", labelKey: "settings.nav.audio" },
   { id: "compute", labelKey: "settings.nav.compute" },
   { id: "diagnostics", labelKey: "settings.nav.diagnostics" },
 ];
 
+const PREFS_SECTIONS: SectionNavItem[] = [
+  { id: "appearance", labelKey: "settings.nav.appearance" },
+  { id: "audio", labelKey: "settings.nav.audio" },
+];
+
+function resolveInitialSection(raw?: string): ExtendedSettingsSection {
+  if (!raw) return "appearance";
+  if (raw === "providers") return "ai";
+  if (
+    raw === "ai" ||
+    raw === "plugins" ||
+    raw === "servers" ||
+    raw === "harness" ||
+    raw === "trust" ||
+    raw === "compute" ||
+    raw === "diagnostics" ||
+    raw === "appearance" ||
+    raw === "audio"
+  ) {
+    return raw;
+  }
+  return "appearance";
+}
+
 export function SettingsView(): JSX.Element {
-  const activeSection = linkedSignal<SettingsSection>(
-    () => activeRouteParams().settingsSection ?? "appearance",
+  const activeSection = linkedSignal<ExtendedSettingsSection>(() =>
+    resolveInitialSection(activeRouteParams().settingsSection),
   );
+  const searchQuery = signal("");
+
+  const searchResults = () => searchSettingsIndex(searchQuery());
+
+  const instanceGroupHeader = (): string => {
+    const srvName = activeServer()?.name?.trim();
+    return srvName
+      ? `${st("scope.group.instance")} · ${srvName}`
+      : st("scope.group.instance");
+  };
+
+  const handleJumpToSearchEntry = (entry: SettingsSearchEntry) => {
+    animateAgentLayout(160);
+    activeSection.set(entry.section);
+    searchQuery.set("");
+    triggerSettingHighlight(entry.anchorId, 2000);
+  };
 
   const renderNavItem = (item: () => SectionNavItem) => {
     const selected = () => activeSection() === item().id;
+    const label = () =>
+      item().labelKey ? t(item().labelKey!) : (item().customLabel?.() ?? item().id);
+
     return (
       <Button
         selected={selected()}
-        accessibilityLabel={t(item().labelKey)}
+        accessibilityLabel={label()}
         testID={`settings-nav-${item().id}`}
         style={AGENT_MOTION.hover}
         onPress={() => {
@@ -59,9 +113,9 @@ export function SettingsView(): JSX.Element {
         class={`w-full h-8 px-2.5 rounded-[8px] flex-row items-center ${selected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
       >
         <Text
-          class={`text-sm ${selected() ? "font-medium text-foreground" : "text-foreground"}`}
+          class={`text-sm truncate ${selected() ? "font-medium text-foreground" : "text-foreground"}`}
         >
-          {t(item().labelKey)}
+          {label()}
         </Text>
       </Button>
     );
@@ -69,19 +123,103 @@ export function SettingsView(): JSX.Element {
 
   return (
     <View testID="settings-view" class="flex-1 bg-background flex-row min-w-0">
-      {/* 200px Codync Settings Sidebar */}
-      <View class="w-[200px] bg-sidebar border-r border-border flex-col shrink-0">
+      {/* 220px Three-Layer Orthogonal Scope Sidebar */}
+      <View class="w-[220px] bg-sidebar border-r border-border flex-col shrink-0">
+        {/* Global Fuzzy Search Bar (⌘/) */}
+        <View class="px-3 pt-3 pb-1 gap-1.5">
+          <ToneInput
+            value={searchQuery()}
+            placeholder={st("search.placeholder")}
+            testID="settings-global-search"
+            prefix={<ToneIcon name="search" size={13} class="tint-ink-tertiary" />}
+            suffix={
+              <If when={searchQuery().length > 0}>
+                <Button
+                  testID="settings-global-search-clear"
+                  accessibilityLabel={st("search.clear")}
+                  onPress={() => searchQuery.set("")}
+                  class="h-5 w-5 rounded-full items-center justify-center bg-transparent hover:bg-tint-strong"
+                >
+                  <ToneIcon name="x" size={12} class="tint-ink-secondary" />
+                </Button>
+              </If>
+            }
+            onChange={(val) => searchQuery.set(val)}
+            onSubmit={() => {
+              const first = searchResults()[0];
+              if (first) handleJumpToSearchEntry(first.entry);
+            }}
+          />
+
+          <If when={searchQuery().trim().length > 0}>
+            <View
+              style={G2}
+              testID="settings-search-results"
+              class="rounded-[10px] bg-panel border border-outline p-1 gap-0.5"
+            >
+              <If
+                when={searchResults().length > 0}
+                else={
+                  <View class="px-2.5 py-2">
+                    <Text class="text-xs text-ink-tertiary">{st("search.empty")}</Text>
+                  </View>
+                }
+              >
+                <Each of={searchResults()} key={(m) => m.entry.id}>
+                  {(match) => (
+                    <Button
+                      testID={`settings-search-hit-${match().entry.id}`}
+                      style={AGENT_MOTION.hover}
+                      onPress={() => handleJumpToSearchEntry(match().entry)}
+                      class="w-full px-2.5 py-1.5 rounded-[7px] flex-col items-start hover:bg-tint-field"
+                    >
+                      <Text class="text-xs font-medium text-foreground truncate">
+                        {resolvedLocale() === "en"
+                          ? match().entry.titleEn
+                          : match().entry.titleZh}
+                      </Text>
+                      <Text class="text-xs text-ink-tertiary">
+                        {match().entry.group === "instance"
+                          ? st("scope.group.instance")
+                          : match().entry.group === "edge"
+                            ? st("scope.group.edge")
+                            : st("scope.group.prefs")}
+                      </Text>
+                    </Button>
+                  )}
+                </Each>
+              </If>
+            </View>
+          </If>
+        </View>
+
         <Scroll class="flex-1" contentClass="p-3 gap-4">
-          <View class="gap-0.5">
-            <Text class="px-2.5 pb-1 text-xs text-ink-tertiary">{t("settings.group.general")}</Text>
-            <Each of={GENERAL_SECTIONS} key={(s) => s.id}>
+          {/* Layer 1: Current Instance */}
+          <View class="gap-0.5" testID="settings-group-instance">
+            <Text class="px-2.5 pb-1 text-xs text-ink-tertiary truncate">
+              {instanceGroupHeader()}
+            </Text>
+            <Each of={INSTANCE_SECTIONS} key={(s) => s.id}>
               {(item) => renderNavItem(item)}
             </Each>
           </View>
 
-          <View class="gap-0.5">
-            <Text class="px-2.5 pb-1 text-xs text-ink-tertiary">{t("settings.group.local")}</Text>
-            <Each of={LOCAL_SECTIONS} key={(s) => s.id}>
+          {/* Layer 2: Local Edge (cross-instance 0600) */}
+          <View class="gap-0.5" testID="settings-group-edge">
+            <Text class="px-2.5 pb-1 text-xs text-ink-tertiary">
+              {st("scope.group.edge")}
+            </Text>
+            <Each of={EDGE_SECTIONS} key={(s) => s.id}>
+              {(item) => renderNavItem(item)}
+            </Each>
+          </View>
+
+          {/* Layer 3: App Preferences */}
+          <View class="gap-0.5" testID="settings-group-prefs">
+            <Text class="px-2.5 pb-1 text-xs text-ink-tertiary">
+              {st("scope.group.prefs")}
+            </Text>
+            <Each of={PREFS_SECTIONS} key={(s) => s.id}>
               {(item) => renderNavItem(item)}
             </Each>
           </View>
@@ -95,21 +233,34 @@ export function SettingsView(): JSX.Element {
             activeSection() === "plugins"
               ? "max-w-[980px]"
               : activeSection() === "ai"
-                ? "max-w-[780px]"
-                : "max-w-[720px]"
+                ? "max-w-[820px]"
+                : "max-w-[740px]"
           }`}
         >
           <If when={activeSection() === "appearance"}>
             <AppearanceSettingsPane />
           </If>
           <If when={activeSection() === "ai"}>
-            <AiSettingsPane />
+            <AiSettingsPane
+              onOpenLocalHarness={() => {
+                animateAgentLayout(160);
+                activeSection.set("harness");
+              }}
+            />
           </If>
           <If when={activeSection() === "servers"}>
             <ServersSettingsPane />
           </If>
           <If when={activeSection() === "plugins"}>
-            <PluginsSettingsPane />
+            <PluginsSettingsPane
+              onOpenLocalHarness={() => {
+                animateAgentLayout(160);
+                activeSection.set("harness");
+              }}
+            />
+          </If>
+          <If when={activeSection() === "harness"}>
+            <HarnessSettingsPane />
           </If>
           <If when={activeSection() === "trust"}>
             <TrustSettingsPane />

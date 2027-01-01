@@ -40,7 +40,7 @@ export function ToneSlider(props: ToneSliderProps): JSX.Element {
         testID={props.testID ? `${props.testID}-dec` : undefined}
         style={MOTION.press}
         onPress={() => props.onChange(clampStep(props.value - step()))}
-        class={`h-6 w-6 rounded-[6px] items-center justify-center active:scale-[0.95] ${
+        class={`h-6 w-6 rounded-sm items-center justify-center active:scale-[0.95] ${
           canDec() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group opacity-40"
         }`}
       >
@@ -74,7 +74,7 @@ export function ToneSlider(props: ToneSliderProps): JSX.Element {
         testID={props.testID ? `${props.testID}-inc` : undefined}
         style={MOTION.press}
         onPress={() => props.onChange(clampStep(props.value + step()))}
-        class={`h-6 w-6 rounded-[6px] items-center justify-center active:scale-[0.95] ${
+        class={`h-6 w-6 rounded-sm items-center justify-center active:scale-[0.95] ${
           canInc() ? "bg-tint-field hover:bg-tint-strong" : "bg-tint-group opacity-40"
         }`}
       >

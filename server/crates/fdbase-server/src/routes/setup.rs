@@ -522,8 +522,12 @@ pub async fn import_local_providers(
             default_model: candidate.default_model.trim().to_string(),
             models: candidate.models,
             api_key: candidate.api_key,
+            clone_secret_from_provider_id: None,
             is_default: candidate.is_default,
             enabled: Some(true),
+            extra_headers: None,
+            model_configs: None,
+            sort_order: None,
         };
 
         match services

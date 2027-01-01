@@ -615,4 +615,120 @@ impl ChatRepo {
         }
         Ok(records)
     }
+
+    /// Returns the content of the earliest user message in a conversation, if any.
+    pub(crate) async fn get_first_user_message(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+    ) -> Result<Option<String>, AppError> {
+        let content: Option<String> = sqlx::query_scalar(
+            r"
+            SELECT content
+            FROM messages
+            WHERE conversation_id = $1
+              AND org_id = $2
+              AND role = 'user'
+            ORDER BY created_at ASC, id ASC
+            LIMIT 1
+            ",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed fetching first user message: {err}")))?;
+
+        Ok(content)
+    }
+
+    /// Updates only the title of a conversation scoped to `org_id`.
+    pub(crate) async fn update_conversation_title(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        title: &str,
+    ) -> Result<(), AppError> {
+        let result = sqlx::query(
+            r"
+            UPDATE conversations
+            SET title = $1,
+                updated_at = now()
+            WHERE id = $2 AND org_id = $3
+            ",
+        )
+        .bind(title)
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .execute(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed updating conversation title: {err}")))?;
+
+        if result.rows_affected() == 0 {
+            return Err(AppError::NotFound(format!(
+                "conversation '{conversation_id}' not found"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Fetches a single message in `(org_id, conversation_id)`.
+    pub(crate) async fn get_message_in_conversation(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        message_id: MessageId,
+    ) -> Result<MessageView, AppError> {
+        let row = sqlx::query(
+            r"
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE id = $1 AND conversation_id = $2 AND org_id = $3
+            ",
+        )
+        .bind(message_id.as_uuid())
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed loading message: {err}")))?;
+
+        match row {
+            Some(r) => row_to_message_view(&r),
+            None => Err(AppError::NotFound(format!(
+                "message '{message_id}' not found in conversation '{conversation_id}'"
+            ))),
+        }
+    }
+
+    /// Deletes all messages strictly after `(anchor_created_at, anchor_id)` (or including the
+    /// anchor message itself when `include_target` is `true`).
+    pub(crate) async fn truncate_messages_from(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        anchor_created_at: DateTime<Utc>,
+        anchor_id: MessageId,
+        include_target: bool,
+    ) -> Result<u64, AppError> {
+        let sql = if include_target {
+            "DELETE FROM messages WHERE conversation_id = $1 AND org_id = $2 AND (created_at, id) >= ($3, $4)"
+        } else {
+            "DELETE FROM messages WHERE conversation_id = $1 AND org_id = $2 AND (created_at, id) > ($3, $4)"
+        };
+        let res = sqlx::query(sql)
+            .bind(conversation_id.as_uuid())
+            .bind(org_id.as_uuid())
+            .bind(anchor_created_at)
+            .bind(anchor_id.as_uuid())
+            .execute(self.db.pool())
+            .await
+            .map_err(|err| AppError::Internal(format!("failed truncating messages: {err}")))?;
+        Ok(res.rows_affected())
+    }
 }

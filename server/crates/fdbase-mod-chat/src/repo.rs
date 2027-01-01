@@ -625,20 +625,23 @@ impl ChatRepo {
         ))
     }
 
-    /// Returns the content of the earliest user message in a conversation, if any.
-    pub(crate) async fn get_first_user_message(
+    /// Finds the most recent user message in `(org_id, conversation_id)`.
+    pub(crate) async fn find_last_user_message(
         &self,
         org_id: OrgId,
         conversation_id: ConversationId,
-    ) -> Result<Option<String>, AppError> {
-        let content: Option<String> = sqlx::query_scalar(
+    ) -> Result<Option<MessageView>, AppError> {
+        let row = sqlx::query(
             r"
-            SELECT content
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
             FROM messages
-            WHERE conversation_id = $1
-              AND org_id = $2
-              AND role = 'user'
-            ORDER BY created_at ASC, id ASC
+            WHERE conversation_id = $1 AND org_id = $2 AND role = 'user'
+            ORDER BY created_at DESC, id DESC
             LIMIT 1
             ",
         )
@@ -646,39 +649,62 @@ impl ChatRepo {
         .bind(org_id.as_uuid())
         .fetch_optional(self.db.pool())
         .await
-        .map_err(|err| AppError::Internal(format!("failed fetching first user message: {err}")))?;
+        .map_err(|err| AppError::Internal(format!("failed finding last user message: {err}")))?;
 
-        Ok(content)
+        row.as_ref().map(row_to_message_view).transpose()
     }
 
-    /// Updates only the title of a conversation scoped to `org_id`.
-    pub(crate) async fn update_conversation_title(
+    /// Recomputes `conversations.last_message_preview` and `last_message_at` from the latest
+    /// remaining message in the conversation.
+    pub(crate) async fn refresh_conversation_preview(
         &self,
         org_id: OrgId,
         conversation_id: ConversationId,
-        title: &str,
-    ) -> Result<(), AppError> {
-        let result = sqlx::query(
+    ) -> Result<Option<MessageView>, AppError> {
+        let row = sqlx::query(
             r"
-            UPDATE conversations
-            SET title = $1,
-                updated_at = now()
-            WHERE id = $2 AND org_id = $3
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE conversation_id = $1 AND org_id = $2
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
             ",
         )
-        .bind(title)
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed loading latest message: {err}")))?;
+
+        let latest = row.as_ref().map(row_to_message_view).transpose()?;
+        let (preview, last_at) = match latest.as_ref() {
+            Some(msg) => (make_preview(&msg.content), Some(msg.created_at)),
+            None => (String::new(), None),
+        };
+
+        sqlx::query(
+            r"
+            UPDATE conversations
+            SET last_message_preview = $1, last_message_at = $2, updated_at = now()
+            WHERE id = $3 AND org_id = $4
+            ",
+        )
+        .bind(&preview)
+        .bind(last_at)
         .bind(conversation_id.as_uuid())
         .bind(org_id.as_uuid())
         .execute(self.db.pool())
         .await
-        .map_err(|err| AppError::Internal(format!("failed updating conversation title: {err}")))?;
+        .map_err(|err| {
+            AppError::Internal(format!("failed refreshing conversation preview: {err}"))
+        })?;
 
-        if result.rows_affected() == 0 {
-            return Err(AppError::NotFound(format!(
-                "conversation '{conversation_id}' not found"
-            )));
-        }
-        Ok(())
+        Ok(latest)
     }
 }
 

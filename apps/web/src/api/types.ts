@@ -28,6 +28,7 @@ export type UserStatus = 'active' | 'disabled';
 export type SecretScopeType = 'org' | 'space' | 'provider';
 export type ProviderKind =
   | 'openai_compatible'
+  | 'openai_responses'
   | 'anthropic'
   | 'ollama'
   | 'gemini';
@@ -220,6 +221,7 @@ export interface CreateProviderRequest {
 
 export interface UpdateProviderRequest {
   name?: string | null;
+  kind?: ProviderKind | null;
   base_url?: string | null;
   default_model?: string | null;
   models?: string[] | null;
@@ -231,7 +233,26 @@ export interface UpdateProviderRequest {
 export interface ProviderTestResponse {
   ok: boolean;
   latency_ms: number;
+  ttft_ms?: number | null;
   message: string;
+  upstream_request_id?: string | null;
+  tested_model?: string | null;
+  error_code?: string | null;
+  http_status?: number | null;
+  resolved_url?: string | null;
+  remediation?: string | null;
+}
+
+export interface FetchProviderModelsRequest {
+  kind: ProviderKind;
+  base_url: string;
+  api_key?: string | null;
+  provider_id?: ProviderId | null;
+}
+
+export interface FetchProviderModelsResponse {
+  models: string[];
+  resolved_url?: string | null;
 }
 
 export interface GatewayModelCapabilities {

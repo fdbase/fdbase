@@ -1,19 +1,20 @@
 /**
  * ServerOnboardingView — Handles non-ready boot states and the 60-second QuickStart Wizard (P2-1):
- * - `booting`: local server startup indicator
+ * - `booting`: local server startup indicator with live `localServerStatus().phase` (ZC-27)
  * - `local_failed`: real error surface + Retry Local Server + switch to remote
  * - `onboarding`:
  *   - Mode 1 (`remote`): remote server sign-in (OIDC PKCE, Pair Code, API Token, Email/Password)
- *     with strict server-list update BEFORE `activeServerId` switch and non-empty credential guard.
+ *     with strict server-list update BEFORE `activeServerId` switch, non-empty credential guard,
+ *     and reactive `bootError` sync (ZC-27).
  *   - Mode 2 (`quickstart`): 3-step 60-second onboarding wizard:
  *     Step 1: One-click local AI tool probe (Ollama / Claude Code / Codex / ZCode) with strictly
  *             redacted provider summaries (NEVER plaintext API keys) + AES-256-GCM Vault import.
  *     Step 2: Create first workspace Space with quick preset names.
  *     Step 3: One-click enable 2 practical duty Bot templates (Daily Workspace Brief + KB & Todo Patrol).
  */
-import { effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { apiClient } from "../lib/api";
-import { resolvedLocale, t } from "../lib/i18n";
+import { type MessageKey, resolvedLocale, t } from "../lib/i18n";
 import { nativeBridge } from "../lib/native";
 import {
   activeServer,
@@ -25,6 +26,7 @@ import {
   createSpace,
   hydrateBootstrapData,
   hydrateServersAndBootstrap,
+  localServerStatus,
   pendingPairLink,
   pushToast,
   servers,
@@ -33,6 +35,7 @@ import {
 import type {
   CreateBotRequest,
   LocalAiToolKind,
+  LocalServerStatus,
   RedactedProviderCandidate,
   ServerProbeResult,
 } from "../lib/types";
@@ -45,6 +48,13 @@ import {
   type ToneSegmentedItem,
   ToneSwitch,
 } from "../ui";
+
+const PHASE_LABEL_KEYS: Record<LocalServerStatus["phase"], MessageKey> = {
+  stopped: "onboarding.phase.stopped",
+  starting: "onboarding.phase.starting",
+  running: "onboarding.phase.running",
+  error: "onboarding.phase.error",
+};
 
 export type OnboardingMode = "remote" | "quickstart";
 export type QuickStartStep = 1 | 2 | 3;
@@ -604,10 +614,10 @@ export interface ServerOnboardingViewProps {
   onQuickStartComplete?: () => void;
 }
 
-export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Element {
+export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Element {
   const isEn = () => resolvedLocale() === "en";
   const initialSrv = activeServer();
-  const mode = signal<OnboardingMode>(props.initialMode ?? "remote");
+  const mode = signal<OnboardingMode>(props?.initialMode ?? "remote");
   const origin = signal(initialSrv && !initialSrv.isLocal ? initialSrv.origin : "");
   const pairCode = signal("");
   const apiToken = signal("");
@@ -618,7 +628,9 @@ export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Elem
   const oidcBusySlug = signal<string | null>(null);
   const oidcPending = signal(false);
   const probed = signal<ServerProbeResult | null>(null);
-  const errorMsg = signal<string | null>(bootError());
+  const errorMsg = signal<string | null>(null);
+  // ZC-27: Reactively derive displayed error from local form validation or async `bootError` without writing signals inside an effect.
+  const displayedError = computed<string | null>(() => errorMsg() ?? bootError());
 
   // Apply incoming `fdb://pair` deep-link parameters automatically
   effect(() => {
@@ -675,6 +687,7 @@ export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Elem
     if (!targetOrigin) return;
     probing.set(true);
     errorMsg.set(null);
+    bootError.set(null);
     try {
       const res = await nativeBridge.serversProbe(targetOrigin);
       probed.set(res);
@@ -693,6 +706,7 @@ export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Elem
     if (!targetOrigin) return;
     oidcBusySlug.set(providerSlug);
     errorMsg.set(null);
+    bootError.set(null);
     try {
       const saved = await upsertAndSelectRemoteServer(targetOrigin);
       const started = await nativeBridge.oidcStart(saved.id, providerSlug);
@@ -717,6 +731,7 @@ export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Elem
 
     busy.set(true);
     errorMsg.set(null);
+    bootError.set(null);
     try {
       const probe = await nativeBridge.serversProbe(targetOrigin);
       probed.set(probe);
@@ -769,11 +784,16 @@ export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Elem
     }
   };
 
+  const phaseLabel = () => t(PHASE_LABEL_KEYS[localServerStatus().phase] ?? "onboarding.phase.starting");
+
   return (
     <View testID="server-onboarding-view" class="flex-1 bg-background items-center justify-center p-8">
       <If when={bootState() === "booting"}>
-        <View testID="boot-loading-state" class="w-[380px] max-w-full gap-3 items-center">
+        <View testID="boot-loading-state" class="w-[380px] max-w-full gap-2 items-center">
           <Text class="text-base font-medium text-foreground">{t("onboarding.booting")}</Text>
+          <Text testID="boot-phase-label" class="text-xs text-ink-secondary">
+            {phaseLabel()}
+          </Text>
         </View>
       </If>
 
@@ -824,7 +844,7 @@ export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Elem
           </View>
 
           <If when={mode() === "quickstart"}>
-            <QuickStartOnboardingWizard onComplete={props.onQuickStartComplete} />
+            <QuickStartOnboardingWizard onComplete={props?.onQuickStartComplete} />
           </If>
 
           <If when={mode() === "remote"}>
@@ -901,9 +921,9 @@ export function ServerOnboardingView(props: ServerOnboardingViewProps): JSX.Elem
                   onChange={(v) => password.set(v)}
                 />
               </View>
-              <If when={Boolean(errorMsg())}>
+              <If when={Boolean(displayedError())}>
                 <Text testID="onboarding-error" class="text-xs text-destructive">
-                  {errorMsg()}
+                  {displayedError()}
                 </Text>
               </If>
               <View class="flex-row items-center justify-between pt-1">

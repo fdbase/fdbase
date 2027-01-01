@@ -30,14 +30,16 @@ use fdbase_mod_chat::{
     parse_workspace_ref_uri, truncate_utf8,
 };
 use fdbase_proto::dto::chat::{
-    ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
-    SendMessageRequest, UpdateConversationRequest,
+    ChatStreamEvent, ConversationSummary, CreateConversationRequest, EditMessageStreamRequest,
+    MessageView, RegenerateMessageRequest as ProtoRegenerateMessageRequest, SendMessageRequest,
+    TruncateMessagesRequest, TruncateMessagesResponse, UpdateConversationRequest,
 };
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::CORE_PLUGIN_CHAT;
 use fdbase_proto::dto::tables::QueryRecordsRequest;
 use fdbase_proto::{
-    AppError, ConversationId, DocumentId, ErrorBody, Principal, SpaceId, SpaceRole, TableId,
+    AppError, ConversationId, DocumentId, ErrorBody, MessageId, MessageRole, Principal, SpaceId,
+    SpaceRole, TableId,
 };
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
@@ -831,4 +833,300 @@ mod tests {
         assert_eq!(parsed.workspace_refs.len(), 1);
         Ok(())
     }
+}
+
+/// Truncates conversation history starting from `message_id`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/conversations/{id}/messages/{message_id}/truncate",
+    tag = "Chat",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = ConversationId, Path, description = "Conversation ID"),
+        ("message_id" = MessageId, Path, description = "Anchor message ID")
+    ),
+    request_body = TruncateMessagesRequest,
+    responses(
+        (status = 200, description = "History truncated", body = TruncateMessagesResponse),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Conversation or message not found", body = ErrorBody)
+    )
+)]
+pub async fn truncate_messages(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((id, message_id)): Path<(ConversationId, MessageId)>,
+    Json(req): Json<TruncateMessagesRequest>,
+) -> ApiResult<Json<TruncateMessagesResponse>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
+        .await?;
+    let conv = services.chat.get_conversation(&principal, id).await?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
+        .await?;
+
+    let _ = state.cancel_stream(id).await;
+    let res = services
+        .chat
+        .truncate_history(&principal, id, message_id, req.include_target)
+        .await?;
+    Ok(Json(res))
+}
+
+/// Edits a user message, truncates it and all subsequent messages, and streams a new reply.
+#[utoipa::path(
+    post,
+    path = "/api/v1/conversations/{id}/messages/{message_id}/edit",
+    tag = "Chat",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = ConversationId, Path, description = "Conversation ID"),
+        ("message_id" = MessageId, Path, description = "User message ID to edit and resend")
+    ),
+    request_body = EditMessageStreamRequest,
+    responses(
+        (status = 200, description = "SSE stream of ChatStreamEvent payloads", content_type = "text/event-stream"),
+        (status = 400, description = "Invalid edit request", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Conversation or message not found", body = ErrorBody)
+    )
+)]
+pub async fn edit_and_resend_stream(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((id, message_id)): Path<(ConversationId, MessageId)>,
+    Json(req): Json<EditMessageStreamRequest>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    if req.content.trim().is_empty() {
+        return Err(AppError::BadRequest("message content must not be empty".into()).into());
+    }
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
+        .await?;
+    let conv = services.chat.get_conversation(&principal, id).await?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
+        .await?;
+
+    let target = services
+        .chat
+        .get_message(&principal, id, message_id)
+        .await?;
+    if target.role != MessageRole::User {
+        return Err(
+            AppError::BadRequest("only user messages can be edited and resent".into()).into(),
+        );
+    }
+
+    let _ = state.cancel_stream(id).await;
+    let _ = services
+        .chat
+        .truncate_history(&principal, id, message_id, true)
+        .await?;
+
+    let citations = if req.referenced_doc_ids.is_empty() {
+        Vec::new()
+    } else {
+        services
+            .kb
+            .resolve_citations_with_context(&principal, conv.space_id, &req.referenced_doc_ids)
+            .await?
+            .into_iter()
+            .map(|r| ChatCitationContext {
+                citation: r.citation,
+                prompt_content: r.prompt_content,
+            })
+            .collect()
+    };
+
+    let send_req = SendMessageRequest {
+        content: req.content,
+        reply_to_id: target.reply_to_id,
+        provider_id: req.provider_id,
+        model_override: req.model_override,
+        reasoning_effort: req.reasoning_effort,
+        referenced_doc_ids: req.referenced_doc_ids,
+    };
+
+    let (stream_id, cancel) = state.register_stream(id).await;
+    let (tx, rx) = mpsc::channel::<ChatStreamEvent>(STREAM_CHANNEL_CAPACITY);
+    let task_state = state.clone();
+    let task_services = Arc::clone(services);
+    let task_cancel = cancel.clone();
+    state.tracker.spawn(async move {
+        let bridge = Arc::clone(&task_services.chat_bridge);
+        let result = task_services.chat.send_message_stream_with_citations_and_tools(
+            &principal, id, send_req, citations, task_cancel,
+            bridge.clone(), bridge.clone(), bridge.clone(), Some(bridge), tx.clone(),
+        ).await;
+        if let Err(err) = result {
+            tracing::debug!(conversation_id = %id, error = %err, "chat edit-resend stream ended with error");
+        }
+        task_state.clear_stream(id, stream_id).await;
+    });
+
+    Ok(build_chat_sse(rx, cancel))
+}
+
+/// Regenerates the assistant reply for the latest user message without duplicating it.
+#[utoipa::path(
+    post,
+    path = "/api/v1/conversations/{id}/regenerate",
+    tag = "Chat",
+    security(("bearer_auth" = [])),
+    params(("id" = ConversationId, Path, description = "Conversation ID")),
+    request_body = ProtoRegenerateMessageRequest,
+    responses(
+        (status = 200, description = "SSE stream of ChatStreamEvent payloads", content_type = "text/event-stream"),
+        (status = 400, description = "No user message to regenerate from", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Conversation not found", body = ErrorBody)
+    )
+)]
+pub async fn regenerate_last_message(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<ConversationId>,
+    Json(req): Json<ProtoRegenerateMessageRequest>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
+        .await?;
+    let conv = services.chat.get_conversation(&principal, id).await?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
+        .await?;
+
+    if services
+        .chat
+        .latest_user_message(&principal, id)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::BadRequest(
+            "conversation has no user message to regenerate from".into(),
+        )
+        .into());
+    }
+
+    let (stream_id, cancel) = state.register_stream(id).await;
+    let (tx, rx) = mpsc::channel::<ChatStreamEvent>(STREAM_CHANNEL_CAPACITY);
+    let task_state = state.clone();
+    let task_services = Arc::clone(services);
+    let task_cancel = cancel.clone();
+    state.tracker.spawn(async move {
+        let bridge = Arc::clone(&task_services.chat_bridge);
+        let result = task_services.chat.regenerate_last_message_stream(
+            &principal, id, req.provider_id, req.model_override.as_deref(),
+            req.reasoning_effort.as_deref(), task_cancel,
+            bridge.clone(), bridge.clone(), bridge.clone(), Some(bridge), tx.clone(),
+        ).await;
+        if let Err(err) = result {
+            tracing::debug!(conversation_id = %id, error = %err, "chat regenerate stream ended with error");
+        }
+        task_state.clear_stream(id, stream_id).await;
+    });
+
+    Ok(build_chat_sse(rx, cancel))
+}
+
+fn build_chat_sse(
+    rx: mpsc::Receiver<ChatStreamEvent>,
+    cancel: CancellationToken,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let guard = StreamCancelGuard { cancel };
+    let sse_stream = stream::unfold((rx, guard), |(mut rx, guard)| async move {
+        let event = rx.recv().await?;
+        let payload = serde_json::to_string(&event).unwrap_or_else(|_| {
+            r#"{"type":"error","code":"internal_error","message":"failed to encode stream event"}"#
+                .to_string()
+        });
+        let sse_event = Event::default().event("chat").data(payload);
+        Some((Ok::<Event, Infallible>(sse_event), (rx, guard)))
+    });
+    Sse::new(sse_stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    )
+}
+
+/// Mounts all chat conversation, message streaming, edit/regenerate, truncate, search, and
+/// compaction routes.
+pub fn router() -> axum::Router<AppState> {
+    use axum::routing::{get, post};
+
+    axum::Router::new()
+        .route(
+            "/api/v1/conversations",
+            get(list_conversations).post(create_conversation),
+        )
+        .route(
+            "/api/v1/conversations/{id}",
+            get(get_conversation)
+                .patch(update_conversation)
+                .delete(delete_conversation),
+        )
+        .route("/api/v1/conversations/{id}/messages", get(list_messages))
+        .route(
+            "/api/v1/conversations/{id}/messages/stream",
+            post(stream_message),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/edit",
+            post(edit_message_and_resend),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/regenerate",
+            post(regenerate_message),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/truncate",
+            post(truncate_messages),
+        )
+        .route(
+            "/api/v1/conversations/{id}/regenerate",
+            post(regenerate_last_message),
+        )
+        .route(
+            "/api/v1/conversations/{id}/auto-title",
+            post(auto_title_conversation),
+        )
+        .route(
+            "/api/v1/conversations/{id}/compactions",
+            get(list_compactions),
+        )
+        .route("/api/v1/conversations/{id}/stop", post(stop_stream))
+        .route("/api/v1/chat/search", get(search_messages))
 }

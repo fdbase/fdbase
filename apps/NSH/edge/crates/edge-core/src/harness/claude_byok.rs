@@ -38,6 +38,7 @@ pub fn build_claude_byok_env(
         extra_env,
         &["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"],
     );
+    crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut env);
     let has_api_key = env
         .get("ANTHROPIC_API_KEY")
         .is_some_and(|v| !v.trim().is_empty());

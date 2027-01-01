@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod bot_executor;
 mod bot_executor_harness;
+pub mod bot_mcp;
 pub mod bot_tools;
 mod bot_tools_node;
 pub mod bot_trigger_scheduler;
@@ -259,12 +260,20 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::gateway::list_providers).post(routes::gateway::create_provider),
         )
         .route(
+            "/api/v1/providers/fetch-models",
+            post(routes::gateway::fetch_draft_models),
+        )
+        .route(
             "/api/v1/providers/{id}",
             patch(routes::gateway::update_provider).delete(routes::gateway::delete_provider),
         )
         .route(
             "/api/v1/providers/{id}/test",
             post(routes::gateway::test_provider),
+        )
+        .route(
+            "/api/v1/providers/{id}/models/fetch",
+            post(routes::gateway::fetch_provider_models),
         )
         .route("/api/v1/usage", get(routes::gateway::usage_summary))
         // HITL approvals
@@ -291,45 +300,7 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::plugins::list_plugins).patch(routes::plugins::update_plugin_state),
         )
         // Chat & streaming
-        .route(
-            "/api/v1/conversations",
-            get(routes::chat::list_conversations).post(routes::chat::create_conversation),
-        )
-        .route(
-            "/api/v1/conversations/{id}",
-            get(routes::chat::get_conversation)
-                .patch(routes::chat::update_conversation)
-                .delete(routes::chat::delete_conversation),
-        )
-        .route(
-            "/api/v1/conversations/{id}/messages",
-            get(routes::chat::list_messages),
-        )
-        .route(
-            "/api/v1/conversations/{id}/messages/stream",
-            post(routes::chat::stream_message),
-        )
-        .route(
-            "/api/v1/conversations/{id}/messages/{message_id}/edit",
-            post(routes::chat::edit_message_and_resend),
-        )
-        .route(
-            "/api/v1/conversations/{id}/messages/{message_id}/regenerate",
-            post(routes::chat::regenerate_message),
-        )
-        .route(
-            "/api/v1/conversations/{id}/auto-title",
-            post(routes::chat::auto_title_conversation),
-        )
-        .route(
-            "/api/v1/conversations/{id}/compactions",
-            get(routes::chat::list_compactions),
-        )
-        .route(
-            "/api/v1/conversations/{id}/stop",
-            post(routes::chat::stop_stream),
-        )
-        .route("/api/v1/chat/search", get(routes::chat::search_messages))
+        .merge(routes::chat::router())
         // Knowledge base & files
         .route(
             "/api/v1/kb/folders",
@@ -759,12 +730,24 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::mcp::list_mcp_servers).post(routes::mcp::create_mcp_server),
         )
         .route(
+            "/api/v1/mcp/servers/import/preview",
+            post(routes::mcp::preview_import_mcp_servers),
+        )
+        .route(
+            "/api/v1/mcp/servers/import",
+            post(routes::mcp::import_mcp_servers),
+        )
+        .route(
             "/api/v1/mcp/servers/{id}",
             patch(routes::mcp::update_mcp_server).delete(routes::mcp::delete_mcp_server),
         )
         .route(
             "/api/v1/mcp/servers/{id}/sync",
             post(routes::mcp::sync_mcp_server),
+        )
+        .route(
+            "/api/v1/mcp/servers/{id}/reset-circuit",
+            post(routes::mcp::reset_mcp_server_circuit),
         )
         .route(
             "/api/v1/mcp/servers/{id}/invoke",

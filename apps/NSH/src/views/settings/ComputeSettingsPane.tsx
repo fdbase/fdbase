@@ -4,10 +4,11 @@
 import { type JSX, signal, Text, View } from "nsh";
 import { type MessageKey, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
-import { activeServerId, pushToast } from "../../lib/store";
+import { activeServer, activeServerId, pushToast } from "../../lib/store";
 import type { ComputeNodeStatus, SshNodeInfo } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneEmpty, ToneInput, ToneSwitch } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { st } from "./settingsI18n";
 
 const ALL_CAPABILITIES: { id: string; labelKey?: MessageKey; literal?: string }[] = [
   { id: "local_cli", labelKey: "settings.compute.cap.local_cli" },
@@ -60,6 +61,7 @@ export function ComputeSettingsPane(): JSX.Element {
   const sshPort = signal("22");
   const sshUser = signal("root");
   const savingSsh = signal(false);
+  const policyBlocksCompute = () => activeServer()?.allowComputeNode === false;
 
   const loadData = async () => {
     const [ns, ssh] = await Promise.all([
@@ -103,6 +105,7 @@ export function ComputeSettingsPane(): JSX.Element {
   };
 
   const handleToggleEnabled = async (next: boolean) => {
+    if (policyBlocksCompute()) return;
     try {
       const updated = await nativeBridge.nodeSetEnabled(next, activeServerId());
       status.set(updated);
@@ -116,6 +119,7 @@ export function ComputeSettingsPane(): JSX.Element {
   };
 
   const handleBind = async () => {
+    if (policyBlocksCompute()) return;
     const cleanName = nodeName().trim();
     const cleanToken = nodeToken().trim();
     if (!cleanName) return;
@@ -270,6 +274,22 @@ export function ComputeSettingsPane(): JSX.Element {
     <View class="gap-5">
       <Text class="text-2xl font-semibold text-foreground">{t("settings.compute.title")}</Text>
 
+      <If when={policyBlocksCompute()}>
+        <View
+          style={G2}
+          testID="compute-policy-lock-banner"
+          class="rounded-[12px] bg-tint-group border border-border px-4 py-3 gap-1"
+        >
+          <View class="flex-row items-center gap-2">
+            <ToneBadge label={st("scope.policyLockedTitle")} tone="warning" />
+            <Text class="text-xs font-medium text-foreground">
+              {activeServer()?.name ?? ""}
+            </Text>
+          </View>
+          <Text class="text-xs text-ink-secondary">{st("scope.policyLockedCompute")}</Text>
+        </View>
+      </If>
+
       <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2 flex-wrap">
@@ -303,6 +323,7 @@ export function ComputeSettingsPane(): JSX.Element {
             </If>
             <ToneSwitch
               checked={status().enabled}
+              disabled={policyBlocksCompute()}
               accessibilityLabel={t("settings.compute.enableLocal")}
               onChange={(checked) => void handleToggleEnabled(checked)}
             />
@@ -319,6 +340,7 @@ export function ComputeSettingsPane(): JSX.Element {
                   size="sm"
                   label={cap().labelKey ? t(cap().labelKey!) : (cap().literal ?? cap().id)}
                   selected={selectedCaps().includes(cap().id)}
+                  disabled={policyBlocksCompute()}
                   testID={`compute-cap-${cap().id}`}
                   onPress={() => void toggleCap(cap().id)}
                 />
@@ -358,6 +380,7 @@ export function ComputeSettingsPane(): JSX.Element {
               size="sm"
               label={t("settings.compute.bind")}
               busy={binding()}
+              disabled={policyBlocksCompute()}
               testID="compute-node-bind-btn"
               onPress={() => void handleBind()}
             />

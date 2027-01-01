@@ -1,5 +1,6 @@
 /**
- * ToneInput — Native text field with built-in CJK IME composition guard (#7538 / P1-11).
+ * ToneInput — Native text field with built-in CJK IME composition guard (#7538 / P1-11)
+ * and optional password/API-key reveal toggle (`ZC-28`).
  *
  * Uses per-field reactive tracking:
  * - `onChange` mirrors raw text changes.
@@ -8,8 +9,9 @@
  * - `onSubmit` never triggers while IME composition is active.
  */
 import { type InputRef, type JSX, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
-import { MOTION } from "./motion";
+import { Button, Input } from "nsh/base";
+import { MOTION, resolveMotionStyle } from "./motion";
+import { ToneIcon } from "./ToneIcon";
 
 export interface ToneInputProps {
   value?: string;
@@ -19,6 +21,10 @@ export interface ToneInputProps {
   error?: string | null;
   multiline?: boolean;
   masked?: boolean;
+  /** Enables an inline eye/eye-off button to toggle plaintext visibility for passwords/API keys. */
+  revealToggle?: boolean;
+  revealLabel?: string;
+  hideLabel?: string;
   readonly?: boolean;
   autoFocus?: boolean;
   autoCorrect?: boolean;
@@ -40,8 +46,16 @@ export interface ToneInputProps {
 
 export function ToneInput(props: ToneInputProps): JSX.Element {
   const focused = signal(false);
+  const revealed = signal(false);
   let composing = false;
   let latestValue = props.value ?? props.defaultValue ?? "";
+
+  const isMasked = () => {
+    if (props.revealToggle) {
+      return !revealed();
+    }
+    return Boolean(props.masked);
+  };
 
   return (
     <View class={`gap-1 ${props.class ?? ""}`}>
@@ -49,8 +63,8 @@ export function ToneInput(props: ToneInputProps): JSX.Element {
         <Text class="text-xs font-medium text-ink-secondary">{props.label}</Text>
       </If>
       <View
-        style={MOTION.hover}
-        class={`flex-row items-center gap-2 rounded-[8px] bg-tint-field px-2.5 ${props.multiline ? "py-2 items-start" : "h-8"} ${focused() ? "outline-2 outline-ring bg-composer" : ""} ${props.error ? "outline-1 outline-destructive" : ""}`}
+        style={resolveMotionStyle(MOTION.hover)}
+        class={`flex-row items-center gap-2 rounded-md bg-tint-field px-2.5 ${props.multiline ? "py-2 items-start" : "h-8"} ${focused() ? "outline-2 outline-ring bg-composer" : ""} ${props.error ? "outline-1 outline-destructive" : ""}`}
       >
         <If when={Boolean(props.prefix)}>{props.prefix}</If>
         <Input
@@ -59,7 +73,7 @@ export function ToneInput(props: ToneInputProps): JSX.Element {
           defaultValue={props.defaultValue}
           placeholder={props.placeholder}
           multiline={props.multiline}
-          masked={props.masked}
+          masked={isMasked()}
           readonly={props.readonly}
           autoFocus={props.autoFocus}
           autoCorrect={props.autoCorrect ?? false}
@@ -94,6 +108,25 @@ export function ToneInput(props: ToneInputProps): JSX.Element {
             props.onSubmit?.(text);
           }}
         />
+        <If when={Boolean(props.revealToggle && !props.multiline)}>
+          <Button
+            accessibilityLabel={
+              revealed()
+                ? (props.hideLabel ?? "Hide secret")
+                : (props.revealLabel ?? "Show secret")
+            }
+            testID={props.testID ? `${props.testID}-reveal-toggle` : undefined}
+            style={resolveMotionStyle(MOTION.press)}
+            onPress={() => revealed.set(!revealed())}
+            class="h-6 w-6 shrink-0 rounded-sm items-center justify-center bg-transparent hover:bg-tint-strong active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <ToneIcon
+              name={revealed() ? "eye-off" : "eye"}
+              size={14}
+              class="tint-ink-secondary"
+            />
+          </Button>
+        </If>
         <If when={Boolean(props.suffix)}>{props.suffix}</If>
       </View>
       <If when={Boolean(props.error)}>

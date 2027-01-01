@@ -14,6 +14,7 @@ pub mod git_ops;
 pub mod local_server;
 pub mod oidc;
 pub mod runtime;
+pub mod turn_checkpoint;
 pub mod updater;
 pub mod workspace_cap;
 
@@ -819,6 +820,7 @@ impl Edge {
                 .grant(&path, parsed_level, label, "user")
                 .map_err(|err| ("TRUST_DENIED".to_string(), err.to_string()))?;
             ctx.sync_allowed_roots_from_trust().await?;
+            ctx.state.emit_runtime_config_changed("folder_trust");
             Ok(serde_json::json!({
                 "path": e.canonical_path.to_string_lossy(),
                 "level": e.trust_level,
@@ -841,9 +843,49 @@ impl Edge {
                 .revoke(&path)
                 .map_err(|e| ("TRUST_ERROR".to_string(), e.to_string()))?;
             ctx.sync_allowed_roots_from_trust().await?;
+            if removed {
+                ctx.state.emit_runtime_config_changed("folder_trust");
+            }
             Ok(removed)
         })
         .await
+    }
+
+    /// Lists all persisted workspace permission allowlist rules (`<data_dir>/permission-rules.json`).
+    pub async fn trust_permission_rules_list() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            ctx.dispatch_in_memory(Method::GET, "/v1/trust/permission-rules", None)
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Adds a workspace permission allowlist rule (`{ workspaceRoot, kind, pattern, createdBy? }`).
+    pub async fn trust_permission_rules_add(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = parse_json_arg(&req_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/trust/permission-rules", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Revokes a persisted workspace permission allowlist rule by ID.
+    pub async fn trust_permission_rules_revoke(id: String) -> Result<bool, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/trust/permission-rules/{}", encode_seg(&id));
+            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        })
+        .await?;
+        Ok(val
+            .get("revoked")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false))
     }
 
     /// Checks whether `path` satisfies the required folder trust level (`read_only` by default).
@@ -997,6 +1039,55 @@ impl Edge {
         Ok(val.get("deleted").and_then(|v| v.as_bool()).unwrap_or(true))
     }
 
+    /// Computes a real-time redacted `EffectiveRuntimeSnapshot` (`appliedEnv`, `blockedEnv`,
+    /// MCP servers, memory mode, sandbox, and folder trust) reusing the actual launch planner.
+    pub async fn harness_inspect_effective_runtime(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = parse_json_arg(&req_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/harness/inspect-runtime", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Explicit-trigger local discovery helper scanning Ollama/LM Studio models and sanitized BYOK
+    /// environment key presence (never returning secret values).
+    pub async fn discovery_scan_import_candidates() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/discovery/scan-import-candidates", None)
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Returns the redacted active internal network proxy / custom CA bundle configuration.
+    pub async fn network_proxy_get() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            ctx.dispatch_in_memory(Method::GET, "/v1/network/proxy", None)
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Validates and atomically persists `<data_dir>/network-proxy.json` (`0600`), refreshes TLS
+    /// HTTP clients, and broadcasts `runtime_config_changed`.
+    pub async fn network_proxy_set(cfg_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = parse_json_arg(&cfg_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::PUT, "/v1/network/proxy", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
     /// Starts a local agent harness run and emits streaming `local_run_event` frames on `onEvent`.
     /// Accepts optional `serverId` (defaulting safely to the active or `"local"` server while
     /// preserving `edge-core`'s non-loopback `http://` `INSECURE_ORIGIN` guardrail).
@@ -1061,7 +1152,6 @@ impl Edge {
         {
             let normalized = match dec {
                 "approve_once" => "allow_once",
-                "allow_workspace" => "allow_always",
                 other => other,
             };
             obj.insert(
@@ -1118,6 +1208,25 @@ impl Edge {
                 "profiles": normalized,
                 "primaryProfileId": snap.get("primaryProfileId").cloned().unwrap_or(Value::Null),
             }))
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Clears cooldown / degraded health state for a specific fallback profile (or all profiles).
+    pub async fn fallback_clear_health(profile_id: Option<String>) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body = match profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(pid) => serde_json::json!({ "profileId": pid }),
+            None => serde_json::json!({}),
+        };
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/fallback/clear-health", Some(body))
+                .await
         })
         .await?;
         to_json_string(&val)
@@ -1475,6 +1584,217 @@ impl Edge {
         to_json_string(&res)
     }
 
+    /// Stages repository-relative paths (or all changes if omitted) in a trusted Git repository.
+    pub async fn git_stage(
+        repo_root: String,
+        paths_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let paths: Vec<String> = match paths_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => Vec::new(),
+        };
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_stage(&ctx.state.folder_trust, &repo_root, paths)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Unstages repository-relative paths (or all staged changes if omitted) in a trusted Git repository.
+    pub async fn git_unstage(
+        repo_root: String,
+        paths_json: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let paths: Vec<String> = match paths_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => Vec::new(),
+        };
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_unstage(&ctx.state.folder_trust, &repo_root, paths)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Discards working-tree edits for explicit repository-relative paths (blocks `../` traversal).
+    pub async fn git_discard(repo_root: String, paths_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let paths: Vec<String> = parse_json_arg(&paths_json)?;
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_discard(&ctx.state.folder_trust, &repo_root, paths)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Creates a local Git commit with a non-empty message in a trusted Git repository.
+    pub async fn git_commit(repo_root: String, message: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::git_ops::git_commit(&ctx.state.folder_trust, &repo_root, message)
+                .await
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Captures a SHA-256 pre-turn file snapshot (`{ repoRoot, turnId, files }`) for safe rollback.
+    pub async fn turn_checkpoint_capture(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = parse_json_arg(&req_json)?;
+        let turn_id = raw
+            .get("turnId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing turnId"))?
+            .to_string();
+        let repo_root = raw
+            .get("repoRoot")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing repoRoot"))?
+            .to_string();
+        let files: Vec<String> = raw
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let res = with_ctx(dirs, move |ctx| async move {
+            ctx.turn_checkpoints
+                .capture_pre_snapshot(&ctx.state.folder_trust, &repo_root, &turn_id, &files)
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Seals post-turn SHA-256 hashes (`{ repoRoot, turnId }`) so rollback preflight detects external edits.
+    pub async fn turn_checkpoint_seal(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = parse_json_arg(&req_json)?;
+        let turn_id = raw
+            .get("turnId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing turnId"))?
+            .to_string();
+        let repo_root = raw
+            .get("repoRoot")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing repoRoot"))?
+            .to_string();
+        let res = with_ctx(dirs, move |ctx| async move {
+            ctx.turn_checkpoints
+                .seal_post_snapshot(&ctx.state.folder_trust, &repo_root, &turn_id)
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Runs SHA-256 conflict preflight (`{ repoRoot, turnId, ignorePaths?, expectedHashes? }`)
+    /// returning `{ safeFiles, unsafeFiles, ignoredFiles }`.
+    pub async fn turn_checkpoint_preflight(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = parse_json_arg(&req_json)?;
+        let turn_id = raw
+            .get("turnId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing turnId"))?
+            .to_string();
+        let repo_root = raw
+            .get("repoRoot")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing repoRoot"))?
+            .to_string();
+        let ignore_paths: Vec<String> = raw
+            .get("ignorePaths")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expected_hashes: Option<HashMap<String, String>> = raw
+            .get("expectedHashes")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let res = with_ctx(dirs, move |ctx| async move {
+            ctx.turn_checkpoints
+                .preflight_rollback(
+                    &ctx.state.folder_trust,
+                    &repo_root,
+                    &turn_id,
+                    &ignore_paths,
+                    expected_hashes.as_ref(),
+                )
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    /// Restores pre-turn snapshots (`{ repoRoot, turnId, ignorePaths?, forcePaths?, expectedHashes? }`).
+    pub async fn turn_checkpoint_rollback(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = parse_json_arg(&req_json)?;
+        let turn_id = raw
+            .get("turnId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing turnId"))?
+            .to_string();
+        let repo_root = raw
+            .get("repoRoot")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| js_err("INVALID_INPUT", "missing repoRoot"))?
+            .to_string();
+        let ignore_paths: Vec<String> = raw
+            .get("ignorePaths")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let force_paths: Vec<String> = raw
+            .get("forcePaths")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let expected_hashes: Option<HashMap<String, String>> = raw
+            .get("expectedHashes")
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let res = with_ctx(dirs, move |ctx| async move {
+            ctx.turn_checkpoints
+                .apply_rollback(
+                    &ctx.state.folder_trust,
+                    &repo_root,
+                    &turn_id,
+                    &ignore_paths,
+                    &force_paths,
+                    expected_hashes.as_ref(),
+                )
+                .map_err(|e| (e.code.to_string(), e.message))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
     /// Lists isolated agent Git worktrees for `repo_root`.
     pub async fn worktree_list(repo_root: String) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
@@ -1517,7 +1837,7 @@ impl Edge {
         to_json_string(&val)
     }
 
-    /// Cleans up and removes an isolated agent Git worktree.
+    /// Cleans up and removes an isolated agent Git worktree (blocked if occupied by active run or PTY).
     pub async fn worktree_cleanup(req_json: String) -> Result<(), JsError> {
         let dirs = capture_nsh_dirs();
         let body: Value = parse_json_arg(&req_json)?;
@@ -1527,6 +1847,30 @@ impl Edge {
                 .map(|_| ())
         })
         .await
+    }
+
+    /// Scans Git worktrees and `.fdbase-worktrees/*` for `ok`/`prunable`/`orphan_leftover` health & disk usage.
+    pub async fn worktree_scan(repo_root: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body = serde_json::json!({ "repoRoot": repo_root });
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/worktrees/scan", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Prunes stale Git worktree metadata and removes unoccupied orphan worktree directories.
+    pub async fn worktree_prune_orphans(repo_root: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body = serde_json::json!({ "repoRoot": repo_root });
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/worktrees/prune-orphans", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
     }
 
     // ── Compute Node & SSH Nodes ────────────────────────────────────────────
@@ -2464,6 +2808,74 @@ impl Edge {
         let dirs = capture_nsh_dirs();
         let val = with_ctx(dirs, |ctx| async move {
             ctx.dispatch_in_memory(Method::GET, "/v1/diagnostics/preferences", None)
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Updates diagnostics & telemetry preferences (including air-gapped `offlineMode`).
+    pub async fn diagnostics_preferences_patch(patch_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body: Value = parse_json_arg(&patch_json)?;
+        let val = with_ctx(dirs, move |ctx| async move {
+            ctx.dispatch_in_memory(Method::PATCH, "/v1/diagnostics/preferences", Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Lists pending redacted local crash reports awaiting user review.
+    pub async fn diagnostics_crashes_list() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            ctx.dispatch_in_memory(Method::GET, "/v1/diagnostics/crashes/pending", None)
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Submits a redacted pending crash report by ID to the configured server.
+    pub async fn diagnostics_crashes_submit(
+        id: String,
+        server_id: Option<String>,
+    ) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let body = match server_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sid) => serde_json::json!({ "serverId": sid }),
+            None => serde_json::json!({}),
+        };
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/diagnostics/crashes/{}/submit", encode_seg(&id));
+            ctx.dispatch_in_memory(Method::POST, &path, Some(body))
+                .await
+        })
+        .await?;
+        to_json_string(&val)
+    }
+
+    /// Dismisses and deletes a pending local crash report by ID.
+    pub async fn diagnostics_crashes_dismiss(id: String) -> Result<bool, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, move |ctx| async move {
+            let path = format!("/v1/diagnostics/crashes/{}", encode_seg(&id));
+            ctx.dispatch_in_memory(Method::DELETE, &path, None).await
+        })
+        .await?;
+        Ok(val.get("deleted").and_then(|v| v.as_bool()).unwrap_or(true))
+    }
+
+    /// Resets the anonymous local diagnostics `install_id`.
+    pub async fn diagnostics_reset_install_id() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let val = with_ctx(dirs, |ctx| async move {
+            ctx.dispatch_in_memory(Method::POST, "/v1/diagnostics/reset-id", None)
                 .await
         })
         .await?;

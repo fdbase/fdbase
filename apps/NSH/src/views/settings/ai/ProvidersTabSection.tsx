@@ -1,8 +1,13 @@
 /**
- * ProvidersTabSection — Default chat preferences, LLM gateway provider management,
- * and local inference engine auto-discovery in Tone UI grouped rows.
+ * ProvidersTabSection — ZC-10/20/22/28 upgraded Providers & Models tab:
+ * - Default Chat Preferences + Model Role Assignment (`default_chat`/`fast_auxiliary`/`compaction`/`subagent`)
+ * - 3-way concurrent Batch Speed Test (`TTFT ms`, `AbortController` aborted on unmount)
+ * - Failed probe card with "Copy Redacted Diag" (strips Key/`Authorization`)
+ * - Secret-preserving `ToneSwitch` enable/disable with cascade notice
+ * - Server-side cipher Clone, Model Override (`ModelOverrideDialog`), and Zero-Secret Template / Cross-Instance Copy
+ * - Local Inference Engine Auto-Discovery
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, type JSX, signal, Text, View } from "nsh";
 import type { SelectItem } from "nsh/base";
 import {
   bumpAiConfigRevision,
@@ -36,22 +41,37 @@ import {
 } from "../../../ui";
 import { StyledSelect } from "../../workspace/StyledSelect";
 import {
+  type ModelRolesConfig,
+  type ProviderSummaryExtended,
+  settingsApiCompat,
+} from "../settingsApiCompat";
+import { st } from "../settingsI18n";
+import { highlightedSettingAnchor } from "../settingsSearchIndex";
+import {
   buildLocalEngineProviderPayload,
   formatByteSize,
   formatCompactTokenCount,
   formatLatencyMs,
   isLocalServerConfigured,
 } from "./aiSettingsHelpers";
+import {
+  buildRedactedProbeDiagnostic,
+  runConcurrentBatch,
+} from "./providerInputSmartAssist";
 
 export interface ProvidersTabSectionProps {
   providers: () => ProviderSummary[];
   gatewayModels: () => GatewayModelItem[];
   discovery: () => LocalIntelligenceDiscoveryResult | null;
+  modelRoles: () => ModelRolesConfig;
   loading: () => boolean;
   scanningDiscovery: () => boolean;
   isAdmin: () => boolean;
   onAddProvider: () => void;
   onEditProvider: (p: ProviderSummary) => void;
+  onOverrideProvider: (p: ProviderSummary) => void;
+  onOpenTemplateDialog: (mode: "export" | "import" | "cross_instance") => void;
+  onRolesUpdated: (roles: ModelRolesConfig) => void;
   onRescanDiscovery: () => void;
   onMutated: () => Promise<void>;
 }
@@ -87,11 +107,21 @@ function formatLocalModelDetailMeta(detail: DiscoveredLocalModelDetail): string 
 export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Element {
   const catalogExpanded = signal(false);
   const testingId = signal<string | null>(null);
+  const batchTesting = signal(false);
   const testResults = signal<Record<string, ProviderTestResponse>>({});
   const mutatingProviderId = signal<string | null>(null);
   const deleteTarget = signal<ProviderSummary | null>(null);
   const deleting = signal(false);
   const importingEngine = signal<string | null>(null);
+  const savingRole = signal(false);
+
+  let batchAbortCtrl: AbortController | null = null;
+  cleanup(() => {
+    if (batchAbortCtrl) {
+      batchAbortCtrl.abort();
+      batchAbortCtrl = null;
+    }
+  });
 
   const effortItems = (): ToneSegmentedItem<ReasoningEffortLevel>[] => [
     { value: "off", label: t("settings.ai.defaults.effort.off") },
@@ -114,6 +144,14 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
     }
     return items;
   };
+
+  const roleSelectItems = (): SelectItem[] => [
+    { value: "", title: st("roles.followDefault") },
+    ...props.gatewayModels().map((m) => ({
+      value: m.id,
+      title: m.provider_name ? `${m.display_name || m.id} · ${m.provider_name}` : m.display_name || m.id,
+    })),
+  ];
 
   const activeDefaultModel = (): GatewayModelItem | null => {
     const models = props.gatewayModels();
@@ -145,6 +183,92 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
     }
   };
 
+  // ZC-10: 3-way concurrent batch speed test with AbortController
+  const handleBatchSpeedTest = async () => {
+    if (batchTesting()) {
+      batchAbortCtrl?.abort();
+      batchAbortCtrl = null;
+      batchTesting.set(false);
+      return;
+    }
+    const list = props.providers();
+    if (list.length === 0) return;
+
+    const ctrl = new AbortController();
+    batchAbortCtrl = ctrl;
+    batchTesting.set(true);
+    try {
+      await runConcurrentBatch(
+        list,
+        3,
+        async (provider, signal) => {
+          try {
+            const res = await apiClient.testProvider(provider.id, signal);
+            if (!signal.aborted) {
+              testResults.update((prev) => ({ ...prev, [provider.id]: res }));
+            }
+            return res;
+          } catch (err) {
+            if (signal.aborted) {
+              return { ok: false, latency_ms: 0, message: "aborted" };
+            }
+            const res: ProviderTestResponse = {
+              ok: false,
+              latency_ms: 0,
+              message: err instanceof Error ? err.message : String(err),
+            };
+            testResults.update((prev) => ({ ...prev, [provider.id]: res }));
+            return res;
+          }
+        },
+        ctrl.signal,
+      );
+    } finally {
+      if (batchAbortCtrl === ctrl) {
+        batchAbortCtrl = null;
+      }
+      batchTesting.set(false);
+    }
+  };
+
+  const handleCopyRedactedDiagnostic = async (
+    provider: ProviderSummary,
+    res: ProviderTestResponse,
+  ) => {
+    const diag = buildRedactedProbeDiagnostic(provider, res);
+    try {
+      await Clipboard.writeText(diag);
+    } catch {
+      // headless fallback
+    }
+    pushToast({
+      title: st("providers.copiedDiag"),
+      severity: "success",
+    });
+  };
+
+  const handleCloneProvider = async (provider: ProviderSummary) => {
+    if (!props.isAdmin()) return;
+    mutatingProviderId.set(provider.id);
+    try {
+      const cloned = await settingsApiCompat.cloneProvider(provider.id);
+      bumpAiConfigRevision();
+      pushToast({
+        title: st("providers.clonedToast", { name: cloned.name }),
+        severity: "success",
+      });
+      await props.onMutated();
+    } catch (err) {
+      pushToast({
+        title: st("providers.cloneFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      mutatingProviderId.set(null);
+    }
+  };
+
   const handleSetDefault = async (provider: ProviderSummary) => {
     mutatingProviderId.set(provider.id);
     try {
@@ -172,6 +296,12 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
     try {
       await apiClient.updateProvider(provider.id, { enabled: nextEnabled });
       bumpAiConfigRevision();
+      if (!nextEnabled && provider.is_default) {
+        pushToast({
+          title: st("providers.disableCascadeHint"),
+          severity: "neutral",
+        });
+      }
       await props.onMutated();
     } catch (err) {
       pushToast({
@@ -228,6 +358,33 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
     } finally {
       importingEngine.set(null);
     }
+  };
+
+  const handleRoleChange = async (
+    roleKey: keyof ModelRolesConfig,
+    value: string,
+  ) => {
+    if (!props.isAdmin() || savingRole()) return;
+    savingRole.set(true);
+    try {
+      const next: ModelRolesConfig = {
+        ...props.modelRoles(),
+        [roleKey]: value,
+      };
+      const saved = await settingsApiCompat.patchModelRoles(next);
+      props.onRolesUpdated(saved);
+      pushToast({ title: st("roles.savedToast"), severity: "success" });
+    } finally {
+      savingRole.set(false);
+    }
+  };
+
+  const hasOverrides = (p: ProviderSummary): boolean => {
+    const ext = p as ProviderSummaryExtended;
+    return Boolean(
+      (ext.model_configs_json && Object.keys(ext.model_configs_json).length > 0) ||
+        (ext.extra_headers_json && Object.keys(ext.extra_headers_json).length > 0),
+    );
   };
 
   return (
@@ -388,11 +545,106 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
         </View>
       </View>
 
-      {/* Section 2: Model Providers */}
+      {/* Section 2: Model Role Assignment (ZC-22) */}
+      <If when={props.gatewayModels().length > 0}>
+        <View
+          testID="ai-model-roles-section"
+          class={`gap-2 rounded-[14px] ${
+            highlightedSettingAnchor() === "ai-model-roles-section"
+              ? "ring-2 ring-primary p-1"
+              : ""
+          }`}
+        >
+          <Text class="text-xs font-medium text-ink-tertiary px-1">
+            {st("roles.section")}
+          </Text>
+          <View
+            style={G2}
+            class="rounded-[12px] bg-tint-group border border-border overflow-hidden"
+          >
+            {(
+              [
+                ["default_chat", "roles.default_chat"],
+                ["fast_auxiliary", "roles.fast_auxiliary"],
+                ["compaction", "roles.compaction"],
+                ["subagent", "roles.subagent"],
+              ] as const
+            ).map(([roleKey, labelKey], idx) => (
+              <View
+                class={`min-h-[46px] px-4 py-2.5 flex-row items-center justify-between gap-4 ${idx > 0 ? "border-t border-border" : ""}`}
+              >
+                <Text class="text-xs font-medium text-foreground">
+                  {st(labelKey)}
+                </Text>
+                <If
+                  when={props.isAdmin()}
+                  else={
+                    <Text class="text-xs font-mono text-ink-secondary">
+                      {props.modelRoles()[roleKey] || st("roles.followDefault")}
+                    </Text>
+                  }
+                >
+                  <StyledSelect
+                    items={roleSelectItems()}
+                    value={props.modelRoles()[roleKey] ?? ""}
+                    accessibilityLabel={st(labelKey)}
+                    testID={`ai-role-select-${roleKey}`}
+                    class="w-[230px] shrink-0"
+                    onChange={(val) => void handleRoleChange(roleKey, val ?? "")}
+                  />
+                </If>
+              </View>
+            ))}
+          </View>
+        </View>
+      </If>
+
+      {/* Section 3: Model Providers */}
       <View class="gap-2">
-        <Text class="text-xs font-medium text-ink-tertiary px-1">
-          {t("settings.ai.providers.section")}
-        </Text>
+        <View
+          testID="ai-template-toolbar"
+          class={`flex-row items-center justify-between px-1 gap-2 flex-wrap rounded-[10px] ${
+            highlightedSettingAnchor() === "ai-template-toolbar"
+              ? "ring-2 ring-primary p-1"
+              : ""
+          }`}
+        >
+          <Text class="text-xs font-medium text-ink-tertiary">
+            {t("settings.ai.providers.section")}
+          </Text>
+          <View class="flex-row items-center gap-1.5 flex-wrap">
+            <If when={props.providers().length > 0}>
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                label={
+                  batchTesting()
+                    ? st("providers.batchStop")
+                    : st("providers.batchTest")
+                }
+                busy={batchTesting()}
+                testID="ai-batch-speed-test-btn"
+                onPress={() => void handleBatchSpeedTest()}
+              />
+            </If>
+            <ToneButton
+              variant="ghost"
+              size="sm"
+              label={st("template.btn")}
+              testID="ai-template-export-btn"
+              onPress={() => props.onOpenTemplateDialog("export")}
+            />
+            <If when={props.isAdmin()}>
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                label={st("template.copyCrossInstance")}
+                testID="ai-template-cross-btn"
+                onPress={() => props.onOpenTemplateDialog("cross_instance")}
+              />
+            </If>
+          </View>
+        </View>
 
         <If when={!props.isAdmin()}>
           <View
@@ -457,6 +709,12 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
                           label={providerKindLabel(p().kind)}
                           tone="neutral"
                         />
+                        <If when={hasOverrides(p())}>
+                          <ToneBadge
+                            label={st("override.badgeOverridden")}
+                            tone="accent"
+                          />
+                        </If>
                       </View>
 
                       <View class="flex-row items-center flex-wrap gap-x-2 gap-y-0.5">
@@ -483,24 +741,45 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
                           <If
                             when={res().ok}
                             else={
-                              <Text class="text-xs text-destructive">
-                                {res().message
-                                  ? `${t("settings.ai.providers.testFailed")} · ${res().message}`
-                                  : t("settings.ai.providers.testFailed")}
-                              </Text>
+                              <View class="flex-row items-center gap-2 flex-wrap">
+                                <Text class="text-xs text-destructive">
+                                  {res().message
+                                    ? `${t("settings.ai.providers.testFailed")} · ${res().message}`
+                                    : t("settings.ai.providers.testFailed")}
+                                </Text>
+                                <ToneButton
+                                  variant="ghost"
+                                  size="sm"
+                                  label={st("providers.copyRedactedDiag")}
+                                  testID={`ai-provider-copy-diag-${p().id}`}
+                                  onPress={() =>
+                                    void handleCopyRedactedDiagnostic(p(), res())
+                                  }
+                                />
+                              </View>
                             }
                           >
-                            <Text class="text-xs text-added tabular-nums">
-                              {t("settings.ai.providers.testOk", {
-                                ms: formatLatencyMs(res().latency_ms),
-                              })}
-                            </Text>
+                            <View class="flex-row items-center gap-2">
+                              <Text class="text-xs text-added tabular-nums">
+                                {t("settings.ai.providers.testOk", {
+                                  ms: formatLatencyMs(res().latency_ms),
+                                })}
+                              </Text>
+                              <Text
+                                testID={`ai-provider-ttft-${p().id}`}
+                                class="text-xs font-mono text-ink-tertiary tabular-nums"
+                              >
+                                {st("providers.ttftBadge", {
+                                  ms: Math.round(res().latency_ms),
+                                })}
+                              </Text>
+                            </View>
                           </If>
                         )}
                       </If>
                     </View>
 
-                    <View class="flex-row items-center gap-1.5 shrink-0">
+                    <View class="flex-row items-center gap-1 shrink-0 flex-wrap justify-end">
                       <ToneButton
                         variant="ghost"
                         size="sm"
@@ -525,18 +804,32 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
                         />
                       </If>
 
-                      <ToneSwitch
-                        size="sm"
-                        checked={p().enabled}
-                        disabled={!props.isAdmin() || isMutating()}
-                        accessibilityLabel={p().name}
-                        testID={`ai-provider-toggle-${p().id}`}
-                        onChange={(checked) =>
-                          void handleToggleEnabled(p(), checked)
-                        }
-                      />
-
                       <If when={props.isAdmin()}>
+                        <ToneSwitch
+                          size="sm"
+                          checked={p().enabled}
+                          disabled={isMutating()}
+                          accessibilityLabel={p().name}
+                          testID={`ai-provider-toggle-${p().id}`}
+                          onChange={(checked) =>
+                            void handleToggleEnabled(p(), checked)
+                          }
+                        />
+                        <ToneButton
+                          variant="ghost"
+                          size="sm"
+                          label={st("providers.override")}
+                          testID={`ai-provider-override-${p().id}`}
+                          onPress={() => props.onOverrideProvider(p())}
+                        />
+                        <ToneButton
+                          variant="ghost"
+                          size="sm"
+                          label={st("providers.clone")}
+                          busy={isMutating()}
+                          testID={`ai-provider-clone-${p().id}`}
+                          onPress={() => void handleCloneProvider(p())}
+                        />
                         <ToneButton
                           variant="ghost"
                           size="sm"
@@ -561,7 +854,7 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
         </If>
       </View>
 
-      {/* Section 3: Local Inference Engine Auto-Discovery */}
+      {/* Section 4: Local Inference Engine Auto-Discovery */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
           <Text class="text-xs font-medium text-ink-tertiary">

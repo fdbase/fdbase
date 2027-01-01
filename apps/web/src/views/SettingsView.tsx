@@ -37,6 +37,13 @@ import type {
   UpdatePhase,
 } from '../api/types';
 import {
+  PROVIDER_KIND_LABELS,
+  PROVIDER_MODEL_PLACEHOLDERS,
+  PROVIDER_PRESETS,
+  PROVIDER_PROTOCOLS,
+  PROVIDER_URL_PLACEHOLDERS,
+} from '../hooks/providerPresets';
+import {
   AUDIT_PAGE_SIZE,
   useSettings,
   useSettingsAudit,
@@ -67,26 +74,7 @@ export interface LiveSettingsViewProps {
   onOpenWhatsNew?: () => void;
 }
 
-const PROVIDER_KIND_LABELS: Record<ProviderKind, string> = {
-  openai_compatible: 'OpenAI 兼容',
-  anthropic: 'Anthropic',
-  ollama: 'Ollama',
-  gemini: 'Gemini',
-};
 
-const PROVIDER_URL_PLACEHOLDERS: Record<ProviderKind, string> = {
-  openai_compatible: 'https://api.openai.com/v1',
-  anthropic: 'https://api.anthropic.com',
-  ollama: 'http://localhost:11434',
-  gemini: 'https://generativelanguage.googleapis.com',
-};
-
-const PROVIDER_MODEL_PLACEHOLDERS: Record<ProviderKind, string> = {
-  openai_compatible: '例如：gpt-4.1',
-  anthropic: '例如：claude-sonnet-4-20250514',
-  ollama: '例如：qwen2.5:14b',
-  gemini: '例如：gemini-2.5-pro',
-};
 
 const ROLE_LABELS: Record<Role, string> = {
   owner: '所有者',
@@ -888,7 +876,10 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
     phase,
     feedback,
     testResults,
+    copiedDiagnosticId,
     editor,
+    endpointPreview,
+    keyMismatchWarning,
     deleteTarget,
     loadData,
     openCreateDialog,
@@ -896,9 +887,17 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
     showDevMockHint,
     setEditorOpen,
     updateEditorField,
+    applyPreset,
+    handleBaseUrlChange,
+    restoreOriginalBaseUrl,
+    applySuggestedKind,
+    handleApiKeyChange,
+    handleFetchModels,
+    toggleFetchedModel,
     fillMockLocal,
     handleSaveProvider,
     handleTestProvider,
+    handleCopyDiagnostic,
     setDeleteTarget,
     handleConfirmDelete,
   } = useSettingsProviders();
@@ -906,6 +905,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
   const isLoading = phase.status === 'loading';
   const isSaving = phase.status === 'saving';
   const isDeleting = phase.status === 'deleting';
+  const isFetchingModels = editor.modelsFetchState === 'loading';
 
   return (
     <>
@@ -913,7 +913,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
         <div>
           <h2 className="settings-heading">模型网关与用量</h2>
           <p className="settings-desc">
-            统一管理多协议 LLM 供应商，密钥经 Vault 信封加密存储且永不回传明文。
+            统一管理 5 种协议 LLM 供应商，密钥经 Vault 信封加密存储且永不回传明文。
           </p>
         </div>
         <div className="live-settings-header-actions">
@@ -1032,11 +1032,11 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
           <div className="settings-empty-state">
             {showDevMockHint ? (
               <>
-                尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、Anthropic、Ollama，或使用{' '}
+                尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、OpenAI Responses、Anthropic、Gemini 或 Ollama，或使用{' '}
                 <code>mock://local</code> 进行本地测试。
               </>
             ) : (
-              '尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、Anthropic、Gemini 或 Ollama。'
+              '尚未配置模型供应商。请点击「添加供应商」接入 OpenAI、OpenAI Responses、Anthropic、Gemini 或 Ollama。'
             )}
           </div>
         ) : (
@@ -1044,6 +1044,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
             const testResult = testResults[provider.id];
             const isTesting =
               phase.status === 'busy' && phase.targetId === provider.id;
+            const isCopied = copiedDiagnosticId === provider.id;
             return (
               <div key={provider.id} className="settings-row-stack">
                 <div className="settings-row-top">
@@ -1081,7 +1082,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                       disabled={isTesting}
                     >
                       <Activity size={13} strokeWidth={1.75} />
-                      {isTesting ? '测试中…' : '一键测试连通性'}
+                      {isTesting ? '探针测试中…' : '流式探针测速'}
                     </button>
                     {isAdmin ? (
                       <>
@@ -1113,13 +1114,44 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                     }`}
                     role="status"
                   >
-                    <span>
-                      {testResult.ok ? '连通正常' : '连通失败'}：
-                      {testResult.message}
-                    </span>
-                    <span className="tabular-nums">
-                      {testResult.latency_ms} ms
-                    </span>
+                    <div className="settings-test-result-main">
+                      <span>
+                        {testResult.ok ? '连通正常' : '连通失败'}：
+                        {testResult.message}
+                      </span>
+                      {testResult.remediation ? (
+                        <span className="settings-test-remediation">
+                          建议：{testResult.remediation}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="settings-test-result-meta">
+                      {typeof testResult.ttft_ms === 'number' ? (
+                        <span className="settings-mono-badge tabular-nums">
+                          TTFT {testResult.ttft_ms} ms
+                        </span>
+                      ) : null}
+                      <span className="tabular-nums">
+                        {testResult.latency_ms} ms
+                      </span>
+                      <button
+                        type="button"
+                        className="settings-action-btn"
+                        onClick={() => void handleCopyDiagnostic(provider)}
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check size={12} strokeWidth={2} />
+                            已复制诊断
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={12} strokeWidth={1.75} />
+                            复制脱敏诊断
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -1135,7 +1167,7 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
       >
         <Dialog.Portal>
           <Dialog.Backdrop className="settings-dialog-backdrop" />
-          <Dialog.Popup className="settings-dialog-popup">
+          <Dialog.Popup className="settings-dialog-popup is-wide">
             <div className="settings-dialog-header">
               <Dialog.Title className="settings-dialog-title">
                 {editor.editingProvider ? '编辑模型供应商' : '添加模型供应商'}
@@ -1146,19 +1178,46 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
             </div>
             <form onSubmit={(e) => void handleSaveProvider(e)}>
               <div className="settings-dialog-body">
-                {!editor.editingProvider && showDevMockHint ? (
-                  <div className="settings-tip-box">
-                    <span>
-                      本地开发提示：将 Base URL 设为 <code>mock://local</code>{' '}
-                      即可免密钥验证流式对话。
-                    </span>
-                    <button
-                      type="button"
-                      className="settings-action-btn"
-                      onClick={fillMockLocal}
+                {!editor.editingProvider ? (
+                  <div className="settings-preset-section">
+                    <div className="settings-label-row">
+                      <span className="settings-label">
+                        快速预设模板（{PROVIDER_PRESETS.length} 个中立预设）
+                      </span>
+                      {showDevMockHint ? (
+                        <button
+                          type="button"
+                          className="settings-action-btn"
+                          onClick={fillMockLocal}
+                        >
+                          填充 mock://local
+                        </button>
+                      ) : null}
+                    </div>
+                    <div
+                      className="settings-preset-grid"
+                      role="group"
+                      aria-label="供应商预设模板"
                     >
-                      一键填充
-                    </button>
+                      {PROVIDER_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`settings-preset-chip${
+                            editor.selectedPresetId === preset.id
+                              ? ' is-active'
+                              : ''
+                          }`}
+                          onClick={() => applyPreset(preset.id)}
+                          title={preset.note}
+                        >
+                          <span>{preset.label}</span>
+                          <span className="settings-preset-kind">
+                            {PROVIDER_KIND_LABELS[preset.kind]}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 ) : null}
 
@@ -1190,16 +1249,13 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                       id="provider-kind-select"
                       ariaLabel="协议类型"
                       value={editor.kind}
-                      disabled={Boolean(editor.editingProvider)}
                       onChange={(val) =>
                         updateEditorField('kind', val as ProviderKind)
                       }
-                      options={[
-                        { value: 'openai_compatible', label: 'OpenAI 兼容' },
-                        { value: 'anthropic', label: 'Anthropic' },
-                        { value: 'ollama', label: 'Ollama' },
-                        { value: 'gemini', label: 'Gemini' },
-                      ]}
+                      options={PROVIDER_PROTOCOLS.map((proto) => ({
+                        value: proto.kind,
+                        label: proto.label,
+                      }))}
                     />
                   </div>
                   <div className="settings-field is-full">
@@ -1213,12 +1269,105 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                       id="provider-url-input"
                       className="settings-input"
                       value={editor.baseUrl}
-                      onChange={(e) =>
-                        updateEditorField('baseUrl', e.target.value)
-                      }
+                      onChange={(e) => handleBaseUrlChange(e.target.value)}
                       placeholder={PROVIDER_URL_PLACEHOLDERS[editor.kind]}
                       required
                     />
+                    {endpointPreview.resolvedUrl ? (
+                      <div className="settings-url-preview" role="status">
+                        <span className="settings-url-preview-label">
+                          实际请求地址：
+                        </span>
+                        <code className="settings-url-preview-code selectable">
+                          {endpointPreview.resolvedUrl}
+                        </code>
+                      </div>
+                    ) : null}
+                    {editor.smartPasteAssist && !editor.smartPasteAssist.restored ? (
+                      <div className="settings-smart-assist" role="status">
+                        <span>
+                          已自动剥离尾路径{' '}
+                          <code>{editor.smartPasteAssist.strippedSuffix}</code>
+                          ，避免路径双拼 404。
+                        </span>
+                        <div className="settings-smart-assist-actions">
+                          <button
+                            type="button"
+                            className="settings-action-btn"
+                            onClick={restoreOriginalBaseUrl}
+                          >
+                            还原原址
+                          </button>
+                          {editor.smartPasteAssist.suggestedKind ? (
+                            <button
+                              type="button"
+                              className="settings-action-btn"
+                              onClick={() => {
+                                if (editor.smartPasteAssist?.suggestedKind) {
+                                  applySuggestedKind(
+                                    editor.smartPasteAssist.suggestedKind,
+                                  );
+                                }
+                              }}
+                            >
+                              切换为{' '}
+                              {
+                                PROVIDER_KIND_LABELS[
+                                  editor.smartPasteAssist.suggestedKind
+                                ]
+                              }
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="settings-field is-full">
+                    <label
+                      className="settings-label"
+                      htmlFor="provider-key-input"
+                    >
+                      API Key（
+                      {editor.editingProvider ? '留空保持原密钥不变' : '可选'}）
+                    </label>
+                    <input
+                      id="provider-key-input"
+                      type="password"
+                      className="settings-input"
+                      value={editor.apiKey}
+                      onChange={(e) => handleApiKeyChange(e.target.value)}
+                      placeholder={
+                        editor.editingProvider?.has_api_key
+                          ? '••••••••（已配置密钥）'
+                          : showDevMockHint
+                            ? '输入 API Key（本地 Ollama 或 mock://local 可留空）'
+                            : '输入 API Key（本地 Ollama 可留空）'
+                      }
+                      autoComplete="new-password"
+                    />
+                    {editor.keySanitizeNotice ? (
+                      <span className="settings-inline-hint" role="status">
+                        {editor.keySanitizeNotice}
+                      </span>
+                    ) : null}
+                    {keyMismatchWarning ? (
+                      <div
+                        className="settings-smart-assist is-warn"
+                        role="status"
+                      >
+                        <span>{keyMismatchWarning.message}</span>
+                        <button
+                          type="button"
+                          className="settings-action-btn"
+                          onClick={() =>
+                            applySuggestedKind(keyMismatchWarning.suggestedKind)
+                          }
+                        >
+                          切换为{' '}
+                          {PROVIDER_KIND_LABELS[keyMismatchWarning.suggestedKind]}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                   <div className="settings-field">
                     <label
@@ -1239,12 +1388,23 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                     />
                   </div>
                   <div className="settings-field">
-                    <label
-                      className="settings-label"
-                      htmlFor="provider-models-input"
-                    >
-                      可用模型列表（逗号分隔）
-                    </label>
+                    <div className="settings-label-row">
+                      <label
+                        className="settings-label"
+                        htmlFor="provider-models-input"
+                      >
+                        可用模型列表（逗号分隔）
+                      </label>
+                      <button
+                        type="button"
+                        className="settings-action-btn"
+                        onClick={() => void handleFetchModels()}
+                        disabled={isFetchingModels || !editor.baseUrl.trim()}
+                      >
+                        <RefreshCw size={12} strokeWidth={1.75} />
+                        {isFetchingModels ? '拉取中…' : '一键拉取 /models'}
+                      </button>
+                    </div>
                     <input
                       id="provider-models-input"
                       className="settings-input"
@@ -1255,33 +1415,44 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
                       placeholder="留空则默认使用默认模型"
                     />
                   </div>
-                  <div className="settings-field is-full">
-                    <label
-                      className="settings-label"
-                      htmlFor="provider-key-input"
-                    >
-                      API Key（
-                      {editor.editingProvider ? '留空保持原密钥不变' : '可选'}）
-                    </label>
-                    <input
-                      id="provider-key-input"
-                      type="password"
-                      className="settings-input"
-                      value={editor.apiKey}
-                      onChange={(e) =>
-                        updateEditorField('apiKey', e.target.value)
-                      }
-                      placeholder={
-                        editor.editingProvider?.has_api_key
-                          ? '••••••••（已配置密钥）'
-                          : showDevMockHint
-                            ? '输入 API Key（本地 Ollama 或 mock://local 可留空）'
-                            : '输入 API Key（本地 Ollama 可留空）'
-                      }
-                      autoComplete="new-password"
-                    />
-                  </div>
                 </div>
+
+                {editor.modelsFetchError ? (
+                  <div className="settings-notice is-error" role="alert">
+                    {editor.modelsFetchError}
+                  </div>
+                ) : null}
+
+                {editor.fetchedModels.length > 0 ? (
+                  <div className="settings-fetched-models">
+                    <span className="settings-label">
+                      已拉取远端模型（勾选加入可用列表）
+                    </span>
+                    <div className="settings-fetched-models-list">
+                      {editor.fetchedModels.map((modelId) => {
+                        const checked =
+                          editor.selectedFetchedModels.includes(modelId);
+                        return (
+                          <label
+                            key={modelId}
+                            className={`settings-model-check${
+                              checked ? ' is-checked' : ''
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleFetchedModel(modelId)}
+                            />
+                            <span className="settings-mono-badge">
+                              {modelId}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="settings-inline-switch">
                   <span className="settings-row-sub">设为组织默认模型供应商</span>

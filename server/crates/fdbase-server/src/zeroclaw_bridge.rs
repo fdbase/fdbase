@@ -13,7 +13,7 @@ use fdbase_agent_zeroclaw::{
     SopGraphRunner,
 };
 use fdbase_core::CoreServices;
-use fdbase_ext::ToolRegistry;
+use fdbase_ext::{McpService, ToolRegistry};
 use fdbase_mod_bots::{BotReplyContext, validate_sop_graph_json};
 use fdbase_proto::dto::bots::{BotPluginBindingDto, LocalHarnessBinding};
 use fdbase_proto::dto::events::SystemEvent;
@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::bot_executor::format_reply_with_tool_trace;
+use crate::bot_mcp::{BotMcpCatalog, McpAwareBotToolRegistry};
 use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS,
     TOOL_NODE_RUN_TASK, TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST,
@@ -605,32 +606,40 @@ async fn handle_sop_step_failure(
 /// Returns `None` when the first inference step fails with zero progress (triggering
 /// `SyntheticBotReplyExecutor` graceful fallback).
 #[allow(clippy::too_many_arguments)]
-// reason: connects core services, bot tools, optional space ToolRegistry, principal, context, skills, and prompt messages
+// reason: connects core services, bot tools, optional space ToolRegistry, PG17 MCP catalog, principal, context, skills, and prompt messages
 pub async fn run_bot_zeroclaw_completion(
     core: &Arc<CoreServices>,
     tool_services: &BotToolServices,
     tool_registry: Option<Arc<ToolRegistry>>,
+    mcp: Option<Arc<McpService>>,
+    mcp_catalog: BotMcpCatalog,
     principal: &Principal,
     ctx: &BotReplyContext,
     provider_id: ProviderId,
+    resolved_model: Option<String>,
     initial_messages: Vec<AgentMessage>,
     skills_prompt: Option<String>,
 ) -> Option<String> {
-    let descriptors = assemble_bot_tool_descriptors_for_bot(
+    let mut descriptors = assemble_bot_tool_descriptors_for_bot(
         &ctx.allowed_plugins,
         ctx.bot.local_harness_binding.as_ref(),
         tool_registry.as_deref(),
     );
+    for d in &mcp_catalog.descriptors {
+        if !is_forbidden_server_tool(&d.name) {
+            descriptors.push(d.clone());
+        }
+    }
 
     let model_provider = Arc::new(GatewayBotModelProvider::new(
         Arc::clone(core),
         principal.clone(),
         ctx.space_id,
         provider_id,
-        ctx.bot.model.clone(),
+        resolved_model,
         &descriptors,
     ));
-    let scoped_tools = Arc::new(BotScopedToolRegistry::new(
+    let inner_tools = Arc::new(BotScopedToolRegistry::new(
         Arc::clone(core),
         tool_services.clone(),
         tool_registry,
@@ -640,6 +649,13 @@ pub async fn run_bot_zeroclaw_completion(
         ctx.bot.clone(),
         ctx.allowed_plugins.clone(),
         descriptors.clone(),
+    ));
+    let scoped_tools = Arc::new(McpAwareBotToolRegistry::new(
+        inner_tools,
+        mcp,
+        mcp_catalog,
+        ctx.org_id,
+        ctx.space_id,
     ));
     let approval_handler = Arc::new(BotHitlApprovalHandler::new(
         Arc::clone(core),
