@@ -34,12 +34,15 @@ use serde_json::Value;
 use edge_core::compute_node::{LocalCapabilities, read_reqwest_body_bounded};
 use edge_core::credentials::{delete_secret_async, get_secret_async, set_secret_async};
 use edge_core::folder_trust::FolderTrustLevel;
-use edge_core::ipc::PersistedServerPolicy;
+use edge_core::ipc::{
+    AddServerRequest, BindNodeRequest, PersistedServerPolicy, SetCapabilitiesRequest,
+};
 use edge_core::pty::{PtyEvent, PtySpawnConfig};
 use edge_core::services::{
-    ServiceError, desktop as desk_svc, diagnostics as diag_svc, fallback_usage as fb_svc,
-    harness_mgmt as hm_svc, probe_pair as probe_svc, pty_shim as shim_svc, servers as srv_svc,
-    ssh as ssh_svc, watch_folders as watch_svc, worktrees_trust as wt_svc,
+    ServiceError, compute_supervisor as cs_svc, desktop as desk_svc, diagnostics as diag_svc,
+    fallback_usage as fb_svc, harness_mgmt as hm_svc, probe_pair as probe_svc,
+    pty_shim as shim_svc, servers as srv_svc, ssh as ssh_svc, watch_folders as watch_svc,
+    worktrees_trust as wt_svc,
 };
 use edge_core::ssh_node::SshNodeTarget;
 use edge_core::tls::build_http_client;
@@ -270,18 +273,17 @@ impl Edge {
                 .map_err(|e| (e.code.to_string(), e.message))?;
             // Register `"local"` server profile and store its ephemeral loopback JWT in memory
             // via `EphemeralLocalCredentialStore` (never touching OS Keychain or disk vault).
-            let _ = ctx
-                .dispatch_in_memory(
-                    Method::POST,
-                    "/v1/servers",
-                    Some(serde_json::json!({
-                        "id": "local",
-                        "name": "我的本机",
-                        "url": url,
-                        "apiToken": sess.token,
-                    })),
-                )
-                .await;
+            let _ = srv_svc::add_server(
+                &ctx.state,
+                AddServerRequest {
+                    id: Some("local".to_string()),
+                    name: "我的本机".to_string(),
+                    url: url.clone(),
+                    api_token: Some(sess.token.clone()),
+                    pinned_cert_spki_sha256: None,
+                },
+            )
+            .await;
             let _ = ctx.sync_allowed_roots_from_trust().await;
             let policies_snap = {
                 let mut policies = ctx.state.server_policies.write().await;
@@ -492,12 +494,16 @@ impl Edge {
                     if let Some(llm) = requested_allow_llm {
                         caps.local_model_bridge = llm;
                     }
-                    let cap_body = serde_json::json!({
-                        "serverId": id,
-                        "localCapabilities": caps,
-                    });
-                    ctx.dispatch_in_memory(Method::POST, "/v1/node/capabilities", Some(cap_body))
-                        .await?;
+                    cs_svc::set_capabilities(
+                        &ctx.state,
+                        SetCapabilitiesRequest {
+                            server_id: Some(id.clone()),
+                            local_capabilities: Some(caps),
+                            ..SetCapabilitiesRequest::default()
+                        },
+                    )
+                    .await
+                    .map_err(ServiceError::into_code_message)?;
                     let _ = ctx.sync_allowed_roots_from_trust().await;
                 }
             }
@@ -1830,17 +1836,10 @@ impl Edge {
         enabled: bool,
         server_id: Option<String>,
     ) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body = match &server_id {
-            Some(sid) if !sid.trim().is_empty() => {
-                serde_json::json!({ "enabled": enabled, "serverId": sid })
-            }
-            _ => serde_json::json!({ "enabled": enabled }),
-        };
-        let val = with_ctx(dirs, move |ctx| async move {
-            let _ = ctx
-                .dispatch_in_memory(Method::POST, "/v1/node/enabled", Some(body))
-                .await?;
+        let val = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            cs_svc::set_node_enabled(&ctx.state, server_id.clone(), enabled)
+                .await
+                .map_err(ServiceError::into_code_message)?;
             Ok(build_compute_node_status(&ctx, server_id.as_deref()).await)
         })
         .await?;
@@ -1888,10 +1887,12 @@ impl Edge {
             obj.insert("serverId".to_string(), Value::String(sid.clone()));
             obj.insert("nodeToken".to_string(), Value::String(token));
         }
+        let bind_req: BindNodeRequest = serde_json::from_value(raw)
+            .map_err(|e| js_err("INVALID_INPUT", format!("invalid node bind request: {e}")))?;
         let val = with_ctx(dirs, move |ctx| async move {
-            let _ = ctx
-                .dispatch_in_memory(Method::POST, "/v1/node/bind", Some(raw))
-                .await?;
+            cs_svc::bind_node(&ctx.state, bind_req)
+                .await
+                .map_err(ServiceError::into_code_message)?;
             let existing_caps = ctx
                 .state
                 .server_policies
@@ -1901,12 +1902,16 @@ impl Edge {
                 .map(|p| p.local_capabilities)
                 .unwrap_or_default();
             if let Some(caps) = parse_local_capabilities_from_json(&cap_input, existing_caps) {
-                let cap_body = serde_json::json!({
-                    "serverId": sid,
-                    "localCapabilities": caps,
-                });
-                ctx.dispatch_in_memory(Method::POST, "/v1/node/capabilities", Some(cap_body))
-                    .await?;
+                cs_svc::set_capabilities(
+                    &ctx.state,
+                    SetCapabilitiesRequest {
+                        server_id: Some(sid.clone()),
+                        local_capabilities: Some(caps),
+                        ..SetCapabilitiesRequest::default()
+                    },
+                )
+                .await
+                .map_err(ServiceError::into_code_message)?;
             }
             Ok(build_compute_node_status(&ctx, Some(&sid)).await)
         })
@@ -1943,14 +1948,16 @@ impl Edge {
                     "capabilities or localCapabilities is required".to_string(),
                 )
             })?;
-            let mut body = serde_json::json!({ "localCapabilities": caps });
-            if let Some(ref s) = sid
-                && let Some(obj) = body.as_object_mut()
-            {
-                obj.insert("serverId".to_string(), Value::String(s.clone()));
-            }
-            ctx.dispatch_in_memory(Method::POST, "/v1/node/capabilities", Some(body))
-                .await?;
+            cs_svc::set_capabilities(
+                &ctx.state,
+                SetCapabilitiesRequest {
+                    server_id: sid.clone(),
+                    local_capabilities: Some(caps),
+                    ..SetCapabilitiesRequest::default()
+                },
+            )
+            .await
+            .map_err(ServiceError::into_code_message)?;
             Ok(build_compute_node_status(&ctx, sid.as_deref()).await)
         })
         .await?;
@@ -1959,14 +1966,12 @@ impl Edge {
 
     /// Discovers local CLI agents, local LLM runtimes (Ollama/LM Studio), and local ASR engines.
     pub async fn node_discover(force_refresh: Option<bool>) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({ "forceRefresh": force_refresh.unwrap_or(false) });
-        let val = with_ctx(dirs, move |ctx| async move {
-            ctx.dispatch_in_memory(Method::POST, "/v1/node/discover", Some(body))
-                .await
+        let force = force_refresh.unwrap_or(false);
+        let res = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            Ok(cs_svc::discover_node(&ctx.state, force).await)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&res)
     }
 
     /// Lists registered SSH remote compute nodes with consistent `id`/`label`/`name`/`host`/`port`/`user` metadata.
@@ -2734,16 +2739,11 @@ impl Edge {
 
     /// Returns a consolidated desktop snapshot (compute, local models, watch folders, audio spool).
     pub async fn desktop_snapshot(server_id: Option<String>) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let val = with_ctx(dirs, move |ctx| async move {
-            let path = match server_id.as_deref().filter(|s| !s.trim().is_empty()) {
-                Some(sid) => format!("/v1/desktop/snapshot?serverId={}", encode_seg(sid)),
-                None => "/v1/desktop/snapshot".to_string(),
-            };
-            ctx.dispatch_in_memory(Method::GET, &path, None).await
+        let snap = with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            Ok(desk_svc::desktop_snapshot(&ctx.state, server_id.as_deref()).await)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&snap)
     }
 
     /// Returns local file-cache usage statistics.

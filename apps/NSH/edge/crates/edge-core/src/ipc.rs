@@ -37,21 +37,17 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-use crate::compute_node::{
-    ComputeNodeClient, ComputeNodeConfig, LocalCapabilities, normalize_node_slug,
-};
+use crate::compute_node::{ComputeNodeClient, LocalCapabilities};
 #[cfg(unix)]
 use crate::credentials::ensure_private_dir;
 use crate::credentials::{
     CredentialStore, atomic_write_file_preserving_dir_mode, atomic_write_private_file,
-    delete_secret_async, get_secret_async, read_regular_file_nofollow, set_secret_async,
+    get_secret_async, read_regular_file_nofollow, set_secret_async,
 };
 use crate::desktop_ops::{
     DesktopAssetCachePutRequest, DesktopAssetCacheQuery, DesktopDropIngestRequest,
-    DesktopSnapshotCompute, DesktopSnapshotLocalModels, DesktopSnapshotResponse,
-    DesktopSnapshotWatchFolders, FileCacheDownloadRequest, FileCacheStatsQuery,
-    QuickCaptureSubmitRequest, ResolveUiRouteRequest, count_audio_spool_entries,
-    delete_desktop_asset_cache, desktop_drop_ingest_metrics_snapshot, download_and_cache_file,
+    FileCacheDownloadRequest, FileCacheStatsQuery, QuickCaptureSubmitRequest,
+    ResolveUiRouteRequest, delete_desktop_asset_cache, download_and_cache_file,
     get_desktop_asset_cache_stats, get_or_revalidate_desktop_asset, lookup_server_bearer_async,
     put_desktop_asset_cache_entry, resolve_server_ui_route, submit_quick_capture,
 };
@@ -60,9 +56,8 @@ use crate::diagnostics::{
     SubmitCrashInput, TelemetryFlushRequest,
 };
 use crate::discovery::{
-    LocalImportDryRunRequest, apply_sanitized_extra_env, build_sanitized_env,
-    cached_local_intelligence_snapshot, discover_local_intelligence_with_options,
-    home_dir_fallback, is_forbidden_env_key, is_scrubbed_secret_env_key, redact_secret_preview,
+    LocalImportDryRunRequest, apply_sanitized_extra_env, build_sanitized_env, home_dir_fallback,
+    is_forbidden_env_key, is_scrubbed_secret_env_key, redact_secret_preview,
     resolve_binary_in_path,
 };
 use crate::fallback::{
@@ -71,6 +66,7 @@ use crate::fallback::{
     classify_edge_error, classify_failure, detect_streaming_quota_or_limit_text,
     probe_network_connectivity,
 };
+use crate::services::compute_supervisor::resolve_server_url_for_policy;
 use crate::services::desktop::VoiceDictationDispatchRequest;
 use crate::services::fallback_usage::{
     ClearFallbackHealthRequest, RecordUsageRequest, SetFallbackProfilesRequest,
@@ -917,7 +913,7 @@ pub async fn resume_persisted_compute_nodes(state: &Arc<IpcAppState>) {
             .collect()
     };
     for sid in enabled_sids {
-        let _ = start_or_stop_server_compute_node(state, Some(sid), true).await;
+        let _ = services::compute_supervisor::set_node_enabled(state, Some(sid), true).await;
     }
 }
 
@@ -1355,36 +1351,6 @@ async fn handle_discover_lan(Query(query): Query<DiscoverLanQuery>) -> impl Into
     Json(serde_json::json!({ "services": services }))
 }
 
-async fn resolve_server_ws_state(state: &IpcAppState, server_id: Option<&str>) -> String {
-    if let Some(sid) = server_id.map(str::trim).filter(|s| !s.is_empty())
-        && let Some(active) = state.server_compute_nodes.read().await.get(sid)
-    {
-        return active.client.status_snapshot().await.ws_state;
-    }
-    match state.compute_node.read().await.as_ref() {
-        Some(n) => n.status_snapshot().await.ws_state,
-        None => "disconnected".to_string(),
-    }
-}
-
-async fn resolve_server_url_for_policy(state: &IpcAppState, server_id: &str) -> Option<String> {
-    if let Some(srv) = state
-        .servers
-        .read()
-        .await
-        .iter()
-        .find(|s| s.id == server_id)
-    {
-        return Some(srv.url.clone());
-    }
-    state
-        .node_bindings
-        .read()
-        .await
-        .get(server_id)
-        .map(|b| b.server_url.clone())
-}
-
 async fn handle_node_status(
     State(state): State<Arc<IpcAppState>>,
     Query(query): Query<ServerIdQuery>,
@@ -1445,17 +1411,19 @@ async fn handle_get_capabilities(
             .get(sid)
             .cloned()
             .unwrap_or_default();
-        let secure_origin = resolve_server_url_for_policy(&state, sid)
-            .await
-            .map(|u| is_secure_server_origin(&u))
-            .unwrap_or(true);
+        let secure_origin =
+            services::compute_supervisor::resolve_server_url_for_policy(&state, sid)
+                .await
+                .map(|u| is_secure_server_origin(&u))
+                .unwrap_or(true);
         let has_binding = state.node_bindings.read().await.contains_key(sid)
             && get_secret_async(&state.credentials, &format!("node:{sid}:token"))
                 .await
                 .ok()
                 .flatten()
                 .is_some();
-        let ws_state = resolve_server_ws_state(&state, Some(sid)).await;
+        let ws_state =
+            services::compute_supervisor::resolve_server_ws_state(&state, Some(sid)).await;
         return Json(serde_json::json!({
             "ok": true,
             "serverId": sid,
@@ -1481,130 +1449,20 @@ async fn handle_set_capabilities(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<SetCapabilitiesRequest>,
 ) -> Response {
-    let mut caps = req.local_capabilities.unwrap_or_default();
-    if let Some(v) = req.local_files {
-        caps.local_files = v;
+    match services::compute_supervisor::set_capabilities(&state, req).await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => err.into_response(),
     }
-    if let Some(v) = req.browser_automation {
-        caps.browser_automation = v;
-    }
-    if let Some(v) = req.local_cli_agents {
-        caps.local_cli_agents = v;
-    }
-    if let Some(v) = req.local_model_bridge {
-        caps.local_model_bridge = v;
-    }
-
-    if let Some(sid) = req
-        .server_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if (caps.local_cli_agents || caps.local_model_bridge)
-            && let Some(url) = resolve_server_url_for_policy(&state, sid).await
-            && !is_secure_server_origin(&url)
-        {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "ok": false,
-                    "code": "INSECURE_ORIGIN",
-                    "error": "localCliAgents and localModelBridge require https:// or loopback http://",
-                })),
-            )
-                .into_response();
-        }
-        let policies_snap = {
-            let mut policies = state.server_policies.write().await;
-            let entry = policies.entry(sid.to_string()).or_default();
-            entry.local_capabilities = caps;
-            policies.clone()
-        };
-        state.persist_server_policies_async(policies_snap).await;
-        if let Some(active) = state.server_compute_nodes.read().await.get(sid) {
-            active.client.set_local_capabilities(caps).await;
-        }
-        return Json(serde_json::json!({
-            "ok": true,
-            "serverId": sid,
-            "localCapabilities": caps,
-        }))
-        .into_response();
-    }
-
-    *state.local_capabilities.write().await = caps;
-    if let Some(node) = state.compute_node.read().await.as_ref() {
-        node.set_local_capabilities(caps).await;
-    }
-    Json(serde_json::json!({ "ok": true, "localCapabilities": caps })).into_response()
 }
 
 async fn handle_node_bind(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<BindNodeRequest>,
 ) -> Response {
-    let server_id = req.server_id.trim().to_string();
-    let slug = normalize_node_slug(&req.slug, "desktop");
-    let token = req.node_token.trim().to_string();
-    if server_id.is_empty() || token.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "serverId and nodeToken are required" })),
-        )
-            .into_response();
+    match services::compute_supervisor::bind_node(&state, req).await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => err.into_response(),
     }
-    let (resolved_url, resolved_pin) = {
-        let servers = state.servers.read().await;
-        let found = servers.iter().find(|s| s.id == server_id);
-        let url = req
-            .server_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.trim_end_matches('/').to_string())
-            .or_else(|| found.map(|s| s.url.clone()))
-            .unwrap_or_default();
-        let pin = req
-            .pinned_cert_spki_sha256
-            .or_else(|| found.and_then(|s| s.pinned_cert_spki_sha256.clone()));
-        (url, pin)
-    };
-    if let Err(err) = set_secret_async(
-        &state.credentials,
-        &format!("node:{server_id}:token"),
-        &token,
-    )
-    .await
-    {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response();
-    }
-    let binding = StoredNodeBinding {
-        server_id: server_id.clone(),
-        server_url: resolved_url,
-        node_slug: slug.clone(),
-        pinned_cert_spki_sha256: resolved_pin,
-        bound_at: Utc::now().to_rfc3339(),
-    };
-    let bindings_snap = {
-        let mut bindings = state.node_bindings.write().await;
-        bindings.insert(server_id.clone(), binding);
-        bindings.clone()
-    };
-    state.persist_bindings_async(bindings_snap).await;
-    let ws_state = resolve_server_ws_state(&state, Some(&server_id)).await;
-    Json(serde_json::json!({
-        "bound": true,
-        "serverId": server_id,
-        "nodeSlug": slug,
-        "slug": slug,
-        "wsState": ws_state,
-    }))
-    .into_response()
 }
 
 async fn handle_node_binding(
@@ -1621,7 +1479,9 @@ async fn handle_node_binding(
     };
     match found {
         Some(b) => {
-            let ws_state = resolve_server_ws_state(&state, Some(&b.server_id)).await;
+            let ws_state =
+                services::compute_supervisor::resolve_server_ws_state(&state, Some(&b.server_id))
+                    .await;
             let has_tok =
                 get_secret_async(&state.credentials, &format!("node:{}:token", b.server_id))
                     .await
@@ -1637,7 +1497,11 @@ async fn handle_node_binding(
             }))
         }
         None => {
-            let ws_state = resolve_server_ws_state(&state, query.server_id.as_deref()).await;
+            let ws_state = services::compute_supervisor::resolve_server_ws_state(
+                &state,
+                query.server_id.as_deref(),
+            )
+            .await;
             Json(serde_json::json!({
                 "bound": false,
                 "serverId": query.server_id,
@@ -1647,311 +1511,14 @@ async fn handle_node_binding(
     }
 }
 
-pub(crate) async fn start_or_stop_server_compute_node(
-    state: &Arc<IpcAppState>,
-    requested_server_id: Option<String>,
-    enabled: bool,
-) -> Response {
-    let explicit_sid = requested_server_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    if !enabled {
-        if let Some(ref sid) = explicit_sid {
-            let removed = state.server_compute_nodes.write().await.remove(sid);
-            if let Some(ref active) = removed {
-                active.cancel.cancel();
-                let mut legacy = state.compute_node.write().await;
-                if legacy
-                    .as_ref()
-                    .is_some_and(|cur| Arc::ptr_eq(cur, &active.client))
-                {
-                    *legacy = None;
-                }
-            }
-            let policies_snap = {
-                let mut policies = state.server_policies.write().await;
-                if let Some(pol) = policies.get_mut(sid) {
-                    pol.compute_enabled = false;
-                    Some(policies.clone())
-                } else {
-                    None
-                }
-            };
-            if let Some(snap) = policies_snap {
-                state.persist_server_policies_async(snap).await;
-            }
-        } else {
-            if let Some(cancel) = state.compute_node_cancel.lock().await.take() {
-                cancel.cancel();
-            }
-            *state.compute_node.write().await = None;
-            let drained: Vec<_> = state
-                .server_compute_nodes
-                .write()
-                .await
-                .drain()
-                .map(|(_, active)| active)
-                .collect();
-            for active in drained {
-                active.cancel.cancel();
-            }
-        }
-        let payload = serde_json::json!({
-            "serverId": explicit_sid,
-            "state": "stopped",
-            "enabled": false,
-            "status": "offline",
-            "wsState": "disconnected",
-            "maxSlots": 4,
-            "activeSlots": 0,
-        });
-        state.emit_event("compute_node_state", payload.clone());
-        return Json(payload).into_response();
-    }
-
-    let binding = {
-        let bindings = state.node_bindings.read().await;
-        if let Some(ref sid) = explicit_sid {
-            bindings.get(sid).cloned()
-        } else {
-            bindings.values().next().cloned()
-        }
-    };
-    let Some(binding) = binding else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "code": "NODE_UNBOUND",
-                "error": "NODE_UNBOUND",
-                "message": "No compute node credentials bound for this server"
-            })),
-        )
-            .into_response();
-    };
-
-    let (effective_url, effective_pin) = {
-        let servers = state.servers.read().await;
-        let profile = servers.iter().find(|s| s.id == binding.server_id);
-        let url = profile
-            .map(|s| s.url.clone())
-            .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| binding.server_url.clone());
-        let pin = profile
-            .and_then(|s| s.pinned_cert_spki_sha256.clone())
-            .or_else(|| binding.pinned_cert_spki_sha256.clone());
-        (url, pin)
-    };
-
-    if !is_secure_server_origin(&effective_url) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "code": "INSECURE_ORIGIN",
-                "error": "INSECURE_ORIGIN",
-                "message": "Compute node requires https:// or loopback http://"
-            })),
-        )
-            .into_response();
-    }
-
-    let token = match get_secret_async(
-        &state.credentials,
-        &format!("node:{}:token", binding.server_id),
-    )
-    .await
-    {
-        Ok(Some(z)) => z.as_str().to_string(),
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "code": "NODE_UNBOUND",
-                    "error": "NODE_UNBOUND",
-                    "message": "Missing stored node token"
-                })),
-            )
-                .into_response();
-        }
-    };
-
-    if let Some(prev) = state
-        .server_compute_nodes
-        .write()
-        .await
-        .remove(&binding.server_id)
-    {
-        prev.cancel.cancel();
-    }
-    if explicit_sid.is_none()
-        && let Some(prev) = state.compute_node_cancel.lock().await.take()
-    {
-        prev.cancel();
-    }
-
-    let mut cfg = ComputeNodeConfig::default_for_server(&effective_url, "desktop_local");
-    cfg.slug = binding.node_slug.clone();
-    cfg.pinned_cert_spki_sha256 = effective_pin;
-
-    let client = match ComputeNodeClient::new(cfg.clone(), token) {
-        Ok(c) => c,
-        Err(err) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
-    };
-
-    let (caps, root_strings) = {
-        let policies = state.server_policies.read().await;
-        if let Some(pol) = policies.get(&binding.server_id) {
-            (pol.local_capabilities, pol.allowed_roots.clone())
-        } else if explicit_sid.is_none() {
-            (
-                *state.local_capabilities.read().await,
-                state.task_executor.snapshot().await.allowed_roots,
-            )
-        } else {
-            (LocalCapabilities::default(), Vec::new())
-        }
-    };
-
-    let per_server_executor = match tokio::task::spawn_blocking(move || {
-        LocalTaskExecutor::new(&root_strings, 4, None)
-    })
-    .await
-    {
-        Ok(Ok(exec)) => exec,
-        Ok(Err(err)) => {
-            warn!(
-                server_id = %binding.server_id,
-                %err,
-                "stored allowed_roots failed validation on startup; falling back to fail-closed empty roots"
-            );
-            match LocalTaskExecutor::new(&[], 4, None) {
-                Ok(exec) => exec,
-                Err(fatal) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": fatal.to_string() })),
-                    )
-                        .into_response();
-                }
-            }
-        }
-        Err(join_err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("task executor init failed: {join_err}") })),
-            )
-                .into_response();
-        }
-    };
-
-    let root_paths = per_server_executor.get_allowed_roots().await;
-    client.set_local_capabilities(caps).await;
-    client.set_allowed_roots(root_paths).await;
-    client.attach_task_executor(per_server_executor).await;
-    if let Some(ref dir) = state.data_dir {
-        let _ = client
-            .attach_run_spool(&binding.server_id, dir.join("run-spool"))
-            .await;
-    }
-    let discovery = discover_local_intelligence_with_options(false).await;
-    client.set_discovery_snapshot(discovery).await;
-    client.attach_default_harness_dispatcher().await;
-
-    let run_cancel = state.shutdown.token().child_token();
-    let sid_wipe = binding.server_id.clone();
-    let cancel_offboard = run_cancel.clone();
-    let state_offboard = state.clone();
-    client
-        .set_offboard_handler(Arc::new(move |code, reason| {
-            cancel_offboard.cancel();
-            let st = state_offboard.clone();
-            let sid = sid_wipe.clone();
-            tokio::spawn(async move {
-                let _ = delete_secret_async(&st.credentials, &format!("node:{sid}:token")).await;
-                st.server_compute_nodes.write().await.remove(&sid);
-                let policies_snap = {
-                    let mut policies = st.server_policies.write().await;
-                    if let Some(pol) = policies.get_mut(&sid) {
-                        pol.compute_enabled = false;
-                        Some(policies.clone())
-                    } else {
-                        None
-                    }
-                };
-                if let Some(snap) = policies_snap {
-                    st.persist_server_policies_async(snap).await;
-                }
-                st.emit_event(
-                    "compute_node_state",
-                    serde_json::json!({
-                        "serverId": sid,
-                        "state": "stopped",
-                        "enabled": false,
-                        "wsState": "disconnected",
-                        "lastError": format!("offboarded ({code}): {reason}"),
-                    }),
-                );
-            });
-        }))
-        .await;
-
-    state.server_compute_nodes.write().await.insert(
-        binding.server_id.clone(),
-        ActiveServerComputeNode {
-            client: client.clone(),
-            cancel: run_cancel.clone(),
-        },
-    );
-    *state.compute_node.write().await = Some(client.clone());
-    *state.compute_node_cancel.lock().await = Some(run_cancel.clone());
-
-    let policies_snap = {
-        let mut policies = state.server_policies.write().await;
-        let entry = policies.entry(binding.server_id.clone()).or_default();
-        entry.compute_enabled = true;
-        policies.clone()
-    };
-    state.persist_server_policies_async(policies_snap).await;
-
-    let hb_client = client.clone();
-    let hb_tok = run_cancel.clone();
-    tokio::spawn(async move {
-        hb_client.run_heartbeat_loop(hb_tok).await;
-    });
-    let ws_client = client.clone();
-    let ws_tok = run_cancel.clone();
-    tokio::spawn(async move {
-        let _ = ws_client.run_ws_loop(ws_tok).await;
-    });
-
-    let snap = client.status_snapshot().await;
-    let payload = serde_json::json!({
-        "serverId": binding.server_id,
-        "state": "running",
-        "enabled": true,
-        "slug": snap.slug,
-        "status": "online",
-        "wsState": snap.ws_state,
-        "maxSlots": snap.max_slots,
-        "activeSlots": snap.active_slots,
-    });
-    state.emit_event("compute_node_state", payload.clone());
-    Json(payload).into_response()
-}
-
 async fn handle_node_enabled(
     State(state): State<Arc<IpcAppState>>,
     Json(req): Json<SetNodeEnabledRequest>,
 ) -> Response {
-    start_or_stop_server_compute_node(&state, req.server_id, req.enabled).await
+    match services::compute_supervisor::set_node_enabled(&state, req.server_id, req.enabled).await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(err) => err.into_response(),
+    }
 }
 
 async fn handle_get_allowed_roots(
@@ -2120,21 +1687,10 @@ async fn handle_discover(
             .map(|r| r.force_refresh)
             .unwrap_or(false)
     };
-    let result = discover_local_intelligence_with_options(query.force_refresh || body_force).await;
-    if let Some(node) = state.compute_node.read().await.as_ref() {
-        node.set_discovery_snapshot(result.clone()).await;
-    }
-    let active_clients: Vec<_> = state
-        .server_compute_nodes
-        .read()
-        .await
-        .values()
-        .map(|a| a.client.clone())
-        .collect();
-    for client in active_clients {
-        client.set_discovery_snapshot(result.clone()).await;
-    }
-    Json(result)
+    Json(
+        services::compute_supervisor::discover_node(&state, query.force_refresh || body_force)
+            .await,
+    )
 }
 
 async fn handle_list_watch_folders(State(state): State<Arc<IpcAppState>>) -> impl IntoResponse {
@@ -4088,141 +3644,8 @@ async fn handle_desktop_snapshot(
     State(state): State<Arc<IpcAppState>>,
     Query(query): Query<ServerIdQuery>,
 ) -> Response {
-    let started = std::time::Instant::now();
-    let sid = query
-        .server_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let compute = {
-        let bindings = state.node_bindings.read().await;
-        let nodes = state.server_compute_nodes.read().await;
-        let active_client = if let Some(s) = sid {
-            nodes.get(s).map(|n| n.client.clone())
-        } else {
-            nodes.values().next().map(|n| n.client.clone())
-        };
-        let bound = if let Some(s) = sid {
-            bindings.contains_key(s)
-        } else {
-            !bindings.is_empty()
-        };
-        if let Some(client) = active_client {
-            let snap = client.status_snapshot().await;
-            let state_str = if snap.ws_state == "connected" {
-                "running".to_string()
-            } else {
-                snap.ws_state.clone()
-            };
-            DesktopSnapshotCompute {
-                enabled: true,
-                bound,
-                state: state_str,
-                ws_state: snap.ws_state,
-                active_slots: snap.active_slots,
-                max_slots: snap.max_slots,
-            }
-        } else {
-            DesktopSnapshotCompute {
-                enabled: false,
-                bound,
-                state: "stopped".to_string(),
-                ws_state: "disconnected".to_string(),
-                active_slots: 0,
-                max_slots: 4,
-            }
-        }
-    };
-
-    let local_models = match cached_local_intelligence_snapshot().await {
-        Some(disc) => {
-            let healthy_engines = disc
-                .local_models
-                .iter()
-                .filter(|m| {
-                    m.status.eq_ignore_ascii_case("healthy")
-                        || m.status.eq_ignore_ascii_case("online")
-                })
-                .count();
-            let models_count: usize = disc.local_models.iter().map(|m| m.models.len()).sum();
-            DesktopSnapshotLocalModels {
-                engines: disc.local_models.len(),
-                healthy_engines,
-                models_count,
-                discovered_at: Some(disc.discovered_at),
-            }
-        }
-        None => DesktopSnapshotLocalModels {
-            engines: 0,
-            healthy_engines: 0,
-            models_count: 0,
-            discovered_at: None,
-        },
-    };
-
-    let folders = state.watch_manager.list().await;
-    let filtered_folders: Vec<_> = match sid {
-        Some(s) => folders.into_iter().filter(|f| f.server_id == s).collect(),
-        None => folders,
-    };
-    let watch_folders = DesktopSnapshotWatchFolders {
-        total: filtered_folders.len(),
-        enabled: filtered_folders.iter().filter(|f| f.enabled).count(),
-        synced_count: filtered_folders
-            .iter()
-            .fold(0u64, |acc, f| acc.saturating_add(f.synced_count)),
-        conflict_count: filtered_folders
-            .iter()
-            .fold(0u64, |acc, f| acc.saturating_add(f.conflict_count)),
-        last_synced_at: filtered_folders
-            .iter()
-            .filter_map(|f| f.last_synced_at.as_ref())
-            .max()
-            .cloned(),
-    };
-
-    let data_dir = state.data_dir.clone();
-    let cache_dir = state.resolve_file_cache_dir();
-    let (audio_capture, asset_cache) = tokio::task::spawn_blocking(move || {
-        let audio = count_audio_spool_entries(data_dir.as_deref());
-        let cache = match cache_dir.as_deref() {
-            Some(dir) => get_desktop_asset_cache_stats(dir, None),
-            None => crate::desktop_ops::DesktopSnapshotAssetCache {
-                entry_count: 0,
-                total_bytes: 0,
-                max_bytes: crate::desktop_ops::DEFAULT_DESKTOP_ASSET_CACHE_MAX_BYTES,
-            },
-        };
-        (audio, cache)
-    })
-    .await
-    .unwrap_or((
-        crate::desktop_ops::DesktopSnapshotAudioCapture {
-            spooled_count: 0,
-            spooled_bytes: 0,
-        },
-        crate::desktop_ops::DesktopSnapshotAssetCache {
-            entry_count: 0,
-            total_bytes: 0,
-            max_bytes: crate::desktop_ops::DEFAULT_DESKTOP_ASSET_CACHE_MAX_BYTES,
-        },
-    ));
-
-    Json(DesktopSnapshotResponse {
-        ok: true,
-        generated_at: Utc::now().to_rfc3339(),
-        app_version: state.app_version.clone(),
-        sidecar_version: env!("CARGO_PKG_VERSION").to_string(),
-        latency_ms: started.elapsed().as_millis() as u64,
-        compute,
-        local_models,
-        watch_folders,
-        audio_capture,
-        asset_cache,
-        drop_ingest: desktop_drop_ingest_metrics_snapshot(),
-    })
-    .into_response()
+    Json(services::desktop::desktop_snapshot(&state, query.server_id.as_deref()).await)
+        .into_response()
 }
 
 async fn handle_desktop_asset_cache_get(

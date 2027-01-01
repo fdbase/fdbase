@@ -16,14 +16,16 @@ use crate::diagnostics::{DiagnosticsManager, DiagnosticsPreferencesPatch};
 use crate::error::EdgeResult;
 use crate::fallback::{FallbackPolicy, FallbackProfile, FallbackRouter};
 use crate::folder_trust::{FolderTrustLevel, FolderTrustStore, PermissionRuleKind};
-use crate::ipc::{AddServerRequest, EdgeEventReplayRing, IpcAppState, PersistedServerPolicy};
-use crate::ipc::{PreviewPairRequest, ProbeServerRequest};
+use crate::ipc::{
+    AddServerRequest, BindNodeRequest, EdgeEventReplayRing, IpcAppState, PersistedServerPolicy,
+    PreviewPairRequest, ProbeServerRequest, SetCapabilitiesRequest,
+};
 use crate::lifecycle::ShutdownController;
 use crate::pty::{PtyManager, PtySpawnConfig};
 use crate::quick_ask::{QuickAskClarifyRequest, QuickAskManager, QuickAskStreamRequest};
 use crate::services::{
-    ServiceError, desktop, diagnostics, fallback_usage, harness_mgmt, probe_pair, pty_shim,
-    servers, ssh, watch_folders, worktrees_trust,
+    ServiceError, compute_supervisor, desktop, diagnostics, fallback_usage, harness_mgmt,
+    probe_pair, pty_shim, servers, ssh, watch_folders, worktrees_trust,
 };
 use crate::ssh_node::{SshHostKeyPolicy, SshNodeRegistry, SshNodeTarget};
 use crate::task_executor::LocalTaskExecutor;
@@ -682,5 +684,87 @@ async fn zero_ipc_pty_shim_harness_mgmt_and_quick_ask_preserve_error_contracts()
             .await
             .map_err(|e| e.message)?
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_ipc_compute_supervisor_and_desktop_snapshot_enforce_security_guards()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state = make_test_state(dir.path())?;
+
+    // 1. Unbound server -> NODE_UNBOUND 400 with legacy JSON body.
+    let unbound = compute_supervisor::set_node_enabled(&state, Some("srv-none".into()), true).await;
+    let err = match unbound {
+        Err(e) => e,
+        Ok(_) => return Err("expected NODE_UNBOUND".into()),
+    };
+    assert_eq!(err.status, StatusCode::BAD_REQUEST);
+    assert_eq!(err.code, "NODE_UNBOUND");
+    assert_eq!(
+        err.body.as_ref().and_then(|v| v.get("code")),
+        Some(&serde_json::json!("NODE_UNBOUND"))
+    );
+
+    // 2. Bind empty token -> 400; bind plaintext non-loopback http:// -> INSECURE_ORIGIN on caps & enable.
+    let bad_bind = compute_supervisor::bind_node(
+        &state,
+        BindNodeRequest {
+            server_id: "srv-http".into(),
+            server_url: Some("http://remote.example.com".into()),
+            slug: "My Box".into(),
+            node_token: "  ".into(),
+            pinned_cert_spki_sha256: None,
+        },
+    )
+    .await;
+    assert!(matches!(bad_bind, Err(ref e) if e.status == StatusCode::BAD_REQUEST));
+
+    let bound = compute_supervisor::bind_node(
+        &state,
+        BindNodeRequest {
+            server_id: "srv-http".into(),
+            server_url: Some("http://remote.example.com".into()),
+            slug: "My Box".into(),
+            node_token: "tok-123".into(),
+            pinned_cert_spki_sha256: None,
+        },
+    )
+    .await
+    .map_err(|e| e.message)?;
+    assert_eq!(bound["bound"], true);
+    assert_eq!(bound["serverId"], "srv-http");
+
+    let insecure_caps = compute_supervisor::set_capabilities(
+        &state,
+        SetCapabilitiesRequest {
+            server_id: Some("srv-http".into()),
+            local_cli_agents: Some(true),
+            ..SetCapabilitiesRequest::default()
+        },
+    )
+    .await;
+    assert!(
+        matches!(insecure_caps, Err(ref e) if e.status == StatusCode::BAD_REQUEST && e.code == "INSECURE_ORIGIN")
+    );
+
+    let insecure_enable =
+        compute_supervisor::set_node_enabled(&state, Some("srv-http".into()), true).await;
+    assert!(
+        matches!(insecure_enable, Err(ref e) if e.status == StatusCode::BAD_REQUEST && e.code == "INSECURE_ORIGIN")
+    );
+
+    // 3. Disable stops cleanly and emits stopped payload; desktop_snapshot reflects bound=true, enabled=false.
+    let stopped = compute_supervisor::set_node_enabled(&state, Some("srv-http".into()), false)
+        .await
+        .map_err(|e| e.message)?;
+    assert_eq!(stopped["enabled"], false);
+    assert_eq!(stopped["state"], "stopped");
+
+    let snap = desktop::desktop_snapshot(&state, Some("srv-http")).await;
+    assert!(snap.ok);
+    assert!(snap.compute.bound);
+    assert!(!snap.compute.enabled);
+    assert_eq!(snap.compute.state, "stopped");
     Ok(())
 }

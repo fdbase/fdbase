@@ -9,8 +9,8 @@ use crate::credentials::{delete_secret_async, get_secret_async, set_secret_async
 use crate::discovery::{DiscoveredMdnsService, discover_lan_fdbase_services};
 use crate::ipc::{
     AddServerRequest, InspectCertRequest, IpcAppState, ServerProfile, is_secure_server_origin,
-    start_or_stop_server_compute_node,
 };
+use crate::services::compute_supervisor::set_node_enabled;
 use crate::services::{ServiceError, ServiceResult};
 use crate::tls::{ServerCertInspectionResult, inspect_server_tls_certificate};
 
@@ -90,7 +90,7 @@ pub async fn add_server(
             state.persist_server_policies_async(snap).await;
         }
         if state.server_compute_nodes.read().await.contains_key(&id) {
-            let _ = start_or_stop_server_compute_node(state, Some(id), false).await;
+            let _ = set_node_enabled(state, Some(id), false).await;
         }
     }
 
@@ -101,7 +101,7 @@ pub async fn add_server(
 /// clears persisted bindings/policies, and clears server-scoped Quick Ask history.
 pub async fn delete_server(state: &Arc<IpcAppState>, id: &str) -> bool {
     if state.server_compute_nodes.read().await.contains_key(id) {
-        let _ = start_or_stop_server_compute_node(state, Some(id.to_string()), false).await;
+        let _ = set_node_enabled(state, Some(id.to_string()), false).await;
     }
     let (deleted, servers_snap) = {
         let mut servers = state.servers.write().await;

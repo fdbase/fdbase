@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::error::EdgeError;
 
+pub mod compute_supervisor;
 pub mod desktop;
 pub mod diagnostics;
 pub mod fallback_usage;

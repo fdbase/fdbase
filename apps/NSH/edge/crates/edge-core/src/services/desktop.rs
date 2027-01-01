@@ -10,9 +10,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::desktop_ops::{
-    DesktopDropIngestRequest, DesktopDropIngestResponse, FileCacheClearResponse,
-    FileCacheStatsResponse, clear_file_cache, get_file_cache_stats, lookup_server_bearer_async,
-    stream_drop_ingest_to_vfs,
+    DEFAULT_DESKTOP_ASSET_CACHE_MAX_BYTES, DesktopDropIngestRequest, DesktopDropIngestResponse,
+    DesktopSnapshotAssetCache, DesktopSnapshotAudioCapture, DesktopSnapshotCompute,
+    DesktopSnapshotLocalModels, DesktopSnapshotResponse, DesktopSnapshotWatchFolders,
+    FileCacheClearResponse, FileCacheStatsResponse, clear_file_cache, count_audio_spool_entries,
+    desktop_drop_ingest_metrics_snapshot, get_desktop_asset_cache_stats, get_file_cache_stats,
+    lookup_server_bearer_async, stream_drop_ingest_to_vfs,
 };
 use crate::discovery::{
     LOCAL_ASR_CLI_BINARY, LOCAL_ASR_ENGINE_ID, LocalImportDryRunRequest, LocalImportDryRunResult,
@@ -135,6 +138,142 @@ pub async fn quick_ask_clarify(state: &Arc<IpcAppState>, req: QuickAskClarifyReq
 pub async fn quick_ask_clear(state: &IpcAppState, server_id: &str) -> Value {
     state.quick_ask.clear_server(server_id).await;
     json!({ "ok": true, "cleared": true })
+}
+
+pub async fn desktop_snapshot(
+    state: &IpcAppState,
+    server_id: Option<&str>,
+) -> DesktopSnapshotResponse {
+    let started = std::time::Instant::now();
+    let sid = server_id.map(str::trim).filter(|s| !s.is_empty());
+
+    let compute = {
+        let bindings = state.node_bindings.read().await;
+        let nodes = state.server_compute_nodes.read().await;
+        let active_client = if let Some(s) = sid {
+            nodes.get(s).map(|n| n.client.clone())
+        } else {
+            nodes.values().next().map(|n| n.client.clone())
+        };
+        let bound = if let Some(s) = sid {
+            bindings.contains_key(s)
+        } else {
+            !bindings.is_empty()
+        };
+        if let Some(client) = active_client {
+            let snap = client.status_snapshot().await;
+            let state_str = if snap.ws_state == "connected" {
+                "running".to_string()
+            } else {
+                snap.ws_state.clone()
+            };
+            DesktopSnapshotCompute {
+                enabled: true,
+                bound,
+                state: state_str,
+                ws_state: snap.ws_state,
+                active_slots: snap.active_slots,
+                max_slots: snap.max_slots,
+            }
+        } else {
+            DesktopSnapshotCompute {
+                enabled: false,
+                bound,
+                state: "stopped".to_string(),
+                ws_state: "disconnected".to_string(),
+                active_slots: 0,
+                max_slots: 4,
+            }
+        }
+    };
+
+    let local_models = match cached_local_intelligence_snapshot().await {
+        Some(disc) => {
+            let healthy_engines = disc
+                .local_models
+                .iter()
+                .filter(|m| {
+                    m.status.eq_ignore_ascii_case("healthy")
+                        || m.status.eq_ignore_ascii_case("online")
+                })
+                .count();
+            let models_count: usize = disc.local_models.iter().map(|m| m.models.len()).sum();
+            DesktopSnapshotLocalModels {
+                engines: disc.local_models.len(),
+                healthy_engines,
+                models_count,
+                discovered_at: Some(disc.discovered_at),
+            }
+        }
+        None => DesktopSnapshotLocalModels {
+            engines: 0,
+            healthy_engines: 0,
+            models_count: 0,
+            discovered_at: None,
+        },
+    };
+
+    let folders = state.watch_manager.list().await;
+    let filtered_folders: Vec<_> = match sid {
+        Some(s) => folders.into_iter().filter(|f| f.server_id == s).collect(),
+        None => folders,
+    };
+    let watch_folders = DesktopSnapshotWatchFolders {
+        total: filtered_folders.len(),
+        enabled: filtered_folders.iter().filter(|f| f.enabled).count(),
+        synced_count: filtered_folders
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.synced_count)),
+        conflict_count: filtered_folders
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.conflict_count)),
+        last_synced_at: filtered_folders
+            .iter()
+            .filter_map(|f| f.last_synced_at.as_ref())
+            .max()
+            .cloned(),
+    };
+
+    let data_dir = state.data_dir.clone();
+    let cache_dir = state.resolve_file_cache_dir();
+    let (audio_capture, asset_cache) = tokio::task::spawn_blocking(move || {
+        let audio = count_audio_spool_entries(data_dir.as_deref());
+        let cache = match cache_dir.as_deref() {
+            Some(dir) => get_desktop_asset_cache_stats(dir, None),
+            None => DesktopSnapshotAssetCache {
+                entry_count: 0,
+                total_bytes: 0,
+                max_bytes: DEFAULT_DESKTOP_ASSET_CACHE_MAX_BYTES,
+            },
+        };
+        (audio, cache)
+    })
+    .await
+    .unwrap_or((
+        DesktopSnapshotAudioCapture {
+            spooled_count: 0,
+            spooled_bytes: 0,
+        },
+        DesktopSnapshotAssetCache {
+            entry_count: 0,
+            total_bytes: 0,
+            max_bytes: DEFAULT_DESKTOP_ASSET_CACHE_MAX_BYTES,
+        },
+    ));
+
+    DesktopSnapshotResponse {
+        ok: true,
+        generated_at: Utc::now().to_rfc3339(),
+        app_version: state.app_version.clone(),
+        sidecar_version: env!("CARGO_PKG_VERSION").to_string(),
+        latency_ms: started.elapsed().as_millis() as u64,
+        compute,
+        local_models,
+        watch_folders,
+        audio_capture,
+        asset_cache,
+        drop_ingest: desktop_drop_ingest_metrics_snapshot(),
+    }
 }
 
 fn cache_dir_or_err(state: &IpcAppState) -> ServiceResult<std::path::PathBuf> {
