@@ -1,10 +1,38 @@
 /* ==========================================================================
-   RowPageDrawer — Row-as-Page Drawer (ADR-0002 Step 2)
+   RowPageDrawer — Unified Side Peek Sheet & Centered Modal
    Strictly theme.css tokens. Fill OR border, never both. Zero raw hex.
    ========================================================================== */
 
 .rpd-sheet {
   width: min(560px, calc(100vw - 24px));
+}
+
+.rpd-modal-popup {
+  width: min(760px, calc(100vw - 48px));
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.rpd-modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.rpd-modal-subtitle {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.rpd-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-16) var(--space-20);
 }
 
 .rpd-form {
@@ -31,6 +59,7 @@
   font-size: var(--badge-text);
   color: var(--secondary);
   min-width: 0;
+  flex: 1 1 160px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -93,6 +122,12 @@
 .rpd-props-list {
   display: flex;
   flex-direction: column;
+  gap: var(--space-10);
+}
+
+.rpd-props-list.is-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: var(--space-10);
 }
 
@@ -329,10 +364,22 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
-  transition: background-color var(--hover);
+  transition: opacity var(--hover);
 }
 
 .rpd-btn-danger:hover:not(:disabled) {
-  background-color: var(--danger-fill);
-  color: var(--on-danger);
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rpd-action-btn,
+  .rpd-input,
+  .rpd-choice-chip,
+  .rpd-mode-tab,
+  .rpd-markdown-editor,
+  .rpd-btn-primary,
+  .rpd-btn-secondary,
+  .rpd-btn-danger {
+    transition: none;
+  }
 }

@@ -1,41 +1,52 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
-  Calendar,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import {
+  AppWindow,
   Check,
-  CheckSquare,
-  CircleDot,
   Copy,
   Download,
   Eye,
-  Hash,
-  Link2,
-  Mail,
+  PanelRight,
   Pencil,
   Save,
-  Tags,
   Trash2,
-  Type,
+  X,
 } from 'lucide-react';
-import { ApiRequestError, getRecordMarkdown } from '../../api/client';
+import {
+  ApiRequestError,
+  getRecordMarkdown,
+  humanizeApiError,
+} from '../../api/client';
 import type {
-  FieldType,
   RecordMarkdownProjection,
+  SpaceMemberSummary,
   TableFieldView,
   TableRecordView,
   TableSummary,
 } from '../../api/types';
 import {
+  buildRecordFdbUri,
   buildRecordMarkdownProjection,
-  getFieldChoices,
-  parseChoicesInput,
-} from '../../hooks/useTables';
-import { Select, Sheet } from '../../primitives';
+  formatCellDisplay,
+  isImeEvent,
+  resolveStrongFieldType,
+} from '../../hooks/tables/tableContract';
+import type { RowViewMode } from '../../hooks/useTables';
 import { guardFormImeEnter } from '../../lib/ime';
+import { Dialog, Sheet } from '../../primitives';
 import { MarkdownText } from '../../views/chat/MarkdownText';
+import { StrongFieldIcon, TableFieldControl } from './TableFieldWidgets';
 import './row-page-drawer.css';
 
 export interface RowPageDrawerProps {
   open: boolean;
+  mode: RowViewMode;
+  onChangeMode: (mode: RowViewMode) => void;
   onOpenChange: (open: boolean) => void;
   table: TableSummary;
   fields: TableFieldView[];
@@ -44,6 +55,8 @@ export interface RowPageDrawerProps {
   bodyMarkdown: string;
   phase: 'idle' | 'saving' | 'deleting';
   error: string | null;
+  spaceMembers: SpaceMemberSummary[];
+  memberNameMap: ReadonlyMap<string, string>;
   onChangeField: (fieldKey: string, nextVal: unknown) => void;
   onChangeBodyMarkdown: (nextMd: string) => void;
   onSave: (e: FormEvent<HTMLFormElement>) => void;
@@ -57,45 +70,29 @@ type ActionNotice =
   | { kind: 'downloaded' }
   | { kind: 'error'; message: string };
 
-function renderFieldTypeIcon(type: FieldType): ReactNode {
-  switch (type) {
-    case 'text':
-      return <Type size={13} strokeWidth={1.75} />;
-    case 'number':
-      return <Hash size={13} strokeWidth={1.75} />;
-    case 'boolean':
-      return <CheckSquare size={13} strokeWidth={1.75} />;
-    case 'date':
-      return <Calendar size={13} strokeWidth={1.75} />;
-    case 'select':
-      return <CircleDot size={13} strokeWidth={1.75} />;
-    case 'multi_select':
-      return <Tags size={13} strokeWidth={1.75} />;
-    case 'url':
-      return <Link2 size={13} strokeWidth={1.75} />;
-    case 'email':
-      return <Mail size={13} strokeWidth={1.75} />;
-  }
-}
-
 function getRecordHeading(
   record: TableRecordView | null,
   draft: Record<string, unknown>,
   fields: TableFieldView[],
+  memberNameMap: ReadonlyMap<string, string>,
 ): string {
   if (!record) return '行即页面';
-  const firstText = fields.find((f) => f.field_type === 'text');
+  const firstText = fields.find((f) => resolveStrongFieldType(f) === 'text');
   if (firstText) {
-    const val = draft[firstText.key] ?? record.data[firstText.key];
-    if (typeof val === 'string' && val.trim().length > 0) {
-      return val.trim();
-    }
+    const val = formatCellDisplay(
+      firstText,
+      draft[firstText.key] ?? record.data[firstText.key],
+      memberNameMap,
+    ).trim();
+    if (val) return val;
   }
   return `记录 ${record.id.slice(0, 8)}`;
 }
 
 export function RowPageDrawer({
   open,
+  mode,
+  onChangeMode,
   onOpenChange,
   table,
   fields,
@@ -104,6 +101,8 @@ export function RowPageDrawer({
   bodyMarkdown,
   phase,
   error,
+  spaceMembers,
+  memberNameMap,
   onChangeField,
   onChangeBodyMarkdown,
   onSave,
@@ -111,6 +110,7 @@ export function RowPageDrawer({
 }: RowPageDrawerProps) {
   const [editorMode, setEditorMode] = useState<EditorMode>('edit');
   const [notice, setNotice] = useState<ActionNotice>({ kind: 'idle' });
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const composingRef = useRef(false);
   const formRef = useRef<HTMLFormElement | null>(null);
 
@@ -118,6 +118,7 @@ export function RowPageDrawer({
     if (!open) {
       setEditorMode('edit');
       setNotice({ kind: 'idle' });
+      setDeleteConfirmOpen(false);
     }
   }, [open, record?.id]);
 
@@ -127,30 +128,35 @@ export function RowPageDrawer({
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const resolveMarkdownProjection = useCallback(async (): Promise<RecordMarkdownProjection | null> => {
-    if (!record) return null;
-    const localProjection = buildRecordMarkdownProjection(table, fields, {
-      ...record,
-      data: draft,
-      body_markdown: bodyMarkdown,
-    });
-    const isDirty =
-      bodyMarkdown !== (record.body_markdown ?? '') ||
-      JSON.stringify(draft) !== JSON.stringify(record.data);
+  const resolveMarkdownProjection =
+    useCallback(async (): Promise<RecordMarkdownProjection | null> => {
+      if (!record) return null;
+      const localProjection = buildRecordMarkdownProjection(table, fields, {
+        ...record,
+        data: draft,
+        body_markdown: bodyMarkdown,
+      });
+      const isDirty =
+        bodyMarkdown !== (record.body_markdown ?? '') ||
+        JSON.stringify(draft) !== JSON.stringify(record.data);
 
-    if (isDirty) {
-      return localProjection;
-    }
-
-    try {
-      return await getRecordMarkdown(table.id, record.id);
-    } catch (err) {
-      if (err instanceof ApiRequestError && err.status === 404) {
+      if (isDirty) {
         return localProjection;
       }
-      return localProjection;
-    }
-  }, [bodyMarkdown, draft, fields, record, table]);
+
+      try {
+        return await getRecordMarkdown(table.id, record.id);
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.status === 404) {
+          return localProjection;
+        }
+        setNotice({
+          kind: 'error',
+          message: `远端投影获取失败，已回退本地生成：${humanizeApiError(err)}`,
+        });
+        return localProjection;
+      }
+    }, [bodyMarkdown, draft, fields, record, table]);
 
   const handleCopyMarkdown = useCallback(async () => {
     const projection = await resolveMarkdownProjection();
@@ -159,7 +165,10 @@ export function RowPageDrawer({
       await navigator.clipboard.writeText(projection.markdown);
       setNotice({ kind: 'copied' });
     } catch {
-      setNotice({ kind: 'error', message: '无法写入剪贴板，请使用下载 .md。' });
+      setNotice({
+        kind: 'error',
+        message: '无法写入剪贴板，请使用「下载 .md」。',
+      });
     }
   }, [resolveMarkdownProjection]);
 
@@ -186,327 +195,280 @@ export function RowPageDrawer({
   }, [resolveMarkdownProjection]);
 
   const isBusy = phase !== 'idle';
-  const heading = getRecordHeading(record, draft, fields);
+  const heading = getRecordHeading(record, draft, fields, memberNameMap);
+  const fdbUri = record ? buildRecordFdbUri(table, record) : '';
 
-  const renderControl = (field: TableFieldView): ReactNode => {
-    const value = draft[field.key];
-    if (field.field_type === 'boolean') {
-      const checked = Boolean(value);
-      return (
-        <label className="rpd-checkbox-row">
-          <input
-            type="checkbox"
-            checked={checked}
+  const formContent = record ? (
+    <form
+      ref={formRef}
+      onSubmit={onSave}
+      onKeyDown={guardFormImeEnter}
+      className="rpd-form"
+    >
+      {/* Unified Obsidian Markdown Projection & Mode Switch Toolbar */}
+      <div className="rpd-obsidian-bar">
+        <span className="rpd-uri-label" title={fdbUri}>
+          {fdbUri}
+        </span>
+        <div className="rpd-obsidian-actions">
+          <button
+            type="button"
+            className="rpd-action-btn"
+            onClick={() => onChangeMode(mode === 'peek' ? 'modal' : 'peek')}
+            title={mode === 'peek' ? '切换为居中弹窗' : '切换为侧栏抽屉'}
+          >
+            {mode === 'peek' ? (
+              <AppWindow size={12} strokeWidth={1.8} />
+            ) : (
+              <PanelRight size={12} strokeWidth={1.8} />
+            )}
+            <span>{mode === 'peek' ? '居中弹窗' : '侧栏抽屉'}</span>
+          </button>
+          <button
+            type="button"
+            className="rpd-action-btn"
+            onClick={() => void handleCopyMarkdown()}
+          >
+            {notice.kind === 'copied' ? (
+              <Check size={12} strokeWidth={2} />
+            ) : (
+              <Copy size={12} strokeWidth={1.8} />
+            )}
+            <span>{notice.kind === 'copied' ? '已复制' : '复制 Markdown'}</span>
+          </button>
+          <button
+            type="button"
+            className="rpd-action-btn"
+            onClick={() => void handleDownloadMarkdown()}
+          >
+            {notice.kind === 'downloaded' ? (
+              <Check size={12} strokeWidth={2} />
+            ) : (
+              <Download size={12} strokeWidth={1.8} />
+            )}
+            <span>{notice.kind === 'downloaded' ? '已下载' : '下载 .md'}</span>
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="rpd-error" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      {notice.kind === 'error' ? (
+        <div className="rpd-error" role="alert">
+          {notice.message}
+        </div>
+      ) : null}
+
+      {/* Structured Typed Properties */}
+      <section className="rpd-props-section" aria-label="结构化属性">
+        <h3 className="rpd-section-title">结构化字段</h3>
+        <div
+          className={
+            mode === 'modal' ? 'rpd-props-list is-two-col' : 'rpd-props-list'
+          }
+        >
+          {fields.map((field) => (
+            <div key={field.id} className="rpd-prop-row">
+              <span className="rpd-prop-label">
+                <StrongFieldIcon field={field} />
+                <span>{field.name}</span>
+                {field.required ? (
+                  <span className="rpd-required">*</span>
+                ) : null}
+              </span>
+              <div className="rpd-prop-control">
+                <TableFieldControl
+                  field={field}
+                  value={draft[field.key]}
+                  onChange={(nextVal) => onChangeField(field.key, nextVal)}
+                  composingRef={composingRef}
+                  disabled={isBusy}
+                  variant="drawer"
+                  spaceMembers={spaceMembers}
+                  memberNameMap={memberNameMap}
+                  onSubmitShortcut={() => formRef.current?.requestSubmit()}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Row-as-Page Markdown Body (Identical Edit & Preview in Both Modes) */}
+      <section className="rpd-body-section" aria-label="页面正文">
+        <div className="rpd-body-head">
+          <h3 className="rpd-section-title">页面正文（Markdown）</h3>
+          <div
+            className="rpd-mode-switch"
+            role="tablist"
+            aria-label="正文模式切换"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={editorMode === 'edit'}
+              className={`rpd-mode-tab${editorMode === 'edit' ? ' is-active' : ''}`}
+              onClick={() => setEditorMode('edit')}
+            >
+              <Pencil size={12} strokeWidth={1.8} />
+              <span>编辑</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={editorMode === 'preview'}
+              className={`rpd-mode-tab${editorMode === 'preview' ? ' is-active' : ''}`}
+              onClick={() => setEditorMode('preview')}
+            >
+              <Eye size={12} strokeWidth={1.8} />
+              <span>预览</span>
+            </button>
+          </div>
+        </div>
+
+        {editorMode === 'edit' ? (
+          <textarea
+            className="rpd-markdown-editor"
+            value={bodyMarkdown}
             disabled={isBusy}
-            onChange={(e) => onChangeField(field.key, e.target.checked)}
-          />
-          <span>{checked ? '是' : '否'}</span>
-        </label>
-      );
-    }
-
-    if (field.field_type === 'select') {
-      const choices = getFieldChoices(field);
-      const current = typeof value === 'string' ? value : '';
-      return (
-        <Select
-          ariaLabel={field.name}
-          value={current}
-          disabled={isBusy}
-          onChange={(nextValue) => onChangeField(field.key, nextValue)}
-          options={[
-            { value: '', label: '（未选择）' },
-            ...choices.map((c) => ({ value: c, label: c })),
-          ]}
-        />
-      );
-    }
-
-    if (field.field_type === 'multi_select') {
-      const choices = getFieldChoices(field);
-      const selected = Array.isArray(value)
-        ? value.filter((v): v is string => typeof v === 'string')
-        : [];
-      if (choices.length === 0) {
-        return (
-          <input
-            type="text"
-            className="rpd-input"
-            value={selected.join(', ')}
-            disabled={isBusy}
-            placeholder="以逗号分隔多个标签"
-            onChange={(e) =>
-              onChangeField(field.key, parseChoicesInput(e.target.value))
-            }
+            placeholder="使用 Markdown 撰写该记录的详细背景、会议纪要或上下文…（⌘/Ctrl + Enter 保存）"
+            onChange={(e) => onChangeBodyMarkdown(e.target.value)}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
             onCompositionEnd={() => {
               composingRef.current = false;
             }}
+            onKeyDown={(e) => {
+              if (isImeEvent(e, composingRef)) return;
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                formRef.current?.requestSubmit();
+              }
+            }}
           />
-        );
-      }
-      return (
-        <div className="rpd-multiselect-grid">
-          {choices.map((choice) => {
-            const active = selected.includes(choice);
-            return (
-              <button
-                key={choice}
-                type="button"
-                disabled={isBusy}
-                className={`rpd-choice-chip${active ? ' is-selected' : ''}`}
-                onClick={() => {
-                  const next = active
-                    ? selected.filter((item) => item !== choice)
-                    : [...selected, choice];
-                  onChangeField(field.key, next);
-                }}
-              >
-                {active ? <Check size={12} strokeWidth={2.2} /> : null}
-                <span>{choice}</span>
-              </button>
-            );
-          })}
+        ) : (
+          <div className="rpd-markdown-preview selectable">
+            {bodyMarkdown.trim().length > 0 ? (
+              <MarkdownText content={bodyMarkdown} />
+            ) : (
+              <p className="rpd-preview-empty">暂无页面正文内容。</p>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Sticky Footer Actions */}
+      <div className="rpd-footer">
+        <button
+          type="button"
+          className="rpd-btn-danger"
+          disabled={isBusy}
+          onClick={() => setDeleteConfirmOpen(true)}
+        >
+          <Trash2 size={13} strokeWidth={1.8} />
+          <span>{phase === 'deleting' ? '删除中…' : '删除记录'}</span>
+        </button>
+
+        <div className="rpd-footer-right">
+          <button
+            type="button"
+            className="rpd-btn-secondary"
+            disabled={isBusy}
+            onClick={() => onOpenChange(false)}
+          >
+            关闭
+          </button>
+          <button type="submit" className="rpd-btn-primary" disabled={isBusy}>
+            <Save size={13} strokeWidth={1.85} />
+            <span>{phase === 'saving' ? '保存中…' : '保存页面'}</span>
+          </button>
         </div>
-      );
-    }
-
-    const inputType =
-      field.field_type === 'number'
-        ? 'number'
-        : field.field_type === 'date'
-          ? 'date'
-          : field.field_type === 'email'
-            ? 'email'
-            : field.field_type === 'url'
-              ? 'url'
-              : 'text';
-
-    return (
-      <input
-        type={inputType}
-        step={field.field_type === 'number' ? 'any' : undefined}
-        className="rpd-input"
-        value={value === undefined || value === null ? '' : String(value)}
-        disabled={isBusy}
-        placeholder={
-          field.field_type === 'url'
-            ? 'https://example.com'
-            : field.field_type === 'email'
-              ? 'name@example.com'
-              : `输入${field.name}`
-        }
-        onChange={(e) => onChangeField(field.key, e.target.value)}
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={() => {
-          composingRef.current = false;
-        }}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) {
-            return;
-          }
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            formRef.current?.requestSubmit();
-          }
-        }}
-      />
-    );
-  };
+      </div>
+    </form>
+  ) : null;
 
   return (
-    <Sheet
-      side="right"
-      open={open}
-      onOpenChange={onOpenChange}
-      title={heading}
-      description={`${table.name} · 行即页面`}
-      className="rpd-sheet"
-    >
-      {record ? (
-        <form
-          ref={formRef}
-          onSubmit={onSave}
-          onKeyDown={guardFormImeEnter}
-          className="rpd-form"
+    <>
+      {mode === 'peek' ? (
+        <Sheet
+          side="right"
+          open={open}
+          onOpenChange={onOpenChange}
+          title={heading}
+          description={`${table.name} · 行即页面`}
+          className="rpd-sheet"
         >
-          {/* Obsidian Markdown Projection Toolbar */}
-          <div className="rpd-obsidian-bar">
-            <span className="rpd-uri-label">
-              fdb://table/{table.slug}/{record.id.slice(0, 8)}
-            </span>
-            <div className="rpd-obsidian-actions">
-              <button
-                type="button"
-                className="rpd-action-btn"
-                onClick={() => void handleCopyMarkdown()}
-              >
-                {notice.kind === 'copied' ? (
-                  <Check size={12} strokeWidth={2} />
-                ) : (
-                  <Copy size={12} strokeWidth={1.8} />
-                )}
-                <span>
-                  {notice.kind === 'copied'
-                    ? '已复制'
-                    : '复制 Obsidian Markdown'}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="rpd-action-btn"
-                onClick={() => void handleDownloadMarkdown()}
-              >
-                {notice.kind === 'downloaded' ? (
-                  <Check size={12} strokeWidth={2} />
-                ) : (
-                  <Download size={12} strokeWidth={1.8} />
-                )}
-                <span>
-                  {notice.kind === 'downloaded' ? '已下载' : '下载 .md'}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {error ? (
-            <div className="rpd-error" role="alert">
-              {error}
-            </div>
-          ) : null}
-
-          {notice.kind === 'error' ? (
-            <div className="rpd-error" role="alert">
-              {notice.message}
-            </div>
-          ) : null}
-
-          {/* Structured Typed Properties */}
-          <section className="rpd-props-section" aria-label="结构化属性">
-            <h3 className="rpd-section-title">结构化字段</h3>
-            <div className="rpd-props-list">
-              {fields.map((field) => (
-                <div key={field.id} className="rpd-prop-row">
-                  <span className="rpd-prop-label">
-                    {renderFieldTypeIcon(field.field_type)}
-                    <span>{field.name}</span>
-                    {field.required ? (
-                      <span className="rpd-required">*</span>
-                    ) : null}
-                  </span>
-                  <div className="rpd-prop-control">{renderControl(field)}</div>
+          {formContent}
+        </Sheet>
+      ) : (
+        <Dialog.Root open={open} onOpenChange={onOpenChange}>
+          <Dialog.Portal>
+            <Dialog.Backdrop className="roster-dialog-backdrop" />
+            <Dialog.Popup className="roster-dialog-popup rpd-modal-popup">
+              <div className="roster-dialog-header">
+                <div className="rpd-modal-title-group">
+                  <Dialog.Title className="roster-dialog-title">
+                    {heading}
+                  </Dialog.Title>
+                  <Dialog.Description className="rpd-modal-subtitle">
+                    {table.name} · 行即页面
+                  </Dialog.Description>
                 </div>
-              ))}
-            </div>
-          </section>
+                <Dialog.Close className="roster-dialog-close" aria-label="关闭">
+                  <X size={16} strokeWidth={1.75} />
+                </Dialog.Close>
+              </div>
+              <div className="rpd-modal-body">{formContent}</div>
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
 
-          {/* Row-as-Page Markdown Body */}
-          <section className="rpd-body-section" aria-label="页面正文">
-            <div className="rpd-body-head">
-              <h3 className="rpd-section-title">页面正文（Markdown）</h3>
-              <div
-                className="rpd-mode-switch"
-                role="tablist"
-                aria-label="正文模式切换"
+      {/* Non-native Delete Confirmation Dialog */}
+      <Dialog.Root open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="roster-dialog-backdrop" />
+          <Dialog.Popup className="roster-dialog-popup is-compact">
+            <div className="roster-dialog-header">
+              <Dialog.Title className="roster-dialog-title">
+                删除记录
+              </Dialog.Title>
+              <Dialog.Close className="roster-dialog-close" aria-label="关闭">
+                <X size={16} strokeWidth={1.75} />
+              </Dialog.Close>
+            </div>
+            <div className="roster-dialog-body">
+              <Dialog.Description className="roster-dialog-desc">
+                确定删除记录「{heading}」吗？删除后数据及行正文将无法恢复。
+              </Dialog.Description>
+            </div>
+            <div className="roster-dialog-footer">
+              <Dialog.Close
+                className="roster-dialog-btn"
+                disabled={phase === 'deleting'}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={editorMode === 'edit'}
-                  className={`rpd-mode-tab${editorMode === 'edit' ? ' is-active' : ''}`}
-                  onClick={() => setEditorMode('edit')}
-                >
-                  <Pencil size={12} strokeWidth={1.8} />
-                  <span>编辑</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={editorMode === 'preview'}
-                  className={`rpd-mode-tab${editorMode === 'preview' ? ' is-active' : ''}`}
-                  onClick={() => setEditorMode('preview')}
-                >
-                  <Eye size={12} strokeWidth={1.8} />
-                  <span>预览</span>
-                </button>
-              </div>
-            </div>
-
-            {editorMode === 'edit' ? (
-              <textarea
-                className="rpd-markdown-editor"
-                value={bodyMarkdown}
-                disabled={isBusy}
-                placeholder="使用 Markdown 撰写该记录的详细背景、会议纪要或上下文…（⌘/Ctrl + Enter 保存）"
-                onChange={(e) => onChangeBodyMarkdown(e.target.value)}
-                onCompositionStart={() => {
-                  composingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composingRef.current = false;
-                }}
-                onKeyDown={(e) => {
-                  if (
-                    e.nativeEvent.isComposing ||
-                    composingRef.current ||
-                    e.keyCode === 229
-                  ) {
-                    return;
-                  }
-                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault();
-                    formRef.current?.requestSubmit();
-                  }
-                }}
-              />
-            ) : (
-              <div className="rpd-markdown-preview selectable">
-                {bodyMarkdown.trim().length > 0 ? (
-                  <MarkdownText content={bodyMarkdown} />
-                ) : (
-                  <p className="rpd-preview-empty">暂无页面正文内容。</p>
-                )}
-              </div>
-            )}
-          </section>
-
-          {/* Sticky Footer Actions */}
-          <div className="rpd-footer">
-            <button
-              type="button"
-              className="rpd-btn-danger"
-              disabled={isBusy}
-              onClick={onDelete}
-            >
-              <Trash2 size={13} strokeWidth={1.8} />
-              <span>{phase === 'deleting' ? '删除中…' : '删除记录'}</span>
-            </button>
-
-            <div className="rpd-footer-right">
+                取消
+              </Dialog.Close>
               <button
                 type="button"
-                className="rpd-btn-secondary"
-                disabled={isBusy}
-                onClick={() => onOpenChange(false)}
+                className="roster-dialog-btn is-danger"
+                disabled={phase === 'deleting'}
+                onClick={() => {
+                  setDeleteConfirmOpen(false);
+                  onDelete();
+                }}
               >
-                关闭
-              </button>
-              <button
-                type="submit"
-                className="rpd-btn-primary"
-                disabled={isBusy}
-              >
-                <Save size={13} strokeWidth={1.85} />
-                <span>{phase === 'saving' ? '保存中…' : '保存页面'}</span>
+                {phase === 'deleting' ? '删除中…' : '确认删除'}
               </button>
             </div>
-          </div>
-        </form>
-      ) : null}
-    </Sheet>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
   );
 }

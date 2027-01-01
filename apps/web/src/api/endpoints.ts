@@ -10,8 +10,6 @@ import type {
   AutoTitleRequest,
   BootstrapSetupTemplatesRequest,
   BootstrapSetupTemplatesResponse,
-  BulkImportRecordsRequest,
-  BulkImportRecordsResponse,
   CompactionRecord,
   ConversationId,
   ConversationSummary,
@@ -20,19 +18,15 @@ import type {
   CreateDocumentRequest,
   CreateEncryptedBackupRequest,
   CreateEncryptedBackupResponse,
-  CreateFieldRequest,
   CreateFolderRequest,
   CreateMemberRequest,
   CreateProviderRequest,
-  CreateRecordRequest,
   CreateSpaceRequest,
-  CreateTableRequest,
   DecideApprovalRequest,
   DocumentDetail,
   DocumentId,
   DocumentSummary,
   FetchProviderModelsResponse,
-  FieldId,
   FolderId,
   FolderSummary,
   GatewayModelsResponse,
@@ -47,9 +41,6 @@ import type {
   ProviderId,
   ProviderSummary,
   ProviderTestResponse,
-  QueryRecordsParams,
-  QueryRecordsResponse,
-  RecordId,
   RemoteSyncReceipt,
   SearchChatMessagesResponse,
   SetupInitRequest,
@@ -63,25 +54,17 @@ import type {
   StopStreamResponse,
   SyncBackupToRemoteRequest,
   SystemSettingsView,
-  TableDetail,
-  TableFieldView,
-  TableId,
-  TableRecordView,
-  TableSummary,
   ToolDescriptor,
   UpdateCheckResponse,
   UpdateConversationRequest,
   UpdateDocumentRequest,
-  UpdateFieldRequest,
   UpdateFolderRequest,
   UpdateJobSummary,
   UpdateMemberRequest,
   UpdateProgressSnapshot,
   UpdateProviderRequest,
-  UpdateRecordRequest,
   UpdateSpaceRequest,
   UpdateSystemSettingsRequest,
-  UpdateTableRequest,
   UpsertSpaceMemberRequest,
   UsageSummary,
   UserId,
@@ -1000,219 +983,28 @@ export function searchKb(
 }
 
 /* ==========================================================================
-   Structured Multi-Dimensional Tables
+   Structured Multi-Dimensional Tables (split to hooks/tables/tablesApi.ts)
    ========================================================================== */
 
-export function listTables(
-  spaceId?: SpaceId,
-  signal?: AbortSignal,
-): Promise<TableSummary[]> {
-  const qs = buildQuery({ space_id: spaceId });
-  return apiFetch<TableSummary[]>(`/api/v1/tables${qs}`, {
-    method: 'GET',
-    signal,
-  });
-}
-
-export function createTable(
-  req: CreateTableRequest,
-  signal?: AbortSignal,
-): Promise<TableDetail> {
-  return apiFetch<TableDetail>('/api/v1/tables', {
-    method: 'POST',
-    body: JSON.stringify(req),
-    signal,
-  });
-}
-
-export function getTable(
-  id: TableId,
-  signal?: AbortSignal,
-): Promise<TableDetail> {
-  return apiFetch<TableDetail>(`/api/v1/tables/${encodeURIComponent(id)}`, {
-    method: 'GET',
-    signal,
-  });
-}
-
-export function updateTable(
-  id: TableId,
-  req: UpdateTableRequest,
-  signal?: AbortSignal,
-): Promise<TableSummary> {
-  return apiFetch<TableSummary>(`/api/v1/tables/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(req),
-    signal,
-  });
-}
-
-export function deleteTable(
-  id: TableId,
-  signal?: AbortSignal,
-): Promise<void> {
-  return apiFetch<void>(`/api/v1/tables/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    signal,
-  });
-}
-
-export function createTableField(
-  tableId: TableId,
-  req: CreateFieldRequest,
-  signal?: AbortSignal,
-): Promise<TableFieldView> {
-  return apiFetch<TableFieldView>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/fields`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
-}
-
-export function updateTableField(
-  tableId: TableId,
-  fieldId: FieldId,
-  req: UpdateFieldRequest,
-  signal?: AbortSignal,
-): Promise<TableFieldView> {
-  return apiFetch<TableFieldView>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
-}
-
-export function deleteTableField(
-  tableId: TableId,
-  fieldId: FieldId,
-  signal?: AbortSignal,
-): Promise<void> {
-  return apiFetch<void>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
-    {
-      method: 'DELETE',
-      signal,
-    },
-  );
-}
-
-export function queryTableRecords(
-  tableId: TableId,
-  params?: QueryRecordsParams,
-  signal?: AbortSignal,
-): Promise<QueryRecordsResponse> {
-  const qs = buildQuery({
-    q: params?.q,
-    filter_field: params?.filter_field,
-    filter_value: params?.filter_value,
-    sort_field: params?.sort_field,
-    sort_dir: params?.sort_dir,
-    limit: params?.limit,
-    offset: params?.offset,
-  });
-  return apiFetch<QueryRecordsResponse>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records${qs}`,
-    {
-      method: 'GET',
-      signal,
-    },
-  );
-}
-
-export function createTableRecord(
-  tableId: TableId,
-  req: CreateRecordRequest,
-  signal?: AbortSignal,
-): Promise<TableRecordView> {
-  return apiFetch<TableRecordView>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
-}
-
-export function updateTableRecord(
-  tableId: TableId,
-  recordId: RecordId,
-  req: UpdateRecordRequest,
-  signal?: AbortSignal,
-): Promise<TableRecordView> {
-  return apiFetch<TableRecordView>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
-}
-
-export function deleteTableRecord(
-  tableId: TableId,
-  recordId: RecordId,
-  signal?: AbortSignal,
-): Promise<void> {
-  return apiFetch<void>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
-    {
-      method: 'DELETE',
-      signal,
-    },
-  );
-}
-
-export function importTableRecords(
-  tableId: TableId,
-  req: BulkImportRecordsRequest,
-  signal?: AbortSignal,
-): Promise<BulkImportRecordsResponse> {
-  return apiFetch<BulkImportRecordsResponse>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records/import`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
-}
-
-export async function exportTableCsv(
-  tableId: TableId,
-  filename: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  const res = await apiFetchRaw(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/export.csv`,
-    {
-      method: 'GET',
-      signal,
-    },
-  );
-  const blob = await res.blob();
-  const objectUrl = URL.createObjectURL(blob);
-  try {
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    const safeName = filename.trim() || 'table';
-    link.download = safeName.toLowerCase().endsWith('.csv')
-      ? safeName
-      : `${safeName}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-  }
-}
+export {
+  aggregateTable,
+  createTable,
+  createTableField,
+  createTableRecord,
+  deleteTable,
+  deleteTableField,
+  deleteTableRecord,
+  exportTableCsv,
+  getTable,
+  getTableRecord,
+  importTableRecords,
+  listTables,
+  queryTableRecords,
+  updateTable,
+  updateTableField,
+  updateTableRecord,
+  updateTableViews,
+} from '../hooks/tables/tablesApi';
 
 /* ==========================================================================
    Extensions: Agent Tools & Unified Global Search

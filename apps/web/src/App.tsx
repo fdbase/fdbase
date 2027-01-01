@@ -3,9 +3,11 @@ import type {
   ApprovalId,
   ConversationId,
   DocumentId,
+  RecordId,
   SpaceId,
   TableId,
 } from './api/types';
+import { parseFdbTableUri } from './hooks/tables/tableContract';
 import {
   DesktopInspectorDrawer,
   type DesktopInspectorTab,
@@ -118,6 +120,7 @@ interface FdbUriNavigationTarget {
   section: NavSection;
   documentId?: DocumentId;
   tableId?: TableId;
+  recordId?: RecordId;
   conversationId?: ConversationId;
   approvalId?: ApprovalId;
 }
@@ -145,6 +148,11 @@ function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null 
     lower.includes('..')
   ) {
     return null;
+  }
+
+  const tableTarget = parseFdbTableUri(trimmed);
+  if (tableTarget) {
+    return { spaceSegment: tableTarget.spaceSegment, section: 'tables', tableId: tableTarget.tableId as TableId, recordId: tableTarget.recordId as RecordId | undefined };
   }
 
   const [pathPart] = trimmed.slice('fdb://'.length).split('#', 2);
@@ -179,18 +187,6 @@ function resolveFdbUriNavigation(rawUri: string): FdbUriNavigationTarget | null 
       spaceSegment,
       section: 'kb',
       documentId: cleanId as DocumentId,
-    };
-  }
-  if (
-    provider === 'table' ||
-    provider === 'tables' ||
-    kind === 'table' ||
-    kind === 'record'
-  ) {
-    return {
-      spaceSegment,
-      section: 'tables',
-      tableId: cleanId.split('/')[0] as TableId,
     };
   }
   if (
@@ -329,6 +325,7 @@ function WorkspaceApp() {
   const [selectedDocumentId, setSelectedDocumentId] =
     useState<DocumentId | null>(null);
   const [selectedTableId, setSelectedTableId] = useState<TableId | null>(null);
+  const [selectedTableRecordId, setSelectedTableRecordId] = useState<RecordId | null>(null);
   const [rosterLayout, setRosterLayout] = useState<RosterLayout>('expanded');
   const [overlay, setOverlay] = useState<OverlayState>({ kind: 'none' });
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<
@@ -744,12 +741,13 @@ function WorkspaceApp() {
   );
 
   const handleOpenTable = useCallback(
-    (tableId: TableId) => {
+    (tableId: TableId, recordId?: RecordId) => {
       if (!isSectionEnabled('tables')) {
         setActiveSection(fallbackSection);
         return;
       }
       setSelectedTableId(tableId);
+      setSelectedTableRecordId(recordId ?? null);
       handleNavigateSection('tables');
     },
     [fallbackSection, handleNavigateSection, isSectionEnabled],
@@ -770,7 +768,7 @@ function WorkspaceApp() {
       if (target.section === 'kb' && target.documentId) {
         handleOpenDocument(target.documentId);
       } else if (target.section === 'tables' && target.tableId) {
-        handleOpenTable(target.tableId);
+        handleOpenTable(target.tableId, target.recordId);
       } else if (target.section === 'chat' && target.conversationId) {
         handleSelectConversationWithHistory(
           target.conversationId,
@@ -1056,7 +1054,9 @@ function WorkspaceApp() {
                   ) : effectiveSection === 'tables' ? (
                     <TablesView
                       selectedTableId={selectedTableId}
-                      onSelectTable={setSelectedTableId}
+                      onSelectTable={(id) => { setSelectedTableId(id); setSelectedTableRecordId(null); }}
+                      initialRecordId={selectedTableRecordId}
+                      onConsumeInitialRecordId={() => setSelectedTableRecordId(null)}
                       rosterCollapsed={rosterCollapsed}
                     />
                   ) : effectiveSection === 'calendar' ? (
