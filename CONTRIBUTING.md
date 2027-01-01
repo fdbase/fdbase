@@ -50,9 +50,18 @@ node tools/repo-lint.mjs
 - **Clean, small diffs**: Keep effective non-test, non-doc code diffs `<= 1,500` lines by splitting multi-phase work into reviewable slices. Never leave bare `TODO` or `FIXME` markers in production code.
 - **Evidence-backed fixes**: Every bug fix should include a behavior-named regression test verified to fail without the fix and pass with it.
 
+## Issues First & External Pull Request Policy
+
+Because FDBase connects to users' local workspaces, credentials, and coding agents, we treat supply-chain and host security strictly:
+
+- **Prefer an Issue before a Pull Request**: Bug reports and feature ideas belong in [GitHub Issues](https://github.com/fdbase/fdbase/issues/new/choose). If you have an implementation idea, fill in the **Suggested Approach** field (you can link a branch or diff in your fork). When we adopt your approach, we credit you with `Co-authored-by`.
+- **External PR review model**: External pull requests are reviewed read-only first; for high-risk or cross-surface changes, maintainers may close the PR and write an independent, fully verified implementation while crediting the original author via `Co-authored-by`.
+- **Protected build & governance paths**: External pull requests cannot modify `.github/`, `.githooks/`, `.claude/`, `.agents/`, `tools/`, `scripts/`, `deploy/`, `Makefile`, `AGENTS.md`, `REVIEW.md`, or dependency manifests/lockfiles (`Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`, etc.). CI's `PR Validation` check rejects such changes automatically — please open an issue explaining what you need instead.
+
 ## Commits & Pull Requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles (for example, `fix(chat): cancel stalled SSE stream` or `feat(tables): add CSV export`).
+- Upload screenshots to the PR description via `gh pr edit <n> --attach <file>` (or paste directly) — never commit screenshots into git.
 - If you modify HTTP routes under `server/crates/fdbase-server/src/routes/`, regenerate and stage `docs/openapi.json` with `make openapi` rather than editing it by hand.
 - Keep pull requests focused on a single concern and include the exact verification commands you ran.
 - Voluntary contributions submitted via pull requests are covered by the repository Contributor License Agreement ([`CLA.md`](CLA.md)). Merely using, deploying, or building plugins/solutions with FDBase does not require signing the CLA.

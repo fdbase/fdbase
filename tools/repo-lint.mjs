@@ -2050,6 +2050,29 @@ export function checkWhatsNewBudget(relPath, content) {
   return findings;
 }
 
+const RAW_PROMPT_MARKER_RE =
+  /<(?:USER_REQUEST|SYSTEM_MESSAGE|ADDITIONAL_METADATA)>|BEGIN CONVERSATION TRANSCRIPT/;
+
+export function checkNoRawPromptInDocs(relPath, content) {
+  const p = toPosix(relPath);
+  if (!p.endsWith('.md')) return [];
+  if (p.startsWith('docs/archive/')) return [];
+  const findings = [];
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (RAW_PROMPT_MARKER_RE.test(lines[i])) {
+      findings.push({
+        rule: 'docs-raw-prompt',
+        file: p,
+        line: i + 1,
+        message:
+          'Raw agent prompt/transcript envelope marker found in public Markdown documentation. Fix: summarize the requirement or decision in plain prose without pasting raw chat envelopes.',
+      });
+    }
+  }
+  return findings;
+}
+
 export function checkNshNoEmojiInUi(relPath, content) {
   const p = toPosix(relPath);
   if (
@@ -2146,6 +2169,7 @@ export function lintRepo({
     findings.push(...checkWhatsNewBudget(relPath, content));
     findings.push(...checkNshNoPopoverTriggerOnPress(relPath, content));
     findings.push(...checkNshNoEmojiInUi(relPath, content));
+    findings.push(...checkNoRawPromptInDocs(relPath, content));
 
     const disableHits = checkDisableNeedsReason(relPath, content);
     const disableCap = LEGACY_DISABLE_REASON_CAPS[relPath] ?? 0;

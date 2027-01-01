@@ -1052,3 +1052,27 @@ test('lintRepo wires nsh-no-popover-trigger-onpress and nsh-no-emoji-in-ui into 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('repo-lint flags raw prompt envelopes pasted into public docs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdbase-lint-prompt-'));
+  try {
+    writeFile(
+      dir,
+      'docs/sample.md',
+      [
+        '---',
+        'description: Sample doc.',
+        '---',
+        '# Sample',
+        '<USER_REQUEST>secret paste</USER_REQUEST>',
+      ].join('\n'),
+    );
+    const findings = lintRepo({ rootDir: dir, staged: false });
+    const hit = findings.find((f) => f.rule === 'docs-raw-prompt');
+    assert.ok(hit, `expected docs-raw-prompt, got: ${JSON.stringify(findings)}`);
+    assert.equal(hit.file, 'docs/sample.md');
+    assert.equal(hit.line, 5);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

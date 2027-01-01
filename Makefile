@@ -6,7 +6,8 @@ DEV_DATABASE_URL ?= postgres://fdbase:fdbase_dev@127.0.0.1:5436/fdbase
 DOCKER_IMAGE ?= fdbase:local
 SMOKE_URL ?= http://127.0.0.1:8080
 
-.PHONY: help dev-db dev-db-down dev-server dev-web smart-fast fast check \
+.PHONY: help dev-db dev-db-down dev-server dev-web sandbox-env sandbox-clean change-plan \
+        smart-fast fast check \
         lint-repo lint-arch test-tools test-plugins test-desktop test-ios \
         test-android test-site eval hooks seed-worktree \
         build-web build-rust build-all build-desktop install-desktop docker-build docker-up docker-down \
@@ -16,8 +17,11 @@ help:
 	@echo "FDBase — Unified Monorepo Developer & Release Targets"
 	@echo "  make dev-db        Start local PostgreSQL 17 (127.0.0.1:5436)"
 	@echo "  make dev-db-down   Stop local PostgreSQL 17"
-	@echo "  make dev-server    Run fdbased locally against dev PostgreSQL (server/)"
-	@echo "  make dev-web       Run Vite frontend dev server (apps/web/)"
+	@echo "  make dev-server    Run fdbased locally (auto-isolated port & DB inside a worktree)"
+	@echo "  make dev-web       Run Vite frontend dev server (auto-isolated port inside a worktree)"
+	@echo "  make sandbox-env   Inspect/init isolated sandbox env for current worktree"
+	@echo "  make sandbox-clean Stop sandbox ports and drop temporary worktree DB/data"
+	@echo "  make change-plan   Classify current diff tier, size budget, and minimal verify commands"
 	@echo "  make lint-repo     Run deterministic repository lint (tools/repo-lint.mjs)"
 	@echo "  make lint-arch     Run architecture boundary lints (sql-ownership, migrate, file-size-ratchet)"
 	@echo "  make test-tools    Run Node and Python unit tests for repo tooling"
@@ -52,10 +56,21 @@ dev-db-down:
 	docker compose -f $(COMPOSE_DEV) down
 
 dev-server:
-	cd server && DATABASE_URL=$(DEV_DATABASE_URL) cargo run --bin fdbased -- serve
+	@eval "$$(node tools/sandbox-env.mjs env --shell)"; \
+	cd server && DATABASE_URL="$${DATABASE_URL:-$(DEV_DATABASE_URL)}" FDBASE_BIND_ADDR="$${FDBASE_BIND_ADDR}" FDBASE_DATA_DIR="$${FDBASE_DATA_DIR}" cargo run --bin fdbased -- serve
 
 dev-web:
+	@eval "$$(node tools/sandbox-env.mjs env --shell)"; \
 	pnpm --dir apps/web dev
+
+sandbox-env:
+	node tools/sandbox-env.mjs init && node tools/sandbox-env.mjs env --shell
+
+sandbox-clean:
+	node tools/sandbox-env.mjs clean
+
+change-plan:
+	node tools/change-plan.mjs
 
 lint-repo:
 	node tools/repo-lint.mjs

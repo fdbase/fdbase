@@ -33,6 +33,7 @@ FDBase 采用 **L0–L4 五层上下文分层治理**，目标只有一个：**�
 | 改动 NSH 原生桌面端、`fdbase-nshm`、`edge/` 或本地 Harness | [apps/NSH/AGENTS.md](../apps/NSH/AGENTS.md) + [ADR-0003](adr/0003-nsh-native-desktop-architecture.md) + [ZCODE_DESKTOP_POLISH_TASKS.md](ZCODE_DESKTOP_POLISH_TASKS.md) |
 | 对标 ZCode 推进桌面端交互/动效/对话流/Composer 或供应商网关与 Harness 全链路配置打磨（`ZC-01`–`ZC-33`） | [ZCODE_DESKTOP_POLISH_TASKS.md](ZCODE_DESKTOP_POLISH_TASKS.md) + [zcode-frame-by-frame-study.md](investigations/zcode-frame-by-frame-study.md) |
 | 改动 iOS / Android / 官网 | `apps/ios/AGENTS.md`、`apps/android/AGENTS.md`、`site/AGENTS.md` |
+| 并行开多 Agent Worktree、沙箱隔离或调整阶段分轨 CI | [WORKFLOW_EVOLUTION.md](WORKFLOW_EVOLUTION.md) + [AGENTS.md](../AGENTS.md) |
 | 做代码评审、自检或回归验证 | [REVIEW.md](../REVIEW.md) + [TEST_REGRESSION_PLAN.md](TEST_REGRESSION_PLAN.md) |
 | 排查线上内存/长稳等专项事故 | [investigations/README.md](investigations/README.md) |
 

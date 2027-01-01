@@ -161,3 +161,15 @@ test('bash-guard CLI blocks delayed async pipe stdin without EAGAIN fail-open', 
   assert.equal(result.code, 2);
   assert.match(result.stderr, /stop-port\.mjs/);
 });
+
+test('blocks long sleep and blocking gh CI watch polling, allows short sleep', () => {
+  for (const cmd of ['sleep 30', 'sleep 120', 'gh run watch 12345', 'gh pr checks 42 --watch']) {
+    const res = checkBashCommand(cmd);
+    assert.equal(res.blocked, true, `expected blocked: ${cmd}`);
+    assert.equal(res.rule, 'ci-polling');
+  }
+  for (const okCmd of ['sleep 2', 'gh run list --limit 5', 'gh pr checks 42']) {
+    const res = checkBashCommand(okCmd);
+    assert.equal(res.blocked, false, `expected allowed: ${okCmd}`);
+  }
+});

@@ -465,6 +465,44 @@ function checkRmCommand(argv) {
   return null;
 }
 
+function checkPollingCommand(bin, argv) {
+  if (bin === 'sleep') {
+    const raw = argv[1];
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs >= 30) {
+      return {
+        blocked: true,
+        rule: 'ci-polling',
+        message:
+          'Long foreground `sleep` (>= 30s) wastes turn budget and blocks agents. Fix: rely on async notifications or run fast local checks (`make smart-fast`) instead of polling with `sleep`.',
+      };
+    }
+  }
+
+  if (bin === 'gh') {
+    const sub1 = argv[1];
+    const sub2 = argv[2];
+    if (sub1 === 'run' && sub2 === 'watch') {
+      return {
+        blocked: true,
+        rule: 'ci-polling',
+        message:
+          '`gh run watch` blocks the agent waiting on remote CI. Fix: treat remote CI as an async safety net in fast-dev mode, or check status non-blockingly with `gh run list --limit 5`.',
+      };
+    }
+    if (sub1 === 'pr' && sub2 === 'checks' && argv.includes('--watch')) {
+      return {
+        blocked: true,
+        rule: 'ci-polling',
+        message:
+          '`gh pr checks --watch` blocks the agent waiting on remote CI. Fix: check status non-blockingly with `gh pr checks <n>` without `--watch`.',
+      };
+    }
+  }
+
+  return null;
+}
+
 function inspectTokens(tokens, depth = 0) {
   if (depth > 4 || tokens.length === 0) return null;
   const { argv, envVars } = unwrapCommand(tokens);
@@ -499,6 +537,11 @@ function inspectTokens(tokens, depth = 0) {
 
   if (bin === 'rm') {
     const hit = checkRmCommand(argv);
+    if (hit) return hit;
+  }
+
+  if (bin === 'sleep' || bin === 'gh') {
+    const hit = checkPollingCommand(bin, argv);
     if (hit) return hit;
   }
 

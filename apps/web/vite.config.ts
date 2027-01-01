@@ -1,44 +1,50 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig({
-  plugins: [react()],
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true,
-      },
-      '/healthz': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true,
-      },
-    },
-  },
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true,
-    sourcemap: false,
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            {
-              name: 'vendor-react',
-              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
-            },
-            {
-              name: 'vendor-base-ui',
-              test: /[\\/]node_modules[\\/]@base-ui[\\/]/,
-            },
-            {
-              name: 'vendor-icons',
-              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
-            },
-          ],
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, '.', '');
+  const webPort = Number(env.VITE_PORT || 5173);
+  const apiTarget = env.VITE_API_TARGET || 'http://127.0.0.1:8080';
+
+  return {
+    plugins: [react()],
+    server: {
+      port: Number.isFinite(webPort) && webPort > 0 ? webPort : 5173,
+      proxy: {
+        '/api': {
+          target: apiTarget,
+          changeOrigin: true,
+        },
+        '/healthz': {
+          target: apiTarget,
+          changeOrigin: true,
         },
       },
     },
-  },
+    build: {
+      outDir: 'dist',
+      emptyOutDir: true,
+      sourcemap: false,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              },
+              {
+                name: 'vendor-base-ui',
+                test: /[\\/]node_modules[\\/]@base-ui[\\/]/,
+              },
+              {
+                name: 'vendor-icons',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
 });

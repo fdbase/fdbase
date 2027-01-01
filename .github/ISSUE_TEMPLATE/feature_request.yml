@@ -36,3 +36,8 @@ body:
     attributes:
       label: Alternatives Considered
       description: Optional workarounds or alternative designs you considered.
+  - type: textarea
+    id: approach
+    attributes:
+      label: Suggested Approach (Optional)
+      description: Which crates, plugins, or UI surfaces would you change? You may link a reference branch or diff in your fork. Adopted designs are credited via `Co-authored-by`.

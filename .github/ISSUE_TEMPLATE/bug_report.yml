@@ -52,3 +52,8 @@ body:
       label: Environment & Relevant Logs
       description: OS, PostgreSQL version, deployment topology, and redacted error logs (never paste secrets or tokens).
       render: shell
+  - type: textarea
+    id: approach
+    attributes:
+      label: Suggested Approach (Optional)
+      description: How would you fix it? Mention affected files/crates or link a reference branch/diff in your fork. Useful ideas are credited via `Co-authored-by`.
