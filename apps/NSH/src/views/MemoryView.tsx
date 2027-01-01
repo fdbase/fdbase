@@ -20,7 +20,6 @@ import { Button, type SelectItem } from "nsh/base";
 import { apiClient, MemoryConflictError } from "../lib/api";
 import { type MessageKey, t } from "../lib/i18n";
 import { nativeBridge } from "../lib/native";
-import { nativeBridge } from "../lib/native";
 import {
   activeSpaceId,
   dataRefreshTick,

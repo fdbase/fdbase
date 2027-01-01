@@ -460,7 +460,7 @@ export interface MemoryEntry {
   created_at?: string;
 }
 
-export type MemoryDriverKind = "builtin.space" | "mcp";
+export type MemoryDriverKind = "builtin.space" | "mcp" | "pg17_builtin" | "external_mcp";
 
 export interface MemoryRecallHit {
   entry: MemoryEntry;
@@ -514,8 +514,6 @@ export interface MemoryConflictBody {
   current_rev: number;
   latest: MemoryEntry;
 }
-
-export type MemoryDriverKind = "pg17_builtin" | "external_mcp";
 
 export type MemoryDriverConnectionMode = "online" | "offline_degraded";
 

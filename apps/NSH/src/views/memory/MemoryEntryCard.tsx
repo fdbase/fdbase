@@ -148,6 +148,12 @@ export function MemoryEntryCard(props: MemoryEntryCardProps): JSX.Element {
               <View class="h-1.5 w-1.5 rounded-full bg-cobalt" />
             </If>
 
+            <If when={Boolean(props.entry.stale)}>
+              <View testID={`memory-stale-badge-${props.entry.id}`}>
+                <ToneBadge label={t("memory.stale.badge")} tone="warning" />
+              </View>
+            </If>
+
             <If when={redactionCount() > 0}>
               <View testID={`memory-redacted-${props.entry.id}`}>
                 <ToneBadge
