@@ -45,7 +45,7 @@ import type {
   TableSchema,
   TableViewMode,
 } from "../lib/types";
-import { animateLayout, ToneEmpty } from "../ui";
+import { ToneEmpty } from "../ui";
 import {
   type ChromeBreadcrumb,
   type PageChromeMeta,
@@ -53,8 +53,6 @@ import {
 } from "./workspace/chrome/WorkspacePageChrome";
 import {
   applyAdvancedTableQuery,
-  getTableStarterPresets,
-  slugifyFieldKey,
   type TableFilterGroup,
   type TableGroupByConfig,
   type TableSortRule,
@@ -63,14 +61,10 @@ import {
 import { RowAsPageModal } from "./tables/RowAsPageModal";
 import { TableCalendarView } from "./tables/TableCalendarView";
 import {
-  buildCanonicalSelectOptionsJson,
-  buildFieldOptionsJson,
-  deterministicOptionTone,
   type ExtendedFieldKind,
   type ExtendedFieldMeta,
   type ExtendedTableSavedView,
   extractExtendedFieldMetaFromOptions,
-  extractSelectOptions,
   formatStrongCellValue,
   normalizeSavedView,
   resolveExtendedFieldKind,
@@ -78,10 +72,11 @@ import {
   sanitizePartialRecordPatch,
   type SelectOptionItem,
   type SpaceMemberOption,
-  toServerCompatibleFieldType,
 } from "./tables/tableContract";
+import { createTableCrudActions } from "./tables/tableCrudActions";
 import { TableDashboardView } from "./tables/TableDashboardView";
 import { createTableExportActions } from "./tables/tableExportActions";
+import { createTableFieldActions } from "./tables/tableFieldActions";
 import { groupRecordsByConfig, TableFilterSortBar } from "./tables/TableFilterSortBar";
 import {
   computeTableDerivedBatch,
@@ -91,15 +86,12 @@ import { TableGalleryView } from "./tables/TableGalleryView";
 import type { GridCellRange } from "./tables/TableGridCellEditor";
 import {
   applyFrozenColumnOrder,
-  buildInlineNewRowCells,
   frozenColumnsStorageKey,
   getVisibleFields,
   type GridCellCoord,
   hiddenColumnsStorageKey,
   normalizeRowPageMode,
-  parseInlineCellInput,
   propertyOrderStorageKey,
-  rawCellToEditableText,
   restoreAllHiddenColumns,
   type RowPageOpenMode,
   rowPageModeStorageKey,
@@ -299,12 +291,9 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
   let tableLoadSeq = 0;
   let spaceLoadSeq = 0;
   const recordPatchSeq = new Map<string, number>();
-  const resizeDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const relatedLoadingIds = new Set<string>();
 
   cleanup(() => {
-    for (const timer of resizeDebounceTimers.values()) clearTimeout(timer);
-    resizeDebounceTimers.clear();
     rowEditorSession.dispose();
   });
 
@@ -1123,59 +1112,44 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     }
   };
 
-  /* ── Dynamic Option Creation (`PATCH /fields/{id}` before record save) */
+  /* ── Field Management & Dynamic Option Creation ────────────────────── */
 
-  const handleEnsureFieldOption = async (
-    field: TableField,
-    optionLabel: string,
-  ): Promise<boolean> => {
-    const tbl = activeTable();
-    const label = optionLabel.trim();
-    if (!tbl || !field.id || !label) return true;
-
-    const existingItems = extractSelectOptions(field.options_json);
-    const mergedLabels = new Set(existingItems.map((i) => i.label));
-    for (const opt of field.options ?? []) {
-      if (!mergedLabels.has(opt)) {
-        existingItems.push({ label: opt, color: deterministicOptionTone(opt).canonicalColor });
-        mergedLabels.add(opt);
-      }
-    }
-    if (mergedLabels.has(label)) return true;
-
-    const nextItems: SelectOptionItem[] = [
-      ...existingItems,
-      { label, color: deterministicOptionTone(label).canonicalColor },
-    ];
-    const nextOptionsJson = buildCanonicalSelectOptionsJson(nextItems, field.options_json);
-
-    try {
-      const updatedField = await apiClient.updateTableField(tbl.id, field.id, {
-        options_json: nextOptionsJson,
-      });
-      tables.update((list) =>
-        list.map((tb) =>
-          tb.id === tbl.id
-            ? { ...tb, fields: tb.fields.map((f) => (f.id === updatedField.id ? updatedField : f)) }
-            : tb,
-        ),
-      );
-      const extracted = extractExtendedFieldMetaFromOptions(updatedField.options_json);
-      if (extracted) {
-        persistFieldMeta(activeSpaceId(), tbl.id, {
-          ...fieldMetaByKey(),
-          [updatedField.key]: { ...(fieldMetaByKey()[updatedField.key] ?? {}), ...extracted },
-        });
-      }
-      return true;
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : t("tables.saveFieldFailed"),
-        severity: "danger",
-      });
-      return false;
-    }
-  };
+  const {
+    handleEnsureFieldOption,
+    resetFieldDialogDraft,
+    handleOpenEditField,
+    handleInsertColumnRelative,
+    handleSaveField,
+    handleDeleteField,
+    handleConfirmDeleteField,
+  } = createTableFieldActions({
+    activeTable,
+    tables,
+    fieldMetaByKey,
+    hiddenColumnKeys,
+    frozenColumnKeys,
+    fieldDialogOpen,
+    editingFieldId,
+    insertFieldPosition,
+    newFieldName,
+    newFieldType,
+    newFieldOptionItems,
+    newFieldRelationTarget,
+    newFieldReminderEnabled,
+    newFieldAllowMultipleMembers,
+    newFieldRollupRelationKey,
+    newFieldRollupTargetKey,
+    newFieldRollupOp,
+    newFieldFormulaExpr,
+    fieldError,
+    savingField,
+    deleteFieldTarget,
+    deletingField,
+    persistFieldMeta,
+    persistHiddenColumns,
+    persistFrozenColumns,
+    ensureRelatedRecords,
+  });
 
   /* ── Row-as-Page Drawer Lifecycle (Zero Data Loss on Close/Escape) ─── */
 
@@ -1240,334 +1214,57 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     patchRecordSafely,
   });
 
-  /* ── Debounced Column Resize Persistence ───────────────────────────── */
+  /* ── Column Resize, Record Mutations & Table CRUD ──────────────────── */
 
-  const handleColumnResize = (key: string, width: number) => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const clamped = Math.max(100, Math.min(520, Math.round(width)));
-    const cacheKey = `${tbl.id}:${key}`;
-    const prevWidth = columnWidths()[cacheKey];
-    columnWidths.update((prev) => ({ ...prev, [cacheKey]: clamped }));
-
-    const field = tbl.fields.find((f) => f.key === key);
-    if (!field?.id) return;
-
-    const existingTimer = resizeDebounceTimers.get(cacheKey);
-    if (existingTimer) clearTimeout(existingTimer);
-    const tableId = tbl.id;
-    const fieldId = field.id;
-    resizeDebounceTimers.set(
-      cacheKey,
-      setTimeout(() => {
-        resizeDebounceTimers.delete(cacheKey);
-        void apiClient.updateTableField(tableId, fieldId, { width_px: clamped }).catch((err) => {
-          columnWidths.update((prev) => {
-            const next = { ...prev };
-            if (prevWidth !== undefined) next[cacheKey] = prevWidth;
-            else delete next[cacheKey];
-            return next;
-          });
-          pushToast({
-            title: err instanceof Error ? err.message : t("common.updateFailed"),
-            severity: "danger",
-          });
-        });
-      }, 350),
-    );
-  };
-
-  /* ── Record Creation & Kanban / Calendar Mutations ─────────────────── */
-
-  const handleCreateQuickRecordWithCells = async (
-    cells: Record<string, TableCellValue>,
-  ): Promise<boolean> => {
-    const tbl = activeTable();
-    if (!tbl) return false;
-    try {
-      const created = await apiClient.createTableRecord(tbl.id, {
-        data: cells as Record<string, unknown>,
-        body_markdown: "",
-      });
-      animateLayout(150);
-      records.update((list) => [...list, created]);
-      recordsTotal.update((n) => n + 1);
-      writeSessionCache(activeSpaceId(), tbl.id, { records: records(), total: recordsTotal() });
-      return true;
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : t("tables.createRecordFailed"),
-        severity: "danger",
-      });
-      return false;
-    }
-  };
-
-  const handleCreateInlineRow = async (primaryValue: string): Promise<boolean> => {
-    const tbl = activeTable();
-    if (!tbl) return false;
-    const { cells, primaryField } = buildInlineNewRowCells(tbl.fields, primaryValue);
-    if (!primaryField || Object.keys(cells).length === 0) return false;
-    inlineCreatingRow.set(true);
-    try {
-      return await handleCreateQuickRecordWithCells(cells);
-    } finally {
-      inlineCreatingRow.set(false);
-    }
-  };
-
-  const handleKanbanMoveCard = async (
-    rec: TableRecord,
-    groupFieldKey: string,
-    nextValue: string,
-  ) => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const prevSnapshot = { ...rec, cells: { ...rec.cells } };
-    const nextCells = { ...rec.cells, [groupFieldKey]: nextValue };
-    animateLayout(160);
-    records.update((list) =>
-      list.map((r) => (r.id === rec.id ? { ...r, cells: nextCells } : r)),
-    );
-    await patchRecordSafely(
-      tbl.id,
-      rec.id,
-      {
-        cells: { [groupFieldKey]: nextValue },
-        ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
-      },
-      prevSnapshot,
-    );
-  };
-
-  const handleInlineSaveCellValue = async (field: TableField, nextVal: TableCellValue) => {
-    const tbl = activeTable();
-    const rec = selectedGridRecord();
-    if (!tbl || !rec) return;
-    inlineSaving.set(true);
-    try {
-      const updated = await patchRecordSafely(
-        tbl.id,
-        rec.id,
-        {
-          cells: {
-            [field.key]: nextVal as TableRecord["cells"][string],
-          },
-          ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
-        },
-        rec,
-      );
-      if (updated) {
-        inlineEditValue.set(rawCellToEditableText(updated.cells[field.key]));
-        inlineBoolValue.set(Boolean(updated.cells[field.key]));
-      }
-    } finally {
-      inlineSaving.set(false);
-    }
-  };
-
-  const handleInlineQuickSave = async () => {
-    const field = activeInlineField();
-    if (!field) return;
-    const parsed = parseInlineCellInput(field, inlineEditValue());
-    await handleInlineSaveCellValue(field, parsed);
-  };
-
-  /* ── Field Management (Preserving Extended Types & Position) ───────── */
-
-  const resetFieldDialogDraft = () => {
-    editingFieldId.set(null);
-    insertFieldPosition.set(null);
-    newFieldName.set("");
-    newFieldType.set("text");
-    newFieldOptionItems.set([]);
-    newFieldRelationTarget.set("");
-    newFieldReminderEnabled.set(false);
-    newFieldAllowMultipleMembers.set(false);
-    newFieldRollupRelationKey.set("");
-    newFieldRollupTargetKey.set("");
-    newFieldRollupOp.set("count");
-    newFieldFormulaExpr.set("");
-    fieldError.set(null);
-  };
-
-  const handleOpenEditField = (field: TableField) => {
-    const meta = fieldMetaByKey()[field.key];
-    const kind = resolveExtendedFieldKind(field, meta);
-    const extractedOpts = extractSelectOptions(field.options_json);
-    const optionItems: SelectOptionItem[] =
-      extractedOpts.length > 0
-        ? extractedOpts
-        : (meta?.optionItems ??
-          (meta?.options ?? field.options ?? []).map((label) => ({
-            label,
-            color: deterministicOptionTone(label).canonicalColor,
-          })));
-
-    editingFieldId.set(field.id ?? null);
-    insertFieldPosition.set(null);
-    newFieldName.set(field.name);
-    newFieldType.set(kind);
-    newFieldOptionItems.set(optionItems);
-    newFieldRelationTarget.set(meta?.relationTarget ?? field.relation_target ?? "");
-    newFieldReminderEnabled.set(Boolean(meta?.reminderEnabled));
-    newFieldAllowMultipleMembers.set(Boolean(meta?.allowMultipleMembers));
-    newFieldRollupRelationKey.set(meta?.rollup?.relationFieldKey ?? "");
-    newFieldRollupTargetKey.set(meta?.rollup?.targetFieldKey ?? "");
-    newFieldRollupOp.set(meta?.rollup?.op ?? "count");
-    newFieldFormulaExpr.set(meta?.formula?.expression ?? "");
-    fieldError.set(null);
-    fieldDialogOpen.set(true);
-  };
-
-  const handleInsertColumnRelative = (anchorField: TableField, side: "left" | "right") => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const idx = tbl.fields.findIndex((f) => f.key === anchorField.key);
-    const targetIdx = idx >= 0 ? (side === "left" ? idx : idx + 1) : tbl.fields.length;
-    resetFieldDialogDraft();
-    insertFieldPosition.set(targetIdx);
-    fieldDialogOpen.set(true);
-  };
-
-  const handleSaveField = async () => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const name = newFieldName().trim();
-    if (!name) {
-      fieldError.set(t("tables.enterFieldName"));
-      return;
-    }
-    savingField.set(true);
-    fieldError.set(null);
-    const kind = newFieldType();
-    const cleanedOptionItems = newFieldOptionItems()
-      .map((it) => ({ label: it.label.trim(), color: it.color }))
-      .filter((it) => Boolean(it.label));
-    const relTarget = newFieldRelationTarget().trim();
-    const nextMeta: ExtendedFieldMeta = {
-      semanticType: kind,
-      ...(cleanedOptionItems.length > 0
-        ? {
-            optionItems: cleanedOptionItems,
-            options: cleanedOptionItems.map((i) => i.label),
-          }
-        : {}),
-      ...(kind === "relation" && relTarget ? { relationTarget: relTarget } : {}),
-      ...(kind === "date_range" ? { reminderEnabled: newFieldReminderEnabled() } : {}),
-      ...(kind === "member" ? { allowMultipleMembers: newFieldAllowMultipleMembers() } : {}),
-      ...(kind === "rollup" && newFieldRollupRelationKey()
-        ? {
-            rollup: {
-              relationFieldKey: newFieldRollupRelationKey(),
-              targetFieldKey: newFieldRollupTargetKey().trim() || undefined,
-              op: newFieldRollupOp(),
-            },
-          }
-        : {}),
-      ...(kind === "formula" && newFieldFormulaExpr().trim()
-        ? { formula: { expression: newFieldFormulaExpr().trim() } }
-        : {}),
-    };
-
-    const editId = editingFieldId();
-    const existingField = editId ? tbl.fields.find((f) => f.id === editId) : undefined;
-    const fieldOptionsJson = buildFieldOptionsJson(kind, nextMeta, existingField?.options_json);
-    const serverType = toServerCompatibleFieldType(kind);
-    const insertIdx = insertFieldPosition();
-
-    try {
-      if (editId) {
-        const updated = await apiClient.updateTableField(tbl.id, editId, {
-          name,
-          field_type: serverType,
-          options_json: fieldOptionsJson,
-        });
-        tables.update((list) =>
-          list.map((tb) =>
-            tb.id === tbl.id
-              ? { ...tb, fields: tb.fields.map((f) => (f.id === editId ? updated : f)) }
-              : tb,
-          ),
-        );
-        const extracted = extractExtendedFieldMetaFromOptions(updated.options_json);
-        persistFieldMeta(activeSpaceId(), tbl.id, {
-          ...fieldMetaByKey(),
-          [updated.key]: { ...nextMeta, ...(extracted ?? {}) },
-        });
-      } else {
-        const created = await apiClient.createTableField(tbl.id, {
-          key: slugifyFieldKey(name),
-          name,
-          field_type: serverType,
-          options_json: fieldOptionsJson,
-          ...(insertIdx !== null ? { position: insertIdx } : {}),
-        });
-        animateLayout(160);
-        tables.update((list) =>
-          list.map((tb) => {
-            if (tb.id !== tbl.id) return tb;
-            const nextFields = [...tb.fields];
-            if (insertIdx !== null && insertIdx >= 0 && insertIdx <= nextFields.length) {
-              nextFields.splice(insertIdx, 0, created);
-            } else {
-              nextFields.push(created);
-            }
-            return { ...tb, fields: nextFields };
-          }),
-        );
-        const extracted = extractExtendedFieldMetaFromOptions(created.options_json);
-        persistFieldMeta(activeSpaceId(), tbl.id, {
-          ...fieldMetaByKey(),
-          [created.key]: { ...nextMeta, ...(extracted ?? {}) },
-        });
-      }
-      if (kind === "relation" && relTarget) {
-        ensureRelatedRecords(relTarget);
-      }
-      resetFieldDialogDraft();
-      fieldDialogOpen.set(false);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.saveFieldFailed");
-      fieldError.set(msg);
-      pushToast({ title: msg, severity: "danger" });
-    } finally {
-      savingField.set(false);
-    }
-  };
-
-  const handleDeleteField = async (field: TableField) => {
-    const tbl = activeTable();
-    if (!tbl || !field.id) return;
-    try {
-      await apiClient.deleteTableField(tbl.id, field.id);
-      animateLayout(160);
-      tables.update((list) =>
-        list.map((tb) =>
-          tb.id === tbl.id ? { ...tb, fields: tb.fields.filter((f) => f.key !== field.key) } : tb,
-        ),
-      );
-      persistHiddenColumns(hiddenColumnKeys().filter((k) => k !== field.key));
-      persistFrozenColumns(frozenColumnKeys().filter((k) => k !== field.key));
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : t("tables.deleteFieldFailed"),
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleConfirmDeleteField = async () => {
-    const target = deleteFieldTarget();
-    if (!target) return;
-    deletingField.set(true);
-    try {
-      await handleDeleteField(target);
-      deleteFieldTarget.set(null);
-    } finally {
-      deletingField.set(false);
-    }
-  };
+  const crudActions = createTableCrudActions({
+    activeTable,
+    activeTableId,
+    tables,
+    records,
+    recordsTotal,
+    columnWidths,
+    selectedGridRecord,
+    activeInlineField,
+    inlineCreatingRow,
+    inlineSaving,
+    inlineEditValue,
+    inlineBoolValue,
+    createTableOpen,
+    createTableName,
+    createTablePreset,
+    createTableError,
+    creatingTable,
+    createRecOpen,
+    createRecTitle,
+    createRecStatus,
+    createRecError,
+    creatingRec,
+    renameTableOpen,
+    renameTableName,
+    renameTableError,
+    renamingTable,
+    deleteTableTarget,
+    deletingTable,
+    selectTable,
+    patchRecordSafely,
+    onRecordsCached: (spaceId, tableId, nextRecords, total) =>
+      writeSessionCache(spaceId, tableId, { records: nextRecords, total }),
+    onTableDeletedFromCache: (spaceId, tableId) =>
+      tableSessionCache.delete(tableCacheKey(spaceId, tableId)),
+  });
+  cleanup(() => crudActions.dispose());
+  const {
+    handleColumnResize,
+    handleCreateQuickRecordWithCells,
+    handleCreateInlineRow,
+    handleKanbanMoveCard,
+    handleInlineSaveCellValue,
+    handleInlineQuickSave,
+    handleCreateTable,
+    handleCreateRecord,
+    handleRenameTable,
+    handleDeleteTable,
+  } = crudActions;
 
   /* ── Saved Views (First-Class Dashboard Support) ───────────────────── */
 
@@ -1603,135 +1300,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     persistSavedViews,
   });
 
-  /* ── Table CRUD, Bulk CSV Import & CSV / Obsidian Export ───────────── */
-
-  const handleCreateTable = async () => {
-    const name = createTableName().trim();
-    if (!name) {
-      createTableError.set(t("tables.enterTableName"));
-      return;
-    }
-    creatingTable.set(true);
-    createTableError.set(null);
-    const starterPresets = getTableStarterPresets();
-    const preset =
-      starterPresets.find((p) => p.key === createTablePreset()) ?? starterPresets[0];
-    try {
-      const created = await apiClient.createTable(activeSpaceId(), {
-        name,
-        fields: preset.fields,
-      });
-      animateLayout(160);
-      tables.update((list) => [created, ...list]);
-      createTableOpen.set(false);
-      createTableName.set("");
-      selectTable(created);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.createTableFailed");
-      createTableError.set(msg);
-      pushToast({ title: msg, severity: "danger" });
-    } finally {
-      creatingTable.set(false);
-    }
-  };
-
-  const handleCreateRecord = async () => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const titleVal = createRecTitle().trim();
-    if (!titleVal) {
-      createRecError.set(t("tables.enterContent"));
-      return;
-    }
-    creatingRec.set(true);
-    createRecError.set(null);
-    const primaryField = tbl.fields.find((f) => f.type === "text") ?? tbl.fields[0];
-    const selectField = tbl.fields.find((f) => f.type === "select");
-    const cells: TableRecord["cells"] = {};
-    if (primaryField) cells[primaryField.key] = titleVal;
-    if (selectField && createRecStatus().trim()) {
-      cells[selectField.key] = createRecStatus().trim();
-    }
-    try {
-      const created = await apiClient.createTableRecord(tbl.id, {
-        data: cells as Record<string, unknown>,
-        body_markdown: "",
-      });
-      animateLayout(160);
-      records.update((list) => [created, ...list]);
-      recordsTotal.update((n) => n + 1);
-      createRecOpen.set(false);
-      createRecTitle.set("");
-      createRecStatus.set("");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.createRecordFailed");
-      createRecError.set(msg);
-      pushToast({ title: msg, severity: "danger" });
-    } finally {
-      creatingRec.set(false);
-    }
-  };
-
-  const handleRenameTable = async () => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const name = renameTableName().trim();
-    if (!name) {
-      renameTableError.set(t("tables.enterTableName"));
-      return;
-    }
-    renamingTable.set(true);
-    renameTableError.set(null);
-    try {
-      const updated = await apiClient.updateTable(tbl.id, { name });
-      tables.update((list) =>
-        list.map((tb) =>
-          tb.id === tbl.id
-            ? { ...tb, name: updated.name || name, updated_at: updated.updated_at || tb.updated_at }
-            : tb,
-        ),
-      );
-      renameTableOpen.set(false);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : t("tables.renameTableFailed");
-      renameTableError.set(msg);
-      pushToast({ title: msg, severity: "danger" });
-    } finally {
-      renamingTable.set(false);
-    }
-  };
-
-  const handleDeleteTable = async () => {
-    const target = deleteTableTarget();
-    if (!target) return;
-    deletingTable.set(true);
-    try {
-      await apiClient.deleteTable(target.id);
-      tableSessionCache.delete(tableCacheKey(activeSpaceId(), target.id));
-      deleteTableTarget.set(null);
-      animateLayout(160);
-      const remaining = tables().filter((tb) => tb.id !== target.id);
-      tables.set(remaining);
-      pushToast({
-        title: t("tables.tableDeletedToast", { name: target.name }),
-        severity: "neutral",
-      });
-      if (remaining[0]) {
-        selectTable(remaining[0]);
-      } else {
-        activeTableId.set(null);
-        records.set([]);
-        recordsTotal.set(0);
-      }
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : t("tables.deleteTableFailed"),
-        severity: "danger",
-      });
-    } finally {
-      deletingTable.set(false);
-    }
-  };
+  /* ── Bulk CSV Import & CSV / Obsidian Export ───────────────────────── */
 
   const {
     handleBulkImportRecords,
