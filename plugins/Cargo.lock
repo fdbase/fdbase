@@ -288,6 +288,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext-auth-browser"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "fdbase-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "ext-channel-im-bridge"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "fdbase-plugin-sdk",
+ "hex",
+ "hmac",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "ext-matrix-extractor"
 version = "1.0.0"
 dependencies = [

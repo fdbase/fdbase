@@ -1,6 +1,7 @@
 //! Pure-Rust Wire v2 JSON-RPC 2.0 SDK and Manifest v2 validator for FDBase plugins.
 
 pub mod client;
+pub mod dev;
 pub mod error;
 pub mod manifest;
 pub mod protocol;
@@ -8,6 +9,10 @@ pub mod protocol;
 pub use client::{
     BoxFuture, ChannelOutboundFn, HealthFn, HttpFn, PLUGIN_TOKEN_HEADER, ToolFn, WireClient,
     WireClientBuilder, WireClientConfig, WireHandle,
+};
+pub use dev::{
+    DEV_RELOAD_METHOD, DevReloadAck, DevReloadHandshake, DevReloadSession, ManifestAuditReport,
+    PermissionSummary, compute_manifest_fingerprint, validate_manifest_file, validate_manifest_str,
 };
 pub use error::SdkError;
 pub use manifest::{

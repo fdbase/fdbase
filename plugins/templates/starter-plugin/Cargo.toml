@@ -1,0 +1,19 @@
+[package]
+name = "starter-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Community starter plugin template for FDBase ManifestV2 + Wire v2 sidecar SDK"
+
+[dependencies]
+fdbase-plugin-sdk = { path = "../../crates/fdbase-plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

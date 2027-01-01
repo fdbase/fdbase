@@ -5,6 +5,11 @@ members = [
     "plugins/ext-office-refinery",
     "plugins/ext-matrix-extractor",
     "plugins/ext-webhook-ingest",
+    "plugins/ext-auth-browser",
+    "plugins/ext-channel-im-bridge",
+]
+exclude = [
+    "templates/starter-plugin",
 ]
 
 [workspace.package]
