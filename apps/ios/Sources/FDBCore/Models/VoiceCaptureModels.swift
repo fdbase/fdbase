@@ -21,11 +21,10 @@ public enum CaptureChannelLayout: String, Sendable, Codable, Equatable, Hashable
     case dualTrackLR = "dual_track_lr"
 }
 
-/// Canonical upstream route segments for the `workspace-meetings` extension and host VFS binary stream upload.
+/// Canonical upstream route segments for native Meetings (`/api/v1/meetings*`) and audio upload.
 public enum FDBMeetingsRoutes: Sendable {
-    public static let extensionRouteSegments: [String] = ["api", "v1", "ext", "routes", FDBExtensionSlugs.workspaceMeetings]
-    public static let captureSessionsSegments: [String] = extensionRouteSegments + ["capture-sessions"]
-    public static let vfsStreamSegments: [String] = ["api", "v1", "ext", "vfs-stream"]
+    public static let meetingsSegments: [String] = ["api", "v1", "meetings"]
+    public static let captureSessionsSegments: [String] = meetingsSegments
 }
 
 /// Layer 1 anti-interference recording lifecycle state machine states.

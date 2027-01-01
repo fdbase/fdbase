@@ -64,12 +64,13 @@ struct SafeLoggerAndBiometricTests {
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
     }
 
-    @Test("SafeLogger passes all 8 ADR-0009 golden vectors and redacts Basic auth, space-containing passwords, pair codes & iOS paths without clobbering error codes")
+    @Test("SafeLogger passes all ADR-0009 golden vectors and redacts Basic auth, space-containing passwords, pair codes & iOS paths without clobbering error codes")
     func redactsAllADR0009AndMobilePatternsSafely() throws {
-        // 1. Verify 100% parity with all 8 ADR-0009 golden test vectors
+        // 1. Verify 100% parity with all ADR-0009 golden test vectors (including fdb_pc_/fdb_wt_)
         let goldenURL = Self.locateRepoRoot().appendingPathComponent("contracts/diagnostics-redaction-golden.json")
         let golden = try JSONDecoder().decode(RedactionGoldenFile.self, from: try Data(contentsOf: goldenURL))
-        #expect(golden.cases.count == 8)
+        #expect(golden.cases.count >= 9)
+        #expect(golden.cases.contains { $0.id == "single_use_pair_code_and_web_ticket" })
         for testCase in golden.cases {
             let actual = SafeLogger.redact(testCase.input)
             #expect(actual == testCase.expected, "SafeLogger ADR-0009 vector '\(testCase.id)' mismatch")

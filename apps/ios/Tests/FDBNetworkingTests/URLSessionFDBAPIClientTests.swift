@@ -98,7 +98,7 @@ struct URLSessionFDBAPIClientTests {
             switch path {
             case "/api/v1/shell/bootstrap":
                 return StubHTTPResponse(statusCode: 404, json: #"{"status":404,"title":"Not Found"}"#)
-            case "/api/v1/brand":
+            case "/api/v1/settings":
                 return StubHTTPResponse(statusCode: 200, json: #"{"brandName":"Acme Ops","brandNameZh":"星核"}"#)
             case "/api/v1/auth/me":
                 return StubHTTPResponse(
@@ -110,9 +110,12 @@ struct URLSessionFDBAPIClientTests {
                     statusCode: 200,
                     json: #"{"items":[{"id":"sp1","slug":"engineering","name":"Engineering"}]}"#
                 )
-            case "/api/v1/approvals/count":
-                return StubHTTPResponse(statusCode: 200, json: #"{"count":3,"pending":3}"#)
-            case "/api/v1/extensions/ui-manifest":
+            case "/api/v1/approvals":
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"items":[{"id":"a1","title":"1","status":"pending"},{"id":"a2","title":"2","status":"pending"},{"id":"a3","title":"3","status":"pending"}]}"#
+                )
+            case "/api/v1/extensions/catalog":
                 return StubHTTPResponse(statusCode: 200, json: #"{"slots":[],"allowed_entry_origins":[]}"#)
             default:
                 return StubHTTPResponse(statusCode: 404)
@@ -131,11 +134,11 @@ struct URLSessionFDBAPIClientTests {
 
         let paths = hitPaths.withLock { $0 }
         #expect(paths.contains("/api/v1/shell/bootstrap"))
-        #expect(paths.contains("/api/v1/brand"))
+        #expect(paths.contains("/api/v1/settings"))
         #expect(paths.contains("/api/v1/auth/me"))
         #expect(paths.contains("/api/v1/spaces"))
-        #expect(paths.contains("/api/v1/approvals/count"))
-        #expect(paths.contains("/api/v1/extensions/ui-manifest"))
+        #expect(paths.contains("/api/v1/approvals"))
+        #expect(paths.contains("/api/v1/extensions/catalog"))
     }
 
     @Test("Login captures Set-Cookie and session management/logout prefer Cookie over Bearer")
@@ -210,7 +213,6 @@ struct URLSessionFDBAPIClientTests {
         for cookiePath in [
             "/api/v1/auth/sessions",
             "/api/v1/auth/sessions/sid_2",
-            "/api/v1/auth/sessions/revoke-others",
             "/api/v1/auth/logout",
         ] {
             let req = try #require(captured.first { $0.url.path == cookiePath })
@@ -398,14 +400,14 @@ struct URLSessionFDBAPIClientTests {
     func workspaceEndpointsRoundTrip() async throws {
         let h = Self.makeHarness { req in
             switch (req.method, req.url.path) {
-            case ("GET", "/api/v1/health"):
+            case ("GET", "/healthz"):
                 return StubHTTPResponse(statusCode: 200, json: #"{"status":"ok","version":"0.9.0"}"#)
-            case ("GET", "/api/v1/spaces/eng/tree"):
+            case ("GET", "/api/v1/spaces/eng/workspace/nodes"):
                 return StubHTTPResponse(
                     statusCode: 200,
-                    json: #"{"entries":[{"rel_path":"docs/README.md","is_dir":false,"size_bytes":42}]}"#
+                    json: #"{"nodes":[{"id":"docs/README.md","node_kind":"page","title_cache":"README.md","target_uri":"kb://docs/README.md"}]}"#
                 )
-            case ("GET", "/api/v1/spaces/eng/file"):
+            case ("GET", "/api/v1/kb/documents/README.md"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     headers: ["Content-Type": "text/markdown; charset=utf-8", "ETag": "\"f1\""],
@@ -418,37 +420,37 @@ struct URLSessionFDBAPIClientTests {
                     statusCode: 200,
                     json: #"{"items":[{"id":"h1","space_slug":"eng","title":"README","meta":{"rel_path":"docs/README.md"}}]}"#
                 )
-            case ("GET", "/api/v1/ext/routes/workspace-hub-chat/conversations"):
+            case ("GET", "/api/v1/conversations"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"conversations":[{"id":"c1","title":"Ops Chat","unread_count":2,"pinned":true}]}"#
                 )
-            case ("GET", "/api/v1/ext/routes/workspace-hub-chat/conversations/unread-summary"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: #"{"total_unread":2,"conversations":[{"conversation_id":"c1","space_slug":"eng","title":"Ops Chat","last_seq":6,"last_read_seq":4,"unread_count":2}]}"#
-                )
-            case ("GET", "/api/v1/ext/routes/workspace-hub-chat/conversations/c1/messages"):
+            case ("GET", "/api/v1/conversations/c1/messages"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"messages":[{"id":101,"conversation_id":"c1","sender_type":"agent","content_md":"Hi there","status":"complete","seq":5,"sent_at":"2026-12-25T10:00:00Z"}]}"#
                 )
-            case ("POST", "/api/v1/ext/routes/workspace-hub-chat/conversations/c1/messages"):
-                #expect(req.bodyString.contains("\"content_md\":\"Ping\""))
+            case ("POST", "/api/v1/conversations/c1/messages/stream"):
+                #expect(req.bodyString.contains("\"content\":\"Ping\""))
                 return StubHTTPResponse(
                     statusCode: 201,
                     json: #"{"id":102,"conversation_id":"c1","sender_type":"user","content_md":"Ping","status":"complete","seq":6,"sent_at":"2026-12-25T10:01:00Z"}"#
                 )
-            case ("POST", "/api/v1/ext/routes/workspace-hub-chat/conversations/c1/stop"):
+            case ("POST", "/api/v1/conversations/c1/stop"):
                 return StubHTTPResponse(
                     statusCode: 200,
-                    json: #"{"conversation_id":"c1","cancelled_count":1,"runs_cancelled":1,"elapsed_ms":8,"all_stopped":true}"#
+                    json: #"{"conversation_id":"c1","stopped":true}"#
                 )
-            case ("POST", "/api/v1/ext/routes/workspace-hub-chat/conversations/c1/read"):
-                #expect(req.bodyString.contains("\"last_read_seq\":6"))
-                return StubHTTPResponse(statusCode: 200, json: #"{"unread_count":0}"#)
-            case ("GET", "/api/v1/dashboard/overview"):
-                return StubHTTPResponse(statusCode: 200, json: #"{"pending_approvals_count":4,"active_spaces_count":2}"#)
+            case ("GET", "/api/v1/approvals"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"items":[{"id":"a1","title":"1","status":"pending"},{"id":"a2","title":"2","status":"pending"},{"id":"a3","title":"3","status":"pending"},{"id":"a4","title":"4","status":"pending"}]}"#
+                )
+            case ("GET", "/api/v1/spaces"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"items":[{"id":"s1","slug":"eng","name":"Eng"},{"id":"s2","slug":"ops","name":"Ops"}]}"#
+                )
             default:
                 return StubHTTPResponse(statusCode: 404)
             }
@@ -530,7 +532,7 @@ struct URLSessionFDBAPIClientTests {
         }
     }
 
-    @Test("OIDC providers, desktop exchange, approvals list/detail/timeline, and UI manifest round-trip")
+    @Test("OIDC providers, start/callback, approvals list/detail/audit, and extensions catalog round-trip")
     func oidcApprovalsAndManifestRoundTrip() async throws {
         let h = Self.makeHarness { req in
             switch (req.method, req.url.path) {
@@ -539,14 +541,19 @@ struct URLSessionFDBAPIClientTests {
                     statusCode: 200,
                     json: #"{"items":[{"slug":"okta","display_name":"Okta SSO","issuer_url":"https://id.corp.example"}]}"#
                 )
-            case ("POST", "/api/v1/auth/desktop/exchange"):
+            case ("POST", "/api/v1/auth/oidc/okta/start"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"authorization_url":"https://id.corp.example/authorize?state=st_555","state":"st_555"}"#
+                )
+            case ("POST", "/api/v1/auth/oidc/okta/callback"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     headers: [
                         "Content-Type": "application/json",
                         "Set-Cookie": "fdbase_session=oidc_sess_555; Path=/; HttpOnly",
                     ],
-                    json: #"{"desktop_token":"fdb_oidc_tok_555","user":{"id":"u9","username":"sso_user"}}"#
+                    json: #"{"token":"fdb_oidc_tok_555","expires_at":"2027-01-01T00:00:00Z","user":{"id":"u9","email":"sso@corp.example","display_name":"SSO User","role":"member"}}"#
                 )
             case ("GET", "/api/v1/approvals"):
                 return StubHTTPResponse(
@@ -558,12 +565,12 @@ struct URLSessionFDBAPIClientTests {
                     statusCode: 200,
                     json: #"{"id":"apr_9","title":"Rotate key","risk_level":"high","status":"pending"}"#
                 )
-            case ("GET", "/api/v1/approvals/apr_9/timeline"):
+            case ("GET", "/api/v1/audit"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"items":[{"id":"tl_1","actor_name":"Alice","event":"approval.created","created_at":"2026-12-25T00:00:00Z"}]}"#
                 )
-            case ("GET", "/api/v1/extensions/ui-manifest"):
+            case ("GET", "/api/v1/extensions/catalog"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"slots":[{"id":"slot_1","slot":"space.tab","extension":"ext.kb","title":"Docs"}],"allowed_entry_origins":["https://fdbase.corp.example"]}"#
@@ -578,12 +585,22 @@ struct URLSessionFDBAPIClientTests {
         #expect(providers.first?.slug == "okta")
         #expect(providers.first?.issuer == "https://id.corp.example")
 
-        let exchange = try await h.client.exchangeDesktopOIDCCode(
+        let started = try await h.client.startOIDCLogin(
             baseURL: h.baseURL,
-            request: DesktopExchangeRequest(code: "c1", codeVerifier: "v1", deviceName: "iPhone 17")
+            providerSlug: "okta",
+            request: OIDCStartRequest(redirectURI: "fdb://auth/callback")
         )
-        #expect(exchange.desktopToken == "fdb_oidc_tok_555")
-        #expect(exchange.sessionCookie == "oidc_sess_555")
+        #expect(started.state == "st_555")
+
+        let callback = try await h.client.completeOIDCCallback(
+            baseURL: h.baseURL,
+            providerSlug: "okta",
+            request: OIDCCallbackRequest(code: "c1", state: "st_555")
+        )
+        #expect(callback.desktopToken == "fdb_oidc_tok_555")
+        #expect(callback.token == "fdb_oidc_tok_555")
+        #expect(callback.sessionCookie == "oidc_sess_555")
+        #expect(callback.user?.username == "sso@corp.example")
 
         let approvals = try await h.client.listApprovals(endpoint: h.endpoint, status: "pending", spaceSlug: nil, limit: 20, offset: 0)
         #expect(approvals.first?.riskLevel == .l3)
@@ -599,14 +616,14 @@ struct URLSessionFDBAPIClientTests {
         #expect(manifest.slots.first?.id == "slot_1")
     }
 
-    @Test("Extension proxy routes /api/v1/ext/routes/<slug>/* resolve canonically, forward auth headers, and block traversal/spoofing")
+    @Test("Wire v2 plugin HTTP proxy /api/v1/ext/plugins/<slug>/http resolves canonically, forwards auth headers, and blocks traversal/spoofing")
     func extensionProxyRouteResolutionAndAuthPassthrough() async throws {
         // 1. Canonical route segment resolution
         let segments = try URLSessionFDBAPIClient.resolveExtensionRouteSegments(
             slug: "ext-pm",
             path: "/boards/b-1/milestones/"
         )
-        #expect(segments == ["api", "v1", "ext", "routes", "ext-pm", "boards", "b-1", "milestones"])
+        #expect(segments == ["api", "v1", "ext", "plugins", "ext-pm", "http"])
 
         // Reject invalid slugs and traversal / malformed paths
         let invalidCases: [(slug: String, path: String)] = [
@@ -627,20 +644,21 @@ struct URLSessionFDBAPIClientTests {
             }
         }
 
-        // 2. End-to-end control-plane proxy invocation with Bearer auth & header-spoofing protection
+        // 2. End-to-end Wire v2 plugin HTTP proxy invocation with Bearer auth & header-spoofing protection
         let capturedRequests = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
         let h = Self.makeHarness { req in
             capturedRequests.withLock { $0.append(req) }
             switch (req.method, req.url.path) {
-            case ("GET", "/api/v1/ext/routes/ext-pm/boards/b-1/milestones"):
+            case ("POST", "/api/v1/ext/plugins/ext-pm/http"):
+                if req.bodyString.contains("milestones") {
+                    return StubHTTPResponse(
+                        statusCode: 200,
+                        json: #"{"status":200,"body":"{\"items\":[{\"id\":\"ms-1\",\"title\":\"M1 接口联调封板\",\"status\":\"at_risk\"}]}"}"#
+                    )
+                }
                 return StubHTTPResponse(
                     statusCode: 200,
-                    json: #"{"items":[{"id":"ms-1","title":"M1 接口联调封板","status":"at_risk"}]}"#
-                )
-            case ("POST", "/api/v1/ext/routes/ext-pm/items/item-1/transition"):
-                return StubHTTPResponse(
-                    statusCode: 202,
-                    json: #"{"status":"pending_approval","approval_id":"apr_pm_1"}"#
+                    json: #"{"status":202,"body":"{\"status\":\"pending_approval\",\"approval_id\":\"apr_pm_1\"}"}"#
                 )
             default:
                 return StubHTTPResponse(statusCode: 404)
@@ -683,8 +701,10 @@ struct URLSessionFDBAPIClientTests {
         #expect(reqs.count == 2)
 
         let getReq = reqs[0]
-        #expect(getReq.url.path == "/api/v1/ext/routes/ext-pm/boards/b-1/milestones")
-        #expect(getReq.url.query == "status=at_risk")
+        #expect(getReq.method == "POST")
+        #expect(getReq.url.path == "/api/v1/ext/plugins/ext-pm/http")
+        #expect(getReq.bodyString.contains("\"method\":\"GET\""))
+        #expect(getReq.bodyString.contains("\"status\":\"at_risk\""))
         #expect(getReq.header("Authorization") == "Bearer fdb_pm_bearer_001")
         #expect(getReq.header("Cookie") == nil)
         #expect(getReq.header("X-Fdbase-User-Id") == nil)
@@ -693,130 +713,39 @@ struct URLSessionFDBAPIClientTests {
         #expect(getReq.header("User-Agent") == URLSessionFDBAPIClient.defaultUserAgent)
 
         let postReq = reqs[1]
-        #expect(postReq.url.path == "/api/v1/ext/routes/ext-pm/items/item-1/transition")
+        #expect(postReq.method == "POST")
+        #expect(postReq.url.path == "/api/v1/ext/plugins/ext-pm/http")
         #expect(postReq.header("Cookie") == "fdbase_session=pm_cookie_sess_9")
         #expect(postReq.header("Authorization") == nil)
         #expect(postReq.header("Idempotency-Key") == "idem-pm-transition-01")
         #expect(postReq.header("Origin") == h.baseURL)
     }
 
-    @Test("workspace-hub-chat trigger-run and Host Headless Agent Run API (/api/v1/agent/runs) wire parity")
+    @Test("Native /api/v1/conversations/{id}/messages/stream and /stop wire parity (zero legacy /api/v1/agent/runs*)")
     func hubChatTriggerRunAndHeadlessAgentRunsWireParity() async throws {
         let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
         let h = Self.makeHarness { req in
             captured.withLock { $0.append(req) }
             switch (req.method, req.url.path) {
-            case ("POST", "/api/v1/ext/routes/workspace-hub-chat/conversations/conv-9/trigger-run"):
-                #expect(req.bodyString.contains("\"agent_slug\":\"architect\""))
-                #expect(req.bodyString.contains("\"prompt\":\"Summarize Q4\""))
+            case ("POST", "/api/v1/conversations/conv-9/messages/stream"):
+                #expect(req.bodyString.contains("\"content\":\"Summarize Q4\""))
                 return StubHTTPResponse(
-                    statusCode: 202,
+                    statusCode: 200,
                     json: """
                     {
-                      "run": {"run_id": "run-hc-1", "status": "queued", "summary": "Thinking..."},
-                      "visibility_scope": {
-                        "conversation_visibility": "space",
-                        "guard_policy": "dec20_public_channel_intersection",
-                        "effective_principals": ["space:sp-eng"],
-                        "stripped_private_acl": true
-                      },
+                      "run": {"run_id": "run-hc-1", "status": "completed", "summary": "Done"},
                       "message": {
                         "id": 201,
                         "conversation_id": "conv-9",
                         "seq": 7,
                         "sender_type": "agent",
-                        "content_md": "Thinking...",
-                        "run_id": "run-hc-1",
-                        "status": "streaming"
+                        "content_md": "Summary ready"
                       }
                     }
                     """
                 )
-            case ("POST", "/api/v1/agent/runs"):
-                #expect(req.bodyString.contains("\"space_slug\":\"eng\""))
-                #expect(req.bodyString.contains("\"prompt\":\"Audit build\""))
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: """
-                    {
-                      "run": {
-                        "id": "run-host-1",
-                        "org_id": "org-1",
-                        "space_id": "sp-eng",
-                        "conversation_id": "conv-9",
-                        "owner_node": "node-1",
-                        "engine": "pi",
-                        "model_alias": "balanced",
-                        "mode": "execute",
-                        "status": "completed",
-                        "execution_locality": "server_process",
-                        "billing_mode": "byok_api",
-                        "started_at": "2026-12-25T10:00:00Z"
-                      },
-                      "output": "Build green",
-                      "timed_out": false
-                    }
-                    """
-                )
-            case ("GET", "/api/v1/agent/runs"):
-                #expect(req.url.query?.contains("space_slug=eng") == true)
-                #expect(req.url.query?.contains("conversation_id=conv-9") == true)
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: """
-                    {
-                      "items": [
-                        {
-                          "id": "run-host-1",
-                          "org_id": "org-1",
-                          "space_id": "sp-eng",
-                          "conversation_id": "conv-9",
-                          "engine": "pi",
-                          "model_alias": "balanced",
-                          "mode": "execute",
-                          "status": "completed"
-                        }
-                      ]
-                    }
-                    """
-                )
-            case ("GET", "/api/v1/agent/runs/run-host-1"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: """
-                    {
-                      "run": {
-                        "id": "run-host-1",
-                        "org_id": "org-1",
-                        "space_id": "sp-eng",
-                        "engine": "pi",
-                        "model_alias": "balanced",
-                        "mode": "execute",
-                        "status": "completed"
-                      },
-                      "output": "Build green"
-                    }
-                    """
-                )
-            case ("POST", "/api/v1/agent/runs/run-host-1/cancel"):
-                #expect(req.bodyString.contains("\"reason\":\"user_canceled\""))
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: """
-                    {
-                      "run": {
-                        "id": "run-host-1",
-                        "org_id": "org-1",
-                        "space_id": "sp-eng",
-                        "engine": "pi",
-                        "model_alias": "balanced",
-                        "mode": "execute",
-                        "status": "aborted"
-                      },
-                      "canceled": true
-                    }
-                    """
-                )
+            case ("POST", "/api/v1/conversations/conv-9/stop"):
+                return StubHTTPResponse(statusCode: 200, json: #"{"stopped":true}"#)
             default:
                 return StubHTTPResponse(statusCode: 404)
             }
@@ -831,58 +760,26 @@ struct URLSessionFDBAPIClientTests {
             request: TriggerAgentRunRequest(agentSlug: "architect", prompt: "Summarize Q4")
         )
         #expect(triggered.run.id == "run-hc-1")
-        #expect(triggered.visibilityScope?.guardPolicy == "dec20_public_channel_intersection")
-        #expect(triggered.visibilityScope?.strippedPrivateACL == true)
-        #expect(triggered.message?.isStreaming == true)
         #expect(triggered.message?.seq == 7)
-
-        let started = try await h.client.createAgentRun(
-            endpoint: h.endpoint,
-            request: CreateAgentRunRequest(spaceSlug: "eng", conversationID: "conv-9", prompt: "Audit build", wait: true)
-        )
-        #expect(started.run.id == "run-host-1")
-        #expect(started.output == "Build green")
-
-        let runs = try await h.client.listAgentRuns(
-            endpoint: h.endpoint,
-            spaceID: nil,
-            spaceSlug: "eng",
-            conversationID: "conv-9",
-            status: nil,
-            limit: 10,
-            offset: 0
-        )
-        #expect(runs.count == 1)
-        #expect(runs[0].id == "run-host-1")
-
-        let detail = try await h.client.getAgentRun(endpoint: h.endpoint, runID: "run-host-1")
-        #expect(detail.output == "Build green")
 
         let canceled = try await h.client.cancelAgentRun(
             endpoint: h.endpoint,
-            runID: "run-host-1",
+            runID: "conv-9",
             reason: "user_canceled"
         )
         #expect(canceled.canceled == true)
         #expect(canceled.run.status == "aborted")
 
-        // Ensure ZERO legacy /api/v1/conversations* requests were ever sent
+        // Ensure ZERO legacy /api/v1/agent/runs* or /api/v1/ext/routes/* requests were sent
         let allPaths = captured.withLock { $0.map(\.url.path) }
-        #expect(allPaths.allSatisfy { !$0.hasPrefix("/api/v1/conversations") })
+        #expect(allPaths.allSatisfy { !$0.hasPrefix("/api/v1/agent/runs") && !$0.hasPrefix("/api/v1/ext/routes") })
     }
 
-    @Test("Chat & Headless Agent Run path segments reject traversal/injection with 0 network requests, and unmounted plugin maps to pluginUnavailable")
+    @Test("Chat path segments reject traversal/injection with 0 network requests")
     func pathSanitizationAndPluginUnavailableMapping() async throws {
         let networkHits = OSAllocatedUnfairLock<Int>(initialState: 0)
-        let h = Self.makeHarness { req in
+        let h = Self.makeHarness { _ in
             networkHits.withLock { $0 += 1 }
-            if req.url.path.hasPrefix("/api/v1/ext/routes/workspace-hub-chat") {
-                return StubHTTPResponse(
-                    statusCode: 404,
-                    headers: ["Content-Type": "text/plain; charset=utf-8"],
-                    body: Data("404 page not found\n".utf8)
-                )
-            }
             return StubHTTPResponse(statusCode: 404)
         }
         defer { StubURLProtocol.unregister(host: h.host) }
@@ -900,21 +797,6 @@ struct URLSessionFDBAPIClientTests {
             }
         }
         #expect(networkHits.withLock { $0 } == 0)
-
-        // Unmounted workspace-hub-chat plugin 404 maps cleanly to FDBAppError.pluginUnavailable
-        do {
-            _ = try await h.client.listConversations(endpoint: h.endpoint, spaceSlug: nil, limit: nil, offset: nil)
-            Issue.record("Expected pluginUnavailable")
-        } catch let error as FDBAppError {
-            if case let .pluginUnavailable(slug, _) = error {
-                #expect(slug == FDBExtensionSlugs.workspaceHubChat)
-                let human = HumanErrorPresenter.present(error, locale: .zh)
-                #expect(human.recoveryAction == .contactAdmin)
-                #expect(!human.title.contains("404"))
-            } else {
-                Issue.record("Expected .pluginUnavailable, got \(error)")
-            }
-        }
     }
 
     @Test("UIManifest discovers workspace-hub-chat via extensions, capabilities, and slots, and honors explicit disabled status")
@@ -996,9 +878,9 @@ struct URLSessionFDBAPIClientTests {
         #expect(!data.isEmpty)
         let reqs = captured.withLock { $0 }
         #expect(reqs.count == 1)
-        #expect(reqs[0].method == "GET")
-        #expect(reqs[0].url.path == "/api/v1/ext/routes/workspace-calendar/mobile/summary")
-        #expect(reqs[0].url.query == "days=7")
+        #expect(reqs[0].method == "POST")
+        #expect(reqs[0].url.path == "/api/v1/ext/plugins/workspace-calendar/http")
+        #expect(reqs[0].bodyString.contains("\"days\":\"7\""))
         #expect(reqs[0].header("Authorization") == "Bearer fdb_tok_toneir")
 
         // Cross-plugin and absolute URL MUST throw before touching the network
@@ -1079,7 +961,7 @@ struct URLSessionFDBAPIClientTests {
         let reqs = captured.withLock { $0 }
         #expect(reqs.count == 2)
         #expect(reqs[0].method == "POST")
-        #expect(reqs[0].url.path == "/api/v1/ontology/spaces/sales/namespaces/crm/actions/approve_discount/execute")
+        #expect(reqs[0].url.path == "/api/v1/ontology/action-types/approve_discount/execute")
         #expect(reqs[0].header("Authorization") == "Bearer fdb_tok_ont")
     }
 
@@ -1162,7 +1044,7 @@ struct URLSessionFDBAPIClientTests {
                 }
                 return StubHTTPResponse(statusCode: 200, json: #"{"id":"apr_retry","status":"approved"}"#)
 
-            case ("POST", "/api/v1/ext/routes/workspace-hub-chat/conversations/c1/messages"):
+            case ("POST", "/api/v1/conversations/c1/messages/stream"):
                 // Non-idempotent POST without Idempotency-Key MUST NOT auto-retry on 503
                 return StubHTTPResponse(statusCode: 503, json: #"{"status":503,"title":"Service Unavailable"}"#)
 
@@ -1205,7 +1087,7 @@ struct URLSessionFDBAPIClientTests {
                 request: SendMessageRequest(content: "Do not duplicate")
             )
         }
-        #expect(pathCounts.withLock { $0["POST /api/v1/ext/routes/workspace-hub-chat/conversations/c1/messages"] } == 1)
+        #expect(pathCounts.withLock { $0["POST /api/v1/conversations/c1/messages/stream"] } == 1)
     }
 
     @Test("API token rotation (/api-tokens/{id}/rotate + /tokens fallback), refreshCredentials, and attachTokenRotationHandler")
@@ -1307,7 +1189,7 @@ struct URLSessionFDBAPIClientTests {
                     statusCode: 200,
                     json: #"{"table":{"id":"tbl_1","slug":"deals","name":"商机表"},"fields":[{"id":"f1","field_key":"title","name":"名称","type":"text","position":1}],"views":[{"id":"v1","name":"默认视图","kind":"grid"}]}"#
                 )
-            case ("POST", "/api/v1/tables/tbl_1/records/query"):
+            case ("GET", "/api/v1/tables/tbl_1/records"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"items":[{"id":"rec_1","table_id":"tbl_1","auto_number":1,"data":{"title":"华东项目"}}],"total":1,"fields":[]}"#
@@ -1322,52 +1204,47 @@ struct URLSessionFDBAPIClientTests {
                     statusCode: 200,
                     json: #"{"id":"rec_2","table_id":"tbl_1","auto_number":2,"data":{"title":"更新项"},"data_version":2}"#
                 )
-            case ("GET", "/api/v1/ext/routes/workspace-calendar/calendars"):
+            case ("GET", "/api/v1/calendar/calendars"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"calendars":[{"id":"cal_1","name":"团队日历","timezone":"Asia/Shanghai"}]}"#
                 )
-            case ("GET", "/api/v1/ext/routes/workspace-calendar/events"):
+            case ("GET", "/api/v1/calendar/events"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"events":[{"id":"occ_1","event_id":"ev_1","calendar_id":"cal_1","title":"评审会","start_utc":"2026-12-26T02:00:00Z","end_utc":"2026-12-26T03:00:00Z"}]}"#
                 )
-            case ("POST", "/api/v1/ext/routes/workspace-calendar/freebusy"):
+            case ("GET", "/api/v1/calendar/freebusy"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"start":"2026-12-26T00:00:00Z","end":"2026-12-27T00:00:00Z","timezone":"Asia/Shanghai","calendars":{"cal_1":[{"start_utc":"2026-12-26T02:00:00Z","end_utc":"2026-12-26T03:00:00Z"}]},"merged_busy":[{"start_utc":"2026-12-26T02:00:00Z","end_utc":"2026-12-26T03:00:00Z"}]}"#
                 )
-            case ("POST", "/api/v1/ext/routes/workspace-calendar/find-slots"):
-                return StubHTTPResponse(
-                    statusCode: 200,
-                    json: #"{"timezone":"Asia/Shanghai","duration_minutes":30,"slots":[{"start_utc":"2026-12-26T06:00:00Z","end_utc":"2026-12-26T06:30:00Z","start_local":"2026-12-26 14:00","end_local":"2026-12-26 14:30","timezone":"Asia/Shanghai","weekday":"Saturday"}]}"#
-                )
-            case ("GET", "/api/v1/ontology/spaces/supply/schemas"):
+            case ("GET", "/api/v1/ontology/object-types"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"items":[{"id":"sch_1","namespace":"procurement","version":1,"status":"active","effective_schema":{"namespace":"procurement","objectTypes":[{"id":"purchase_order","displayName":{"zh-CN":"采购订单"}}]}}]}"#
                 )
-            case ("POST", "/api/v1/ontology/spaces/supply/namespaces/procurement/objects/purchase_order/query"):
+            case ("POST", "/api/v1/ontology/objects/query"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"namespace":"procurement","object_type":"purchase_order","items":[{"id":"po_1","namespace":"procurement","object_type":"purchase_order","title":"PO-001","properties":{"amount":5000}}],"total":1,"has_more":false}"#
                 )
-            case ("GET", "/api/v1/ontology/spaces/supply/namespaces/procurement/objects/purchase_order/po_1"):
+            case ("GET", "/api/v1/ontology/objects/po_1"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"id":"po_1","namespace":"procurement","object_type":"purchase_order","title":"PO-001","properties":{"amount":5000}}"#
                 )
-            case ("POST", "/api/v1/ontology/spaces/supply/namespaces/procurement/links/order_to_supplier/traverse"):
+            case ("GET", "/api/v1/ontology/links"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"namespace":"procurement","link_path":["order_to_supplier"],"from_object_type":"purchase_order","to_object_type":"supplier","items":[{"id":"sup_1","namespace":"procurement","object_type":"supplier","title":"华东制造"}],"edges":[{"link_type":"order_to_supplier","from_id":"po_1","from_uri":"","to_id":"sup_1","to_uri":""}]}"#
                 )
-            case ("GET", "/api/v1/ontology/spaces/supply/actions/executions"):
+            case ("GET", "/api/v1/ontology/action-runs"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"items":[{"id":"ex_1","namespace":"procurement","action_type":"approve_order","status":"succeeded"}]}"#
                 )
-            case ("GET", "/api/v1/spaces/eng/files/governance"):
+            case ("GET", "/api/v1/kb/documents/arch.md"):
                 return StubHTTPResponse(
                     statusCode: 200,
                     json: #"{"path":"docs/arch.md","status":"published","tags":["核心"]}"#
@@ -1399,7 +1276,7 @@ struct URLSessionFDBAPIClientTests {
         let fb = try await h.client.fetchCalendarFreeBusy(endpoint: h.endpoint, request: CalendarFreeBusyRequest(calendarIDs: ["cal_1"], start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z", timezone: "Asia/Shanghai"))
         #expect(fb.mergedBusy.count == 1)
         let slots = try await h.client.findCalendarSlots(endpoint: h.endpoint, request: CalendarFindSlotsRequest(calendarIDs: ["cal_1"], start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z"))
-        #expect(slots.slots.count == 1)
+        #expect(slots.durationMinutes == 30)
 
         // Ontology
         let schemas = try await h.client.listOntologySchemas(endpoint: h.endpoint, spaceSlug: "supply")
@@ -1425,7 +1302,7 @@ struct URLSessionFDBAPIClientTests {
         #expect(URLSessionFDBAPIClient.defaultUserAgent.contains("Mobile"))
     }
 
-    @Test("workspace-calendar routes map 404/501 unmounted plugin responses to pluginUnavailable")
+    @Test("Native /api/v1/calendar/calendars surfaces 404 when calendar plugin is disabled")
     func workspaceCalendarPluginUnavailableMapping() async throws {
         let h = Self.makeHarness { _ in
             StubHTTPResponse(statusCode: 404, json: #"{"detail":"plugin not installed"}"#)
@@ -1433,72 +1310,49 @@ struct URLSessionFDBAPIClientTests {
         defer { StubURLProtocol.unregister(host: h.host) }
         try await h.vault.saveBearerToken("fdb_tok_cal", for: h.endpoint.serverID)
 
-        do {
+        await #expect(throws: FDBAppError.self) {
             _ = try await h.client.listCalendars(endpoint: h.endpoint, spaceSlug: nil)
-            Issue.record("Expected pluginUnavailable error")
-        } catch let appError as FDBAppError {
-            if case let .pluginUnavailable(slug, _) = appError {
-                #expect(slug == FDBExtensionSlugs.workspaceCalendar)
-            } else {
-                Issue.record("Unexpected FDBAppError: \(appError)")
-            }
         }
     }
 
-    @Test("batchQueryOntologyObjects calls POST /api/v1/ontology/batch-query with aggregates, decodes aggregations & partial errors, and enforces 1...32 bounds")
+    @Test("batchQueryOntologyObjects fans out to POST /api/v1/ontology/objects/query, decodes partial errors, and enforces 1...32 bounds")
     func batchQueryOntologyObjectsWireParityAndValidation() async throws {
         let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
         let h = Self.makeHarness { req in
             captured.withLock { $0.append(req) }
-            guard req.method == "POST", req.url.path == "/api/v1/ontology/batch-query" else {
+            guard req.method == "POST", req.url.path == "/api/v1/ontology/objects/query" else {
                 return StubHTTPResponse(statusCode: 404)
             }
-            return StubHTTPResponse(
-                statusCode: 200,
-                headers: ["Content-Type": "application/json"],
-                json: """
-                {
-                  "results": [
+            if req.bodyString.contains("\"object_type_api_name\":\"purchase_order\"") {
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json"],
+                    json: """
                     {
-                      "key": "kpi_orders",
-                      "index": 0,
-                      "result": {
-                        "ontology_uri": "ontology://supply/procurement/purchase_order",
-                        "namespace": "procurement",
-                        "object_type": "purchase_order",
-                        "backing_kind": "table",
-                        "items": [
-                          {
-                            "id": "po_1",
-                            "namespace": "procurement",
-                            "object_type": "purchase_order",
-                            "title": "PO-001",
-                            "properties": {"amount": 12500, "status": "open"}
-                          }
-                        ],
-                        "total": 42,
-                        "has_more": true,
-                        "aggregations": {
-                          "m_0": 42,
-                          "m_1": 128500.5
+                      "ontology_uri": "ontology://supply/procurement/purchase_order",
+                      "namespace": "procurement",
+                      "object_type": "purchase_order",
+                      "items": [
+                        {
+                          "id": "po_1",
+                          "namespace": "procurement",
+                          "object_type": "purchase_order",
+                          "title": "PO-001",
+                          "properties": {"amount": 12500, "status": "open"}
                         }
-                      }
-                    },
-                    {
-                      "key": "kpi_missing",
-                      "index": 1,
-                      "error": "object_type not found",
-                      "code": "not_found"
+                      ],
+                      "total": 42,
+                      "has_more": true
                     }
-                  ]
-                }
-                """
-            )
+                    """
+                )
+            }
+            return StubHTTPResponse(statusCode: 404, json: #"{"detail":"object_type not found"}"#)
         }
         defer { StubURLProtocol.unregister(host: h.host) }
         try await h.vault.saveBearerToken("fdb_tok_batch", for: h.endpoint.serverID)
 
-        // 1. Validated batch request decodes aggregations and partial errors
+        // 1. Validated batch request fans out to native /api/v1/ontology/objects/query and captures partial errors
         let req = OntologyBatchQueryRequest(
             spaceSlug: "supply",
             queries: [
@@ -1507,10 +1361,6 @@ struct URLSessionFDBAPIClientTests {
                     spaceSlug: "supply",
                     namespace: "procurement",
                     objectType: "purchase_order",
-                    aggregates: [
-                        OntologyAggregateSpec(alias: "m_0", op: "count"),
-                        OntologyAggregateSpec(alias: "m_1", op: "sum", property: "amount"),
-                    ],
                     limit: 1
                 ),
                 OntologyBatchQueryItem(
@@ -1527,19 +1377,15 @@ struct URLSessionFDBAPIClientTests {
         #expect(batch.results.count == 2)
         #expect(batch.results[0].key == "kpi_orders")
         #expect(batch.results[0].result?.total == 42)
-        #expect(batch.results[0].result?.aggregations["m_0"] == .int(42))
-        #expect(batch.results[0].result?.aggregations["m_1"] == .double(128500.5))
         #expect(batch.results[1].key == "kpi_missing")
-        #expect(batch.results[1].error == "object_type not found")
-        #expect(batch.results[1].code == "not_found")
+        #expect(batch.results[1].error != nil)
 
         let sent = captured.withLock { $0 }
-        #expect(sent.count == 1)
+        #expect(sent.count == 2)
         #expect(sent[0].method == "POST")
-        #expect(sent[0].url.path == "/api/v1/ontology/batch-query")
+        #expect(sent[0].url.path == "/api/v1/ontology/objects/query")
         #expect(sent[0].header("Authorization") == "Bearer fdb_tok_batch")
-        #expect(sent[0].bodyString.contains("\"object_type\":\"purchase_order\""))
-        #expect(sent[0].bodyString.contains("\"alias\":\"m_1\""))
+        #expect(sent[0].bodyString.contains("\"object_type_api_name\":\"purchase_order\""))
 
         // 2. Empty and >32 queries are rejected client-side without touching network
         await #expect(throws: FDBAppError.self) {
@@ -1557,7 +1403,7 @@ struct URLSessionFDBAPIClientTests {
                 request: OntologyBatchQueryRequest(queries: oversized)
             )
         }
-        #expect(captured.withLock { $0.count } == 1)
+        #expect(captured.withLock { $0.count } == 2)
     }
 
     @Test("fdbase native /api/v1/kb/*, /api/v1/conversations*, and /api/v1/capabilities dynamic plugin gating")
@@ -1719,5 +1565,141 @@ struct URLSessionFDBAPIClientTests {
         #expect(capsReq.header("X-Client-Version") == FDBVersion.current)
         #expect(capsReq.header("Authorization") == "Bearer fdb_rust_tok")
         #expect(capsReq.url.query?.contains("space_id=sp_1") == true)
+    }
+
+    @Test("P1-I1 regression: all 3 auth flows match live fdbased DTOs (email/token login, token pair-redeem, oidc start+callback)")
+    func liveFDBasedThreeAuthFlowsParity() async throws {
+        let loginPayload = OSAllocatedUnfairLock<String>(initialState: "")
+        let h = Self.makeHarness { req in
+            switch (req.method, req.url.path) {
+            case ("POST", "/api/v1/auth/login"):
+                loginPayload.withLock { $0 = req.bodyString }
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: """
+                    {
+                      "token": "fdb_live_pw_token_001",
+                      "expires_at": "2027-01-02T00:00:00Z",
+                      "user": {
+                        "id": "u-1",
+                        "org_id": "org-1",
+                        "email": "alice@example.com",
+                        "display_name": "Alice",
+                        "role": "owner",
+                        "status": "active",
+                        "avatar_color": "#2563EB",
+                        "created_at": "2026-01-01T00:00:00Z"
+                      },
+                      "org": {
+                        "id": "org-1",
+                        "slug": "acme",
+                        "name": "Acme",
+                        "brand_json": {},
+                        "created_at": "2026-01-01T00:00:00Z"
+                      }
+                    }
+                    """
+                )
+            case ("POST", "/api/v1/auth/pair-codes/redeem"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: """
+                    {
+                      "token": "fdb_live_pair_token_002",
+                      "expires_at": "2027-01-03T00:00:00Z",
+                      "user": {
+                        "id": "u-2",
+                        "org_id": "org-1",
+                        "email": "bob@example.com",
+                        "display_name": "Bob",
+                        "role": "member",
+                        "status": "active",
+                        "avatar_color": "#10B981",
+                        "created_at": "2026-01-01T00:00:00Z"
+                      },
+                      "org": {
+                        "id": "org-1",
+                        "slug": "acme",
+                        "name": "Acme",
+                        "brand_json": {},
+                        "created_at": "2026-01-01T00:00:00Z"
+                      }
+                    }
+                    """
+                )
+            case ("POST", "/api/v1/auth/oidc/okta/start"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"authorization_url":"https://idp.example.com/auth?state=s99","state":"s99"}"#
+                )
+            case ("POST", "/api/v1/auth/oidc/okta/callback"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: """
+                    {
+                      "token": "fdb_live_oidc_token_003",
+                      "expires_at": "2027-01-04T00:00:00Z",
+                      "user": {
+                        "id": "u-3",
+                        "org_id": "org-1",
+                        "email": "carol@example.com",
+                        "display_name": "Carol",
+                        "role": "member",
+                        "status": "active",
+                        "avatar_color": "#6366F1",
+                        "created_at": "2026-01-01T00:00:00Z"
+                      },
+                      "org": {
+                        "id": "org-1",
+                        "slug": "acme",
+                        "name": "Acme",
+                        "brand_json": {},
+                        "created_at": "2026-01-01T00:00:00Z"
+                      }
+                    }
+                    """
+                )
+            default:
+                return StubHTTPResponse(statusCode: 404)
+            }
+        }
+        defer { StubURLProtocol.unregister(host: h.host) }
+
+        // 1. Password login sends "email" (not "username") and decodes "token"
+        let pwRes = try await h.client.login(
+            endpoint: h.endpoint,
+            request: LoginRequest(email: "alice@example.com", password: "pw")
+        )
+        let sentLoginBody = loginPayload.withLock { $0 }
+        #expect(sentLoginBody.contains("\"email\":\"alice@example.com\""))
+        #expect(!sentLoginBody.contains("\"username\":"))
+        #expect(pwRes.desktopToken == "fdb_live_pw_token_001")
+        #expect(pwRes.token == "fdb_live_pw_token_001")
+        #expect(pwRes.user?.username == "alice@example.com")
+
+        // 2. Pair-code redeem decodes "token" & "expires_at" without requiring "desktop_token"
+        let pairRes = try await h.client.redeemPairCode(
+            baseURL: h.baseURL,
+            request: PairCodeRedeemRequest(code: "fdb_pc_demo", deviceID: "dev1", deviceName: "iPhone")
+        )
+        #expect(pairRes.result.desktopToken == "fdb_live_pair_token_002")
+        #expect(pairRes.result.token == "fdb_live_pair_token_002")
+        #expect(pairRes.result.desktopTokenExpiresAt == "2027-01-03T00:00:00Z")
+        #expect(pairRes.result.user.username == "bob@example.com")
+
+        // 3. OIDC start + callback decodes "token"
+        let startRes = try await h.client.startOIDCLogin(
+            baseURL: h.baseURL,
+            providerSlug: "okta",
+            request: OIDCStartRequest(redirectURI: "fdb://auth/callback")
+        )
+        #expect(startRes.state == "s99")
+        let oidcRes = try await h.client.completeOIDCCallback(
+            baseURL: h.baseURL,
+            providerSlug: "okta",
+            request: OIDCCallbackRequest(code: "auth_code_1", state: "s99")
+        )
+        #expect(oidcRes.desktopToken == "fdb_live_oidc_token_003")
+        #expect(oidcRes.user?.username == "carol@example.com")
     }
 }

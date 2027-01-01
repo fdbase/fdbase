@@ -33,7 +33,7 @@ struct OIDCAndPairURITests {
             redirectURI: "fdb://auth/callback",
             session: session
         )
-        #expect(authURL.absoluteString.hasPrefix("https://fdbase.corp.example:8443/api/v1/auth/oidc/okta-corp/login?"))
+        #expect(authURL.absoluteString.hasPrefix("https://fdbase.corp.example:8443/api/v1/auth/oidc/okta-corp/start?"))
         #expect(authURL.absoluteString.contains("code_challenge_method=S256"))
 
         // Valid callback matching fdb://auth/callback
@@ -166,7 +166,7 @@ struct OIDCAndPairURITests {
             session: session,
             allowDebugLoopbackHTTP: true
         )
-        #expect(authURL.absoluteString.hasPrefix("http://[::1]:8080/api/v1/auth/oidc/keycloak/login?"))
+        #expect(authURL.absoluteString.hasPrefix("http://[::1]:8080/api/v1/auth/oidc/keycloak/start?"))
         #expect(!authURL.absoluteString.contains("[["))
     }
 

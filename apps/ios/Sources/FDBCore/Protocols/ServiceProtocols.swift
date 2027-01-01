@@ -191,6 +191,35 @@ public protocol OIDCAuthLauncherProtocol: Sendable {
         providerSlug: String,
         callbackScheme: String
     ) async throws -> OIDCAuthResult
+
+    func authenticate(
+        authorizationURL: URL,
+        expectedState: String,
+        callbackScheme: String,
+        redirectURI: String
+    ) async throws -> OIDCAuthResult
+}
+
+public extension OIDCAuthLauncherProtocol {
+    func authenticate(
+        authorizationURL: URL,
+        expectedState: String,
+        callbackScheme: String,
+        redirectURI: String
+    ) async throws -> OIDCAuthResult {
+        _ = (expectedState, redirectURI)
+        let origin = authorizationURL.scheme.flatMap { scheme in
+            authorizationURL.host.map { host in
+                let port = authorizationURL.port.map { ":\($0)" } ?? ""
+                return "\(scheme)://\(host)\(port)"
+            }
+        } ?? authorizationURL.absoluteString
+        return try await authenticate(
+            baseURL: origin,
+            providerSlug: "oidc",
+            callbackScheme: callbackScheme
+        )
+    }
 }
 
 /// Face ID / Touch ID local authentication guard (`LAContext` in `FDBSecurity`).

@@ -12,7 +12,37 @@ public protocol AuthSessionClientProtocol: Sendable {
     func previewPairCode(baseURL: String, code: String) async throws -> PairCodePreview
     func redeemPairCode(baseURL: String, request: PairCodeRedeemRequest) async throws -> PairCodeRedeemResponse
     func listOIDCProviders(baseURL: String) async throws -> [OIDCProvider]
+    func startOIDCLogin(baseURL: String, providerSlug: String, request: OIDCStartRequest) async throws -> OIDCStartResponse
+    func completeOIDCCallback(baseURL: String, providerSlug: String, request: OIDCCallbackRequest) async throws -> LoginResponse
     func exchangeDesktopOIDCCode(baseURL: String, request: DesktopExchangeRequest) async throws -> LoginResponse
+}
+
+public extension AuthSessionClientProtocol {
+    func startOIDCLogin(
+        baseURL: String,
+        providerSlug: String,
+        request: OIDCStartRequest
+    ) async throws -> OIDCStartResponse {
+        _ = (baseURL, providerSlug, request)
+        throw FDBAppError.unexpected(typeName: "UnimplementedOIDCAPI", detail: "startOIDCLogin")
+    }
+
+    func completeOIDCCallback(
+        baseURL: String,
+        providerSlug: String,
+        request: OIDCCallbackRequest
+    ) async throws -> LoginResponse {
+        _ = (baseURL, providerSlug, request)
+        throw FDBAppError.unexpected(typeName: "UnimplementedOIDCAPI", detail: "completeOIDCCallback")
+    }
+
+    func exchangeDesktopOIDCCode(
+        baseURL: String,
+        request: DesktopExchangeRequest
+    ) async throws -> LoginResponse {
+        _ = (baseURL, request)
+        throw FDBAppError.httpStatus(404, rawBody: "oidc_desktop_exchange_removed")
+    }
 }
 
 /// Server discovery, version capabilities, shell bootstrap, brand overrides, dashboard overview, and UI manifest (`FDBNetworking`).

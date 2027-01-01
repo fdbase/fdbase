@@ -387,10 +387,14 @@ public struct UserProfile: Sendable, Codable, Equatable, Hashable, Identifiable 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = ResilientDecode.stringOrInt(from: container, forKey: .id) ?? ""
-        username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
+        let rawEmail = try container.decodeIfPresent(String.self, forKey: .email)
+        email = rawEmail
+        let rawUsername = ResilientDecode.nonBlank(try container.decodeIfPresent(String.self, forKey: .username))
+            ?? ResilientDecode.nonBlank(rawEmail)
+            ?? ""
+        username = rawUsername
         let rawDisplay = try container.decodeIfPresent(String.self, forKey: .displayName)
-        displayName = ResilientDecode.nonBlank(rawDisplay) ?? username
-        email = try container.decodeIfPresent(String.self, forKey: .email)
+        displayName = ResilientDecode.nonBlank(rawDisplay) ?? rawUsername
         avatarURL = try container.decodeIfPresent(String.self, forKey: .avatarURL)
         var parsedRoles = try container.decodeIfPresent([String].self, forKey: .roles) ?? []
         if let singleRole = ResilientDecode.nonBlank(try container.decodeIfPresent(String.self, forKey: .role)),
@@ -693,7 +697,11 @@ public struct PairCodeRedeemResult: Sendable, Codable, Equatable, Hashable, Cust
         self.org = org
     }
 
+    public var token: String { desktopToken }
+
     enum CodingKeys: String, CodingKey {
+        case token
+        case expiresAt = "expires_at"
         case desktopToken = "desktop_token"
         case desktopTokenID = "desktop_token_id"
         case desktopTokenExpiresAt = "desktop_token_expires_at"
@@ -705,13 +713,31 @@ public struct PairCodeRedeemResult: Sendable, Codable, Equatable, Hashable, Cust
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        desktopToken = try container.decode(String.self, forKey: .desktopToken)
+        if let canonical = ResilientDecode.nonBlank(try container.decodeIfPresent(String.self, forKey: .token)) {
+            desktopToken = canonical
+        } else {
+            desktopToken = try container.decode(String.self, forKey: .desktopToken)
+        }
         desktopTokenID = try container.decodeIfPresent(String.self, forKey: .desktopTokenID)
-        desktopTokenExpiresAt = try container.decodeIfPresent(String.self, forKey: .desktopTokenExpiresAt)
+        desktopTokenExpiresAt = try ResilientDecode.firstNonBlank(
+            from: container,
+            keys: [.expiresAt, .desktopTokenExpiresAt]
+        )
         desktopTokenScopes = try container.decodeIfPresent([String].self, forKey: .desktopTokenScopes) ?? []
         sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
         user = try container.decode(UserProfile.self, forKey: .user)
         org = try container.decodeIfPresent(OrgSummary.self, forKey: .org)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(desktopToken, forKey: .token)
+        try container.encodeIfPresent(desktopTokenID, forKey: .desktopTokenID)
+        try container.encodeIfPresent(desktopTokenExpiresAt, forKey: .expiresAt)
+        try container.encode(desktopTokenScopes, forKey: .desktopTokenScopes)
+        try container.encodeIfPresent(sessionID, forKey: .sessionID)
+        try container.encode(user, forKey: .user)
+        try container.encodeIfPresent(org, forKey: .org)
     }
 
     public var description: String {
@@ -822,12 +848,69 @@ public struct ServerCredentials: Sendable, Codable, Equatable, Hashable, CustomS
     }
 }
 
+/// Shared App Group Keychain session snapshot synced by the main FDBase app for `FDBaseShare`,
+/// carrying the active server origin, Bearer token, SPKI TLS pins, and default workspace/thread IDs.
+public struct ShareExtensionSession: Sendable, Codable, Equatable, Hashable, CustomStringConvertible {
+    public static let appGroupIdentifier = "group.com.fdbase.mobile"
+    public static let keychainService = "com.fdbase.mobile.share.session"
+    public static let keychainAccount = "active-session"
+    public static let apnsKeyService = "com.fdbase.mobile.apns.sealed"
+
+    public let serverID: String
+    public let baseURL: URL
+    public let bearerToken: String
+    public let spkiPins: Set<String>
+    public let defaultSpaceID: String?
+    public let defaultBotThreadID: String?
+
+    public init(
+        serverID: String,
+        baseURL: URL,
+        bearerToken: String,
+        spkiPins: Set<String> = [],
+        defaultSpaceID: String? = nil,
+        defaultBotThreadID: String? = nil
+    ) {
+        self.serverID = serverID
+        self.baseURL = baseURL
+        self.bearerToken = bearerToken
+        self.spkiPins = spkiPins
+        self.defaultSpaceID = defaultSpaceID
+        self.defaultBotThreadID = defaultBotThreadID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case serverID
+        case baseURL
+        case bearerToken
+        case spkiPins
+        case defaultSpaceID
+        case defaultBotThreadID
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        serverID = try container.decode(String.self, forKey: .serverID)
+        baseURL = try container.decode(URL.self, forKey: .baseURL)
+        bearerToken = try container.decode(String.self, forKey: .bearerToken)
+        spkiPins = try container.decodeIfPresent(Set<String>.self, forKey: .spkiPins) ?? []
+        defaultSpaceID = try container.decodeIfPresent(String.self, forKey: .defaultSpaceID)
+        defaultBotThreadID = try container.decodeIfPresent(String.self, forKey: .defaultBotThreadID)
+    }
+
+    public var description: String {
+        "ShareExtensionSession(serverID=\(serverID), baseURL=\(baseURL.absoluteString), bearerToken=[REDACTED], spkiPinsCount=\(spkiPins.count), defaultSpaceID=\(defaultSpaceID ?? "nil"))"
+    }
+}
+
 public struct LoginRequest: Sendable, Codable, Equatable, Hashable, CustomStringConvertible {
     public let username: String
     public let password: String
     public let clientType: String
     public let deviceName: String?
     public let issueDesktopToken: Bool
+
+    public var email: String { username }
 
     public init(
         username: String,
@@ -843,16 +926,103 @@ public struct LoginRequest: Sendable, Codable, Equatable, Hashable, CustomString
         self.issueDesktopToken = issueDesktopToken
     }
 
+    public init(
+        email: String,
+        password: String,
+        clientType: String = "mobile",
+        deviceName: String? = nil,
+        issueDesktopToken: Bool = true
+    ) {
+        self.init(
+            username: email,
+            password: password,
+            clientType: clientType,
+            deviceName: deviceName,
+            issueDesktopToken: issueDesktopToken
+        )
+    }
+
     enum CodingKeys: String, CodingKey {
-        case username
+        case email
+        case legacyUsername = "username"
         case password
         case clientType = "client_type"
         case deviceName = "device_name"
         case issueDesktopToken = "issue_desktop_token"
     }
 
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let decodedEmail = try container.decodeIfPresent(String.self, forKey: .email) {
+            username = decodedEmail
+        } else {
+            username = try container.decode(String.self, forKey: .legacyUsername)
+        }
+        password = try container.decode(String.self, forKey: .password)
+        clientType = try container.decodeIfPresent(String.self, forKey: .clientType) ?? "mobile"
+        deviceName = try container.decodeIfPresent(String.self, forKey: .deviceName)
+        issueDesktopToken = try container.decodeIfPresent(Bool.self, forKey: .issueDesktopToken) ?? true
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(username, forKey: .email)
+        try container.encode(password, forKey: .password)
+        try container.encode(clientType, forKey: .clientType)
+        try container.encodeIfPresent(deviceName, forKey: .deviceName)
+        try container.encode(issueDesktopToken, forKey: .issueDesktopToken)
+    }
+
     public var description: String {
-        "LoginRequest(username=\(username), password=[REDACTED], clientType=\(clientType))"
+        "LoginRequest(email=\(username), password=[REDACTED], clientType=\(clientType))"
+    }
+}
+
+/// Request payload for `POST /api/v1/auth/oidc/{slug}/start`.
+public struct OIDCStartRequest: Sendable, Codable, Equatable, Hashable {
+    public let redirectURI: String
+
+    public init(redirectURI: String) {
+        self.redirectURI = redirectURI
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case redirectURI = "redirect_uri"
+    }
+}
+
+/// Response payload from `POST /api/v1/auth/oidc/{slug}/start`.
+public struct OIDCStartResponse: Sendable, Codable, Equatable, Hashable, CustomStringConvertible {
+    public let authorizationURL: String
+    public let state: String
+
+    public init(authorizationURL: String, state: String) {
+        self.authorizationURL = authorizationURL
+        self.state = state
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case authorizationURL = "authorization_url"
+        case state
+    }
+
+    public var description: String {
+        "OIDCStartResponse(authorizationURL=\(authorizationURL), state=[REDACTED])"
+    }
+}
+
+/// Request payload for `POST /api/v1/auth/oidc/{slug}/callback`.
+public struct OIDCCallbackRequest: Sendable, Codable, Equatable, Hashable, CustomStringConvertible {
+    public let code: String
+    public let state: String
+
+    public init(code: String, state: String) {
+        self.code = code
+        self.state = state
+    }
+
+    public var description: String {
+        "OIDCCallbackRequest(code=[REDACTED], state=[REDACTED])"
     }
 }
 
@@ -866,6 +1036,8 @@ public struct LoginResponse: Sendable, Codable, Equatable, Hashable, CustomStrin
     public let user: UserProfile?
     public let org: OrgSummary?
     public let sessionCookie: String?
+
+    public var token: String? { desktopToken }
 
     public init(
         sessionID: String? = nil,
@@ -890,6 +1062,7 @@ public struct LoginResponse: Sendable, Codable, Equatable, Hashable, CustomStrin
     }
 
     enum CodingKeys: String, CodingKey {
+        case token
         case sessionID = "session_id"
         case expiresAt = "expires_at"
         case desktopToken = "desktop_token"
@@ -904,13 +1077,25 @@ public struct LoginResponse: Sendable, Codable, Equatable, Hashable, CustomStrin
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sessionID = try container.decodeIfPresent(String.self, forKey: .sessionID)
         expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt)
-        desktopToken = try container.decodeIfPresent(String.self, forKey: .desktopToken)
+        desktopToken = try ResilientDecode.firstNonBlank(from: container, keys: [.token, .desktopToken])
         desktopTokenID = try container.decodeIfPresent(String.self, forKey: .desktopTokenID)
         desktopTokenExpiresAt = try container.decodeIfPresent(String.self, forKey: .desktopTokenExpiresAt)
         desktopTokenScopes = try container.decodeIfPresent([String].self, forKey: .desktopTokenScopes) ?? []
         user = try container.decodeIfPresent(UserProfile.self, forKey: .user)
         org = try container.decodeIfPresent(OrgSummary.self, forKey: .org)
         sessionCookie = nil
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(desktopToken, forKey: .token)
+        try container.encodeIfPresent(sessionID, forKey: .sessionID)
+        try container.encodeIfPresent(expiresAt, forKey: .expiresAt)
+        try container.encodeIfPresent(desktopTokenID, forKey: .desktopTokenID)
+        try container.encodeIfPresent(desktopTokenExpiresAt, forKey: .desktopTokenExpiresAt)
+        try container.encode(desktopTokenScopes, forKey: .desktopTokenScopes)
+        try container.encodeIfPresent(user, forKey: .user)
+        try container.encodeIfPresent(org, forKey: .org)
     }
 
     public func withSessionCookie(_ cookie: String?) -> LoginResponse {

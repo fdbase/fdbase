@@ -312,4 +312,65 @@ struct Wave2SystemIntegrationsAndShellTests {
         let pinsAAfterLogout = try await vault.readSPKIPins(for: "srv_a")
         #expect(pinsAAfterLogout.isEmpty)
     }
+
+    @MainActor
+    @Test("P1-I3 regression: main app syncs & revokes Shared App Group Keychain session (with SPKI pins) and APNs sealed key")
+    func sharedExtensionKeychainSyncAndRevocation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fdbase_p1_i3_\(UUID().uuidString)", isDirectory: true)
+        let sharedBackend = InMemoryKeychainBackend()
+        let sharedStore = SharedExtensionKeychainStore(backend: sharedBackend)
+        let vault = KeychainStore(backend: InMemoryKeychainBackend())
+        let pinning = SPKIPinningDelegate(credentialVault: vault)
+        let cache = SQLiteOfflineCacheStore(baseDirectory: tempDir.appendingPathComponent("sqlite", isDirectory: true))
+        defer {
+            Task { await cache.closeAll() }
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let container = AppContainer(
+            credentialVault: vault,
+            sharedExtensionKeychain: sharedStore,
+            spkiPinningDelegate: pinning,
+            oidcAuthenticator: HermeticOIDCLauncher(),
+            biometricAuth: HermeticBiometricAuth(),
+            logger: SafeLogger(),
+            sseLifecycleController: SSELifecycleController(isForeground: true),
+            apiClient: HermeticUITestAPIClient(),
+            sseClient: HermeticUITestSSEClient(),
+            offlineCacheStore: cache,
+            themePreferenceStore: UserDefaultsThemePreferenceStore(
+                suiteName: "com.fdbase.p1i3.tests.\(UUID().uuidString)"
+            ),
+            voiceCaptureBaseDirectory: tempDir.appendingPathComponent("voice", isDirectory: true),
+            spotlightIndexer: InMemorySpotlightIndexer(),
+            liveActivityController: MockLiveActivityController()
+        )
+
+        let pin = "sha256/CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+        let server = ServerProfile(id: "srv_ext", name: "Ext Workspace", baseURL: "https://ext.fdbase.example", isActive: true)
+        try await cache.upsertServerProfile(server)
+        try await vault.saveCredentials(
+            ServerCredentials(bearerToken: "fdb_ext_tok_001", spkiPins: [pin]),
+            for: server.id
+        )
+
+        let router = FDBAppShellRouter()
+        await router.restoreSession(using: container)
+
+        // 1. Main app wrote ShareExtensionSession (with SPKI pins) and 32-byte APNs key to Shared Keychain
+        let syncedShare = try #require(try sharedStore.loadShareSession())
+        #expect(syncedShare.serverID == "srv_ext")
+        #expect(syncedShare.bearerToken == "fdb_ext_tok_001")
+        #expect(syncedShare.spkiPins == [pin])
+
+        let apnsProvider = SharedExtensionAPNsKeyProvider(store: sharedStore)
+        let syncedAPNsKey = try #require(try apnsProvider.notificationKeyData(for: server.id))
+        #expect(syncedAPNsKey.count == 32)
+
+        // 2. Full logout clears BOTH ShareExtensionSession and APNs sealed key from Shared Keychain
+        await router.handleLoggedOut(using: container)
+        #expect(try sharedStore.loadShareSession() == nil)
+        #expect(try apnsProvider.notificationKeyData(for: server.id) == nil)
+    }
 }

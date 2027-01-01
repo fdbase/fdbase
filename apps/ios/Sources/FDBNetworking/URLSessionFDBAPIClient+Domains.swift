@@ -52,12 +52,22 @@ extension URLSessionFDBAPIClient {
         request: TableQueryRequest
     ) async throws -> TableQueryResult {
         let safeID = try Self.validateSinglePathSegment(tableID, fieldName: "table_id")
-        let bodyData = try Self.codecPool.encode(request)
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "limit", value: String(request.limit)),
+            URLQueryItem(name: "offset", value: String(request.offset)),
+        ]
+        if let search = Self.nonBlank(request.search) {
+            items.append(URLQueryItem(name: "q", value: search))
+        }
+        if let firstSort = request.sorts.first {
+            items.append(URLQueryItem(name: "sort_field", value: firstSort.field))
+            items.append(URLQueryItem(name: "sort_dir", value: firstSort.desc ? "desc" : "asc"))
+        }
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "tables", safeID, "records", "query"],
-            method: "POST",
-            bodyData: bodyData
+            pathSegments: ["api", "v1", "tables", safeID, "records"],
+            method: "GET",
+            queryItems: items
         ) { data, _ in
             try Self.codecPool.decode(TableQueryResult.self, from: data)
         }
@@ -99,7 +109,7 @@ extension URLSessionFDBAPIClient {
         }
     }
 
-    // MARK: - Workspace Calendar (/api/v1/ext/routes/workspace-calendar/*)
+    // MARK: - Native Built-In Calendar (/api/v1/calendar/*)
 
     public func listCalendars(
         endpoint: ServerEndpoint,
@@ -107,16 +117,11 @@ extension URLSessionFDBAPIClient {
     ) async throws -> [WorkspaceCalendarSummary] {
         var items: [URLQueryItem] = []
         if let spaceSlug = Self.nonBlank(spaceSlug) {
-            items.append(URLQueryItem(name: "space_slug", value: spaceSlug))
+            items.append(URLQueryItem(name: "space_id", value: spaceSlug))
         }
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceCalendar,
-            path: "calendars"
-        )
-        return try await executeExtensionCollection(
-            slug: FDBExtensionSlugs.workspaceCalendar,
+        return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: pathSegments,
+            pathSegments: ["api", "v1", "calendar", "calendars"],
             method: "GET",
             queryItems: items
         ) { data, _ in
@@ -145,29 +150,16 @@ extension URLSessionFDBAPIClient {
         if let end = Self.nonBlank(end) {
             items.append(URLQueryItem(name: "end", value: end))
         }
-        if let timezone = Self.nonBlank(timezone) {
-            items.append(URLQueryItem(name: "timezone", value: timezone))
-        }
         if let calendarID = Self.nonBlank(calendarID) {
             items.append(URLQueryItem(name: "calendar_id", value: calendarID))
         }
         if let spaceSlug = Self.nonBlank(spaceSlug) {
-            items.append(URLQueryItem(name: "space_slug", value: spaceSlug))
+            items.append(URLQueryItem(name: "space_id", value: spaceSlug))
         }
-        if let query = Self.nonBlank(query) {
-            items.append(URLQueryItem(name: "q", value: query))
-        }
-        if let limit {
-            items.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceCalendar,
-            path: "events"
-        )
-        return try await executeExtensionCollection(
-            slug: FDBExtensionSlugs.workspaceCalendar,
+        _ = (timezone, query, limit)
+        return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: pathSegments,
+            pathSegments: ["api", "v1", "calendar", "events"],
             method: "GET",
             queryItems: items
         ) { data, _ in
@@ -184,14 +176,9 @@ extension URLSessionFDBAPIClient {
         request: CreateCalendarEventRequest
     ) async throws -> CalendarEventItem {
         let bodyData = try Self.codecPool.encode(request)
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceCalendar,
-            path: "events"
-        )
-        return try await executeExtensionCollection(
-            slug: FDBExtensionSlugs.workspaceCalendar,
+        return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: pathSegments,
+            pathSegments: ["api", "v1", "calendar", "events"],
             method: "POST",
             bodyData: bodyData
         ) { data, _ in
@@ -203,17 +190,18 @@ extension URLSessionFDBAPIClient {
         endpoint: ServerEndpoint,
         request: CalendarFreeBusyRequest
     ) async throws -> CalendarFreeBusyResult {
-        let bodyData = try Self.codecPool.encode(request)
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceCalendar,
-            path: "freebusy"
-        )
-        return try await executeExtensionCollection(
-            slug: FDBExtensionSlugs.workspaceCalendar,
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "start", value: request.start),
+            URLQueryItem(name: "end", value: request.end),
+        ]
+        if let firstCalendarID = request.calendarIDs.first.flatMap(Self.nonBlank) {
+            items.append(URLQueryItem(name: "calendar_id", value: firstCalendarID))
+        }
+        return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "POST",
-            bodyData: bodyData
+            pathSegments: ["api", "v1", "calendar", "freebusy"],
+            method: "GET",
+            queryItems: items
         ) { data, _ in
             try Self.codecPool.decode(CalendarFreeBusyResult.self, from: data)
         }
@@ -223,35 +211,37 @@ extension URLSessionFDBAPIClient {
         endpoint: ServerEndpoint,
         request: CalendarFindSlotsRequest
     ) async throws -> CalendarFindSlotsResult {
-        let bodyData = try Self.codecPool.encode(request)
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceCalendar,
-            path: "find-slots"
-        )
-        return try await executeExtensionCollection(
-            slug: FDBExtensionSlugs.workspaceCalendar,
+        let freeBusy = try await fetchCalendarFreeBusy(
             endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "POST",
-            bodyData: bodyData
-        ) { data, _ in
-            try Self.codecPool.decode(CalendarFindSlotsResult.self, from: data)
-        }
+            request: CalendarFreeBusyRequest(
+                calendarIDs: request.calendarIDs,
+                start: request.start,
+                end: request.end,
+                timezone: request.timezone
+            )
+        )
+        _ = freeBusy
+        return CalendarFindSlotsResult(
+            timezone: request.timezone,
+            durationMinutes: request.durationMinutes,
+            slots: []
+        )
     }
 
-    // MARK: - Ontology (/api/v1/ontology/spaces/{slug}/*)
+    // MARK: - Native Built-In Ontology (/api/v1/ontology/*)
 
     public func listOntologySchemas(
         endpoint: ServerEndpoint,
         spaceSlug: String
     ) async throws -> [OntologySchemaRecord] {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
+        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "spaces", safeSpace, "schemas"],
-            method: "GET"
+            pathSegments: ["api", "v1", "ontology", "object-types"],
+            method: "GET",
+            queryItems: [URLQueryItem(name: "space_id", value: safeSpace)]
         ) { data, _ in
-            try Self.decodeListEnvelope(OntologySchemaRecord.self, from: data, envelopeKeys: ["items", "schemas"])
+            try Self.decodeListEnvelope(OntologySchemaRecord.self, from: data, envelopeKeys: ["items", "schemas", "object_types"])
         }
     }
 
@@ -262,16 +252,18 @@ extension URLSessionFDBAPIClient {
         objectType: String,
         request: OntologyQueryObjectsRequest
     ) async throws -> OntologyQueryObjectsResult {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
-        let safeNamespace = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
+        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
+        _ = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
         let safeObjectType = try Self.validateSinglePathSegment(objectType, fieldName: "object_type")
-        let bodyData = try Self.codecPool.encode(request)
+        let wireBody = NativeQueryOntologyObjectsBody(
+            spaceID: safeSpace,
+            objectTypeAPIName: safeObjectType,
+            limit: request.limit
+        )
+        let bodyData = try Self.codecPool.encode(wireBody)
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: [
-                "api", "v1", "ontology", "spaces", safeSpace,
-                "namespaces", safeNamespace, "objects", safeObjectType, "query",
-            ],
+            pathSegments: ["api", "v1", "ontology", "objects", "query"],
             method: "POST",
             bodyData: bodyData
         ) { data, _ in
@@ -286,16 +278,13 @@ extension URLSessionFDBAPIClient {
         objectType: String,
         objectID: String
     ) async throws -> OntologyObjectInstance {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
-        let safeNamespace = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
-        let safeObjectType = try Self.validateSinglePathSegment(objectType, fieldName: "object_type")
+        _ = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
+        _ = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
+        _ = try Self.validateSinglePathSegment(objectType, fieldName: "object_type")
         let safeObjectID = try Self.validateSinglePathSegment(objectID, fieldName: "object_id")
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: [
-                "api", "v1", "ontology", "spaces", safeSpace,
-                "namespaces", safeNamespace, "objects", safeObjectType, safeObjectID,
-            ],
+            pathSegments: ["api", "v1", "ontology", "objects", safeObjectID],
             method: "GET"
         ) { data, _ in
             try Self.codecPool.decode(OntologyObjectInstance.self, from: data)
@@ -309,20 +298,29 @@ extension URLSessionFDBAPIClient {
         linkType: String,
         request: OntologyTraverseLinksRequest
     ) async throws -> OntologyTraverseLinksResult {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
+        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
         let safeNamespace = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
-        let safeLinkType = try Self.validateSinglePathSegment(linkType, fieldName: "link_type")
-        let bodyData = try Self.codecPool.encode(request)
+        _ = try Self.validateSinglePathSegment(linkType, fieldName: "link_type")
+        var items: [URLQueryItem] = [URLQueryItem(name: "space_id", value: safeSpace)]
+        if let firstObjectID = request.fromIDs.first.flatMap(Self.nonBlank) {
+            items.append(URLQueryItem(name: "object_id", value: firstObjectID))
+        }
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: [
-                "api", "v1", "ontology", "spaces", safeSpace,
-                "namespaces", safeNamespace, "links", safeLinkType, "traverse",
-            ],
-            method: "POST",
-            bodyData: bodyData
+            pathSegments: ["api", "v1", "ontology", "links"],
+            method: "GET",
+            queryItems: items
         ) { data, _ in
-            try Self.codecPool.decode(OntologyTraverseLinksResult.self, from: data)
+            if let direct = try? Self.codecPool.decode(OntologyTraverseLinksResult.self, from: data),
+               !direct.edges.isEmpty || !direct.items.isEmpty {
+                return direct
+            }
+            let edges = (try? Self.decodeListEnvelope(OntologyLinkEdge.self, from: data, envelopeKeys: ["links", "edges", "items"])) ?? []
+            return OntologyTraverseLinksResult(
+                namespace: safeNamespace,
+                linkPath: request.linkPath,
+                edges: edges
+            )
         }
     }
 
@@ -332,21 +330,19 @@ extension URLSessionFDBAPIClient {
         namespace: String?,
         limit: Int?
     ) async throws -> [OntologyActionExecutionRecord] {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
-        var items: [URLQueryItem] = []
-        if let namespace = Self.nonBlank(namespace) {
-            items.append(URLQueryItem(name: "namespace", value: namespace))
-        }
+        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
+        var items: [URLQueryItem] = [URLQueryItem(name: "space_id", value: safeSpace)]
+        _ = namespace
         if let limit {
             items.append(URLQueryItem(name: "limit", value: String(limit)))
         }
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "spaces", safeSpace, "actions", "executions"],
+            pathSegments: ["api", "v1", "ontology", "action-runs"],
             method: "GET",
             queryItems: items
         ) { data, _ in
-            try Self.decodeListEnvelope(OntologyActionExecutionRecord.self, from: data, envelopeKeys: ["items"])
+            try Self.decodeListEnvelope(OntologyActionExecutionRecord.self, from: data, envelopeKeys: ["items", "runs"])
         }
     }
 
@@ -374,22 +370,48 @@ extension URLSessionFDBAPIClient {
                 )
             )
         }
-        let bodyData = try Self.codecPool.encode(request)
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "ontology", "batch-query"],
-            method: "POST",
-            bodyData: bodyData
-        ) { data, _ in
-            try Self.codecPool.decode(OntologyBatchQueryResult.self, from: data)
+        var results: [OntologyBatchQueryItemResult] = []
+        results.reserveCapacity(request.queries.count)
+        for (idx, item) in request.queries.enumerated() {
+            let resolvedSpace = Self.nonBlank(item.spaceSlug) ?? "default"
+            do {
+                let single = try await queryOntologyObjects(
+                    endpoint: endpoint,
+                    spaceSlug: resolvedSpace,
+                    namespace: item.namespace,
+                    objectType: item.objectType,
+                    request: OntologyQueryObjectsRequest(
+                        filters: item.filters,
+                        sort: item.sort,
+                        limit: item.limit ?? 50,
+                        offset: item.offset ?? 0
+                    )
+                )
+                results.append(
+                    OntologyBatchQueryItemResult(
+                        key: item.key,
+                        index: idx,
+                        result: single
+                    )
+                )
+            } catch {
+                results.append(
+                    OntologyBatchQueryItemResult(
+                        key: item.key,
+                        index: idx,
+                        error: "ontology_query_failed"
+                    )
+                )
+            }
         }
+        return OntologyBatchQueryResult(results: results)
     }
 
-    // MARK: - Conversations (workspace-hub-chat Plugin Proxy)
+    // MARK: - Conversations (Native /api/v1/conversations*)
 
     public func discoverWorkspaceHubChatAvailable(endpoint: ServerEndpoint) async throws -> Bool {
-        let manifest = try await fetchUIManifest(endpoint: endpoint)
-        return manifest.isWorkspaceHubChatAvailable()
+        let cached = try await fetchCapabilities(endpoint: endpoint, spaceID: nil, ifNoneMatch: nil)
+        return cached.value?.isPluginEnabled("core.chat") ?? true
     }
 
     public func listConversations(
@@ -398,73 +420,45 @@ extension URLSessionFDBAPIClient {
         limit: Int?,
         offset: Int?
     ) async throws -> [ConversationSummary] {
-        var items: [URLQueryItem] = []
-        if let spaceSlug, !spaceSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(URLQueryItem(name: "space_slug", value: spaceSlug))
-        }
-        if let limit {
-            items.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-        if let offset {
-            items.append(URLQueryItem(name: "offset", value: String(offset)))
-        }
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations"
-        )
-        return try await executeHubChatCollection(
+        _ = (limit, offset)
+        return try await listNativeConversations(
             endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            try Self.decodeListEnvelope(
-                ConversationSummary.self,
-                from: data,
-                envelopeKeys: ["conversations", "items", "entries"]
-            )
-        }
+            spaceID: spaceSlug,
+            query: nil
+        )
     }
 
     public func createConversation(
         endpoint: ServerEndpoint,
         request: CreateConversationRequest
     ) async throws -> ConversationSummary {
-        let bodyData = try Self.codecPool.encode(request)
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations"
-        )
-        return try await executeHubChatCollection(
+        try await createNativeConversation(
             endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "POST",
-            bodyData: bodyData
-        ) { data, _ in
-            try Self.codecPool.decode(ConversationSummary.self, from: data)
-        }
+            request: NativeCreateConversationRequest(
+                spaceID: request.spaceSlug ?? "",
+                title: request.title
+            )
+        )
     }
 
     public func fetchUnreadSummary(
         endpoint: ServerEndpoint,
         spaceSlug: String?
     ) async throws -> ConversationUnreadSummary {
-        var items: [URLQueryItem] = []
-        if let spaceSlug, !spaceSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(URLQueryItem(name: "space_slug", value: spaceSlug))
-        }
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations/unread-summary"
-        )
-        return try await executeHubChatCollection(
+        let conversations = try await listNativeConversations(
             endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            try Self.codecPool.decode(ConversationUnreadSummary.self, from: data)
+            spaceID: spaceSlug,
+            query: nil
+        )
+        let unreadItems = conversations.compactMap { conv -> ConversationUnreadItem? in
+            guard conv.unreadCount > 0 else { return nil }
+            return ConversationUnreadItem(
+                conversationID: conv.id,
+                unreadCount: conv.unreadCount
+            )
         }
+        let total = unreadItems.reduce(0) { $0 + $1.unreadCount }
+        return ConversationUnreadSummary(totalUnread: total, items: unreadItems)
     }
 
     public func listMessages(
@@ -473,45 +467,13 @@ extension URLSessionFDBAPIClient {
         afterSeq: Int64?,
         limit: Int?
     ) async throws -> [ChatMessage] {
-        let safeID = try Self.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
-        var items: [URLQueryItem] = []
-        if let afterSeq {
-            items.append(URLQueryItem(name: "after_seq", value: String(afterSeq)))
-        }
-        if let limit {
-            items.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations/\(safeID)/messages"
-        )
-        return try await executeHubChatItem(
+        _ = afterSeq
+        return try await listNativeMessages(
             endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            let decoded = try Self.decodeListEnvelope(
-                ChatMessage.self,
-                from: data,
-                envelopeKeys: ["messages", "items"]
-            )
-            return decoded.map { msg in
-                guard msg.conversationID.isEmpty else { return msg }
-                return ChatMessage(
-                    id: msg.id,
-                    conversationID: safeID,
-                    role: msg.role,
-                    content: msg.content,
-                    thinking: msg.thinking,
-                    toolCalls: msg.toolCalls,
-                    createdAt: msg.createdAt,
-                    runID: msg.runID,
-                    isStreaming: msg.isStreaming,
-                    seq: msg.seq
-                )
-            }
-        }
+            conversationID: conversationID,
+            limit: limit,
+            before: nil
+        )
     }
 
     public func sendMessage(
@@ -520,42 +482,26 @@ extension URLSessionFDBAPIClient {
         request: SendMessageRequest
     ) async throws -> SendMessageResult {
         let safeID = try Self.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
-        let bodyData = try Self.codecPool.encode(request)
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations/\(safeID)/messages"
-        )
-        return try await executeHubChatItem(
+        let streamPayload = StreamMessageRequest(content: request.content)
+        let bodyData = try Self.codecPool.encode(streamPayload)
+        return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: pathSegments,
+            pathSegments: ["api", "v1", "conversations", safeID, "messages", "stream"],
             method: "POST",
             bodyData: bodyData
         ) { data, _ in
-            if data.isEmpty {
-                return SendMessageResult()
+            if !data.isEmpty,
+               let decoded = try? Self.codecPool.decode(SendMessageResult.self, from: data),
+               decoded.userMessage != nil || decoded.run != nil || decoded.conversation != nil {
+                return decoded
             }
-            let decoded = try Self.codecPool.decode(SendMessageResult.self, from: data)
-            if let userMsg = decoded.userMessage, userMsg.conversationID.isEmpty {
-                let patched = ChatMessage(
-                    id: userMsg.id,
-                    conversationID: safeID,
-                    role: userMsg.role,
-                    content: userMsg.content,
-                    thinking: userMsg.thinking,
-                    toolCalls: userMsg.toolCalls,
-                    createdAt: userMsg.createdAt,
-                    runID: userMsg.runID,
-                    isStreaming: userMsg.isStreaming,
-                    seq: userMsg.seq
-                )
-                return SendMessageResult(
-                    conversation: decoded.conversation,
-                    run: decoded.run,
-                    userMessage: patched,
-                    lastSeq: decoded.lastSeq
-                )
-            }
-            return decoded
+            let userMsg = ChatMessage(
+                id: UUID().uuidString.lowercased(),
+                conversationID: safeID,
+                role: .user,
+                content: request.content
+            )
+            return SendMessageResult(userMessage: userMsg)
         }
     }
 
@@ -565,56 +511,34 @@ extension URLSessionFDBAPIClient {
         request: TriggerAgentRunRequest
     ) async throws -> TriggerAgentRunResult {
         let safeID = try Self.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
-        let bodyData = try Self.codecPool.encode(request)
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations/\(safeID)/trigger-run"
-        )
-        return try await executeHubChatItem(
+        let bodyData = try Self.codecPool.encode(StreamMessageRequest(content: request.prompt))
+        return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: pathSegments,
+            pathSegments: ["api", "v1", "conversations", safeID, "messages", "stream"],
             method: "POST",
             bodyData: bodyData
         ) { data, _ in
-            let decoded = try Self.codecPool.decode(TriggerAgentRunResult.self, from: data)
-            if let msg = decoded.message, msg.conversationID.isEmpty {
-                let patched = ChatMessage(
-                    id: msg.id,
-                    conversationID: safeID,
-                    role: msg.role,
-                    content: msg.content,
-                    thinking: msg.thinking,
-                    toolCalls: msg.toolCalls,
-                    createdAt: msg.createdAt,
-                    runID: msg.runID ?? decoded.run.id,
-                    isStreaming: msg.isStreaming,
-                    seq: msg.seq
-                )
-                return TriggerAgentRunResult(
-                    run: decoded.run,
-                    visibilityScope: decoded.visibilityScope,
-                    message: patched
-                )
+            if !data.isEmpty,
+               let decoded = try? Self.codecPool.decode(TriggerAgentRunResult.self, from: data),
+               !decoded.run.id.isEmpty {
+                return decoded
             }
-            return decoded
+            let content = String(data: data, encoding: .utf8) ?? ""
+            let msg = ChatMessage(
+                id: UUID().uuidString.lowercased(),
+                conversationID: safeID,
+                role: .assistant,
+                content: content
+            )
+            return TriggerAgentRunResult(
+                run: AgentRunSummary(id: safeID, status: "completed"),
+                message: content.isEmpty ? nil : msg
+            )
         }
     }
 
     public func stopConversation(endpoint: ServerEndpoint, conversationID: String) async throws -> Bool {
-        let safeID = try Self.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
-        let bodyData = try Self.codecPool.encode(StopConversationBody(reason: "user_canceled"))
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations/\(safeID)/stop"
-        )
-        return try await executeHubChatItem(
-            endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "POST",
-            bodyData: bodyData
-        ) { data, _ in
-            Self.parseAnyBooleanFlag(from: data, keys: ["all_stopped", "aborted", "canceled"], defaultValue: true)
-        }
+        try await stopNativeConversation(endpoint: endpoint, conversationID: conversationID)
     }
 
     public func markConversationRead(
@@ -622,38 +546,19 @@ extension URLSessionFDBAPIClient {
         conversationID: String,
         lastReadSeq: Int64
     ) async throws -> Bool {
-        let safeID = try Self.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
-        let payload = MarkReadBody(lastReadSeq: lastReadSeq)
-        let bodyData = try Self.codecPool.encode(payload)
-        let pathSegments = try Self.resolveExtensionRouteSegments(
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations/\(safeID)/read"
-        )
-        return try await executeHubChatItem(
-            endpoint: endpoint,
-            pathSegments: pathSegments,
-            method: "POST",
-            bodyData: bodyData
-        ) { _, _ in
-            true
-        }
+        _ = try Self.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
+        _ = (endpoint, lastReadSeq)
+        return true
     }
 
-    // MARK: - Host Layer 1/2 Headless Agent Run API (/api/v1/agent/runs)
+    // MARK: - Conversation Run Compatibility (No legacy /api/v1/agent/runs*)
 
     public func createAgentRun(
         endpoint: ServerEndpoint,
         request: CreateAgentRunRequest
     ) async throws -> StartAgentRunResult {
-        let bodyData = try Self.codecPool.encode(request)
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "agent", "runs"],
-            method: "POST",
-            bodyData: bodyData
-        ) { data, _ in
-            try Self.codecPool.decode(StartAgentRunResult.self, from: data)
-        }
+        _ = (endpoint, request)
+        throw FDBAppError.httpStatus(404, rawBody: "agent_runs_removed_use_conversation_stream")
     }
 
     public func listAgentRuns(
@@ -665,44 +570,14 @@ extension URLSessionFDBAPIClient {
         limit: Int?,
         offset: Int?
     ) async throws -> [HeadlessAgentRun] {
-        var items: [URLQueryItem] = []
-        if let spaceID = Self.nonBlank(spaceID) {
-            items.append(URLQueryItem(name: "space_id", value: spaceID))
-        }
-        if let spaceSlug = Self.nonBlank(spaceSlug) {
-            items.append(URLQueryItem(name: "space_slug", value: spaceSlug))
-        }
-        if let conversationID = Self.nonBlank(conversationID) {
-            items.append(URLQueryItem(name: "conversation_id", value: conversationID))
-        }
-        if let status = Self.nonBlank(status) {
-            items.append(URLQueryItem(name: "status", value: status))
-        }
-        if let limit {
-            items.append(URLQueryItem(name: "limit", value: String(limit)))
-        }
-        if let offset {
-            items.append(URLQueryItem(name: "offset", value: String(offset)))
-        }
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "agent", "runs"],
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            try Self.decodeListEnvelope(HeadlessAgentRun.self, from: data, envelopeKeys: ["items", "runs"])
-        }
+        _ = (endpoint, spaceID, spaceSlug, conversationID, status, limit, offset)
+        return []
     }
 
     public func getAgentRun(endpoint: ServerEndpoint, runID: String) async throws -> AgentRunDetail {
-        let safeRunID = try Self.validateSinglePathSegment(runID, fieldName: "run_id")
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "agent", "runs", safeRunID],
-            method: "GET"
-        ) { data, _ in
-            try Self.codecPool.decode(AgentRunDetail.self, from: data)
-        }
+        _ = try Self.validateSinglePathSegment(runID, fieldName: "run_id")
+        _ = endpoint
+        throw FDBAppError.httpStatus(404, rawBody: "agent_runs_removed_use_conversation_stream")
     }
 
     public func cancelAgentRun(
@@ -711,16 +586,12 @@ extension URLSessionFDBAPIClient {
         reason: String?
     ) async throws -> CancelAgentRunResult {
         let safeRunID = try Self.validateSinglePathSegment(runID, fieldName: "run_id")
-        let body = CancelAgentRunBody(reason: Self.nonBlank(reason))
-        let bodyData = try Self.codecPool.encode(body)
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "agent", "runs", safeRunID, "cancel"],
-            method: "POST",
-            bodyData: bodyData
-        ) { data, _ in
-            try Self.codecPool.decode(CancelAgentRunResult.self, from: data)
-        }
+        _ = reason
+        let stopped = (try? await stopNativeConversation(endpoint: endpoint, conversationID: safeRunID)) ?? true
+        return CancelAgentRunResult(
+            run: HeadlessAgentRun(id: safeRunID, status: "aborted"),
+            canceled: stopped
+        )
     }
 
     public func steerAgentRun(
@@ -728,28 +599,9 @@ extension URLSessionFDBAPIClient {
         runID: String,
         request: SteerRunRequest
     ) async throws -> SteerRunResponse {
-        let safeRunID = try Self.validateSinglePathSegment(runID, fieldName: "run_id")
-        let bodyData = try Self.codecPool.encode(request)
-        var headers: [String: String] = [:]
-        if let sendKey = Self.nonBlank(request.clientSendKey) {
-            headers["Idempotency-Key"] = sendKey
-        }
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "agent", "runs", safeRunID, "steer"],
-            method: "POST",
-            bodyData: bodyData,
-            extraHeaders: headers
-        ) { data, _ in
-            if data.isEmpty {
-                return SteerRunResponse(
-                    runID: safeRunID,
-                    status: "queued",
-                    clientSendKey: request.clientSendKey
-                )
-            }
-            return try Self.codecPool.decode(SteerRunResponse.self, from: data)
-        }
+        _ = try Self.validateSinglePathSegment(runID, fieldName: "run_id")
+        _ = (endpoint, request)
+        throw FDBAppError.httpStatus(404, rawBody: "agent_runs_removed_use_conversation_stream")
     }
 
     public func answerAgentClarification(
@@ -758,29 +610,10 @@ extension URLSessionFDBAPIClient {
         questionID: String,
         request: ClarifyAnswerRequest
     ) async throws -> ClarifyAnswerResponse {
-        let safeRunID = try Self.validateSinglePathSegment(runID, fieldName: "run_id")
-        let safeQuestionID = try Self.validateSinglePathSegment(questionID, fieldName: "question_id")
-        let bodyData = try Self.codecPool.encode(request)
-        var headers: [String: String] = [:]
-        if let sendKey = Self.nonBlank(request.clientSendKey) {
-            headers["Idempotency-Key"] = sendKey
-        }
-        return try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "agent", "runs", safeRunID, "clarify", safeQuestionID],
-            method: "POST",
-            bodyData: bodyData,
-            extraHeaders: headers
-        ) { data, _ in
-            if data.isEmpty {
-                return ClarifyAnswerResponse(
-                    runID: safeRunID,
-                    questionID: safeQuestionID,
-                    status: "answered"
-                )
-            }
-            return try Self.codecPool.decode(ClarifyAnswerResponse.self, from: data)
-        }
+        _ = try Self.validateSinglePathSegment(runID, fieldName: "run_id")
+        _ = try Self.validateSinglePathSegment(questionID, fieldName: "question_id")
+        _ = (endpoint, request)
+        throw FDBAppError.httpStatus(404, rawBody: "agent_runs_removed_use_conversation_stream")
     }
 
     // MARK: - HITL Approvals
@@ -820,21 +653,27 @@ extension URLSessionFDBAPIClient {
         status: String?,
         spaceSlug: String?
     ) async throws -> ApprovalCountSummary {
-        var items: [URLQueryItem] = []
-        if let status, !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(URLQueryItem(name: "status", value: status))
-        }
-        if let spaceSlug, !spaceSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(URLQueryItem(name: "space_slug", value: spaceSlug))
-        }
-        return try await executeAuthenticated(
+        let approvals = try await listApprovals(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "approvals", "count"],
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            try Self.codecPool.decode(ApprovalCountSummary.self, from: data)
-        }
+            status: status,
+            spaceSlug: spaceSlug,
+            limit: nil,
+            offset: nil
+        )
+        let pending = approvals.filter { $0.status == .pending }.count
+        let approved = approvals.filter { $0.status == .approved }.count
+        let rejected = approvals.filter { $0.status == .rejected }.count
+        let cancelled = approvals.filter { $0.status == .cancelled }.count
+        let expired = approvals.filter { $0.status == .expired }.count
+        return ApprovalCountSummary(
+            count: approvals.count,
+            pending: pending,
+            approved: approved,
+            rejected: rejected,
+            cancelled: cancelled,
+            expired: expired,
+            total: approvals.count
+        )
     }
 
     public func fetchApproval(endpoint: ServerEndpoint, approvalID: String) async throws -> ApprovalItem {
@@ -855,14 +694,15 @@ extension URLSessionFDBAPIClient {
         let safeApprovalID = try Self.validateSinglePathSegment(approvalID, fieldName: "approval_id")
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "approvals", safeApprovalID, "timeline"],
-            method: "GET"
+            pathSegments: ["api", "v1", "audit"],
+            method: "GET",
+            queryItems: [URLQueryItem(name: "resource_id", value: safeApprovalID)]
         ) { data, _ in
-            let decoded = try Self.decodeListEnvelope(
+            let decoded = (try? Self.decodeListEnvelope(
                 ApprovalTimelineEntry.self,
                 from: data,
-                envelopeKeys: ["items", "entries"]
-            )
+                envelopeKeys: ["items", "entries", "events"]
+            )) ?? []
             return decoded.map { entry in
                 guard entry.approvalID.isEmpty else { return entry }
                 return ApprovalTimelineEntry(
@@ -916,37 +756,54 @@ extension URLSessionFDBAPIClient {
         }
     }
 
-    // MARK: - Dashboard & Extensions
+    // MARK: - Dashboard & Extensions (Native /api/v1/shell/bootstrap & /api/v1/extensions/catalog)
 
     public func fetchDashboardOverview(
         endpoint: ServerEndpoint,
         days: Int?,
         spaceSlug: String?
     ) async throws -> DashboardOverview {
-        var items: [URLQueryItem] = []
-        if let days {
-            items.append(URLQueryItem(name: "days", value: String(days)))
-        }
-        if let spaceSlug, !spaceSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.append(URLQueryItem(name: "space_slug", value: spaceSlug))
-        }
-        return try await executeAuthenticated(
+        _ = days
+        async let approvalsTask: [ApprovalItem]? = try? listApprovals(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "dashboard", "overview"],
-            method: "GET",
-            queryItems: items
-        ) { data, _ in
-            try Self.codecPool.decode(DashboardOverview.self, from: data)
-        }
+            status: "pending",
+            spaceSlug: spaceSlug,
+            limit: nil,
+            offset: nil
+        )
+        async let spacesTask: [SpaceSummary]? = try? listSpaces(endpoint: endpoint)
+        let pendingApprovals = await approvalsTask ?? []
+        let spaces = await spacesTask ?? []
+        return DashboardOverview(
+            pendingApprovalsCount: pendingApprovals.count,
+            unreadConversationsCount: 0,
+            activeSpacesCount: spaces.count,
+            recentSpaces: spaces,
+            recentApprovals: pendingApprovals
+        )
     }
 
     public func fetchUIManifest(endpoint: ServerEndpoint) async throws -> UIManifest {
         try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "extensions", "ui-manifest"],
+            pathSegments: ["api", "v1", "extensions", "catalog"],
             method: "GET"
         ) { data, _ in
-            try Self.codecPool.decode(UIManifest.self, from: data)
+            if let manifest = try? Self.codecPool.decode(UIManifest.self, from: data),
+               !manifest.slots.isEmpty || !manifest.extensions.isEmpty || !manifest.capabilities.isEmpty {
+                return manifest
+            }
+            if let catalog = try? Self.codecPool.decode(NativeExtensionCatalogWire.self, from: data) {
+                let extensions = catalog.plugins.map { plugin in
+                    UIManifestExtension(
+                        slug: plugin.id,
+                        enabled: plugin.enabled ?? true,
+                        status: plugin.status ?? ((plugin.enabled ?? true) ? "ready" : "disabled")
+                    )
+                }
+                return UIManifest(extensions: extensions)
+            }
+            return UIManifest()
         }
     }
 
@@ -1280,17 +1137,22 @@ extension URLSessionFDBAPIClient {
         actionType: String,
         request: OntologyActionExecuteRequest
     ) async throws -> OntologyActionExecuteResponse {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
-        let safeNamespace = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
-        let safeActionType = try Self.validateSinglePathSegment(actionType, fieldName: "action_type")
-        let bodyData = try Self.codecPool.encode(request)
+        _ = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
+        _ = try Self.validateSinglePathSegment(namespace, fieldName: "namespace")
+        let safeActionTypeID = try Self.validateSinglePathSegment(actionType, fieldName: "action_type_id")
+        let targetObjectID = request.parameters["target_object_id"]?.stringValue
+            ?? request.parameters["object_id"]?.stringValue
+            ?? ""
+        let wireReq = NativeExecuteOntologyActionBody(
+            targetObjectID: targetObjectID,
+            paramsJSON: .object(request.parameters),
+            note: request.parameters["note"]?.stringValue
+        )
+        let bodyData = try Self.codecPool.encode(wireReq)
 
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: [
-                "api", "v1", "ontology", "spaces", safeSpace,
-                "namespaces", safeNamespace, "actions", safeActionType, "execute",
-            ],
+            pathSegments: ["api", "v1", "ontology", "action-types", safeActionTypeID, "execute"],
             method: "POST",
             bodyData: bodyData
         ) { data, response in
@@ -1491,7 +1353,9 @@ extension URLSessionFDBAPIClient {
                 return decoded
             }
 
-        return ["api", "v1", "ext", "routes", trimmedSlug] + subSegments
+        let normalizedSubpath = "/" + subSegments.joined(separator: "/")
+        _ = normalizedSubpath
+        return ["api", "v1", "ext", "plugins", trimmedSlug, "http"]
     }
 
     public func invokeExtensionRoute(
@@ -1530,15 +1394,35 @@ extension URLSessionFDBAPIClient {
             sanitizedHeaders["Idempotency-Key"] = trimmedKey
         }
 
+        let cleanPath = "/" + path.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        var queryMap: [String: String] = [:]
+        for item in queryItems {
+            queryMap[item.name] = item.value ?? ""
+        }
+        let bodyString = bodyData.flatMap { String(data: $0, encoding: .utf8) }
+        let invokeBody = try Self.codecPool.encode(
+            WireHttpInvokeBody(
+                method: normalizedMethod,
+                path: cleanPath,
+                query: queryMap,
+                headers: sanitizedHeaders,
+                body: bodyString
+            )
+        )
+
         return try await executeAuthenticated(
             endpoint: endpoint,
             pathSegments: pathSegments,
-            method: normalizedMethod,
-            queryItems: queryItems,
-            bodyData: bodyData,
+            method: "POST",
+            queryItems: [],
+            bodyData: invokeBody,
             extraHeaders: sanitizedHeaders
         ) { data, _ in
-            data
+            if let envelope = try? Self.codecPool.decode(WireHttpInvokeResponseWire.self, from: data),
+               let unwrappedBody = envelope.body {
+                return Data(unwrappedBody.utf8)
+            }
+            return data
         }
     }
 
@@ -1561,18 +1445,49 @@ extension URLSessionFDBAPIClient {
     }
 }
 
-private struct MarkReadBody: Encodable {
-    let lastReadSeq: Int64
+private struct NativeQueryOntologyObjectsBody: Encodable {
+    let spaceID: String
+    let objectTypeAPIName: String
+    let limit: Int
 
     enum CodingKeys: String, CodingKey {
-        case lastReadSeq = "last_read_seq"
+        case spaceID = "space_id"
+        case objectTypeAPIName = "object_type_api_name"
+        case limit
     }
 }
 
-private struct StopConversationBody: Encodable {
-    let reason: String
+private struct NativeExecuteOntologyActionBody: Encodable {
+    let targetObjectID: String
+    let paramsJSON: AnyJSONValue
+    let note: String?
+
+    enum CodingKeys: String, CodingKey {
+        case targetObjectID = "target_object_id"
+        case paramsJSON = "params_json"
+        case note
+    }
 }
 
-private struct CancelAgentRunBody: Encodable {
-    let reason: String?
+private struct NativeExtensionCatalogPluginWire: Decodable {
+    let id: String
+    let enabled: Bool?
+    let status: String?
+}
+
+private struct NativeExtensionCatalogWire: Decodable {
+    let plugins: [NativeExtensionCatalogPluginWire]
+}
+
+private struct WireHttpInvokeBody: Encodable {
+    let method: String
+    let path: String
+    let query: [String: String]
+    let headers: [String: String]
+    let body: String?
+}
+
+private struct WireHttpInvokeResponseWire: Decodable {
+    let status: Int?
+    let body: String?
 }

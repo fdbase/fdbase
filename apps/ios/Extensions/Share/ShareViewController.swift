@@ -1,4 +1,5 @@
 import FDBCore
+import FDBSecurity
 import FeatureBots
 import Foundation
 import Security
@@ -9,43 +10,13 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// Shared Keychain session credentials used by `FDBaseShare` to post directly without opening the app.
-private struct ShareExtensionSession: Sendable, Codable {
-    let serverID: String
-    let baseURL: URL
-    let bearerToken: String
-
-    static func loadFromSharedKeychain(
-        service: String = "com.fdbase.mobile.share.session",
-        accessGroup: String? = "group.com.fdbase.mobile"
-    ) -> ShareExtensionSession? {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: "active-session",
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-            kSecReturnData as String: kCFBooleanTrue as Any,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        if let accessGroup {
-            query[kSecAttrAccessGroup as String] = accessGroup
-        }
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
-        }
-        return try? JSONDecoder().decode(ShareExtensionSession.self, from: data)
-    }
-}
-
 private enum ShareRecentStore {
-    private static let suiteName = "group.com.fdbase.mobile"
-    private static let storageKey = "com.fdbase.mobile.share.recentTargets"
+    private static let suiteName = ShareExtensionSession.appGroupIdentifier
+    private static let recentTargetsEntry = "com.fdbase.mobile.share.recentTargets"
 
     static func load() -> [ShareTargetRef] {
         guard let defaults = UserDefaults(suiteName: suiteName),
-              let data = defaults.data(forKey: storageKey),
+              let data = defaults.data(forKey: recentTargetsEntry),
               let decoded = try? JSONDecoder().decode([ShareTargetRef].self, from: data),
               !decoded.isEmpty else {
             return [
@@ -62,32 +33,142 @@ private enum ShareRecentStore {
               let encoded = try? JSONEncoder().encode(Array(targets.prefix(BotShareEngine.maxRecentTargets))) else {
             return
         }
-        defaults.set(encoded, forKey: storageKey)
+        defaults.set(encoded, forKey: recentTargetsEntry)
     }
 }
 
 /// Direct in-extension HTTP transport that posts shared drafts straight to the active FDBase server
-/// using credentials from the Shared Keychain — strictly ZERO private `openURL` calls.
+/// using credentials & SPKI TLS pins from the Shared App Group Keychain (`FDBSecurity`),
+/// strictly enforcing TLS Pinning (zero `URLSession.shared`) and real OpenAPI Bot Thread endpoints.
 struct ExtensionDirectShareTransport: ShareDirectTransport, Sendable {
-    private let baseURL: URL
-    private let bearerToken: String
+    private let sessionInfo: ShareExtensionSession
 
-    init(baseURL: URL, bearerToken: String) {
-        self.baseURL = baseURL
-        self.bearerToken = bearerToken
+    init(sessionInfo: ShareExtensionSession) {
+        self.sessionInfo = sessionInfo
     }
 
     func sendDirect(_ payload: ShareDirectPayload) async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("api/v1/bots/share"))
+        guard let spaceID = Self.validatedPathSegment(payload.spaceID ?? sessionInfo.defaultSpaceID) else {
+            throw BotShareEngineError.unreadableFile
+        }
+
+        let vault = KeychainStore(backend: InMemoryKeychainBackend())
+        let pinningDelegate = SPKIPinningDelegate(credentialVault: vault)
+        if !sessionInfo.spkiPins.isEmpty, let host = sessionInfo.baseURL.host {
+            try await pinningDelegate.registerPins(
+                sessionInfo.spkiPins,
+                for: sessionInfo.serverID,
+                host: host,
+                port: sessionInfo.baseURL.port
+            )
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.timeoutIntervalForRequest = 30
+        let pinnedSession = URLSession(configuration: config, delegate: pinningDelegate, delegateQueue: nil)
+        defer { pinnedSession.finishTasksAndInvalidate() }
+
+        let threadID: String
+        if let existingThreadID = Self.validatedPathSegment(payload.threadID ?? sessionInfo.defaultBotThreadID) {
+            threadID = existingThreadID
+        } else {
+            threadID = try await createBotThread(
+                spaceID: spaceID,
+                title: payload.attachmentName ?? "分享内容",
+                participantBotID: payload.targetBotID,
+                idempotencyKey: payload.clientNonce,
+                using: pinnedSession
+            )
+        }
+
+        let messageURL = try Self.makeEndpointURL(
+            baseURL: sessionInfo.baseURL,
+            pathSegments: ["api", "v1", "spaces", spaceID, "bots", "threads", threadID, "messages"]
+        )
+        var request = URLRequest(url: messageURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(sessionInfo.bearerToken)", forHTTPHeaderField: "Authorization")
         request.setValue(payload.clientNonce, forHTTPHeaderField: "Idempotency-Key")
-        request.httpBody = try JSONEncoder().encode(payload)
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let formattedContent = Self.formatSharedMessageContent(payload)
+        request.httpBody = try JSONEncoder().encode(PostBotThreadMessageRequest(content: formattedContent))
+
+        let (_, response) = try await pinnedSession.data(for: request)
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw BotShareEngineError.unreadableFile
         }
+    }
+
+    private func createBotThread(
+        spaceID: String,
+        title: String,
+        participantBotID: String,
+        idempotencyKey: String,
+        using pinnedSession: URLSession
+    ) async throws -> String {
+        let createURL = try Self.makeEndpointURL(
+            baseURL: sessionInfo.baseURL,
+            pathSegments: ["api", "v1", "spaces", spaceID, "bots", "threads"]
+        )
+        var request = URLRequest(url: createURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(sessionInfo.bearerToken)", forHTTPHeaderField: "Authorization")
+        request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+        let participantIDs = UUID(uuidString: participantBotID) != nil ? [participantBotID] : []
+        request.httpBody = try JSONEncoder().encode(
+            CreateBotThreadRequest(title: title, participantBotIDs: participantIDs)
+        )
+        let (data, response) = try await pinnedSession.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let created = try? JSONDecoder().decode(BotThreadSummary.self, from: data),
+              let safeThreadID = Self.validatedPathSegment(created.id) else {
+            throw BotShareEngineError.unreadableFile
+        }
+        return safeThreadID
+    }
+
+    private static func formatSharedMessageContent(_ payload: ShareDirectPayload) -> String {
+        var parts: [String] = []
+        if !payload.text.isEmpty {
+            parts.append(payload.text)
+        }
+        if let name = payload.attachmentName, !name.isEmpty {
+            parts.append("[\(name) (\(payload.attachmentByteCount) bytes)]")
+        }
+        return parts.joined(separator: "\n")
+    }
+
+    private static func validatedPathSegment(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("?"),
+              !trimmed.contains("#") else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func makeEndpointURL(baseURL: URL, pathSegments: [String]) throws -> URL {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw BotShareEngineError.unreadableFile
+        }
+        var basePath = components.path
+        while basePath.hasSuffix("/") {
+            basePath.removeLast()
+        }
+        components.path = basePath + "/" + pathSegments.joined(separator: "/")
+        guard let url = components.url else {
+            throw BotShareEngineError.unreadableFile
+        }
+        return url
     }
 }
 
@@ -224,17 +305,15 @@ private struct ShareComposerRootView: View {
         guard let target = recentTargets.first(where: { $0.id == selectedTargetID }) else {
             return
         }
-        guard let session = ShareExtensionSession.loadFromSharedKeychain() else {
+        let sharedStore = SharedExtensionKeychainStore()
+        guard let session = try? sharedStore.loadShareSession() else {
             statusBanner = "请先在 FDBase 主应用中登录并选择工作区"
             return
         }
         isSubmitting = true
         defer { isSubmitting = false }
         let fileURL = await onExtractAttachment()
-        let transport = ExtensionDirectShareTransport(
-            baseURL: session.baseURL,
-            bearerToken: session.bearerToken
-        )
+        let transport = ExtensionDirectShareTransport(sessionInfo: session)
         let engine = BotShareEngine(
             initialRecentTargets: recentTargets,
             transport: transport

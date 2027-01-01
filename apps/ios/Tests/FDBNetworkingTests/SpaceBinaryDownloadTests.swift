@@ -52,8 +52,7 @@ struct SpaceBinaryDownloadTests {
 
         let req = try #require(captured.withLock { $0.first })
         #expect(req.method == "GET")
-        #expect(req.url.path == "/api/v1/spaces/eng/download")
-        #expect(URLComponents(url: req.url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value == "docs/assets/arch.png")
+        #expect(req.url.path == "/api/v1/kb/documents/arch.png/download")
         #expect(req.header("Authorization") == "Bearer tok_media_123")
     }
 

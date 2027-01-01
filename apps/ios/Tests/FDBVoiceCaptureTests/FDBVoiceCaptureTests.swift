@@ -950,7 +950,7 @@ struct VoiceCaptureEngineTests {
 
 @Suite("Layer 6 Step 2 Control-Plane Sync Client Wire Parity", .serialized)
 struct CaptureSessionSyncClientTests {
-    @Test("Encodes and decodes all 5 Step 2 endpoints matching FDBase flat Huma JSON contract")
+    @Test("Encodes and decodes native /api/v1/meetings* endpoints matching live fdbased OpenAPI contract")
     func step2WireContractRoundTrip() async throws {
         let vault = InMemoryCredentialVault()
         try await vault.saveBearerToken("fdb_test_token_123", for: "srv_live")
@@ -962,133 +962,85 @@ struct CaptureSessionSyncClientTests {
 
         StubCaptureURLProtocol.state.reset { req in
             switch (req.method, req.path) {
-            case ("POST", "/api/v1/ext/routes/workspace-meetings/capture-sessions"):
+            case ("POST", "/api/v1/meetings"):
                 return (
                     201,
                     "application/json",
                     Data("""
                     {
-                      "id": "cs_01",
-                      "org_id": "org_1",
-                      "space_id": "sp_personal",
-                      "space_slug": "personal-demo",
-                      "user_id": "usr_1",
-                      "device_id": "ios-dev-1",
-                      "source_type": "mobile_ios",
-                      "channel_layout": "mono",
-                      "started_at": "2026-12-25T10:00:00Z",
-                      "status": "recording",
-                      "is_primary": true,
-                      "quality_score": 85.0
+                      "meeting": {
+                        "id": "cs_01",
+                        "space_id": "sp_personal",
+                        "title": "Design Sync",
+                        "status": "recording"
+                      },
+                      "transcript_md": "",
+                      "notes_md": "",
+                      "action_items": []
                     }
                     """.utf8)
                 )
 
-            case ("POST", "/api/v1/spaces/personal-demo/files/scoped-ticket"):
+            case ("POST", "/api/v1/meetings/cs_01/audio"):
                 return (
                     200,
                     "application/json",
                     Data("""
                     {
-                      "ticket": "fdft_v1.test_payload.test_sig",
-                      "mode": "write",
-                      "space_slug": "personal-demo",
-                      "rel_path": ".meetings/captures/cs_01/seg_00001.wav",
-                      "plugin_id": "workspace-meetings",
-                      "stream_url": "/api/v1/ext/vfs-stream/fdft_v1.test_payload.test_sig"
+                      "meeting": {
+                        "id": "cs_01",
+                        "space_id": "sp_personal",
+                        "title": "Design Sync",
+                        "status": "recording"
+                      },
+                      "transcript_md": "",
+                      "notes_md": "",
+                      "action_items": []
                     }
                     """.utf8)
                 )
 
-            case ("PUT", "/api/v1/ext/vfs-stream/fdft_v1.test_payload.test_sig"):
+            case ("PATCH", "/api/v1/meetings/cs_01"):
                 return (
                     200,
                     "application/json",
                     Data("""
                     {
-                      "vfs_file_id": "vfs_wav_01",
-                      "rel_path": ".meetings/captures/cs_01/seg_00001.wav",
-                      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                      "size_bytes": 128,
-                      "mime_type": "audio/wav"
+                      "meeting": {
+                        "id": "cs_01",
+                        "space_id": "sp_personal",
+                        "title": "Design Sync",
+                        "status": "completed"
+                      },
+                      "transcript_md": "",
+                      "notes_md": "",
+                      "action_items": []
                     }
                     """.utf8)
                 )
 
-            case ("POST", "/api/v1/ext/routes/workspace-meetings/capture-sessions/cs_01/segments"):
-                return (
-                    201,
-                    "application/json",
-                    Data("""
-                    {
-                      "id": "seg_01",
-                      "session_id": "cs_01",
-                      "org_id": "org_1",
-                      "seq_no": 1,
-                      "start_ms": 0,
-                      "end_ms": 30000,
-                      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                      "audio_fingerprint": "env32:v1:0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0",
-                      "vfs_file_id": "vfs_wav_01",
-                      "duration_ms": 30000,
-                      "size_bytes": 960044,
-                      "dedup_status": "dup_exact",
-                      "duplicate_of_segment_id": "seg_00",
-                      "is_duplicate": true
-                    }
-                    """.utf8)
-                )
-
-            case ("POST", "/api/v1/ext/routes/workspace-meetings/capture-sessions/cs_01/finalize"):
+            case ("GET", "/api/v1/meetings/cs_01"):
                 return (
                     200,
                     "application/json",
                     Data("""
                     {
-                      "id": "cs_01",
-                      "source_type": "mobile_ios",
-                      "channel_layout": "mono",
-                      "status": "finalized",
-                      "meeting_id": "mtg_01",
-                      "dedup_group_id": "dg_01",
-                      "primary_session_id": "cs_01",
-                      "is_primary": true,
-                      "transcription_enqueued": true,
-                      "dedup_decision": "primary",
-                      "fingerprint_similarity": 0.96,
-                      "merged_session_ids": ["cs_01", "cs_02"]
+                      "meeting": {
+                        "id": "cs_01",
+                        "space_id": "sp_personal",
+                        "title": "Design Sync",
+                        "status": "completed"
+                      },
+                      "transcript_md": "",
+                      "notes_md": "",
+                      "action_items": []
                     }
                     """.utf8)
                 )
 
-            case ("GET", "/api/v1/ext/routes/workspace-meetings/capture-sessions/cs_01"):
+            case ("PATCH", "/api/v1/meetings/mtg_01"):
                 return (
                     200,
-                    "application/json",
-                    Data("""
-                    {
-                      "id": "cs_01",
-                      "source_type": "mobile_ios",
-                      "channel_layout": "mono",
-                      "status": "finalized",
-                      "segments": [
-                        {
-                          "id": "seg_01",
-                          "seq_no": 1,
-                          "start_ms": 0,
-                          "end_ms": 30000,
-                          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                          "dedup_status": "unique",
-                          "is_duplicate": false
-                        }
-                      ]
-                    }
-                    """.utf8)
-                )
-
-            case ("POST", "/api/v1/ext/routes/workspace-meetings/meetings/mtg_01/promote"):
-                return (
-                    201,
                     "application/json",
                     Data("""
                     {
@@ -1097,10 +1049,7 @@ struct CaptureSessionSyncClientTests {
                       "space_slug": "engineering",
                       "title": "Design Review",
                       "status": "ready",
-                      "promoted_from_meeting_id": "mtg_01",
-                      "promoted_by": "usr_1",
-                      "promoted_at": "2026-12-25T10:35:00Z",
-                      "capture_session_id": "cs_01"
+                      "promoted_from_meeting_id": "mtg_01"
                     }
                     """.utf8)
                 )
@@ -1110,7 +1059,7 @@ struct CaptureSessionSyncClientTests {
             }
         }
 
-        // 1. Create capture session
+        // 1. Create meeting via POST /api/v1/meetings
         let created = try await client.createCaptureSession(
             endpoint: endpoint,
             request: CreateCaptureSessionRequest(
@@ -1125,8 +1074,8 @@ struct CaptureSessionSyncClientTests {
         #expect(created.sourceType == "mobile_ios")
         #expect(created.channelLayout == "mono")
 
-        // 2. Upload WAV binary stream via VFS scoped ticket, then register segment
-        let vfsFileID = try await client.uploadSegmentAudioToVFS(
+        // 2. Upload WAV binary stream via multipart POST /api/v1/meetings/{id}/audio
+        let uploadedID = try await client.uploadSegmentAudioToVFS(
             endpoint: endpoint,
             spaceSlug: created.spaceSlug,
             sessionID: created.id,
@@ -1134,7 +1083,7 @@ struct CaptureSessionSyncClientTests {
             sha256: String(repeating: "a", count: 64),
             wavData: Data([0x52, 0x49, 0x46, 0x46])
         )
-        #expect(vfsFileID == "vfs_wav_01")
+        #expect(uploadedID == "cs_01")
 
         let seg = try await client.uploadSegment(
             endpoint: endpoint,
@@ -1145,17 +1094,15 @@ struct CaptureSessionSyncClientTests {
                 endMs: 30_000,
                 sha256: String(repeating: "a", count: 64),
                 audioFingerprint: AudioFingerprint.zeroFingerprint,
-                vfsFileID: vfsFileID,
+                vfsFileID: uploadedID,
                 durationMs: 30_000,
                 sizeBytes: 960_044
             )
         )
-        #expect(seg.dedupStatus == "dup_exact")
-        #expect(seg.duplicateOfSegmentID == "seg_00")
-        #expect(seg.vfsFileID == "vfs_wav_01")
-        #expect(seg.isDuplicate)
+        #expect(seg.seqNo == 1)
+        #expect(seg.vfsFileID == "cs_01")
 
-        // 3. Finalize session
+        // 3. Finalize session via PATCH /api/v1/meetings/{id}
         let finalized = try await client.finalizeCaptureSession(
             endpoint: endpoint,
             sessionID: created.id,
@@ -1167,17 +1114,14 @@ struct CaptureSessionSyncClientTests {
                 totalDurationMs: 30_000
             )
         )
-        #expect(finalized.meetingID == "mtg_01")
-        #expect(finalized.dedupGroupID == "dg_01")
-        #expect(finalized.primarySessionID == "cs_01")
-        #expect(finalized.transcriptionEnqueued == true)
-        #expect(finalized.mergedSessionIDs == ["cs_01", "cs_02"])
+        #expect(finalized.meetingID == "cs_01")
+        #expect(finalized.status == "completed")
 
-        // 4. Fetch session detail
+        // 4. Fetch meeting detail via GET /api/v1/meetings/{id}
         let fetched = try await client.fetchCaptureSession(endpoint: endpoint, sessionID: created.id)
-        #expect(fetched.segments?.count == 1)
+        #expect(fetched.id == "cs_01")
 
-        // 5. Explicit promote with strip_raw_audio, redact_speakers, include_voiceprint_matches
+        // 5. Explicit promote via PATCH /api/v1/meetings/{id}
         let promoted = try await client.promoteMeeting(
             endpoint: endpoint,
             meetingID: "mtg_01",
@@ -1194,35 +1138,15 @@ struct CaptureSessionSyncClientTests {
         #expect(promoted.promotedFromMeetingID == "mtg_01")
         #expect(promoted.spaceSlug == "engineering")
 
-        // Verify exact outgoing wire payloads & headers
+        // Verify exact outgoing native /api/v1/meetings* routes & headers
         let recorded = StubCaptureURLProtocol.state.snapshot()
-        #expect(recorded.count == 7)
+        #expect(recorded.count == 6)
+        #expect(recorded[0].path == "/api/v1/meetings")
         #expect(recorded[0].authorization == "Bearer fdb_test_token_123")
         #expect(recorded[0].origin == "https://box.example.com")
-
-        let createJSON = try JSONDecoder().decode([String: AnyJSONValue].self, from: recorded[0].body)
-        #expect(createJSON["source_type"]?.stringValue == "mobile_ios")
-        #expect(createJSON["channel_layout"]?.stringValue == "mono")
-        #expect(createJSON["device_id"]?.stringValue == "ios-dev-1")
-
-        // recorded[1] = POST scoped-ticket, recorded[2] = PUT vfs-stream, recorded[3] = POST segments
-        #expect(recorded[2].method == "PUT")
-        #expect(recorded[2].body == Data([0x52, 0x49, 0x46, 0x46]))
-
-        let segmentJSON = try JSONDecoder().decode([String: AnyJSONValue].self, from: recorded[3].body)
-        #expect(segmentJSON["seq_no"]?.intValue == 1)
-        #expect(segmentJSON["start_ms"]?.intValue == 0)
-        #expect(segmentJSON["end_ms"]?.intValue == 30_000)
-        #expect(segmentJSON["sha256"]?.stringValue?.count == 64)
-        #expect(segmentJSON["vfs_file_id"]?.stringValue == "vfs_wav_01")
-        #expect(segmentJSON["audio_fingerprint"]?.stringValue == AudioFingerprint.zeroFingerprint)
-
-        let promoteJSON = try JSONDecoder().decode([String: AnyJSONValue].self, from: recorded[6].body)
-        #expect(promoteJSON["target_space_id"]?.stringValue == "sp_team")
-        #expect(promoteJSON["target_space_slug"]?.stringValue == "engineering")
-        #expect(promoteJSON["strip_raw_audio"]?.boolValue == true)
-        #expect(promoteJSON["redact_speakers"]?.boolValue == true)
-        #expect(promoteJSON["include_voiceprint_matches"]?.boolValue == false)
+        #expect(recorded[1].method == "POST")
+        #expect(recorded[1].path == "/api/v1/meetings/cs_01/audio")
+        #expect(recorded[1].body.range(of: Data([0x52, 0x49, 0x46, 0x46])) != nil)
 
         // Verify path-traversal rejection on sessionID / meetingID locally before network
         await #expect(throws: FDBAppError.self) {

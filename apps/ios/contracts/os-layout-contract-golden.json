@@ -20,11 +20,17 @@
       "auth": "required (cookieAuth with same-origin CSRF or bearerAuth)",
       "max_payload_bytes": 262144,
       "optimistic_concurrency": {
-        "headers": ["If-Match"],
+        "headers": [
+          "If-Match"
+        ],
         "body_field": "base_revision",
         "idempotency_field": "client_mutation_id",
         "conflict_status": 409,
-        "non_retryable_statuses": [400, 413, 422]
+        "non_retryable_statuses": [
+          400,
+          413,
+          422
+        ]
       },
       "partial_update_semantics": "RFC 7396 object merge by domain; omitted fields preserve persisted values; explicit JSON [], {}, or null must override remote values. Content-equivalent PUT must not increment revision or broadcast SSE."
     },
@@ -43,18 +49,32 @@
       }
     },
     "sse_push": {
-      "path": "/api/v1/auth/events",
-      "event": "os_layout_changed",
-      "ha_control_signal": "os_layout_changed",
+      "path": "/api/v1/events/stream?since=<rev>",
+      "event": "conversation_updated",
+      "ha_control_signal": "resync_required",
       "payload_example": {
-        "user_id": "00000000-0000-0000-0000-000000000101",
-        "revision": 7,
-        "updated_by_device": "dev-macbook-01"
+        "rev": 7,
+        "type": "heartbeat",
+        "timestamp": "2026-12-31T01:30:00Z"
       }
+    },
+    "capabilities": {
+      "method": "GET",
+      "path": "/api/v1/capabilities",
+      "auth": "required (bearerAuth)",
+      "headers": [
+        "X-Client-Version",
+        "X-Client-Platform"
+      ]
     }
   },
   "layer_composition": {
-    "precedence": ["base_defaults", "fitout_preset", "tenant_overlay", "user_overlay"],
+    "precedence": [
+      "base_defaults",
+      "fitout_preset",
+      "tenant_overlay",
+      "user_overlay"
+    ],
     "merge_algorithm": "RFC 7396 JSON Merge Patch",
     "sync_invariants": [
       "Persistent IndexedDB outbox tracks seq and client_mutation_id with single-flight flush lock; HTTP 200 clears only entries <= flushedSeq.",
@@ -67,8 +87,14 @@
     "planned_standard_ui_slots_count": 13,
     "previous_standard_ui_slots_count": 12,
     "validation_mode": "strict_fail_closed",
-    "endpoint_security_rule": "extsdk.ValidateToneIREndpoint: same-origin prefix /api/v1/ext/routes/<own-slug>/... only",
-    "required_fields": ["widget_id", "category", "supported_sizes", "default_size", "render_tier"],
+    "endpoint_security_rule": "fdbase-ext Wire v2 HTTP bridge: POST /api/v1/ext/plugins/<plugin_id>/http with relative path starting with / and zero traversal segments",
+    "required_fields": [
+      "widget_id",
+      "category",
+      "supported_sizes",
+      "default_size",
+      "render_tier"
+    ],
     "optional_fields": [
       "singleton",
       "platforms",
@@ -79,10 +105,28 @@
       "mobile_fallback",
       "refresh_policy"
     ],
-    "allowed_sizes": ["1x1", "2x1", "2x2", "4x2", "4x4"],
-    "baseline_sizes": ["1x1", "2x1", "2x2"],
-    "allowed_platforms": ["web", "desktop", "mobile"],
-    "allowed_render_tiers": ["l1_block", "l2_iframe", "trusted_esm"],
+    "allowed_sizes": [
+      "1x1",
+      "2x1",
+      "2x2",
+      "4x2",
+      "4x4"
+    ],
+    "baseline_sizes": [
+      "1x1",
+      "2x1",
+      "2x2"
+    ],
+    "allowed_platforms": [
+      "web",
+      "desktop",
+      "mobile"
+    ],
+    "allowed_render_tiers": [
+      "l1_block",
+      "l2_iframe",
+      "trusted_esm"
+    ],
     "refresh_policy_schema": {
       "interval_seconds": "0 or integer in [30, 86400]",
       "sse_topics": "string[] optional event topics",
@@ -94,16 +138,28 @@
       "props": {
         "widget_id": "ext-approvals:pending-summary",
         "category": "operations",
-        "supported_sizes": ["1x1", "2x1", "2x2", "4x2"],
+        "supported_sizes": [
+          "1x1",
+          "2x1",
+          "2x2",
+          "4x2"
+        ],
         "default_size": "2x2",
         "singleton": true,
-        "platforms": ["web", "desktop", "mobile"],
+        "platforms": [
+          "web",
+          "desktop",
+          "mobile"
+        ],
         "required_capability": "approvals:read",
         "render_tier": "l1_block",
-        "tone_ir_endpoint": "/api/v1/ext/routes/ext-approvals/widgets/pending-summary",
+        "tone_ir_endpoint": "/api/v1/ext/plugins/ext-approvals/http",
         "refresh_policy": {
           "interval_seconds": 60,
-          "sse_topics": ["approval_created", "approval_decided"],
+          "sse_topics": [
+            "approval_created",
+            "approval_decided"
+          ],
           "stale_ttl_seconds": 300
         }
       }
@@ -111,18 +167,59 @@
   },
   "wallpaper_contract": {
     "presets": [
-      { "id": "ink-paper", "polarity": "light", "grain_opacity": 0.015 },
-      { "id": "obsidian-matte", "polarity": "dark", "grain_opacity": 0.02 },
-      { "id": "warm-alabaster", "polarity": "light", "grain_opacity": 0.01 },
-      { "id": "nordic-fog", "polarity": "dark", "grain_opacity": 0.015 },
-      { "id": "dusk-horizon", "polarity": "dark", "grain_opacity": 0.015 }
+      {
+        "id": "ink-paper",
+        "polarity": "light",
+        "grain_opacity": 0.015
+      },
+      {
+        "id": "obsidian-matte",
+        "polarity": "dark",
+        "grain_opacity": 0.02
+      },
+      {
+        "id": "warm-alabaster",
+        "polarity": "light",
+        "grain_opacity": 0.01
+      },
+      {
+        "id": "nordic-fog",
+        "polarity": "dark",
+        "grain_opacity": 0.015
+      },
+      {
+        "id": "dusk-horizon",
+        "polarity": "dark",
+        "grain_opacity": 0.015
+      }
     ],
-    "solid_tokens": ["paper", "stage", "ink", "slate", "navy"],
-    "allowed_asset_mime_types": ["image/png", "image/jpeg", "image/webp", "image/avif"],
-    "disallowed_formats": ["inline_data_uri_in_json", "svg_wallpaper"],
-    "scrim_range": [0, 0.6],
+    "solid_tokens": [
+      "paper",
+      "stage",
+      "ink",
+      "slate",
+      "navy"
+    ],
+    "allowed_asset_mime_types": [
+      "image/png",
+      "image/jpeg",
+      "image/webp",
+      "image/avif"
+    ],
+    "disallowed_formats": [
+      "inline_data_uri_in_json",
+      "svg_wallpaper"
+    ],
+    "scrim_range": [
+      0,
+      0.6
+    ],
     "default_asset_scrim": 0.22,
-    "allowed_blur_px": [0, 12, 24],
+    "allowed_blur_px": [
+      0,
+      12,
+      24
+    ],
     "min_contrast_ratio": 4.5
   },
   "layout_grid_contract": {
@@ -263,7 +360,10 @@
           },
           "top_bar_visible": true,
           "hidden_dock_keys": [],
-          "pinned_apps": ["workspace-calendar", "ext-notes"],
+          "pinned_apps": [
+            "workspace-calendar",
+            "ext-notes"
+          ],
           "app_open_prefs": {
             "workspace-calendar": {
               "show_on_home": true,
@@ -369,7 +469,9 @@
             },
             "top_bar_visible": true,
             "hidden_dock_keys": [],
-            "pinned_apps": ["workspace-calendar"],
+            "pinned_apps": [
+              "workspace-calendar"
+            ],
             "app_open_prefs": {}
           },
           "stage_patch": {
@@ -410,7 +512,11 @@
           "dockMode": "auto",
           "wallpaper": "aurora-dark"
         },
-        "pinned_apps": ["spaces", "tables", "workspace-calendar"],
+        "pinned_apps": [
+          "spaces",
+          "tables",
+          "workspace-calendar"
+        ],
         "wb_patch": {
           "inspectorOpen": false,
           "bottomShelfOpen": false
@@ -457,7 +563,9 @@
           },
           "top_bar_visible": true,
           "hidden_dock_keys": [],
-          "pinned_apps": ["workspace-calendar"],
+          "pinned_apps": [
+            "workspace-calendar"
+          ],
           "app_open_prefs": {}
         },
         "stage_patch": {
@@ -481,9 +589,18 @@
         "os_prefs": {
           "dockVisibility": "always",
           "pluginOverrides": {
-            "ext-notes": { "defaultRegion": "inspector", "openMode": "current" },
-            "ext-mail": { "defaultRegion": "left", "openMode": "floating" },
-            "ext-wiki": { "defaultRegion": "bottom", "openMode": "popout" }
+            "ext-notes": {
+              "defaultRegion": "inspector",
+              "openMode": "current"
+            },
+            "ext-mail": {
+              "defaultRegion": "left",
+              "openMode": "floating"
+            },
+            "ext-wiki": {
+              "defaultRegion": "bottom",
+              "openMode": "popout"
+            }
           }
         },
         "wb_patch": {
@@ -491,7 +608,9 @@
           "mainSplitViewId": "tables",
           "leftDockWidthPx": 260,
           "leftDockOpen": true,
-          "floatingViewIds": ["ext-mail"],
+          "floatingViewIds": [
+            "ext-mail"
+          ],
           "regionOverrides": {
             "ext-mail": "left",
             "ext-wiki": "bottom"
@@ -503,9 +622,15 @@
         "shell_prefs": {
           "dock_visibility": "always",
           "app_open_prefs": {
-            "ext-notes": { "open_mode": "slide_over" },
-            "ext-mail": { "open_mode": "fullscreen" },
-            "ext-wiki": { "open_mode": "fullscreen" }
+            "ext-notes": {
+              "open_mode": "slide_over"
+            },
+            "ext-mail": {
+              "open_mode": "fullscreen"
+            },
+            "ext-wiki": {
+              "open_mode": "fullscreen"
+            }
           }
         },
         "stage_patch": {

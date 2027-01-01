@@ -701,8 +701,16 @@ public final class ChatViewModel {
             updateLastSeq(seq)
         }
 
-        let event = frame.event.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawEvent = frame.event.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let payloadObj = Self.parseJSONObject(frame.data)
+        let event: String
+        if rawEvent == "chat" || rawEvent.isEmpty,
+           let typedEvent = Self.extractString(payloadObj, keys: ["type", "event"])?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !typedEvent.isEmpty {
+            event = typedEvent
+        } else {
+            event = rawEvent
+        }
         let dataObj = payloadObj?["data"]?.objectValue ?? payloadObj
         let nestedPayload = dataObj?["payload"]?.objectValue
 
@@ -768,7 +776,7 @@ public final class ChatViewModel {
             let turn = ensureStreamingTurn(runID: frameRunID)
             turn.enqueueThinkingDelta(delta)
 
-        case "tool_start", "tool_call":
+        case "tool_start", "tool_call", "tool_started":
             let stepID = Self.extractString(nestedPayload, keys: ["step_id", "tool_call_id", "id"])
                 ?? Self.extractString(dataObj, keys: ["step_id", "tool_call_id", "id"])
                 ?? Self.extractString(payloadObj, keys: ["step_id", "tool_call_id", "id"])
@@ -805,7 +813,7 @@ public final class ChatViewModel {
                 partIndex: partIndex
             )
 
-        case "tool_end", "tool_result":
+        case "tool_end", "tool_result", "tool_completed":
             let stepID = Self.extractString(nestedPayload, keys: ["step_id", "tool_call_id", "id"])
                 ?? Self.extractString(dataObj, keys: ["step_id", "tool_call_id", "id"])
                 ?? Self.extractString(payloadObj, keys: ["step_id", "tool_call_id", "id"])
@@ -894,7 +902,7 @@ public final class ChatViewModel {
             streamingTurn?.clearPendingClarification(questionID: questionID)
             clarificationDraftFreeText = ""
 
-        case "approval.requested":
+        case "approval.requested", "approval_required":
             let sourceValue = nestedPayload.map(AnyJSONValue.object)
                 ?? dataObj.map(AnyJSONValue.object)
                 ?? payloadObj.map(AnyJSONValue.object)
@@ -1203,6 +1211,54 @@ public final class ChatViewModel {
         optimisticMessage: ChatMessage,
         uiID: String
     ) async {
+        // Prefer native fdbase `POST /api/v1/conversations/{id}/messages/stream` directly.
+        // Fall back to `apiClient.sendMessage` only when an older/mock SSE client returns
+        // `conversation_message_stream_not_implemented`.
+        let nativeStream = sseClient.streamConversationMessage(
+            endpoint: endpoint,
+            conversationID: conversationID,
+            request: StreamMessageRequest(content: content)
+        )
+        var receivedNativeFrame = false
+        var shouldFallbackToLegacySend = false
+        isSending = false
+        isStreaming = true
+
+        do {
+            for try await frame in nativeStream {
+                if Task.isCancelled { break }
+                receivedNativeFrame = true
+                await handleSSEFrame(frame)
+            }
+            if receivedNativeFrame {
+                if !Task.isCancelled && isStreaming {
+                    finalizeStreamingAssistantMessage()
+                }
+                return
+            }
+        } catch let appError as FDBAppError {
+            if case let .httpStatus(status, rawBody) = appError,
+               status == 404,
+               rawBody == "conversation_message_stream_not_implemented" {
+                shouldFallbackToLegacySend = true
+            } else {
+                isStreaming = false
+                handleStreamFailure(appError)
+                return
+            }
+        } catch is CancellationError {
+            isStreaming = false
+            return
+        } catch {
+            isStreaming = false
+            handleStreamFailure(error)
+            return
+        }
+
+        guard shouldFallbackToLegacySend || !receivedNativeFrame else { return }
+        isStreaming = false
+        isSending = true
+
         do {
             let result = try await apiClient.sendMessage(
                 endpoint: endpoint,

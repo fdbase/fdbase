@@ -83,8 +83,26 @@ private actor MockOnboardingAPIClient: FDBAPIClientProtocol {
         return try redeemResult.get()
     }
 
+    var lastOIDCStartRequest: OIDCStartRequest?
+    var lastOIDCCallbackRequest: OIDCCallbackRequest?
+
     func listOIDCProviders(baseURL: String) async throws -> [OIDCProvider] {
         oidcProviders
+    }
+
+    func startOIDCLogin(baseURL: String, providerSlug: String, request: OIDCStartRequest) async throws -> OIDCStartResponse {
+        _ = (baseURL, providerSlug)
+        lastOIDCStartRequest = request
+        return OIDCStartResponse(
+            authorizationURL: "https://idp.example.com/authorize?state=st1",
+            state: "st1"
+        )
+    }
+
+    func completeOIDCCallback(baseURL: String, providerSlug: String, request: OIDCCallbackRequest) async throws -> LoginResponse {
+        _ = (baseURL, providerSlug)
+        lastOIDCCallbackRequest = request
+        return try exchangeResult.get()
     }
 
     func exchangeDesktopOIDCCode(baseURL: String, request: DesktopExchangeRequest) async throws -> LoginResponse {
@@ -585,9 +603,11 @@ struct FeatureOnboardingTests {
         #expect(vm.oidcProviders.count == 1)
         await vm.startOIDCLogin(provider: vm.oidcProviders[0])
 
-        let exchangeReq = try #require(await api.lastExchangeRequest)
-        #expect(exchangeReq.code == "oidc_code_1")
-        #expect(exchangeReq.codeVerifier == "verifier_abc")
+        let startReq = try #require(await api.lastOIDCStartRequest)
+        #expect(startReq.redirectURI == "fdb://auth/callback")
+        let callbackReq = try #require(await api.lastOIDCCallbackRequest)
+        #expect(callbackReq.code == "oidc_code_1")
+        #expect(callbackReq.state == "st1")
         #expect(authenticated?.name == "Enterprise Org")
         #expect(vm.hasPendingOIDCSession == false)
     }

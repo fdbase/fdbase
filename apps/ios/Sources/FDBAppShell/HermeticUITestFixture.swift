@@ -1,3 +1,4 @@
+#if DEBUG
 import FDBCore
 import FDBDiagnostics
 import FDBNetworking
@@ -862,6 +863,32 @@ public actor HermeticUITestAPIClient: FDBAPIClientProtocol {
     public func listOIDCProviders(baseURL: String) async throws -> [OIDCProvider] {
         _ = baseURL
         return []
+    }
+
+    public func startOIDCLogin(
+        baseURL: String,
+        providerSlug: String,
+        request: OIDCStartRequest
+    ) async throws -> OIDCStartResponse {
+        _ = (baseURL, providerSlug, request)
+        return OIDCStartResponse(
+            authorizationURL: "https://idp.hermetic.invalid/authorize?state=hermetic_state",
+            state: "hermetic_state"
+        )
+    }
+
+    public func completeOIDCCallback(
+        baseURL: String,
+        providerSlug: String,
+        request: OIDCCallbackRequest
+    ) async throws -> LoginResponse {
+        _ = (baseURL, providerSlug, request)
+        return LoginResponse(
+            sessionID: "sess_hermetic_oidc",
+            desktopToken: "fdb_hermetic_oidc_token",
+            user: HermeticUITestFixture.demoUser,
+            org: HermeticUITestFixture.demoOrg
+        )
     }
 
     public func exchangeDesktopOIDCCode(baseURL: String, request: DesktopExchangeRequest) async throws -> LoginResponse {
@@ -1890,4 +1917,15 @@ struct HermeticOIDCLauncher: OIDCAuthLauncherProtocol, Sendable {
         _ = (baseURL, providerSlug, callbackScheme)
         return OIDCAuthResult(code: "hermetic_code", state: "hermetic_state", codeVerifier: "hermetic_verifier")
     }
+
+    func authenticate(
+        authorizationURL: URL,
+        expectedState: String,
+        callbackScheme: String,
+        redirectURI: String
+    ) async throws -> OIDCAuthResult {
+        _ = (authorizationURL, callbackScheme, redirectURI)
+        return OIDCAuthResult(code: "hermetic_code", state: expectedState, codeVerifier: "")
+    }
 }
+#endif

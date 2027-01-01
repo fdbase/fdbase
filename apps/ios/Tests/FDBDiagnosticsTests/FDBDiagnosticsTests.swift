@@ -142,7 +142,7 @@ private func makeStubSession() -> URLSession {
 
 @Suite("FDBDiagnostics 跨端黄金脱敏、并发存储、离线熔断与 Wire v1 契约", .serialized)
 struct FDBDiagnosticsTests {
-    @Test("100% 通过 contracts/diagnostics-redaction-golden.json 全量 8 组脱敏黄金向量")
+    @Test("100% 通过 contracts/diagnostics-redaction-golden.json 全量脱敏黄金向量")
     func passesAllGoldenRedactionVectors() throws {
         let repoRoot = locateRepoRoot()
         let goldenURL = repoRoot.appendingPathComponent("contracts/diagnostics-redaction-golden.json")
@@ -150,7 +150,8 @@ struct FDBDiagnosticsTests {
         let golden = try JSONDecoder().decode(GoldenVectorFile.self, from: data)
 
         #expect(golden.schemaVersion == "fdbase.diagnostics.redaction.golden/v1")
-        #expect(golden.cases.count == 8)
+        #expect(golden.cases.count >= 9)
+        #expect(golden.cases.contains { $0.id == "single_use_pair_code_and_web_ticket" })
 
         let redactor = DiagnosticsRedactor()
         for vector in golden.cases {

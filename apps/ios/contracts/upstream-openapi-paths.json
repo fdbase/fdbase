@@ -2,57 +2,25 @@
   "schema_version": "fdbase.ios.openapi.paths/v2",
   "upstream_repo": "fdbase/fdbase",
   "upstream_runtime": "fdbase",
-  "upstream_commit": "77e032c896e73fc3eff27b0a2a2f0edb5c37895f",
-  "allowed_plugin_proxy_prefixes": [
+  "upstream_commit": "14d227dbeaacc60ae6416a04fdbd10ed4281bd3f",
+  "allowed_plugin_proxy_prefixes": [],
+  "banned_removed_prefixes": [
     "/api/v1/ext/routes/",
-    "/api/v1/ext/trusted-esm/",
     "/api/v1/ext/vfs-stream/",
-    "/api/v1/ext/plugins/"
+    "/api/v1/ext/trusted-esm/",
+    "/api/v1/agent/runs",
+    "/api/v1/auth/events",
+    "/api/v1/auth/desktop/exchange",
+    "/api/v1/bots/share",
+    "/api/v1/dashboard/overview",
+    "/api/v1/extensions/ui-manifest",
+    "/api/v1/approvals/count"
   ],
-  "banned_removed_prefixes": [],
-  "raw_streaming_paths": {
-    "/api/v1/agent/runs/{run_id}/events": [
-      "GET"
-    ],
-    "/api/v1/conversations/{id}/messages/stream": [
-      "POST"
-    ],
-    "/api/v1/events/stream": [
-      "GET"
-    ],
-    "/api/v1/kb/documents/{id}/download": [
-      "GET"
-    ],
-    "/api/v1/spaces/{slug}/download": [
-      "GET"
-    ],
-    "/api/v1/spaces/{slug}/uploads/{upload_id}/parts/{part}": [
-      "PUT"
-    ]
-  },
+  "raw_streaming_paths": {},
   "paths": {
-    "/api/v1/agent/runs": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/agent/runs/{run_id}": [
-      "GET"
-    ],
-    "/api/v1/agent/runs/{run_id}/cancel": [
-      "POST"
-    ],
-    "/api/v1/agent/runs/{run_id}/clarify/{question_id}": [
-      "POST"
-    ],
-    "/api/v1/agent/runs/{run_id}/steer": [
-      "POST"
-    ],
     "/api/v1/approvals": [
       "GET",
       "POST"
-    ],
-    "/api/v1/approvals/count": [
-      "GET"
     ],
     "/api/v1/approvals/{id}": [
       "GET"
@@ -60,19 +28,7 @@
     "/api/v1/approvals/{id}/decide": [
       "POST"
     ],
-    "/api/v1/approvals/{id}/timeline": [
-      "GET"
-    ],
     "/api/v1/audit": [
-      "GET"
-    ],
-    "/api/v1/auth/api-tokens/{id}/rotate": [
-      "POST"
-    ],
-    "/api/v1/auth/desktop/exchange": [
-      "POST"
-    ],
-    "/api/v1/auth/events": [
       "GET"
     ],
     "/api/v1/auth/login": [
@@ -90,9 +46,6 @@
     "/api/v1/auth/oidc/{slug}/callback": [
       "POST"
     ],
-    "/api/v1/auth/oidc/{slug}/login": [
-      "GET"
-    ],
     "/api/v1/auth/oidc/{slug}/start": [
       "POST"
     ],
@@ -107,9 +60,6 @@
     ],
     "/api/v1/auth/sessions": [
       "GET"
-    ],
-    "/api/v1/auth/sessions/revoke-others": [
-      "POST"
     ],
     "/api/v1/auth/sessions/{id}": [
       "DELETE"
@@ -127,14 +77,8 @@
     "/api/v1/auth/web-ticket": [
       "POST"
     ],
-    "/api/v1/auth/web-ticket/exchange": [
-      "POST"
-    ],
     "/api/v1/auth/web-ticket/redeem": [
       "POST"
-    ],
-    "/api/v1/brand": [
-      "GET"
     ],
     "/api/v1/calendar/calendars": [
       "GET",
@@ -162,8 +106,33 @@
     "/api/v1/calendar/import.ics": [
       "POST"
     ],
+    "/api/v1/canvases": [
+      "GET"
+    ],
+    "/api/v1/canvases/sources": [
+      "GET"
+    ],
+    "/api/v1/canvases/{canvas_id}": [
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/canvases/{canvas_id}/reset": [
+      "POST"
+    ],
+    "/api/v1/canvases/{canvas_id}/resolve": [
+      "POST"
+    ],
+    "/api/v1/canvases/{canvas_id}/undo": [
+      "POST"
+    ],
     "/api/v1/capabilities": [
       "GET"
+    ],
+    "/api/v1/channels/approvals/callback": [
+      "POST"
+    ],
+    "/api/v1/channels/approvals/dispatch": [
+      "POST"
     ],
     "/api/v1/channels/bindings": [
       "GET",
@@ -178,6 +147,12 @@
     ],
     "/api/v1/channels/cards/callback": [
       "POST"
+    ],
+    "/api/v1/channels/webhook/inbound": [
+      "POST"
+    ],
+    "/api/v1/chat/search": [
+      "GET"
     ],
     "/api/v1/collab/presence": [
       "GET",
@@ -229,18 +204,36 @@
       "GET",
       "PATCH"
     ],
+    "/api/v1/conversations/{id}/auto-title": [
+      "POST"
+    ],
+    "/api/v1/conversations/{id}/compactions": [
+      "GET"
+    ],
     "/api/v1/conversations/{id}/messages": [
       "GET"
+    ],
+    "/api/v1/conversations/{id}/messages/regenerate": [
+      "POST"
+    ],
+    "/api/v1/conversations/{id}/messages/stream": [
+      "POST"
+    ],
+    "/api/v1/conversations/{id}/messages/{message_id}/edit": [
+      "POST"
+    ],
+    "/api/v1/conversations/{id}/messages/{message_id}/regenerate": [
+      "POST"
     ],
     "/api/v1/conversations/{id}/stop": [
       "POST"
     ],
-    "/api/v1/dashboard/overview": [
-      "GET"
-    ],
     "/api/v1/devstudio/probes": [
       "GET",
       "POST"
+    ],
+    "/api/v1/events/stream": [
+      "GET"
     ],
     "/api/v1/ext/plugins": [
       "GET"
@@ -251,8 +244,11 @@
     "/api/v1/ext/wire/ws": [
       "GET"
     ],
-    "/api/v1/extensions/ui-manifest": [
+    "/api/v1/extensions/catalog": [
       "GET"
+    ],
+    "/api/v1/extensions/reload": [
+      "POST"
     ],
     "/api/v1/fitout/import": [
       "POST"
@@ -289,9 +285,6 @@
     "/api/v1/gitkb/runs": [
       "GET"
     ],
-    "/api/v1/health": [
-      "GET"
-    ],
     "/api/v1/kb/documents": [
       "GET",
       "POST"
@@ -300,6 +293,9 @@
       "DELETE",
       "GET",
       "PATCH"
+    ],
+    "/api/v1/kb/documents/{id}/download": [
+      "GET"
     ],
     "/api/v1/kb/folders": [
       "GET",
@@ -313,6 +309,18 @@
       "GET"
     ],
     "/api/v1/kb/upload": [
+      "POST"
+    ],
+    "/api/v1/local/backups": [
+      "POST"
+    ],
+    "/api/v1/local/backups/sync-remote": [
+      "POST"
+    ],
+    "/api/v1/local/backups/verify-or-restore": [
+      "POST"
+    ],
+    "/api/v1/local/bootstrap-session": [
       "POST"
     ],
     "/api/v1/mcp": [
@@ -331,6 +339,10 @@
     ],
     "/api/v1/mcp/servers/{id}/sync": [
       "POST"
+    ],
+    "/api/v1/me/memory/preference-opt-in": [
+      "GET",
+      "PUT"
     ],
     "/api/v1/meetings": [
       "GET",
@@ -379,9 +391,6 @@
     "/api/v1/ontology/action-types/{id}/execute": [
       "POST"
     ],
-    "/api/v1/ontology/batch-query": [
-      "POST"
-    ],
     "/api/v1/ontology/link-types": [
       "GET",
       "POST"
@@ -415,26 +424,6 @@
       "DELETE",
       "GET",
       "PATCH"
-    ],
-    "/api/v1/ontology/spaces/{slug}/actions/executions": [
-      "GET"
-    ],
-    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/actions/{actionType}/execute": [
-      "POST"
-    ],
-    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/links/{linkType}/traverse": [
-      "POST"
-    ],
-    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/objects/{objectType}/query": [
-      "POST"
-    ],
-    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/objects/{objectType}/{objectId}": [
-      "GET"
-    ],
-    "/api/v1/ontology/spaces/{slug}/schemas": [
-      "GET",
-      "POST",
-      "PUT"
     ],
     "/api/v1/openapi.json": [
       "GET"
@@ -487,25 +476,6 @@
     "/api/v1/public/shares/{token}": [
       "POST"
     ],
-    "/api/v1/rag/documents": [
-      "GET"
-    ],
-    "/api/v1/rag/documents/{id}": [
-      "DELETE"
-    ],
-    "/api/v1/rag/index": [
-      "POST"
-    ],
-    "/api/v1/rag/search": [
-      "GET",
-      "POST"
-    ],
-    "/api/v1/rag/sources": [
-      "DELETE"
-    ],
-    "/api/v1/rag/status": [
-      "GET"
-    ],
     "/api/v1/refinery/documents": [
       "GET"
     ],
@@ -532,11 +502,20 @@
       "GET",
       "PATCH"
     ],
+    "/api/v1/setup/import-local-providers": [
+      "POST"
+    ],
     "/api/v1/setup/init": [
       "POST"
     ],
     "/api/v1/setup/status": [
       "GET"
+    ],
+    "/api/v1/setup/templates": [
+      "GET"
+    ],
+    "/api/v1/setup/templates/bootstrap": [
+      "POST"
     ],
     "/api/v1/shares": [
       "GET",
@@ -567,13 +546,22 @@
       "DELETE",
       "PATCH"
     ],
+    "/api/v1/spaces/{id}/members": [
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/spaces/{id}/members/{user_id}": [
+      "DELETE"
+    ],
     "/api/v1/spaces/{space_id}/bots": [
       "GET",
       "POST"
     ],
-    "/api/v1/spaces/{space_id}/bots/{bot_id}": [
-      "DELETE",
+    "/api/v1/spaces/{space_id}/bots/team-tasks": [
       "GET",
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/bots/team-tasks/{task_id}": [
       "PATCH"
     ],
     "/api/v1/spaces/{space_id}/bots/threads": [
@@ -582,8 +570,7 @@
     ],
     "/api/v1/spaces/{space_id}/bots/threads/{thread_id}": [
       "DELETE",
-      "GET",
-      "PATCH"
+      "GET"
     ],
     "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages": [
       "GET",
@@ -592,9 +579,9 @@
     "/api/v1/spaces/{space_id}/bots/triggers": [
       "GET"
     ],
-    "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers": [
-      "GET",
-      "POST"
+    "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}": [
+      "DELETE",
+      "PATCH"
     ],
     "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/run": [
       "POST"
@@ -602,24 +589,76 @@
     "/api/v1/spaces/{space_id}/bots/triggers/{trigger_id}/runs": [
       "GET"
     ],
-    "/api/v1/spaces/{id}/members": [
+    "/api/v1/spaces/{space_id}/bots/{bot_id}": [
+      "DELETE",
+      "GET",
+      "PATCH"
+    ],
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings": [
       "GET",
       "PUT"
     ],
-    "/api/v1/spaces/{id}/members/{user_id}": [
-      "DELETE"
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings/evaluate": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/harness": [
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions": [
+      "GET"
+    ],
+    "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}": [
+      "GET"
+    ],
+    "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}/restore": [
+      "POST"
     ],
     "/api/v1/spaces/{space_id}/memory": [
       "GET"
+    ],
+    "/api/v1/spaces/{space_id}/memory/batch-import": [
+      "POST"
     ],
     "/api/v1/spaces/{space_id}/memory/config": [
       "GET",
       "PUT"
     ],
+    "/api/v1/spaces/{space_id}/memory/dream-runs": [
+      "GET"
+    ],
+    "/api/v1/spaces/{space_id}/memory/dream-runs/trigger": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/proposals/decide": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/undo": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/memory/forget-subject": [
+      "POST"
+    ],
     "/api/v1/spaces/{space_id}/memory/ingest": [
       "POST"
     ],
+    "/api/v1/spaces/{space_id}/memory/metrics": [
+      "GET"
+    ],
+    "/api/v1/spaces/{space_id}/memory/policy": [
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/spaces/{space_id}/memory/projection/writeback": [
+      "POST"
+    ],
     "/api/v1/spaces/{space_id}/memory/recall": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/memory/search-history": [
       "POST"
     ],
     "/api/v1/spaces/{space_id}/memory/{entry_id}": [
@@ -632,20 +671,30 @@
     "/api/v1/spaces/{space_id}/memory/{entry_id}/versions": [
       "GET"
     ],
-    "/api/v1/spaces/{slug}/file": [
-      "DELETE",
-      "GET",
-      "PUT"
+    "/api/v1/spaces/{space_id}/tables": [
+      "GET"
     ],
-    "/api/v1/spaces/{slug}/files/governance": [
-      "GET",
-      "PATCH"
-    ],
-    "/api/v1/spaces/{slug}/files/scoped-ticket": [
+    "/api/v1/spaces/{space_id}/workspace/knowledge-flow": [
       "POST"
     ],
-    "/api/v1/spaces/{slug}/tree": [
+    "/api/v1/spaces/{space_id}/workspace/memory-projection": [
       "GET"
+    ],
+    "/api/v1/spaces/{space_id}/workspace/nodes": [
+      "GET",
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/workspace/nodes/reorder": [
+      "POST"
+    ],
+    "/api/v1/spaces/{space_id}/workspace/nodes/trash": [
+      "GET"
+    ],
+    "/api/v1/spaces/{space_id}/workspace/nodes/{node_id}/permanent": [
+      "DELETE"
+    ],
+    "/api/v1/spaces/{space_id}/workspace/nodes/{node_id}/restore": [
+      "POST"
     ],
     "/api/v1/system/version": [
       "GET"
@@ -659,7 +708,13 @@
       "GET",
       "PATCH"
     ],
+    "/api/v1/tables/{id}/aggregate": [
+      "POST"
+    ],
     "/api/v1/tables/{id}/export.csv": [
+      "GET"
+    ],
+    "/api/v1/tables/{id}/export/obsidian": [
       "GET"
     ],
     "/api/v1/tables/{id}/fields": [
@@ -676,15 +731,21 @@
     "/api/v1/tables/{id}/records/import": [
       "POST"
     ],
-    "/api/v1/tables/{id}/records/query": [
-      "POST"
-    ],
     "/api/v1/tables/{id}/records/{record_id}": [
       "DELETE",
       "PATCH"
     ],
+    "/api/v1/tables/{id}/records/{record_id}/markdown": [
+      "GET"
+    ],
+    "/api/v1/tables/{id}/views": [
+      "PATCH"
+    ],
     "/api/v1/tools": [
       "GET"
+    ],
+    "/api/v1/updater/apply": [
+      "POST"
     ],
     "/api/v1/updater/check": [
       "GET"
@@ -692,8 +753,14 @@
     "/api/v1/updater/jobs": [
       "GET"
     ],
+    "/api/v1/updater/progress": [
+      "GET"
+    ],
     "/api/v1/updater/releases": [
       "GET"
+    ],
+    "/api/v1/updater/verify-manifest": [
+      "POST"
     ],
     "/api/v1/usage": [
       "GET"
@@ -721,6 +788,16 @@
     ],
     "/api/v1/workflows/{id}/webhook": [
       "POST"
+    ],
+    "/api/v1/workspace/nodes/{id}": [
+      "DELETE",
+      "PATCH"
+    ],
+    "/api/v1/workspace/nodes/{id}/duplicate": [
+      "POST"
+    ],
+    "/healthz": [
+      "GET"
     ]
   }
 }

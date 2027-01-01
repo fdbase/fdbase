@@ -257,6 +257,12 @@ struct ShellBootstrapDeduplicatingAPIClient: FDBAPIClientProtocol, Sendable {
     func listOIDCProviders(baseURL: String) async throws -> [OIDCProvider] {
         try await underlying.listOIDCProviders(baseURL: baseURL)
     }
+    func startOIDCLogin(baseURL: String, providerSlug: String, request: OIDCStartRequest) async throws -> OIDCStartResponse {
+        try await underlying.startOIDCLogin(baseURL: baseURL, providerSlug: providerSlug, request: request)
+    }
+    func completeOIDCCallback(baseURL: String, providerSlug: String, request: OIDCCallbackRequest) async throws -> LoginResponse {
+        try await underlying.completeOIDCCallback(baseURL: baseURL, providerSlug: providerSlug, request: request)
+    }
     func exchangeDesktopOIDCCode(baseURL: String, request: DesktopExchangeRequest) async throws -> LoginResponse {
         try await underlying.exchangeDesktopOIDCCode(baseURL: baseURL, request: request)
     }
@@ -494,10 +500,13 @@ public final class AppContainer {
     /// avoiding repeated infrastructure allocations inside SwiftUI `View.init`.
     public static let sharedLive: AppContainer = AppContainer.live()
 
-    /// Lazily initialized hermetic container activated ONLY when launched with `--uitest-hermetic`.
+    #if DEBUG
+    /// Lazily initialized hermetic container activated ONLY in DEBUG builds when launched with `--uitest-hermetic`.
     public static let sharedHermeticUITest: AppContainer = AppContainer.makeHermeticUITestContainer()
+    #endif
 
     public let credentialVault: any CredentialVaultProtocol
+    public let sharedExtensionKeychain: SharedExtensionKeychainStore
     public let spkiPinningDelegate: SPKIPinningDelegate
     public let unauthorizedCoordinator: UnauthorizedCoordinator
     public let networkPathObserver: (any NetworkPathObserving)?
@@ -530,6 +539,7 @@ public final class AppContainer {
 
     public init(
         credentialVault: any CredentialVaultProtocol,
+        sharedExtensionKeychain: SharedExtensionKeychainStore? = nil,
         spkiPinningDelegate: SPKIPinningDelegate,
         unauthorizedCoordinator: UnauthorizedCoordinator = UnauthorizedCoordinator(),
         networkPathObserver: (any NetworkPathObserving)? = nil,
@@ -558,6 +568,11 @@ public final class AppContainer {
         ownedDiagnosticsSession: URLSession? = nil
     ) {
         self.credentialVault = credentialVault
+        self.sharedExtensionKeychain = sharedExtensionKeychain ?? SharedExtensionKeychainStore(
+            backend: isHermeticUITest
+                ? InMemoryKeychainBackend()
+                : SystemKeychainBackend(accessGroup: ShareExtensionSession.appGroupIdentifier)
+        )
         self.spkiPinningDelegate = spkiPinningDelegate
         self.unauthorizedCoordinator = unauthorizedCoordinator
         self.networkPathObserver = networkPathObserver
@@ -620,7 +635,12 @@ public final class AppContainer {
             apiClient: apiClient,
             offlineCacheStore: offlineCacheStore
         )
+        #if DEBUG
         self.isHermeticUITest = isHermeticUITest
+        #else
+        _ = isHermeticUITest
+        self.isHermeticUITest = false
+        #endif
         self.backgroundMaintenanceObserver = backgroundMaintenanceObserver
         self.clientVersion = clientVersion
         self.allowLoopbackHTTP = allowLoopbackHTTP
@@ -726,6 +746,9 @@ public final class AppContainer {
 
         return AppContainer(
             credentialVault: vault,
+            sharedExtensionKeychain: SharedExtensionKeychainStore(
+                backend: SystemKeychainBackend(accessGroup: ShareExtensionSession.appGroupIdentifier)
+            ),
             spkiPinningDelegate: pinningDelegate,
             unauthorizedCoordinator: unauthorizedCoordinator,
             networkPathObserver: pathObserver,
@@ -749,6 +772,7 @@ public final class AppContainer {
         )
     }
 
+    #if DEBUG
     /// Creates an isolated, zero-network, zero-Keychain-disk `--uitest-hermetic` container
     /// pre-wired with `"星核演示空间"` across all 10 features, live SSE streaming, FTS5, and VoiceCapture.
     public static func makeHermeticUITestContainer(
@@ -797,6 +821,7 @@ public final class AppContainer {
 
         let container = AppContainer(
             credentialVault: vault,
+            sharedExtensionKeychain: SharedExtensionKeychainStore(backend: InMemoryKeychainBackend()),
             spkiPinningDelegate: pinning,
             unauthorizedCoordinator: unauthorized,
             networkPathObserver: pathObserver,
@@ -824,6 +849,7 @@ public final class AppContainer {
         container.registerVoiceCaptureEngine(hermeticVoiceEngine, for: HermeticUITestFixture.serverID)
         return container
     }
+    #endif
 
     /// Returns a Hub-scoped API client that coalesces initial `/shell/bootstrap` loads with
     /// ``FDBAppShellRouter/refreshWorkspaceControlPlane(using:)`` to avoid redundant 2-RTT fetches.
@@ -858,8 +884,9 @@ public final class AppContainer {
         }
     }
 
-    /// Seeds the pre-authenticated `"星核演示空间"` fixture once when `isHermeticUITest == true`.
+    /// Seeds the pre-authenticated `"星核演示空间"` fixture once when `isHermeticUITest == true` (DEBUG builds only).
     public func seedHermeticFixtureIfNeeded() async {
+        #if DEBUG
         guard isHermeticUITest, !hasSeededHermeticFixture else { return }
         hasSeededHermeticFixture = true
 
@@ -888,6 +915,53 @@ public final class AppContainer {
         try? await offlineCacheStore.cacheApprovals(HermeticUITestFixture.demoApprovals, for: server.id)
         themePreferenceStore.saveCachedBrandSync(HermeticUITestFixture.demoBootstrap.brand, for: server.id)
         await indexWorkspaceInSpotlight(server: server, workspaceDisplayName: server.name)
+        #endif
+    }
+
+    /// Synchronizes the active server's Bearer token, SPKI pins, and default workspace/thread IDs
+    /// into the App Group Shared Keychain for `FDBaseShare`, and ensures an APNs sealed decryption
+    /// key exists in the App Group Shared Keychain for `FDBaseNotificationService`.
+    public func syncSharedExtensionSession(
+        for server: ServerProfile,
+        defaultSpaceID: String? = nil,
+        defaultBotThreadID: String? = nil
+    ) async {
+        guard let baseURL = URL(string: server.baseURL),
+              let creds = try? await credentialVault.readCredentials(for: server.id),
+              let token = creds.bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            try? sharedExtensionKeychain.clearShareSession()
+            return
+        }
+        let existing = try? sharedExtensionKeychain.loadShareSession()
+        let resolvedSpaceID = defaultSpaceID
+            ?? (existing?.serverID == server.id ? existing?.defaultSpaceID : nil)
+        let resolvedThreadID = defaultBotThreadID
+            ?? (existing?.serverID == server.id ? existing?.defaultBotThreadID : nil)
+        let session = ShareExtensionSession(
+            serverID: server.id,
+            baseURL: baseURL,
+            bearerToken: token,
+            spkiPins: creds.spkiPins,
+            defaultSpaceID: resolvedSpaceID,
+            defaultBotThreadID: resolvedThreadID
+        )
+        try? sharedExtensionKeychain.saveShareSession(session)
+        _ = try? sharedExtensionKeychain.ensureAPNsSealedKey(for: server.id)
+    }
+
+    /// Writes an explicit server-provisioned 32-byte AES-256-GCM key to Shared Keychain for `FDBaseNotificationService`.
+    public func syncAPNsSealedKey(_ keyData: Data, for serverID: String) {
+        try? sharedExtensionKeychain.saveAPNsSealedKey(keyData, for: serverID)
+    }
+
+    /// Clears the active `FDBaseShare` session from Shared Keychain (and optionally removes the
+    /// `FDBaseNotificationService` sealed decryption key on full logout).
+    public func clearSharedExtensionSession(removingAPNsKeyFor serverID: String? = nil) {
+        try? sharedExtensionKeychain.clearShareSession()
+        if let serverID {
+            try? sharedExtensionKeychain.deleteAPNsSealedKey(for: serverID)
+        }
     }
 
     /// Runs SQLite WAL truncation checkpointing and 64 MiB disk quota eviction on background transition.

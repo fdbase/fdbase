@@ -144,6 +144,9 @@ L0_JARGON_RE = re.compile(
 )
 THREE_SEGMENT_DOT_CHAIN_RE = re.compile(r"[^\n·]+·[^\n·]+·[^\n·]+")
 
+# TONE-IOS-013: Bare URLSession.shared bypasses TLS SPKI Pinning
+BARE_URL_SESSION_SHARED_RE = re.compile(r"\bURLSession\.shared\b")
+
 # TONE-MOBILE-006: Undersized interactive touch target (< 44x44pt) directly attached to `.onTapGesture`
 UNDERSIZED_TAP_TARGET_RE = re.compile(
     r"\.frame\s*\(\s*(?:width|maxWidth)\s*:\s*(?:[123]?\d|4[0-3])(?:\.\d+)?\s*,\s*(?:height|maxHeight)\s*:\s*(?:[123]?\d|4[0-3])(?:\.\d+)?\s*\)\s*\.onTapGesture\b"
@@ -419,7 +422,7 @@ def _line_number_at_offset(text: str, offset: int) -> int:
 
 
 def check_swift_sources(repo_root: Path, errors: list[str]) -> None:
-    scan_roots = [repo_root / "Sources", repo_root / "App", repo_root / "UITests"]
+    scan_roots = [repo_root / "Sources", repo_root / "App", repo_root / "Extensions", repo_root / "UITests"]
     swift_files: list[Path] = []
     for root in scan_roots:
         if root.is_dir():
@@ -492,7 +495,11 @@ def check_swift_sources(repo_root: Path, errors: list[str]) -> None:
                 ln = _line_number_at_offset(raw_text, m.start())
                 errors.append(f"TONE-IOS-008 UserDefaults secret storage in {rel}:{ln}")
 
-        is_ui_target = (target_name in UI_LAYER_TARGETS) or rel.startswith("App/")
+            for m in BARE_URL_SESSION_SHARED_RE.finditer(code_blob):
+                ln = _line_number_at_offset(code_blob, m.start())
+                errors.append(f"TONE-IOS-013 bare URLSession.shared bypasses TLS SPKI Pinning in {rel}:{ln}")
+
+        is_ui_target = (target_name in UI_LAYER_TARGETS) or rel.startswith("App/") or rel.startswith("Extensions/")
 
         if is_ui_target and not is_generated_tokens:
             for m in UNDERSIZED_TAP_TARGET_RE.finditer(code_blob):
@@ -555,9 +562,39 @@ def check_swift_sources(repo_root: Path, errors: list[str]) -> None:
                     errors.append(f"TONE-IOS-012 L0 jargon or 3-segment dot chain in {rel}:{lit_lineno}: {literal!r}")
 
     print(
-        f"PASS: scanned {len(swift_files)} Swift file(s) across Sources/, App/, and UITests/ "
-        "for DAG, TONE-IOS-001..012 & TONE-MOBILE-006..011"
+        f"PASS: scanned {len(swift_files)} Swift file(s) across Sources/, App/, Extensions/, and UITests/ "
+        "for DAG, TONE-IOS-001..013 & TONE-MOBILE-006..011"
     )
+
+
+def check_release_hardening(repo_root: Path, errors: list[str]) -> None:
+    fixture_path = repo_root / "Sources" / "FDBAppShell" / "HermeticUITestFixture.swift"
+    if fixture_path.is_file():
+        lines = [line.strip() for line in fixture_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if not lines or lines[0] != "#if DEBUG" or lines[-1] != "#endif":
+            errors.append(
+                "Release hardening: Sources/FDBAppShell/HermeticUITestFixture.swift must be wrapped in `#if DEBUG` ... `#endif`"
+            )
+    app_entry = repo_root / "App" / "FDBaseApp.swift"
+    if app_entry.is_file():
+        text = app_entry.read_text(encoding="utf-8")
+        debug_depth = 0
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("#if ") and "DEBUG" in stripped:
+                debug_depth += 1
+            elif stripped.startswith("#else") or stripped.startswith("#elseif"):
+                if debug_depth > 0:
+                    debug_depth -= 1
+            elif stripped.startswith("#endif"):
+                if debug_depth > 0:
+                    debug_depth -= 1
+            elif ("isHermeticUITestLaunch" in stripped or "sharedHermeticUITest" in stripped) and debug_depth == 0:
+                errors.append(
+                    f"Release hardening: App/FDBaseApp.swift:{lineno} references hermetic UI test flag outside `#if DEBUG`"
+                )
+    if not any("Release hardening:" in e for e in errors):
+        print("PASS: Release hardening verified (HermeticUITestFixture & --uitest-hermetic strictly #if DEBUG)")
 
 
 def check_app_manifests(repo_root: Path, errors: list[str]) -> None:
@@ -676,6 +713,7 @@ def main() -> int:
     check_tone_tokens_parity(repo_root, errors)
     check_package_manifest_dag(repo_root, errors)
     check_swift_sources(repo_root, errors)
+    check_release_hardening(repo_root, errors)
     check_app_manifests(repo_root, errors)
 
     if errors:

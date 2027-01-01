@@ -217,8 +217,8 @@ struct OIDCAndSPKIEndToEndTests {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        let capturedChallenge = OSAllocatedUnfairLock<String?>(initialState: nil)
         let exchangeCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let expectedState = "oidc_server_state_999"
 
         E2EStubURLProtocol.register(host: host) { request in
             switch (request.method, request.url.path) {
@@ -232,30 +232,31 @@ struct OIDCAndSPKIEndToEndTests {
                     #"{"items":[{"slug":"okta-prod","display_name":"Okta Enterprise"}]}"#
                 )
 
-            case ("POST", "/api/v1/auth/desktop/exchange"):
+            case ("POST", "/api/v1/auth/oidc/okta-prod/start"):
+                guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+                      let redirectURI = json["redirect_uri"] as? String,
+                      redirectURI == "fdb://auth/callback" else {
+                    return .json(#"{"code":"invalid_redirect","status":400}"#, statusCode: 400)
+                }
+                return .json(
+                    #"{"authorization_url":"https://idp.okta.example/oauth2/authorize?state=\#(expectedState)&redirect_uri=fdb%3A%2F%2Fauth%2Fcallback","state":"\#(expectedState)"}"#
+                )
+
+            case ("POST", "/api/v1/auth/oidc/okta-prod/callback"):
                 exchangeCount.withLock { $0 += 1 }
                 guard let json = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
                       let code = json["code"] as? String,
-                      let verifier = json["code_verifier"] as? String,
-                      code == "oidc_live_auth_code_777" else {
+                      let state = json["state"] as? String,
+                      code == "oidc_live_auth_code_777",
+                      state == expectedState else {
                     return .json(
-                        #"{"code":"auth.invalid_credentials","status":401,"title":"Invalid code"}"#,
-                        statusCode: 401
-                    )
-                }
-
-                // Server-side RFC 7636 S256 PKCE proof: SHA256(code_verifier) == code_challenge
-                let expectedChallenge = capturedChallenge.withLock { $0 }
-                let computedChallenge = try? OIDCPKCECoordinator().computeS256CodeChallenge(codeVerifier: verifier)
-                guard let expectedChallenge, computedChallenge == expectedChallenge else {
-                    return .json(
-                        #"{"code":"auth.pkce_mismatch","status":401,"title":"PKCE mismatch"}"#,
+                        #"{"code":"auth.invalid_credentials","status":401,"title":"Invalid code or state"}"#,
                         statusCode: 401
                     )
                 }
 
                 return .json(
-                    #"{"session_id":"sess_oidc_e2e","desktop_token":"fdb_oidc_e2e_tok","user":{"id":"u_oidc","username":"carol","display_name":"Carol Lin"},"org":{"id":"o_oidc","name":"星核企业","slug":"xinghe-ent"}}"#,
+                    #"{"token":"fdb_oidc_e2e_tok","expires_at":"2027-01-01T00:00:00Z","user":{"id":"u_oidc","email":"carol@example.com","display_name":"Carol Lin","role":"member"},"org":{"id":"o_oidc","name":"星核企业","slug":"xinghe-ent"}}"#,
                     statusCode: 200,
                     headers: ["Set-Cookie": "fdbase_session=oidc_e2e_cookie; Path=/; HttpOnly; Secure"]
                 )
@@ -276,11 +277,10 @@ struct OIDCAndSPKIEndToEndTests {
         let cache = SQLiteOfflineCacheStore(baseDirectory: tempDir)
         defer { Task { await cache.closeAll() } }
 
-        // 1. CSRF-tampered callback MUST fail verification before hitting /desktop/exchange
+        // 1. CSRF-tampered callback MUST fail verification before hitting /oidc/{slug}/callback
         let tamperedOIDC = OIDCAuthenticator { authURL, scheme in
             #expect(scheme == "fdb")
-            let comps = URLComponents(url: authURL, resolvingAgainstBaseURL: false)
-            #expect(comps?.path == "/api/v1/auth/oidc/okta-prod/login")
+            #expect(authURL.host == "idp.okta.example")
             return URL(string: "fdb://auth/callback?code=oidc_live_auth_code_777&state=forged_csrf_state")!
         }
 
@@ -301,22 +301,13 @@ struct OIDCAndSPKIEndToEndTests {
         #expect(tamperedVM.error != nil)
         #expect(exchangeCount.withLock { $0 } == 0)
 
-        // 2. Valid OIDC PKCE callback exchanges code + S256 verifier, persists Keychain + SQLite, and routes to Hub
+        // 2. Valid OIDC callback exchanges code + state via /oidc/okta-prod/callback, decodes "token", persists Keychain + SQLite, and routes to Hub
         let liveOIDC = OIDCAuthenticator { authURL, scheme in
             #expect(scheme == "fdb")
             let comps = URLComponents(url: authURL, resolvingAgainstBaseURL: false)
             let items = comps?.queryItems ?? []
             let state = items.first(where: { $0.name == "state" })?.value ?? ""
-            let challenge = items.first(where: { $0.name == "code_challenge" })?.value ?? ""
-            let method = items.first(where: { $0.name == "code_challenge_method" })?.value
-            let redirectURI = items.first(where: { $0.name == "redirect_uri" })?.value
-
-            #expect(method == "S256")
-            #expect(redirectURI == "fdb://auth/callback")
-            #expect(!state.isEmpty)
-            #expect(!challenge.isEmpty)
-            capturedChallenge.withLock { $0 = challenge }
-
+            #expect(state == expectedState)
             return URL(string: "fdb://auth/callback?code=oidc_live_auth_code_777&state=\(state)")!
         }
 

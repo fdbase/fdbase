@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
   "upstream_repo": "fdbase/fdbase",
-  "commit": "77e032c896e73fc3eff27b0a2a2f0edb5c37895f",
+  "commit": "14d227dbeaacc60ae6416a04fdbd10ed4281bd3f",
   "files": {
     "contracts/tone-tokens.json": {
       "upstream_path": "docs/contracts/mobile/tone-tokens.json",
-      "sha256": "1fcb9faaaf8551fb79a7b197dde4d40c1a5992bd589e33cf8e6660445bbac5cc"
+      "sha256": "317cf83fac8cc0a7ea761709bc13ea09dbd53dc1598dc596bc1e955997729256"
     },
     "contracts/tone-ir-golden.json": {
       "upstream_path": "docs/contracts/mobile/tone-ir-golden.json",
-      "sha256": "78148d13fa022f7fc429f709cca9ee9320700d225ddb85164003085d2300df8f"
+      "sha256": "6e57978aa54e5d20e560343d203674d72c610d883c64676cde36d6bc3fb78516"
     },
     "contracts/diagnostics-redaction-golden.json": {
       "upstream_path": "docs/contracts/mobile/diagnostics-redaction-golden.json",
-      "sha256": "3d3df8fe731facc4c0813d81bdbb19b1e1aac2959b530a2ebc04a0c098e21576"
+      "sha256": "bdfe015eca5a7679c5b982401627b7344046dccff1c1f0d2bf8cc5db098caa57"
     },
     "contracts/os-layout-contract-golden.json": {
       "upstream_path": "docs/contracts/mobile/os-layout-contract-golden.json",
-      "sha256": "cae3b86a2750b0339531782aacb35bf28089e98feb78a938a85170f63a3333cd"
+      "sha256": "ddc37b866a931ef0b4afaccb4b18539280c89cb4b4b52db666ecf9379dd159c8"
     }
   },
   "upstream_runtime": "fdbase"

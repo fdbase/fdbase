@@ -78,7 +78,7 @@ struct DesktopWidgetAndOSLayoutTests {
             return
         }
         #expect(resolvedSlot.slot == "desktop.widget")
-        #expect(endpointPath == "/api/v1/ext/routes/ext-approvals/widgets/pending-summary")
+        #expect(endpointPath == "/api/v1/ext/plugins/ext-approvals/http")
     }
 
     @Test("desktop.widget with mobile platform and embedded Tone IR renders native L1")

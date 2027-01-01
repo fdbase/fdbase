@@ -659,25 +659,18 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         afterSeq: Int64?,
         runID: String?
     ) -> AsyncThrowingStream<SSEFrame, any Error> {
-        let safeID: String
         do {
-            safeID = try URLSessionFDBAPIClient.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
+            _ = try URLSessionFDBAPIClient.validateSinglePathSegment(conversationID, fieldName: "conversation_id")
         } catch {
             return AsyncThrowingStream { continuation in
                 continuation.finish(throwing: error)
             }
         }
-        var extraQuery: [URLQueryItem] = []
-        if let runID, !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            extraQuery.append(URLQueryItem(name: "run_id", value: runID))
-        }
-        return streamExtensionEvents(
+        _ = runID
+        return streamSystemEvents(
             endpoint: endpoint,
-            slug: FDBExtensionSlugs.workspaceHubChat,
-            path: "conversations/\(safeID)/events",
-            initialLastEventID: afterSeq.map(String.init),
-            initialAfterSeq: afterSeq,
-            extraQueryItems: extraQuery
+            sinceRev: afterSeq,
+            spaceID: nil
         )
     }
 
@@ -687,22 +680,17 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         lastEventID: String?,
         afterSeq: Int64?
     ) -> AsyncThrowingStream<SSEFrame, any Error> {
-        let safeRunID: String
         do {
-            safeRunID = try URLSessionFDBAPIClient.validateSinglePathSegment(runID, fieldName: "run_id")
+            _ = try URLSessionFDBAPIClient.validateSinglePathSegment(runID, fieldName: "run_id")
         } catch {
             return AsyncThrowingStream { continuation in
                 continuation.finish(throwing: error)
             }
         }
-        let effectiveLastEventID = lastEventID ?? afterSeq.map(String.init)
-        return stream(
+        return streamSystemEvents(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "agent", "runs", safeRunID, "events"],
-            initialLastEventID: effectiveLastEventID,
-            initialAfterSeq: afterSeq,
-            extraQueryItems: [],
-            extensionSlug: nil
+            sinceRev: afterSeq ?? lastEventID.flatMap(Int64.init),
+            spaceID: nil
         )
     }
 
@@ -714,21 +702,11 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         initialAfterSeq: Int64? = nil,
         extraQueryItems: [URLQueryItem] = []
     ) -> AsyncThrowingStream<SSEFrame, any Error> {
-        let pathSegments: [String]
-        do {
-            pathSegments = try URLSessionFDBAPIClient.resolveExtensionRouteSegments(slug: slug, path: path)
-        } catch {
-            return AsyncThrowingStream { continuation in
-                continuation.finish(throwing: error)
-            }
-        }
-        return stream(
+        _ = (slug, path, extraQueryItems)
+        return streamSystemEvents(
             endpoint: endpoint,
-            pathSegments: pathSegments,
-            initialLastEventID: initialLastEventID,
-            initialAfterSeq: initialAfterSeq,
-            extraQueryItems: extraQueryItems,
-            extensionSlug: slug.trimmingCharacters(in: .whitespacesAndNewlines)
+            sinceRev: initialAfterSeq ?? initialLastEventID.flatMap(Int64.init),
+            spaceID: nil
         )
     }
 
@@ -796,13 +774,10 @@ public final class URLSessionSSEClient: FDBSSEClientProtocol, Sendable {
         endpoint: ServerEndpoint,
         lastEventID: String?
     ) -> AsyncThrowingStream<SSEFrame, any Error> {
-        stream(
+        streamSystemEvents(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "auth", "events"],
-            initialLastEventID: lastEventID,
-            initialAfterSeq: lastEventID.flatMap(Int64.init),
-            extraQueryItems: [],
-            extensionSlug: nil
+            sinceRev: lastEventID.flatMap(Int64.init),
+            spaceID: nil
         )
     }
 

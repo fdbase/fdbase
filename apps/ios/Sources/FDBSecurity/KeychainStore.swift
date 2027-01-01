@@ -512,3 +512,107 @@ public actor KeychainStore: CredentialVaultProtocol {
         )
     }
 }
+
+/// Shared App Group Keychain bridge used by the main FDBase app to publish and revoke
+/// active session credentials (plus SPKI pins) for `FDBaseShare` and offline AES-256-GCM
+/// decryption keys for `FDBaseNotificationService`.
+/// Strictly writes with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` and `kSecAttrSynchronizable = false`.
+public struct SharedExtensionKeychainStore: Sendable {
+    private let backend: any KeychainBackendProtocol
+    private let shareService: String
+    private let shareAccount: String
+    private let apnsService: String
+
+    public init(
+        backend: any KeychainBackendProtocol = SystemKeychainBackend(
+            accessGroup: ShareExtensionSession.appGroupIdentifier
+        ),
+        shareService: String = ShareExtensionSession.keychainService,
+        shareAccount: String = ShareExtensionSession.keychainAccount,
+        apnsService: String = ShareExtensionSession.apnsKeyService
+    ) {
+        self.backend = backend
+        self.shareService = shareService
+        self.shareAccount = shareAccount
+        self.apnsService = apnsService
+    }
+
+    public static func apnsKeyAccount(for serverID: String) -> String {
+        "apns-key:\(serverID.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    public func saveShareSession(_ session: ShareExtensionSession) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(session)
+        try backend.write(data, service: shareService, account: shareAccount)
+    }
+
+    public func loadShareSession() throws -> ShareExtensionSession? {
+        guard let data = try backend.read(service: shareService, account: shareAccount) else {
+            return nil
+        }
+        return try JSONDecoder().decode(ShareExtensionSession.self, from: data)
+    }
+
+    public func clearShareSession() throws {
+        try backend.delete(service: shareService, account: shareAccount)
+    }
+
+    public func saveAPNsSealedKey(_ keyData: Data, for serverID: String) throws {
+        let trimmed = serverID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, keyData.count == 32 else {
+            throw KeychainError.invalidServerID
+        }
+        try backend.write(keyData, service: apnsService, account: Self.apnsKeyAccount(for: trimmed))
+    }
+
+    public func loadAPNsSealedKey(for serverID: String) throws -> Data? {
+        let trimmed = serverID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw KeychainError.invalidServerID
+        }
+        return try backend.read(service: apnsService, account: Self.apnsKeyAccount(for: trimmed))
+    }
+
+    public func deleteAPNsSealedKey(for serverID: String) throws {
+        let trimmed = serverID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw KeychainError.invalidServerID
+        }
+        try backend.delete(service: apnsService, account: Self.apnsKeyAccount(for: trimmed))
+    }
+
+    /// Generates and persists a 256-bit random key if one is not yet provisioned for `serverID`.
+    @discardableResult
+    public func ensureAPNsSealedKey(for serverID: String) throws -> Data {
+        if let existing = try loadAPNsSealedKey(for: serverID), existing.count == 32 {
+            return existing
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw KeychainError.osStatus(status)
+        }
+        let data = Data(bytes)
+        try saveAPNsSealedKey(data, for: serverID)
+        return data
+    }
+}
+
+/// `APNsSealedKeyProvider` adapter backed by ``SharedExtensionKeychainStore``.
+public struct SharedExtensionAPNsKeyProvider: APNsSealedKeyProvider, Sendable {
+    private let store: SharedExtensionKeychainStore
+
+    public init(store: SharedExtensionKeychainStore = SharedExtensionKeychainStore()) {
+        self.store = store
+    }
+
+    public func notificationKeyData(for serverID: String) throws -> Data? {
+        do {
+            return try store.loadAPNsSealedKey(for: serverID)
+        } catch {
+            throw APNsSealedDecryptError.missingDecryptionKey
+        }
+    }
+}

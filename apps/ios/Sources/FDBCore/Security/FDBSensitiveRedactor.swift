@@ -74,9 +74,9 @@ public enum FDBSensitiveRedactor: Sendable {
                 "[REDACTED_JWT]",
                 []
             ),
-            // 9. High-confidence API keys & PATs (OpenAI sk-, FDBase fdb_, GitHub ghp_/gho_/github_pat_, AWS AKIA)
+            // 9. High-confidence API keys & PATs (OpenAI sk-, FDBase fdb_/fdb_pc_/fdb_wt_, GitHub ghp_/gho_/github_pat_, AWS AKIA)
             (
-                #"\b(?:sk-[A-Za-z0-9_-]{12,}|fdb_(?!\[REDACTED)[A-Za-z0-9._~-]{4,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|gho_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"#,
+                #"\b(?:sk-[A-Za-z0-9_-]{12,}|fdb_(?!\[REDACTED)[A-Za-z0-9_~.-]{4,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|gho_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b"#,
                 "[REDACTED_KEY]",
                 []
             ),

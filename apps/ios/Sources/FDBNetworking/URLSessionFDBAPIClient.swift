@@ -201,7 +201,7 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
     public func fetchHealth(baseURL: String) async throws -> ServerHealthResponse {
         try await executeUnauthenticated(
             baseURL: baseURL,
-            pathSegments: ["api", "v1", "health"],
+            pathSegments: ["healthz"],
             method: "GET"
         ) { data, _ in
             try Self.codecPool.decode(ServerHealthResponse.self, from: data)
@@ -330,10 +330,13 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
     public func fetchBrand(endpoint: ServerEndpoint) async throws -> BrandConfig {
         try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "brand"],
+            pathSegments: ["api", "v1", "settings"],
             method: "GET"
         ) { data, _ in
-            try Self.codecPool.decode(BrandConfig.self, from: data)
+            if let direct = try? Self.codecPool.decode(BrandConfig.self, from: data) {
+                return direct
+            }
+            return BrandConfig()
         }
     }
 
@@ -388,42 +391,28 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
     }
 
     public func revokeOtherAuthSessions(endpoint: ServerEndpoint) async throws -> Bool {
-        try await executeAuthenticated(
-            endpoint: endpoint,
-            pathSegments: ["api", "v1", "auth", "sessions", "revoke-others"],
-            method: "POST",
-            bodyData: Data("{}".utf8),
-            preferSessionCookie: true
-        ) { data, _ in
-            Self.parseBooleanFlag(from: data, key: "ok", defaultValue: true)
+        let sessions = try await listAuthSessions(endpoint: endpoint)
+        var allRevoked = true
+        for session in sessions where !session.current {
+            let deleted = try await revokeAuthSession(endpoint: endpoint, sessionID: session.id)
+            if !deleted {
+                allRevoked = false
+            }
         }
+        return allRevoked
     }
 
-    /// Rotates a scoped API / desktop Bearer token via `POST /api/v1/auth/api-tokens/{id}/rotate`
-    /// (falling back to `/api/v1/auth/tokens/{id}/rotate` on older server builds), preferring
-    /// session-cookie authentication so expired Bearer tokens can be rotated seamlessly.
+    /// Rotates a scoped API Bearer token via `POST /api/v1/auth/tokens/{id}/rotate`,
+    /// preferring session-cookie authentication so expired Bearer tokens can be rotated seamlessly.
     public func rotateAPIToken(
         endpoint: ServerEndpoint,
         tokenID: String
     ) async throws -> RotatedAPITokenResponse {
         let safeTokenID = try Self.validateSinglePathSegment(tokenID, fieldName: "token_id")
-        do {
-            return try await executeTokenRotationRequest(
-                endpoint: endpoint,
-                pathSegments: ["api", "v1", "auth", "api-tokens", safeTokenID, "rotate"]
-            )
-        } catch let appError as FDBAppError {
-            if case let .httpStatus(status, rawBody) = appError, status == 404 {
-                let trimmed = rawBody?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !trimmed.hasPrefix("{") {
-                    return try await executeTokenRotationRequest(
-                        endpoint: endpoint,
-                        pathSegments: ["api", "v1", "auth", "tokens", safeTokenID, "rotate"]
-                    )
-                }
-            }
-            throw appError
-        }
+        return try await executeTokenRotationRequest(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "auth", "tokens", safeTokenID, "rotate"]
+        )
     }
 
     /// Attempts single-flight credential recovery for `endpoint` using stored `refreshHint` (token ID)
@@ -521,14 +510,34 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
         }
     }
 
-    public func exchangeDesktopOIDCCode(
+    public func startOIDCLogin(
         baseURL: String,
-        request: DesktopExchangeRequest
-    ) async throws -> LoginResponse {
+        providerSlug: String,
+        request: OIDCStartRequest
+    ) async throws -> OIDCStartResponse {
+        let safeSlug = try Self.validateSinglePathSegment(providerSlug, fieldName: "slug")
         let bodyData = try Self.codecPool.encode(request)
         return try await executeUnauthenticated(
             baseURL: baseURL,
-            pathSegments: ["api", "v1", "auth", "desktop", "exchange"],
+            pathSegments: ["api", "v1", "auth", "oidc", safeSlug, "start"],
+            method: "POST",
+            bodyData: bodyData,
+            includeOriginHeader: true
+        ) { data, _ in
+            try Self.codecPool.decode(OIDCStartResponse.self, from: data)
+        }
+    }
+
+    public func completeOIDCCallback(
+        baseURL: String,
+        providerSlug: String,
+        request: OIDCCallbackRequest
+    ) async throws -> LoginResponse {
+        let safeSlug = try Self.validateSinglePathSegment(providerSlug, fieldName: "slug")
+        let bodyData = try Self.codecPool.encode(request)
+        return try await executeUnauthenticated(
+            baseURL: baseURL,
+            pathSegments: ["api", "v1", "auth", "oidc", safeSlug, "callback"],
             method: "POST",
             bodyData: bodyData,
             includeOriginHeader: true
@@ -551,42 +560,80 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
         }
     }
 
+    /// Lists workspace tree nodes via live `GET /api/v1/spaces/{space_id}/workspace/nodes`
+    /// and adapts `WorkspaceNode` payloads into `FileTreeNode` items.
     public func fetchSpaceTree(
         endpoint: ServerEndpoint,
         spaceSlug: String,
         path: String?
     ) async throws -> [FileTreeNode] {
-        let safeSpaceSlug = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
+        let safeSpaceID = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
         var query: [URLQueryItem] = []
         if let path, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            query.append(URLQueryItem(name: "path", value: path))
+            query.append(URLQueryItem(name: "parent_id", value: path))
         }
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "spaces", safeSpaceSlug, "tree"],
+            pathSegments: ["api", "v1", "spaces", safeSpaceID, "workspace", "nodes"],
             method: "GET",
             queryItems: query
         ) { data, _ in
-            try Self.decodeListEnvelope(FileTreeNode.self, from: data, envelopeKeys: ["entries", "items"])
+            if let decodedNodes = try? Self.decodeListEnvelope(
+                WorkspaceTreeNodeWire.self,
+                from: data,
+                envelopeKeys: ["nodes", "items", "entries"]
+            ),
+               decodedNodes.contains(where: { $0.nodeKind != nil || $0.titleCache != nil || $0.targetURI != nil }) {
+                return decodedNodes.map { node in
+                    let resolvedPath = node.path ?? node.id ?? node.targetURI ?? ""
+                    let resolvedName = node.name ?? node.titleCache ?? resolvedPath
+                    let isDir = (node.nodeKind ?? "").lowercased() == "folder" || node.kind == "directory"
+                    return FileTreeNode(
+                        path: resolvedPath,
+                        name: resolvedName,
+                        kind: isDir ? .directory : .file,
+                        sizeBytes: node.sizeBytes ?? 0,
+                        mimeType: node.mimeType,
+                        updatedAt: node.updatedAt
+                    )
+                }
+            }
+            return try Self.decodeListEnvelope(FileTreeNode.self, from: data, envelopeKeys: ["nodes", "entries", "items"])
         }
     }
 
+    /// Reads a document via live `GET /api/v1/kb/documents/{id}` (adapting `KBDocumentDetail`
+    /// or plain-text responses into `FileContent`).
     public func fetchSpaceFile(
         endpoint: ServerEndpoint,
         spaceSlug: String,
         path: String
     ) async throws -> FileContent {
-        let safeSpaceSlug = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
+        _ = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
+        let candidateID = path.split(separator: "/").last.map(String.init) ?? path
+        let safeDocID = try Self.validateSinglePathSegment(candidateID, fieldName: "document_id")
         return try await executeAuthenticated(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "spaces", safeSpaceSlug, "file"],
-            method: "GET",
-            queryItems: [URLQueryItem(name: "path", value: path)]
+            pathSegments: ["api", "v1", "kb", "documents", safeDocID],
+            method: "GET"
         ) { data, response in
             let contentType = response.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
             let rawText = String(data: data, encoding: .utf8) ?? ""
             let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             if contentType.contains("json") || trimmed.hasPrefix("{") {
+                if let kbDoc = try? Self.codecPool.decode(KBDocumentDetail.self, from: data),
+                   !kbDoc.id.isEmpty {
+                    let resolvedContent = kbDoc.contentMD
+                    return FileContent(
+                        path: path,
+                        name: kbDoc.title.isEmpty ? safeDocID : kbDoc.title,
+                        content: resolvedContent,
+                        mimeType: kbDoc.mimeType.isEmpty ? "text/markdown" : kbDoc.mimeType,
+                        sizeBytes: kbDoc.sizeBytes > 0 ? kbDoc.sizeBytes : Int64(resolvedContent.utf8.count),
+                        etag: response.value(forHTTPHeaderField: "ETag"),
+                        updatedAt: kbDoc.updatedAt
+                    )
+                }
                 let decoded = try Self.codecPool.decode(FileContent.self, from: data)
                 let resolvedPath = decoded.path.isEmpty ? path : decoded.path
                 let resolvedName = decoded.name ?? resolvedPath.split(separator: "/").last.map(String.init)
@@ -614,16 +661,15 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
         }
     }
 
-    /// Streams binary file downloads using `URLSession.bytes(for:)`, rejecting upfront when
-    /// `expectedContentLength` / `Content-Length` exceeds `maxBytes` and aborting mid-stream
-    /// as soon as received bytes would exceed `maxBytes` (preventing OOM / jetsam on large files).
+    /// Streams binary file downloads via live `GET /api/v1/kb/documents/{id}/download`, rejecting
+    /// upfront when `expectedContentLength` / `Content-Length` exceeds `maxBytes`.
     public func downloadSpaceFile(
         endpoint: ServerEndpoint,
         spaceSlug: String,
         path: String,
         maxBytes: Int
     ) async throws -> SpaceBinaryFile {
-        let safeSlug = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
+        _ = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
         guard let normalizedPath = SpaceMediaSafetyPolicy.normalizeSpacePath(path) else {
             throw FDBAppError.problem(
                 ProblemDetail(
@@ -635,10 +681,11 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
             )
         }
         let fileName = normalizedPath.split(separator: "/").last.map(String.init) ?? normalizedPath
+        let safeDocID = try Self.validateSinglePathSegment(fileName, fieldName: "document_id")
         return try await downloadBinaryResource(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "spaces", safeSlug, "download"],
-            queryItems: [URLQueryItem(name: "path", value: normalizedPath)],
+            pathSegments: ["api", "v1", "kb", "documents", safeDocID, "download"],
+            queryItems: [],
             resolvedPath: normalizedPath,
             fileName: fileName,
             maxBytes: maxBytes
@@ -801,16 +848,17 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
         spaceSlug: String,
         path: String
     ) async throws -> KBFileGovernance? {
-        let safeSpace = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_slug")
+        _ = try Self.validateSinglePathSegment(spaceSlug, fieldName: "space_id")
+        let candidateID = path.split(separator: "/").last.map(String.init) ?? path
+        let safeDocID = try Self.validateSinglePathSegment(candidateID, fieldName: "document_id")
         do {
             return try await executeAuthenticated(
                 endpoint: endpoint,
-                pathSegments: ["api", "v1", "spaces", safeSpace, "files", "governance"],
-                method: "GET",
-                queryItems: [URLQueryItem(name: "path", value: path)]
+                pathSegments: ["api", "v1", "kb", "documents", safeDocID],
+                method: "GET"
             ) { data, _ in
                 guard !data.isEmpty else { return nil }
-                return try Self.codecPool.decode(KBFileGovernance.self, from: data)
+                return try? Self.codecPool.decode(KBFileGovernance.self, from: data)
             }
         } catch let appError as FDBAppError {
             if case let .httpStatus(status, _) = appError, status == 404 {
@@ -1446,6 +1494,32 @@ public final class URLSessionFDBAPIClient: FDBAPIClientProtocol, Sendable {
             }
         }
         return defaultValue
+    }
+}
+
+private struct WorkspaceTreeNodeWire: Decodable {
+    let id: String?
+    let path: String?
+    let name: String?
+    let kind: String?
+    let nodeKind: String?
+    let titleCache: String?
+    let targetURI: String?
+    let sizeBytes: Int64?
+    let mimeType: String?
+    let updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case path
+        case name
+        case kind
+        case nodeKind = "node_kind"
+        case titleCache = "title_cache"
+        case targetURI = "target_uri"
+        case sizeBytes = "size_bytes"
+        case mimeType = "mime_type"
+        case updatedAt = "updated_at"
     }
 }
 

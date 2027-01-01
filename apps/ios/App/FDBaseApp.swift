@@ -14,10 +14,20 @@ final class FDBaseAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
     private var backgroundCoordinator: BackgroundSyncCoordinator?
     private var apnsHandler: APNsPushHandler?
 
+    private var isHermeticLaunch: Bool {
+        #if DEBUG
+        return FDBLaunchArguments.isHermeticUITestLaunch()
+        #else
+        return false
+        #endif
+    }
+
     private var activeContainer: AppContainer {
+        #if DEBUG
         if FDBLaunchArguments.isHermeticUITestLaunch() {
             return AppContainer.sharedHermeticUITest
         }
+        #endif
         return AppContainer.sharedLive
     }
 
@@ -39,7 +49,7 @@ final class FDBaseAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
         UNUserNotificationCenter.current().delegate = self
 
         #if canImport(BackgroundTasks) && os(iOS)
-        if !FDBLaunchArguments.isHermeticUITestLaunch() {
+        if !isHermeticLaunch {
             BackgroundSyncCoordinator.registerAppRefreshTask { [weak self] in
                 if let existing = self?.backgroundCoordinator {
                     return existing
@@ -55,7 +65,7 @@ final class FDBaseAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         #if canImport(BackgroundTasks) && os(iOS)
-        if !FDBLaunchArguments.isHermeticUITestLaunch(),
+        if !isHermeticLaunch,
            primaryRouter?.activeServer != nil {
             backgroundCoordinator?.scheduleNextAppRefresh()
         }
@@ -139,9 +149,11 @@ private struct FDBWindowSceneView: View {
     @State private var router = FDBAppShellRouter.bootstrapped()
 
     private var resolvedContainer: AppContainer {
+        #if DEBUG
         if FDBLaunchArguments.isHermeticUITestLaunch() {
             return AppContainer.sharedHermeticUITest
         }
+        #endif
         return AppContainer.sharedLive
     }
 

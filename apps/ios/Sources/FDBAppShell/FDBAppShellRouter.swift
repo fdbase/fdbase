@@ -358,11 +358,13 @@ public final class FDBAppShellRouter {
             if let cachedBrand {
                 container.themePreferenceStore.saveCachedBrandSync(cachedBrand, for: server.id)
             }
+            #if DEBUG
             if container.isHermeticUITest {
                 orgMode = HermeticUITestFixture.demoOrg.mode
                 pendingApprovalsCount = HermeticUITestFixture.demoApprovals.count
                 workspaceMeetingsAvailable = true
             }
+            #endif
         } else {
             activeServer = nil
             brandConfig = nil
@@ -374,6 +376,7 @@ public final class FDBAppShellRouter {
 
         // P0-5 Privacy Gate: NEVER fire telemetry before user completes Onboarding & records consent.
         if let server = activeServer {
+            await container.syncSharedExtensionSession(for: server)
             startWorkspaceBackgroundMonitors(for: server, using: container)
             let diagnostics = container.diagnosticsService
             let version = container.clientVersion
@@ -473,6 +476,7 @@ public final class FDBAppShellRouter {
         Self.resetOnboardingState(onboardingViewModel)
         handleAuthenticated(profile)
         await container.hydrateSPKIPins(for: profile.id, baseURL: profile.baseURL)
+        await container.syncSharedExtensionSession(for: profile)
         brandConfig = (try? await container.offlineCacheStore.readBrand(for: profile.id))
             ?? container.themePreferenceStore.loadCachedBrandSync(for: profile.id)
         startWorkspaceBackgroundMonitors(for: profile, using: container)
@@ -495,6 +499,7 @@ public final class FDBAppShellRouter {
         }
         await container.bootstrapCoalescer.invalidate(serverID: server.id)
         await container.hydrateSPKIPins(for: server.id, baseURL: server.baseURL)
+        await container.syncSharedExtensionSession(for: server)
         let cachedBrand = (try? await container.offlineCacheStore.readBrand(for: server.id))
             ?? container.themePreferenceStore.loadCachedBrandSync(for: server.id)
         brandConfig = cachedBrand
@@ -539,6 +544,7 @@ public final class FDBAppShellRouter {
         await container.bootstrapCoalescer.invalidate(serverID: endedServer.id)
 
         // Wipe revoked auth secrets immediately (preserving SPKI pins) before slower system cleanups.
+        container.clearSharedExtensionSession(removingAPNsKeyFor: nil)
         if let keychain = container.credentialVault as? KeychainStore {
             try? await keychain.clearServer(endedServer.id)
         } else if let existing = try? await container.credentialVault.readCredentials(for: endedServer.id),
@@ -582,6 +588,7 @@ public final class FDBAppShellRouter {
         try? await container.spotlightIndexer.purgeServer(serverID: endedServer.id)
         await container.liveActivityController.endAllActivities(forServerID: endedServer.id)
         container.themePreferenceStore.saveCachedBrandSync(nil, for: endedServer.id)
+        container.clearSharedExtensionSession(removingAPNsKeyFor: endedServer.id)
         await container.deleteServerCredentialsCompletely(for: endedServer.id)
         try? await container.offlineCacheStore.clearServerCache(serverID: endedServer.id)
         try? await container.offlineCacheStore.removeServerProfile(serverID: endedServer.id)
@@ -1076,6 +1083,8 @@ public final class FDBAppShellRouter {
             )
             osLayout = bootstrap.osLayout
             osLayoutRevision = max(bootstrap.osLayoutRevision, bootstrap.osLayout?.revision ?? 0)
+            let defaultSpaceID = bootstrap.spaces.first?.id
+            await container.syncSharedExtensionSession(for: server, defaultSpaceID: defaultSpaceID)
             let resolvedBrandName = bootstrap.brand.brandNameZh ?? bootstrap.brand.brandName
             await syncApprovalsLiveActivity(
                 workspaceName: resolvedBrandName.isEmpty ? server.name : resolvedBrandName,
@@ -1369,7 +1378,11 @@ public final class FDBAppShellRouter {
                 }
                 let resumeID = self.lastAuthEventID
                 do {
-                    let stream = container.sseClient.streamAuthEvents(endpoint: endpoint, lastEventID: resumeID)
+                    let stream = container.sseClient.streamSystemEvents(
+                        endpoint: endpoint,
+                        sinceRev: resumeID.flatMap(Int64.init),
+                        spaceID: nil
+                    )
                     for try await frame in stream {
                         if Task.isCancelled { break }
                         if let eventID = frame.id, !eventID.isEmpty {
@@ -1388,6 +1401,39 @@ public final class FDBAppShellRouter {
                                 for: targetServerID,
                                 using: container
                             )
+                        }
+                    }
+                } catch let appError as FDBAppError where appError == .httpStatus(404, rawBody: "events_stream_not_implemented") {
+                    do {
+                        let legacyStream = container.sseClient.streamAuthEvents(endpoint: endpoint, lastEventID: resumeID)
+                        for try await frame in legacyStream {
+                            if Task.isCancelled { break }
+                            if let eventID = frame.id, !eventID.isEmpty {
+                                self.lastAuthEventID = eventID
+                            }
+                            backoffMs = 1_000
+                            if Self.isSessionRevocationAuthEvent(frame) {
+                                self.authEventsTask = nil
+                                self.authEventStreamServerID = nil
+                                await self.handleSessionExpired(using: container)
+                                return
+                            }
+                            if let layoutEvent = Self.parseOSLayoutChangedEvent(frame) {
+                                await self.handleOSLayoutChangedEvent(
+                                    layoutEvent,
+                                    for: targetServerID,
+                                    using: container
+                                )
+                            }
+                        }
+                    } catch {
+                        if Task.isCancelled { break }
+                        let presented = HumanError.present(anyError: error)
+                        if presented.recoveryAction == .signInAgain, self.activeServer?.id == targetServerID {
+                            self.authEventsTask = nil
+                            self.authEventStreamServerID = nil
+                            await self.handleSessionExpired(using: container)
+                            return
                         }
                     }
                 } catch {

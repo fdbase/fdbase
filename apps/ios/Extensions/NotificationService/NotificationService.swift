@@ -10,8 +10,8 @@ struct SharedKeychainAPNsKeyProvider: APNsSealedKeyProvider, Sendable {
     private let accessGroup: String?
 
     init(
-        service: String = "com.fdbase.mobile.apns.sealed",
-        accessGroup: String? = "group.com.fdbase.mobile"
+        service: String = ShareExtensionSession.apnsKeyService,
+        accessGroup: String? = ShareExtensionSession.appGroupIdentifier
     ) {
         self.service = service
         self.accessGroup = accessGroup

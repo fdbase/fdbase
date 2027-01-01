@@ -8,17 +8,23 @@ public struct ShareTargetRef: Identifiable, Sendable, Codable, Equatable, Hashab
     public let displayName: String
     public let isGroup: Bool
     public let lastUsedAt: Date
+    public let spaceID: String?
+    public let threadID: String?
 
     public init(
         id: String,
         displayName: String,
         isGroup: Bool = false,
-        lastUsedAt: Date = Date()
+        lastUsedAt: Date = Date(),
+        spaceID: String? = nil,
+        threadID: String? = nil
     ) {
         self.id = id
         self.displayName = displayName
         self.isGroup = isGroup
         self.lastUsedAt = lastUsedAt
+        self.spaceID = spaceID
+        self.threadID = threadID
     }
 }
 
@@ -33,6 +39,8 @@ public struct ShareDirectPayload: Sendable, Codable, Equatable, Hashable {
     public let attachmentName: String?
     public let attachmentByteCount: Int
     public let attachmentSHA256: String?
+    public let spaceID: String?
+    public let threadID: String?
 
     public init(
         serverID: String,
@@ -42,7 +50,9 @@ public struct ShareDirectPayload: Sendable, Codable, Equatable, Hashable {
         isPasted: Bool = true,
         attachmentName: String? = nil,
         attachmentByteCount: Int = 0,
-        attachmentSHA256: String? = nil
+        attachmentSHA256: String? = nil,
+        spaceID: String? = nil,
+        threadID: String? = nil
     ) {
         self.serverID = serverID
         self.targetBotID = targetBotID
@@ -52,6 +62,8 @@ public struct ShareDirectPayload: Sendable, Codable, Equatable, Hashable {
         self.attachmentName = attachmentName
         self.attachmentByteCount = attachmentByteCount
         self.attachmentSHA256 = attachmentSHA256
+        self.spaceID = spaceID
+        self.threadID = threadID
     }
 }
 
@@ -188,7 +200,9 @@ public actor BotShareEngine {
             isPasted: isPasted,
             attachmentName: digest?.fileName,
             attachmentByteCount: digest?.byteCount ?? 0,
-            attachmentSHA256: digest?.sha256Hex
+            attachmentSHA256: digest?.sha256Hex,
+            spaceID: target.spaceID,
+            threadID: target.threadID
         )
 
         try await transport.sendDirect(payload)
@@ -203,7 +217,9 @@ public actor BotShareEngine {
             id: target.id,
             displayName: target.displayName,
             isGroup: target.isGroup,
-            lastUsedAt: Date()
+            lastUsedAt: Date(),
+            spaceID: target.spaceID,
+            threadID: target.threadID
         )
         recentTargets.insert(updated, at: 0)
         if recentTargets.count > Self.maxRecentTargets {

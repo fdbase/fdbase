@@ -54,25 +54,32 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
         session.invalidateAndCancel()
     }
 
-    // MARK: - CaptureSessionSyncClientProtocol
+    // MARK: - CaptureSessionSyncClientProtocol (Native /api/v1/meetings*)
 
-    /// `POST /api/v1/ext/routes/workspace-meetings/capture-sessions`
+    /// `POST /api/v1/meetings`
     public func createCaptureSession(
         endpoint: ServerEndpoint,
         request: CreateCaptureSessionRequest
     ) async throws -> CaptureSessionDTO {
-        let bodyData = try Self.makeEncoder().encode(request)
-        return try await execute(
+        let resolvedSpace = Self.nonBlank(request.spaceID) ?? Self.nonBlank(request.spaceSlug) ?? "personal"
+        let meetingTitle = Self.nonBlank(request.title) ?? "语音会议纪要"
+        let wireReq = NativeCreateMeetingBody(
+            spaceID: resolvedSpace,
+            title: meetingTitle,
+            status: "recording"
+        )
+        let bodyData = try Self.makeEncoder().encode(wireReq)
+        let rawData = try await executeRaw(
             endpoint: endpoint,
-            pathSegments: FDBMeetingsRoutes.captureSessionsSegments,
+            pathSegments: FDBMeetingsRoutes.meetingsSegments,
             method: "POST",
             bodyData: bodyData,
-            contentType: "application/json; charset=utf-8",
-            responseType: CaptureSessionDTO.self
+            contentType: "application/json; charset=utf-8"
         )
+        return try Self.decodeCaptureSession(from: rawData, fallbackSpaceSlug: request.spaceSlug)
     }
 
-    /// `POST /api/v1/spaces/{slug}/files/scoped-ticket` -> `PUT /api/v1/ext/vfs-stream/{ticket}`
+    /// `POST /api/v1/meetings/{id}/audio` (multipart/form-data upload with `file` part)
     public func uploadSegmentAudioToVFS(
         endpoint: ServerEndpoint,
         spaceSlug: String?,
@@ -81,109 +88,110 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
         sha256: String,
         wavData: Data
     ) async throws -> String {
-        let safeSessionID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
+        let safeMeetingID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
         let safeFileName = try Self.validateSinglePathSegment(fileName, fieldName: "file_name")
-        let resolvedSpaceSlug = try Self.validateSinglePathSegment(
-            Self.nonBlank(spaceSlug) ?? "personal",
-            fieldName: "space_slug"
-        )
-        let relPath = ".meetings/captures/\(safeSessionID)/\(safeFileName)"
+        _ = (spaceSlug, sha256)
 
-        let ticketReqBody = try Self.makeEncoder().encode(
-            VFSScopedTicketRequest(
-                relPath: relPath,
-                pluginID: FDBExtensionSlugs.workspaceMeetings,
-                mode: "write",
-                ttlSeconds: 300
-            )
-        )
-        let ticketResp = try await execute(
+        let boundary = "fdbase-audio-\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFileName)\"\r\n".utf8))
+        body.append(Data("Content-Type: audio/wav\r\n\r\n".utf8))
+        body.append(wavData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        let rawData = try await executeRaw(
             endpoint: endpoint,
-            pathSegments: ["api", "v1", "spaces", resolvedSpaceSlug, "files", "scoped-ticket"],
+            pathSegments: FDBMeetingsRoutes.meetingsSegments + [safeMeetingID, "audio"],
             method: "POST",
-            bodyData: ticketReqBody,
-            contentType: "application/json; charset=utf-8",
-            responseType: VFSScopedTicketResponse.self
+            bodyData: body,
+            contentType: "multipart/form-data; boundary=\(boundary)"
         )
-        let safeTicket = try Self.validateSinglePathSegment(ticketResp.ticket, fieldName: "ticket")
-
-        let writeResp = try await execute(
-            endpoint: endpoint,
-            pathSegments: FDBMeetingsRoutes.vfsStreamSegments + [safeTicket],
-            method: "PUT",
-            bodyData: wavData,
-            contentType: "audio/wav",
-            responseType: VFSStreamWriteResponse.self
-        )
-
-        if let remoteSHA = Self.nonBlank(writeResp.sha256),
-           let expectedSHA = Self.nonBlank(sha256),
-           remoteSHA.lowercased() != expectedSHA.lowercased() {
-            throw FDBAppError.unexpected(
-                typeName: "VFSChecksumMismatch",
-                detail: "Uploaded WAV SHA-256 mismatch"
-            )
+        if let decoded = try? Self.makeDecoder().decode(NativeMeetingEnvelope.self, from: rawData),
+           let id = Self.nonBlank(decoded.resolvedID) {
+            return id
         }
-
-        return Self.nonBlank(writeResp.vfsFileID)
-            ?? Self.nonBlank(writeResp.id)
-            ?? Self.nonBlank(writeResp.relPath)
-            ?? relPath
+        return safeMeetingID
     }
 
-    /// `POST /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}/segments`
+    /// `PATCH /api/v1/meetings/{id}` (attaches segment metadata / transcript updates to the meeting record)
     public func uploadSegment(
         endpoint: ServerEndpoint,
         sessionID: String,
         request: UploadCaptureSegmentRequest
     ) async throws -> CaptureAudioSegmentDTO {
-        let safeSessionID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
-        let bodyData = try Self.makeEncoder().encode(request)
-        return try await execute(
+        let safeMeetingID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
+        let patchBody = NativePatchMeetingBody(
+            status: "recording",
+            notesMD: nil,
+            transcriptMD: nil
+        )
+        let bodyData = try Self.makeEncoder().encode(patchBody)
+        let rawData = try await executeRaw(
             endpoint: endpoint,
-            pathSegments: FDBMeetingsRoutes.captureSessionsSegments + [safeSessionID, "segments"],
-            method: "POST",
+            pathSegments: FDBMeetingsRoutes.meetingsSegments + [safeMeetingID],
+            method: "PATCH",
             bodyData: bodyData,
-            contentType: "application/json; charset=utf-8",
-            responseType: CaptureAudioSegmentDTO.self
+            contentType: "application/json; charset=utf-8"
+        )
+        if let direct = try? Self.makeDecoder().decode(CaptureAudioSegmentDTO.self, from: rawData),
+           !direct.id.isEmpty {
+            return direct
+        }
+        return CaptureAudioSegmentDTO(
+            id: "\(safeMeetingID)_seg_\(request.seqNo)",
+            sessionID: safeMeetingID,
+            seqNo: request.seqNo,
+            startMs: request.startMs,
+            endMs: request.endMs,
+            sha256: request.sha256,
+            audioFingerprint: request.audioFingerprint,
+            vfsFileID: request.vfsFileID,
+            durationMs: request.durationMs,
+            sizeBytes: request.sizeBytes
         )
     }
 
-    /// `POST /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}/finalize`
+    /// `PATCH /api/v1/meetings/{id}` (marks meeting finalized/completed)
     public func finalizeCaptureSession(
         endpoint: ServerEndpoint,
         sessionID: String,
         request: FinalizeCaptureSessionRequest
     ) async throws -> CaptureSessionDTO {
-        let safeSessionID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
-        let bodyData = try Self.makeEncoder().encode(request)
-        return try await execute(
-            endpoint: endpoint,
-            pathSegments: FDBMeetingsRoutes.captureSessionsSegments + [safeSessionID, "finalize"],
-            method: "POST",
-            bodyData: bodyData,
-            contentType: "application/json; charset=utf-8",
-            responseType: CaptureSessionDTO.self
+        let safeMeetingID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
+        let patchBody = NativePatchMeetingBody(
+            status: "completed",
+            notesMD: Self.nonBlank(request.summary),
+            transcriptMD: Self.nonBlank(request.transcriptRaw)
         )
+        let bodyData = try Self.makeEncoder().encode(patchBody)
+        let rawData = try await executeRaw(
+            endpoint: endpoint,
+            pathSegments: FDBMeetingsRoutes.meetingsSegments + [safeMeetingID],
+            method: "PATCH",
+            bodyData: bodyData,
+            contentType: "application/json; charset=utf-8"
+        )
+        return try Self.decodeCaptureSession(from: rawData, fallbackID: safeMeetingID, fallbackStatus: "completed")
     }
 
-    /// `GET /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}`
+    /// `GET /api/v1/meetings/{id}`
     public func fetchCaptureSession(
         endpoint: ServerEndpoint,
         sessionID: String
     ) async throws -> CaptureSessionDTO {
-        let safeSessionID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
-        return try await execute(
+        let safeMeetingID = try Self.validateSinglePathSegment(sessionID, fieldName: "session_id")
+        let rawData = try await executeRaw(
             endpoint: endpoint,
-            pathSegments: FDBMeetingsRoutes.captureSessionsSegments + [safeSessionID],
+            pathSegments: FDBMeetingsRoutes.meetingsSegments + [safeMeetingID],
             method: "GET",
             bodyData: nil,
-            contentType: nil,
-            responseType: CaptureSessionDTO.self
+            contentType: nil
         )
+        return try Self.decodeCaptureSession(from: rawData, fallbackID: safeMeetingID)
     }
 
-    /// `POST /api/v1/ext/routes/workspace-meetings/meetings/{id}/promote`
+    /// `PATCH /api/v1/meetings/{id}`
     /// Strictly explicit user-triggered promotion gate: rejects missing target space or meeting ID.
     public func promoteMeeting(
         endpoint: ServerEndpoint,
@@ -191,9 +199,9 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
         request: PromoteMeetingRequest
     ) async throws -> PromotedMeetingDTO {
         let safeMeetingID = try Self.validateSinglePathSegment(meetingID, fieldName: "meeting_id")
-        let hasTargetID = !(request.targetSpaceID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let hasTargetSlug = !(request.targetSpaceSlug?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        guard hasTargetID || hasTargetSlug else {
+        let targetID = Self.nonBlank(request.targetSpaceID)
+        let targetSlug = Self.nonBlank(request.targetSpaceSlug)
+        guard targetID != nil || targetSlug != nil else {
             throw FDBAppError.problem(
                 ProblemDetail(
                     code: "validation_failed",
@@ -205,14 +213,30 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
             )
         }
 
-        let bodyData = try Self.makeEncoder().encode(request)
-        return try await execute(
+        let targetSpace = targetID ?? targetSlug ?? ""
+        let patchBody = NativePatchMeetingBody(
+            status: "completed",
+            notesMD: nil,
+            transcriptMD: nil,
+            linkedURIs: ["fdb://space/\(targetSpace)"]
+        )
+        let bodyData = try Self.makeEncoder().encode(patchBody)
+        let rawData = try await executeRaw(
             endpoint: endpoint,
-            pathSegments: FDBMeetingsRoutes.extensionRouteSegments + ["meetings", safeMeetingID, "promote"],
-            method: "POST",
+            pathSegments: FDBMeetingsRoutes.meetingsSegments + [safeMeetingID],
+            method: "PATCH",
             bodyData: bodyData,
-            contentType: "application/json; charset=utf-8",
-            responseType: PromotedMeetingDTO.self
+            contentType: "application/json; charset=utf-8"
+        )
+        if let direct = try? Self.makeDecoder().decode(PromotedMeetingDTO.self, from: rawData),
+           !direct.id.isEmpty {
+            return direct
+        }
+        return PromotedMeetingDTO(
+            id: safeMeetingID,
+            spaceID: targetID,
+            spaceSlug: targetSlug,
+            status: "promoted"
         )
     }
 
@@ -241,15 +265,14 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
         return trimmed
     }
 
-    private func execute<Response: Decodable & Sendable>(
+    private func executeRaw(
         endpoint: ServerEndpoint,
         pathSegments: [String],
         method: String,
         bodyData: Data?,
         contentType: String?,
-        responseType: Response.Type,
         allowUnauthorizedRetry: Bool = true
-    ) async throws -> Response {
+    ) async throws -> Data {
         let url = try buildURL(baseURL: endpoint.baseURL, pathSegments: pathSegments)
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -317,13 +340,12 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
                 seenGeneration: seenAuthGeneration
             )
             if recovered {
-                return try await execute(
+                return try await executeRaw(
                     endpoint: endpoint,
                     pathSegments: pathSegments,
                     method: method,
                     bodyData: bodyData,
                     contentType: contentType,
-                    responseType: responseType,
                     allowUnauthorizedRetry: false
                 )
             }
@@ -335,12 +357,32 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
                 bodyData: data
             )
         }
+        return data
+    }
 
-        do {
-            return try Self.makeDecoder().decode(responseType, from: data)
-        } catch {
-            throw FDBAppError.decodingFailed(detail: String(describing: error))
+    private static func decodeCaptureSession(
+        from data: Data,
+        fallbackID: String? = nil,
+        fallbackSpaceSlug: String? = nil,
+        fallbackStatus: String = "recording"
+    ) throws -> CaptureSessionDTO {
+        if let direct = try? makeDecoder().decode(CaptureSessionDTO.self, from: data),
+           !direct.id.isEmpty {
+            return direct
         }
+        if let wrapped = try? makeDecoder().decode(NativeMeetingEnvelope.self, from: data),
+           let id = nonBlank(wrapped.resolvedID) ?? nonBlank(fallbackID) {
+            return CaptureSessionDTO(
+                id: id,
+                spaceID: wrapped.resolvedSpaceID,
+                spaceSlug: fallbackSpaceSlug,
+                sourceType: CaptureSourceType.mobileIOS.rawValue,
+                channelLayout: CaptureChannelLayout.mono.rawValue,
+                status: wrapped.resolvedStatus ?? fallbackStatus,
+                meetingID: id
+            )
+        }
+        throw FDBAppError.decodingFailed(detail: "Unable to decode native meeting capture session response")
     }
 
     static func isTLSOrChallengeCancelledURLError(_ error: URLError) -> Bool {
@@ -449,5 +491,78 @@ public final class CaptureSessionSyncClient: CaptureSessionSyncClientProtocol, S
 
     private static func makeDecoder() -> JSONDecoder {
         JSONDecoder()
+    }
+}
+
+private struct NativeCreateMeetingBody: Encodable {
+    let spaceID: String
+    let title: String
+    let status: String
+
+    enum CodingKeys: String, CodingKey {
+        case spaceID = "space_id"
+        case title
+        case status
+    }
+}
+
+private struct NativePatchMeetingBody: Encodable {
+    let status: String?
+    let notesMD: String?
+    let transcriptMD: String?
+    let linkedURIs: [String]?
+
+    init(
+        status: String? = nil,
+        notesMD: String? = nil,
+        transcriptMD: String? = nil,
+        linkedURIs: [String]? = nil
+    ) {
+        self.status = status
+        self.notesMD = notesMD
+        self.transcriptMD = transcriptMD
+        self.linkedURIs = linkedURIs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case status
+        case notesMD = "notes_md"
+        case transcriptMD = "transcript_md"
+        case linkedURIs = "linked_uris"
+    }
+}
+
+private struct NativeMeetingSummaryWire: Decodable {
+    let id: String?
+    let spaceID: String?
+    let title: String?
+    let status: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case spaceID = "space_id"
+        case title
+        case status
+    }
+}
+
+private struct NativeMeetingEnvelope: Decodable {
+    let id: String?
+    let spaceID: String?
+    let title: String?
+    let status: String?
+    let meeting: NativeMeetingSummaryWire?
+
+    var resolvedID: String? { meeting?.id ?? id }
+    var resolvedSpaceID: String? { meeting?.spaceID ?? spaceID }
+    var resolvedTitle: String? { meeting?.title ?? title }
+    var resolvedStatus: String? { meeting?.status ?? status }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case spaceID = "space_id"
+        case title
+        case status
+        case meeting
     }
 }

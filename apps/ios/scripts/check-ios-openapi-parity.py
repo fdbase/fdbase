@@ -188,8 +188,10 @@ def normalize_route_path(raw_path: str) -> str:
 
 def extract_routes_from_string_literal(payload: str) -> list[str]:
     routes: list[str] = []
-    for match in re.finditer(r"/api/v1(?:/[A-Za-z0-9._~:{}-]+|/<[A-Za-z0-9_.-]+>)+/?", payload):
+    for match in re.finditer(r"/?api/v1(?:/[A-Za-z0-9._~:{}-]+|/<[A-Za-z0-9_.-]+>)+/?", payload):
         candidate = match.group(0)
+        if not candidate.startswith("/"):
+            candidate = "/" + candidate
         routes.append(normalize_route_path(candidate))
     return routes
 
@@ -370,10 +372,55 @@ def extract_routes_from_swift_source(
     return extracted
 
 
+LIVE_BANNED_LEGACY_PREFIXES: tuple[str, ...] = (
+    "/api/v1/ext/routes/",
+    "/api/v1/ext/vfs-stream/",
+    "/api/v1/ext/trusted-esm/",
+    "/api/v1/agent/runs",
+    "/api/v1/auth/events",
+    "/api/v1/auth/desktop/exchange",
+    "/api/v1/bots/share",
+    "/api/v1/dashboard/overview",
+    "/api/v1/extensions/ui-manifest",
+    "/api/v1/approvals/count",
+)
+
+
+def resolve_live_openapi_spec(repo_root: Path) -> Path | None:
+    """Locate live monorepo `docs/openapi.json` when `apps/ios` lives inside `fdbase`."""
+    candidate = (repo_root.parent.parent / "docs" / "openapi.json").resolve()
+    if candidate.is_file():
+        return candidate
+    return None
+
+
 def load_openapi_contract(contract_path: Path) -> dict[str, Any]:
     data = json.loads(contract_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("OpenAPI contract root must be a JSON object")
+    # Support raw OpenAPI 3.x document (`docs/openapi.json`) directly!
+    if "openapi" in data and isinstance(data.get("paths"), dict):
+        paths_map: dict[str, list[str]] = {}
+        for path, ops in data["paths"].items():
+            if not isinstance(ops, dict):
+                continue
+            methods = sorted(
+                m.upper()
+                for m in ops.keys()
+                if m.lower() in {"get", "post", "put", "patch", "delete", "head", "options"}
+            )
+            paths_map[path] = methods
+        if not paths_map:
+            raise ValueError("OpenAPI document paths must be non-empty")
+        return {
+            "schema_version": "openapi-live",
+            "upstream_repo": "fdbase/fdbase",
+            "upstream_commit": "live-docs-openapi",
+            "allowed_plugin_proxy_prefixes": [],
+            "banned_removed_prefixes": list(LIVE_BANNED_LEGACY_PREFIXES),
+            "raw_streaming_paths": {},
+            "paths": paths_map,
+        }
     if data.get("upstream_repo") != "fdbase/fdbase":
         raise ValueError(f"upstream_repo must be 'fdbase/fdbase' (got {data.get('upstream_repo')!r})")
     commit = data.get("upstream_commit")
@@ -440,7 +487,12 @@ def verify_sources_against_contract(
     repo_root: Path,
     contract_path: Path | None = None,
 ) -> tuple[int, list[str]]:
-    resolved_contract = contract_path or (repo_root / "contracts" / "upstream-openapi-paths.json")
+    if contract_path is not None:
+        resolved_contract = contract_path
+    else:
+        resolved_contract = resolve_live_openapi_spec(repo_root) or (
+            repo_root / "contracts" / "upstream-openapi-paths.json"
+        )
     if not resolved_contract.is_file():
         return 0, [f"Missing OpenAPI route contract: {resolved_contract}"]
 
@@ -455,6 +507,10 @@ def verify_sources_against_contract(
         return 0, [f"Missing Sources/ directory under {repo_root}"]
 
     swift_files = sorted(sources_dir.rglob("*.swift"))
+    for extra_dir_name in ("App", "Extensions"):
+        extra_dir = repo_root / extra_dir_name
+        if extra_dir.is_dir():
+            swift_files.extend(sorted(extra_dir.rglob("*.swift")))
     str_consts, seg_consts = collect_segment_constants(swift_files)
 
     errors: list[str] = []
@@ -494,7 +550,12 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = args.repo_root.resolve()
-    contract_path = args.contract.resolve() if args.contract else (repo_root / "contracts" / "upstream-openapi-paths.json")
+    if args.contract:
+        contract_path = args.contract.resolve()
+    else:
+        contract_path = resolve_live_openapi_spec(repo_root) or (
+            repo_root / "contracts" / "upstream-openapi-paths.json"
+        )
     checked_count, errors = verify_sources_against_contract(repo_root, contract_path)
 
     if errors:
@@ -504,11 +565,13 @@ def main() -> int:
         return 1
 
     contract = load_openapi_contract(contract_path)
-    commit_short = str(contract["upstream_commit"])[:12]
+    commit_label = str(contract["upstream_commit"])
+    if SHA40_RE.match(commit_label):
+        commit_label = commit_label[:12]
     total_spec_paths = len(contract.get("paths", {})) + len(contract.get("raw_streaming_paths", {}))
     print(
         f"PASS: verified {checked_count} production /api/v1 route reference(s) against "
-        f"{total_spec_paths} upstream routes (fdbase/fdbase@{commit_short})"
+        f"{total_spec_paths} upstream routes (fdbase/fdbase@{commit_label} via {contract_path.name})"
     )
     return 0
 

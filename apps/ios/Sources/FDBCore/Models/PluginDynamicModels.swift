@@ -57,7 +57,8 @@ public enum ToneIREndpointValidationResult: Sendable, Equatable, Hashable {
 public enum ToneIREndpointValidator: Sendable {
     public static let maxLength = 2048
 
-    private static let routePrefixSegments = ["api", "v1", "ext", "routes"]
+    private static let pluginPrefixSegments = ["api", "v1", "ext", "plugins"]
+    private static let legacyPrefixTail = "routes"
 
     public static func validate(
         _ rawPath: String?,
@@ -74,7 +75,7 @@ public enum ToneIREndpointValidator: Sendable {
             return .invalid(reason: "tone_ir_endpoint must not contain a fragment ('#')")
         }
         guard trimmed.hasPrefix("/") else {
-            return .invalid(reason: "tone_ir_endpoint must be a relative path starting with '/api/v1/ext/routes/'")
+            return .invalid(reason: "tone_ir_endpoint must be a relative path starting with '/api/v1/ext/plugins/'")
         }
         guard !trimmed.hasPrefix("//") else {
             return .invalid(reason: "Protocol-relative tone_ir_endpoint '//' is forbidden")
@@ -159,10 +160,16 @@ public enum ToneIREndpointValidator: Sendable {
             decodedSegments.append(decoded)
         }
 
-        // Must be /api/v1/ext/routes/<slug>/<at-least-one-subpath-segment>
-        guard decodedSegments.count >= 6,
-              Array(decodedSegments.prefix(4)) == routePrefixSegments else {
-            return .invalid(reason: "tone_ir_endpoint must match /api/v1/ext/routes/<slug>/<subpath>")
+        // Must be /api/v1/ext/plugins/<slug>/<subpath> (also accepts legacy manifest segment 'routes')
+        let prefix4 = Array(decodedSegments.prefix(4))
+        let isCanonicalPrefix = prefix4 == pluginPrefixSegments
+        let isLegacyManifestPrefix = decodedSegments.count >= 6
+            && decodedSegments[0] == "api"
+            && decodedSegments[1] == "v1"
+            && decodedSegments[2] == "ext"
+            && decodedSegments[3] == legacyPrefixTail
+        guard decodedSegments.count >= 6, (isCanonicalPrefix || isLegacyManifestPrefix) else {
+            return .invalid(reason: "tone_ir_endpoint must match /api/v1/ext/plugins/<slug>/http")
         }
 
         let slug = decodedSegments[4]
@@ -200,8 +207,16 @@ public enum ToneIREndpointValidator: Sendable {
             }
         }
 
-        let subpath = subSegments.joined(separator: "/")
-        let normalizedBase = "/api/v1/ext/routes/\(slug)/\(subpath)"
+        let rawSubpath = subSegments.joined(separator: "/")
+        let subpath: String
+        if rawSubpath == "http",
+           let pathParam = queryParams.first(where: { $0.name == "path" })?.value {
+            let trimmedSub = pathParam.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            subpath = trimmedSub.isEmpty ? rawSubpath : trimmedSub
+        } else {
+            subpath = rawSubpath
+        }
+        let normalizedBase = "/api/v1/ext/plugins/\(slug)/http"
         let normalizedPath: String
         if let rawQueryPart, !rawQueryPart.isEmpty {
             normalizedPath = "\(normalizedBase)?\(rawQueryPart)"

@@ -141,9 +141,42 @@ class TestCheckIOSOpenAPIParity(unittest.TestCase):
             "/api/v1/capabilities",
             "/api/v1/shell/bootstrap",
             "/api/v1/plugins",
+            "/api/v1/auth/oidc/{param}/start",
+            "/api/v1/auth/oidc/{param}/callback",
+            "/api/v1/meetings",
+            "/api/v1/meetings/{param}/audio",
+            "/api/v1/ext/plugins/{param}/http",
+            "/api/v1/spaces/{param}/bots/threads",
+            "/api/v1/spaces/{param}/bots/threads/{param}/messages",
         ):
             ok, reason = parity.is_route_permitted(route, allowed, prefixes, banned)
             self.assertTrue(ok, f"Expected live fdbase route {route} to be permitted (got: {reason})")
+
+        for dead_route in (
+            "/api/v1/ext/routes/workspace-hub-chat/conversations",
+            "/api/v1/agent/runs/r-1/events",
+            "/api/v1/auth/events",
+            "/api/v1/auth/desktop/exchange",
+            "/api/v1/bots/share",
+        ):
+            ok, _ = parity.is_route_permitted(dead_route, allowed, prefixes, banned)
+            self.assertFalse(ok, f"Expected deleted legacy route {dead_route} to be rejected")
+
+    def test_scans_extensions_and_catches_relative_dead_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_synthetic_repo(root, "struct Empty {}")
+            ext_dir = root / "Extensions" / "Share"
+            ext_dir.mkdir(parents=True, exist_ok=True)
+            (ext_dir / "ShareViewController.swift").write_text(
+                'let dead = url.appendingPathComponent("api/v1/bots/share")\n',
+                encoding="utf-8",
+            )
+            checked, errors = parity.verify_sources_against_contract(root)
+            self.assertEqual(checked, 1)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("Extensions/Share/ShareViewController.swift", errors[0])
+            self.assertIn("/api/v1/bots/share", errors[0])
 
 
 if __name__ == "__main__":

@@ -120,10 +120,9 @@ public struct OIDCPKCECoordinator: Sendable {
         )
     }
 
-    public func buildAuthorizationURL(
+    public func buildStartEndpointURL(
         baseURL: String,
-        redirectURI: String,
-        session: OIDCPKCESession,
+        providerSlug: String,
         allowDebugLoopbackHTTP: Bool = false
     ) throws -> URL {
         let normalizedOrigin: String
@@ -134,11 +133,57 @@ public struct OIDCPKCECoordinator: Sendable {
             throw OIDCAuthenticatorError.invalidOrigin(reason)
         }
 
-        guard Self.isSafeSlug(session.providerSlug) else {
+        let cleanedSlug = providerSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isSafeSlug(cleanedSlug) else {
             throw OIDCAuthenticatorError.invalidProviderSlug
         }
 
-        var components = URLComponents(string: "\(normalizedOrigin)/api/v1/auth/oidc/\(session.providerSlug)/login")
+        guard let url = URL(string: "\(normalizedOrigin)/api/v1/auth/oidc/\(cleanedSlug)/start") else {
+            throw OIDCAuthenticatorError.malformedAuthorizationURL
+        }
+        return url
+    }
+
+    public func validateAuthorizationURL(
+        _ rawURL: String,
+        allowDebugLoopbackHTTP: Bool = false
+    ) throws -> URL {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host,
+              !host.isEmpty else {
+            throw OIDCAuthenticatorError.malformedAuthorizationURL
+        }
+        if url.user != nil || url.password != nil {
+            throw OIDCAuthenticatorError.invalidOrigin(.userinfoNotAllowed)
+        }
+        if scheme == "https" {
+            return url
+        }
+        if scheme == "http", allowDebugLoopbackHTTP {
+            let lowerHost = host.lowercased()
+            if lowerHost == "localhost" || lowerHost == "127.0.0.1" || lowerHost == "::1" || lowerHost == "[::1]" {
+                return url
+            }
+        }
+        throw OIDCAuthenticatorError.invalidOrigin(.insecureOriginScheme)
+    }
+
+    public func buildAuthorizationURL(
+        baseURL: String,
+        redirectURI: String,
+        session: OIDCPKCESession,
+        allowDebugLoopbackHTTP: Bool = false
+    ) throws -> URL {
+        let startURL = try buildStartEndpointURL(
+            baseURL: baseURL,
+            providerSlug: session.providerSlug,
+            allowDebugLoopbackHTTP: allowDebugLoopbackHTTP
+        )
+        var components = URLComponents(url: startURL, resolvingAgainstBaseURL: false)
         components?.queryItems = [
             URLQueryItem(name: "redirect_uri", value: redirectURI),
             URLQueryItem(name: "state", value: session.state),
@@ -149,6 +194,31 @@ public struct OIDCPKCECoordinator: Sendable {
             throw OIDCAuthenticatorError.malformedAuthorizationURL
         }
         return url
+    }
+
+    public func verifyCallback(
+        expectedState: String,
+        createdAt: Date = Date(),
+        callbackURL: String,
+        expectedRedirectURI: String = defaultRedirectURI,
+        codeVerifier: String = "",
+        now: Date = Date(),
+        maxSessionAgeSeconds: TimeInterval = defaultMaxSessionAgeSeconds
+    ) -> OIDCCallbackVerification {
+        let syntheticSession = OIDCPKCESession(
+            providerSlug: "oidc",
+            state: expectedState,
+            codeVerifier: codeVerifier,
+            codeChallenge: "",
+            createdAt: createdAt
+        )
+        return verifyCallback(
+            expectedSession: syntheticSession,
+            callbackURL: callbackURL,
+            expectedRedirectURI: expectedRedirectURI,
+            now: now,
+            maxSessionAgeSeconds: maxSessionAgeSeconds
+        )
     }
 
     public func verifyCallback(
@@ -341,6 +411,62 @@ public final class OIDCAuthenticator: OIDCAuthLauncherProtocol, Sendable {
 
     public var isAuthenticationInFlight: Bool {
         inFlightLock.withLock { $0 }
+    }
+
+    public func authenticate(
+        authorizationURL: URL,
+        expectedState: String,
+        callbackScheme: String,
+        redirectURI: String = OIDCPKCECoordinator.defaultRedirectURI
+    ) async throws -> OIDCAuthResult {
+        let cleanScheme = callbackScheme.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanScheme.isEmpty,
+              !cleanScheme.contains(":"),
+              !cleanScheme.contains("/") else {
+            throw OIDCAuthenticatorError.invalidCallbackScheme
+        }
+
+        let validatedURL = try coordinator.validateAuthorizationURL(
+            authorizationURL.absoluteString,
+            allowDebugLoopbackHTTP: allowDebugLoopbackHTTP
+        )
+
+        let acquired = inFlightLock.withLock { active -> Bool in
+            if active {
+                return false
+            }
+            active = true
+            return true
+        }
+        guard acquired else {
+            throw OIDCAuthenticatorError.sessionFailed("oidc_session_already_in_progress")
+        }
+        defer {
+            inFlightLock.withLock { $0 = false }
+        }
+
+        let startedAt = Date()
+        let callbackURL: URL
+        if let launcher {
+            callbackURL = try await launcher(validatedURL, cleanScheme)
+        } else {
+            callbackURL = try await launchSystemSession(url: validatedURL, callbackScheme: cleanScheme)
+        }
+
+        let verification = coordinator.verifyCallback(
+            expectedState: expectedState,
+            createdAt: startedAt,
+            callbackURL: callbackURL.absoluteString,
+            expectedRedirectURI: redirectURI,
+            maxSessionAgeSeconds: maxSessionAgeSeconds
+        )
+
+        switch verification {
+        case let .verified(result):
+            return result
+        default:
+            throw OIDCAuthenticatorError.verificationFailed(verification)
+        }
     }
 
     public func authenticate(

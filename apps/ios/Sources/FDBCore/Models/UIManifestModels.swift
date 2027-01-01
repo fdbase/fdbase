@@ -272,7 +272,7 @@ public struct UIManifestSlot: Sendable, Codable, Equatable, Hashable, Identifiab
     public var defaultCompactToneIREndpoint: String? {
         let slug = normalizedExtensionSlug
         guard !slug.isEmpty else { return nil }
-        return "/api/v1/ext/routes/\(slug)/mobile/summary"
+        return "/api/v1/ext/plugins/\(slug)/http?path=/mobile/summary"
     }
 
     public static func normalizeExtensionSlug(_ raw: String) -> String {
@@ -304,11 +304,11 @@ public struct UIManifestSlot: Sendable, Codable, Equatable, Hashable, Identifiab
         }
         if let entry = ResilientDecode.nonBlank(entryURL), !hasEmbeddedToneIR {
             let lowerEntry = entry.lowercased()
-            if lowerEntry.hasPrefix("/api/v1/ext/trusted-esm/") {
-                return "trusted_esm"
-            }
             if lowerEntry.hasPrefix("/apps/") {
                 return "l2_iframe"
+            }
+            if lowerEntry.contains("trusted-esm/") {
+                return "trusted_esm"
             }
         }
         return "l1_block"
@@ -617,14 +617,14 @@ public struct UIManifest: Sendable, Codable, Equatable, Hashable {
 
         // 3. UI slot contribution fallback (e.g. nav.workspace / view.route registered by the plugin)
         let appsPrefix = "/apps/\(targetSlug)/"
-        let routesPrefix = "/api/v1/ext/routes/\(targetSlug)"
+        let pluginsHTTP = "/api/v1/ext/plugins/\(targetSlug)/http"
         for slot in slots {
             let slotExt = slot.extensionID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if slotExt == targetSlug || (targetExtID != nil && slotExt == targetExtID) {
                 return true
             }
             if let entry = slot.entryURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                if entry.hasPrefix(appsPrefix) || entry == routesPrefix || entry.hasPrefix(routesPrefix + "/") {
+                if entry.hasPrefix(appsPrefix) || entry == pluginsHTTP || entry.hasPrefix(pluginsHTTP + "?") {
                     return true
                 }
             }

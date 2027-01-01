@@ -112,16 +112,15 @@ struct URLSessionSSEClientTests {
 
         let captured = requests.withLock { $0 }
         #expect(captured.count == 2)
-        #expect(captured[0].url.path == "/api/v1/ext/routes/workspace-hub-chat/conversations/conv_1/events")
+        #expect(captured[0].url.path == "/api/v1/events/stream")
         #expect(captured[0].header("Authorization") == "Bearer fdb_sse_tok")
         #expect(captured[0].header("Last-Event-ID") == "5")
-        #expect(captured[0].url.query?.contains("after_seq=5") == true)
-        #expect(captured[0].url.query?.contains("run_id=run_9") == true)
+        #expect(captured[0].url.query?.contains("since=5") == true)
 
-        // Second attempt must resume from id=10 / after_seq=10 on the plugin proxy path
-        #expect(captured[1].url.path == "/api/v1/ext/routes/workspace-hub-chat/conversations/conv_1/events")
+        // Second attempt must resume from id=10 / since=10 on the native /api/v1/events/stream path
+        #expect(captured[1].url.path == "/api/v1/events/stream")
         #expect(captured[1].header("Last-Event-ID") == "10")
-        #expect(captured[1].url.query?.contains("after_seq=10") == true)
+        #expect(captured[1].url.query?.contains("since=10") == true)
     }
 
     @Test("SSE immediately terminates without retrying on HTTP 401 and event: auth_revoked")
@@ -334,7 +333,7 @@ struct URLSessionSSEClientTests {
         }
         #expect(attempts.withLock { $0 } == 0)
 
-        // 2. HTTP 404 on /api/v1/ext/routes/workspace-hub-chat/... MUST terminate immediately with 0 retries
+        // 2. HTTP 404 on /api/v1/events/stream terminates cleanly with 0 retries
         do {
             for try await _ in sseClient.streamConversationEvents(
                 endpoint: endpoint,
@@ -342,12 +341,12 @@ struct URLSessionSSEClientTests {
                 afterSeq: nil,
                 runID: nil
             ) {}
-            Issue.record("Expected pluginUnavailable error on 404")
+            Issue.record("Expected HTTP 404 error on missing stream")
         } catch let error as FDBAppError {
-            if case let .pluginUnavailable(slug, _) = error {
-                #expect(slug == FDBExtensionSlugs.workspaceHubChat)
+            if case let .httpStatus(status, _) = error {
+                #expect(status == 404)
             } else {
-                Issue.record("Expected pluginUnavailable, got \(error)")
+                Issue.record("Expected httpStatus(404), got \(error)")
             }
         }
         #expect(attempts.withLock { $0 } == 1)
@@ -430,7 +429,7 @@ struct URLSessionSSEClientTests {
         let captured = requests.withLock { $0 }
         #expect(captured.count == 2)
         #expect(captured[1].header("Last-Event-ID") == "7")
-        #expect(captured[1].url.query?.contains("after_seq=7") == true)
+        #expect(captured[1].url.query?.contains("since=7") == true)
     }
 
     @Test("SSEChunkScanner handles split multi-byte UTF-8 CJK/Emoji, BOM, CRLF/CR, empty id/event reset, and line byte cap")

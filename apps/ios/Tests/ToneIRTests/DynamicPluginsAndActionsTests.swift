@@ -179,7 +179,7 @@ struct DynamicPluginsAndActionsTests {
             return
         }
         #expect(resolvedL1.id == "pm.milestones.timeline")
-        #expect(l1Path == "/api/v1/ext/routes/ext-pm/mobile/milestones")
+        #expect(l1Path == "/api/v1/ext/plugins/ext-pm/http")
 
         // 2. l2_iframe (render_mode == "iframe", render_tier omitted) + summary_card + tone_ir_endpoint
         let l2DynamicJSON = """
@@ -206,7 +206,7 @@ struct DynamicPluginsAndActionsTests {
             return
         }
         #expect(resolvedL2.extensionID == "workspace-calendar")
-        #expect(l2Path == "/api/v1/ext/routes/workspace-calendar/mobile/summary")
+        #expect(l2Path == "/api/v1/ext/plugins/workspace-calendar/http")
         #expect(fallback?.mode == .summaryCard)
         #expect(safeEntryURL == "/apps/workspace-calendar/index.html")
     }
@@ -287,7 +287,7 @@ struct DynamicPluginsAndActionsTests {
     @Test("DynamicToneIRSlotController fetches live tone.blocks/v1, validates security, degrades on network failure, and recovers on retry")
     func dynamicSlotFetchValidateDegradeAndRetry() async throws {
         let api = MockToneIRAPIClient()
-        let path = "/api/v1/ext/routes/workspace-calendar/mobile/summary"
+        let path = "/api/v1/ext/plugins/workspace-calendar/http"
         let slot = UIManifestSlot(
             id: "workspace-calendar-nav",
             slot: "nav.workspace",
@@ -529,10 +529,12 @@ struct DynamicPluginsAndActionsTests {
             apiClient: api
         )
 
-        // Initial load fetches /mobile/summary
+        // Initial load fetches canonical Wire v2 plugin endpoint
+        let canonicalPath = "/api/v1/ext/plugins/ext-pm/http"
+        await api.setToneIRResponse(.success(Data(summaryJSON.utf8)), for: canonicalPath)
         await controller.load()
         #expect(controller.state.loadedDocument?.title == "项目概览")
-        #expect(await api.requestedToneIRPaths == [summaryPath])
+        #expect(await api.requestedToneIRPaths == [canonicalPath])
 
         // 1. Triggering /mobile/milestones button MUST send GET with merged query items (no body, no Idempotency-Key)
         //    and replace the loaded document in-place without re-fetching /mobile/summary.
@@ -562,9 +564,9 @@ struct DynamicPluginsAndActionsTests {
             Issue.record("Expected .loadedDocument for GET /mobile/milestones, got \(String(describing: milestonesOutcome))")
         }
 
-        // Loaded document is updated in-place and /mobile/summary was NOT re-fetched
+        // Loaded document is updated in-place and initial endpoint was NOT re-fetched
         #expect(controller.state.loadedDocument?.title == "里程碑时间轴")
-        #expect(await api.requestedToneIRPaths == [summaryPath])
+        #expect(await api.requestedToneIRPaths == [canonicalPath])
 
         let calls = await api.extensionRouteCalls
         #expect(calls.count == 1)
@@ -673,7 +675,7 @@ struct DynamicPluginsAndActionsTests {
             return
         }
         #expect(resolvedTrusted.id == "tables-pro.gantt")
-        #expect(compactEndpoint == "/api/v1/ext/routes/plugin-tables-pro/mobile/summary")
+        #expect(compactEndpoint == "/api/v1/ext/plugins/plugin-tables-pro/http?path=/mobile/summary")
         #expect(fallback?.mode == .toneIRCompact)
         #expect(safeEntryURL == "/api/v1/ext/trusted-esm/plugin-tables-pro/abc/index.mjs")
 
@@ -696,7 +698,7 @@ struct DynamicPluginsAndActionsTests {
             Issue.record("Expected explicit compact tone_ir_endpoint to resolve to .renderDynamicToneIR, got \(customDecision)")
             return
         }
-        #expect(customPath == "/api/v1/ext/routes/plugin-tables-pro/mobile/compact-sidebar")
+        #expect(customPath == "/api/v1/ext/plugins/plugin-tables-pro/http")
         #expect(customFallback?.mode == .toneIRCompact)
 
         // 5. l2_iframe slot with tone_ir_compact also routes to /mobile/summary instead of hiding
@@ -717,7 +719,7 @@ struct DynamicPluginsAndActionsTests {
             Issue.record("Expected l2_iframe + tone_ir_compact to resolve to .renderDynamicToneIR, got \(l2Decision)")
             return
         }
-        #expect(l2Path == "/api/v1/ext/routes/ext-ceo-cockpit/mobile/summary")
+        #expect(l2Path == "/api/v1/ext/plugins/ext-ceo-cockpit/http?path=/mobile/summary")
         #expect(l2Fallback?.mode == .toneIRCompact)
         #expect(l2Entry == "/apps/ext-ceo-cockpit/index.html")
 
@@ -780,7 +782,7 @@ struct DynamicPluginsAndActionsTests {
             Issue.record("Expected .renderDynamicToneIR, got \(decision)")
             return
         }
-        #expect(endpointPath == "/api/v1/ext/routes/plugin-tables-pro/mobile/summary")
+        #expect(endpointPath == "/api/v1/ext/plugins/plugin-tables-pro/http?path=/mobile/summary")
 
         let controller = DynamicToneIRSlotController(
             slot: resolvedSlot,

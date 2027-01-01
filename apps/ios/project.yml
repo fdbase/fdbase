@@ -214,6 +214,8 @@ targets:
       - package: FDBase
         product: FDBCore
       - package: FDBase
+        product: FDBSecurity
+      - package: FDBase
         product: FeatureBots
       - package: FDBase
         product: ToneUI

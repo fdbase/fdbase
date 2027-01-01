@@ -244,15 +244,15 @@ public enum ToneTokens: Sendable {
         )
         public static let bg = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
-            dark: ToneColorValue(hex: "#0A0A0B", srgbRed: 0.0392, srgbGreen: 0.0392, srgbBlue: 0.0431, alpha: 1.0, p3Red: 0.0392, p3Green: 0.0392, p3Blue: 0.0428)
+            dark: ToneColorValue(hex: "#181818", srgbRed: 0.0941, srgbGreen: 0.0941, srgbBlue: 0.0941, alpha: 1.0, p3Red: 0.0941, p3Green: 0.0941, p3Blue: 0.0941)
         )
         public static let bgActive = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#09090B14", srgbRed: 0.0353, srgbGreen: 0.0353, srgbBlue: 0.0431, alpha: 0.08, p3Red: 0.0353, p3Green: 0.0353, p3Blue: 0.0425),
             dark: ToneColorValue(hex: "#FFFFFF1C", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 0.11, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0)
         )
         public static let bgBubble = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#F4F4F5", srgbRed: 0.9569, srgbGreen: 0.9569, srgbBlue: 0.9608, alpha: 1.0, p3Red: 0.9569, p3Green: 0.9569, p3Blue: 0.9604),
-            dark: ToneColorValue(hex: "#1D1D20", srgbRed: 0.1137, srgbGreen: 0.1137, srgbBlue: 0.1255, alpha: 1.0, p3Red: 0.1137, p3Green: 0.1137, p3Blue: 0.1245)
+            light: ToneColorValue(hex: "#EEEEEE", srgbRed: 0.9333, srgbGreen: 0.9333, srgbBlue: 0.9333, alpha: 1.0, p3Red: 0.9333, p3Green: 0.9333, p3Blue: 0.9333),
+            dark: ToneColorValue(hex: "#262626", srgbRed: 0.149, srgbGreen: 0.149, srgbBlue: 0.149, alpha: 1.0, p3Red: 0.149, p3Green: 0.149, p3Blue: 0.149)
         )
         public static let bgCard = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
@@ -264,7 +264,7 @@ public enum ToneTokens: Sendable {
         )
         public static let bgElevated = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
-            dark: ToneColorValue(hex: "#222225", srgbRed: 0.1333, srgbGreen: 0.1333, srgbBlue: 0.1451, alpha: 1.0, p3Red: 0.1333, p3Green: 0.1333, p3Blue: 0.1441)
+            dark: ToneColorValue(hex: "#363636", srgbRed: 0.2118, srgbGreen: 0.2118, srgbBlue: 0.2118, alpha: 1.0, p3Red: 0.2118, p3Green: 0.2118, p3Blue: 0.2118)
         )
         public static let bgHover = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#09090B0A", srgbRed: 0.0353, srgbGreen: 0.0353, srgbBlue: 0.0431, alpha: 0.04, p3Red: 0.0353, p3Green: 0.0353, p3Blue: 0.0425),
@@ -280,7 +280,7 @@ public enum ToneTokens: Sendable {
         )
         public static let bgPopover = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
-            dark: ToneColorValue(hex: "#1D1D20", srgbRed: 0.1137, srgbGreen: 0.1137, srgbBlue: 0.1255, alpha: 1.0, p3Red: 0.1137, p3Green: 0.1137, p3Blue: 0.1245)
+            dark: ToneColorValue(hex: "#2D2D2D", srgbRed: 0.1765, srgbGreen: 0.1765, srgbBlue: 0.1765, alpha: 1.0, p3Red: 0.1765, p3Green: 0.1765, p3Blue: 0.1765)
         )
         public static let bgRecessed = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#F4F4F5", srgbRed: 0.9569, srgbGreen: 0.9569, srgbBlue: 0.9608, alpha: 1.0, p3Red: 0.9569, p3Green: 0.9569, p3Blue: 0.9604),
@@ -303,8 +303,8 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#121213", srgbRed: 0.0706, srgbGreen: 0.0706, srgbBlue: 0.0745, alpha: 1.0, p3Red: 0.0706, p3Green: 0.0706, p3Blue: 0.0742)
         )
         public static let bgSurface = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
-            dark: ToneColorValue(hex: "#171719", srgbRed: 0.0902, srgbGreen: 0.0902, srgbBlue: 0.098, alpha: 1.0, p3Red: 0.0902, p3Green: 0.0902, p3Blue: 0.0974)
+            light: ToneColorValue(hex: "#F6F6F6", srgbRed: 0.9647, srgbGreen: 0.9647, srgbBlue: 0.9647, alpha: 1.0, p3Red: 0.9647, p3Green: 0.9647, p3Blue: 0.9647),
+            dark: ToneColorValue(hex: "#141414", srgbRed: 0.0784, srgbGreen: 0.0784, srgbBlue: 0.0784, alpha: 1.0, p3Red: 0.0784, p3Green: 0.0784, p3Blue: 0.0784)
         )
         public static let border = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#E8E8EB", srgbRed: 0.9098, srgbGreen: 0.9098, srgbBlue: 0.9216, alpha: 1.0, p3Red: 0.9098, p3Green: 0.9098, p3Blue: 0.9205),
@@ -403,8 +403,8 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#FFFFFF14", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 0.08, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0)
         )
         public static let danger = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#CE2D32", srgbRed: 0.8078, srgbGreen: 0.1765, srgbBlue: 0.1961, alpha: 1.0, p3Red: 0.7434, p3Green: 0.2371, p3Blue: 0.2251),
-            dark: ToneColorValue(hex: "#CB3C41", srgbRed: 0.7961, srgbGreen: 0.2353, srgbBlue: 0.2549, alpha: 1.0, p3Red: 0.7348, p3Green: 0.2795, p3Blue: 0.2753)
+            light: ToneColorValue(hex: "#E02E2A", srgbRed: 0.8784, srgbGreen: 0.1804, srgbBlue: 0.1647, alpha: 1.0, p3Red: 0.8784, p3Green: 0.1804, p3Blue: 0.1647),
+            dark: ToneColorValue(hex: "#FF6764", srgbRed: 1.0, srgbGreen: 0.4039, srgbBlue: 0.3922, alpha: 1.0, p3Red: 1.0, p3Green: 0.4039, p3Blue: 0.3922)
         )
         public static let dangerBorder = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#F4D1D2", srgbRed: 0.9569, srgbGreen: 0.8196, srgbBlue: 0.8235, alpha: 1.0, p3Red: 0.9344, p3Green: 0.8247, p3Blue: 0.8258),
@@ -419,8 +419,8 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#CF2E3329", srgbRed: 0.8118, srgbGreen: 0.1804, srgbBlue: 0.2, alpha: 0.16, p3Red: 0.7471, p3Green: 0.2404, p3Blue: 0.2287)
         )
         public static let dangerSolid = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#CE2D32", srgbRed: 0.8078, srgbGreen: 0.1765, srgbBlue: 0.1961, alpha: 1.0, p3Red: 0.7434, p3Green: 0.2371, p3Blue: 0.2251),
-            dark: ToneColorValue(hex: "#C6292E", srgbRed: 0.7765, srgbGreen: 0.1608, srgbBlue: 0.1804, alpha: 1.0, p3Red: 0.7141, p3Green: 0.2214, p3Blue: 0.2095)
+            light: ToneColorValue(hex: "#E02E2A", srgbRed: 0.8784, srgbGreen: 0.1804, srgbBlue: 0.1647, alpha: 1.0, p3Red: 0.8784, p3Green: 0.1804, p3Blue: 0.1647),
+            dark: ToneColorValue(hex: "#E02E2A", srgbRed: 0.8784, srgbGreen: 0.1804, srgbBlue: 0.1647, alpha: 1.0, p3Red: 0.8784, p3Green: 0.1804, p3Blue: 0.1647)
         )
         public static let glassMediaBg = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FFFFFFA8", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 0.66, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
@@ -451,8 +451,8 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#0068C0", srgbRed: 0.0, srgbGreen: 0.4078, srgbBlue: 0.7529, alpha: 1.0, p3Red: 0.1702, p3Green: 0.4014, p3Blue: 0.7287)
         )
         public static let ink = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#09090B", srgbRed: 0.0353, srgbGreen: 0.0353, srgbBlue: 0.0431, alpha: 1.0, p3Red: 0.0353, p3Green: 0.0353, p3Blue: 0.0425),
-            dark: ToneColorValue(hex: "#FAFAFA", srgbRed: 0.9804, srgbGreen: 0.9804, srgbBlue: 0.9804, alpha: 1.0, p3Red: 0.9804, p3Green: 0.9804, p3Blue: 0.9804)
+            light: ToneColorValue(hex: "#1A1C1F", srgbRed: 0.102, srgbGreen: 0.1098, srgbBlue: 0.1216, alpha: 1.0, p3Red: 0.102, p3Green: 0.1098, p3Blue: 0.1216),
+            dark: ToneColorValue(hex: "#DFDFDF", srgbRed: 0.8745, srgbGreen: 0.8745, srgbBlue: 0.8745, alpha: 1.0, p3Red: 0.8745, p3Green: 0.8745, p3Blue: 0.8745)
         )
         public static let inkDisabled = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#A1A1AA", srgbRed: 0.6314, srgbGreen: 0.6314, srgbBlue: 0.6667, alpha: 1.0, p3Red: 0.6314, p3Green: 0.6314, p3Blue: 0.6636),
@@ -463,8 +463,8 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#94949B", srgbRed: 0.5804, srgbGreen: 0.5804, srgbBlue: 0.6078, alpha: 1.0, p3Red: 0.5804, p3Green: 0.5804, p3Blue: 0.6055)
         )
         public static let inkMuted = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#505056", srgbRed: 0.3137, srgbGreen: 0.3137, srgbBlue: 0.3373, alpha: 1.0, p3Red: 0.3137, p3Green: 0.3137, p3Blue: 0.3352),
-            dark: ToneColorValue(hex: "#B4B4BA", srgbRed: 0.7059, srgbGreen: 0.7059, srgbBlue: 0.7294, alpha: 1.0, p3Red: 0.7059, p3Green: 0.7059, p3Blue: 0.7273)
+            light: ToneColorValue(hex: "#8E8F90", srgbRed: 0.5569, srgbGreen: 0.5608, srgbBlue: 0.5647, alpha: 1.0, p3Red: 0.5569, p3Green: 0.5608, p3Blue: 0.5647),
+            dark: ToneColorValue(hex: "#8B8B8B", srgbRed: 0.5451, srgbGreen: 0.5451, srgbBlue: 0.5451, alpha: 1.0, p3Red: 0.5451, p3Green: 0.5451, p3Blue: 0.5451)
         )
         public static let inkOnAccent = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
@@ -484,7 +484,7 @@ public enum ToneTokens: Sendable {
         )
         public static let inkOnPrimary = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0),
-            dark: ToneColorValue(hex: "#0A0A0B", srgbRed: 0.0392, srgbGreen: 0.0392, srgbBlue: 0.0431, alpha: 1.0, p3Red: 0.0392, p3Green: 0.0392, p3Blue: 0.0428)
+            dark: ToneColorValue(hex: "#2D2D2D", srgbRed: 0.1765, srgbGreen: 0.1765, srgbBlue: 0.1765, alpha: 1.0, p3Red: 0.1765, p3Green: 0.1765, p3Blue: 0.1765)
         )
         public static let inkOnSecondary = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#09090B", srgbRed: 0.0353, srgbGreen: 0.0353, srgbBlue: 0.0431, alpha: 1.0, p3Red: 0.0353, p3Green: 0.0353, p3Blue: 0.0425),
@@ -495,16 +495,16 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#FFFFFF", srgbRed: 1.0, srgbGreen: 1.0, srgbBlue: 1.0, alpha: 1.0, p3Red: 1.0, p3Green: 1.0, p3Blue: 1.0)
         )
         public static let inkOnWarning = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#09090B", srgbRed: 0.0353, srgbGreen: 0.0353, srgbBlue: 0.0431, alpha: 1.0, p3Red: 0.0353, p3Green: 0.0353, p3Blue: 0.0425),
-            dark: ToneColorValue(hex: "#09090B", srgbRed: 0.0353, srgbGreen: 0.0353, srgbBlue: 0.0431, alpha: 1.0, p3Red: 0.0353, p3Green: 0.0353, p3Blue: 0.0425)
+            light: ToneColorValue(hex: "#000000", srgbRed: 0.0, srgbGreen: 0.0, srgbBlue: 0.0, alpha: 1.0, p3Red: 0.0, p3Green: 0.0, p3Blue: 0.0),
+            dark: ToneColorValue(hex: "#000000", srgbRed: 0.0, srgbGreen: 0.0, srgbBlue: 0.0, alpha: 1.0, p3Red: 0.0, p3Green: 0.0, p3Blue: 0.0)
         )
         public static let inkSecondary = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#323236", srgbRed: 0.1961, srgbGreen: 0.1961, srgbBlue: 0.2118, alpha: 1.0, p3Red: 0.1961, p3Green: 0.1961, p3Blue: 0.2104),
-            dark: ToneColorValue(hex: "#D4D4D8", srgbRed: 0.8314, srgbGreen: 0.8314, srgbBlue: 0.8471, alpha: 1.0, p3Red: 0.8314, p3Green: 0.8314, p3Blue: 0.8457)
+            light: ToneColorValue(hex: "#5F6062", srgbRed: 0.3725, srgbGreen: 0.3765, srgbBlue: 0.3843, alpha: 1.0, p3Red: 0.3725, p3Green: 0.3765, p3Blue: 0.3843),
+            dark: ToneColorValue(hex: "#BCBCBC", srgbRed: 0.7373, srgbGreen: 0.7373, srgbBlue: 0.7373, alpha: 1.0, p3Red: 0.7373, p3Green: 0.7373, p3Blue: 0.7373)
         )
         public static let primary = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#09090B", srgbRed: 0.0353, srgbGreen: 0.0353, srgbBlue: 0.0431, alpha: 1.0, p3Red: 0.0353, p3Green: 0.0353, p3Blue: 0.0425),
-            dark: ToneColorValue(hex: "#FAFAFA", srgbRed: 0.9804, srgbGreen: 0.9804, srgbBlue: 0.9804, alpha: 1.0, p3Red: 0.9804, p3Green: 0.9804, p3Blue: 0.9804)
+            light: ToneColorValue(hex: "#1A1C1F", srgbRed: 0.102, srgbGreen: 0.1098, srgbBlue: 0.1216, alpha: 1.0, p3Red: 0.102, p3Green: 0.1098, p3Blue: 0.1216),
+            dark: ToneColorValue(hex: "#DFDFDF", srgbRed: 0.8745, srgbGreen: 0.8745, srgbBlue: 0.8745, alpha: 1.0, p3Red: 0.8745, p3Green: 0.8745, p3Blue: 0.8745)
         )
         public static let primaryActive = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#000000", srgbRed: 0.0, srgbGreen: 0.0, srgbBlue: 0.0, alpha: 1.0, p3Red: 0.0, p3Green: 0.0, p3Blue: 0.0),
@@ -535,8 +535,8 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#FAFAFA", srgbRed: 0.9804, srgbGreen: 0.9804, srgbBlue: 0.9804, alpha: 1.0, p3Red: 0.9804, p3Green: 0.9804, p3Blue: 0.9804)
         )
         public static let success = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#1A7E64", srgbRed: 0.102, srgbGreen: 0.4941, srgbBlue: 0.3922, alpha: 1.0, p3Red: 0.2362, p3Green: 0.4868, p3Blue: 0.3978),
-            dark: ToneColorValue(hex: "#237F66", srgbRed: 0.1373, srgbGreen: 0.498, srgbBlue: 0.4, alpha: 1.0, p3Red: 0.2516, p3Green: 0.4909, p3Blue: 0.4053)
+            light: ToneColorValue(hex: "#2E7D32", srgbRed: 0.1804, srgbGreen: 0.4902, srgbBlue: 0.1961, alpha: 1.0, p3Red: 0.1804, p3Green: 0.4902, p3Blue: 0.1961),
+            dark: ToneColorValue(hex: "#8FD18B", srgbRed: 0.5608, srgbGreen: 0.8196, srgbBlue: 0.5451, alpha: 1.0, p3Red: 0.5608, p3Green: 0.8196, p3Blue: 0.5451)
         )
         public static let successBorder = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#CDE8DB", srgbRed: 0.8039, srgbGreen: 0.9098, srgbBlue: 0.8588, alpha: 1.0, p3Red: 0.824, p3Green: 0.9065, p3Blue: 0.8618),
@@ -559,16 +559,16 @@ public enum ToneTokens: Sendable {
             dark: ToneColorValue(hex: "#707076", srgbRed: 0.4392, srgbGreen: 0.4392, srgbBlue: 0.4627, alpha: 1.0, p3Red: 0.4392, p3Green: 0.4392, p3Blue: 0.4607)
         )
         public static let warning = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#B87700", srgbRed: 0.7216, srgbGreen: 0.4667, srgbBlue: 0.0, alpha: 1.0, p3Red: 0.685, p3Green: 0.478, p3Blue: 0.1582),
-            dark: ToneColorValue(hex: "#FFC53D", srgbRed: 1.0, srgbGreen: 0.7725, srgbBlue: 0.2392, alpha: 1.0, p3Red: 0.9647, p3Green: 0.7815, p3Blue: 0.3492)
+            light: ToneColorValue(hex: "#F0A030", srgbRed: 0.9412, srgbGreen: 0.6275, srgbBlue: 0.1882, alpha: 1.0, p3Red: 0.9412, p3Green: 0.6275, p3Blue: 0.1882),
+            dark: ToneColorValue(hex: "#F0A030", srgbRed: 0.9412, srgbGreen: 0.6275, srgbBlue: 0.1882, alpha: 1.0, p3Red: 0.9412, p3Green: 0.6275, p3Blue: 0.1882)
         )
         public static let warningBorder = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#EEDFA4", srgbRed: 0.9333, srgbGreen: 0.8745, srgbBlue: 0.6431, alpha: 1.0, p3Red: 0.9232, p3Green: 0.8765, p3Blue: 0.6697),
             dark: ToneColorValue(hex: "#FFC53D52", srgbRed: 1.0, srgbGreen: 0.7725, srgbBlue: 0.2392, alpha: 0.32, p3Red: 0.9647, p3Green: 0.7815, p3Blue: 0.3492)
         )
         public static let warningInk = ToneAdaptiveColor(
-            light: ToneColorValue(hex: "#8A4F00", srgbRed: 0.5412, srgbGreen: 0.3098, srgbBlue: 0.0, alpha: 1.0, p3Red: 0.5095, p3Green: 0.3209, p3Blue: 0.0999),
-            dark: ToneColorValue(hex: "#FFCA16", srgbRed: 1.0, srgbGreen: 0.7922, srgbBlue: 0.0863, alpha: 1.0, p3Red: 0.9673, p3Green: 0.8002, p3Blue: 0.2874)
+            light: ToneColorValue(hex: "#936000", srgbRed: 0.5765, srgbGreen: 0.3765, srgbBlue: 0.0, alpha: 1.0, p3Red: 0.5765, p3Green: 0.3765, p3Blue: 0.0),
+            dark: ToneColorValue(hex: "#ECAF52", srgbRed: 0.9255, srgbGreen: 0.6863, srgbBlue: 0.3216, alpha: 1.0, p3Red: 0.9255, p3Green: 0.6863, p3Blue: 0.3216)
         )
         public static let warningSoft = ToneAdaptiveColor(
             light: ToneColorValue(hex: "#FCF8E3", srgbRed: 0.9882, srgbGreen: 0.9725, srgbBlue: 0.8902, alpha: 1.0, p3Red: 0.9855, p3Green: 0.9731, p3Blue: 0.8983),

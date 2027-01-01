@@ -279,7 +279,7 @@ public final class DynamicToneIRSlotController {
             }
         }
         var comps = URLComponents()
-        comps.path = "/api/v1/ext/routes/\(base.slug)/\(base.subpath)"
+        comps.path = "/api/v1/ext/plugins/\(base.slug)/http"
         comps.queryItems = items
         return comps.string ?? base.normalizedPath
     }

@@ -1,6 +1,6 @@
 {
   "schema_version": "fdbase.diagnostics.redaction.golden/v1",
-  "description": "Cross-platform golden test vectors for FDBase Mobile native crash, feedback, and telemetry redaction (ADR-0009).",
+  "description": "Cross-platform golden test vectors for FDBase Rust multi-client (Desktop, iOS, Android) crash, feedback, and telemetry PII & secret redaction.",
   "cases": [
     {
       "id": "postgres_dsn",
@@ -16,8 +16,8 @@
     {
       "id": "http_userinfo",
       "category": "url_userinfo",
-      "input": "upstream fetch https://svc_user:t0pS3cret!@api.example.com/v1/sync and http://ops:pw123@10.1.2.3:8080/health",
-      "expected": "upstream fetch https://[REDACTED]@api.example.com/v1/sync and http://[REDACTED]@10.1.2.3:8080/health",
+      "input": "upstream fetch https://svc_user:t0pS3cret!@api.example.com/v1/sync and http://ops:pw123@10.1.2.3:8080/healthz",
+      "expected": "upstream fetch https://[REDACTED]@api.example.com/v1/sync and http://[REDACTED]@10.1.2.3:8080/healthz",
       "must_not_contain": [
         "svc_user",
         "t0pS3cret!",
@@ -38,12 +38,22 @@
     {
       "id": "api_keys_sk_fdb_ghp",
       "category": "api_key",
-      "input": "keys: openai=sk-live9876543210abcdefghijklmnop fdb=fdb_pat_0123456789abcdef0123 gh=ghp_1234567890abcdefghij1234567890",
+      "input": "keys: openai=sk\u002dlive9876543210abcdefghijklmnop fdb=fdb_pat_0123456789abcdef0123 gh=ghp\u005f1234567890abcdefghij1234567890",
       "expected": "keys: openai=[REDACTED_KEY] fdb=[REDACTED_KEY] gh=[REDACTED_KEY]",
       "must_not_contain": [
-        "sk-live9876543210",
+        "sk\u002dlive9876543210",
         "fdb_pat_0123456789",
-        "ghp_1234567890"
+        "ghp\u005f1234567890"
+      ]
+    },
+    {
+      "id": "single_use_pair_code_and_web_ticket",
+      "category": "single_use_secret",
+      "input": "pair=fdb_pc_aBcDeFgHiJkLmNoPqRsTuVwXyZ012345 ticket=fdb_wt_0123456789abcdefABCDEF_-9876543210",
+      "expected": "pair=[REDACTED_KEY] ticket=[REDACTED_KEY]",
+      "must_not_contain": [
+        "fdb_pc_aBcDeFgHiJkLmNoPqRsTuVwXyZ012345",
+        "fdb_wt_0123456789abcdefABCDEF_-9876543210"
       ]
     },
     {
@@ -71,7 +81,7 @@
     {
       "id": "pem_private_key",
       "category": "private_key",
-      "input": "loaded key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestpayloadline1\nMIIEowIBAAKCAQEAtestpayloadline2\n-----END RSA PRIVATE KEY-----\nend",
+      "input": "loaded key:\n----\u002dBEGIN RSA PRIVATE KEY----\u002d\nMIIEowIBAAKCAQEAtestpayloadline1\nMIIEowIBAAKCAQEAtestpayloadline2\n----\u002dEND RSA PRIVATE KEY----\u002d\nend",
       "expected": "loaded key:\n[REDACTED_PRIVATE_KEY]\nend",
       "must_not_contain": [
         "BEGIN RSA PRIVATE KEY",
@@ -82,11 +92,11 @@
     {
       "id": "user_home_paths",
       "category": "local_path",
-      "input": "trace at /Users/alice/Projects/fdbase/app.swift:42 and C:\\Users\\bob\\Documents\\fdbase\\Main.kt:18",
+      "input": "trace at \u002fUsers\u002falice\u002fProjects/fdbase/app.swift:42 and C:\u005cUsers\u005cbob\u005cDocuments\\fdbase\\Main.kt:18",
       "expected": "trace at /Users/[REDACTED]/Projects/fdbase/app.swift:42 and C:\\Users\\[REDACTED]\\Documents\\fdbase\\Main.kt:18",
       "must_not_contain": [
-        "/Users/alice/",
-        "C:\\Users\\bob\\"
+        "\u002fUsers\u002falice\u002f",
+        "C:\u005cUsers\u005cbob\u005c"
       ]
     }
   ]

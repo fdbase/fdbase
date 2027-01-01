@@ -561,17 +561,30 @@ public final class OnboardingViewModel {
         }
 
         do {
-            let authResult = try await oidcLauncher.authenticate(
+            let redirectURI = "\(Self.defaultCallbackScheme)://auth/callback"
+            let startResponse = try await apiClient.startOIDCLogin(
                 baseURL: origin,
                 providerSlug: provider.slug,
-                callbackScheme: Self.defaultCallbackScheme
+                request: OIDCStartRequest(redirectURI: redirectURI)
             )
-            let exchangeRequest = DesktopExchangeRequest(
+            guard let authorizationURL = URL(string: startResponse.authorizationURL) else {
+                throw FDBAppError.unexpected(typeName: "InvalidOIDCAuthorizationURL", detail: "malformed_authorization_url")
+            }
+            let authResult = try await oidcLauncher.authenticate(
+                authorizationURL: authorizationURL,
+                expectedState: startResponse.state,
+                callbackScheme: Self.defaultCallbackScheme,
+                redirectURI: redirectURI
+            )
+            let callbackRequest = OIDCCallbackRequest(
                 code: authResult.code,
-                codeVerifier: authResult.codeVerifier,
-                deviceName: deviceName
+                state: authResult.state ?? startResponse.state
             )
-            let response = try await apiClient.exchangeDesktopOIDCCode(baseURL: origin, request: exchangeRequest)
+            let response = try await apiClient.completeOIDCCallback(
+                baseURL: origin,
+                providerSlug: provider.slug,
+                request: callbackRequest
+            )
             let existingPins = (try? await credentialVault.readSPKIPins(for: currentServerID)) ?? []
             try await credentialVault.saveCredentials(
                 ServerCredentials(
