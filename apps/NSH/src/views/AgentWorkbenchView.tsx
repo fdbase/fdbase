@@ -3,9 +3,9 @@
  * - Left: 264px Conversation Roster (`ThreadSidebarPane`)
  * - Center: Calm centered Chat Canvas (`ChatStreamPane`)
  * - Right (closed by default, synced with TitleBar `store.inspectorOpen` + `⌘J` + smooth `LayoutAnimation`):
- *   Top-aligned segmented Inspector (`差异` / `终端` / `工作树`)
+ *   Top-aligned segmented Inspector (`预览` / `差异` / `终端` / `工作树`)
  */
-import { cleanup, effect, type JSX, Text, View } from "nsh";
+import { cleanup, effect, type JSX, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../lib/i18n";
 import {
@@ -16,6 +16,7 @@ import {
 } from "../lib/store";
 import { ToneIcon, ToneSegmented, type ToneSegmentedItem, ToneTooltip } from "../ui";
 import { createAgentWorkbenchStore, type InspectorTab } from "./agent/agentState";
+import { AssetPreviewPane } from "./agent/AssetPreviewPane";
 import { ChatStreamPane } from "./agent/ChatStreamPane";
 import { DiffInspectorPane } from "./agent/DiffInspectorPane";
 import { AGENT_MOTION, animateAgentLayout } from "./agent/motionPresets";
@@ -24,6 +25,7 @@ import { ThreadSidebarPane } from "./agent/ThreadSidebarPane";
 import { WorktreeInspectorPane } from "./agent/WorktreeAndLimitsPane";
 
 const inspectorTabs = (): readonly ToneSegmentedItem<InspectorTab>[] => [
+  { value: "preview", label: "预览", testID: "inspector-tab-preview" },
   { value: "diff", label: t("agent.inspector.diff"), testID: "inspector-tab-diff" },
   { value: "terminal", label: t("agent.inspector.terminal"), testID: "inspector-tab-terminal" },
   { value: "worktrees", label: t("agent.inspector.worktrees"), testID: "inspector-tab-worktrees" },
@@ -70,7 +72,7 @@ export function AgentWorkbenchView(): JSX.Element {
     store.dispose();
   });
 
-  const switchInspectorTab = (tab: "diff" | "terminal" | "worktrees", skipLoad = false) => {
+  const switchInspectorTab = (tab: InspectorTab, skipLoad = false) => {
     animateAgentLayout(160);
     store.inspectorTab.set(tab);
     if (!skipLoad) {
@@ -117,6 +119,9 @@ export function AgentWorkbenchView(): JSX.Element {
             </Button>
           </View>
 
+          <If when={store.inspectorTab() === "preview"}>
+            <AssetPreviewPane store={store} />
+          </If>
           <If when={store.inspectorTab() === "diff"}>
             <DiffInspectorPane store={store} />
           </If>

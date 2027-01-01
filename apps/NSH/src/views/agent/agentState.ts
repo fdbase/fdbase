@@ -32,6 +32,26 @@ import type {
   UsageLimitInfo,
   WorktreeInfo,
 } from "../../lib/types";
+import {
+  buildAttachmentFromFile,
+  buildAttachmentFromPath,
+  buildLocalCompactionSummary,
+  buildSpaceMentionOptions,
+  type ConversationSearchMatch,
+  deriveAutoConversationTitle,
+  encodeCompactionMessage,
+  type FdbAssetKind,
+  type FdbAssetRef,
+  findRegenerateTarget,
+  formatAttachmentsContextPrefix,
+  isDefaultConversationTitle,
+  parseFdbUri,
+  parseSlashCommandInvocation,
+  type RichAttachmentItem,
+  searchConversationsFullText,
+  sliceMessagesForEditResend,
+  type SpaceMentionOption,
+} from "./chatP02Model";
 import { animateAgentLayout } from "./motionPresets";
 import {
   cycleNextEffort,
@@ -57,7 +77,28 @@ export interface PendingPermissionRequest {
 
 export type PermissionDecision = "approve_once" | "allow_workspace" | "deny";
 
-export type InspectorTab = "diff" | "terminal" | "worktrees";
+export type InspectorTab = "preview" | "diff" | "terminal" | "worktrees";
+
+export interface PreviewTableColumn {
+  key: string;
+  title: string;
+}
+
+export interface PreviewTableRow {
+  id: string;
+  cells: Record<string, string>;
+}
+
+export interface PreviewAssetData {
+  uri: string;
+  kind: FdbAssetKind;
+  id: string;
+  title: string;
+  markdown?: string;
+  code?: string;
+  tableColumns?: PreviewTableColumn[];
+  tableRows?: PreviewTableRow[];
+}
 
 export interface DiffFileEntry {
   path: string;
@@ -92,6 +133,15 @@ export interface AgentWorkbenchStore {
   diffPatch: Signal<string>;
   diffLayout: Signal<"split" | "unified">;
   diffStats: Signal<{ added: number; deleted: number }>;
+  diffDecisionStatus: Signal<"idle" | "accepted" | "rejected">;
+  previewAsset: Signal<PreviewAssetData | null>;
+  loadingPreview: Signal<boolean>;
+  previewError: Signal<string | null>;
+  attachments: Signal<RichAttachmentItem[]>;
+  spaceMentions: Signal<SpaceMentionOption[]>;
+  threadSearchOpen: Signal<boolean>;
+  threadSearchQuery: Signal<string>;
+  transcriptsVersion: Signal<number>;
   fallbackProfiles: Signal<FallbackProfile[]>;
   usageLimits: Signal<UsageLimitInfo[]>;
   voiceDictationActive: Signal<boolean>;
@@ -111,12 +161,25 @@ export interface AgentWorkbenchStore {
   diffFiles: Accessor<DiffFileEntry[]>;
   loadAll(): Promise<void>;
   loadThreads(): Promise<void>;
+  loadSpaceMentions(): Promise<void>;
   loadGatewayModels(): Promise<void>;
   selectGatewayModel(model: GatewayModelItem): void;
   selectEngine(engineId: string): void;
   cycleReasoningEffort(): void;
   enqueueMessage(promptText: string): void;
   removeQueuedMessage(id: string): void;
+  addAttachmentPaths(paths: string[]): Promise<void>;
+  addAttachmentFiles(files: { name?: string; size?: number; type?: string }[]): void;
+  removeAttachment(id: string): void;
+  clearAttachments(): void;
+  executeSlashCommand(rawText: string): Promise<boolean>;
+  compactConversation(): void;
+  editAndResendMessage(userMsgId: string, newContent: string): Promise<void>;
+  regenerateAssistantMessage(assistantMsgId: string): Promise<void>;
+  searchConversations(query: string): ConversationSearchMatch[];
+  openAssetPreview(refOrUri: string | FdbAssetRef): Promise<void>;
+  acceptCurrentDiff(): Promise<void>;
+  rejectCurrentDiff(): Promise<void>;
   selectConversation(id: string): Promise<void>;
   createNewThread(title?: string): Promise<ConversationItem | null>;
   renameThread(id: string, title: string): Promise<void>;
@@ -705,6 +768,15 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const diffPatch = signal<string>("");
   const diffLayout = signal<"split" | "unified">("split");
   const diffStats = signal<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
+  const diffDecisionStatus = signal<"idle" | "accepted" | "rejected">("idle");
+  const previewAsset = signal<PreviewAssetData | null>(null);
+  const loadingPreview = signal<boolean>(false);
+  const previewError = signal<string | null>(null);
+  const attachments = signal<RichAttachmentItem[]>([]);
+  const spaceMentions = signal<SpaceMentionOption[]>([]);
+  const threadSearchOpen = signal<boolean>(false);
+  const threadSearchQuery = signal<string>("");
+  const transcriptsVersion = signal<number>(0);
   const fallbackProfiles = signal<FallbackProfile[]>([]);
   const usageLimits = signal<UsageLimitInfo[]>([]);
   const voiceDictationActive = signal<boolean>(false);
@@ -746,6 +818,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const persistLocalMessages = (convId: string, list: ChatMessage[]) => {
     if (!convId) return;
     localTranscripts.set(convId, list);
+    transcriptsVersion.update((v) => v + 1);
     writePersistedTranscript(convId, list);
   };
 
@@ -857,6 +930,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       void sendPrompt(next.text);
     });
   };
+
   const diffFiles = computed<DiffFileEntry[]>(() => {
     const st = gitStatus();
     if (!st || !st.isGitRepo) return [];
@@ -917,7 +991,176 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       localTranscripts.set(id, persistedLocal);
     }
     if (activeConversationId() !== id) return;
-    messages.set(mergeConversationMessages(serverRes.messages, persistedLocal));
+    const merged = mergeConversationMessages(serverRes.messages, persistedLocal);
+    localTranscripts.set(id, merged);
+    transcriptsVersion.update((v) => v + 1);
+    messages.set(merged);
+  };
+
+  const loadSpaceMentions = async () => {
+    const spaceId = activeSpaceId();
+    const [treeRes, tableRes] = await Promise.all([
+      apiClient.listKbTree(spaceId).catch(() => ({ nodes: [] })),
+      apiClient.listTables(spaceId).catch(() => ({ tables: [] })),
+    ]);
+    spaceMentions.set(buildSpaceMentionOptions(treeRes.nodes ?? [], tableRes.tables ?? []));
+  };
+
+  const addAttachmentPaths = async (paths: string[]) => {
+    const cleanPaths = paths.map((p) => p.trim()).filter(Boolean);
+    if (cleanPaths.length === 0) return;
+    const nextItems = cleanPaths.map((p) => buildAttachmentFromPath(p));
+    attachments.update((prev) => [...prev, ...nextItems]);
+    // Opportunistically upload to current Space KB in background; gracefully degrade offline
+    const spaceId = activeSpaceId();
+    for (const item of nextItems) {
+      if (!item.path) continue;
+      void apiClient
+        .uploadKbLocalFile(spaceId, item.path)
+        .then((uploaded) => {
+          if (!uploaded?.id) return;
+          attachments.update((prev) =>
+            prev.map((a) =>
+              a.id === item.id
+                ? {
+                    ...a,
+                    docId: uploaded.id,
+                    uri: `fdb://file/${uploaded.id}`,
+                    sizeBytes: uploaded.size_bytes ?? a.sizeBytes,
+                    mimeType: uploaded.mime_type ?? a.mimeType,
+                  }
+                : a,
+            ),
+          );
+        })
+        .catch(() => undefined);
+    }
+  };
+
+  const addAttachmentFiles = (files: { name?: string; size?: number; type?: string }[]) => {
+    if (files.length === 0) return;
+    const nextItems = files.map((f) => buildAttachmentFromFile(f));
+    attachments.update((prev) => [...prev, ...nextItems]);
+  };
+
+  const removeAttachment = (id: string) => {
+    attachments.update((prev) => prev.filter((a) => a.id !== id));
+  };
+
+  const clearAttachments = () => {
+    attachments.set([]);
+  };
+
+  const openAssetPreview = async (refOrUri: string | FdbAssetRef) => {
+    const ref = typeof refOrUri === "string" ? parseFdbUri(refOrUri) : refOrUri;
+    if (!ref) return;
+    animateAgentLayout(180);
+    batch(() => {
+      inspectorTab.set("preview");
+      inspectorOpen.set(true);
+      loadingPreview.set(true);
+      previewError.set(null);
+      previewAsset.set({
+        uri: ref.uri,
+        kind: ref.kind,
+        id: ref.id,
+        title: ref.label,
+      });
+    });
+    try {
+      if (ref.kind === "page") {
+        const node = await apiClient.getKbNode(ref.id);
+        previewAsset.set({
+          uri: ref.uri,
+          kind: "page",
+          id: ref.id,
+          title: node.title || ref.label,
+          markdown: node.content_markdown ?? "",
+        });
+      } else if (ref.kind === "table" || ref.kind === "record") {
+        const [schema, recRes] = await Promise.all([
+          apiClient.getTable(ref.id),
+          apiClient.listTableRecords(ref.id, { limit: 30 }).catch(() => ({ records: [], total: 0 })),
+        ]);
+        const cols = (schema.fields ?? []).slice(0, 5).map((f) => ({
+          key: f.key,
+          title: f.name || f.key,
+        }));
+        const rawRecords = ref.subId
+          ? (recRes.records ?? []).filter((r) => r.id === ref.subId)
+          : (recRes.records ?? []);
+        const rows = rawRecords.map((r) => {
+          const cells: Record<string, string> = {};
+          for (const c of cols) {
+            const val = r.cells?.[c.key];
+            cells[c.key] = val === undefined || val === null ? "—" : String(val);
+          }
+          return { id: r.id, cells };
+        });
+        previewAsset.set({
+          uri: ref.uri,
+          kind: ref.kind,
+          id: ref.id,
+          title: schema.name || ref.label,
+          tableColumns: cols,
+          tableRows: rows,
+        });
+      } else if (ref.kind === "code") {
+        const root = repoRoot().trim() || ".";
+        const fileRes = await nativeBridge.workspaceReadFile(root, ref.id);
+        previewAsset.set({
+          uri: ref.uri,
+          kind: "code",
+          id: ref.id,
+          title: ref.label,
+          code: fileRes.content,
+        });
+      } else {
+        const [node, text] = await Promise.all([
+          apiClient.getKbNode(ref.id).catch(() => null),
+          apiClient.fetchKbFileText(ref.id).catch(() => ""),
+        ]);
+        previewAsset.set({
+          uri: ref.uri,
+          kind: "file",
+          id: ref.id,
+          title: node?.title || ref.label,
+          code: text || node?.content_markdown || "",
+        });
+      }
+    } catch (err) {
+      previewError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      loadingPreview.set(false);
+    }
+  };
+
+  const acceptCurrentDiff = async () => {
+    if (!diffPatch().trim()) return;
+    diffDecisionStatus.set("accepted");
+    pushToast({
+      title: "已接受当前差异变更",
+      description: selectedDiffPath() ?? undefined,
+      severity: "success",
+    });
+  };
+
+  const rejectCurrentDiff = async () => {
+    if (!diffPatch().trim()) return;
+    const prevPatch = diffPatch();
+    const prevStats = diffStats();
+    batch(() => {
+      diffDecisionStatus.set("rejected");
+      diffPatch.set("");
+      diffStats.set({ added: 0, deleted: 0 });
+    });
+    toastUndo("已拒绝并收起当前差异预览", () => {
+      batch(() => {
+        diffDecisionStatus.set("idle");
+        diffPatch.set(prevPatch);
+        diffStats.set(prevStats);
+      });
+    });
   };
 
   const loadThreads = async () => {
@@ -1015,7 +1258,6 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
         list.map((c) => (c.id === id ? { ...c, ...updated } : c)),
       );
     } catch {
-      // Keep optimistic rename if offline; restore only on explicit server rejection
       if (prev.length === 0) conversations.set(prev);
     }
   };
@@ -1043,6 +1285,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     const timer = setTimeout(() => {
       pendingDeleteTimers.delete(id);
       localTranscripts.delete(id);
+      transcriptsVersion.update((v) => v + 1);
       clearPersistedTranscript(id);
       void apiClient.deleteConversation(id).catch(() => undefined);
     }, 5500);
@@ -1067,15 +1310,71 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     }
   };
 
+  const compactConversation = () => {
+    const convId = activeConversationId();
+    const current = messages();
+    if (current.length === 0) {
+      pushToast({ title: "当前暂无可压缩的历史上下文", severity: "neutral" });
+      return;
+    }
+    const payload = buildLocalCompactionSummary(current);
+    const dividerMsg = encodeCompactionMessage(convId || "local", payload);
+    const tail = current.slice(-2);
+    const nextList = [dividerMsg, ...tail];
+    animateAgentLayout(160);
+    batch(() => {
+      messages.set(nextList);
+      if (payload.tokensSaved && contextUsedTokens() > 0) {
+        contextUsedTokens.update((v) => Math.max(0, v - (payload.tokensSaved ?? 0)));
+      }
+    });
+    if (convId) persistLocalMessages(convId, nextList);
+    pushToast({
+      title: `已压缩 ${payload.compactedCount} 条历史消息`,
+      severity: "success",
+    });
+  };
+
+  const searchConversations = (query: string): ConversationSearchMatch[] => {
+    void transcriptsVersion();
+    const map = new Map<string, readonly ChatMessage[]>(localTranscripts);
+    const activeId = activeConversationId();
+    if (activeId && messages().length > 0) {
+      map.set(activeId, messages());
+    }
+    return searchConversationsFullText(conversations(), query, map);
+  };
+
   const sendPrompt = async (promptText: string) => {
-    const trimmed = promptText.trim();
-    if (!trimmed) return;
+    const rawTrimmed = promptText.trim();
+    const pendingAtts = attachments();
+    if (!rawTrimmed && pendingAtts.length === 0) return;
+
+    if (rawTrimmed.startsWith("/") && pendingAtts.length === 0) {
+      const handled = await executeSlashCommand(rawTrimmed);
+      if (handled) return;
+    }
+
+    const attPrefix = formatAttachmentsContextPrefix(pendingAtts);
+    const trimmed = `${attPrefix}${rawTrimmed}`.trim();
+    if (pendingAtts.length > 0) {
+      attachments.set([]);
+    }
 
     let convId = activeConversationId();
     if (!convId) {
-      const created = await createNewThread(trimmed.slice(0, 28));
+      const autoTitle = deriveAutoConversationTitle(rawTrimmed || trimmed);
+      const created = await createNewThread(autoTitle);
       if (!created) return;
       convId = created.id;
+    } else {
+      const curConv = conversations().find((c) => c.id === convId);
+      if (curConv && isDefaultConversationTitle(curConv.title) && messages().length === 0) {
+        const autoTitle = deriveAutoConversationTitle(rawTrimmed || trimmed);
+        if (autoTitle && autoTitle !== curConv.title) {
+          void renameThread(convId, autoTitle);
+        }
+      }
     }
 
     const mentions = extractMentions(trimmed);
@@ -1291,6 +1590,8 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
         streamAbort.signal,
       );
       streaming.set(false);
+      localTranscripts.set(convId, messages());
+      transcriptsVersion.update((v) => v + 1);
       drainNextQueuedMessage();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1310,6 +1611,64 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
         streaming.set(false);
       });
     }
+  };
+
+  const executeSlashCommand = async (rawText: string): Promise<boolean> => {
+    const parsed = parseSlashCommandInvocation(rawText);
+    if (!parsed) return false;
+    switch (parsed.command) {
+      case "/compact":
+        compactConversation();
+        return true;
+      case "/new":
+        await createNewThread(parsed.args || undefined);
+        return true;
+      case "/clear": {
+        const convId = activeConversationId();
+        messages.set([]);
+        if (convId) {
+          localTranscripts.set(convId, []);
+          transcriptsVersion.update((v) => v + 1);
+          clearPersistedTranscript(convId);
+        }
+        pushToast({ title: "已清空当前消息视图", severity: "neutral" });
+        return true;
+      }
+      case "/search":
+        animateAgentLayout(180);
+        batch(() => {
+          threadSearchOpen.set(true);
+          if (parsed.args) threadSearchQuery.set(parsed.args);
+        });
+        return true;
+      case "/summarize": {
+        const focus = parsed.args ? ` 重点关注：${parsed.args}` : "";
+        await sendPrompt(`请用简洁要点总结当前对话的核心结论、已产出的资产与待办事项。${focus}`);
+        return true;
+      }
+      default:
+        return false;
+    }
+  };
+
+  const editAndResendMessage = async (userMsgId: string, newContent: string) => {
+    const clean = newContent.trim();
+    if (!clean) return;
+    const { kept, found } = sliceMessagesForEditResend(messages(), userMsgId);
+    if (!found) return;
+    const convId = activeConversationId();
+    messages.set(kept);
+    if (convId) persistLocalMessages(convId, kept);
+    await sendPrompt(clean);
+  };
+
+  const regenerateAssistantMessage = async (assistantMsgId: string) => {
+    const target = findRegenerateTarget(messages(), assistantMsgId);
+    if (!target) return;
+    const convId = activeConversationId();
+    messages.set(target.kept);
+    if (convId) persistLocalMessages(convId, target.kept);
+    await sendPrompt(target.prompt);
   };
 
   const steerActiveRun = async (promptText: string) => {
@@ -1555,6 +1914,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     batch(() => {
       diffThreadId.set(targetThread);
       selectedDiffPath.set(targetFile);
+      diffDecisionStatus.set("idle");
       loadingDiff.set(true);
     });
     try {
@@ -1675,6 +2035,9 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       }
       if (applied.diffPatch) {
         diffPatch.set(applied.diffPatch);
+        diffDecisionStatus.set("idle");
+        inspectorTab.set("diff");
+        inspectorOpen.set(true);
       }
       if (applied.finished) {
         streaming.set(false);
@@ -1714,7 +2077,12 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
 
   const loadAll = async () => {
     void dataRefreshTick();
-    await Promise.all([loadThreads(), loadGatewayModels(), loadLimitsAndFallback()]);
+    await Promise.all([
+      loadThreads(),
+      loadSpaceMentions(),
+      loadGatewayModels(),
+      loadLimitsAndFallback(),
+    ]);
     if (repoRoot()) {
       await Promise.all([loadWorktrees(), loadDiff()]);
     }
@@ -1747,6 +2115,15 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     diffPatch,
     diffLayout,
     diffStats,
+    diffDecisionStatus,
+    previewAsset,
+    loadingPreview,
+    previewError,
+    attachments,
+    spaceMentions,
+    threadSearchOpen,
+    threadSearchQuery,
+    transcriptsVersion,
     fallbackProfiles,
     usageLimits,
     voiceDictationActive,
@@ -1766,12 +2143,25 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     diffFiles,
     loadAll,
     loadThreads,
+    loadSpaceMentions,
     loadGatewayModels,
     selectGatewayModel,
     selectEngine,
     cycleReasoningEffort,
     enqueueMessage,
     removeQueuedMessage,
+    addAttachmentPaths,
+    addAttachmentFiles,
+    removeAttachment,
+    clearAttachments,
+    executeSlashCommand,
+    compactConversation,
+    editAndResendMessage,
+    regenerateAssistantMessage,
+    searchConversations,
+    openAssetPreview,
+    acceptCurrentDiff,
+    rejectCurrentDiff,
     selectConversation,
     createNewThread,
     renameThread,

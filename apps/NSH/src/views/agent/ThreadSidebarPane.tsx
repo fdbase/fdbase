@@ -2,6 +2,7 @@
  * ThreadSidebarPane — Codync-aligned 264px left conversation roster:
  * - Single 52px header (Title + circular outline Search toggle & New `+` icon buttons)
  * - Smooth `animateAgentLayout(180)` search reveal with `Esc` dismiss
+ * - Full-text keyword search across conversation titles AND message transcripts (with content snippet)
  * - Inline IME-safe rename + reversible delete-with-Undo
  */
 import { computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
@@ -16,17 +17,14 @@ export interface ThreadSidebarPaneProps {
 }
 
 export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
-  const searchOpen = signal(false);
-  const searchQuery = signal("");
-  const committedQuery = signal("");
+  const searchOpen = props.store.threadSearchOpen;
+  const searchQuery = props.store.threadSearchQuery;
   const renamingId = signal<string | null>(null);
   const renameDraft = signal("");
 
-  const filteredConversations = computed(() => {
-    const q = committedQuery().trim().toLowerCase();
-    const list = props.store.conversations();
-    if (!q) return list;
-    return list.filter((c) => c.title.toLowerCase().includes(q));
+  const filteredMatches = computed(() => {
+    const q = searchOpen() ? searchQuery().trim() : "";
+    return props.store.searchConversations(q);
   });
 
   const closeSearch = () => {
@@ -34,7 +32,6 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
     animateAgentLayout(160);
     searchOpen.set(false);
     searchQuery.set("");
-    committedQuery.set("");
   };
 
   const commitRename = async () => {
@@ -103,34 +100,35 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
         </View>
       </View>
 
-      {/* Collapsible IME-safe search bar */}
+      {/* Collapsible IME-safe full-text search bar */}
       <If when={searchOpen()}>
         <View class="px-3 pb-2">
           <ToneInput
             value={searchQuery()}
-            placeholder={t("agent.threads.searchPlaceholder")}
+            placeholder="搜索标题或对话正文…"
             autoFocus={true}
             accessibilityLabel={t("agent.threads.search")}
             testID="agent-thread-search"
             onChange={(val) => searchQuery.set(val)}
-            onCommittedChange={(val) => committedQuery.set(val)}
+            onCommittedChange={(val) => searchQuery.set(val)}
           />
         </View>
       </If>
 
       <Scroll class="flex-1" contentClass="px-2 pb-3 gap-0.5">
         <If
-          when={filteredConversations().length > 0}
+          when={filteredMatches().length > 0}
           else={
             <ToneEmpty
-              title={committedQuery() ? t("agent.threads.noMatch") : t("agent.threads.empty")}
-              actionLabel={committedQuery() ? undefined : t("agent.threads.new")}
-              onAction={committedQuery() ? undefined : () => void props.store.createNewThread()}
+              title={searchQuery().trim() ? t("agent.threads.noMatch") : t("agent.threads.empty")}
+              actionLabel={searchQuery().trim() ? undefined : t("agent.threads.new")}
+              onAction={searchQuery().trim() ? undefined : () => void props.store.createNewThread()}
             />
           }
         >
-          <Each of={filteredConversations()} key={(item) => item.id}>
-            {(item) => {
+          <Each of={filteredMatches()} key={(m) => m.conversation.id}>
+            {(match) => {
+              const item = () => match().conversation;
               const isActive = () => props.store.activeConversationId() === item().id;
               const isRenaming = () => renamingId() === item().id;
               return (
@@ -159,27 +157,37 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
                       accessibilityLabel={item().title}
                       style={AGENT_MOTION.hover}
                       onPress={() => void props.store.selectConversation(item().id)}
-                      class="flex-1 min-w-0 px-3 py-2 flex-row items-center justify-between gap-2"
+                      class="flex-1 min-w-0 px-3 py-2 flex-col gap-0.5"
                     >
-                      <Text
-                        class={`text-sm truncate flex-1 min-w-0 ${isActive() ? "font-medium text-foreground" : "text-foreground"}`}
-                      >
-                        {item().title}
-                      </Text>
-                      <View class="flex-row items-center gap-1.5 shrink-0">
-                        <If when={Boolean(item().needs_approval)}>
-                          <View class="w-2 h-2 rounded-full bg-warning" />
-                        </If>
-                        <If when={!item().needs_approval && Boolean(item().failed)}>
-                          <View class="w-2 h-2 rounded-full bg-dot-failed" />
-                        </If>
-                        <If when={!item().needs_approval && !item().failed && Boolean(item().unread)}>
-                          <View class="w-2 h-2 rounded-full bg-foreground" />
-                        </If>
-                        <Text class="text-xs text-ink-tertiary tabular-nums">
-                          {item().updated_at.slice(11, 16) || ""}
+                      <View class="w-full flex-row items-center justify-between gap-2">
+                        <Text
+                          class={`text-sm truncate flex-1 min-w-0 ${isActive() ? "font-medium text-foreground" : "text-foreground"}`}
+                        >
+                          {item().title}
                         </Text>
+                        <View class="flex-row items-center gap-1.5 shrink-0">
+                          <If when={Boolean(item().needs_approval)}>
+                            <View class="w-2 h-2 rounded-full bg-warning" />
+                          </If>
+                          <If when={!item().needs_approval && Boolean(item().failed)}>
+                            <View class="w-2 h-2 rounded-full bg-dot-failed" />
+                          </If>
+                          <If when={!item().needs_approval && !item().failed && Boolean(item().unread)}>
+                            <View class="w-2 h-2 rounded-full bg-foreground" />
+                          </If>
+                          <Text class="text-xs text-ink-tertiary tabular-nums">
+                            {item().updated_at.slice(11, 16) || ""}
+                          </Text>
+                        </View>
                       </View>
+                      <If when={match().matchSource === "content" && Boolean(match().snippet)}>
+                        <Text
+                          testID={`thread-search-snippet-${item().id}`}
+                          class="w-full text-[11px] text-ink-tertiary truncate"
+                        >
+                          {match().snippet ?? ""}
+                        </Text>
+                      </If>
                     </Button>
                     <If when={isActive()}>
                       <View class="flex-row items-center gap-0.5 pr-1.5">

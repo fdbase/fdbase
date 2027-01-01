@@ -4,7 +4,7 @@
  * - Pure Markdown segmenter (fenced code blocks + `tool_trace` blocks)
  * - Standalone monospace `CodeBlockCard` with language label + one-click Copy feedback
  * - Restrained single-line collapsible `ToolTraceCollapsible` pill
- * - Minimalist `MessageActionBar` (Copy body + Quote reply)
+ * - Minimalist `MessageActionBar` (Copy body + Quote reply + optional Edit & Resend / Regenerate)
  * - Width-locked `InlineApprovalCard` wired to `/api/v1/approvals/${id}/decide`
  */
 import { Clipboard, type JSX, signal, Text, View } from "nsh";
@@ -385,6 +385,8 @@ export function ToolTraceCollapsible(props: {
 export function MessageActionBar(props: {
   content: string;
   onQuote?: () => void;
+  onEdit?: () => void;
+  onRegenerate?: () => void;
   testIDPrefix?: string;
   align?: "start" | "end";
 }): JSX.Element {
@@ -424,6 +426,28 @@ export function MessageActionBar(props: {
           class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97]"
         >
           <Text class="text-[11px] text-ink-tertiary">引用回复</Text>
+        </Button>
+      </If>
+
+      <If when={Boolean(props.onEdit)}>
+        <Button
+          testID={props.testIDPrefix ? `${props.testIDPrefix}-edit` : undefined}
+          style={AGENT_MOTION.press}
+          onPress={() => props.onEdit?.()}
+          class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97]"
+        >
+          <Text class="text-[11px] text-ink-tertiary">编辑并重发</Text>
+        </Button>
+      </If>
+
+      <If when={Boolean(props.onRegenerate)}>
+        <Button
+          testID={props.testIDPrefix ? `${props.testIDPrefix}-regenerate` : undefined}
+          style={AGENT_MOTION.press}
+          onPress={() => props.onRegenerate?.()}
+          class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97]"
+        >
+          <Text class="text-[11px] text-ink-tertiary">重新生成</Text>
         </Button>
       </If>
     </View>
@@ -527,6 +551,7 @@ export function MessageRichBody(props: {
   streaming?: boolean;
   isUser?: boolean;
   liveToolSteps?: ToolTraceStep[];
+  onLinkPress?: (url: string) => void;
   testIDPrefix?: string;
 }): JSX.Element {
   const segments = () => parseMessageSegments(props.content);
@@ -574,6 +599,12 @@ export function MessageRichBody(props: {
                         markdown={(seg() as { kind: "text"; content: string }).content}
                         selectable={true}
                         codeBlockLanguageLabel={true}
+                        links={props.onLinkPress ? "report" : "open"}
+                        onLinkPress={
+                          props.onLinkPress
+                            ? (ev) => props.onLinkPress?.(ev.url)
+                            : undefined
+                        }
                         streamingCaret={
                           props.streaming && idx() === segments().length - 1 ? (
                             <View class="w-1.5 h-3.5 bg-foreground rounded-sm" />

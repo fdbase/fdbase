@@ -1,7 +1,7 @@
 /**
  * DiffInspectorPane — Native `<DiffView>` wired to real zero-IPC `gitStatus`/`gitDiff`/`worktreeDiff`
  * with real file selector (modified/staged/untracked + CJK filenames), smooth `split`/`unified` switch,
- * `tabular-nums` stats, and inline `选择目录` action when workspace is unset/untrusted.
+ * `tabular-nums` stats, inline `选择目录` action, and Accept / Reject patch actions.
  */
 import { type JSX, Scroll, Text, View } from "nsh";
 import { Button, DiffView } from "nsh/base";
@@ -107,6 +107,40 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
               }}
             </Each>
           </Scroll>
+        </View>
+      </If>
+
+      {/* Accept / Reject Patch Action Bar (placed above DiffView so bottom-right toasts never cover it) */}
+      <If when={Boolean(props.store.diffPatch().trim())}>
+        <View
+          testID="diff-decision-bar"
+          class="px-3 py-2 border-b border-border bg-surface flex-row items-center justify-between gap-2"
+        >
+          <Text testID="diff-decision-status" class="text-xs text-ink-secondary">
+            {props.store.diffDecisionStatus() === "accepted"
+              ? "已标记接受当前变更"
+              : props.store.diffDecisionStatus() === "rejected"
+                ? "已拒绝当前变更"
+                : "审阅当前代码差异"}
+          </Text>
+          <View class="flex-row items-center gap-1.5">
+            <Button
+              testID="diff-reject-btn"
+              style={AGENT_MOTION.press}
+              onPress={() => void props.store.rejectCurrentDiff()}
+              class="h-7 px-2.5 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.97] items-center justify-center"
+            >
+              <Text class="text-xs font-medium text-foreground">拒绝</Text>
+            </Button>
+            <Button
+              testID="diff-accept-btn"
+              style={AGENT_MOTION.press}
+              onPress={() => void props.store.acceptCurrentDiff()}
+              class="h-7 px-2.5 rounded-md bg-primary active:scale-[0.97] items-center justify-center"
+            >
+              <Text class="text-xs font-medium text-primary-foreground">接受变更</Text>
+            </Button>
+          </View>
         </View>
       </If>
 
