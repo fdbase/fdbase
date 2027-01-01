@@ -1888,6 +1888,11 @@ function GeneralUpdatesSection({
         <form
           className="settings-row-stack"
           onSubmit={(e) => void ops.handleVerifyManifest(e)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+              e.preventDefault();
+            }
+          }}
         >
           <div className="settings-badges">
             <ShieldCheck size={14} strokeWidth={1.75} />
@@ -1963,6 +1968,11 @@ function GeneralUpdatesSection({
         <form
           className="settings-row-stack"
           onSubmit={ops.requestApplyUpdate}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+              e.preventDefault();
+            }
+          }}
         >
           <div className="settings-badges">
             <Download size={14} strokeWidth={1.75} />
@@ -2016,14 +2026,14 @@ function GeneralUpdatesSection({
                   }))
                 }
                 options={[
-                  { value: 'binary', label: 'binary（原生二进制）' },
-                  { value: 'docker', label: 'docker（容器镜像）' },
+                  { value: 'binary', label: '原生二进制' },
+                  { value: 'docker', label: '容器镜像' },
                 ]}
               />
             </div>
             <div className="settings-field is-full">
               <label className="settings-label" htmlFor="apply-artifact-url">
-                增量安装包地址 (Artifact URL)
+                增量安装包地址
               </label>
               <input
                 id="apply-artifact-url"
@@ -2129,13 +2139,18 @@ function GeneralUpdatesSection({
 
       {/* P2-2: Encrypted PG17 + Blobs Backup, Verify/Restore & Remote Sync */}
       <h3 className="settings-section-title">
-        PG17 + Blobs 加密备份、恢复校验与远端同步
+        PG17 与对象附件加密备份、恢复校验与远端同步
       </h3>
       <div className="settings-card">
         {/* 1. Create Encrypted Backup */}
         <form
           className="settings-row-stack"
           onSubmit={(e) => void ops.handleCreateBackup(e)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+              e.preventDefault();
+            }
+          }}
         >
           <div className="settings-badges">
             <DatabaseBackup size={14} strokeWidth={1.75} />
@@ -2183,7 +2198,7 @@ function GeneralUpdatesSection({
             </div>
           </div>
           <div className="settings-inline-switch">
-            <span className="settings-row-sub">包含 PG17 数据库转储 (pg_dump)</span>
+            <span className="settings-row-sub">包含 PG17 数据库快照</span>
             <BaseSwitch
               checked={ops.createForm.includePgDump}
               onCheckedChange={(checked) =>
@@ -2192,11 +2207,11 @@ function GeneralUpdatesSection({
                   includePgDump: checked,
                 }))
               }
-              ariaLabel="包含 PG17 数据库转储"
+              ariaLabel="包含 PG17 数据库快照"
             />
           </div>
           <div className="settings-inline-switch">
-            <span className="settings-row-sub">包含对象存储附件与 Blobs</span>
+            <span className="settings-row-sub">包含对象存储附件</span>
             <BaseSwitch
               checked={ops.createForm.includeBlobs}
               onCheckedChange={(checked) =>
@@ -2205,14 +2220,14 @@ function GeneralUpdatesSection({
                   includeBlobs: checked,
                 }))
               }
-              ariaLabel="包含对象存储 Blobs"
+              ariaLabel="包含对象存储附件"
             />
           </div>
           {ops.backupReceipt ? (
             <div className="settings-test-result is-ok" role="status">
               <span>
                 已生成：<code>{ops.backupReceipt.backup_filename}</code>（
-                {ops.backupReceipt.manifest.blob_count} Blobs，SHA-256:{' '}
+                {ops.backupReceipt.manifest.blob_count} 个对象附件，摘要：{' '}
                 <code>{ops.backupReceipt.archive_sha256.slice(0, 16)}…</code>）
               </span>
               <span className="tabular-nums">
@@ -2238,6 +2253,11 @@ function GeneralUpdatesSection({
         <form
           className="settings-row-stack"
           onSubmit={ops.handleSubmitVerifyOrRestore}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+              e.preventDefault();
+            }
+          }}
         >
           <div className="settings-badges">
             <ShieldCheck size={14} strokeWidth={1.75} />
@@ -2278,8 +2298,8 @@ function GeneralUpdatesSection({
                   }))
                 }
                 options={[
-                  { value: 'verify_only', label: 'verify_only（仅校验摘要）' },
-                  { value: 'restore', label: 'restore（解包恢复至目录）' },
+                  { value: 'verify_only', label: '仅校验摘要' },
+                  { value: 'restore', label: '解包恢复至目录' },
                 ]}
               />
             </div>
@@ -2326,8 +2346,8 @@ function GeneralUpdatesSection({
             <div className="settings-test-result is-ok" role="status">
               <span>
                 {ops.restoreReceipt.mode === 'verify_only'
-                  ? `校验通过：PG17=${ops.restoreReceipt.manifest.pg_dump_included ? '含' : '无'}，Blobs=${ops.restoreReceipt.manifest.blob_count}`
-                  : `已恢复 ${ops.restoreReceipt.restore_receipt?.restored_blobs ?? 0} 个 Blob`}
+                  ? `校验通过：数据库快照${ops.restoreReceipt.manifest.pg_dump_included ? '已包含' : '未包含'}，对象附件 ${ops.restoreReceipt.manifest.blob_count} 个`
+                  : `已恢复 ${ops.restoreReceipt.restore_receipt?.restored_blobs ?? 0} 个对象附件`}
               </span>
               <span className="tabular-nums">
                 v{ops.restoreReceipt.manifest.fdbase_version}
@@ -2355,6 +2375,11 @@ function GeneralUpdatesSection({
         <form
           className="settings-row-stack"
           onSubmit={(e) => void ops.handleSyncRemote(e)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+              e.preventDefault();
+            }
+          }}
         >
           <div className="settings-badges">
             <CloudUpload size={14} strokeWidth={1.75} />

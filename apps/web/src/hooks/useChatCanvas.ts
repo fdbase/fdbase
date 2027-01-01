@@ -8,7 +8,13 @@ import {
   type CompositionEvent,
   type KeyboardEvent,
 } from 'react';
-import { humanizeApiError, listSkills, streamChatMessage } from '../api/client';
+import {
+  editMessageAndResend,
+  humanizeApiError,
+  listSkills,
+  regenerateMessage,
+  streamChatMessage,
+} from '../api/client';
 import {
   decideApproval,
   listKbDocuments,
@@ -20,7 +26,9 @@ import {
 import type {
   ApprovalId,
   ApprovalSummary,
+  ChatAttachmentInput,
   ChatStreamEvent,
+  CompactionRecord,
   ConversationSummary,
   DocumentCitation,
   DocumentSummary,
@@ -78,11 +86,14 @@ export type LocalSlashAction = 'new' | 'compact' | 'clear' | 'search';
 export interface SendMessageExtras {
   readonly extraContext?: string;
   readonly extraDocIds?: readonly string[];
+  readonly attachments?: readonly ChatAttachmentInput[];
+  readonly workspaceRefs?: readonly string[];
 }
 
 export interface UseChatCanvasOptions {
   readonly onLocalSlashCommand?: (action: LocalSlashAction) => void;
   readonly onMessageSent?: (text: string) => void;
+  readonly onCompactionRecord?: (record: CompactionRecord) => void;
 }
 
 export interface SlashCommandOption {
@@ -663,11 +674,21 @@ export function useChatCanvas(
       rawText: string,
       clearComposer: boolean,
       extra?: SendMessageExtras,
+      streamMode: {
+        readonly kind: 'send';
+      } | {
+        readonly kind: 'edit';
+        readonly messageId: MessageId;
+      } | {
+        readonly kind: 'regenerate';
+        readonly messageId: MessageId;
+      } = { kind: 'send' },
     ) => {
       if (!conversation) return;
       const trimmed = rawText.trim();
       const extraContext = extra?.extraContext?.trim() ?? '';
-      if (!trimmed && !extraContext) return;
+      const hasAttachments = Boolean(extra?.attachments && extra.attachments.length > 0);
+      if (streamMode.kind !== 'regenerate' && !trimmed && !extraContext && !hasAttachments) return;
 
       const displayPrompt = trimmed || '请分析已附加的文件内容。';
       const targetConvId = conversation.id;
@@ -710,6 +731,15 @@ export function useChatCanvas(
           ...(extra?.extraDocIds ?? []),
         ]),
       );
+      const workspaceRefs = Array.from(
+        new Set([
+          ...currentCitedResources.map((r) => r.uri),
+          ...(extra?.workspaceRefs ?? []),
+        ]),
+      );
+      const attachmentsPayload = extra?.attachments
+        ? [...extra.attachments]
+        : [];
       const optimisticCitations: DocumentCitation[] = uniqueCitedDocs.map(
         (d) => ({
           document_id: d.id,
@@ -762,11 +792,17 @@ export function useChatCanvas(
         setActiveSkill(null);
         setPopover({ kind: 'none' });
       }
-      optionsRef.current?.onMessageSent?.(displayPrompt);
+      if (streamMode.kind === 'send') {
+        optionsRef.current?.onMessageSent?.(displayPrompt);
+      }
       manualStopRef.current = false;
       setStreamPhase({ kind: 'streaming' });
       pinToBottom();
-      setMessages((prev) => [...prev, optimisticUser, optimisticAssistant]);
+      setMessages((prev) =>
+        streamMode.kind === 'regenerate'
+          ? [...prev, optimisticAssistant]
+          : [...prev, optimisticUser, optimisticAssistant],
+      );
 
       const controller = new AbortController();
       activeStreamAbortRef.current = controller;
@@ -1019,6 +1055,18 @@ export function useChatCanvas(
             );
             break;
           }
+          case 'compaction': {
+            optionsRef.current?.onCompactionRecord?.({
+              summary: ev.summary,
+              compacted_count: ev.compacted_count,
+              created_at: ev.created_at,
+              tokens_before: ev.tokens_before,
+              tokens_after: ev.tokens_after,
+              redaction_count: ev.redaction_count,
+              anchor_message_id: ev.anchor_message_id,
+            });
+            break;
+          }
           case 'error': {
             coalescer.flush();
             const targetId = trackedAssistantId;
@@ -1038,22 +1086,63 @@ export function useChatCanvas(
       };
 
       try {
-        await streamChatMessage(
-          targetConvId,
-          {
-            content: sentContent,
-            reply_to_id: currentReply?.messageId ?? null,
-            provider_id: selectedProviderId || null,
-            model_override: selectedModel || null,
-            referenced_doc_ids:
-              referencedDocIds.length > 0 ? referencedDocIds : undefined,
-            reasoning_effort: effortSync.visible
-              ? effortSync.effectiveEffort
-              : undefined,
-          },
-          handleEvent,
-          controller.signal,
-        );
+        if (streamMode.kind === 'edit') {
+          await editMessageAndResend(
+            targetConvId,
+            streamMode.messageId,
+            {
+              content: sentContent,
+              provider_id: selectedProviderId || null,
+              model_override: selectedModel || null,
+              referenced_doc_ids:
+                referencedDocIds.length > 0 ? referencedDocIds : undefined,
+              attachments:
+                attachmentsPayload.length > 0 ? attachmentsPayload : undefined,
+              workspace_refs:
+                workspaceRefs.length > 0 ? workspaceRefs : undefined,
+              reasoning_effort: effortSync.visible
+                ? effortSync.effectiveEffort
+                : undefined,
+            },
+            handleEvent,
+            controller.signal,
+          );
+        } else if (streamMode.kind === 'regenerate') {
+          await regenerateMessage(
+            targetConvId,
+            streamMode.messageId,
+            {
+              provider_id: selectedProviderId || null,
+              model_override: selectedModel || null,
+              reasoning_effort: effortSync.visible
+                ? effortSync.effectiveEffort
+                : undefined,
+            },
+            handleEvent,
+            controller.signal,
+          );
+        } else {
+          await streamChatMessage(
+            targetConvId,
+            {
+              content: sentContent,
+              reply_to_id: currentReply?.messageId ?? null,
+              provider_id: selectedProviderId || null,
+              model_override: selectedModel || null,
+              referenced_doc_ids:
+                referencedDocIds.length > 0 ? referencedDocIds : undefined,
+              attachments:
+                attachmentsPayload.length > 0 ? attachmentsPayload : undefined,
+              workspace_refs:
+                workspaceRefs.length > 0 ? workspaceRefs : undefined,
+              reasoning_effort: effortSync.visible
+                ? effortSync.effectiveEffort
+                : undefined,
+            },
+            handleEvent,
+            controller.signal,
+          );
+        }
         coalescer.flush();
         finishThinkingFor(trackedAssistantId);
         if (conversationIdRef.current === targetConvId) {
@@ -1136,13 +1225,16 @@ export function useChatCanvas(
     async (extra?: SendMessageExtras) => {
       if (!conversation) return;
       const trimmed = draft.trim();
-      const hasExtra = Boolean(extra?.extraContext?.trim());
+      const hasExtra = Boolean(
+        extra?.extraContext?.trim() ||
+          (extra?.attachments && extra.attachments.length > 0),
+      );
       if (!trimmed && !hasExtra) return;
       if (isStreaming) {
         if (trimmed) handleQueueDraft();
         return;
       }
-      await sendMessageText(trimmed, true, extra);
+      await sendMessageText(trimmed, true, extra, { kind: 'send' });
     },
     [conversation, draft, handleQueueDraft, isStreaming, sendMessageText],
   );
@@ -1156,7 +1248,10 @@ export function useChatCanvas(
       if (idx >= 0) {
         setMessages((prev) => prev.slice(0, idx));
       }
-      await sendMessageText(trimmed, false);
+      await sendMessageText(trimmed, false, undefined, {
+        kind: 'edit',
+        messageId,
+      });
     },
     [conversation, isStreaming, messages, sendMessageText],
   );
@@ -1166,17 +1261,11 @@ export function useChatCanvas(
       if (!conversation || isStreaming) return;
       const idx = messages.findIndex((m) => m.id === assistantMessageId);
       if (idx < 0) return;
-      let prevUserIdx = -1;
-      for (let i = idx - 1; i >= 0; i -= 1) {
-        if (messages[i].role === 'user') {
-          prevUserIdx = i;
-          break;
-        }
-      }
-      if (prevUserIdx < 0) return;
-      const promptToReplay = messages[prevUserIdx].content;
-      setMessages((prev) => prev.slice(0, prevUserIdx));
-      await sendMessageText(promptToReplay, false);
+      setMessages((prev) => prev.slice(0, idx));
+      await sendMessageText('', false, undefined, {
+        kind: 'regenerate',
+        messageId: assistantMessageId,
+      });
     },
     [conversation, isStreaming, messages, sendMessageText],
   );

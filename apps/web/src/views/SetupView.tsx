@@ -921,7 +921,13 @@ export function SetupView({
                           </span>
                           <span className="setup-import-hint">{item.hint}</span>
                         </div>
-                        <span className="setup-mono-chip">{item.kind}</span>
+                        <span className="setup-mono-chip">
+                          {item.kind === 'ollama'
+                            ? 'Ollama 本地'
+                            : item.kind === 'anthropic'
+                              ? 'Anthropic'
+                              : 'OpenAI 兼容'}
+                        </span>
                       </label>
 
                       {item.selected ? (
@@ -1109,13 +1115,10 @@ export function SetupView({
                       }
                       disabled={manualBusy}
                       options={[
-                        {
-                          value: 'openai_compatible',
-                          label: 'OpenAI 兼容 (openai_compatible)',
-                        },
-                        { value: 'openai', label: 'OpenAI (openai)' },
-                        { value: 'anthropic', label: 'Anthropic (anthropic)' },
-                        { value: 'ollama', label: 'Ollama 本地 (ollama)' },
+                        { value: 'openai_compatible', label: 'OpenAI 兼容' },
+                        { value: 'openai', label: 'OpenAI' },
+                        { value: 'anthropic', label: 'Anthropic' },
+                        { value: 'ollama', label: 'Ollama 本地' },
                       ]}
                     />
                   </div>
@@ -1292,14 +1295,14 @@ export function SetupView({
                       </div>
                       <div className="setup-template-meta">
                         <span className="setup-mono-chip tabular-nums">
-                          Cron: {tpl.default_trigger.cron_expr}
+                          定时：{tpl.default_trigger.cron_expr}
                         </span>
                         <span className="setup-status-chip">
                           {tpl.permission_matrix.length} 项权限绑定
                         </span>
                         {tpl.default_trigger.require_hitl ? (
                           <span className="setup-status-chip is-ok">
-                            HITL 写入审批
+                            写入需人工审批
                           </span>
                         ) : null}
                       </div>

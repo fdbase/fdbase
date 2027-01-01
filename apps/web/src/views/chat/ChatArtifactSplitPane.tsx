@@ -146,7 +146,7 @@ export function ChatArtifactSplitPane({
 
   const kindLabel =
     artifact.kind === 'diff'
-      ? 'Diff 变更'
+      ? '代码变更'
       : artifact.kind === 'table'
         ? '数据表'
         : artifact.kind === 'code'
@@ -356,7 +356,7 @@ export function ChatArtifactSplitPane({
                 onClick={() => onDecideDiff(artifact.id, 'rejected')}
               >
                 <XCircle size={13} strokeWidth={1.85} />
-                <span>Reject 拒绝</span>
+                <span>拒绝变更</span>
               </button>
               <button
                 type="button"
@@ -364,7 +364,7 @@ export function ChatArtifactSplitPane({
                 onClick={() => onDecideDiff(artifact.id, 'accepted')}
               >
                 <Check size={13} strokeWidth={2} />
-                <span>Accept 接受变更</span>
+                <span>接受变更</span>
               </button>
             </div>
           ) : (
@@ -374,8 +374,8 @@ export function ChatArtifactSplitPane({
             >
               <span>
                 {diffStatus === 'accepted'
-                  ? '已接受此 DiffPatch 变更'
-                  : '已拒绝此 DiffPatch 变更'}
+                  ? '已接受此代码变更'
+                  : '已拒绝此代码变更'}
               </span>
               <button
                 type="button"

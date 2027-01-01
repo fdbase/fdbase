@@ -265,19 +265,12 @@ export function useBotsWorkbench() {
     if (updated) setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
   }, [activeSpaceId, runMutation]);
 
-  const handleUpdateHarnessBinding = useCallback(async (
-    botId: string,
-    binding: LocalHarnessBinding | null,
-  ): Promise<boolean> => {
+  const handleUpdateHarnessBinding = useCallback(async (botId: string, binding: LocalHarnessBinding | null): Promise<boolean> => {
     if (!activeSpaceId) return false;
-    const updated = await runMutation('saving', () =>
-      updateBotHarnessBinding(activeSpaceId, botId, { local_harness_binding: binding }),
-    );
-    if (!updated) return false;
-    setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-    void getBotHarnessStatus(activeSpaceId, botId)
-      .then(setHarnessStatus)
-      .catch(() => {});
+    const status = await runMutation('saving', () => updateBotHarnessBinding(activeSpaceId, botId, { local_harness_binding: binding }));
+    if (!status) return false;
+    setHarnessStatus(status);
+    setBots((prev) => prev.map((b) => (b.id === botId ? { ...b, local_harness_binding: status.local_harness_binding ?? null } : b)));
     return true;
   }, [activeSpaceId, runMutation]);
 
@@ -316,22 +309,10 @@ export function useBotsWorkbench() {
     if (nextKey) markRecentModel(nextKey);
   }, [markRecentModel]);
 
-  const handleQueueMessage = useCallback((rawContent: string) => {
-    setQueuedMessages((prev) => enqueueComposerMessage(prev, rawContent));
-  }, []);
-
-  const handleRemoveQueued = useCallback((id: string) => {
-    setQueuedMessages((prev) => removeQueuedComposerMessage(prev, id));
-  }, []);
-
-  const handleClearQueued = useCallback(() => {
-    setQueuedMessages([]);
-  }, []);
-
-  const handleStopSending = useCallback(() => {
-    manualStopRef.current = true;
-    sendAbortRef.current?.abort();
-  }, []);
+  const handleQueueMessage = useCallback((rawContent: string) => setQueuedMessages((prev) => enqueueComposerMessage(prev, rawContent)), []);
+  const handleRemoveQueued = useCallback((id: string) => setQueuedMessages((prev) => removeQueuedComposerMessage(prev, id)), []);
+  const handleClearQueued = useCallback(() => setQueuedMessages([]), []);
+  const handleStopSending = useCallback(() => { manualStopRef.current = true; sendAbortRef.current?.abort(); }, []);
 
   const handleSendMessage = useCallback(async (rawContent: string): Promise<boolean> => {
     const content = formatQuotedReply(quotedMessage, rawContent);
@@ -351,16 +332,9 @@ export function useBotsWorkbench() {
         if (mentions.length === 0) mentions = [bot.handle];
       }
       if (!targetThreadId) return false;
-      const appended = await postBotThreadMessage(
-        activeSpaceId,
-        targetThreadId,
-        {
-          content,
-          mentions,
-          reasoning_effort: effortSync.visible ? effortSync.effectiveEffort : undefined,
-        },
-        controller.signal,
-      );
+      const appended = await postBotThreadMessage(activeSpaceId, targetThreadId, {
+        content, mentions, reasoning_effort: effortSync.visible ? effortSync.effectiveEffort : undefined,
+      }, controller.signal);
       setMessages((prev) => appendUniqueMessages(prev, appended));
       setQuotedMessage(null);
       bumpThreadPreview(targetThreadId, appended[appended.length - 1]);
