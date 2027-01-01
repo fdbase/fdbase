@@ -26,12 +26,22 @@ export interface MarkdownTextProps {
     action: DeclarativeCardAction,
     spec: DeclarativeCardSpec,
   ) => void;
+  onOpenFdbUri?: (uri: string, label?: string) => void;
+  onPreviewDiff?: (payload: {
+    path: string;
+    diff: string;
+    language?: string;
+  }) => void;
 }
 
 const INLINE_TOKEN_RE =
   /(`[^`\n]+`)|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*\*([^*\n]+)\*\*\*)|(\*\*([^*\n]+)\*\*)|(__([^_\n]+)__)|(\*([^*\n]+)\*)|(_([^_\n]+)_)|(~~([^~\n]+)~~)/g;
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  onOpenFdbUri?: (uri: string, label?: string) => void,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -55,7 +65,20 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     } else if (match[2]) {
       const label = match[3] ?? '';
       const href = match[4] ?? '';
-      if (isWebLink(href)) {
+      if (href.trim().startsWith('fdb://') && onOpenFdbUri) {
+        const cleanUri = href.trim();
+        nodes.push(
+          <button
+            key={key}
+            type="button"
+            className="md-fdb-link"
+            title={cleanUri}
+            onClick={() => onOpenFdbUri(cleanUri, label)}
+          >
+            {label}
+          </button>,
+        );
+      } else if (isWebLink(href)) {
         const safeHref = sanitizeHref(href);
         const isMailto = /^mailto:/i.test(safeHref);
         nodes.push(
@@ -176,7 +199,16 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   );
 }
 
-function renderBlock(block: MarkdownBlock, key: string): ReactNode {
+function renderBlock(
+  block: MarkdownBlock,
+  key: string,
+  onOpenFdbUri?: (uri: string, label?: string) => void,
+  onPreviewDiff?: (payload: {
+    path: string;
+    diff: string;
+    language?: string;
+  }) => void,
+): ReactNode {
   switch (block.type) {
     case 'code': {
       const normalizedLang = block.language.trim().toLowerCase();
@@ -189,6 +221,16 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
             path={inferredPath}
             language={normalizedLang}
             diff={block.code}
+            onOpenPreview={
+              onPreviewDiff
+                ? () =>
+                    onPreviewDiff({
+                      path: inferredPath,
+                      diff: block.code,
+                      language: normalizedLang,
+                    })
+                : undefined
+            }
           />
         );
       }
@@ -207,7 +249,7 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
                       key={`${key}-th-${colIdx}`}
                       className={align !== 'left' ? `is-align-${align}` : undefined}
                     >
-                      {renderInline(header, `${key}-th-${colIdx}`)}
+                      {renderInline(header, `${key}-th-${colIdx}`, onOpenFdbUri)}
                     </th>
                   );
                 })}
@@ -223,7 +265,7 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
                         key={`${key}-td-${rowIdx}-${colIdx}`}
                         className={align !== 'left' ? `is-align-${align}` : undefined}
                       >
-                        {renderInline(cell, `${key}-td-${rowIdx}-${colIdx}`)}
+                        {renderInline(cell, `${key}-td-${rowIdx}-${colIdx}`, onOpenFdbUri)}
                       </td>
                     );
                   })}
@@ -234,7 +276,7 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
         </div>
       );
     case 'heading': {
-      const inner = renderInline(block.text, key);
+      const inner = renderInline(block.text, key, onOpenFdbUri);
       if (block.level === 1) return <h1 key={key} className="md-h1">{inner}</h1>;
       if (block.level === 2) return <h2 key={key} className="md-h2">{inner}</h2>;
       if (block.level === 3) return <h3 key={key} className="md-h3">{inner}</h3>;
@@ -245,7 +287,7 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
         <blockquote key={key} className="md-blockquote">
           {block.lines.map((line, lineIdx) => (
             <p key={`${key}-q-${lineIdx}`} className="md-paragraph">
-              {renderInline(line, `${key}-q-${lineIdx}`)}
+              {renderInline(line, `${key}-q-${lineIdx}`, onOpenFdbUri)}
             </p>
           ))}
         </blockquote>
@@ -255,7 +297,7 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
         <ul key={key} className="md-list md-ul">
           {block.items.map((item, itemIdx) => (
             <li key={`${key}-u-${itemIdx}`}>
-              {renderInline(item, `${key}-u-${itemIdx}`)}
+              {renderInline(item, `${key}-u-${itemIdx}`, onOpenFdbUri)}
             </li>
           ))}
         </ul>
@@ -265,7 +307,7 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
         <ol key={key} className="md-list md-ol">
           {block.items.map((item, itemIdx) => (
             <li key={`${key}-o-${itemIdx}`}>
-              {renderInline(item, `${key}-o-${itemIdx}`)}
+              {renderInline(item, `${key}-o-${itemIdx}`, onOpenFdbUri)}
             </li>
           ))}
         </ol>
@@ -276,7 +318,7 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
           {block.lines.map((line, lineIdx) => (
             <Fragment key={`${key}-l-${lineIdx}`}>
               {lineIdx > 0 ? <br /> : null}
-              {renderInline(line, `${key}-l-${lineIdx}`)}
+              {renderInline(line, `${key}-l-${lineIdx}`, onOpenFdbUri)}
             </Fragment>
           ))}
         </p>
@@ -289,6 +331,8 @@ export function MarkdownText({
   className,
   isStreaming = false,
   onArtifactAction,
+  onOpenFdbUri,
+  onPreviewDiff,
 }: MarkdownTextProps) {
   const segments = parseChatArtifacts(content);
 
@@ -312,7 +356,7 @@ export function MarkdownText({
 
         const blocks = parseMarkdownBlocks(segment.content, isStreaming);
         return blocks.map((block, index) =>
-          renderBlock(block, `s-${segIdx}-b-${index}`),
+          renderBlock(block, `s-${segIdx}-b-${index}`, onOpenFdbUri, onPreviewDiff),
         );
       })}
     </div>

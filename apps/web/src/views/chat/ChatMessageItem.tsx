@@ -1,0 +1,365 @@
+import { useState, type KeyboardEvent } from 'react';
+import {
+  Check,
+  CornerUpLeft,
+  FileText,
+  MessageSquareQuote,
+  Pencil,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import type {
+  ApprovalId,
+  ApprovalSummary,
+  ConversationSummary,
+  DocumentCitation,
+  MessageId,
+  MessageView,
+} from '../../api/types';
+import { CodyncAvatar } from '../../components/codync-avatar';
+import {
+  extractCitations,
+  extractPersistedThinking,
+  extractPersistedToolSteps,
+  type LiveToolTraceStep,
+  type MessageThinkingState,
+  type QuoteTarget,
+} from '../../hooks/useChatCanvas';
+import type {
+  DeclarativeCardAction,
+  DeclarativeCardSpec,
+} from '../../plugins/types';
+import { InlineApprovalCard } from './InlineApprovalCard';
+import { MarkdownText } from './MarkdownText';
+import { ReasoningBlock } from './ReasoningBlock';
+import type { ToolTraceStep } from './ThinkingRow';
+import { ToolGroupBlock } from './ToolGroupBlock';
+import {
+  formatMessageTime,
+  formatTimeDivider,
+  type SplitPaneArtifact,
+} from './types';
+
+export interface ChatMessageItemProps {
+  readonly message: MessageView;
+  readonly conversation: ConversationSummary;
+  readonly showTimeDivider: boolean;
+  readonly quotedMsg?: MessageView;
+  readonly linkedApproval?: ApprovalSummary;
+  readonly liveToolSteps?: readonly LiveToolTraceStep[];
+  readonly liveThinking?: MessageThinkingState;
+  readonly decidingId: ApprovalId | null;
+  readonly decideError: string | null;
+  readonly isAnyStreaming: boolean;
+  readonly canRegenerate: boolean;
+  readonly onQuote: (target: QuoteTarget) => void;
+  readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
+  readonly onRegenerate: (assistantMessageId: MessageId) => void;
+  readonly onDecideApproval: (id: ApprovalId, decision: 'approve' | 'reject') => void;
+  readonly onJumpToApprovals?: (approvalId?: ApprovalId) => void;
+  readonly onArtifactAction: (
+    action: DeclarativeCardAction,
+    spec: DeclarativeCardSpec,
+  ) => void;
+  readonly onOpenFdbUri: (uri: string, label?: string) => void;
+  readonly onOpenCitation: (citation: DocumentCitation) => void;
+  readonly onOpenSplitPane: (artifact: SplitPaneArtifact) => void;
+}
+
+export function ChatMessageItem({
+  message: msg,
+  conversation,
+  showTimeDivider,
+  quotedMsg,
+  linkedApproval,
+  liveToolSteps,
+  liveThinking,
+  decidingId,
+  decideError,
+  isAnyStreaming,
+  canRegenerate,
+  onQuote,
+  onEditAndResend,
+  onRegenerate,
+  onDecideApproval,
+  onJumpToApprovals,
+  onArtifactAction,
+  onOpenFdbUri,
+  onOpenCitation,
+  onOpenSplitPane,
+}: ChatMessageItemProps) {
+  const [editDraft, setEditDraft] = useState<string | null>(null);
+
+  const isUser = msg.role === 'user';
+  const msgCitations = extractCitations(msg.metadata_json);
+  const persistedSteps = extractPersistedToolSteps(msg.metadata_json);
+  const persistedThinking = extractPersistedThinking(msg.metadata_json);
+  const thinkingContent = liveThinking?.content || persistedThinking?.content || '';
+  const thinkingIsStreaming = Boolean(liveThinking?.isStreaming);
+  const thinkingElapsedMs = liveThinking?.elapsedMs ?? persistedThinking?.elapsedMs;
+
+  const msgToolSteps: ToolTraceStep[] =
+    persistedSteps.length > 0
+      ? persistedSteps.map((step, idx) => ({
+          ...step,
+          id: step.id ?? `${msg.id}-tool-${idx}`,
+          arguments:
+            step.arguments !== undefined
+              ? step.arguments
+              : liveToolSteps?.[idx]?.arguments,
+          duration_ms:
+            step.duration_ms !== undefined
+              ? step.duration_ms
+              : liveToolSteps?.[idx]?.duration_ms,
+        }))
+      : [...(liveToolSteps ?? [])];
+
+  const senderName =
+    msg.author_name || (isUser ? '我' : conversation.agent_name || '助手');
+
+  const commitEdit = () => {
+    if (editDraft === null) return;
+    const trimmed = editDraft.trim();
+    if (!trimmed) return;
+    setEditDraft(null);
+    onEditAndResend(msg.id, trimmed);
+  };
+
+  const handleEditKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setEditDraft(null);
+      return;
+    }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
+      e.preventDefault();
+      commitEdit();
+    }
+  };
+
+  return (
+    <div className="chat-turn-group">
+      {showTimeDivider ? (
+        <div className="chat-time-divider tabular-nums">
+          {formatTimeDivider(msg.created_at)}
+        </div>
+      ) : null}
+
+      <article className={`chat-row ${isUser ? 'is-user' : 'is-agent'}`}>
+        {isUser ? (
+          <div className="chat-meta is-user-meta">
+            {msg.content.trim().length > 0 && editDraft === null ? (
+              <>
+                <button
+                  type="button"
+                  className="chat-quote-btn"
+                  disabled={isAnyStreaming}
+                  onClick={() => setEditDraft(msg.content)}
+                >
+                  <Pencil size={11} strokeWidth={1.75} />
+                  <span>编辑并重发</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-quote-btn"
+                  onClick={() =>
+                    onQuote({
+                      messageId: msg.id,
+                      author: senderName,
+                      excerpt: msg.content.replace(/\s+/g, ' ').slice(0, 90),
+                    })
+                  }
+                >
+                  <CornerUpLeft size={12} strokeWidth={1.75} />
+                  <span>引用</span>
+                </button>
+              </>
+            ) : null}
+            <span className="chat-meta-time tabular-nums">
+              {formatMessageTime(msg.created_at)}
+            </span>
+          </div>
+        ) : (
+          <div className="chat-meta is-agent-meta">
+            <CodyncAvatar
+              seed={senderName || conversation.id}
+              size="sm"
+              variant="bot"
+            />
+            <span className="chat-meta-author">{senderName}</span>
+            <span className="chat-meta-time tabular-nums">
+              {formatMessageTime(msg.created_at)}
+            </span>
+            {msg.status === 'cancelled' ? (
+              <span className="chat-meta-tag">已停止</span>
+            ) : null}
+            {msg.status === 'failed' ? (
+              <span className="chat-meta-tag is-failed">失败</span>
+            ) : null}
+            {msg.content.trim().length > 0 ? (
+              <button
+                type="button"
+                className="chat-quote-btn"
+                onClick={() =>
+                  onQuote({
+                    messageId: msg.id,
+                    author: senderName,
+                    excerpt: msg.content.replace(/\s+/g, ' ').slice(0, 90),
+                  })
+                }
+              >
+                <CornerUpLeft size={12} strokeWidth={1.75} />
+                <span>引用</span>
+              </button>
+            ) : null}
+            {canRegenerate && msg.status !== 'streaming' ? (
+              <button
+                type="button"
+                className="chat-quote-btn"
+                disabled={isAnyStreaming}
+                onClick={() => onRegenerate(msg.id)}
+              >
+                <RotateCcw size={11} strokeWidth={1.75} />
+                <span>重新生成</span>
+              </button>
+            ) : null}
+          </div>
+        )}
+
+        <div className={`chat-bubble ${isUser ? 'is-user' : 'is-agent'}`}>
+          {quotedMsg ? (
+            <div className="chat-quote-block">
+              <MessageSquareQuote
+                size={12}
+                strokeWidth={1.75}
+                className="chat-quote-icon"
+                aria-hidden="true"
+              />
+              <span className="chat-quote-excerpt truncate">
+                “{quotedMsg.content.replace(/\s+/g, ' ').slice(0, 100)}”
+              </span>
+            </div>
+          ) : msg.reply_to_id ? (
+            <div className="chat-quote-block">
+              <MessageSquareQuote
+                size={12}
+                strokeWidth={1.75}
+                className="chat-quote-icon"
+                aria-hidden="true"
+              />
+              <span className="chat-quote-excerpt truncate">引用消息</span>
+            </div>
+          ) : null}
+
+          {!isUser && (thinkingContent || thinkingIsStreaming) ? (
+            <ReasoningBlock
+              content={thinkingContent}
+              isStreaming={thinkingIsStreaming}
+              elapsedMs={thinkingElapsedMs}
+            />
+          ) : null}
+
+          {!isUser && msgToolSteps.length > 0 ? (
+            <ToolGroupBlock
+              steps={msgToolSteps}
+              isStreaming={msg.status === 'streaming'}
+            />
+          ) : null}
+
+          {isUser && editDraft !== null ? (
+            <div className="chat-edit-box">
+              <textarea
+                className="chat-edit-textarea"
+                rows={3}
+                value={editDraft}
+                aria-label="编辑消息并重发"
+                onChange={(e) => setEditDraft(e.target.value)}
+                onKeyDown={handleEditKeyDown}
+                autoFocus
+              />
+              <div className="chat-edit-actions">
+                <button
+                  type="button"
+                  className="chat-approval-btn-reject"
+                  onClick={() => setEditDraft(null)}
+                >
+                  <X size={12} strokeWidth={1.75} />
+                  <span>取消</span>
+                </button>
+                <button
+                  type="button"
+                  className="chat-approval-btn-approve"
+                  disabled={!editDraft.trim()}
+                  onClick={commitEdit}
+                >
+                  <Check size={12} strokeWidth={2} />
+                  <span>保存并重发</span>
+                </button>
+              </div>
+            </div>
+          ) : msg.content ? (
+            isUser ? (
+              <p className="chat-text">{msg.content}</p>
+            ) : (
+              <MarkdownText
+                content={msg.content}
+                isStreaming={msg.status === 'streaming'}
+                onArtifactAction={onArtifactAction}
+                onOpenFdbUri={onOpenFdbUri}
+                onPreviewDiff={(payload) =>
+                  onOpenSplitPane({
+                    kind: 'diff',
+                    id: `${msg.id}-${payload.path}`,
+                    path: payload.path,
+                    diff: payload.diff,
+                    language: payload.language,
+                  })
+                }
+              />
+            )
+          ) : msg.status === 'streaming' &&
+            msgToolSteps.length === 0 &&
+            !thinkingContent &&
+            !thinkingIsStreaming ? (
+            <span className="chat-streaming-indicator" aria-label="正在生成">
+              <span className="chat-streaming-dot" />
+              <span className="chat-streaming-dot" />
+              <span className="chat-streaming-dot" />
+            </span>
+          ) : null}
+
+          {linkedApproval ? (
+            <InlineApprovalCard
+              approval={linkedApproval}
+              busy={decidingId === linkedApproval.id}
+              error={decideError}
+              onDecide={onDecideApproval}
+              onJumpToApprovals={onJumpToApprovals}
+            />
+          ) : null}
+        </div>
+
+        {msgCitations.length > 0 ? (
+          <div
+            className={`chat-citation-row ${isUser ? 'is-user' : 'is-agent'}`}
+            aria-label="引用的知识库文档"
+          >
+            {msgCitations.map((citation) => (
+              <button
+                key={citation.document_id}
+                type="button"
+                className="chat-citation-pill"
+                title={citation.excerpt || citation.title}
+                onClick={() => onOpenCitation(citation)}
+              >
+                <FileText size={11} strokeWidth={1.75} aria-hidden="true" />
+                <span>{citation.title}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </article>
+    </div>
+  );
+}

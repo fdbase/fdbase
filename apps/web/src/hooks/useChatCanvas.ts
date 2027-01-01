@@ -13,6 +13,7 @@ import {
   decideApproval,
   listKbDocuments,
   listMessages,
+  listTables,
   listTools,
   stopConversationStream,
 } from '../api/endpoints';
@@ -28,12 +29,14 @@ import type {
   ProviderId,
   ReasoningEffort,
   SkillSummary,
+  TableSummary,
   TokenUsage,
   ToolDescriptor,
   ToolRiskLevel,
 } from '../api/types';
 import { useAppState } from '../state/app-store';
 import type { ToolTraceStep } from '../views/chat/ThinkingRow';
+import type { MentionResourceItem } from '../views/chat/types';
 import {
   decodeModelKey,
   encodeModelKey,
@@ -70,6 +73,18 @@ export interface MessageThinkingState {
   readonly elapsedMs: number;
 }
 
+export type LocalSlashAction = 'new' | 'compact' | 'clear' | 'search';
+
+export interface SendMessageExtras {
+  readonly extraContext?: string;
+  readonly extraDocIds?: readonly string[];
+}
+
+export interface UseChatCanvasOptions {
+  readonly onLocalSlashCommand?: (action: LocalSlashAction) => void;
+  readonly onMessageSent?: (text: string) => void;
+}
+
 export interface SlashCommandOption {
   id: string;
   display: string;
@@ -78,6 +93,7 @@ export interface SlashCommandOption {
   badge: string;
   riskLevel: ToolRiskLevel;
   isBuiltin?: boolean;
+  localAction?: LocalSlashAction;
   skill?: SkillSummary;
 }
 
@@ -266,7 +282,10 @@ function detectMentionTrigger(text: string, caret: number): MentionTrigger | nul
    useChatCanvas Hook
    ========================================================================== */
 
-export function useChatCanvas(conversation: ConversationSummary | null) {
+export function useChatCanvas(
+  conversation: ConversationSummary | null,
+  options?: UseChatCanvasOptions,
+) {
   const {
     user,
     approvals,
@@ -274,6 +293,9 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     refreshConversations,
     clearConversationPendingApproval,
   } = useAppState();
+
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
 
   const [messages, setMessages] = useState<MessageView[]>([]);
   const [historyPhase, setHistoryPhase] = useState<ChatHistoryPhase>({
@@ -297,9 +319,11 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
   const [lastUsage, setLastUsage] = useState<TokenUsage | null>(null);
   const [queuedMessages, setQueuedMessages] = useState<readonly QueuedComposerMessage[]>([]);
 
-  // Knowledge base @ citations, Space SKILL.md capsules & Agent tools catalog
+  // Knowledge base @ citations (Page / Table / File), Space SKILL.md capsules & Agent tools
   const [spaceDocs, setSpaceDocs] = useState<DocumentSummary[]>([]);
+  const [spaceTables, setSpaceTables] = useState<TableSummary[]>([]);
   const [citedDocs, setCitedDocs] = useState<DocumentSummary[]>([]);
+  const [citedResources, setCitedResources] = useState<MentionResourceItem[]>([]);
   const [spaceSkills, setSpaceSkills] = useState<SkillSummary[]>([]);
   const [activeSkill, setActiveSkill] = useState<SkillSummary | null>(null);
   const [availableTools, setAvailableTools] = useState<ToolDescriptor[]>([]);
@@ -360,10 +384,11 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     conversation?.model_override,
   ]);
 
-  // Load KB documents & enabled Space skills for the current conversation's Space.
+  // Load KB documents, Space tables & enabled Space skills for the current conversation's Space.
   useEffect(() => {
     if (!conversation?.space_id) {
       setSpaceDocs([]);
+      setSpaceTables([]);
       setSpaceSkills([]);
       return;
     }
@@ -377,6 +402,17 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
       .catch(() => {
         if (!controller.signal.aborted) {
           setSpaceDocs([]);
+        }
+      });
+    listTables(conversation.space_id, controller.signal)
+      .then((tables) => {
+        if (!controller.signal.aborted) {
+          setSpaceTables(tables);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setSpaceTables([]);
         }
       });
     listSkills(conversation.space_id, controller.signal)
@@ -457,6 +493,7 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     setStreamPhase({ kind: 'idle' });
     setReplyTo(null);
     setCitedDocs([]);
+    setCitedResources([]);
     setActiveSkill(null);
     setPopover({ kind: 'none' });
     setStreamedToolTraces({});
@@ -622,23 +659,58 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
   const isStreaming = streamPhase.kind === 'streaming';
 
   const sendMessageText = useCallback(
-    async (rawText: string, clearComposer: boolean) => {
+    async (
+      rawText: string,
+      clearComposer: boolean,
+      extra?: SendMessageExtras,
+    ) => {
       if (!conversation) return;
       const trimmed = rawText.trim();
-      if (!trimmed) return;
+      const extraContext = extra?.extraContext?.trim() ?? '';
+      if (!trimmed && !extraContext) return;
 
+      const displayPrompt = trimmed || '请分析已附加的文件内容。';
       const targetConvId = conversation.id;
       const nowIso = new Date().toISOString();
       const optimisticUserId = `local-user-${Date.now()}`;
       const optimisticAssistantId = `local-assistant-${Date.now()}`;
       const currentReply = clearComposer ? replyTo : null;
-      const currentCitedDocs = clearComposer ? citedDocs : [];
+      const currentCitedResources = clearComposer ? citedResources : [];
+      const currentCitedDocs = clearComposer
+        ? [
+            ...citedDocs,
+            ...currentCitedResources
+              .map((r) => r.doc)
+              .filter((d): d is DocumentSummary => Boolean(d)),
+          ]
+        : [];
+      const uniqueCitedDocs = Array.from(
+        new Map(currentCitedDocs.map((d) => [d.id, d])).values(),
+      );
+      const citedTables = currentCitedResources.filter(
+        (r) => r.kind === 'table',
+      );
+      const tableContextBlock =
+        citedTables.length > 0
+          ? `[引用数据表]\n${citedTables.map((t) => `- ${t.title} (${t.uri})`).join('\n')}`
+          : '';
       const currentSkill = clearComposer ? activeSkill : null;
-      const sentContent = currentSkill
-        ? `[Active Skill: /${currentSkill.slug} - ${currentSkill.name}]\n${currentSkill.content_md}\n\n${trimmed}`
-        : trimmed;
-      const referencedDocIds = currentCitedDocs.map((d) => d.id);
-      const optimisticCitations: DocumentCitation[] = currentCitedDocs.map(
+      const promptParts = [
+        currentSkill
+          ? `[Active Skill: /${currentSkill.slug} - ${currentSkill.name}]\n${currentSkill.content_md}`
+          : '',
+        tableContextBlock,
+        extraContext,
+        displayPrompt,
+      ].filter(Boolean);
+      const sentContent = promptParts.join('\n\n');
+      const referencedDocIds = Array.from(
+        new Set([
+          ...uniqueCitedDocs.map((d) => d.id),
+          ...(extra?.extraDocIds ?? []),
+        ]),
+      );
+      const optimisticCitations: DocumentCitation[] = uniqueCitedDocs.map(
         (d) => ({
           document_id: d.id,
           title: d.title,
@@ -655,7 +727,7 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
         role: 'user',
         author_user_id: user?.id ?? null,
         author_name: user?.display_name ?? '我',
-        content: trimmed,
+        content: displayPrompt,
         reply_to_id: currentReply?.messageId ?? null,
         approval_id: null,
         status: 'completed',
@@ -686,9 +758,11 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
         setDraft('');
         setReplyTo(null);
         setCitedDocs([]);
+        setCitedResources([]);
         setActiveSkill(null);
         setPopover({ kind: 'none' });
       }
+      optionsRef.current?.onMessageSent?.(displayPrompt);
       manualStopRef.current = false;
       setStreamPhase({ kind: 'streaming' });
       pinToBottom();
@@ -1027,6 +1101,7 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     [
       activeSkill,
       citedDocs,
+      citedResources,
       conversation,
       effortSync.effectiveEffort,
       effortSync.visible,
@@ -1057,16 +1132,74 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     setQueuedMessages([]);
   }, []);
 
-  const handleSend = useCallback(async () => {
-    if (!conversation) return;
-    const trimmed = draft.trim();
-    if (!trimmed) return;
-    if (isStreaming) {
-      handleQueueDraft();
-      return;
+  const handleSend = useCallback(
+    async (extra?: SendMessageExtras) => {
+      if (!conversation) return;
+      const trimmed = draft.trim();
+      const hasExtra = Boolean(extra?.extraContext?.trim());
+      if (!trimmed && !hasExtra) return;
+      if (isStreaming) {
+        if (trimmed) handleQueueDraft();
+        return;
+      }
+      await sendMessageText(trimmed, true, extra);
+    },
+    [conversation, draft, handleQueueDraft, isStreaming, sendMessageText],
+  );
+
+  const editAndResendMessage = useCallback(
+    async (messageId: MessageId, nextContent: string) => {
+      if (!conversation || isStreaming) return;
+      const trimmed = nextContent.trim();
+      if (!trimmed) return;
+      const idx = messages.findIndex((m) => m.id === messageId);
+      if (idx >= 0) {
+        setMessages((prev) => prev.slice(0, idx));
+      }
+      await sendMessageText(trimmed, false);
+    },
+    [conversation, isStreaming, messages, sendMessageText],
+  );
+
+  const regenerateAssistantMessage = useCallback(
+    async (assistantMessageId: MessageId) => {
+      if (!conversation || isStreaming) return;
+      const idx = messages.findIndex((m) => m.id === assistantMessageId);
+      if (idx < 0) return;
+      let prevUserIdx = -1;
+      for (let i = idx - 1; i >= 0; i -= 1) {
+        if (messages[i].role === 'user') {
+          prevUserIdx = i;
+          break;
+        }
+      }
+      if (prevUserIdx < 0) return;
+      const promptToReplay = messages[prevUserIdx].content;
+      setMessages((prev) => prev.slice(0, prevUserIdx));
+      await sendMessageText(promptToReplay, false);
+    },
+    [conversation, isStreaming, messages, sendMessageText],
+  );
+
+  const clearLocalView = useCallback(() => {
+    if (activeStreamAbortRef.current) {
+      activeStreamAbortRef.current.abort();
+      activeStreamAbortRef.current = null;
     }
-    await sendMessageText(trimmed, true);
-  }, [conversation, draft, handleQueueDraft, isStreaming, sendMessageText]);
+    setStreamPhase({ kind: 'idle' });
+    setMessages([]);
+    setDraft('');
+    setReplyTo(null);
+    setCitedDocs([]);
+    setCitedResources([]);
+    setActiveSkill(null);
+    setPopover({ kind: 'none' });
+    setStreamedToolTraces({});
+    setStreamedThinking({});
+    setStreamedApprovals({});
+    setQueuedMessages([]);
+    setLastUsage(null);
+  }, []);
 
   // Auto-drain next queued message when active stream completes cleanly.
   useEffect(() => {
@@ -1079,7 +1212,57 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
   }, [queuedMessages, sendMessageText, streamPhase.kind]);
 
   const slashOptions = useMemo<SlashCommandOption[]>(() => {
-    const items: SlashCommandOption[] = [];
+    const items: SlashCommandOption[] = [
+      {
+        id: 'builtin-summarize',
+        display: '/summarize',
+        insertText: '请帮我总结当前对话的核心结论、关键决策与后续待办事项。',
+        description: '提炼当前对话摘要、决策与行动清单',
+        badge: '命令',
+        riskLevel: 'read_only',
+        isBuiltin: true,
+      },
+      {
+        id: 'builtin-compact',
+        display: '/compact',
+        insertText: '',
+        description: '压缩长对话上下文，生成可展开回看的摘要分割线',
+        badge: '上下文',
+        riskLevel: 'read_only',
+        isBuiltin: true,
+        localAction: 'compact',
+      },
+      {
+        id: 'builtin-new',
+        display: '/new',
+        insertText: '',
+        description: '在当前空间新建一段空白对话',
+        badge: '会话',
+        riskLevel: 'read_only',
+        isBuiltin: true,
+        localAction: 'new',
+      },
+      {
+        id: 'builtin-clear',
+        display: '/clear',
+        insertText: '',
+        description: '清空当前视图消息与草稿上下文',
+        badge: '会话',
+        riskLevel: 'read_only',
+        isBuiltin: true,
+        localAction: 'clear',
+      },
+      {
+        id: 'builtin-search',
+        display: '/search',
+        insertText: '',
+        description: '打开会话侧边栏并按关键词全文检索历史对话',
+        badge: '检索',
+        riskLevel: 'read_only',
+        isBuiltin: true,
+        localAction: 'search',
+      },
+    ];
     for (const skill of spaceSkills) {
       items.push({
         id: `skill-${skill.id}`,
@@ -1142,6 +1325,49 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
 
   const mentionQuery = popover.kind === 'kb_mentions' ? popover.query : '';
 
+  const spaceResources = useMemo<MentionResourceItem[]>(() => {
+    const items: MentionResourceItem[] = [];
+    const fileExtRe = /\.(pdf|docx?|xlsx?|pptx?|csv|png|jpe?g|webp|zip|tsx?|jsx?|go|py|json|ya?ml)$/i;
+    for (const doc of spaceDocs) {
+      const isFile = fileExtRe.test(doc.title.trim());
+      items.push({
+        id: doc.id,
+        kind: isFile ? 'file' : 'page',
+        title: doc.title,
+        subtitle: doc.excerpt || (isFile ? '空间文件' : '知识库页面'),
+        spaceId: doc.space_id,
+        uri: `fdb://${doc.space_id}/kb/doc/${doc.id}`,
+        doc,
+      });
+    }
+    for (const table of spaceTables) {
+      items.push({
+        id: table.id,
+        kind: 'table',
+        title: table.name,
+        subtitle: table.description || '多维数据表',
+        spaceId: table.space_id,
+        uri: `fdb://${table.space_id}/table/${table.id}`,
+        table,
+      });
+    }
+    return items;
+  }, [spaceDocs, spaceTables]);
+
+  const filteredMentionResources = useMemo(() => {
+    const citedSet = new Set(citedResources.map((r) => `${r.kind}:${r.id}`));
+    const q = mentionQuery.trim().toLowerCase();
+    return spaceResources.filter((item) => {
+      if (citedSet.has(`${item.kind}:${item.id}`)) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.subtitle.toLowerCase().includes(q) ||
+        item.kind.includes(q)
+      );
+    });
+  }, [citedResources, mentionQuery, spaceResources]);
+
   const filteredMentionDocs = useMemo(() => {
     const citedSet = new Set(citedDocs.map((d) => d.id));
     const q = mentionQuery.trim().toLowerCase();
@@ -1156,9 +1382,9 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
   }, [citedDocs, mentionQuery, spaceDocs]);
 
   const clampedMentionIdx =
-    filteredMentionDocs.length === 0 || popover.kind !== 'kb_mentions'
+    filteredMentionResources.length === 0 || popover.kind !== 'kb_mentions'
       ? 0
-      : Math.min(popover.activeIdx, filteredMentionDocs.length - 1);
+      : Math.min(popover.activeIdx, filteredMentionResources.length - 1);
 
   const handleSelectSkill = useCallback(
     (skill: SkillSummary, clearSlash: boolean) => {
@@ -1176,6 +1402,13 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     (opt: SlashCommandOption) => {
       if (opt.skill) {
         handleSelectSkill(opt.skill, true);
+        return;
+      }
+      if (opt.localAction) {
+        setDraft('');
+        setPopover({ kind: 'none' });
+        optionsRef.current?.onLocalSlashCommand?.(opt.localAction);
+        requestAnimationFrame(() => textareaRef.current?.focus());
         return;
       }
       setDraft(opt.insertText);
@@ -1196,11 +1429,19 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     [handleSelectSkill],
   );
 
-  const handleSelectMentionDoc = useCallback(
-    (doc: DocumentSummary) => {
-      setCitedDocs((prev) =>
-        prev.some((existing) => existing.id === doc.id) ? prev : [...prev, doc],
+  const handleSelectMentionResource = useCallback(
+    (item: MentionResourceItem) => {
+      setCitedResources((prev) =>
+        prev.some((existing) => existing.kind === item.kind && existing.id === item.id)
+          ? prev
+          : [...prev, item],
       );
+      if (item.doc) {
+        const doc = item.doc;
+        setCitedDocs((prev) =>
+          prev.some((existing) => existing.id === doc.id) ? prev : [...prev, doc],
+        );
+      }
       const trigger = popover.kind === 'kb_mentions' ? popover.trigger : null;
       if (trigger) {
         const nextDraft =
@@ -1220,6 +1461,21 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
       setPopover({ kind: 'none' });
     },
     [draft, popover],
+  );
+
+  const handleSelectMentionDoc = useCallback(
+    (doc: DocumentSummary) => {
+      handleSelectMentionResource({
+        id: doc.id,
+        kind: 'page',
+        title: doc.title,
+        subtitle: doc.excerpt || '知识库页面',
+        spaceId: doc.space_id,
+        uri: `fdb://${doc.space_id}/kb/doc/${doc.id}`,
+        doc,
+      });
+    },
+    [handleSelectMentionResource],
   );
 
   const syncPopoverFromText = useCallback((value: string, caret: number) => {
@@ -1332,13 +1588,13 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
       if (mentionOpen) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          if (filteredMentionDocs.length > 0) {
+          if (filteredMentionResources.length > 0) {
             setPopover((prev) =>
               prev.kind === 'kb_mentions'
                 ? {
                     ...prev,
                     activeIdx:
-                      (prev.activeIdx + 1) % filteredMentionDocs.length,
+                      (prev.activeIdx + 1) % filteredMentionResources.length,
                   }
                 : prev,
             );
@@ -1347,14 +1603,14 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
-          if (filteredMentionDocs.length > 0) {
+          if (filteredMentionResources.length > 0) {
             setPopover((prev) =>
               prev.kind === 'kb_mentions'
                 ? {
                     ...prev,
                     activeIdx:
-                      (prev.activeIdx - 1 + filteredMentionDocs.length) %
-                      filteredMentionDocs.length,
+                      (prev.activeIdx - 1 + filteredMentionResources.length) %
+                      filteredMentionResources.length,
                   }
                 : prev,
             );
@@ -1362,10 +1618,10 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
           return;
         }
         if (e.key === 'Enter' && !e.shiftKey) {
-          const target = filteredMentionDocs[clampedMentionIdx];
+          const target = filteredMentionResources[clampedMentionIdx];
           if (target) {
             e.preventDefault();
-            handleSelectMentionDoc(target);
+            handleSelectMentionResource(target);
             return;
           }
         }
@@ -1433,9 +1689,9 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
       clampedSkillIdx,
       clampedSlashIdx,
       draft,
-      filteredMentionDocs,
+      filteredMentionResources,
       filteredSlashOptions,
-      handleSelectMentionDoc,
+      handleSelectMentionResource,
       handleSelectSkill,
       handleSelectSlashOption,
       handleSend,
@@ -1482,6 +1738,12 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
 
   const removeCitedDoc = useCallback((docId: string) => {
     setCitedDocs((prev) => prev.filter((item) => item.id !== docId));
+    setCitedResources((prev) => prev.filter((item) => item.id !== docId));
+  }, []);
+
+  const removeCitedResource = useCallback((resourceId: string) => {
+    setCitedResources((prev) => prev.filter((item) => item.id !== resourceId));
+    setCitedDocs((prev) => prev.filter((item) => item.id !== resourceId));
   }, []);
 
   const clearStreamError = useCallback(() => {
@@ -1542,8 +1804,11 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     streamError: streamPhase.kind === 'error' ? streamPhase.message : null,
     clearStreamError,
     spaceDocs,
+    spaceResources,
     citedDocs,
+    citedResources,
     removeCitedDoc,
+    removeCitedResource,
     spaceSkills,
     activeSkill,
     setActiveSkill,
@@ -1554,6 +1819,7 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     clampedSlashIdx,
     clampedSkillIdx,
     filteredMentionDocs,
+    filteredMentionResources,
     clampedMentionIdx,
     closePopover,
     setPopoverActiveIdx,
@@ -1563,6 +1829,7 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     handleSelectSkill,
     handleSelectSlashOption,
     handleSelectMentionDoc,
+    handleSelectMentionResource,
     handleComposerChange,
     handleComposerCompositionStart,
     handleComposerCompositionEnd,
@@ -1577,6 +1844,9 @@ export function useChatCanvas(conversation: ConversationSummary | null) {
     handleDecideInline,
     handleStopStream,
     handleSend,
+    editAndResendMessage,
+    regenerateAssistantMessage,
+    clearLocalView,
     queuedMessages,
     handleQueueDraft,
     handleRemoveQueued,
