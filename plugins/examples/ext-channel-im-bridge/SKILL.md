@@ -20,7 +20,7 @@ v1:{callback_token}:{decision}:{timestamp}:{nonce}:{actor_external_id}
 ```
 
 - `callback_token` is validated to be non-empty and `<= 32` bytes.
-- Signatures are verified in constant time and forwarded to FDBase over Wire v2 `channel.card_action` (or `POST /api/v1/channels/imcard/callback`).
+- Signatures are verified in constant time and forwarded to FDBase over Wire v2 `channel.card_action` (or `POST /api/v1/channels/cards/callback`).
 
 ## Environment Configuration
 

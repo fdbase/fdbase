@@ -424,8 +424,9 @@ pub fn restore_encrypted_backup(req: &RestoreBackupRequest) -> EdgeResult<Restor
     })
 }
 
-/// Pushes an encrypted `.fdbbackup` archive to a self-hosted `fdbased` instance over an
-/// authenticated channel (`POST {server_url}/api/v1/system/backups/sync`).
+/// Triggers a controlled remote backup sync on the target FDBase server via
+/// `POST {server_url}/api/v1/local/backups/sync-remote` using the exact server JSON contract
+/// (`SyncBackupToRemoteRequest` -> `RemoteSyncReceipt`).
 /// Non-loopback targets MUST use HTTPS.
 pub async fn push_backup_to_remote(
     archive_path: &Path,
@@ -443,6 +444,16 @@ pub async fn push_backup_to_remote(
         ));
     }
 
+    let backup_filename = archive_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+        .ok_or_else(|| {
+            EdgeError::InvalidConfig("backup archive path has an invalid filename".to_string())
+        })?
+        .to_string();
+
     let archive_bytes = tokio::fs::read(archive_path).await?;
     let (header, _) = parse_archive_header(&archive_bytes)?;
     let archive_sha256 = sha256_hex(&archive_bytes);
@@ -450,16 +461,21 @@ pub async fn push_backup_to_remote(
 
     let client =
         build_same_origin_http_client(trimmed_server, pinned_spki, Duration::from_secs(120))?;
-    let endpoint = format!("{trimmed_server}/api/v1/system/backups/sync");
+    let endpoint = format!("{trimmed_server}/api/v1/local/backups/sync-remote");
+    let payload = serde_json::json!({
+        "backup_filename": backup_filename,
+        "remote_url": trimmed_server,
+        "remote_bearer_token": bearer_token.map(str::trim).unwrap_or(""),
+    });
 
     let resp = attach_server_auth_and_origin(
         client
             .post(&endpoint)
             .header(reqwest::header::ACCEPT, "application/json")
-            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header("X-FDBase-Backup-Id", &header.backup_id)
             .header("X-FDBase-Backup-Sha256", &archive_sha256)
-            .body(archive_bytes),
+            .json(&payload),
         trimmed_server,
         bearer_token,
         None,
@@ -488,10 +504,25 @@ pub async fn push_backup_to_remote(
 
     let parsed: serde_json::Value =
         serde_json::from_slice(&resp_bytes).unwrap_or(serde_json::Value::Null);
+    let remote_status = parsed
+        .get("status_code")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u16::try_from(n).ok())
+        .unwrap_or(status.as_u16());
+    let synced_bytes = parsed
+        .get("archive_size_bytes")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(bytes_uploaded);
+    let synced_sha256 = parsed
+        .get("archive_sha256")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string)
+        .unwrap_or(archive_sha256);
     let remote_ref = parsed
         .get("backupRef")
         .or_else(|| parsed.get("backup_ref"))
         .or_else(|| parsed.get("id"))
+        .or_else(|| parsed.get("synced_at"))
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
 
@@ -499,9 +530,9 @@ pub async fn push_backup_to_remote(
         synced: true,
         server_url: trimmed_server.to_string(),
         backup_id: header.backup_id,
-        archive_sha256,
-        bytes_uploaded,
-        remote_status: status.as_u16(),
+        archive_sha256: synced_sha256,
+        bytes_uploaded: synced_bytes,
+        remote_status,
         remote_ref,
     })
 }
@@ -907,14 +938,18 @@ mod tests {
             blob2
         );
 
-        // 5. Remote controlled sync to mock self-hosted fdbased server
-        let seen = Arc::new(Mutex::new(None::<(String, String, usize)>));
+        // 5. Remote controlled sync to mock self-hosted fdbased server (`/api/v1/local/backups/sync-remote`)
+        let seen = Arc::new(Mutex::new(None::<(String, String, serde_json::Value)>));
         let seen_srv = seen.clone();
+        let expected_sha_srv = summary.archive_sha256.clone();
+        let expected_len_srv = raw_archive.len() as u64;
         let mock_app = axum::Router::new().route(
-            "/api/v1/system/backups/sync",
+            "/api/v1/local/backups/sync-remote",
             axum::routing::post(
-                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                move |headers: axum::http::HeaderMap,
+                      axum::Json(body): axum::Json<serde_json::Value>| {
                     let slot = seen_srv.clone();
+                    let sha_resp = expected_sha_srv.clone();
                     async move {
                         let bkid = headers
                             .get("x-fdbase-backup-id")
@@ -926,9 +961,18 @@ mod tests {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("")
                             .to_string();
-                        *slot.lock().await = Some((bkid, sha, body.len()));
+                        let remote_url = body
+                            .get("remote_url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        *slot.lock().await = Some((bkid, sha, body));
                         axum::Json(serde_json::json!({
-                            "backupRef": "remote-bk-999"
+                            "remote_url": remote_url,
+                            "status_code": 200,
+                            "archive_size_bytes": expected_len_srv,
+                            "archive_sha256": sha_resp,
+                            "synced_at": "2027-01-01T00:00:00Z"
                         }))
                     }
                 },
@@ -953,12 +997,19 @@ mod tests {
         assert!(synced.synced);
         assert_eq!(synced.backup_id, summary.backup_id);
         assert_eq!(synced.archive_sha256, summary.archive_sha256);
-        assert_eq!(synced.remote_ref.as_deref(), Some("remote-bk-999"));
+        assert_eq!(synced.bytes_uploaded, raw_archive.len() as u64);
+        assert_eq!(synced.remote_status, 200);
+        assert_eq!(synced.remote_ref.as_deref(), Some("2027-01-01T00:00:00Z"));
 
-        let (rx_id, rx_sha, rx_len) = seen.lock().await.clone().expect("received upload");
+        let (rx_id, rx_sha, rx_body) = seen.lock().await.clone().expect("received upload");
         assert_eq!(rx_id, summary.backup_id);
         assert_eq!(rx_sha, summary.archive_sha256);
-        assert_eq!(rx_len, raw_archive.len());
+        assert_eq!(rx_body["backup_filename"], "fdbase-portable.fdbbackup");
+        assert_eq!(rx_body["remote_bearer_token"], "pat_remote_sync");
+        assert_eq!(
+            rx_body["remote_url"],
+            format!("{}://127.0.0.1:{port}", "http")
+        );
 
         // Non-loopback plain HTTP MUST be blocked
         assert!(

@@ -65,9 +65,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$APP_PATH" ]]; then
-  echo "error: --app <path/to/FDBase.app> is required" >&2
-  usage >&2
-  exit 2
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    APP_PATH="build/release/FDBase.app"
+  else
+    echo "error: --app <path/to/FDBase.app> is required" >&2
+    usage >&2
+    exit 2
+  fi
 fi
 
 IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
@@ -169,8 +173,13 @@ if [[ "$SKIP_NOTARIZE" -eq 0 ]]; then
     run_cmd xcrun stapler staple "$DMG_PATH"
     run_cmd xcrun stapler validate "$DMG_PATH"
   else
-    NOTARY_ZIP="$(mktemp -t fdbase-notary).zip"
-    trap 'rm -f "$NOTARY_ZIP"' EXIT
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      NOTARY_ZIP="/tmp/fdbase-notary.dry-run.zip"
+    else
+      NOTARY_TMP_DIR="$(mktemp -d -t fdbase-notary)"
+      NOTARY_ZIP="$NOTARY_TMP_DIR/FDBase-notary.zip"
+      trap 'rm -rf "$NOTARY_TMP_DIR"' EXIT
+    fi
     run_cmd ditto -c -k --keepParent "$APP_PATH" "$NOTARY_ZIP"
     notarize_artifact "$NOTARY_ZIP"
     run_cmd xcrun stapler staple "$APP_PATH"

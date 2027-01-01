@@ -263,7 +263,7 @@ impl DesktopUpdaterManager {
                 && let Ok(Value::Array(releases)) = serde_json::from_slice::<Value>(&rel_bytes)
                 && let Some(first) = releases.first()
             {
-                let (u, s) = extract_release_artifact(first);
+                let (u, s) = extract_release_artifact(first, &server_url);
                 artifact_url = u;
                 expected_sha256 = s;
             }
@@ -554,19 +554,50 @@ fn validate_artifact_download_url(raw: &str) -> Result<(), (&'static str, String
     }
 }
 
-fn extract_release_artifact(release: &Value) -> (Option<String>, Option<String>) {
+fn resolve_artifact_url(raw: &str, server_url: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('/') {
+        format!("{}{trimmed}", server_url.trim_end_matches('/'))
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn matches_host_platform(artifact: &Value) -> bool {
+    let Some(os) = artifact.get("os").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let Some(arch) = artifact.get("arch").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    let os_ok = match std::env::consts::OS {
+        "macos" => os.eq_ignore_ascii_case("darwin") || os.eq_ignore_ascii_case("macos"),
+        other => os.eq_ignore_ascii_case(other),
+    };
+    let arch_ok = match std::env::consts::ARCH {
+        "aarch64" => arch.eq_ignore_ascii_case("arm64") || arch.eq_ignore_ascii_case("aarch64"),
+        "x86_64" => arch.eq_ignore_ascii_case("amd64") || arch.eq_ignore_ascii_case("x86_64"),
+        other => arch.eq_ignore_ascii_case(other),
+    };
+    os_ok && arch_ok
+}
+
+fn extract_release_artifact(release: &Value, server_url: &str) -> (Option<String>, Option<String>) {
     let artifacts = release
         .get("artifacts")
         .or_else(|| release.get("manifest").and_then(|m| m.get("artifacts")))
         .and_then(|v| v.as_array());
     if let Some(arr) = artifacts
-        && let Some(first) = arr.first()
+        && let Some(chosen) = arr
+            .iter()
+            .find(|a| matches_host_platform(a))
+            .or_else(|| arr.first())
     {
-        let url = first
+        let url = chosen
             .get("url")
             .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        let sha = first
+            .map(|u| resolve_artifact_url(u, server_url));
+        let sha = chosen
             .get("sha256")
             .and_then(|v| v.as_str())
             .map(ToString::to_string);
@@ -577,7 +608,7 @@ fn extract_release_artifact(release: &Value) -> (Option<String>, Option<String>)
             .get("artifact_url")
             .or_else(|| release.get("artifactUrl"))
             .and_then(|v| v.as_str())
-            .map(ToString::to_string),
+            .map(|u| resolve_artifact_url(u, server_url)),
         release
             .get("sha256")
             .or_else(|| release.get("expectedSha256"))
