@@ -11,7 +11,7 @@ SMOKE_URL ?= http://127.0.0.1:8080
         lint-repo lint-arch test-tools test-plugins test-desktop test-ios \
         test-android test-site eval hooks seed-worktree \
         build-web build-rust build-all build-desktop install-desktop docker-build docker-up docker-down \
-        smoke soak openapi clean
+        smoke soak openapi api-client api-client-check clean
 
 help:
 	@echo "FDBase — Unified Monorepo Developer & Release Targets"
@@ -51,6 +51,8 @@ help:
 	@echo "  make smoke         Run deployment smoke test against $(SMOKE_URL)"
 	@echo "  make soak          Run 15-minute mixed SSE + API endurance soak test"
 	@echo "  make openapi       Export OpenAPI 3.1 contract to docs/openapi.json"
+	@echo "  make api-client    Generate @fdbase/api-client TypeScript contracts from docs/openapi.json"
+	@echo "  make api-client-check Verify @fdbase/api-client generated files match docs/openapi.json"
 	@echo "  make clean         Remove server/target and apps/web/dist artifacts"
 
 dev-db:
@@ -175,6 +177,12 @@ soak:
 
 openapi:
 	cd server && cargo run -p fdbase-cli -- openapi --out ../docs/openapi.json
+
+api-client:
+	node tools/generate-api-client.mjs
+
+api-client-check:
+	node tools/generate-api-client.mjs --check
 
 clean:
 	(cd server && cargo clean) && rm -rf apps/web/dist
