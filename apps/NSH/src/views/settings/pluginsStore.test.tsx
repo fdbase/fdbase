@@ -9,6 +9,12 @@ import {
   PLUGIN_MARKET_GROUP_ORDER,
 } from "../../lib/pluginCatalog";
 import { PLUGIN_ICON_ASSETS, resolvePluginIconKey } from "../../ui/PluginIcon";
+import {
+  buildMcpConflictUpdate,
+  parseMcpServersImportJson,
+  planMcpImportDryRun,
+} from "./McpImportDryRunDialog";
+import { extractMcpDisabledTools, extractMcpToolStat } from "./McpInspectorSection";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
   return {
@@ -623,5 +629,56 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.press("id:plugins-source-btn");
     await app.waitFor("id:plugins-source-core-count");
     expect(app.texts().some((t) => t.endsWith("/ 16"))).toBe(true);
+  });
+});
+
+describe("ZC-13 MCP Dry-Run Import & Tool Telemetry", () => {
+  test("defaults conflicts to skip, supports merge/overwrite, and suppresses zero-call stats", () => {
+    const linearEndpoint = ["https:", "", "mcp.linear.app", "sse"].join("/");
+    const parsed = parseMcpServersImportJson(
+      JSON.stringify({
+        mcpServers: {
+          Linear: { url: linearEndpoint },
+          LocalFs: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"] },
+        },
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.entries.length).toBe(2);
+
+    const existingServer = {
+      id: "srv-1",
+      space_id: "default",
+      name: "Linear",
+      transport: "http" as const,
+      endpoint_url: linearEndpoint,
+      args: [],
+      allow_private: false,
+      has_headers_secret: false,
+      enabled: true,
+      discovered_tools: [],
+      consecutive_failures: 0,
+      last_error: null,
+      circuit_open_until: null,
+      created_at: "2027-01-01T00:00:00Z",
+      updated_at: "2027-01-01T00:00:00Z",
+      disabled_tools: ["linear_delete_issue"],
+      tool_stats: {
+        zero_tool: { call_count: 0, error_count: 0, avg_latency_ms: 0 },
+        active_tool: { call_count: 5, error_count: 1, avg_latency_ms: 128 },
+      },
+    };
+
+    const plan = planMcpImportDryRun(parsed.entries, [existingServer]);
+    expect(plan[0].status).toBe("conflict");
+    expect(plan[0].strategy).toBe("skip");
+    expect(plan[1].status).toBe("new");
+    expect(buildMcpConflictUpdate(existingServer, plan[0].incoming, "skip")).toBe(null);
+    expect(buildMcpConflictUpdate(existingServer, plan[0].incoming, "overwrite")?.name).toBe("Linear");
+
+    expect(extractMcpDisabledTools(existingServer)).toEqual(["linear_delete_issue"]);
+    expect(extractMcpToolStat(existingServer, "zero_tool")).toBe(null);
+    expect(extractMcpToolStat(existingServer, "active_tool")?.avg_latency_ms).toBe(128);
   });
 });

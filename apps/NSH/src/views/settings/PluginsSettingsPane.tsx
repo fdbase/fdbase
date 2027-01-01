@@ -28,6 +28,7 @@ import {
   pickPresetText,
 } from "../../lib/pluginPresets";
 import {
+  activeServerId,
   activeSpaceId,
   activeThemePreset,
   applyStoreTheme,
@@ -46,11 +47,14 @@ import type {
 } from "../../lib/types";
 import { MOTION, ToneButton, ToneEmpty, ToneIcon, ToneInput } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
+import { InstanceScopeHeader } from "./InstanceScopeHeader";
+import { McpImportDryRunDialog } from "./McpImportDryRunDialog";
 import { McpServerSheet } from "./McpServerSheet";
 import { PluginDetailView } from "./PluginDetailView";
 import { PluginStoreCard } from "./PluginStoreCard";
 import { SkillEditorSheet } from "./SkillEditorSheet";
 import { StarterBundlesStrip } from "./StarterBundlesStrip";
+import { st } from "./settingsI18n";
 
 interface CardPairRow {
   key: string;
@@ -84,7 +88,11 @@ function pairItemsIntoRows(list: StorePluginItem[]): CardPairRow[] {
   return rows;
 }
 
-export function PluginsSettingsPane(): JSX.Element {
+export interface PluginsSettingsPaneProps {
+  onOpenLocalHarness?: () => void;
+}
+
+export function PluginsSettingsPane(props?: PluginsSettingsPaneProps): JSX.Element {
   const backendPlugins = signal<PluginItem[]>([]);
   const extensionCatalog = signal<UnifiedExtensionEntry[]>([]);
   const harnesses = signal<HarnessAgentInfo[]>([]);
@@ -105,6 +113,7 @@ export function PluginsSettingsPane(): JSX.Element {
   const applyingBundleId = signal<string | null>(null);
   const bundlesCollapsed = signal(false);
   const mcpSheetOpen = signal(false);
+  const mcpImportOpen = signal(false);
   const editingMcp = signal<McpServerSummary | null>(null);
   const skillSheetOpen = signal(false);
   const editingSkill = signal<SkillSummary | null>(null);
@@ -262,8 +271,20 @@ export function PluginsSettingsPane(): JSX.Element {
     }
   };
 
+  let lastLoadedServerId = activeServerId();
+
   effect(() => {
     const spaceId = activeSpaceId();
+    const serverId = activeServerId();
+    if (serverId !== lastLoadedServerId) {
+      lastLoadedServerId = serverId;
+      mcpSheetOpen.set(false);
+      mcpImportOpen.set(false);
+      skillSheetOpen.set(false);
+      editingMcp.set(null);
+      editingSkill.set(null);
+      selectedPluginId.set(null);
+    }
     queueMicrotask(() => {
       void loadAll(spaceId);
     });
@@ -630,6 +651,8 @@ export function PluginsSettingsPane(): JSX.Element {
         when={selectedPlugin() !== null}
         else={
           <View class="gap-5">
+            <InstanceScopeHeader onOpenLocalHarness={props?.onOpenLocalHarness} />
+
             {/* Row 1: Title + Right Action Toolbar (ZCode 1:1) */}
             <View class="flex-row items-center justify-between gap-4">
               <Text class="text-2xl font-semibold text-foreground">
@@ -772,6 +795,20 @@ export function PluginsSettingsPane(): JSX.Element {
                     </Text>
                   </Button>
                   <Button
+                    testID="plugins-add-mcp-import"
+                    style={MOTION.hover}
+                    onPress={() => {
+                      addPopoverOpen.set(false);
+                      mcpImportOpen.set(true);
+                    }}
+                    class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-2 hover:bg-tint-field"
+                  >
+                    <ToneIcon name="blocks" size={14} class="tint-ink-secondary" />
+                    <Text class="text-xs font-medium text-foreground truncate">
+                      {st("mcp.importJson")}
+                    </Text>
+                  </Button>
+                  <Button
                     testID="plugins-add-skill"
                     style={MOTION.hover}
                     onPress={() => {
@@ -803,7 +840,7 @@ export function PluginsSettingsPane(): JSX.Element {
                   </Button>
 
                   <View class="h-[1px] bg-border my-0.5" />
-                  <Text class="text-[11px] text-ink-tertiary px-2.5 py-0.5">
+                  <Text class="text-xs text-ink-tertiary px-2.5 py-0.5">
                     {t("settings.plugins.addMenu.cliDivider")}
                   </Text>
 
@@ -1016,6 +1053,18 @@ export function PluginsSettingsPane(): JSX.Element {
             editingSkill.set(null);
           }}
           onSaved={handleSkillSaved}
+        />
+      </If>
+
+      <If when={mcpImportOpen()}>
+        <McpImportDryRunDialog
+          open={mcpImportOpen()}
+          spaceId={activeSpaceId()}
+          existingServers={() => mcpServers()}
+          onClose={() => mcpImportOpen.set(false)}
+          onImported={(added) => {
+            for (const srv of added) upsertMcpServer(srv);
+          }}
         />
       </If>
     </View>

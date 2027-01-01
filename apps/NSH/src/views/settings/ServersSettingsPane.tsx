@@ -18,6 +18,8 @@ import {
 import type { CertInfo, LanService, ServerProbeResult, ServerProfile } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneDialog, ToneInput } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { settingsApiCompat } from "./settingsApiCompat";
+import { st } from "./settingsI18n";
 
 export function ServersSettingsPane(): JSX.Element {
   const busyLocal = signal(false);
@@ -38,6 +40,41 @@ export function ServersSettingsPane(): JSX.Element {
   const oidcSlug = signal("default");
   const savingServer = signal(false);
   const redeemingPair = signal(false);
+
+  // ZC-23: Trusted Network Proxy & Custom CA (0600)
+  const proxyExpanded = signal(false);
+  const httpProxy = signal("");
+  const noProxy = signal("localhost,127.0.0.1,::1");
+  const caCertPath = signal("");
+  const savingProxy = signal(false);
+
+  void settingsApiCompat.networkProxyGet().then((cfg) => {
+    httpProxy.set(cfg.https_proxy || cfg.http_proxy || "");
+    noProxy.set(cfg.no_proxy || "localhost,127.0.0.1,::1");
+    caCertPath.set(cfg.custom_ca_pem_path || "");
+  });
+
+  const handleSaveProxy = async () => {
+    savingProxy.set(true);
+    try {
+      const proxyVal = httpProxy().trim();
+      await settingsApiCompat.networkProxySet({
+        http_proxy: proxyVal,
+        https_proxy: proxyVal,
+        no_proxy: noProxy().trim() || "localhost,127.0.0.1,::1",
+        custom_ca_pem_path: caCertPath().trim(),
+      });
+      pushToast({ title: st("proxy.savedToast"), severity: "success" });
+    } catch (err) {
+      pushToast({
+        title: t("settings.servers.saveFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      savingProxy.set(false);
+    }
+  };
 
   const refreshLocalStatus = async () => {
     const status = await nativeBridge.localServerStatus();
@@ -536,6 +573,62 @@ export function ServersSettingsPane(): JSX.Element {
           </View>
         </View>
       </If>
+
+      {/* ZC-23: Collapsible Trusted Network Proxy & Custom CA (0600) */}
+      <View style={G2} testID="servers-proxy-card" class="rounded-[16px] bg-surface overflow-hidden">
+        <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-sm font-medium text-foreground">{st("proxy.sectionTitle")}</Text>
+            <Text class="text-xs text-ink-tertiary">{st("proxy.securityNote")}</Text>
+          </View>
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            label={proxyExpanded() ? st("proxy.collapse") : st("proxy.expand")}
+            testID="servers-proxy-toggle-btn"
+            onPress={() => {
+              animateAgentLayout(160);
+              proxyExpanded.update((v) => !v);
+            }}
+          />
+        </View>
+
+        <If when={proxyExpanded()}>
+          <View class="px-4 py-3 border-t border-border gap-3">
+            <ToneInput
+              label={st("proxy.httpProxy")}
+              value={httpProxy()}
+              placeholder="127.0.0.1:7890"
+              testID="servers-proxy-http-input"
+              onChange={(v) => httpProxy.set(v)}
+            />
+            <ToneInput
+              label={st("proxy.noProxy")}
+              value={noProxy()}
+              placeholder="localhost,127.0.0.1,::1,.internal"
+              testID="servers-proxy-noproxy-input"
+              onChange={(v) => noProxy.set(v)}
+            />
+            <ToneInput
+              label={st("proxy.caCertPath")}
+              value={caCertPath()}
+              placeholder="/etc/ssl/certs/corp-root-ca.pem"
+              testID="servers-proxy-ca-input"
+              onChange={(v) => caCertPath.set(v)}
+            />
+            <View class="flex-row justify-end">
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("common.save")}
+                busy={savingProxy()}
+                testID="servers-proxy-save-btn"
+                onPress={() => void handleSaveProxy()}
+              />
+            </View>
+          </View>
+        </If>
+      </View>
 
       <ToneDialog
         open={Boolean(deleteTarget())}
