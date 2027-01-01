@@ -442,6 +442,9 @@ async fn end_to_end_zeroclaw_session_runs_readonly_and_hitl_allow_and_deny_with_
         own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(15_000),
     };
 
@@ -724,6 +727,9 @@ async fn zeroclaw_engine_repairs_xml_tool_calls_and_caches_session_approval() {
         own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(15_000),
     };
 
@@ -904,6 +910,9 @@ async fn space_memory_hub_injects_frozen_opening_memory_on_first_turn() {
         own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
         timeout_ms: Some(15_000),
     };
 
@@ -1018,6 +1027,7 @@ async fn space_memory_hub_emits_incremental_warm_patch_without_mutating_frozen_s
         summarize_timeout_ms: None,
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     };
     let provider: Arc<dyn AgentModelProvider> =
         Arc::new(EdgeHttpModelProvider::new(llm_cfg).unwrap());
@@ -1237,6 +1247,9 @@ async fn space_memory_hub_degrades_smoothly_on_401_503_and_offline_network() {
             own_memory_mode: edge_core::harness::own_memory::OwnMemoryMode::default(),
             strict_setting_sources: false,
             memory_hub_mcp: None,
+            reasoning_effort: None,
+            plan_mode: false,
+            permission_mode: Default::default(),
             timeout_ms: Some(15_000),
         };
 
@@ -1339,6 +1352,7 @@ async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_o
         summarize_timeout_ms: Some(5_000),
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     })
     .unwrap();
     let summary = ok_provider
@@ -1375,6 +1389,7 @@ async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_o
         summarize_timeout_ms: Some(2_000),
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     })
     .unwrap();
     let err_fallback = err_provider
@@ -1397,6 +1412,7 @@ async fn edge_http_model_provider_summarize_succeeds_and_falls_back_gracefully_o
         summarize_timeout_ms: Some(120),
         billing_mode: "server_proxy",
         pinned_spki_sha256: None,
+        reasoning_effort: None,
     })
     .unwrap();
     let started = std::time::Instant::now();

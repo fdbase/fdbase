@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{EdgeError, EdgeResult};
 use crate::harness::own_memory::{MemoryHubMcpBridgeConfig, OwnMemoryMode};
 use crate::harness::sandbox::{SandboxConfig, plan_confined_command};
+use crate::permission_rules::PermissionMode;
 use crate::task_executor::validate_path_in_allowed_roots;
 
 pub const DEFAULT_KILL_GRACE_MS: u64 = 300;
@@ -304,6 +305,12 @@ pub struct LocalHarnessRunRequest {
     pub strict_setting_sources: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_hub_mcp: Option<MemoryHubMcpBridgeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

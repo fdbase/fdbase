@@ -16,6 +16,8 @@ pub mod folder_trust;
 pub mod harness;
 pub mod ipc;
 pub mod lifecycle;
+pub mod network_proxy;
+pub mod permission_rules;
 pub mod pty;
 pub mod quick_ask;
 pub mod ssh_node;
