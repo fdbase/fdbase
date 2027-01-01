@@ -18,4 +18,5 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+utoipa.workspace = true
 uuid.workspace = true
