@@ -22,7 +22,7 @@ use crate::harness::types::{
 
 use super::events::agent_usage_to_local;
 pub use super::events::{LocalHarnessEventSink, LocalHitlApprovalHandler};
-use super::memory::resolve_space_memory_provider;
+use super::memory::resolve_space_memory_provider_with_mcp;
 use super::provider::{EdgeHttpModelProvider, EdgeLlmConfig};
 use super::sandbox::LocalWorkspaceSandbox;
 use super::tools::LocalWorkspaceToolRegistry;
@@ -52,25 +52,29 @@ impl ZeroClawLocalAdapter {
     pub const DEFAULT_MAX_STEPS: usize = 24;
 
     /// Starts an in-process sandboxed ZeroClaw local session using the configured pure-Rust
-    /// `rustls/ring` HTTP LLM provider bridge and Space `MemoryHub` (when bound in `ctx.env`).
+    /// `rustls/ring` HTTP LLM provider bridge and Space `MemoryHub` (when bound in `ctx.env`
+    /// or `ctx.request.memory_hub_mcp`).
     pub async fn start(ctx: AdapterStartContext) -> EdgeResult<LocalHarnessSession> {
         let llm_config = EdgeLlmConfig::resolve(ctx.request.model.as_deref(), &ctx.env)?;
         let billing_mode = llm_config.billing_mode.to_string();
         let provider: Arc<dyn AgentModelProvider> =
             Arc::new(EdgeHttpModelProvider::new(llm_config)?);
-        let memory = resolve_space_memory_provider(&ctx.env);
+        let memory =
+            resolve_space_memory_provider_with_mcp(&ctx.env, ctx.request.memory_hub_mcp.as_ref());
         Self::start_with_provider_and_memory(ctx, provider, memory, billing_mode, None).await
     }
 
     /// Starts an in-process sandboxed ZeroClaw local session with an injected
-    /// `AgentModelProvider` and optional `FolderTrustStore` (resolves Space `MemoryHub` from `ctx.env`).
+    /// `AgentModelProvider` and optional `FolderTrustStore` (resolves Space `MemoryHub` from
+    /// `ctx.env` or `ctx.request.memory_hub_mcp`).
     pub async fn start_with_provider(
         ctx: AdapterStartContext,
         provider: Arc<dyn AgentModelProvider>,
         billing_mode: String,
         trust_store: Option<Arc<FolderTrustStore>>,
     ) -> EdgeResult<LocalHarnessSession> {
-        let memory = resolve_space_memory_provider(&ctx.env);
+        let memory =
+            resolve_space_memory_provider_with_mcp(&ctx.env, ctx.request.memory_hub_mcp.as_ref());
         Self::start_with_provider_and_memory(ctx, provider, memory, billing_mode, trust_store).await
     }
 
