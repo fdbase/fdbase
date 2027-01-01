@@ -6,7 +6,7 @@
 //! - `local_ollama_chat`: strict loopback-only URL validation, HTTP redirect disabled, `/api/chat`.
 //! - `system_probe`: real host CPU/memory/OS/arch metrics + graceful-degrade Ollama `/api/tags`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sysinfo::System;
 use tokio::io::AsyncReadExt;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::compute_node::{read_reqwest_body_bounded, truncate_utf8_bytes};
@@ -40,6 +41,14 @@ pub const MAX_NODE_TASK_OUTPUT_BYTES: usize = 32 * 1024;
 pub const MAX_NODE_TASK_DIFF_BYTES: usize = 64 * 1024;
 pub const MAX_NODE_TASK_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_NODE_TASK_TIMEOUT_SECS: u64 = 60;
+/// 10-minute idempotency retention window for `node.run_task` `task_id` deduplication.
+pub const TASK_IDEMPOTENCY_TTL_SECS: u64 = 600;
+/// Synchronous wait ceiling after which a running `node.run_task` promotes to a background Job.
+pub const BACKGROUND_JOB_PROMOTE_SECS: u64 = 60;
+/// Maximum cascade kill budget when revoking/offboarding a compute node (3 seconds).
+pub const JOB_REVOKE_KILL_TIMEOUT_SECS: u64 = 3;
+const MAX_IDEMPOTENCY_CACHE_ENTRIES: usize = 512;
+const MAX_TRACKED_BACKGROUND_JOBS: usize = 256;
 
 const SENSITIVE_DIR_SEGMENTS: &[&str] = &[
     ".ssh",
@@ -590,6 +599,9 @@ pub struct NodeRunTaskInput {
     pub timeout_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
+    /// Optional synchronous promotion threshold in ms (defaults to 60s; configurable for tests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_wait_ms: Option<u64>,
 }
 
 /// Structured file diff emitted by a local harness during `node.run_task`.
@@ -616,6 +628,410 @@ pub struct NodeRunTaskOutput {
     pub truncated: bool,
     pub diff_patches: Vec<NodeRunTaskDiffPatch>,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub backgrounded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+}
+
+/// Lifecycle state of an asynchronous compute-node background job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeJobState {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl NodeJobState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Inbound JSON-RPC params for `node.job_status`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeJobStatusRequest {
+    pub job_id: String,
+}
+
+/// Inbound JSON-RPC params for `node.job_cancel`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeJobCancelRequest {
+    pub job_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Snapshot returned by `node.job_status` / `node.job_cancel` (survives WS reconnects).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeJobSnapshot {
+    pub job_id: String,
+    pub task_id: String,
+    pub harness: String,
+    pub working_dir: String,
+    pub status: String,
+    pub backgrounded: bool,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub summary: String,
+    pub stdout: String,
+    pub truncated: bool,
+    pub diff_patches: Vec<NodeRunTaskDiffPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+struct CachedTaskOutput {
+    stored_at: Instant,
+    output: NodeRunTaskOutput,
+}
+
+struct TrackedNodeJob {
+    job_id: String,
+    task_id: String,
+    harness: String,
+    working_dir: String,
+    state: NodeJobState,
+    backgrounded: bool,
+    started_at: String,
+    started_instant: Instant,
+    finished_at: Option<String>,
+    finished_instant: Option<Instant>,
+    cancel_token: CancellationToken,
+    done_notify: Arc<Notify>,
+    output: Option<NodeRunTaskOutput>,
+    error: Option<String>,
+}
+
+impl TrackedNodeJob {
+    fn to_snapshot(&self) -> NodeJobSnapshot {
+        let duration_ms = self
+            .output
+            .as_ref()
+            .map(|o| o.duration_ms)
+            .unwrap_or_else(|| {
+                self.finished_instant
+                    .unwrap_or_else(Instant::now)
+                    .saturating_duration_since(self.started_instant)
+                    .as_millis() as u64
+            });
+        match &self.output {
+            Some(out) => NodeJobSnapshot {
+                job_id: self.job_id.clone(),
+                task_id: self.task_id.clone(),
+                harness: out.harness.clone(),
+                working_dir: out.working_dir.clone(),
+                status: self.state.as_str().to_string(),
+                backgrounded: self.backgrounded,
+                started_at: self.started_at.clone(),
+                finished_at: self.finished_at.clone(),
+                duration_ms,
+                exit_code: Some(out.exit_code),
+                summary: out.summary.clone(),
+                stdout: out.stdout.clone(),
+                truncated: out.truncated,
+                diff_patches: out.diff_patches.clone(),
+                error: self.error.clone(),
+            },
+            None => NodeJobSnapshot {
+                job_id: self.job_id.clone(),
+                task_id: self.task_id.clone(),
+                harness: self.harness.clone(),
+                working_dir: self.working_dir.clone(),
+                status: self.state.as_str().to_string(),
+                backgrounded: self.backgrounded,
+                started_at: self.started_at.clone(),
+                finished_at: self.finished_at.clone(),
+                duration_ms,
+                exit_code: None,
+                summary: match self.state {
+                    NodeJobState::Running => format!(
+                        "Background job '{}' ({}) is running",
+                        self.job_id, self.harness
+                    ),
+                    NodeJobState::Cancelled => self
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Background job cancelled".to_string()),
+                    NodeJobState::Failed => self
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Background job failed".to_string()),
+                    NodeJobState::Completed => "Background job completed".to_string(),
+                },
+                stdout: String::new(),
+                truncated: false,
+                diff_patches: Vec::new(),
+                error: self.error.clone(),
+            },
+        }
+    }
+}
+
+/// Manages 10-minute `task_id` idempotency caching and background Job promotion/reconnection
+/// for `node.run_task`, plus 3-second cascade kill on node revocation/offboarding.
+pub struct NodeBackgroundJobRegistry {
+    idempotency_ttl: Duration,
+    idempotency_cache: RwLock<HashMap<String, CachedTaskOutput>>,
+    jobs: RwLock<HashMap<String, TrackedNodeJob>>,
+}
+
+impl Default for NodeBackgroundJobRegistry {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(TASK_IDEMPOTENCY_TTL_SECS))
+    }
+}
+
+impl NodeBackgroundJobRegistry {
+    #[must_use]
+    pub fn new(idempotency_ttl: Duration) -> Self {
+        Self {
+            idempotency_ttl,
+            idempotency_cache: RwLock::new(HashMap::new()),
+            jobs: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Returns a cached `NodeRunTaskOutput` if `task_id` completed within the 10-minute TTL.
+    pub async fn lookup_idempotent(
+        &self,
+        task_id: &str,
+        now: Instant,
+    ) -> Option<NodeRunTaskOutput> {
+        let mut cache = self.idempotency_cache.write().await;
+        cache.retain(|_, entry| {
+            now.saturating_duration_since(entry.stored_at) < self.idempotency_ttl
+        });
+        cache.get(task_id).map(|entry| entry.output.clone())
+    }
+
+    /// Stores a completed `NodeRunTaskOutput` under `task_id` for 10-minute idempotent replay.
+    pub async fn record_idempotent(&self, task_id: &str, output: NodeRunTaskOutput, now: Instant) {
+        let mut cache = self.idempotency_cache.write().await;
+        cache.retain(|_, entry| {
+            now.saturating_duration_since(entry.stored_at) < self.idempotency_ttl
+        });
+        if cache.len() >= MAX_IDEMPOTENCY_CACHE_ENTRIES
+            && let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.stored_at)
+                .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+        cache.insert(
+            task_id.to_string(),
+            CachedTaskOutput {
+                stored_at: now,
+                output,
+            },
+        );
+    }
+
+    /// Registers a newly started `node.run_task` job so it can promote to background on >60s wait
+    /// and survive transient WS reconnects.
+    pub async fn register_running_job(
+        &self,
+        job_id: String,
+        task_id: String,
+        harness: String,
+        working_dir: String,
+        cancel_token: CancellationToken,
+    ) -> EdgeResult<Arc<Notify>> {
+        let mut jobs = self.jobs.write().await;
+        let now = Instant::now();
+        // Prune expired finished jobs before enforcing cap.
+        jobs.retain(|_, j| {
+            j.state == NodeJobState::Running
+                || j.finished_instant
+                    .is_none_or(|t| now.saturating_duration_since(t) < self.idempotency_ttl)
+        });
+        if jobs
+            .get(&job_id)
+            .is_some_and(|existing| existing.state == NodeJobState::Running)
+        {
+            return Err(EdgeError::TaskExecutor {
+                code: "DUPLICATE_RUN_ID",
+                message: format!("job '{job_id}' is already running"),
+            });
+        }
+        if jobs.len() >= MAX_TRACKED_BACKGROUND_JOBS
+            && let Some(evict_id) = jobs
+                .iter()
+                .filter(|(_, j)| j.state != NodeJobState::Running)
+                .min_by_key(|(_, j)| j.finished_instant.unwrap_or(j.started_instant))
+                .map(|(k, _)| k.clone())
+        {
+            jobs.remove(&evict_id);
+        }
+        let done_notify = Arc::new(Notify::new());
+        jobs.insert(
+            job_id.clone(),
+            TrackedNodeJob {
+                job_id,
+                task_id,
+                harness,
+                working_dir,
+                state: NodeJobState::Running,
+                backgrounded: false,
+                started_at: Utc::now().to_rfc3339(),
+                started_instant: now,
+                finished_at: None,
+                finished_instant: None,
+                cancel_token,
+                done_notify: Arc::clone(&done_notify),
+                output: None,
+                error: None,
+            },
+        );
+        Ok(done_notify)
+    }
+
+    /// Marks an in-flight job as promoted to background (>60s sync wait exceeded).
+    pub async fn mark_backgrounded(&self, job_id: &str) -> Option<NodeJobSnapshot> {
+        let mut jobs = self.jobs.write().await;
+        let job = jobs.get_mut(job_id)?;
+        job.backgrounded = true;
+        Some(job.to_snapshot())
+    }
+
+    /// Completes a tracked job with its truncated output and populates the 10-minute idempotency cache.
+    pub async fn complete_job(&self, job_id: &str, output: NodeRunTaskOutput) {
+        let now = Instant::now();
+        let task_id = output.task_id.clone();
+        self.record_idempotent(&task_id, output.clone(), now).await;
+        let mut jobs = self.jobs.write().await;
+        if let Some(job) = jobs.get_mut(job_id) {
+            if job.state == NodeJobState::Running {
+                job.state = NodeJobState::Completed;
+                job.finished_at = Some(Utc::now().to_rfc3339());
+                job.finished_instant = Some(now);
+                job.output = Some(output);
+            }
+            job.done_notify.notify_waiters();
+        }
+    }
+
+    /// Marks a tracked job as failed and wakes any waiters.
+    pub async fn fail_job(&self, job_id: &str, error: String) {
+        let now = Instant::now();
+        let mut jobs = self.jobs.write().await;
+        if let Some(job) = jobs.get_mut(job_id) {
+            if job.state == NodeJobState::Running {
+                job.state = NodeJobState::Failed;
+                job.finished_at = Some(Utc::now().to_rfc3339());
+                job.finished_instant = Some(now);
+                job.error = Some(error);
+            }
+            job.done_notify.notify_waiters();
+        }
+    }
+
+    /// Returns the current snapshot for `job_id`, including completed stdout & diff_patches.
+    pub async fn get_job_status(&self, job_id: &str) -> Option<NodeJobSnapshot> {
+        let jobs = self.jobs.read().await;
+        jobs.get(job_id).map(TrackedNodeJob::to_snapshot)
+    }
+
+    /// Returns the current snapshot if `task_id` is currently running as an active job.
+    pub async fn active_job_for_task(&self, task_id: &str) -> Option<NodeJobSnapshot> {
+        let jobs = self.jobs.read().await;
+        jobs.values()
+            .find(|j| j.task_id == task_id && j.state == NodeJobState::Running)
+            .map(TrackedNodeJob::to_snapshot)
+    }
+
+    /// Cancels a single background job and returns its updated snapshot.
+    pub async fn cancel_job(&self, job_id: &str, reason: Option<&str>) -> Option<NodeJobSnapshot> {
+        let (cancel_token, done_notify) = {
+            let mut jobs = self.jobs.write().await;
+            let job = jobs.get_mut(job_id)?;
+            if job.state == NodeJobState::Running {
+                job.state = NodeJobState::Cancelled;
+                job.finished_at = Some(Utc::now().to_rfc3339());
+                job.finished_instant = Some(Instant::now());
+                job.error = Some(
+                    reason
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("cancelled by caller")
+                        .to_string(),
+                );
+                let tok = job.cancel_token.clone();
+                let notify = Arc::clone(&job.done_notify);
+                (Some(tok), Some(notify))
+            } else {
+                return Some(job.to_snapshot());
+            }
+        };
+
+        if let Some(tok) = cancel_token {
+            tok.cancel();
+        }
+        if let Some(notify) = done_notify {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(JOB_REVOKE_KILL_TIMEOUT_SECS),
+                notify.notified(),
+            )
+            .await;
+        }
+        self.get_job_status(job_id).await
+    }
+
+    /// Revocation / offboarding cascade kill: cancels every running background job and waits
+    /// up to `timeout` (3s) for all tasks to observe cancellation.
+    pub async fn cancel_all_cascade(&self, timeout: Duration) -> usize {
+        let targets: Vec<(CancellationToken, Arc<Notify>)> = {
+            let mut jobs = self.jobs.write().await;
+            let now_rfc = Utc::now().to_rfc3339();
+            let now_inst = Instant::now();
+            let mut out = Vec::new();
+            for job in jobs.values_mut() {
+                if job.state == NodeJobState::Running {
+                    job.state = NodeJobState::Cancelled;
+                    job.finished_at = Some(now_rfc.clone());
+                    job.finished_instant = Some(now_inst);
+                    job.error =
+                        Some("cascade killed due to node revocation/offboarding".to_string());
+                    out.push((job.cancel_token.clone(), Arc::clone(&job.done_notify)));
+                }
+            }
+            out
+        };
+        let count = targets.len();
+        for (tok, _) in &targets {
+            tok.cancel();
+        }
+        if !targets.is_empty() {
+            let _ = tokio::time::timeout(timeout, async {
+                for (_, notify) in targets {
+                    notify.notify_waiters();
+                }
+            })
+            .await;
+        }
+        count
+    }
+
+    /// Count of currently running background jobs.
+    pub async fn running_count(&self) -> usize {
+        let jobs = self.jobs.read().await;
+        jobs.values()
+            .filter(|j| j.state == NodeJobState::Running)
+            .count()
+    }
 }
 
 /// Validates `working_dir` for `node.run_task` against `allowed_roots` (fail-closed)
@@ -1354,6 +1770,87 @@ mod tests {
         assert_eq!(
             assert_loopback_ollama_chat_url("http://127.0.0.1:11434").unwrap(),
             "http://127.0.0.1:11434/api/chat"
+        );
+    }
+
+    #[tokio::test]
+    async fn node_background_job_registry_supports_10m_idempotency_and_3s_cascade_kill() {
+        let registry = NodeBackgroundJobRegistry::new(Duration::from_secs(600));
+        let t0 = Instant::now();
+        let output = NodeRunTaskOutput {
+            task_id: "task-idem-1".to_string(),
+            harness: "zeroclaw".to_string(),
+            working_dir: "/tmp/work".to_string(),
+            status: "completed".to_string(),
+            exit_code: 0,
+            summary: "Done".to_string(),
+            stdout: "ok".to_string(),
+            truncated: false,
+            diff_patches: vec![NodeRunTaskDiffPatch {
+                path: "src/main.rs".to_string(),
+                diff: "@@ -1 +1 @@\n-a\n+b\n".to_string(),
+                language: Some("rust".to_string()),
+                worktree_id: None,
+            }],
+            duration_ms: 15,
+            backgrounded: false,
+            job_id: None,
+        };
+        registry
+            .record_idempotent("task-idem-1", output.clone(), t0)
+            .await;
+
+        // Within 10 minutes -> hits cache
+        let hit = registry
+            .lookup_idempotent("task-idem-1", t0 + Duration::from_secs(599))
+            .await;
+        assert!(hit.is_some());
+        assert_eq!(hit.unwrap().diff_patches[0].path, "src/main.rs");
+
+        // After 10 minutes -> evicted
+        let miss = registry
+            .lookup_idempotent("task-idem-1", t0 + Duration::from_secs(601))
+            .await;
+        assert!(miss.is_none());
+
+        // Background promotion + 3s cascade kill on revocation
+        let tok1 = CancellationToken::new();
+        let tok2 = CancellationToken::new();
+        registry
+            .register_running_job(
+                "job-1".to_string(),
+                "task-bg-1".to_string(),
+                "zeroclaw".to_string(),
+                "/tmp/work".to_string(),
+                tok1.clone(),
+            )
+            .await
+            .unwrap();
+        registry
+            .register_running_job(
+                "job-2".to_string(),
+                "task-bg-2".to_string(),
+                "claude".to_string(),
+                "/tmp/work".to_string(),
+                tok2.clone(),
+            )
+            .await
+            .unwrap();
+        let bg = registry.mark_backgrounded("job-1").await.unwrap();
+        assert!(bg.backgrounded);
+        assert_eq!(bg.status, "running");
+        assert_eq!(registry.running_count().await, 2);
+
+        let killed = registry
+            .cancel_all_cascade(Duration::from_secs(JOB_REVOKE_KILL_TIMEOUT_SECS))
+            .await;
+        assert_eq!(killed, 2);
+        assert!(tok1.is_cancelled());
+        assert!(tok2.is_cancelled());
+        assert_eq!(registry.running_count().await, 0);
+        assert_eq!(
+            registry.get_job_status("job-1").await.unwrap().status,
+            "cancelled"
         );
     }
 }
