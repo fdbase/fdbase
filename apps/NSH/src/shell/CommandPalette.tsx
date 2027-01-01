@@ -20,6 +20,8 @@ import {
   activeSpaceId,
   appearanceMode,
   commandPaletteOpen,
+  extensionSlotContributions,
+  handleExtensionSlotAction,
   navigate,
   quickCaptureOpen,
   requestNewItem,
@@ -34,7 +36,7 @@ import {
   zenMode,
 } from "../lib/store";
 import type { SearchHit } from "../lib/types";
-import { G2, ToneIcon } from "../ui";
+import { ExtensionSlotHost, G2, ToneIcon } from "../ui";
 import { shellText } from "./shellHelpers";
 
 const PREF_COMMAND_MRU = "fdbase.pref.commandMru";
@@ -173,6 +175,22 @@ function buildNavItems(): CommandItem[] {
       shortcut: getRouteShortcutCombo("bots"),
       checked: cur === "bots",
       keywords: ["bots", "colleagues", "team", "rooms", "AI 同事", "协作群"],
+    },
+    {
+      id: "nav:meetings",
+      label: t("cmd.nav.meetings"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("meetings"),
+      checked: cur === "meetings",
+      keywords: ["meetings", "audio", "record", "minutes", "会议", "录音", "纪要"],
+    },
+    {
+      id: "nav:approvals",
+      label: t("cmd.nav.approvals"),
+      group: t("cmd.group.nav"),
+      shortcut: getRouteShortcutCombo("approvals"),
+      checked: cur === "approvals",
+      keywords: ["approvals", "hitl", "review", "审批", "审批中心"],
     },
     {
       id: "nav:plugins",
@@ -474,6 +492,12 @@ function CommandPaletteInner(): JSX.Element {
       case "nav:bots":
         navigate("bots");
         break;
+      case "nav:meetings":
+        navigate("meetings");
+        break;
+      case "nav:approvals":
+        navigate("approvals");
+        break;
       case "nav:plugins":
         navigate("plugins");
         break;
@@ -576,6 +600,15 @@ function CommandPaletteInner(): JSX.Element {
           onQueryChange={({ query: next }) => handleQueryChange(next)}
           onSelect={({ id }) => handleSelect(id)}
           onCancel={() => commandPaletteOpen.set(false)}
+        />
+        <ExtensionSlotHost
+          slot="command_palette"
+          contributions={extensionSlotContributions()}
+          onAction={(ev) => {
+            commandPaletteOpen.set(false);
+            handleExtensionSlotAction(ev);
+          }}
+          class="px-3 pb-3 pt-2.5 border-t border-border"
         />
       </View>
     </Dialog>

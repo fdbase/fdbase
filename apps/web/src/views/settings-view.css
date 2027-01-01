@@ -770,3 +770,186 @@
   word-break: break-all;
   min-width: 0;
 }
+
+/* ==========================================================================
+   P2-2: Auto-Incremental Updater Progress Bar
+   ========================================================================== */
+
+.settings-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  overflow: hidden;
+}
+
+.settings-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  transition: width var(--hover);
+}
+
+/* ZC-28 Provider presets, URL preview, smart paste, fetched models & diagnostic bar */
+.settings-test-result {
+  flex-wrap: wrap;
+}
+
+.settings-test-result-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-test-remediation {
+  color: var(--secondary);
+}
+
+.settings-test-result-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.settings-dialog-popup.is-wide {
+  width: min(620px, calc(100vw - 32px));
+}
+
+.settings-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.settings-preset-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.settings-preset-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.settings-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.settings-preset-chip:hover {
+  background-color: var(--field-strong);
+}
+
+.settings-preset-chip.is-active {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.settings-preset-kind {
+  font-size: var(--badge-text);
+  color: var(--secondary);
+}
+
+.settings-preset-chip.is-active .settings-preset-kind {
+  color: var(--on-accent);
+}
+
+.settings-url-preview {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-xs);
+  background-color: var(--code-background);
+  font-size: var(--text-caption);
+}
+
+.settings-url-preview-label {
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.settings-url-preview-code {
+  font-family: var(--mono);
+  color: var(--text);
+  word-break: break-all;
+}
+
+.settings-smart-assist {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-xs);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+}
+
+.settings-smart-assist.is-warn {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.settings-smart-assist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+}
+
+.settings-inline-hint {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.settings-fetched-models {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--group);
+}
+
+.settings-fetched-models-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.settings-model-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  cursor: pointer;
+  transition: background-color var(--hover);
+}
+
+.settings-model-check:hover,
+.settings-model-check.is-checked {
+  background-color: var(--field-strong);
+}

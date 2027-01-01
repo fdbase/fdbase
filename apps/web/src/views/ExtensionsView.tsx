@@ -2,15 +2,21 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
 import {
   Check,
   Copy,
+  Flame,
+  Globe,
+  KeyRound,
   Laptop,
   Layers,
+  MessageSquareShare,
   Pencil,
   Plug,
   Plus,
@@ -38,7 +44,9 @@ import {
   updateSkill,
 } from '../api/client';
 import { desktopBridge } from '../api/desktopBridge';
+import { listChannelBindings } from '../api/endpoints';
 import type {
+  ChannelBindingSummary,
   McpServerSummary,
   McpTransport,
   SkillFindingSeverity,
@@ -65,6 +73,154 @@ type AsyncStatus =
   | { kind: 'busy'; targetId?: string }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string };
+
+interface McpPrefillDraft {
+  name: string;
+  transport: McpTransport;
+  endpointUrl: string;
+  allowPrivate: boolean;
+}
+
+interface ManifestV2ReviewSpec {
+  id: string;
+  name: string;
+  version: string;
+  schemaVersion: string;
+  grade: 'G0' | 'G1' | 'G2';
+  driver: string;
+  capabilitySlots: string[];
+  uiSlots: string[];
+  runtime: {
+    tier: string;
+    transport: string;
+    healthcheck?: string;
+    rpcTimeoutSec: number;
+  };
+  permissions: {
+    requiredRole: string;
+    scopes: string[];
+    network: string;
+    egressDomains: string[];
+    read: string[];
+    writeViaHitl: string[];
+  };
+  vaultSecrets: Array<{ key: string; required: boolean; purpose: string }>;
+  resources: {
+    cpuMillis: number;
+    memoryMib: number;
+    maxPids: number;
+    idleTimeoutSec: number;
+  };
+}
+
+const BUILTIN_EXTERNAL_MANIFESTS: Record<
+  'ext-auth-browser' | 'ext-channel-im-bridge' | 'starter-plugin',
+  ManifestV2ReviewSpec
+> = {
+  'ext-auth-browser': {
+    id: 'ext.auth-browser',
+    name: '已登录浏览器 MCP 桥接 (ext-auth-browser)',
+    version: '1.0.0',
+    schemaVersion: 'fdbase.ext/v2',
+    grade: 'G1',
+    driver: 'mcp',
+    capabilitySlots: ['tools'],
+    uiSlots: ['chat_artifact', 'inspector'],
+    runtime: {
+      tier: 'sidecar',
+      transport: 'streamable_http',
+      rpcTimeoutSec: 30,
+    },
+    permissions: {
+      requiredRole: 'member',
+      scopes: ['browser.read', 'browser.interact'],
+      network: 'allowlist',
+      egressDomains: ['docs.github.com', 'github.com'],
+      read: ['fdb://<space>/page/*'],
+      writeViaHitl: ['fdb://<space>/table/*'],
+    },
+    vaultSecrets: [
+      {
+        key: 'AUTH_BROWSER_BRIDGE_TOKEN',
+        required: false,
+        purpose: '本机浏览器桥接进程鉴权令牌（可选）',
+      },
+    ],
+    resources: {
+      cpuMillis: 1000,
+      memoryMib: 512,
+      maxPids: 64,
+      idleTimeoutSec: 600,
+    },
+  },
+  'ext-channel-im-bridge': {
+    id: 'ext.channel-im-bridge',
+    name: 'IM 审批通道外部桥接 (ext-channel-im-bridge)',
+    version: '1.0.0',
+    schemaVersion: 'fdbase.ext/v2',
+    grade: 'G1',
+    driver: 'sidecar',
+    capabilitySlots: ['tools', 'ui'],
+    uiSlots: ['chat_artifact', 'inspector'],
+    runtime: {
+      tier: 'sidecar',
+      transport: 'reverse_ws',
+      healthcheck: '/healthz',
+      rpcTimeoutSec: 30,
+    },
+    permissions: {
+      requiredRole: 'admin',
+      scopes: ['channels.dispatch', 'approvals.callback'],
+      network: 'allowlist',
+      egressDomains: ['api.telegram.org', 'hooks.slack.com', 'slack.com'],
+      read: ['fdb://<space>/approval/*'],
+      writeViaHitl: [],
+    },
+    vaultSecrets: [
+      {
+        key: 'FDBASE_CALLBACK_SIGNING_SECRET',
+        required: true,
+        purpose: 'Telegram / Slack 审批回调 HMAC-SHA256 验签密钥',
+      },
+    ],
+    resources: {
+      cpuMillis: 500,
+      memoryMib: 256,
+      maxPids: 32,
+      idleTimeoutSec: 600,
+    },
+  },
+  'starter-plugin': {
+    id: 'ext.starter-plugin',
+    name: '本地开发模板插件 (starter-plugin)',
+    version: '0.1.0',
+    schemaVersion: 'fdbase.ext/v2',
+    grade: 'G1',
+    driver: 'sidecar',
+    capabilitySlots: ['tools'],
+    uiSlots: ['inspector'],
+    runtime: {
+      tier: 'sidecar',
+      transport: 'reverse_ws',
+      rpcTimeoutSec: 30,
+    },
+    permissions: {
+      requiredRole: 'member',
+      scopes: ['pages.read'],
+      network: 'none',
+      egressDomains: [],
+      read: ['fdb://<space>/page/*'],
+      writeViaHitl: ['fdb://<space>/table/*'],
+    },
+    vaultSecrets: [],
+    resources: {
+      cpuMillis: 500,
+      memoryMib: 128,
+      maxPids: 32,
+      idleTimeoutSec: 300,
+    },
+  },
+};
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -229,6 +385,158 @@ function ExtConfirmModal({
   );
 }
 
+interface ManifestPermissionModalProps {
+  spec: ManifestV2ReviewSpec | null;
+  onApprove: (spec: ManifestV2ReviewSpec) => void;
+  onClose: () => void;
+}
+
+function ManifestPermissionModal({
+  spec,
+  onApprove,
+  onClose,
+}: ManifestPermissionModalProps) {
+  const [acknowledged, setAcknowledged] = useState(false);
+
+  useEffect(() => {
+    setAcknowledged(false);
+  }, [spec?.id]);
+
+  if (!spec) return null;
+
+  return (
+    <ExtModal
+      open={Boolean(spec)}
+      title={`ManifestV2 沙箱权限审查 · ${spec.id}`}
+      onClose={onClose}
+    >
+      <div className="ext-dialog-body">
+        <div className="ext-badges">
+          <span className="ext-mono-badge">{spec.schemaVersion}</span>
+          <span className="ext-pill is-warn">安全分级 {spec.grade}</span>
+          <span className="ext-pill">驱动 {spec.driver}</span>
+          <span className="ext-pill">
+            最低角色 {spec.permissions.requiredRole}
+          </span>
+          <span className="ext-mono-badge tabular-nums">v{spec.version}</span>
+        </div>
+
+        <p className="ext-dialog-desc">{spec.name}</p>
+
+        <div className="ext-manifest-grid">
+          <div className="ext-manifest-block">
+            <span className="ext-manifest-block-title">声明作用域 (Scopes)</span>
+            <div className="ext-tool-pills">
+              {spec.permissions.scopes.map((scope) => (
+                <span key={scope} className="ext-mono-badge">
+                  {scope}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="ext-manifest-block">
+            <span className="ext-manifest-block-title">
+              网络与出站域名白名单 ({spec.permissions.network})
+            </span>
+            {spec.permissions.egressDomains.length === 0 ? (
+              <span className="ext-row-sub">完全断网隔离（无出站权限）</span>
+            ) : (
+              <div className="ext-tool-pills">
+                {spec.permissions.egressDomains.map((domain) => (
+                  <span key={domain} className="ext-mono-badge">
+                    {domain}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="ext-manifest-block">
+            <span className="ext-manifest-block-title">
+              资源读取与 HITL 写入边界
+            </span>
+            <span className="ext-row-sub">
+              只读：
+              {spec.permissions.read.length > 0
+                ? spec.permissions.read.join(', ')
+                : '无'}
+            </span>
+            <span className="ext-row-sub">
+              HITL 审批写入：
+              {spec.permissions.writeViaHitl.length > 0
+                ? spec.permissions.writeViaHitl.join(', ')
+                : '无写权限'}
+            </span>
+          </div>
+
+          <div className="ext-manifest-block">
+            <span className="ext-manifest-block-title">
+              沙箱资源配额与运行时
+            </span>
+            <span className="ext-row-sub tabular-nums">
+              {spec.runtime.tier} / {spec.runtime.transport} · CPU{' '}
+              {spec.resources.cpuMillis}m · 内存 {spec.resources.memoryMib} MiB
+              · PIDs ≤ {spec.resources.maxPids} · RPC 超时{' '}
+              {spec.runtime.rpcTimeoutSec}s
+            </span>
+          </div>
+        </div>
+
+        {spec.vaultSecrets.length > 0 ? (
+          <div className="ext-manifest-block">
+            <span className="ext-manifest-block-title">
+              Vault 密钥依赖（仅注入沙箱进程环境变量）
+            </span>
+            {spec.vaultSecrets.map((secret) => (
+              <div key={secret.key} className="ext-manifest-secret-row">
+                <span className="ext-mono-badge">{secret.key}</span>
+                <span className="ext-row-sub">{secret.purpose}</span>
+                <span
+                  className={`ext-pill${secret.required ? ' is-warn' : ''}`}
+                >
+                  {secret.required ? '必填' : '可选'}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <label
+          className="ext-checkbox-row ext-manifest-confirm-box"
+          htmlFor="manifest-review-ack"
+        >
+          <input
+            id="manifest-review-ack"
+            type="checkbox"
+            checked={acknowledged}
+            onChange={(e) => setAcknowledged(e.target.checked)}
+          />
+          <span>
+            我已核对以上 ManifestV2 沙箱权限分级、网络出站白名单与 HITL
+            写入范围，确认放行该扩展接入。
+          </span>
+        </label>
+      </div>
+
+      <div className="ext-dialog-footer">
+        <button type="button" className="ext-action-btn" onClick={onClose}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="ext-action-btn is-primary"
+          disabled={!acknowledged}
+          onClick={() => onApprove(spec)}
+        >
+          <ShieldCheck size={13} strokeWidth={1.75} />
+          <span>确认通过权限审查</span>
+        </button>
+      </div>
+    </ExtModal>
+  );
+}
+
 /* ==========================================================================
    Tab 1 — MCP Connectors
    ========================================================================== */
@@ -238,7 +546,13 @@ type McpModalMode =
   | { kind: 'create' }
   | { kind: 'delete'; server: McpServerSummary };
 
-function McpConnectorsTab() {
+function McpConnectorsTab({
+  prefillDraft,
+  onConsumePrefill,
+}: {
+  prefillDraft: McpPrefillDraft | null;
+  onConsumePrefill: () => void;
+}) {
   const { spaces } = useAppState();
   const [servers, setServers] = useState<McpServerSummary[]>([]);
   const [status, setStatus] = useState<AsyncStatus>({ kind: 'loading' });
@@ -252,6 +566,7 @@ function McpConnectorsTab() {
   const [argsText, setArgsText] = useState('');
   const [spaceId, setSpaceId] = useState<string>('');
   const [allowPrivate, setAllowPrivate] = useState(false);
+  const isComposingRef = useRef(false);
 
   const spaceNameMap = useMemo(() => {
     const map = new Map<SpaceId, string>();
@@ -279,6 +594,30 @@ function McpConnectorsTab() {
     void loadServers(controller.signal);
     return () => controller.abort();
   }, [loadServers]);
+
+  useEffect(() => {
+    if (!prefillDraft) return;
+    setName(prefillDraft.name);
+    setTransport(prefillDraft.transport);
+    setEndpointUrl(prefillDraft.endpointUrl);
+    setCommand('');
+    setArgsText('');
+    setSpaceId('');
+    setAllowPrivate(prefillDraft.allowPrivate);
+    setModal({ kind: 'create' });
+    onConsumePrefill();
+  }, [prefillDraft, onConsumePrefill]);
+
+  const handleFormKeyDown = (event: ReactKeyboardEvent<HTMLFormElement>) => {
+    if (
+      event.key === 'Enter' &&
+      (isComposingRef.current ||
+        event.nativeEvent.isComposing ||
+        event.keyCode === 229)
+    ) {
+      event.preventDefault();
+    }
+  };
 
   const openCreateModal = () => {
     setName('');
@@ -589,7 +928,16 @@ function McpConnectorsTab() {
           if (!isBusy) setModal({ kind: 'closed' });
         }}
       >
-        <form onSubmit={(e) => void handleCreateServer(e)}>
+        <form
+          onSubmit={(e) => void handleCreateServer(e)}
+          onKeyDown={handleFormKeyDown}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+          }}
+        >
           <div className="ext-dialog-body">
             <div className="ext-form-grid">
               <div className="ext-field">
@@ -1231,28 +1579,54 @@ function SpaceSkillsTab() {
 }
 
 /* ==========================================================================
-   Tab 3 — Wire v2 Plugins & Reverse MCP Server
+   Tab 3 — Wire v2 Plugins, Hot-Reload, ManifestV2 Review & External Bridges
    ========================================================================== */
 
-function WirePluginsTab() {
+function WirePluginsTab({
+  onOpenManifestReview,
+  approvedManifestIds,
+  onPrefillMcpConnector,
+}: {
+  onOpenManifestReview: (spec: ManifestV2ReviewSpec) => void;
+  approvedManifestIds: Record<string, string>;
+  onPrefillMcpConnector: (draft: McpPrefillDraft) => void;
+}) {
+  const { activeSpaceId } = useAppState();
   const [plugins, setPlugins] = useState<WirePluginInfo[]>([]);
+  const [channelBindings, setChannelBindings] = useState<
+    ChannelBindingSummary[]
+  >([]);
   const [status, setStatus] = useState<AsyncStatus>({ kind: 'loading' });
-  const [copiedEndpoint, setCopiedEndpoint] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [hotReloadBusy, setHotReloadBusy] = useState(false);
+  const [lastHotReloadAt, setLastHotReloadAt] = useState<string | null>(null);
 
   const reverseMcpUrl = `${window.location.origin}/api/v1/mcp`;
+  const imCallbackUrl = `${window.location.origin}/api/v1/channels/approvals/callback`;
+  const devWatchCommand =
+    'fdbase plugin dev --watch ./plugins/templates/starter-plugin';
 
-  const loadPlugins = useCallback(async (signal?: AbortSignal) => {
-    setStatus({ kind: 'loading' });
-    try {
-      const list = await listWirePlugins(signal);
-      if (signal?.aborted) return;
-      setPlugins(list);
-      setStatus({ kind: 'idle' });
-    } catch (err) {
-      if (signal?.aborted) return;
-      setStatus({ kind: 'error', message: humanizeApiError(err) });
-    }
-  }, []);
+  const loadPlugins = useCallback(
+    async (signal?: AbortSignal) => {
+      setStatus({ kind: 'loading' });
+      try {
+        const [list, bindings] = await Promise.all([
+          listWirePlugins(signal),
+          activeSpaceId
+            ? listChannelBindings(activeSpaceId, signal).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+        if (signal?.aborted) return;
+        setPlugins(list);
+        setChannelBindings(bindings);
+        setStatus({ kind: 'idle' });
+      } catch (err) {
+        if (signal?.aborted) return;
+        setStatus({ kind: 'error', message: humanizeApiError(err) });
+      }
+    },
+    [activeSpaceId],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1260,11 +1634,31 @@ function WirePluginsTab() {
     return () => controller.abort();
   }, [loadPlugins]);
 
-  const handleCopyEndpoint = async () => {
-    const ok = await copyTextToClipboard(reverseMcpUrl);
+  const handleCopy = async (key: string, value: string) => {
+    const ok = await copyTextToClipboard(value);
     if (ok) {
-      setCopiedEndpoint(true);
-      window.setTimeout(() => setCopiedEndpoint(false), 1800);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    }
+  };
+
+  const handleTriggerHotReload = async () => {
+    if (hotReloadBusy) return;
+    setHotReloadBusy(true);
+    try {
+      const list = await listWirePlugins();
+      setPlugins(list);
+      setLastHotReloadAt(new Date().toISOString());
+      setStatus({
+        kind: 'notice',
+        message: `已完成本地插件热重载探测，当前在线 ${list.length} 个 Wire v2 插件。`,
+      });
+    } catch (err) {
+      setStatus({ kind: 'error', message: humanizeApiError(err) });
+    } finally {
+      setHotReloadBusy(false);
     }
   };
 
@@ -1274,16 +1668,16 @@ function WirePluginsTab() {
     <>
       <div className="ext-header">
         <div>
-          <h2 className="ext-heading">Wire 插件与反向 MCP</h2>
+          <h2 className="ext-heading">Wire 插件、热重载与外部桥接</h2>
           <p className="ext-desc">
-            查看当前在线的 Wire v2 外部扩展进程，并将 FDBase 作为反向 MCP Server 接入外部 IDE 或 Agent。
+            管理在线 Wire v2 外部扩展进程、本地开发热重载、ManifestV2 沙箱权限审查及外部桥接指南。
           </p>
         </div>
         <div className="ext-header-actions">
           <button
             type="button"
             className="ext-action-btn"
-            disabled={isLoading}
+            disabled={isLoading || hotReloadBusy}
             onClick={() => void loadPlugins()}
           >
             <RefreshCw size={13} strokeWidth={1.75} />
@@ -1297,6 +1691,211 @@ function WirePluginsTab() {
           {status.message}
         </div>
       ) : null}
+
+      {status.kind === 'notice' ? (
+        <div className="ext-notice is-success" role="status">
+          {status.message}
+        </div>
+      ) : null}
+
+      {/* Local Dev Plugin Hot-Reload Control Panel */}
+      <h3 className="ext-section-title">本地开发插件热重载</h3>
+      <div className="ext-card">
+        <div className="ext-row-stack">
+          <div className="ext-row-top">
+            <div className="ext-row-info">
+              <div className="ext-badges">
+                <Flame size={14} strokeWidth={1.75} />
+                <span className="ext-row-title">Sidecar / Wire v2 热重载监听</span>
+                <span
+                  className={`ext-pill${
+                    hotReloadBusy
+                      ? ' is-warn'
+                      : lastHotReloadAt
+                        ? ' is-ok'
+                        : ''
+                  }`}
+                >
+                  {hotReloadBusy
+                    ? '重载探测中'
+                    : lastHotReloadAt
+                      ? '已同步'
+                      : '待命'}
+                </span>
+              </div>
+              <span className="ext-row-sub tabular-nums">
+                {lastHotReloadAt
+                  ? `最近热重载同步：${formatDateTime(lastHotReloadAt)} · 在线插件 ${plugins.length} 个`
+                  : '在本地终端启动监听后，点击右侧按钮立即刷新 Wire v2 工具目录与心跳状态。'}
+              </span>
+            </div>
+            <div className="ext-row-actions">
+              <button
+                type="button"
+                className="ext-action-btn"
+                onClick={() =>
+                  onOpenManifestReview(
+                    BUILTIN_EXTERNAL_MANIFESTS['starter-plugin'],
+                  )
+                }
+              >
+                <ShieldCheck size={13} strokeWidth={1.75} />
+                <span>审查 Starter 权限</span>
+              </button>
+              <button
+                type="button"
+                className="ext-action-btn is-primary"
+                disabled={hotReloadBusy}
+                onClick={() => void handleTriggerHotReload()}
+              >
+                <RefreshCw size={13} strokeWidth={1.75} />
+                <span>{hotReloadBusy ? '重载中…' : '触发热重载'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="ext-endpoint-box">
+            <code className="ext-endpoint-code selectable">
+              {devWatchCommand}
+            </code>
+            <button
+              type="button"
+              className="ext-action-btn"
+              onClick={() => void handleCopy('dev-watch', devWatchCommand)}
+            >
+              {copiedKey === 'dev-watch' ? (
+                <>
+                  <Check size={13} strokeWidth={2} />
+                  <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={13} strokeWidth={1.75} />
+                  <span>复制开发命令</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* External Bridges Quick Configuration Guides */}
+      <h3 className="ext-section-title">外部扩展快捷配置指南（ManifestV2）</h3>
+      <div className="ext-guide-grid">
+        {/* Guide 1: Authenticated Browser MCP (ext-auth-browser) */}
+        <div className="ext-card ext-guide-card">
+          <div className="ext-row-stack">
+            <div className="ext-badges">
+              <Globe size={14} strokeWidth={1.75} />
+              <span className="ext-row-title">已登录浏览器 MCP 桥接</span>
+              <span className="ext-mono-badge">ext-auth-browser</span>
+              <span className="ext-pill is-warn">G1</span>
+              {approvedManifestIds['ext.auth-browser'] ? (
+                <span className="ext-pill is-ok">已过审</span>
+              ) : null}
+            </div>
+            <p className="ext-row-sub">
+              复用本机已登录浏览器会话执行受控网页抓取与表单交互（Streamable HTTP，出站限定
+              <code>docs.github.com</code> / <code>github.com</code>，写入经 HITL 审批）。
+            </p>
+            <div className="ext-tool-pills">
+              <span className="ext-mono-badge">browser.read</span>
+              <span className="ext-mono-badge">browser.interact</span>
+              <span className="ext-pill">
+                <KeyRound size={11} strokeWidth={1.75} />{' '}
+                AUTH_BROWSER_BRIDGE_TOKEN
+              </span>
+            </div>
+            <div className="ext-row-actions">
+              <button
+                type="button"
+                className="ext-action-btn"
+                onClick={() =>
+                  onOpenManifestReview(
+                    BUILTIN_EXTERNAL_MANIFESTS['ext-auth-browser'],
+                  )
+                }
+              >
+                <ShieldCheck size={13} strokeWidth={1.75} />
+                <span>ManifestV2 权限审查</span>
+              </button>
+              <button
+                type="button"
+                className="ext-action-btn is-primary"
+                onClick={() =>
+                  onPrefillMcpConnector({
+                    name: 'ext-auth-browser (本机认证浏览器)',
+                    transport: 'http',
+                    endpointUrl: '',
+                    allowPrivate: true,
+                  })
+                }
+              >
+                <Plug size={13} strokeWidth={1.75} />
+                <span>去 MCP 快捷预填</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Guide 2: IM Approval Channel Bridge (ext-channel-im-bridge) */}
+        <div className="ext-card ext-guide-card">
+          <div className="ext-row-stack">
+            <div className="ext-badges">
+              <MessageSquareShare size={14} strokeWidth={1.75} />
+              <span className="ext-row-title">IM 审批通道外部桥接</span>
+              <span className="ext-mono-badge">ext-channel-im-bridge</span>
+              <span className="ext-pill is-warn">G1</span>
+              <span className="ext-pill tabular-nums">
+                已绑定 {channelBindings.length} 个通道
+              </span>
+              {approvedManifestIds['ext.channel-im-bridge'] ? (
+                <span className="ext-pill is-ok">已过审</span>
+              ) : null}
+            </div>
+            <p className="ext-row-sub">
+              将 HITL 审批卡片双向同步至 Telegram / Slack / Webhook，审批按钮回调经
+              <code>FDBASE_CALLBACK_SIGNING_SECRET</code> HMAC 验签后直接生效。
+            </p>
+            <div className="ext-endpoint-box">
+              <code className="ext-endpoint-code selectable">
+                {imCallbackUrl}
+              </code>
+              <button
+                type="button"
+                className="ext-action-btn"
+                onClick={() => void handleCopy('im-callback', imCallbackUrl)}
+              >
+                {copiedKey === 'im-callback' ? (
+                  <>
+                    <Check size={13} strokeWidth={2} />
+                    <span>已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={13} strokeWidth={1.75} />
+                    <span>复制回调地址</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="ext-row-actions">
+              <button
+                type="button"
+                className="ext-action-btn"
+                onClick={() =>
+                  onOpenManifestReview(
+                    BUILTIN_EXTERNAL_MANIFESTS['ext-channel-im-bridge'],
+                  )
+                }
+              >
+                <ShieldCheck size={13} strokeWidth={1.75} />
+                <span>ManifestV2 权限审查</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Reverse MCP Server Connection Card */}
       <h3 className="ext-section-title">反向 MCP Server 接入点</h3>
@@ -1314,9 +1913,9 @@ function WirePluginsTab() {
             <button
               type="button"
               className="ext-action-btn is-primary"
-              onClick={() => void handleCopyEndpoint()}
+              onClick={() => void handleCopy('reverse-mcp', reverseMcpUrl)}
             >
-              {copiedEndpoint ? (
+              {copiedKey === 'reverse-mcp' ? (
                 <>
                   <Check size={13} strokeWidth={2} />
                   <span>已复制</span>
@@ -1415,7 +2014,7 @@ const EXT_NAV_ITEMS: Array<{
   },
   { id: 'mcp', label: 'MCP 连接器', icon: Plug },
   { id: 'skills', label: '空间技能', icon: Sparkles },
-  { id: 'wire', label: 'Wire 插件与反向 MCP', icon: Radio },
+  { id: 'wire', label: 'Wire 插件与桥接', icon: Radio },
 ];
 
 export interface ExtensionsViewProps {
@@ -1424,11 +2023,32 @@ export interface ExtensionsViewProps {
 
 export function ExtensionsView({ onOpenApprovals }: ExtensionsViewProps) {
   const [activeTab, setActiveTab] = useState<ExtensionsTab>('catalog');
+  const [reviewingManifest, setReviewingManifest] =
+    useState<ManifestV2ReviewSpec | null>(null);
+  const [approvedManifestIds, setApprovedManifestIds] = useState<
+    Record<string, string>
+  >({});
+  const [mcpPrefillDraft, setMcpPrefillDraft] =
+    useState<McpPrefillDraft | null>(null);
+
   const isDesktop = desktopBridge.isDesktopRuntime();
   const visibleNavItems = useMemo(
     () => EXT_NAV_ITEMS.filter((item) => !item.desktopOnly || isDesktop),
     [isDesktop],
   );
+
+  const handleApproveManifest = (spec: ManifestV2ReviewSpec) => {
+    setApprovedManifestIds((prev) => ({
+      ...prev,
+      [spec.id]: new Date().toISOString(),
+    }));
+    setReviewingManifest(null);
+  };
+
+  const handlePrefillMcpConnector = (draft: McpPrefillDraft) => {
+    setMcpPrefillDraft(draft);
+    setActiveTab('mcp');
+  };
 
   return (
     <div className="ext-shell">
@@ -1460,11 +2080,28 @@ export function ExtensionsView({ onOpenApprovals }: ExtensionsViewProps) {
           {activeTab === 'local-harness' && isDesktop ? (
             <LocalHarnessSection />
           ) : null}
-          {activeTab === 'mcp' ? <McpConnectorsTab /> : null}
+          {activeTab === 'mcp' ? (
+            <McpConnectorsTab
+              prefillDraft={mcpPrefillDraft}
+              onConsumePrefill={() => setMcpPrefillDraft(null)}
+            />
+          ) : null}
           {activeTab === 'skills' ? <SpaceSkillsTab /> : null}
-          {activeTab === 'wire' ? <WirePluginsTab /> : null}
+          {activeTab === 'wire' ? (
+            <WirePluginsTab
+              onOpenManifestReview={setReviewingManifest}
+              approvedManifestIds={approvedManifestIds}
+              onPrefillMcpConnector={handlePrefillMcpConnector}
+            />
+          ) : null}
         </div>
       </div>
+
+      <ManifestPermissionModal
+        spec={reviewingManifest}
+        onApprove={handleApproveManifest}
+        onClose={() => setReviewingManifest(null)}
+      />
     </div>
   );
 }

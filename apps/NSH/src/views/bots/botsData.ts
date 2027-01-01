@@ -3,6 +3,7 @@
  * scheduling prediction, SopGraph validation, and formatting helpers
  * for the native NSH `BotsView` (AI Colleagues & Collaborative Rooms Workbench).
  */
+import { apiClient } from "../../lib/api";
 import type {
   BotActivityEvent,
   BotAttentionDot,
@@ -20,7 +21,250 @@ import type {
   CreateBotRequest,
   UpdateBotRequest,
 } from "../../lib/types";
+import type { ToneIconName } from "../../ui";
 import { normalizeToolStepStatus, type ToolTraceStep } from "./MessageRichBlocks";
+
+/* ── Local Compute-Node Harness Routing Binding (ROADMAP §7 P1-1) ────── */
+
+export type LocalHarnessKind = "zeroclaw" | "claude" | "codex" | "pi" | "acp";
+
+export const LOCAL_HARNESS_KINDS: readonly LocalHarnessKind[] = [
+  "zeroclaw",
+  "claude",
+  "codex",
+  "pi",
+  "acp",
+];
+
+export interface LocalHarnessBinding {
+  /** Preferred local harness executor on the bound compute node (matches server `LocalHarnessBinding.harness`). */
+  harness: LocalHarnessKind;
+  /** Optional target compute node slug/identifier (e.g. `desktop-mac-studio`). */
+  compute_node_id?: string | null;
+  /** Optional preferred workspace directory inside the node's authorized roots. */
+  workspace_dir?: string | null;
+  /** When `true` (default), gracefully fall back to cloud execution if the target node is offline. */
+  fallback_to_cloud: boolean;
+}
+
+export interface BotHarnessStatus {
+  bot_id: string;
+  bot_slug: string;
+  harness_engine: string;
+  local_harness_binding?: LocalHarnessBinding | null;
+  node_online: boolean;
+  routing_mode: "cloud_only" | "local_ready" | "fallback_to_cloud" | "local_unavailable" | string;
+  status_message: string;
+  node_capabilities?: string[];
+  node_protocol_version?: string | null;
+  node_last_seen_at?: string | null;
+}
+
+export type BotSummaryWithHarness = BotSummary &
+  BotLocalHarnessFields & {
+    local_harness_binding?: LocalHarnessBinding | null;
+  };
+
+export type CreateBotPayloadWithHarness = CreateBotRequest &
+  BotLocalHarnessFields & {
+    local_harness_binding?: LocalHarnessBinding | null;
+  };
+
+export type UpdateBotPayloadWithHarness = UpdateBotRequest &
+  BotLocalHarnessFields & {
+    local_harness_binding?: LocalHarnessBinding | null;
+  };
+
+export function normalizeLocalHarnessKind(raw?: string | null): LocalHarnessKind {
+  const norm = (raw ?? "").trim().toLowerCase();
+  if (norm === "claude" || norm === "codex" || norm === "pi" || norm === "acp") {
+    return norm;
+  }
+  return "zeroclaw";
+}
+
+export function normalizeLocalHarnessBinding(raw: unknown): LocalHarnessBinding | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const rawKind =
+    typeof rec.harness === "string"
+      ? rec.harness
+      : typeof rec.kind === "string"
+        ? rec.kind
+        : null;
+  if (!rawKind) return null;
+  const computeNodeId =
+    typeof rec.compute_node_id === "string" && rec.compute_node_id.trim()
+      ? rec.compute_node_id.trim()
+      : null;
+  const workspaceDir =
+    typeof rec.workspace_dir === "string" && rec.workspace_dir.trim()
+      ? rec.workspace_dir.trim()
+      : null;
+  return {
+    harness: normalizeLocalHarnessKind(rawKind),
+    compute_node_id: computeNodeId,
+    workspace_dir: workspaceDir,
+    fallback_to_cloud: typeof rec.fallback_to_cloud === "boolean" ? rec.fallback_to_cloud : true,
+  };
+}
+
+export function serializeLocalHarnessBinding(input: {
+  enabled: boolean;
+  harness: LocalHarnessKind;
+  computeNodeId: string;
+  workspaceDir: string;
+  fallbackToCloud: boolean;
+}): LocalHarnessBinding | null {
+  if (!input.enabled) return null;
+  const nodeId = input.computeNodeId.trim();
+  const workDir = input.workspaceDir.trim();
+  return {
+    harness: normalizeLocalHarnessKind(input.harness),
+    ...(nodeId ? { compute_node_id: nodeId } : {}),
+    ...(workDir ? { workspace_dir: workDir } : {}),
+    fallback_to_cloud: Boolean(input.fallbackToCloud),
+  };
+}
+
+export function formatLocalHarnessLabel(kind: LocalHarnessKind): string {
+  switch (kind) {
+    case "zeroclaw":
+      return "内置 ZeroClaw";
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "pi":
+      return "Pi";
+    case "acp":
+      return "ACP";
+  }
+}
+
+export function localHarnessEngineIconId(kind: LocalHarnessKind): string {
+  switch (kind) {
+    case "zeroclaw":
+      return "fdbase";
+    case "claude":
+      return "claude";
+    case "codex":
+      return "codex";
+    case "pi":
+      return "pi";
+    case "acp":
+      return "acp";
+  }
+}
+
+export interface LocalHarnessBadgeInfo {
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly tone: "neutral" | "accent" | "warning" | "danger" | "success";
+  readonly harness: LocalHarnessKind;
+  readonly routingMode: string;
+  readonly detail: string;
+}
+
+export function formatLocalHarnessBadge(
+  binding?: LocalHarnessBinding | null,
+  status?: BotHarnessStatus | null,
+): LocalHarnessBadgeInfo | null {
+  const effectiveBinding = normalizeLocalHarnessBinding(status?.local_harness_binding ?? binding);
+  if (!effectiveBinding) return null;
+
+  const harnessLabel = formatLocalHarnessLabel(effectiveBinding.harness);
+  const nodeSuffix = effectiveBinding.compute_node_id
+    ? ` · ${effectiveBinding.compute_node_id}`
+    : "";
+  const routingMode = status?.routing_mode ?? "local_bound";
+  const detail =
+    status?.status_message ||
+    (effectiveBinding.compute_node_id
+      ? `本机算力节点「${effectiveBinding.compute_node_id}」(${harnessLabel})，经 L1 HITL 审批后执行`
+      : `已绑定本机 ${harnessLabel}，调用 node_run_task 时经 L1 HITL 审批执行`);
+
+  if (routingMode === "local_unavailable") {
+    return {
+      label: `本机离线 · ${harnessLabel}${nodeSuffix}`,
+      shortLabel: `离线 · ${harnessLabel}`,
+      tone: "danger",
+      harness: effectiveBinding.harness,
+      routingMode,
+      detail,
+    };
+  }
+  if (routingMode === "fallback_to_cloud") {
+    return {
+      label: `回退云端 · ${harnessLabel}${nodeSuffix}`,
+      shortLabel: `回退 · ${harnessLabel}`,
+      tone: "warning",
+      harness: effectiveBinding.harness,
+      routingMode,
+      detail,
+    };
+  }
+  if (routingMode === "local_ready" || status?.node_online) {
+    return {
+      label: `本机就绪 · ${harnessLabel}${nodeSuffix}`,
+      shortLabel: `本机 · ${harnessLabel}`,
+      tone: "success",
+      harness: effectiveBinding.harness,
+      routingMode: "local_ready",
+      detail,
+    };
+  }
+  return {
+    label: `本机 · ${harnessLabel}${nodeSuffix}`,
+    shortLabel: `本机 · ${harnessLabel}`,
+    tone: "accent",
+    harness: effectiveBinding.harness,
+    routingMode,
+    detail,
+  };
+}
+
+/** Fetches a bot's live local compute-node harness binding and presence status. */
+export function fetchBotHarnessStatus(spaceId: string, botId: string): Promise<BotHarnessStatus> {
+  return apiClient.get<BotHarnessStatus>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}/harness`,
+  );
+}
+
+/** Sets, updates, or clears (`null`) a bot's local compute-node harness routing binding. */
+export function updateBotHarnessBinding(
+  spaceId: string,
+  botId: string,
+  binding: LocalHarnessBinding | null,
+): Promise<BotHarnessStatus> {
+  return apiClient.put<BotHarnessStatus>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}/harness`,
+    { local_harness_binding: binding },
+  );
+}
+
+/** Creates a named bot with optional `local_harness_binding` payload. */
+export function createBotWithHarness(
+  spaceId: string,
+  payload: CreateBotPayloadWithHarness,
+): Promise<BotSummaryWithHarness> {
+  return apiClient.post<BotSummaryWithHarness>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots`,
+    payload,
+  );
+}
+
+/** Updates a named bot with optional `local_harness_binding` payload. */
+export function updateBotWithHarness(
+  spaceId: string,
+  botId: string,
+  patch: UpdateBotPayloadWithHarness,
+): Promise<BotSummaryWithHarness> {
+  return apiClient.patch<BotSummaryWithHarness>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/bots/${encodeURIComponent(botId)}`,
+    patch,
+  );
+}
 
 export type RbacAccessLevel = "read" | "write" | "admin";
 
@@ -111,20 +355,62 @@ export function formatHarnessEngineLabel(
   return trimmed;
 }
 
-export const DEFAULT_BOT_AVATAR = "🤖";
+export const DEFAULT_BOT_AVATAR: ToneIconName = "cpu";
 
-export const CURATED_BOT_AVATARS: readonly string[] = [
-  "🤖",
-  "🛠️",
-  "📚",
-  "📊",
-  "🧠",
-  "⚡",
-  "🔍",
-  "📝",
-  "🎯",
-  "🛡️",
+export const CURATED_BOT_AVATARS: readonly ToneIconName[] = [
+  "cpu",
+  "code",
+  "book-open",
+  "table-2",
+  "brain",
+  "zap",
+  "search",
+  "file-text",
+  "target",
+  "shield",
 ];
+
+const CURATED_BOT_AVATAR_SET = new Set<string>([
+  ...CURATED_BOT_AVATARS,
+  "sparkles",
+  "terminal",
+  "database",
+  "compass",
+  "layers",
+  "rocket",
+  "wand-2",
+  "blocks",
+]);
+
+/**
+ * Resolves a persisted `avatar_emoji` field into a monochrome linear `ToneIconName`.
+ * Gracefully maps any legacy Unicode emoji codepoints stored in older databases
+ * onto monochrome icons so zero color emojis ever render in the UI.
+ */
+export function resolveBotAvatarIcon(raw?: string | null): ToneIconName | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  if (CURATED_BOT_AVATAR_SET.has(trimmed)) {
+    return trimmed as ToneIconName;
+  }
+  const cp = trimmed.codePointAt(0);
+  if (cp !== undefined) {
+    if (cp === 0x1f916) return "cpu";
+    if (cp === 0x1f6e0) return "code";
+    if (cp === 0x1f4da) return "book-open";
+    if (cp === 0x1f4ca) return "table-2";
+    if (cp === 0x1f9e0) return "brain";
+    if (cp === 0x26a1) return "zap";
+    if (cp === 0x1f50d) return "search";
+    if (cp === 0x1f4dd) return "file-text";
+    if (cp === 0x1f3af) return "target";
+    if (cp === 0x1f6e1) return "shield";
+    if ((cp >= 0x1f300 && cp <= 0x1faff) || (cp >= 0x2600 && cp <= 0x27bf)) {
+      return DEFAULT_BOT_AVATAR;
+    }
+  }
+  return null;
+}
 
 export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
   {
@@ -134,7 +420,7 @@ export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
     defaultSlug: "dev-buddy",
     defaultEngine: "zeroclaw",
     harnessEngine: "zeroclaw",
-    avatarEmoji: "🛠️",
+    avatarEmoji: "code",
     description: "代码审查、架构排查与工程方案落地",
     systemPrompt:
       "你是团队的研发搭子，擅长代码审查、根因定位与工程化实现，回答简洁克制并给出可执行结论。",
@@ -152,7 +438,7 @@ export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
     defaultSlug: "kb-researcher",
     defaultEngine: "zeroclaw",
     harnessEngine: "zeroclaw",
-    avatarEmoji: "📚",
+    avatarEmoji: "book-open",
     description: "梳理知识库文档、沉淀纪要与专题调研",
     systemPrompt:
       "你是知识研究员，擅长检索知识库与记忆沉淀，回答时保留来源脉络并结构化提炼重点。",
@@ -169,7 +455,7 @@ export const BOT_ROLE_PRESETS: readonly BotRolePreset[] = [
     defaultSlug: "table-assistant",
     defaultEngine: "zeroclaw",
     harnessEngine: "zeroclaw",
-    avatarEmoji: "📊",
+    avatarEmoji: "table-2",
     description: "维护多维台账、核对字段异常与周报汇总",
     systemPrompt:
       "你是数据台账助理，擅长检查结构化数据表、核对字段口径并输出清晰汇总。",
@@ -1777,7 +2063,6 @@ export interface BotLocalHarnessFields {
   max_concurrent_tasks?: number | null;
 }
 
-export type BotSummaryWithHarness = BotSummary & BotLocalHarnessFields;
 export type CreateBotRequestWithHarness = CreateBotRequest & BotLocalHarnessFields;
 export type UpdateBotRequestWithHarness = UpdateBotRequest & BotLocalHarnessFields;
 

@@ -17,12 +17,14 @@ import {
   activeRunCount,
   bootState,
   effectiveSidebarCollapsed,
+  extensionSlotContributions,
+  handleExtensionSlotAction,
   prepareAppShutdown,
   quitConfirmOpen,
   zenMode,
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
-import { G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneToastHost } from "../ui";
+import { ExtensionSlotHost, G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneToastHost } from "../ui";
 import { LocaleTransitionEffect } from "../ui/LocaleTransitionEffect";
 import { WorkbenchViewRouter } from "../views";
 import { CommandPalette } from "./CommandPalette";
@@ -159,9 +161,19 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
             zenMode() ? "" : "rounded-[16px] border border-border"
           }`}
         >
-          <View style={routeMotion.style} class="flex-1">
-            <If when={bootState() === "ready"} else={<ServerOnboardingView />}>
-              {props.renderMain ? props.renderMain() : <WorkbenchViewRouter />}
+          <View style={routeMotion.style} class="flex-1 flex-row overflow-hidden">
+            <View class="flex-1 min-w-0">
+              <If when={bootState() === "ready"} else={<ServerOnboardingView />}>
+                {props.renderMain ? props.renderMain() : <WorkbenchViewRouter />}
+              </If>
+            </View>
+            <If when={bootState() === "ready"}>
+              <ExtensionSlotHost
+                slot="detail_inspector"
+                contributions={extensionSlotContributions()}
+                onAction={handleExtensionSlotAction}
+                class="w-[300px] border-l border-border bg-background p-3 shrink-0"
+              />
             </If>
           </View>
         </View>

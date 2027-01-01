@@ -1,0 +1,182 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "ext-auth-browser",
+  "slug": "ext-auth-browser",
+  "version": "1.0.0",
+  "name": {
+    "en": "Authenticated Browser Bridge (MCP)",
+    "zh-CN": "认证浏览器桥接插件（MCP）"
+  },
+  "description": {
+    "en": "Lightweight pure-Rust MCP stdio plugin bridging FDBase agents to a local authenticated browser endpoint (CDP or ego-browser proxy) with strict domain allowlist guardrails and HITL approval on mutating actions.",
+    "zh-CN": "轻量纯 Rust 标准 MCP 插件，遵循内核零重型浏览器铁律，通过本机 CDP / ego-browser 代理端点安全提供带登录态网页操作，内置域名白名单护栏与写操作人工审批。"
+  },
+  "license": "Apache-2.0",
+  "grade": "G1",
+  "driver": "mcp",
+  "capabilitySlots": [
+    "tools"
+  ],
+  "uiSlots": [
+    "chat_artifact",
+    "inspector"
+  ],
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "streamable_http",
+    "rpcTimeoutSec": 30
+  },
+  "permissions": {
+    "requiredRole": "member",
+    "scopes": [
+      "browser.read",
+      "browser.interact"
+    ],
+    "egressDomains": [
+      "docs.github.com",
+      "github.com"
+    ],
+    "read": [
+      "fdb://<space>/page/*"
+    ],
+    "writeViaHitl": [
+      "fdb://<space>/table/*"
+    ],
+    "network": "allowlist"
+  },
+  "vaultSecrets": [
+    {
+      "key": "AUTH_BROWSER_BRIDGE_TOKEN",
+      "label": "Browser Bridge Bearer Token",
+      "required": false,
+      "description": "Optional bearer token sent to the local CDP or ego-browser proxy endpoint."
+    }
+  ],
+  "resources": {
+    "cpuMillis": 500,
+    "memoryMib": 128,
+    "maxPids": 32,
+    "idleTimeoutSec": 600
+  },
+  "capabilities": [
+    "tools",
+    "mcp"
+  ],
+  "tools": [
+    {
+      "name": "open_url",
+      "module_id": "ext-auth-browser",
+      "description": "Navigate the connected authenticated browser session to an allowlisted HTTPS/HTTP URL.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Target URL to open (must match configured domain allowlist)."
+          },
+          "tab_id": {
+            "type": "string",
+            "description": "Optional existing browser tab identifier."
+          }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "snapshot_page",
+      "module_id": "ext-auth-browser",
+      "description": "Capture a structured accessibility and interactive element snapshot of the current browser page.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "string",
+            "description": "Optional browser tab identifier."
+          },
+          "include_hidden": {
+            "type": "boolean",
+            "description": "Whether to include hidden DOM elements in the snapshot."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "click_element",
+      "module_id": "ext-auth-browser",
+      "description": "Click an interactive element on the current page by snapshot ref or CSS selector (requires HITL approval).",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "string",
+            "description": "Element ref (e.g. @e12) or CSS selector to click."
+          },
+          "tab_id": {
+            "type": "string",
+            "description": "Optional browser tab identifier."
+          }
+        },
+        "required": ["selector"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "fill_input",
+      "module_id": "ext-auth-browser",
+      "description": "Fill a form input or textarea on the current page by snapshot ref or CSS selector (requires HITL approval).",
+      "risk_level": "write_requires_approval",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "string",
+            "description": "Element ref or CSS selector for the target input."
+          },
+          "value": {
+            "type": "string",
+            "description": "Text value to enter into the input."
+          },
+          "clear_first": {
+            "type": "boolean",
+            "description": "Clear existing input content before typing (defaults to true)."
+          },
+          "tab_id": {
+            "type": "string",
+            "description": "Optional browser tab identifier."
+          }
+        },
+        "required": ["selector", "value"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "extract_text",
+      "module_id": "ext-auth-browser",
+      "description": "Extract clean visible text from the current page or a specific CSS selector.",
+      "risk_level": "read_only",
+      "parameters_schema": {
+        "type": "object",
+        "properties": {
+          "selector": {
+            "type": "string",
+            "description": "Optional CSS selector to scope text extraction; omits for full page."
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Maximum number of characters to return (capped at 32768)."
+          },
+          "tab_id": {
+            "type": "string",
+            "description": "Optional browser tab identifier."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

@@ -146,6 +146,15 @@ public struct CommandPaletteEntry: Identifiable, Sendable, Equatable, Hashable {
                 keywords: ["ontology", "graph", "object", "关联内容", "实体", "对象"]
             ),
             CommandPaletteEntry(
+                id: "action:bots",
+                title: "打开智能体频道",
+                subtitle: "查看团队智能体值班状态与多智能体群聊频道",
+                systemImage: "person.2.wave.2",
+                categoryLabel: "模块",
+                action: .openWorkspaceModule(.bots()),
+                keywords: ["bots", "bot", "duty", "channel", "智能体", "值班", "频道", "群聊"]
+            ),
+            CommandPaletteEntry(
                 id: "action:memory",
                 title: "打开记忆核验",
                 subtitle: "检索热层核心记忆与冷层主题笔记，支持左滑遗忘",

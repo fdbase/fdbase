@@ -74,6 +74,8 @@ public protocol FDBAPIClientProtocol:
     TablesClientProtocol,
     CalendarClientProtocol,
     OntologyClientProtocol,
+    BotsClientProtocol,
+    GatewayModelsClientProtocol,
     MemoryAPI {}
 
 /// Native chunked `URLSession` SSE streaming client contract (`FDBNetworking`).

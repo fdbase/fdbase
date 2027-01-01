@@ -211,6 +211,8 @@ export interface AgentWorkbenchStore extends BaseAgentWorkbenchStore {
   activeToolName: Accessor<string | null>;
   loadWorkspaceMentions(): Promise<void>;
   pickAndAttachLocalFile(): Promise<AgentAttachmentItem | null>;
+  addAttachmentPaths(paths: string[]): Promise<void>;
+  addAttachmentFiles(files: { name?: string; size?: number; type?: string }[]): void;
   removeAttachment(id: string): void;
   clearAttachments(): void;
   openFdbAssetPreview(ref: FdbResourceRef): Promise<void>;
@@ -242,6 +244,17 @@ function extractFileExt(name: string): string {
 function inferAttachmentKind(name: string): AgentAttachmentItem["kind"] {
   const ext = extractFileExt(name);
   return ext === "pdf" ? "pdf" : IMAGE_EXTS.has(ext) ? "image" : CODE_EXTS.has(ext) ? "code" : "file";
+}
+
+function normalizeLocalAttachmentPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith("file://")) return trimmed;
+  const stripped = trimmed.replace(/^file:\/\//i, "");
+  try {
+    return decodeURIComponent(stripped);
+  } catch {
+    return stripped;
+  }
 }
 
 function makeSlug(raw: string, fallback: string): string {
@@ -279,6 +292,24 @@ function buildCompactionSummary(regular: readonly ChatMessage[], isEn: boolean):
     : isEn
       ? `Compacted ${regular.length} earlier messages.`
       : `已整理 ${regular.length} 条历史消息。`;
+}
+
+function encodeServerCompactionMessage(
+  conversationId: string,
+  entry: { id?: string; summary: string; compacted_count: number; created_at: string },
+  idx: number,
+): ChatMessage {
+  const meta = JSON.stringify({
+    afterMessageId: "",
+    compactedCount: entry.compacted_count,
+  });
+  return {
+    id: entry.id ? `compaction-${entry.id}` : `compaction-srv-${idx}`,
+    conversation_id: conversationId,
+    role: "system",
+    content: `<!-- fdb:compaction ${meta} -->\n${entry.summary}`,
+    created_at: entry.created_at || new Date().toISOString(),
+  };
 }
 
 function errorMessage(err: unknown): string {
@@ -330,7 +361,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const loadingWorktreeAudit = signal<boolean>(false);
   const activeWorktreeThreadId = signal<string | null>(null);
   const diffPatch = signal<string>("");
-  const diffLayout = signal<"split" | "unified">("split");
+  const diffLayout = signal<"split" | "unified">("unified");
   const diffStats = signal<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
   const fallbackProfiles = signal<FallbackProfile[]>([]);
   const usageLimits = signal<UsageLimitInfo[]>([]);
@@ -719,22 +750,76 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const selectConversation = async (id: string) => {
     const cachedDraft = id ? draftCache.get(id) : "";
     if (cachedDraft !== undefined) activeDraft.set(cachedDraft);
-    await threadOps.selectConversation(id);
+    const [, compactionRes, persistedDraft] = await Promise.all([
+      threadOps.selectConversation(id),
+      id
+        ? apiClient.listCompactions(id).catch(() => ({ compactions: [] }))
+        : Promise.resolve({ compactions: [] }),
+      !id
+        ? Promise.resolve("")
+        : cachedDraft !== undefined
+          ? Promise.resolve(cachedDraft)
+          : readThreadDraft(id),
+    ]);
     if (!id) {
       activeDraft.set("");
       return;
     }
-    if (cachedDraft === undefined) {
-      const persistedDraft = await readThreadDraft(id);
-      if (persistedDraft) draftCache.set(id, persistedDraft);
-      if (activeConversationId() === id) activeDraft.set(persistedDraft);
-    }
+    if (cachedDraft === undefined && persistedDraft) draftCache.set(id, persistedDraft);
+    if (activeConversationId() !== id) return;
+    const serverCompactionMsgs = (compactionRes.compactions ?? []).map((c, idx) =>
+      encodeServerCompactionMessage(id, c, idx),
+    );
+    batch(() => {
+      if (serverCompactionMsgs.length > 0) {
+        const merged = mergeConversationMessages(serverCompactionMsgs, messages());
+        localTranscripts.set(id, merged);
+        messages.set(merged);
+      }
+      activeDraft.set(persistedDraft);
+    });
   };
 
   const createNewThread = async (title?: string): Promise<ConversationItem | null> => {
     const created = await threadOps.createNewThread(title);
     if (created) activeDraft.set("");
     return created;
+  };
+
+  const attachLocalPath = async (rawPath: string, showToast = true): Promise<AgentAttachmentItem | null> => {
+    const picked = normalizeLocalAttachmentPath(rawPath);
+    if (!picked) return null;
+    const filename = picked.split(/[/\\]/).pop()?.trim() || picked;
+    const tempId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const optimistic: AgentAttachmentItem = {
+      id: tempId, name: filename, kind: inferAttachmentKind(filename), uploading: true, localPath: picked,
+    };
+    attachments.update((list) => [...list, optimistic]);
+    try {
+      const node = await apiClient.uploadKbLocalFile(activeSpaceId(), picked, null, {
+        serverId: activeServerId() || undefined, filename,
+      });
+      const resolved: AgentAttachmentItem = {
+        id: node.id, name: node.title || filename, sizeBytes: node.size_bytes ?? undefined,
+        kind: inferAttachmentKind(node.title || filename), uploading: false, uri: `fdb://file/${node.id}`, localPath: picked,
+      };
+      attachments.update((list) => list.map((item) => (item.id === tempId ? resolved : item)));
+      if (showToast) {
+        pushToast({ title: isEn() ? `Attached ${resolved.name}` : `已添加附件：${resolved.name}`, severity: "success" });
+      }
+      return resolved;
+    } catch (err) {
+      const fallback: AgentAttachmentItem = { ...optimistic, uploading: false };
+      attachments.update((list) => list.map((item) => (item.id === tempId ? fallback : item)));
+      if (showToast) {
+        pushToast({
+          title: isEn() ? `Attached locally (${filename})` : `已附加本地文件引用（${filename}）`,
+          description: errorMessage(err),
+          severity: "warning",
+        });
+      }
+      return fallback;
+    }
   };
 
   const pickAndAttachLocalFile = async (): Promise<AgentAttachmentItem | null> => {
@@ -746,46 +831,28 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       return null;
     }
     if (!picked) return null;
-    const filename = picked.split(/[/\\]/).pop()?.trim() || picked;
-    const tempId = `att-${Date.now()}-${attachments().length}`;
-    const optimistic: AgentAttachmentItem = {
-      id: tempId,
-      name: filename,
-      kind: inferAttachmentKind(filename),
-      uploading: true,
-      localPath: picked,
-    };
-    attachments.update((list) => [...list, optimistic]);
-    try {
-      const node = await apiClient.uploadKbLocalFile(activeSpaceId(), picked, null, {
-        serverId: activeServerId() || undefined,
-        filename,
-      });
-      const resolved: AgentAttachmentItem = {
-        id: node.id,
-        name: node.title || filename,
-        sizeBytes: node.size_bytes ?? undefined,
-        kind: inferAttachmentKind(node.title || filename),
+    return attachLocalPath(picked, true);
+  };
+
+  const addAttachmentPaths = async (paths: string[]) => {
+    const cleanPaths = paths.map((p) => p.trim()).filter(Boolean);
+    if (cleanPaths.length === 0) return;
+    await Promise.all(cleanPaths.map((p) => attachLocalPath(p, cleanPaths.length === 1)));
+  };
+
+  const addAttachmentFiles = (files: { name?: string; size?: number; type?: string }[]) => {
+    if (files.length === 0) return;
+    const nextItems: AgentAttachmentItem[] = files.map((f, idx) => {
+      const name = (f.name || "").trim() || `attachment-${Date.now()}-${idx}`;
+      return {
+        id: `att-file-${Date.now()}-${idx}`,
+        name,
+        sizeBytes: typeof f.size === "number" && Number.isFinite(f.size) ? f.size : undefined,
+        kind: inferAttachmentKind(name),
         uploading: false,
-        uri: `fdb://file/${node.id}`,
-        localPath: picked,
       };
-      attachments.update((list) => list.map((item) => (item.id === tempId ? resolved : item)));
-      pushToast({
-        title: isEn() ? `Attached ${resolved.name}` : `已添加附件：${resolved.name}`,
-        severity: "success",
-      });
-      return resolved;
-    } catch (err) {
-      const fallback: AgentAttachmentItem = { ...optimistic, uploading: false };
-      attachments.update((list) => list.map((item) => (item.id === tempId ? fallback : item)));
-      pushToast({
-        title: isEn() ? `Attached locally (${filename})` : `已附加本地文件引用（${filename}）`,
-        description: errorMessage(err),
-        severity: "warning",
-      });
-      return fallback;
-    }
+    });
+    attachments.update((list) => [...list, ...nextItems]);
   };
 
   const removeAttachment = (id: string) =>
@@ -794,12 +861,20 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
 
   const sendPromptWithMeta = async (promptText: string) => {
     const trimmed = promptText.trim();
-    if (!trimmed) return;
-    const convId = activeConversationId();
-    if (convId) {
+    const pendingAttachments = attachments();
+    if (!trimmed && pendingAttachments.length === 0) return;
+    const titleSeed = trimmed || pendingAttachments[0]?.name || "";
+    let convId = activeConversationId();
+    if (!convId) {
+      const created = await createNewThread(
+        deriveAutoConversationTitle(titleSeed) || titleSeed.slice(0, 28),
+      );
+      if (!created) return;
+      convId = created.id;
+    } else {
       const cur = conversations().find((c) => c.id === convId);
       if (cur && isDefaultConversationTitle(cur.title)) {
-        const autoTitle = deriveAutoConversationTitle(trimmed);
+        const autoTitle = deriveAutoConversationTitle(titleSeed);
         if (autoTitle) {
           conversations.update((list) =>
             list.map((c) => (c.id === convId ? { ...c, title: autoTitle } : c)),
@@ -810,10 +885,9 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       draftCache.delete(convId);
       void clearThreadDraft(convId);
     }
-    const pendingAttachments = attachments();
     const attachmentSuffix =
       pendingAttachments.length > 0
-        ? `\n\n${pendingAttachments
+        ? `${trimmed ? "\n\n" : ""}${pendingAttachments
             .map((a) => `[Attachment: ${a.name} (${a.uri ?? a.localPath ?? a.id})]`)
             .join("\n")}`
         : "";
@@ -989,6 +1063,11 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     const convById = new Map(conversations().map((c) => [c.id, c]));
     const hits: ThreadSearchHit[] = [];
     const seen = new Set<string>();
+    const seenSnippets = new Set<string>();
+    const markSnippet = (convId: string, snippet?: string) => {
+      const norm = snippet?.replace(/\s+/g, " ").trim().toLowerCase();
+      if (norm) seenSnippets.add(`${convId}:${norm}`);
+    };
     for (const c of conversations()) {
       if (c.title.toLowerCase().includes(lower)) {
         const key = `title:${c.id}`;
@@ -1009,11 +1088,13 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
         const key = `msg:${convId}:${m.id}`;
         if (seen.has(key)) continue;
         seen.add(key);
+        const snippet = buildExcerptSnippet(m.content, lower);
+        markSnippet(convId, snippet);
         hits.push({
           id: key,
           conversationId: convId,
           conversationTitle: conv?.title ?? convId,
-          snippet: buildExcerptSnippet(m.content, lower),
+          snippet,
           matchedIn: "message",
           updatedAt: m.created_at || conv?.updated_at,
         });
@@ -1024,13 +1105,49 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     for (const [convId, list] of localTranscripts.entries()) {
       if (convId !== activeId) scan(convId, list);
     }
-    const remote = await apiClient.search(q, activeSpaceId()).catch(() => ({ items: [] }));
+    const [chatMsgRes, remote] = await Promise.all([
+      apiClient
+        .searchChatMessages({ space_id: activeSpaceId(), q, limit: 20 })
+        .catch(() => ({ hits: [], total: 0 })),
+      apiClient.search(q, activeSpaceId()).catch(() => ({ items: [] })),
+    ]);
+    for (const item of chatMsgRes.hits ?? []) {
+      const key = `msg:${item.conversation_id}:${item.message_id}`;
+      const normSnippet = item.snippet?.replace(/\s+/g, " ").trim().toLowerCase();
+      if (
+        !item.conversation_id ||
+        seen.has(key) ||
+        (normSnippet && seenSnippets.has(`${item.conversation_id}:${normSnippet}`))
+      ) {
+        continue;
+      }
+      seen.add(key);
+      markSnippet(item.conversation_id, item.snippet);
+      hits.push({
+        id: key,
+        conversationId: item.conversation_id,
+        conversationTitle:
+          item.conversation_title || convById.get(item.conversation_id)?.title || item.conversation_id,
+        snippet: item.snippet,
+        matchedIn: "message",
+        updatedAt: item.created_at || convById.get(item.conversation_id)?.updated_at,
+      });
+    }
     for (const item of remote.items) {
       if (item.kind !== "conversation") continue;
       const convId = item.params?.conversationId ?? item.id;
       const key = `remote:${convId}`;
-      if (!convId || seen.has(`title:${convId}`) || seen.has(key)) continue;
+      const normSnippet = item.subtitle?.replace(/\s+/g, " ").trim().toLowerCase();
+      if (
+        !convId ||
+        seen.has(`title:${convId}`) ||
+        seen.has(key) ||
+        (normSnippet && seenSnippets.has(`${convId}:${normSnippet}`))
+      ) {
+        continue;
+      }
       seen.add(key);
+      markSnippet(convId, item.subtitle);
       hits.push({
         id: key,
         conversationId: convId,
@@ -1361,6 +1478,8 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     cancelActiveRun,
     openFilePreview,
     pickAndAttachLocalFile,
+    addAttachmentPaths,
+    addAttachmentFiles,
     removeAttachment,
     clearAttachments,
     openFdbAssetPreview,

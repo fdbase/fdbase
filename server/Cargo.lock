@@ -1072,6 +1072,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "utoipa",
  "uuid",
 ]
 
@@ -1379,6 +1380,8 @@ dependencies = [
 name = "fdbase-updater"
 version = "1.0.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
  "base64 0.22.1",
  "chrono",
  "ed25519-dalek",
@@ -1395,6 +1398,7 @@ dependencies = [
  "tar",
  "tokio",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
 ]

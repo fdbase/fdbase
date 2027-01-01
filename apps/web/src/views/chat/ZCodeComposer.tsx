@@ -54,12 +54,14 @@ export interface ZCodeComposerProps {
   readonly onSteerQueued?: (item: QueuedComposerMessage) => void;
   readonly onPasteImage?: (file: File) => void;
   readonly onChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
+  readonly onPaste?: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly onCompositionStart?: (e: CompositionEvent<HTMLTextAreaElement>) => void;
   readonly onCompositionEnd?: (e: CompositionEvent<HTMLTextAreaElement>) => void;
   readonly onKeyDown?: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onSubmit: () => void;
   readonly onQueueSubmit?: () => void;
   readonly onStop?: () => void;
+  readonly canSubmit?: boolean;
   readonly className?: string;
 }
 
@@ -98,12 +100,14 @@ export function ZCodeComposer({
   onSteerQueued,
   onPasteImage,
   onChange,
+  onPaste,
   onCompositionStart,
   onCompositionEnd,
   onKeyDown,
   onSubmit,
   onQueueSubmit,
   onStop,
+  canSubmit,
   className,
 }: ZCodeComposerProps) {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
@@ -132,8 +136,8 @@ export function ZCodeComposer({
   useTextareaAutoHeight(textareaRef, value);
 
   const contextUsage = computeContextUsage(usedTokens, contextWindow);
-  const hasDraft = value.trim().length > 0;
-  const canQueue = isStreaming && hasDraft && Boolean(onQueueSubmit);
+  const hasDraft = canSubmit ?? value.trim().length > 0;
+  const canQueue = isStreaming && value.trim().length > 0 && Boolean(onQueueSubmit);
   const effectivePlaceholder = resolveComposerPlaceholder(
     isStreaming,
     Boolean(onQueueSubmit),
@@ -151,12 +155,15 @@ export function ZCodeComposer({
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (!onPasteImage) return;
-    const imageFile = extractPastedImageFile(e.clipboardData);
-    if (imageFile) {
-      e.preventDefault();
-      onPasteImage(imageFile);
+    if (onPasteImage) {
+      const imageFile = extractPastedImageFile(e.clipboardData);
+      if (imageFile) {
+        e.preventDefault();
+        onPasteImage(imageFile);
+        return;
+      }
     }
+    onPaste?.(e);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {

@@ -2,6 +2,7 @@ import { apiFetch } from './client';
 import type { SpaceId } from './types';
 import {
   normalizeBotBinding,
+  normalizeBotHarnessStatus,
   normalizeBotSummary,
   normalizeBotTeamTask,
   normalizeBotThreadMessage,
@@ -12,6 +13,7 @@ import {
   toCreateTeamTaskPayload,
   toUpdateBotPayload,
   type BotCapabilityBinding,
+  type BotHarnessStatus,
   type BotSummary,
   type BotTeamTask,
   type BotThreadMessage,
@@ -24,6 +26,7 @@ import {
   type CreateBotTriggerRequest,
   type PostBotThreadMessageRequest,
   type RunBotTriggerResponse,
+  type UpdateBotHarnessBindingRequest,
   type UpdateBotRequest,
   type UpdateBotTriggerRequest,
   type UpsertBotBindingRequest,
@@ -88,6 +91,38 @@ export function deleteBot(
       signal,
     },
   );
+}
+
+export async function getBotHarnessStatus(
+  spaceId: SpaceId,
+  botId: string,
+  signal?: AbortSignal,
+): Promise<BotHarnessStatus> {
+  const raw = await apiFetch<Record<string, unknown>>(
+    `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}/harness`,
+    {
+      method: 'GET',
+      signal,
+    },
+  );
+  return normalizeBotHarnessStatus(raw);
+}
+
+export async function updateBotHarnessBinding(
+  spaceId: SpaceId,
+  botId: string,
+  req: UpdateBotHarnessBindingRequest,
+  signal?: AbortSignal,
+): Promise<BotHarnessStatus> {
+  const raw = await apiFetch<Record<string, unknown>>(
+    `${spaceBotsBase(spaceId)}/${encodeURIComponent(botId)}/harness`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+  return normalizeBotHarnessStatus(raw);
 }
 
 export async function listBotBindings(

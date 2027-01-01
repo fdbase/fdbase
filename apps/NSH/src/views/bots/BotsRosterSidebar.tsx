@@ -18,19 +18,24 @@ import type {
 import { MOTION, ToneBadge, ToneButton, ToneIcon, ToneInput } from "../../ui";
 import {
   BOT_ROLE_PRESETS,
+  type BotHarnessStatus,
   type BotRolePreset,
   type BotStreamingReply,
+  type BotSummaryWithHarness,
   findDirectThreadForBot,
+  formatLocalHarnessBadge,
   formatShortTime,
   hasActiveDutyTrigger,
   normalizeHarnessEngine,
+  resolveBotAvatarIcon,
 } from "./botsData";
 import { bt } from "./botsI18n";
 
 export type BotsRosterFilter = "all" | "pending_approval" | "duty";
 
 export interface BotsRosterSidebarProps {
-  bots: BotSummary[];
+  bots: BotSummaryWithHarness[];
+  harnessStatusByBotId?: Record<string, BotHarnessStatus>;
   threads: BotThreadSummary[];
   triggers: BotTriggerDto[];
   activeThreadId: string | null;
@@ -252,7 +257,7 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
     });
   });
 
-  const filteredBots = computed<BotSummary[]>(() => {
+  const filteredBots = computed<BotSummaryWithHarness[]>(() => {
     const q = activeQuery();
     const filter = activeFilter();
     return props.bots.filter((b) => {
@@ -461,7 +466,8 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                               const b = map.get(id);
                               return {
                                 id,
-                                glyph: b?.avatar_emoji?.trim() || botInitial(b?.name ?? "?"),
+                                icon: resolveBotAvatarIcon(b?.avatar_emoji),
+                                initial: botInitial(b?.name ?? "?"),
                               };
                             });
                         };
@@ -510,9 +516,20 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     <Each of={memberAvatars()} key={(m) => m.id}>
                                       {(m) => (
                                         <View class="h-4 w-4 rounded-full bg-tint-group border border-surface items-center justify-center -ml-1 first:ml-0">
-                                          <Text class="text-[9px] text-ink-secondary">
-                                            {m().glyph}
-                                          </Text>
+                                          <If
+                                            when={Boolean(m().icon)}
+                                            else={
+                                              <Text class="text-xs text-ink-secondary">
+                                                {m().initial}
+                                              </Text>
+                                            }
+                                          >
+                                            <ToneIcon
+                                              name={m().icon!}
+                                              size={10}
+                                              class="tint-ink-secondary"
+                                            />
+                                          </If>
                                         </View>
                                       )}
                                     </Each>
@@ -573,8 +590,13 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                         const isFocused = () => props.selectedBotId === bot().id;
                         const isOnDuty = () => hasActiveDutyTrigger(props.triggers, bot().id);
                         const indicator = () => resolveBotIndicator(bot());
-                        const avatarGlyph = () =>
-                          bot().avatar_emoji?.trim() || botInitial(bot().name);
+                        const avatarIcon = () => resolveBotAvatarIcon(bot().avatar_emoji);
+                        const avatarInitial = () => botInitial(bot().name);
+                        const localBadge = () =>
+                          formatLocalHarnessBadge(
+                            bot().local_harness_binding,
+                            props.harnessStatusByBotId?.[bot().id],
+                          );
 
                         return (
                           <Button
@@ -588,14 +610,25 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                 : "bg-transparent hover:bg-tint-field"
                             } ${bot().enabled ? "" : "opacity-60"}`}
                           >
-                            {/* Avatar: Emoji or Monochrome Initial Circle */}
+                            {/* Avatar: Monochrome Icon or Initial Circle */}
                             <View class="h-7 w-7 rounded-full bg-tint-strong items-center justify-center shrink-0">
-                              <Text class="text-xs font-medium text-foreground">
-                                {avatarGlyph()}
-                              </Text>
+                              <If
+                                when={Boolean(avatarIcon())}
+                                else={
+                                  <Text class="text-xs font-medium text-foreground">
+                                    {avatarInitial()}
+                                  </Text>
+                                }
+                              >
+                                <ToneIcon
+                                  name={avatarIcon()!}
+                                  size={14}
+                                  class="tint-foreground"
+                                />
+                              </If>
                             </View>
 
-                            {/* Name + @slug + Engine + Duty / Three Dots */}
+                            {/* Name + @slug + Engine / Local Harness + Duty / Three Dots */}
                             <View class="flex-1 min-w-0 gap-0.5">
                               <View class="w-full flex-row items-center justify-between gap-1.5">
                                 <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
@@ -609,10 +642,22 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
                                     {bot().name}
                                   </Text>
                                 </View>
-                                <ToneBadge
-                                  label={formatCompactEngineBadge(bot().harness_engine)}
-                                  tone="neutral"
-                                />
+                                <If
+                                  when={Boolean(localBadge())}
+                                  else={
+                                    <ToneBadge
+                                      label={formatCompactEngineBadge(bot().harness_engine)}
+                                      tone="neutral"
+                                    />
+                                  }
+                                >
+                                  <View testID={`bots-roster-harness-${bot().id}`}>
+                                    <ToneBadge
+                                      label={localBadge()!.shortLabel}
+                                      tone={localBadge()!.tone}
+                                    />
+                                  </View>
+                                </If>
                               </View>
 
                               <View class="w-full flex-row items-center justify-between gap-1.5">

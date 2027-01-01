@@ -11,6 +11,7 @@ import { humanizeApiError } from '../api/client';
 import {
   createConversation,
   deleteConversation,
+  listConversations,
   updateConversation,
 } from '../api/endpoints';
 import type {
@@ -140,6 +141,7 @@ export function useSplitCard({
     effectiveSearchQuery: '',
   });
   const [dialog, setDialog] = useState<SplitCardDialogState>({ kind: 'none' });
+  const [remoteSearchIds, setRemoteSearchIds] = useState<ReadonlySet<ConversationId> | null>(null);
 
   const searchComposingRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -299,6 +301,34 @@ export function useSplitCard({
   );
   const normalizedQuery = filter.effectiveSearchQuery.trim().toLowerCase();
 
+  useEffect(() => {
+    if (!normalizedQuery) {
+      setRemoteSearchIds(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      listConversations(
+        { space_id: filterSpaceId ?? undefined, q: normalizedQuery },
+        controller.signal,
+      )
+        .then((matched) => {
+          if (!controller.signal.aborted) {
+            setRemoteSearchIds(new Set(matched.map((c) => c.id)));
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setRemoteSearchIds(null);
+          }
+        });
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [filterSpaceId, normalizedQuery]);
+
   const groupedSpaces = useMemo<GroupedSpaceConversations[]>(() => {
     const spaceLookup = new Map<
       SpaceId,
@@ -317,6 +347,7 @@ export function useSplitCard({
         return false;
       }
       if (normalizedQuery) {
+        if (remoteSearchIds && remoteSearchIds.has(conv.id)) return true;
         const spaceName = spaceLookup.get(conv.space_id)?.space.name ?? '';
         const haystack =
           `${conv.title} ${conv.last_message_preview} ${conv.agent_name} ${spaceName}`.toLowerCase();
@@ -365,6 +396,7 @@ export function useSplitCard({
     filter.onlyPendingApprovals,
     filterSpaceId,
     normalizedQuery,
+    remoteSearchIds,
     spaces,
   ]);
 

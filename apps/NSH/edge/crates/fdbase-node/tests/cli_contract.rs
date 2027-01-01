@@ -482,6 +482,7 @@ async fn run_daemon_live_wire_v2_handshake_heartbeat_dispatch_malformed_and_reco
         .arg(&work_dir)
         .arg("--enable-cli-agents")
         .env("FDBASE_NODE_TOKEN", token)
+        .env("FDBASE_PATH_FIRST", &fake_bin_dir)
         .env("PATH", custom_path)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

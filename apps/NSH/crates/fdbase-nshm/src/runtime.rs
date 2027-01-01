@@ -50,6 +50,7 @@ use crate::audio::ActiveCaptureMeta;
 use crate::local_server::LocalServerSupervisor;
 use crate::oidc::OidcLoopbackManager;
 use crate::speech::SpeechSupervisor;
+use crate::updater::DesktopUpdaterManager;
 use crate::workspace_cap::WorkspaceCapabilityPool;
 
 const EPHEMERAL_LOCAL_TOKEN_KEY: &str = "server:local:token";
@@ -239,6 +240,7 @@ pub struct LiveEdgeContext {
     pub audio_capture_meta: Mutex<Option<ActiveCaptureMeta>>,
     pub speech: Arc<SpeechSupervisor>,
     pub local_server: Arc<LocalServerSupervisor>,
+    pub updater: Arc<DesktopUpdaterManager>,
     pub workspace_caps: Arc<WorkspaceCapabilityPool>,
     pub oidc: Arc<OidcLoopbackManager>,
     pub app_state: Arc<AppStateStore>,
@@ -475,6 +477,13 @@ impl LiveEdgeContext {
             events_tx.clone(),
             event_replay.clone(),
         ));
+        let updater = Arc::new(DesktopUpdaterManager::new(
+            app_version.clone(),
+            data_dir.clone(),
+            file_cache_dir.clone(),
+            events_tx.clone(),
+            event_replay.clone(),
+        ));
 
         let state = Arc::new(IpcAppState {
             data_dir: Some(edge_dir.clone()),
@@ -520,6 +529,7 @@ impl LiveEdgeContext {
             audio_capture_meta: Mutex::new(None),
             speech,
             local_server,
+            updater,
             workspace_caps: Arc::new(WorkspaceCapabilityPool::new()),
             oidc: Arc::new(OidcLoopbackManager::new()),
             app_state,

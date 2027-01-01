@@ -15,6 +15,7 @@ pub mod local_server;
 pub mod oidc;
 pub mod runtime;
 pub mod speech;
+pub mod updater;
 pub mod voice_shortcut;
 pub mod workspace_cap;
 
@@ -2196,6 +2197,423 @@ impl Edge {
         })
         .await?;
         to_json_string(&st)
+    }
+
+    /// Pauses the active native audio recording session without closing the stream.
+    pub async fn audio_pause() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, |ctx| async move {
+            crate::audio::pause_capture(&ctx.audio, &ctx.state)
+                .await
+                .map_err(|(c, m)| (c.to_string(), m))
+        })
+        .await?;
+        to_json_string(&st)
+    }
+
+    /// Resumes a paused native audio recording session.
+    pub async fn audio_resume() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, |ctx| async move {
+            crate::audio::resume_capture(&ctx.audio, &ctx.state)
+                .await
+                .map_err(|(c, m)| (c.to_string(), m))
+        })
+        .await?;
+        to_json_string(&st)
+    }
+
+    /// Exports segmented offline meeting transcript JSON + Markdown (`{ sessionId?, serverId?, spoolId?, title?, consentMode?, segments? }`).
+    pub async fn audio_export_transcript(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let req: crate::audio::ExportTranscriptRequest = parse_json_arg(&req_json)?;
+        let exported = with_ctx(dirs, move |ctx| async move {
+            crate::audio::export_transcript(&ctx.audio, req)
+                .await
+                .map_err(|(c, m)| (c.to_string(), m))
+        })
+        .await?;
+        to_json_string(&exported)
+    }
+
+    /// Builds a structured meeting minutes JSON payload (`pagePayload`, `tableRows`, `memoryProposals`) with PIPL voiceprint hard-locked to `false`.
+    pub fn audio_build_minutes_payload(req_json: String) -> Result<String, JsError> {
+        let req: crate::audio::BuildMinutesRequest = parse_json_arg(&req_json)?;
+        let payload = crate::audio::build_minutes(req).map_err(|(c, m)| js_err(c, m))?;
+        to_json_string(&payload)
+    }
+
+    // ── Local AI Tool Config Probing & Controlled Vault Import (P2-1) ───────
+
+    /// Read-only probe of local AI tools (Ollama, Claude Code, Codex, ZCode / OpenAI-compatible)
+    /// returning a redacted candidate list (NEVER exposes plaintext API keys).
+    pub async fn local_ai_probe(opts_json: Option<String>) -> Result<String, JsError> {
+        let opts: edge_core::local_ai_import::LocalAiProbeOptions =
+            match opts_json.as_deref().map(str::trim) {
+                Some(s) if !s.is_empty() => parse_json_arg(s)?,
+                _ => edge_core::local_ai_import::LocalAiProbeOptions::default(),
+            };
+        let dirs = capture_nsh_dirs();
+        let candidates = with_ctx(dirs, move |_ctx| async move {
+            edge_core::local_ai_import::probe_local_ai_providers(&opts)
+                .await
+                .map_err(|e| ("LOCAL_AI_PROBE_FAILED".to_string(), e.to_string()))
+        })
+        .await?;
+        to_json_string(&candidates)
+    }
+
+    /// Imports a detected local AI provider directly into the target FDBase instance Vault over
+    /// an authenticated channel without exposing plaintext keys to JS/TS or logs.
+    pub async fn local_ai_import_provider(req_json: String) -> Result<String, JsError> {
+        let raw: Value = parse_json_arg(&req_json)?;
+        let server_id = raw
+            .get("serverId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let server_url_override = raw
+            .get("serverUrl")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let bearer_override = raw
+            .get("bearerToken")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let import_req: edge_core::local_ai_import::ImportLocalProviderRequest =
+            serde_json::from_value(raw)
+                .map_err(|e| js_err("INVALID_INPUT", format!("invalid import request: {e}")))?;
+        let dirs = capture_nsh_dirs();
+        let result = with_ctx(dirs, move |ctx| async move {
+            let (target_url, bearer, pin) = if let Some(u) = server_url_override {
+                (u, bearer_override, None)
+            } else {
+                let sid = match server_id {
+                    Some(s) => s,
+                    None => resolve_default_server_id(&ctx).await,
+                };
+                let srv = ctx
+                    .state
+                    .servers
+                    .read()
+                    .await
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .cloned()
+                    .ok_or_else(|| {
+                        (
+                            "SERVER_NOT_FOUND".to_string(),
+                            format!("server '{sid}' not found"),
+                        )
+                    })?;
+                let tok = match bearer_override {
+                    Some(t) => Some(t),
+                    None => {
+                        edge_core::desktop_ops::lookup_server_bearer_async(
+                            &ctx.state.credentials,
+                            &srv.id,
+                        )
+                        .await
+                    }
+                };
+                (srv.url, tok, srv.pinned_cert_spki_sha256)
+            };
+            edge_core::local_ai_import::import_local_ai_provider(
+                &target_url,
+                bearer.as_deref(),
+                pin.as_deref(),
+                &import_req,
+            )
+            .await
+            .map_err(|e| ("LOCAL_AI_IMPORT_FAILED".to_string(), e.to_string()))
+        })
+        .await?;
+        to_json_string(&result)
+    }
+
+    // ── Portable PG17 + Blobs Encrypted Backup, Restore & Remote Sync (P2-2) ─
+
+    /// Creates an AES-256-GCM + Argon2id encrypted backup archive of local PG17 dump + `blobs/`.
+    pub async fn backup_create(req_json: String) -> Result<String, JsError> {
+        let raw: Value = parse_json_arg(&req_json)?;
+        let output_path = raw
+            .get("outputPath")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| js_err("INVALID_INPUT", "outputPath is required"))?;
+        let passphrase = raw
+            .get("passphrase")
+            .and_then(|v| v.as_str())
+            .map(|s| zeroize::Zeroizing::new(s.to_string()))
+            .ok_or_else(|| js_err("INVALID_INPUT", "passphrase is required"))?;
+        let data_dir_override = raw
+            .get("dataDir")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let pg_dump_path = raw
+            .get("pgDumpPath")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let pg_database_url = raw
+            .get("pgDatabaseUrl")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let dirs = capture_nsh_dirs();
+        let summary = with_ctx(dirs, move |ctx| async move {
+            let local_status = ctx.local_server.status().await;
+            let data_dir =
+                data_dir_override.unwrap_or_else(|| PathBuf::from(&local_status.data_dir));
+            let pg_bin_dir = local_status.pg_bin_dir.map(PathBuf::from);
+            let req = edge_core::backup_vault::CreateBackupRequest {
+                data_dir,
+                output_path,
+                passphrase,
+                pg_dump_path,
+                pg_bin_dir,
+                pg_database_url,
+            };
+            tokio::task::spawn_blocking(move || {
+                edge_core::backup_vault::create_encrypted_backup(&req)
+            })
+            .await
+            .map_err(|e| ("BACKUP_CREATE_FAILED".to_string(), e.to_string()))?
+            .map_err(|e| ("BACKUP_CREATE_FAILED".to_string(), e.to_string()))
+        })
+        .await?;
+        to_json_string(&summary)
+    }
+
+    /// Decrypts and verifies AEAD authenticity and SHA-256 digests of an encrypted `.fdbbackup` archive.
+    pub async fn backup_verify(req_json: String) -> Result<String, JsError> {
+        let raw: Value = parse_json_arg(&req_json)?;
+        let archive_path = raw
+            .get("archivePath")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| js_err("INVALID_INPUT", "archivePath is required"))?;
+        let passphrase = raw
+            .get("passphrase")
+            .and_then(|v| v.as_str())
+            .map(|s| zeroize::Zeroizing::new(s.to_string()))
+            .ok_or_else(|| js_err("INVALID_INPUT", "passphrase is required"))?;
+        let dirs = capture_nsh_dirs();
+        let verified = with_ctx(dirs, move |_ctx| async move {
+            tokio::task::spawn_blocking(move || {
+                edge_core::backup_vault::verify_encrypted_backup(&archive_path, passphrase.as_str())
+            })
+            .await
+            .map_err(|e| ("BACKUP_VERIFY_FAILED".to_string(), e.to_string()))?
+            .map_err(|e| ("BACKUP_VERIFY_FAILED".to_string(), e.to_string()))
+        })
+        .await?;
+        to_json_string(&verified)
+    }
+
+    /// Restores an encrypted `.fdbbackup` archive into the target local PG17 + `blobs/` data directory.
+    pub async fn backup_restore(req_json: String) -> Result<String, JsError> {
+        let raw: Value = parse_json_arg(&req_json)?;
+        let archive_path = raw
+            .get("archivePath")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| js_err("INVALID_INPUT", "archivePath is required"))?;
+        let passphrase = raw
+            .get("passphrase")
+            .and_then(|v| v.as_str())
+            .map(|s| zeroize::Zeroizing::new(s.to_string()))
+            .ok_or_else(|| js_err("INVALID_INPUT", "passphrase is required"))?;
+        let target_override = raw
+            .get("targetDataDir")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let pg_database_url = raw
+            .get("pgDatabaseUrl")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let dirs = capture_nsh_dirs();
+        let summary = with_ctx(dirs, move |ctx| async move {
+            let local_status = ctx.local_server.status().await;
+            let target_data_dir =
+                target_override.unwrap_or_else(|| PathBuf::from(&local_status.data_dir));
+            let pg_bin_dir = local_status.pg_bin_dir.map(PathBuf::from);
+            let req = edge_core::backup_vault::RestoreBackupRequest {
+                archive_path,
+                target_data_dir,
+                passphrase,
+                pg_bin_dir,
+                pg_database_url,
+            };
+            tokio::task::spawn_blocking(move || {
+                edge_core::backup_vault::restore_encrypted_backup(&req)
+            })
+            .await
+            .map_err(|e| ("BACKUP_RESTORE_FAILED".to_string(), e.to_string()))?
+            .map_err(|e| ("BACKUP_RESTORE_FAILED".to_string(), e.to_string()))
+        })
+        .await?;
+        to_json_string(&summary)
+    }
+
+    /// Pushes an encrypted `.fdbbackup` archive to a specified self-hosted `fdbased` instance.
+    pub async fn backup_sync_remote(req_json: String) -> Result<String, JsError> {
+        let raw: Value = parse_json_arg(&req_json)?;
+        let archive_path = raw
+            .get("archivePath")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| js_err("INVALID_INPUT", "archivePath is required"))?;
+        let server_id = raw
+            .get("serverId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let server_url_override = raw
+            .get("serverUrl")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let bearer_override = raw
+            .get("bearerToken")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let dirs = capture_nsh_dirs();
+        let res = with_ctx(dirs, move |ctx| async move {
+            let (target_url, bearer, pin) = if let Some(u) = server_url_override {
+                (u, bearer_override, None)
+            } else {
+                let sid = server_id.ok_or_else(|| {
+                    (
+                        "INVALID_INPUT".to_string(),
+                        "serverId or serverUrl is required for remote backup sync".to_string(),
+                    )
+                })?;
+                let srv = ctx
+                    .state
+                    .servers
+                    .read()
+                    .await
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .cloned()
+                    .ok_or_else(|| {
+                        (
+                            "SERVER_NOT_FOUND".to_string(),
+                            format!("server '{sid}' not found"),
+                        )
+                    })?;
+                let tok = match bearer_override {
+                    Some(t) => Some(t),
+                    None => {
+                        edge_core::desktop_ops::lookup_server_bearer_async(
+                            &ctx.state.credentials,
+                            &srv.id,
+                        )
+                        .await
+                    }
+                };
+                (srv.url, tok, srv.pinned_cert_spki_sha256)
+            };
+            edge_core::backup_vault::push_backup_to_remote(
+                &archive_path,
+                &target_url,
+                bearer.as_deref(),
+                pin.as_deref(),
+            )
+            .await
+            .map_err(|e| ("BACKUP_SYNC_FAILED".to_string(), e.to_string()))
+        })
+        .await?;
+        to_json_string(&res)
+    }
+
+    // ── In-App Incremental Updater Bridge (P2-2) ────────────────────────────
+
+    /// Returns the current in-app incremental updater status snapshot JSON.
+    pub async fn updater_status() -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, |ctx| async move { Ok(ctx.updater.status().await) }).await?;
+        to_json_string(&st)
+    }
+
+    /// Checks for newer signed releases via the target FDBase server's `/api/v1/updater/check` API.
+    pub async fn updater_check(req_json: Option<String>) -> Result<String, JsError> {
+        let req: crate::updater::UpdaterCheckRequest = match req_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => crate::updater::UpdaterCheckRequest::default(),
+        };
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, move |ctx| async move {
+            ctx.updater
+                .check_updates(&ctx.state, req)
+                .await
+                .map_err(|(c, m)| (c.to_string(), m))
+        })
+        .await?;
+        to_json_string(&st)
+    }
+
+    /// Downloads an update artifact and verifies its SHA-256 checksum (fail-closed on mismatch).
+    pub async fn updater_download_and_verify(req_json: String) -> Result<String, JsError> {
+        let req: crate::updater::UpdaterDownloadRequest = parse_json_arg(&req_json)?;
+        let dirs = capture_nsh_dirs();
+        let st = with_ctx(dirs, move |ctx| async move {
+            ctx.updater
+                .download_and_verify(&ctx.state, req)
+                .await
+                .map_err(|(c, m)| (c.to_string(), m))
+        })
+        .await?;
+        to_json_string(&st)
+    }
+
+    /// Re-verifies the staged update artifact, writes `pending-update.json`, and triggers restart handoff.
+    pub async fn updater_trigger_restart(req_json: Option<String>) -> Result<String, JsError> {
+        let req: crate::updater::UpdaterRestartRequest = match req_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => crate::updater::UpdaterRestartRequest::default(),
+        };
+        let dry_run = req.dry_run;
+        let dirs = capture_nsh_dirs();
+        let res = with_ctx(dirs, move |ctx| async move {
+            let out = ctx
+                .updater
+                .trigger_restart(req)
+                .await
+                .map_err(|(c, m)| (c.to_string(), m))?;
+            if !dry_run {
+                ctx.shutdown().await;
+            }
+            Ok(out)
+        })
+        .await?;
+        to_json_string(&res)
     }
 
     /// Detects active Tencent Meeting audio sessions (read-only; NEVER auto-starts recording).

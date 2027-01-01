@@ -1713,6 +1713,126 @@ export const apiClient = {
   stopConversation: (conversationId: string) =>
     request<void>("POST", `/api/v1/conversations/${encodeURIComponent(conversationId)}/stop`),
 
+  /* ── P0-2 Chat Ergonomics (`/messages/{id}/edit|regenerate`, `/auto-title`, `/compactions`, `/chat/search`) ── */
+  editMessageAndResend: (
+    conversationId: string,
+    messageId: string,
+    body: {
+      content: string;
+      provider_id?: string | null;
+      model_override?: string | null;
+      reasoning_effort?: ReasoningEffortLevel | null;
+      referenced_doc_ids?: string[];
+      attachments?: unknown[];
+    },
+  ) =>
+    request<{
+      conversation_id?: string;
+      user_message?: ChatMessage;
+      assistant_message?: ChatMessage;
+      truncated_count?: number;
+    }>(
+      "POST",
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/edit`,
+      body,
+    ),
+
+  regenerateMessage: (
+    conversationId: string,
+    messageId: string,
+    body?: {
+      provider_id?: string | null;
+      model_override?: string | null;
+      reasoning_effort?: ReasoningEffortLevel | null;
+    },
+  ) =>
+    request<{
+      conversation_id?: string;
+      assistant_message?: ChatMessage;
+    }>(
+      "POST",
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+      body ?? {},
+    ),
+
+  autoTitleConversation: (conversationId: string, force = false) =>
+    request<{ conversation_id?: string; title?: string; generated?: boolean }>(
+      "POST",
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/auto-title`,
+      { force },
+    ),
+
+  listCompactions: async (
+    conversationId: string,
+  ): Promise<{
+    compactions: {
+      id?: string;
+      summary: string;
+      compacted_count: number;
+      created_at: string;
+      tokens_before?: number | null;
+      tokens_after?: number | null;
+    }[];
+  }> => {
+    const raw = await request<
+      |
+        {
+          id?: string;
+          summary: string;
+          compacted_count: number;
+          created_at: string;
+          tokens_before?: number | null;
+          tokens_after?: number | null;
+        }[]
+      | {
+          compactions?: {
+            id?: string;
+            summary: string;
+            compacted_count: number;
+            created_at: string;
+            tokens_before?: number | null;
+            tokens_after?: number | null;
+          }[];
+        }
+    >("GET", `/api/v1/conversations/${encodeURIComponent(conversationId)}/compactions`);
+    return { compactions: Array.isArray(raw) ? raw : (raw.compactions ?? []) };
+  },
+
+  searchChatMessages: async (params: {
+    space_id?: string;
+    q: string;
+    conversation_id?: string;
+    limit?: number;
+  }): Promise<{
+    hits: {
+      conversation_id: string;
+      conversation_title?: string;
+      message_id: string;
+      role?: string;
+      snippet: string;
+      created_at?: string;
+    }[];
+    total: number;
+  }> => {
+    const qs = new URLSearchParams({ q: params.q });
+    if (params.space_id) qs.set("space_id", params.space_id);
+    if (params.conversation_id) qs.set("conversation_id", params.conversation_id);
+    if (params.limit) qs.set("limit", String(params.limit));
+    const raw = await request<{
+      hits?: {
+        conversation_id: string;
+        conversation_title?: string;
+        message_id: string;
+        role?: string;
+        snippet: string;
+        created_at?: string;
+      }[];
+      total?: number;
+    }>("GET", `/api/v1/chat/search?${qs.toString()}`);
+    const hits = Array.isArray(raw.hits) ? raw.hits : [];
+    return { hits, total: raw.total ?? hits.length };
+  },
+
   listBots: async (spaceId: string): Promise<{ bots: BotSummary[] }> => {
     const raw = await request<BotSummary[] | { bots: BotSummary[] }>(
       "GET",
@@ -1902,6 +2022,11 @@ export const apiClient = {
     };
   },
 
+  reloadExtensions: (spaceId?: string, devOnly = true) =>
+    request<{ reloaded?: number; ok?: boolean }>("POST", "/api/v1/extensions/reload", {
+      ...(spaceId ? { space_id: spaceId } : {}),
+      dev_only: devOnly,
+    }),
   listFitoutInstalls: async (spaceId: string): Promise<FitoutInstallSummary[]> => {
     const raw = await request<
       FitoutInstallSummary[] | { installs?: FitoutInstallSummary[]; items?: FitoutInstallSummary[] }

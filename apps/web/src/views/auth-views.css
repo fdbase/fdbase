@@ -500,3 +500,323 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+/* ==========================================================================
+   P2-1: 60s Onboarding Stepper, Batch Local Import & Preset Duty Bot Templates
+   ========================================================================== */
+
+.setup-stepper {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-8);
+  margin: 0 0 var(--space-16);
+  padding: 0;
+  list-style: none;
+}
+
+.setup-step-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.setup-step-item.is-active {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.setup-step-item.is-done {
+  color: var(--text-secondary);
+}
+
+.setup-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  background-color: var(--surface);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.setup-step-item.is-active .setup-step-num {
+  background-color: var(--accent-fill);
+  color: var(--surface);
+}
+
+.setup-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.setup-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-14);
+}
+
+.setup-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+  padding: var(--space-4);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+}
+
+.setup-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  height: 32px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.setup-mode-tab.is-active {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+.setup-import-list,
+.setup-template-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.setup-import-card,
+.setup-template-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+  transition: background-color var(--hover);
+}
+
+.setup-import-card.is-selected,
+.setup-template-card.is-selected {
+  background-color: var(--field-strong);
+}
+
+.setup-import-head,
+.setup-template-top {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-10);
+  cursor: pointer;
+}
+
+.setup-import-title-wrap,
+.setup-template-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+}
+
+.setup-import-title,
+.setup-template-name {
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.setup-import-hint,
+.setup-template-desc {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.setup-import-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.setup-import-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--code-background);
+}
+
+.setup-import-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--text-caption);
+}
+
+.setup-import-result-name {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.setup-import-result-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.setup-template-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.setup-template-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+  padding-left: var(--space-24);
+}
+
+.setup-mono-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--surface);
+  color: var(--text-secondary);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+}
+
+.setup-status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--surface);
+  color: var(--text-secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+}
+
+.setup-status-chip.is-ok {
+  color: var(--text);
+}
+
+.setup-status-chip.is-fail {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.setup-wizard-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.setup-wizard-secondary-row {
+  display: flex;
+  justify-content: center;
+}
+
+.setup-loading-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  padding: var(--space-24) var(--space-16);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+  color: var(--text-secondary);
+  font-size: var(--text-callout);
+}
+
+/* ZC-28 SetupView provider presets, URL preview & smart assist */
+.auth-preset-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.auth-preset-chip {
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.auth-preset-chip:hover:not(:disabled) {
+  background-color: var(--field-strong);
+}
+
+.auth-preset-chip.is-active {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.auth-url-preview {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-xs);
+  background-color: var(--code-background);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.auth-url-preview code {
+  color: var(--text);
+  word-break: break-all;
+}
+
+.auth-smart-assist {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+}
+
+.auth-smart-assist.is-warn {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.auth-smart-assist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+}

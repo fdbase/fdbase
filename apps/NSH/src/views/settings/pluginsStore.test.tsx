@@ -458,6 +458,41 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     expect(offThumbStyle?.backgroundColor).toBe("#ffffffff");
   });
 
+  test("supports ManifestV2 permission review modal, local dev hot-reload, and external browser/IM plugin guide (P2-3)", async () => {
+    const app = await open("./PluginsStoreTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildStoreNetwork(),
+        "POST */api/v1/extensions/reload*": jsonResp({ reloaded: 2 }),
+      },
+    });
+
+    await app.waitFor("id:plugins-store-pane");
+    await app.waitFor("id:plugins-external-guide");
+    expect(app.texts()).toContain("外部插件接入指南 · 已登录浏览器与 IM 渠道");
+    expect(app.texts()).toContain("外部已登录浏览器 (MCP / CDP)");
+    expect(app.texts()).toContain("IM 渠道桥接与本地热重载开发");
+
+    // Trigger local dev hot-reload button and verify status indicator updates
+    await app.press("id:plugins-hot-reload-btn");
+    await app.waitFor("id:plugins-hot-reload-status");
+    await app.waitFor("text:本地开发插件已完成热重载");
+
+    // Open Sidecar detail page and open ManifestV2 Sandbox Permission Review modal
+    await app.press("id:plugin-card-open-ext-office-refinery");
+    await app.waitFor("id:plugin-detail-view");
+    await app.waitFor("id:plugin-detail-permissions-btn");
+    await app.press("id:plugin-detail-permissions-btn");
+    await app.waitFor("id:plugin-permission-dialog");
+    await app.waitFor("id:plugin-perm-network");
+    await app.waitFor("id:plugin-perm-scopes");
+    await app.waitFor("id:plugin-perm-slots");
+    expect(app.texts()).toContain("ManifestV2 权限审查 · Office 文档解析与生成引擎");
+    await app.press("id:plugin-permission-cancel-btn");
+  });
+
   test("supports full MCP server lifecycle: preset creation, tool sync, detail playground invoke, and confirmed deletion", async () => {
     const createdServer = {
       id: "srv-linear-1",

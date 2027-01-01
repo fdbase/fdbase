@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use fdbase_core::gateway::{GatewayChatMessage, ToolCallRequest};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, PromptTag, XmlElement};
-use fdbase_mod_chat::LlmTurnMessage;
+use fdbase_mod_chat::{ATTACHMENTS_CONTEXT_HEADER, LlmTurnMessage, WORKSPACE_REFS_CONTEXT_HEADER};
 use fdbase_platform::memory::opening::{WarmPatchItem, render_warm_patch};
 use fdbase_proto::{AppError, ConversationId, MessageRole, OrgId, SpaceId};
 use rand::RngCore;
@@ -254,12 +254,15 @@ pub(crate) fn is_transient_turn_context_system_msg(content: &str) -> bool {
     content.starts_with("[Referenced Knowledge Base Documents]")
         || content.starts_with("[Agent Tool Execution Results]")
         || content.starts_with("<space_skills>")
+        || content.starts_with(ATTACHMENTS_CONTEXT_HEADER)
+        || content.starts_with(WORKSPACE_REFS_CONTEXT_HEADER)
 }
 
 /// Extracts a stable session anchor and compaction epoch from a turn's message history.
 ///
 /// Transient per-turn attachments (`[Referenced Knowledge Base Documents]`,
-/// `[Agent Tool Execution Results]`) are skipped so consecutive turns in the same conversation
+/// `[Agent Tool Execution Results]`, `[User-Provided Attachments]`,
+/// `[Referenced Workspace Resources]`) are skipped so consecutive turns in the same conversation
 /// resolve to the exact same anchor and frozen [`PromptNonce`], while compacted histories
 /// (`[Compacted Conversation Summary]`) automatically rotate the epoch.
 pub(crate) fn derive_session_anchor(messages: &[LlmTurnMessage]) -> (String, u64) {
@@ -326,7 +329,8 @@ pub(crate) fn build_static_system_prompt(
 
 /// Assembles gateway messages keeping the leading `system` prompt byte-identical across turns
 /// and attaching per-turn transient context (`[Referenced Knowledge Base Documents]`,
-/// `[Agent Tool Execution Results]`, and optional `<warm_patch kind="memory">`) as a nonce-fenced
+/// `[Agent Tool Execution Results]`, `[User-Provided Attachments]`,
+/// `[Referenced Workspace Resources]`, and optional `<warm_patch kind="memory">`) as a nonce-fenced
 /// untrusted `<context_data>` message right before the latest user message.
 pub fn assemble_gateway_turn_messages(
     nonce: &PromptNonce,
@@ -364,6 +368,18 @@ pub fn assemble_gateway_turn_messages(
                         XmlElement::untrusted_fenced(PromptTag::Document, nonce, &msg.content)
                             .attr("uri", &format!("fdb://{space_id}/skills"))
                             .attr("title", "Active Space Skills (SKILL.md)"),
+                    );
+                } else if msg.content.starts_with(ATTACHMENTS_CONTEXT_HEADER) {
+                    transient_elements.push(
+                        XmlElement::untrusted_fenced(PromptTag::Document, nonce, &msg.content)
+                            .attr("uri", &format!("fdb://{space_id}/attachments"))
+                            .attr("title", "User-Provided Attachments"),
+                    );
+                } else if msg.content.starts_with(WORKSPACE_REFS_CONTEXT_HEADER) {
+                    transient_elements.push(
+                        XmlElement::untrusted_fenced(PromptTag::Document, nonce, &msg.content)
+                            .attr("uri", &format!("fdb://{space_id}/workspace-refs"))
+                            .attr("title", "Referenced Workspace Resources"),
                     );
                 } else {
                     trailing_messages.push(GatewayChatMessage::text("system", msg.content));
@@ -519,6 +535,58 @@ mod tests {
         let nonce3 = cache.derive_turn_nonce(org_id, space_id, &anchor3, epoch3);
         assert_eq!(epoch3, 1);
         assert_ne!(nonce1, nonce3);
+    }
+
+    #[test]
+    fn static_system_prompt_stays_byte_identical_with_attachments_and_workspace_refs() {
+        let cache = SessionNonceCache::with_salt([19u8; 32]);
+        let org_id = OrgId::new();
+        let space_id = SpaceId::new();
+
+        let turn1 = vec![LlmTurnMessage::text(MessageRole::User, "Review Q1 roadmap")];
+        let (anchor1, epoch1) = derive_session_anchor(&turn1);
+        let nonce1 = cache.derive_turn_nonce(org_id, space_id, &anchor1, epoch1);
+        let assembled1 = assemble_gateway_turn_messages(&nonce1, space_id, None, None, None, turn1);
+
+        let turn2 = vec![
+            LlmTurnMessage::text(
+                MessageRole::System,
+                format!(
+                    "{ATTACHMENTS_CONTEXT_HEADER}\n--- Attachment: spec.pdf (pdf) ---\nExtracted text"
+                ),
+            ),
+            LlmTurnMessage::text(
+                MessageRole::System,
+                format!(
+                    "{WORKSPACE_REFS_CONTEXT_HEADER}\n--- Workspace Ref [page]: Roadmap (fdb://page/123) ---\nMilestone 1"
+                ),
+            ),
+            LlmTurnMessage::text(MessageRole::User, "Review Q1 roadmap"),
+            LlmTurnMessage::text(MessageRole::Assistant, "Looks solid."),
+            LlmTurnMessage::text(MessageRole::User, "Check attachment against @Roadmap"),
+        ];
+        let (anchor2, epoch2) = derive_session_anchor(&turn2);
+        let nonce2 = cache.derive_turn_nonce(org_id, space_id, &anchor2, epoch2);
+        let assembled2 = assemble_gateway_turn_messages(&nonce2, space_id, None, None, None, turn2);
+
+        assert_eq!(nonce1, nonce2);
+        assert_eq!(assembled1[0].content, assembled2[0].content);
+
+        let last_idx = assembled2.len() - 1;
+        assert_eq!(
+            assembled2[last_idx].content,
+            "Check attachment against @Roadmap"
+        );
+        let context_msg = &assembled2[last_idx - 1].content;
+        assert!(context_msg.contains("<context_data>"));
+        assert!(context_msg.contains(&format!(
+            "nonce=\"{}\" uri=\"fdb://{space_id}/attachments\"",
+            nonce2.as_str()
+        )));
+        assert!(context_msg.contains(&format!(
+            "nonce=\"{}\" uri=\"fdb://{space_id}/workspace-refs\"",
+            nonce2.as_str()
+        )));
     }
 
     #[tokio::test]

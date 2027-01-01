@@ -1,30 +1,238 @@
-//! Public first-run setup wizard routes, 60s onboarding presets, remote Commit-then-Reveal
-//! 6-digit SAS device authorization primitives, and daily-logout vs full-revoke semantics (C17).
+//! Public first-run setup wizard routes, P2-1 60-second onboarding templates & local provider
+//! import, remote Commit-then-Reveal 6-digit SAS device authorization primitives, and
+//! daily-logout vs full-revoke semantics (C17).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
-
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Duration, Utc};
-use fdbase_core::auth::AuthService;
+use fdbase_proto::dto::bots::{
+    BotPluginBindingInput, BotSummary, BotTriggerDto, CreateBotRequest, CreateBotTriggerRequest,
+    SetBotPluginBindingsRequest,
+};
+use fdbase_proto::dto::gateway::{CreateProviderRequest, ProviderSummary};
 use fdbase_proto::dto::setup::{SetupInitRequest, SetupInitResponse, SetupStatusResponse};
-use fdbase_proto::sync::LockExt;
-use fdbase_proto::{AppError, ErrorBody};
-use rand::RngCore;
+use fdbase_proto::{AppError, ErrorBody, Principal, ProviderKind, Role, SpaceId};
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
+use tracing::info;
 use utoipa::ToSchema;
-use uuid::Uuid;
 
-use crate::auth::extract_client_metadata;
+use crate::auth::{AuthPrincipal, extract_client_metadata};
 use crate::error::ApiResult;
+pub use crate::routes::setup_sas::*;
 use crate::state::AppState;
 
-pub const SAS_CHALLENGE_TTL_SECS: i64 = 180;
-const MAX_ACTIVE_SAS_GRANTS: usize = 2048;
+/// Sub-router mounting public setup wizard and P2-1 60-second onboarding endpoints.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/setup/status", get(setup_status))
+        .route("/api/v1/setup/init", post(setup_init))
+        .route("/api/v1/setup/templates", get(list_setup_templates))
+        .route(
+            "/api/v1/setup/templates/bootstrap",
+            post(bootstrap_setup_templates),
+        )
+        .route(
+            "/api/v1/setup/import-local-providers",
+            post(import_local_providers),
+        )
+}
+
+// ---- P2-1 60-second Onboarding Templates & Local Provider Import DTOs ----
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PresetBotTriggerTemplate {
+    pub name: String,
+    pub kind: String,
+    pub cron_expr: String,
+    pub prompt_template: String,
+    pub enabled: bool,
+    pub require_hitl: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PresetBotPermissionBinding {
+    pub plugin_id: String,
+    pub plugin_driver: String,
+    pub allowed_capabilities: Vec<String>,
+    pub required_role: String,
+    pub hitl_required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PresetBotTemplate {
+    pub template_id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub avatar_emoji: String,
+    pub system_prompt: String,
+    pub harness_engine: String,
+    pub permission_matrix: Vec<PresetBotPermissionBinding>,
+    pub default_trigger: PresetBotTriggerTemplate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SetupTemplatesResponse {
+    pub templates: Vec<PresetBotTemplate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BootstrapSetupTemplatesRequest {
+    pub space_id: SpaceId,
+    #[serde(default)]
+    pub template_ids: Vec<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BootstrappedPresetBot {
+    pub template_id: String,
+    pub bot: BotSummary,
+    pub trigger: BotTriggerDto,
+    pub bindings_applied: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BootstrapSetupTemplatesResponse {
+    pub space_id: SpaceId,
+    pub created: Vec<BootstrappedPresetBot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DetectedLocalProviderInput {
+    pub source_tool: String,
+    pub name: String,
+    pub kind: ProviderKind,
+    pub base_url: String,
+    pub default_model: String,
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub is_default: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportLocalProvidersRequest {
+    pub providers: Vec<DetectedLocalProviderInput>,
+    #[serde(default = "default_true")]
+    pub skip_duplicates: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportedProviderResult {
+    pub source_tool: String,
+    pub name: String,
+    pub kind: ProviderKind,
+    pub status: String,
+    pub api_key_hint: Option<String>,
+    pub provider: Option<ProviderSummary>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ImportLocalProvidersResponse {
+    pub imported_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub results: Vec<ImportedProviderResult>,
+}
+
+fn require_org_admin(principal: &Principal) -> Result<(), AppError> {
+    if matches!(principal.role, Role::Owner | Role::Admin) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "organization owner or admin role is required".into(),
+        ))
+    }
+}
+
+/// Produces a strictly redacted key hint (e.g., `"***abcd"` or `"***"`), never returning the
+/// full secret or enough prefix/suffix material to reconstruct short keys.
+#[must_use]
+pub fn redact_api_key_hint(raw_key: Option<&str>) -> Option<String> {
+    let trimmed = raw_key.map(str::trim).filter(|s| !s.is_empty())?;
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return Some("***".to_string());
+    }
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    Some(format!("***{suffix}"))
+}
+
+fn builtin_binding(
+    plugin_id: &str,
+    caps: &[&str],
+    hitl_required: bool,
+) -> PresetBotPermissionBinding {
+    PresetBotPermissionBinding {
+        plugin_id: plugin_id.to_string(),
+        plugin_driver: "builtin".to_string(),
+        allowed_capabilities: caps.iter().map(|c| (*c).to_string()).collect(),
+        required_role: "member".to_string(),
+        hitl_required,
+    }
+}
+
+/// Returns the built-in catalog of 2 ready-to-run practical duty bot templates for 60-second setup.
+#[must_use]
+pub fn preset_bot_templates() -> Vec<PresetBotTemplate> {
+    vec![
+        PresetBotTemplate {
+            template_id: "daily-workspace-briefing".to_string(),
+            slug: "daily-briefing-bot".to_string(),
+            name: "每日工作区简报 Bot".to_string(),
+            description: "工作日早晨自动汇总今日日程、进行中任务与最新知识库变更，生成精炼晨报。".to_string(),
+            avatar_emoji: "☀️".to_string(),
+            system_prompt: "你是「每日工作区简报 Bot」，负责在只读权限下巡检工作区日程、项目任务与知识库近期更新。输出结构化晨报：1) 今日关键日程与会议准备；2) 高优阻塞项与到期任务；3) 昨日新增或更新的核心文档摘要。严禁编造不存在的数据，所有结论须引用真实记录标题。".to_string(),
+            harness_engine: "zeroclaw".to_string(),
+            permission_matrix: vec![
+                builtin_binding("core.calendar", &["calendar.events.list"], false),
+                builtin_binding("core.projects", &["projects.tasks.list"], false),
+                builtin_binding("core.kb", &["kb.documents.list", "kb.documents.search"], false),
+            ],
+            default_trigger: PresetBotTriggerTemplate {
+                name: "工作日 09:00 晨报巡检".to_string(),
+                kind: "cron".to_string(),
+                cron_expr: "0 9 * * 1-5".to_string(),
+                prompt_template: "请基于当前空间今日日程、未完成高优任务及近 24 小时知识库更新，生成一份 3 分钟可读完的每日工作区简报。".to_string(),
+                enabled: true,
+                require_hitl: false,
+            },
+        },
+        PresetBotTemplate {
+            template_id: "kb-organizer-todo-patrol".to_string(),
+            slug: "kb-todo-patrol-bot".to_string(),
+            name: "知识库整理与待办巡检 Bot".to_string(),
+            description: "定期扫描未归类文档、过期草稿与逾期行动项，提出整理建议并在人工确认后执行归档。".to_string(),
+            avatar_emoji: "🗂️".to_string(),
+            system_prompt: "你是「知识库整理与待办巡检 Bot」，负责盘点知识库结构健康度与项目待办逾期情况。默认仅以只读方式生成整理清单、重复文档提醒与待办跟进建议；任何写操作（归档文档或更新任务状态）必须走人工确认（HITL），严禁静默删除数据。".to_string(),
+            harness_engine: "zeroclaw".to_string(),
+            permission_matrix: vec![
+                builtin_binding("core.kb", &["kb.documents.list", "kb.documents.search"], false),
+                builtin_binding("core.projects", &["projects.tasks.list", "projects.tasks.update"], true),
+            ],
+            default_trigger: PresetBotTriggerTemplate {
+                name: "工作日 18:00 知识库与待办巡检".to_string(),
+                kind: "cron".to_string(),
+                cron_expr: "0 18 * * 1-5".to_string(),
+                prompt_template: "请巡检当前空间的知识库文档与项目待办，列出：1) 超过 7 天未整理的草稿或孤立文档；2) 今日逾期或即将到期的待办事项；3) 建议的下一步整理动作。".to_string(),
+                enabled: true,
+                require_hitl: true,
+            },
+        },
+    ]
+}
+
+// ---- Core Setup Wizard Routes ----
 
 /// Checks whether the FDBase instance has completed initial owner/org setup.
 #[utoipa::path(
@@ -68,470 +276,289 @@ pub async fn setup_init(
     Ok((StatusCode::CREATED, Json(resp)))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct OnboardingDutyBotPreset {
-    pub slug: String,
-    pub display_name: String,
-    pub description: String,
-    pub harness_engine: String,
-    pub quiet_pass_enabled: bool,
-    pub system_prompt: String,
+/// Returns the catalog of built-in ready-to-run duty bot templates for 60-second onboarding.
+#[utoipa::path(
+    get,
+    path = "/api/v1/setup/templates",
+    tag = "Setup",
+    responses(
+        (status = 200, description = "Preset duty bot template catalog", body = SetupTemplatesResponse)
+    )
+)]
+pub async fn list_setup_templates() -> ApiResult<Json<SetupTemplatesResponse>> {
+    Ok(Json(SetupTemplatesResponse {
+        templates: preset_bot_templates(),
+    }))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct OnboardingPresetsResponse {
-    pub target_seconds: u32,
-    pub steps: Vec<String>,
-    pub duty_bot_presets: Vec<OnboardingDutyBotPreset>,
-}
+/// Instantiates selected (or all) preset duty bot templates with their safe RBAC matrices and
+/// default Cron triggers inside the specified space.
+#[utoipa::path(
+    post,
+    path = "/api/v1/setup/templates/bootstrap",
+    tag = "Setup",
+    security(("bearer_auth" = [])),
+    request_body = BootstrapSetupTemplatesRequest,
+    responses(
+        (status = 201, description = "Preset duty bots initialized", body = BootstrapSetupTemplatesResponse),
+        (status = 400, description = "Invalid template selection", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody)
+    )
+)]
+pub async fn bootstrap_setup_templates(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(req): Json<BootstrapSetupTemplatesRequest>,
+) -> ApiResult<(StatusCode, Json<BootstrapSetupTemplatesResponse>)> {
+    require_org_admin(&principal)?;
+    let services = state.require_services()?;
 
-#[must_use]
-pub fn builtin_onboarding_presets() -> OnboardingPresetsResponse {
-    OnboardingPresetsResponse {
-        target_seconds: 60,
-        steps: vec![
-            "1. 创建管理员与默认空间".into(),
-            "2. 配置模型服务与值班 Bot 预设".into(),
-            "3. 远程 6 位 SAS 设备授权与登出策略".into(),
-        ],
-        duty_bot_presets: vec![
-            OnboardingDutyBotPreset {
-                slug: "oncall-triage".into(),
-                display_name: "值班排障官".into(),
-                description: "只读优先排查告警并输出根因与回滚清单，写操作强制人工审批。".into(),
-                harness_engine: "zeroclaw".into(),
-                quiet_pass_enabled: true,
-                system_prompt: "你是 FDBase 值班排障官。优先只读排查告警与变更，无异常仅回复 (pass)。".into(),
-            },
-            OnboardingDutyBotPreset {
-                slug: "daily-briefing".into(),
-                display_name: "每日晨报官".into(),
-                description: "每日定时汇总待审批项与项目风险，无变更自动 (pass) 静默。".into(),
-                harness_engine: "zeroclaw".into(),
-                quiet_pass_enabled: true,
-                system_prompt: "你是 FDBase 每日晨报官。按「需拍板 / 今日风险 / 已推进」汇总，无变更回复 (pass)。".into(),
-            },
-        ],
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SasGrantState {
-    Committed,
-    Revealed,
-    Approved,
-    Aborted,
-}
-
-/// Distinguishes daily sign-out (retains device key) vs full revocation (destroys key + cuts SSE).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceExitMode {
-    DailyLogout,
-    FullRevoke,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SasCommitRequest {
-    pub device_name: String,
-    pub device_pubkey_b64: String,
-    pub commitment_hex: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SasCommitResponse {
-    pub grant_id: Uuid,
-    pub host_nonce_hex: String,
-    pub state: SasGrantState,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SasRevealRequest {
-    pub device_pubkey_b64: String,
-    pub device_nonce_hex: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SasRevealResponse {
-    pub grant_id: Uuid,
-    pub sas_code: String,
-    pub state: SasGrantState,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SasApproveRequest {
-    pub sas_code: String,
-    pub expected_device_pubkey_b64: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct SasApproveResponse {
-    pub grant_id: Uuid,
-    pub device_id: Uuid,
-    pub device_key_fingerprint: String,
-    pub state: SasGrantState,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct DeviceExitRequest {
-    pub mode: DeviceExitMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct DeviceExitResponse {
-    pub device_id: Uuid,
-    pub mode: DeviceExitMode,
-    pub session_cleared: bool,
-    pub device_key_retained: bool,
-    pub sse_disconnected: bool,
-    pub requires_re_pair: bool,
-}
-
-#[derive(Debug, Clone)]
-struct SasGrantRecord {
-    device_name: String,
-    device_pubkey_b64: String,
-    commitment_hex: String,
-    host_nonce_hex: String,
-    sas_code: Option<String>,
-    state: SasGrantState,
-    expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AuthorizedDeviceRecord {
-    pub device_id: Uuid,
-    pub device_name: String,
-    pub device_pubkey_b64: String,
-    pub device_key_fingerprint: String,
-    pub session_active: bool,
-    pub device_key_retained: bool,
-    pub sse_cancel: CancellationToken,
-    pub revoked_at: Option<DateTime<Utc>>,
-}
-
-#[must_use]
-pub fn compute_sas_commitment(device_pubkey_b64: &str, device_nonce_hex: &str) -> String {
-    let payload = format!(
-        "fdbase:sas:commit:v1:{}:{}",
-        device_pubkey_b64.trim(),
-        device_nonce_hex.trim().to_ascii_lowercase()
-    );
-    AuthService::hash_token(&payload)
-}
-
-#[must_use]
-pub fn derive_sas_code(
-    device_pubkey_b64: &str,
-    device_nonce_hex: &str,
-    host_nonce_hex: &str,
-) -> String {
-    let payload = format!(
-        "fdbase:sas:code:v1:{}:{}:{}",
-        device_pubkey_b64.trim(),
-        device_nonce_hex.trim().to_ascii_lowercase(),
-        host_nonce_hex.trim().to_ascii_lowercase()
-    );
-    let digest = AuthService::hash_token(&payload);
-    let prefix = u32::from_str_radix(&digest[..8], 16).unwrap_or(0);
-    format!("{:06}", prefix % 1_000_000)
-}
-
-fn ct_eq(a: &str, b: &str) -> bool {
-    let (ab, bb) = (a.as_bytes(), b.as_bytes());
-    if ab.len() != bb.len() {
-        return false;
-    }
-    ab.iter()
-        .zip(bb.iter())
-        .fold(0u8, |acc, (&x, &y)| acc | (x ^ y))
-        == 0
-}
-
-fn random_nonce_hex(byte_len: usize) -> String {
-    let mut buf = vec![0u8; byte_len];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
-    buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Thread-safe Commit-then-Reveal SAS & device lifecycle store using `LockExt::locked()`.
-#[derive(Debug, Default)]
-pub struct SasGrantStore {
-    grants: Mutex<HashMap<Uuid, SasGrantRecord>>,
-    devices: Mutex<HashMap<Uuid, AuthorizedDeviceRecord>>,
-}
-
-impl SasGrantStore {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn commit(&self, req: SasCommitRequest) -> Result<SasCommitResponse, AppError> {
-        let device_name = req.device_name.trim();
-        let pubkey = req.device_pubkey_b64.trim();
-        let commitment = req.commitment_hex.trim().to_ascii_lowercase();
-        if device_name.is_empty() || pubkey.is_empty() {
-            return Err(AppError::BadRequest(
-                "device_name and device_pubkey_b64 required".into(),
-            ));
-        }
-        if commitment.len() != 64 || !commitment.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(AppError::BadRequest(
-                "commitment_hex must be 64-char SHA-256 hex".into(),
-            ));
-        }
-        let now = Utc::now();
-        let expires_at = now + Duration::seconds(SAS_CHALLENGE_TTL_SECS);
-        let grant_id = Uuid::new_v4();
-        let host_nonce_hex = random_nonce_hex(32);
-
-        let mut guard = self.grants.locked();
-        guard.retain(|_, g| g.expires_at > now);
-        if guard.len() >= MAX_ACTIVE_SAS_GRANTS {
-            return Err(AppError::RateLimited("too many active SAS grants".into()));
-        }
-        guard.insert(
-            grant_id,
-            SasGrantRecord {
-                device_name: device_name.into(),
-                device_pubkey_b64: pubkey.into(),
-                commitment_hex: commitment,
-                host_nonce_hex: host_nonce_hex.clone(),
-                sas_code: None,
-                state: SasGrantState::Committed,
-                expires_at,
-            },
-        );
-        Ok(SasCommitResponse {
-            grant_id,
-            host_nonce_hex,
-            state: SasGrantState::Committed,
-            expires_at,
-        })
-    }
-
-    pub fn reveal(
-        &self,
-        grant_id: Uuid,
-        req: SasRevealRequest,
-    ) -> Result<SasRevealResponse, AppError> {
-        let now = Utc::now();
-        let mut guard = self.grants.locked();
-        let rec = guard
-            .get_mut(&grant_id)
-            .ok_or_else(|| AppError::NotFound("SAS grant not found".into()))?;
-        if rec.expires_at <= now {
-            rec.state = SasGrantState::Aborted;
-            return Err(AppError::Conflict("SAS grant expired".into()));
-        }
-        if rec.state != SasGrantState::Committed {
-            return Err(AppError::Conflict(
-                "SAS grant is not in committed state".into(),
-            ));
-        }
-        let pubkey = req.device_pubkey_b64.trim();
-        let nonce = req.device_nonce_hex.trim().to_ascii_lowercase();
-        if !ct_eq(pubkey, &rec.device_pubkey_b64) {
-            rec.state = SasGrantState::Aborted;
-            return Err(AppError::Conflict(
-                "device public key tampered during SAS reveal".into(),
-            ));
-        }
-        if !ct_eq(&compute_sas_commitment(pubkey, &nonce), &rec.commitment_hex) {
-            rec.state = SasGrantState::Aborted;
-            return Err(AppError::Conflict(
-                "SAS commitment mismatch during reveal".into(),
-            ));
-        }
-        let sas_code = derive_sas_code(pubkey, &nonce, &rec.host_nonce_hex);
-        rec.sas_code = Some(sas_code.clone());
-        rec.state = SasGrantState::Revealed;
-        Ok(SasRevealResponse {
-            grant_id,
-            sas_code,
-            state: SasGrantState::Revealed,
-        })
-    }
-
-    pub fn approve(
-        &self,
-        grant_id: Uuid,
-        req: SasApproveRequest,
-    ) -> Result<SasApproveResponse, AppError> {
-        let now = Utc::now();
-        let (device_name, device_pubkey_b64) = {
-            let mut guard = self.grants.locked();
-            let rec = guard
-                .get_mut(&grant_id)
-                .ok_or_else(|| AppError::NotFound("SAS grant not found".into()))?;
-            if rec.expires_at <= now {
-                rec.state = SasGrantState::Aborted;
-                return Err(AppError::Conflict("SAS grant expired".into()));
-            }
-            if rec.state != SasGrantState::Revealed {
-                return Err(AppError::Conflict(
-                    "cannot approve SAS grant before reveal".into(),
-                ));
-            }
-            if !ct_eq(
-                req.expected_device_pubkey_b64.trim(),
-                &rec.device_pubkey_b64,
-            ) {
-                rec.state = SasGrantState::Aborted;
-                return Err(AppError::Conflict(
-                    "device public key tampered before approval".into(),
-                ));
-            }
-            let Some(ref expected) = rec.sas_code else {
-                return Err(AppError::Conflict("SAS code missing before reveal".into()));
+    let catalog = preset_bot_templates();
+    let selected: Vec<PresetBotTemplate> = if req.template_ids.is_empty() {
+        catalog
+    } else {
+        let mut chosen = Vec::new();
+        for tid in &req.template_ids {
+            let trimmed = tid.trim();
+            let Some(found) = catalog.iter().find(|t| t.template_id == trimmed) else {
+                return Err(AppError::BadRequest(format!(
+                    "unknown setup bot template_id '{trimmed}'"
+                ))
+                .into());
             };
-            if !ct_eq(req.sas_code.trim(), expected) {
-                return Err(AppError::Conflict("6-digit SAS code mismatch".into()));
-            }
-            rec.state = SasGrantState::Approved;
-            (rec.device_name.clone(), rec.device_pubkey_b64.clone())
+            chosen.push(found.clone());
+        }
+        chosen
+    };
+
+    let mut created = Vec::with_capacity(selected.len());
+    for tpl in selected {
+        let bot = services
+            .bots
+            .create_bot(
+                &principal,
+                req.space_id,
+                CreateBotRequest {
+                    slug: tpl.slug.clone(),
+                    name: tpl.name.clone(),
+                    description: Some(tpl.description.clone()),
+                    avatar_emoji: Some(tpl.avatar_emoji.clone()),
+                    system_prompt: Some(tpl.system_prompt.clone()),
+                    harness_engine: Some(tpl.harness_engine.clone()),
+                    local_harness_binding: None,
+                    model: req.model.clone(),
+                    enabled: Some(true),
+                },
+            )
+            .await?;
+
+        let bindings_input: Vec<BotPluginBindingInput> = tpl
+            .permission_matrix
+            .iter()
+            .map(|p| BotPluginBindingInput {
+                plugin_id: p.plugin_id.clone(),
+                plugin_driver: p.plugin_driver.clone(),
+                allowed_capabilities: p.allowed_capabilities.clone(),
+                required_role: Some(p.required_role.clone()),
+                hitl_required: Some(p.hitl_required),
+                enabled: Some(true),
+            })
+            .collect();
+        let bindings = services
+            .bots
+            .set_plugin_bindings(
+                &principal,
+                req.space_id,
+                bot.id,
+                SetBotPluginBindingsRequest {
+                    bindings: bindings_input,
+                },
+            )
+            .await?;
+
+        let trigger = services
+            .bots
+            .create_trigger(
+                &principal,
+                req.space_id,
+                bot.id,
+                CreateBotTriggerRequest {
+                    name: tpl.default_trigger.name.clone(),
+                    kind: tpl.default_trigger.kind.clone(),
+                    cron_expr: Some(tpl.default_trigger.cron_expr.clone()),
+                    event_type: None,
+                    thread_id: None,
+                    prompt_template: tpl.default_trigger.prompt_template.clone(),
+                    sop_graph_json: None,
+                    enabled: Some(tpl.default_trigger.enabled),
+                    require_hitl: Some(tpl.default_trigger.require_hitl),
+                    time_zone: None,
+                    quiet_pass_enabled: None,
+                    progress_note: None,
+                },
+            )
+            .await?;
+
+        created.push(BootstrappedPresetBot {
+            template_id: tpl.template_id,
+            bot,
+            trigger,
+            bindings_applied: bindings.len(),
+        });
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(BootstrapSetupTemplatesResponse {
+            space_id: req.space_id,
+            created,
+        }),
+    ))
+}
+
+/// Batch-imports locally detected AI provider configurations into the organization gateway,
+/// encrypting all API keys via Vault AES-256-GCM and returning strictly redacted summaries.
+#[utoipa::path(
+    post,
+    path = "/api/v1/setup/import-local-providers",
+    tag = "Setup",
+    security(("bearer_auth" = [])),
+    request_body = ImportLocalProvidersRequest,
+    responses(
+        (status = 200, description = "Redacted batch import summary", body = ImportLocalProvidersResponse),
+        (status = 400, description = "Invalid import payload", body = ErrorBody),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody)
+    )
+)]
+pub async fn import_local_providers(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(req): Json<ImportLocalProvidersRequest>,
+) -> ApiResult<Json<ImportLocalProvidersResponse>> {
+    require_org_admin(&principal)?;
+    if req.providers.is_empty() {
+        return Err(AppError::BadRequest("providers list must not be empty".into()).into());
+    }
+    if req.providers.len() > 32 {
+        return Err(AppError::BadRequest(
+            "at most 32 providers may be imported per request".into(),
+        )
+        .into());
+    }
+
+    let services = state.require_services()?;
+    let existing = services.core.gateway.list_providers(&principal).await?;
+
+    let (mut imported_count, mut skipped_count, mut failed_count) = (0usize, 0usize, 0usize);
+    let mut results = Vec::with_capacity(req.providers.len());
+
+    for candidate in req.providers {
+        let name_trimmed = candidate.name.trim().to_string();
+        let url_trimmed = candidate.base_url.trim().to_string();
+        let source_tool = candidate.source_tool.trim().to_string();
+        let api_key_hint = redact_api_key_hint(candidate.api_key.as_deref());
+
+        if req.skip_duplicates
+            && existing.iter().any(|p| {
+                p.name.eq_ignore_ascii_case(&name_trimmed)
+                    || p.base_url.eq_ignore_ascii_case(&url_trimmed)
+            })
+        {
+            skipped_count += 1;
+            results.push(ImportedProviderResult {
+                source_tool,
+                name: name_trimmed,
+                kind: candidate.kind,
+                status: "skipped_duplicate".to_string(),
+                api_key_hint,
+                provider: None,
+                reason: Some("provider with matching name or base_url already exists".to_string()),
+            });
+            continue;
+        }
+
+        let create_req = CreateProviderRequest {
+            name: name_trimmed.clone(),
+            kind: candidate.kind,
+            base_url: url_trimmed,
+            default_model: candidate.default_model.trim().to_string(),
+            models: candidate.models,
+            api_key: candidate.api_key,
+            clone_secret_from_provider_id: None,
+            is_default: candidate.is_default,
+            enabled: Some(true),
+            extra_headers: None,
+            extra_body: None,
+            model_overrides: None,
+            sort_order: None,
         };
 
-        let device_id = Uuid::new_v4();
-        let fingerprint = AuthService::hash_token(&device_pubkey_b64)[..16].to_string();
-        self.devices.locked().insert(
-            device_id,
-            AuthorizedDeviceRecord {
-                device_id,
-                device_name,
-                device_pubkey_b64,
-                device_key_fingerprint: fingerprint.clone(),
-                session_active: true,
-                device_key_retained: true,
-                sse_cancel: CancellationToken::new(),
-                revoked_at: None,
-            },
-        );
-        Ok(SasApproveResponse {
-            grant_id,
-            device_id,
-            device_key_fingerprint: fingerprint,
-            state: SasGrantState::Approved,
-        })
-    }
-
-    pub fn subscribe_device_sse(&self, device_id: Uuid) -> Result<CancellationToken, AppError> {
-        let guard = self.devices.locked();
-        let dev = guard
-            .get(&device_id)
-            .ok_or_else(|| AppError::NotFound("device not found".into()))?;
-        if dev.revoked_at.is_some() || !dev.device_key_retained {
-            return Err(AppError::Unauthorized(
-                "device key revoked; re-pair via SAS".into(),
-            ));
-        }
-        Ok(dev.sse_cancel.child_token())
-    }
-
-    pub fn exit_device(
-        &self,
-        device_id: Uuid,
-        mode: DeviceExitMode,
-    ) -> Result<DeviceExitResponse, AppError> {
-        let mut guard = self.devices.locked();
-        let dev = guard
-            .get_mut(&device_id)
-            .ok_or_else(|| AppError::NotFound("device not found".into()))?;
-        match mode {
-            DeviceExitMode::DailyLogout => {
-                dev.session_active = false;
-                Ok(DeviceExitResponse {
-                    device_id,
-                    mode,
-                    session_cleared: true,
-                    device_key_retained: dev.device_key_retained,
-                    sse_disconnected: false,
-                    requires_re_pair: !dev.device_key_retained,
-                })
+        match services
+            .core
+            .gateway
+            .create_provider(&principal, create_req)
+            .await
+        {
+            Ok(summary) => {
+                imported_count += 1;
+                // Strictly log metadata only — NEVER log raw API keys.
+                info!(
+                    org_id = %principal.org_id,
+                    provider_id = %summary.id,
+                    source_tool = %source_tool,
+                    kind = %summary.kind.as_str(),
+                    has_api_key = summary.has_api_key,
+                    "imported local AI provider into encrypted Vault"
+                );
+                results.push(ImportedProviderResult {
+                    source_tool,
+                    name: summary.name.clone(),
+                    kind: summary.kind,
+                    status: "imported".to_string(),
+                    api_key_hint,
+                    provider: Some(summary),
+                    reason: None,
+                });
             }
-            DeviceExitMode::FullRevoke => {
-                dev.session_active = false;
-                dev.device_key_retained = false;
-                dev.revoked_at = Some(Utc::now());
-                dev.sse_cancel.cancel();
-                Ok(DeviceExitResponse {
-                    device_id,
-                    mode,
-                    session_cleared: true,
-                    device_key_retained: false,
-                    sse_disconnected: true,
-                    requires_re_pair: true,
-                })
+            Err(err) => {
+                failed_count += 1;
+                results.push(ImportedProviderResult {
+                    source_tool,
+                    name: name_trimmed,
+                    kind: candidate.kind,
+                    status: "failed".to_string(),
+                    api_key_hint,
+                    provider: None,
+                    reason: Some(sanitize_import_error(&err)),
+                });
             }
         }
     }
 
-    #[must_use]
-    pub fn get_device(&self, device_id: Uuid) -> Option<AuthorizedDeviceRecord> {
-        self.devices.locked().get(&device_id).cloned()
+    Ok(Json(ImportLocalProvidersResponse {
+        imported_count,
+        skipped_count,
+        failed_count,
+        results,
+    }))
+}
+
+/// Ensures error messages surfaced in batch import summaries never leak secrets.
+fn sanitize_import_error(err: &AppError) -> String {
+    match err {
+        AppError::BadRequest(msg) | AppError::Forbidden(msg) | AppError::Conflict(msg) => {
+            msg.clone()
+        }
+        _ => "failed to store provider configuration securely".to_string(),
     }
-}
-
-static GLOBAL_SAS_STORE: OnceLock<Arc<SasGrantStore>> = OnceLock::new();
-
-#[must_use]
-pub fn global_sas_store() -> Arc<SasGrantStore> {
-    Arc::clone(GLOBAL_SAS_STORE.get_or_init(|| Arc::new(SasGrantStore::new())))
-}
-
-pub async fn setup_onboarding_presets() -> Json<OnboardingPresetsResponse> {
-    Json(builtin_onboarding_presets())
-}
-
-pub async fn sas_commit(
-    State(store): State<Arc<SasGrantStore>>,
-    Json(req): Json<SasCommitRequest>,
-) -> ApiResult<(StatusCode, Json<SasCommitResponse>)> {
-    Ok((StatusCode::CREATED, Json(store.commit(req)?)))
-}
-
-pub async fn sas_reveal(
-    State(store): State<Arc<SasGrantStore>>,
-    Path(grant_id): Path<Uuid>,
-    Json(req): Json<SasRevealRequest>,
-) -> ApiResult<Json<SasRevealResponse>> {
-    Ok(Json(store.reveal(grant_id, req)?))
-}
-
-pub async fn sas_approve(
-    State(store): State<Arc<SasGrantStore>>,
-    Path(grant_id): Path<Uuid>,
-    Json(req): Json<SasApproveRequest>,
-) -> ApiResult<Json<SasApproveResponse>> {
-    Ok(Json(store.approve(grant_id, req)?))
-}
-
-pub async fn device_exit(
-    State(store): State<Arc<SasGrantStore>>,
-    Path(device_id): Path<Uuid>,
-    Json(req): Json<DeviceExitRequest>,
-) -> ApiResult<Json<DeviceExitResponse>> {
-    Ok(Json(store.exit_device(device_id, req.mode)?))
-}
-
-pub fn setup_sas_router(store: Arc<SasGrantStore>) -> Router {
-    Router::new()
-        .route(
-            "/api/v1/setup/onboarding-presets",
-            get(setup_onboarding_presets),
-        )
-        .route("/api/v1/setup/sas/commit", post(sas_commit))
-        .route("/api/v1/setup/sas/{grant_id}/reveal", post(sas_reveal))
-        .route("/api/v1/setup/sas/{grant_id}/approve", post(sas_approve))
-        .route("/api/v1/setup/devices/{device_id}/exit", post(device_exit))
-        .with_state(store)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -727,5 +754,55 @@ mod tests {
             store.subscribe_device_sse(a.device_id),
             Err(AppError::Unauthorized(_))
         ));
+    }
+
+    #[test]
+    fn preset_bot_templates_define_two_safe_duty_bots_with_cron_and_rbac() {
+        let templates = preset_bot_templates();
+        assert_eq!(templates.len(), 2);
+
+        let briefing = &templates[0];
+        assert_eq!(briefing.template_id, "daily-workspace-briefing");
+        assert_eq!(briefing.default_trigger.kind, "cron");
+        assert!(!briefing.default_trigger.cron_expr.is_empty());
+        assert!(!briefing.system_prompt.trim().is_empty());
+        assert!(
+            briefing
+                .permission_matrix
+                .iter()
+                .all(|b| !b.hitl_required && !b.allowed_capabilities.is_empty()),
+            "daily briefing bot should be strictly read-only without needing HITL"
+        );
+
+        let patrol = &templates[1];
+        assert_eq!(patrol.template_id, "kb-organizer-todo-patrol");
+        assert_eq!(patrol.default_trigger.kind, "cron");
+        assert!(patrol.default_trigger.require_hitl);
+        assert!(
+            patrol
+                .permission_matrix
+                .iter()
+                .any(|b| b.plugin_id == "core.projects" && b.hitl_required),
+            "patrol bot write capability must require HITL approval"
+        );
+    }
+
+    #[test]
+    fn redact_api_key_hint_never_leaks_plaintext_secret() {
+        assert_eq!(redact_api_key_hint(None), None);
+        assert_eq!(redact_api_key_hint(Some("   ")), None);
+        assert_eq!(redact_api_key_hint(Some("short")), Some("***".to_string()));
+        assert_eq!(
+            redact_api_key_hint(Some("12345678")),
+            Some("***".to_string())
+        );
+
+        let secret = "sk-live-super-secret-value-9876";
+        let hint = redact_api_key_hint(Some(secret));
+        assert_eq!(hint, Some("***9876".to_string()));
+        if let Some(h) = hint {
+            assert!(!h.contains("super-secret"));
+            assert!(!h.contains("sk-live"));
+        }
     }
 }

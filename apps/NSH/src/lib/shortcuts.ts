@@ -132,6 +132,8 @@ export type WorkbenchCommandId =
   | "nav.route_5"
   | "nav.route_6"
   | "nav.route_7"
+  | "nav.route_8"
+  | "nav.route_9"
   | "sidebar.cycle"
   | "inspector.toggle"
   | "inspector.full_view"
@@ -162,6 +164,8 @@ const NUMBERED_ROUTES: readonly WorkbenchRoute[] = [
   "workspace",
   "memory",
   "bots",
+  "meetings",
+  "approvals",
   "plugins",
   "settings",
 ] as const;
@@ -178,8 +182,10 @@ export const WORKBENCH_COMMANDS: readonly WorkbenchCommandSpec[] = [
   { id: "nav.route_3", combo: "mod+3", fallbackLabel: "⌘3", scope: "global", route: "workspace" },
   { id: "nav.route_4", combo: "mod+4", fallbackLabel: "⌘4", scope: "global", route: "memory" },
   { id: "nav.route_5", combo: "mod+5", fallbackLabel: "⌘5", scope: "global", route: "bots" },
-  { id: "nav.route_6", combo: "mod+6", fallbackLabel: "⌘6", scope: "global", route: "plugins" },
-  { id: "nav.route_7", combo: "mod+7", fallbackLabel: "⌘7", scope: "global", route: "settings" },
+  { id: "nav.route_6", combo: "mod+6", fallbackLabel: "⌘6", scope: "global", route: "meetings" },
+  { id: "nav.route_7", combo: "mod+7", fallbackLabel: "⌘7", scope: "global", route: "approvals" },
+  { id: "nav.route_8", combo: "mod+8", fallbackLabel: "⌘8", scope: "global", route: "plugins" },
+  { id: "nav.route_9", combo: "mod+9", fallbackLabel: "⌘9", scope: "global", route: "settings" },
   { id: "sidebar.cycle", combo: "mod+\\", fallbackLabel: "⌘\\", scope: "global" },
   { id: "inspector.toggle", combo: "mod+j", fallbackLabel: "⌘J", scope: "global" },
   { id: "inspector.full_view", combo: "mod+shift+f", fallbackLabel: "⇧⌘F", scope: "global" },
@@ -209,7 +215,9 @@ const ROUTE_TO_COMMAND_ID: Partial<Record<WorkbenchRoute, WorkbenchCommandId>> =
   files: "nav.route_3",
   memory: "nav.route_4",
   bots: "nav.route_5",
-  plugins: "nav.route_6",
+  meetings: "nav.route_6",
+  approvals: "nav.route_7",
+  plugins: "nav.route_8",
   settings: "nav.preferences",
 };
 
@@ -239,6 +247,9 @@ export function getRouteShortcutLabel(route: WorkbenchRoute): string | undefined
   const cmdId = ROUTE_TO_COMMAND_ID[route];
   return cmdId ? getWorkbenchShortcutLabel(cmdId) : undefined;
 }
+
+/** Alias for `dispatchEscape` preserved for callers referencing the legacy name. */
+export const dispatchEscapeDismiss = dispatchEscape;
 
 /**
  * Binds all primary workbench shortcuts and registers the shell's default Escape layers,

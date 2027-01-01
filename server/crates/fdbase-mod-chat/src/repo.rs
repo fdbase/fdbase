@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use crate::bridge::ChatHistoryMessage;
 use crate::domain::{HISTORY_CONTEXT_LIMIT, make_preview};
-use crate::service::{DEFAULT_HISTORY_TOKEN_BUDGET, compact_history_for_llm};
+use crate::p02::CompactionRecord;
+use crate::service::{DEFAULT_HISTORY_TOKEN_BUDGET, compact_history_with_report};
 
 /// Wider bounded fetch window (200 messages) fed into `plan_compaction` instead of naive
 /// 50-message hard truncation.
@@ -26,7 +27,7 @@ const HISTORY_COMPACTION_WINDOW: i64 = HISTORY_CONTEXT_LIMIT * 4;
 /// PostgreSQL 17 data-access repository for conversations and messages.
 #[derive(Debug, Clone)]
 pub(crate) struct ChatRepo {
-    db: DbPool,
+    pub(super) db: DbPool,
 }
 
 impl ChatRepo {
@@ -571,13 +572,27 @@ impl ChatRepo {
     }
 
     /// Loads up to [`HISTORY_COMPACTION_WINDOW`] recent completed/cancelled messages in
-    /// chronological order and compacts overflowing prefixes via [`compact_history_for_llm`].
+    /// chronological order and compacts overflowing prefixes via [`compact_history_with_report`].
     pub(crate) async fn load_history_for_llm(
         &self,
         org_id: OrgId,
         conversation_id: ConversationId,
         exclude_message_id: Option<MessageId>,
     ) -> Result<Vec<ChatHistoryMessage>, AppError> {
+        let (history, _) = self
+            .load_history_for_llm_with_compaction(org_id, conversation_id, exclude_message_id)
+            .await?;
+        Ok(history)
+    }
+
+    /// Loads recent messages and returns both the compacted LLM history and an optional
+    /// [`CompactionRecord`] whenever prefix compaction was triggered.
+    pub(crate) async fn load_history_for_llm_with_compaction(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        exclude_message_id: Option<MessageId>,
+    ) -> Result<(Vec<ChatHistoryMessage>, Option<CompactionRecord>), AppError> {
         let rows = sqlx::query(
             r"
             SELECT role, content
@@ -610,10 +625,91 @@ impl ChatRepo {
             let role: MessageRole = role_raw.parse()?;
             history.push(ChatHistoryMessage { role, content });
         }
-        Ok(compact_history_for_llm(
+        Ok(compact_history_with_report(
             history,
             &DEFAULT_HISTORY_TOKEN_BUDGET,
         ))
+    }
+    /// Finds the most recent user message in `(org_id, conversation_id)`.
+    pub(crate) async fn find_last_user_message(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+    ) -> Result<Option<MessageView>, AppError> {
+        let row = sqlx::query(
+            r"
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE conversation_id = $1 AND org_id = $2 AND role = 'user'
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            ",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed finding last user message: {err}")))?;
+
+        row.as_ref().map(row_to_message_view).transpose()
+    }
+
+    /// Recomputes `conversations.last_message_preview` and `last_message_at` from the latest
+    /// remaining message in the conversation.
+    pub(crate) async fn refresh_conversation_preview(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+    ) -> Result<Option<MessageView>, AppError> {
+        let row = sqlx::query(
+            r"
+            SELECT
+                id, conversation_id, org_id, space_id, role, author_user_id, author_name,
+                content, reply_to_id, approval_id, status, metadata_json, created_at,
+                NULL::TEXT AS reply_author_name,
+                NULL::TEXT AS reply_role,
+                NULL::TEXT AS reply_content
+            FROM messages
+            WHERE conversation_id = $1 AND org_id = $2
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            ",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed loading latest message: {err}")))?;
+
+        let latest = row.as_ref().map(row_to_message_view).transpose()?;
+        let (preview, last_at) = match latest.as_ref() {
+            Some(msg) => (make_preview(&msg.content), Some(msg.created_at)),
+            None => (String::new(), None),
+        };
+
+        sqlx::query(
+            r"
+            UPDATE conversations
+            SET last_message_preview = $1, last_message_at = $2, updated_at = now()
+            WHERE id = $3 AND org_id = $4
+            ",
+        )
+        .bind(&preview)
+        .bind(last_at)
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .execute(self.db.pool())
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed refreshing conversation preview: {err}"))
+        })?;
+
+        Ok(latest)
     }
 }
 
@@ -679,7 +775,7 @@ fn row_to_conversation_summary(row: &PgRow) -> Result<ConversationSummary, AppEr
     })
 }
 
-fn row_to_message_view(row: &PgRow) -> Result<MessageView, AppError> {
+pub(super) fn row_to_message_view(row: &PgRow) -> Result<MessageView, AppError> {
     let id: Uuid = row
         .try_get("id")
         .map_err(|err| AppError::Internal(format!("invalid messages.id: {err}")))?;

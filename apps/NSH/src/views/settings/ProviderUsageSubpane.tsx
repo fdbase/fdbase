@@ -436,6 +436,20 @@ export function ModelRolesCard(props: ModelRolesCardProps): JSX.Element {
       </View>
 
       <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+        <View
+          testID="model-roles-col-headers"
+          class="px-4 py-2 border-b border-border bg-tint-group/40 flex-row items-center gap-2"
+        >
+          <Text class="flex-1 min-w-[160px] text-xs font-medium text-ink-tertiary">
+            {t("settings.modelRoles.colProvider")}
+          </Text>
+          <Text class="flex-1 min-w-[160px] text-xs font-medium text-ink-tertiary">
+            {t("settings.modelRoles.colModel")}
+          </Text>
+          <Text class="w-[128px] text-xs font-medium text-ink-tertiary">
+            {t("settings.modelRoles.colEffort")}
+          </Text>
+        </View>
         <Each of={[...MODEL_ROLE_KEYS]} key={(r) => r}>
           {(role, idx) => {
             const target = () => props.assignments[role()] ?? {};

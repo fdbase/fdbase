@@ -22,6 +22,7 @@ use crate::manifest::{
     ManifestVerifyPolicy, SemVer, SignedReleaseManifest, is_newer_version,
     verify_and_parse_signed_manifest,
 };
+use crate::state_machine::{ApplyUpdateOutcome, UpdateProgressSnapshot, UpdateStateMachine};
 
 /// Cross-client What's New payload budget (300 KiB including inline media assets).
 pub const MAX_WHATS_NEW_BYTES: usize = 300 * 1024;
@@ -197,6 +198,7 @@ pub struct UpdaterService {
     require_manifest_sig: bool,
     http: reqwest::Client,
     allow_private_manifest_url: bool,
+    state_machine: UpdateStateMachine,
 }
 
 impl UpdaterService {
@@ -205,6 +207,7 @@ impl UpdaterService {
         let current_version = current_version.into();
         let _ = SemVer::parse(&current_version)?;
         let http = build_safe_http_client(false, Duration::from_secs(15))?;
+        let state_machine = UpdateStateMachine::new(&current_version);
         Ok(Self {
             db: None,
             current_version,
@@ -216,6 +219,7 @@ impl UpdaterService {
             require_manifest_sig: false,
             http,
             allow_private_manifest_url: false,
+            state_machine,
         })
     }
 
@@ -317,6 +321,123 @@ impl UpdaterService {
     #[must_use]
     pub const fn require_manifest_sig(&self) -> bool {
         self.require_manifest_sig
+    }
+
+    /// Returns the live in-app update progress snapshot.
+    pub async fn progress_snapshot(&self) -> UpdateProgressSnapshot {
+        self.state_machine.snapshot().await
+    }
+
+    /// Returns a handle to the underlying update state machine.
+    #[must_use]
+    pub fn state_machine(&self) -> &UpdateStateMachine {
+        &self.state_machine
+    }
+
+    /// Verifies a raw manifest payload and detached Ed25519 signature against the configured
+    /// keyring (or explicit override public key) and anti-rollback policy.
+    pub fn verify_signed_manifest_bytes(
+        &self,
+        raw_manifest_bytes: &[u8],
+        detached_sig_b64: &str,
+        override_public_key: Option<&str>,
+        require_expires_at: bool,
+    ) -> Result<SignedReleaseManifest, AppError> {
+        let keyring = match override_public_key.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(pk) => KeyRing::from_single_key("override", pk),
+            None => self.effective_keyring().ok_or_else(|| {
+                AppError::Config(
+                    "no Ed25519 public key or keyring configured for manifest verification".into(),
+                )
+            })?,
+        };
+        let policy = ManifestVerifyPolicy {
+            min_seq: self.min_seq,
+            now: Utc::now(),
+            require_expires_at,
+        };
+        verify_and_parse_signed_manifest(raw_manifest_bytes, detached_sig_b64, &keyring, &policy)
+    }
+
+    /// Downloads a verified release artifact from `artifact_url`, checks SHA-256 + Ed25519,
+    /// atomically swaps `target_binary_path`, and automatically rolls back if `healthz_url`
+    /// fails its liveness probe.
+    #[allow(clippy::too_many_arguments)] // reason: full verified download-stage-apply-rollback entry point
+    pub async fn download_and_apply_with_rollback(
+        &self,
+        target_version: &str,
+        artifact_url: &str,
+        expected_sha256: &str,
+        signature_b64: &str,
+        override_public_key: Option<&str>,
+        target_binary_path: &std::path::Path,
+        healthz_url: Option<&str>,
+        health_timeout: Duration,
+    ) -> Result<ApplyUpdateOutcome, AppError> {
+        let validated =
+            validate_outbound_url_with_dns(artifact_url, self.allow_private_manifest_url)?;
+        let public_key = override_public_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(self.public_key_b64.as_deref())
+            .ok_or_else(|| {
+                AppError::Config(
+                    "no Ed25519 public key configured for artifact signature verification".into(),
+                )
+            })?;
+
+        self.state_machine
+            .begin_download(target_version, None)
+            .await;
+        let client = if self.allow_private_manifest_url {
+            build_safe_http_client(true, Duration::from_secs(60))?
+        } else {
+            self.http.clone()
+        };
+
+        let resp = match client.get(validated.as_str()).send().await {
+            Ok(r) => r,
+            Err(err) => {
+                let msg = format!("artifact download request failed: {err}");
+                self.state_machine.mark_failed(&msg).await;
+                return Err(AppError::Internal(msg));
+            }
+        };
+        if !resp.status().is_success() {
+            let msg = format!("artifact download returned HTTP {}", resp.status());
+            self.state_machine.mark_failed(&msg).await;
+            return Err(AppError::Internal(msg));
+        }
+        let total_len = resp.content_length();
+        self.state_machine
+            .begin_download(target_version, total_len)
+            .await;
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(err) => {
+                let msg = format!("failed reading artifact download stream: {err}");
+                self.state_machine.mark_failed(&msg).await;
+                return Err(AppError::Internal(msg));
+            }
+        };
+        self.state_machine
+            .update_download_progress(bytes.len() as u64, total_len.or(Some(bytes.len() as u64)))
+            .await;
+
+        let artifact_path = std::path::Path::new(validated.path());
+        self.state_machine
+            .stage_apply_and_verify_with_rollback(
+                target_version,
+                artifact_path,
+                &bytes,
+                expected_sha256,
+                public_key,
+                signature_b64,
+                target_binary_path,
+                healthz_url,
+                health_timeout,
+            )
+            .await
     }
 
     fn effective_keyring(&self) -> Option<KeyRing> {

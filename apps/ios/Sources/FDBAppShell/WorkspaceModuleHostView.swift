@@ -1,4 +1,5 @@
 import FDBCore
+import FeatureBots
 import FeatureCalendar
 import FeatureChat
 import FeatureKB
@@ -131,6 +132,17 @@ struct WorkspaceModuleHostView: View {
                 namespace: namespace,
                 objectType: objectType,
                 objectID: objectID,
+                container: container,
+                onNavigateBack: onNavigateBack,
+                onOpenDeepLink: onOpenDeepLink,
+                onSessionExpired: onSessionExpired
+            )
+        case let .bots(spaceID, threadID, botID):
+            BotsHostView(
+                endpoint: endpoint,
+                spaceID: spaceID,
+                threadID: threadID,
+                botID: botID,
                 container: container,
                 onNavigateBack: onNavigateBack,
                 onOpenDeepLink: onOpenDeepLink,
@@ -302,6 +314,49 @@ private struct OntologyHostView: View {
             initialNamespace: namespace,
             initialObjectType: objectType,
             initialObjectID: objectID,
+            onNavigateBack: onNavigateBack
+        )
+    }
+}
+
+private struct BotsHostView: View {
+    @State private var viewModel: BotsViewModel
+    let spaceID: String?
+    let threadID: String?
+    let botID: String?
+    let onNavigateBack: () -> Void
+
+    init(
+        endpoint: ServerEndpoint,
+        spaceID: String?,
+        threadID: String?,
+        botID: String?,
+        container: AppContainer,
+        onNavigateBack: @escaping () -> Void,
+        onOpenDeepLink: @escaping @MainActor (String) -> Void,
+        onSessionExpired: @escaping @MainActor () -> Void
+    ) {
+        self.spaceID = spaceID
+        self.threadID = threadID
+        self.botID = botID
+        self.onNavigateBack = onNavigateBack
+        self._viewModel = State(
+            initialValue: BotsViewModel(
+                endpoint: endpoint,
+                apiClient: container.apiClient,
+                sseClient: container.sseClient,
+                onSessionExpired: onSessionExpired,
+                onOpenDeepLink: onOpenDeepLink
+            )
+        )
+    }
+
+    var body: some View {
+        BotsRootView(
+            viewModel: viewModel,
+            initialSpaceID: spaceID,
+            initialThreadID: threadID,
+            initialBotID: botID,
             onNavigateBack: onNavigateBack
         )
     }

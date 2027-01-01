@@ -167,6 +167,28 @@
         "deprecated": true
       }
     },
+    "/api/v1/providers": {
+      "get": { "operationId": "listProviders", "summary": "List configured LLM gateway providers for the organization" },
+      "post": { "operationId": "createProvider", "summary": "Create a new LLM gateway provider and encrypt any API key in Vault" }
+    },
+    "/api/v1/setup/templates": {
+      "get": { "operationId": "listSetupTemplates", "summary": "List preset duty bot templates for 60-second onboarding" }
+    },
+    "/api/v1/setup/templates/bootstrap": {
+      "post": { "operationId": "bootstrapSetupTemplates", "summary": "Instantiate selected preset duty bot templates in a space" }
+    },
+    "/api/v1/setup/import-local-providers": {
+      "post": { "operationId": "importLocalProviders", "summary": "Batch-import locally detected AI providers into encrypted Vault" }
+    },
+    "/api/v1/local/backups": {
+      "post": { "operationId": "createEncryptedBackup", "summary": "Create portable AES-256-GCM encrypted PG17 + blobs backup archive" }
+    },
+    "/api/v1/local/backups/verify-or-restore": {
+      "post": { "operationId": "verifyOrRestoreBackup", "summary": "Verify or restore an encrypted portable backup archive" }
+    },
+    "/api/v1/local/backups/sync-remote": {
+      "post": { "operationId": "syncBackupToRemote", "summary": "Push encrypted backup archive to a remote self-hosted fdbased instance" }
+    },
     "/api/v1/spaces/{space_id}/memory": {
       "get": {
         "operationId": "listSpaceMemory",
@@ -191,6 +213,31 @@
         "summary": "Transitional Space MemoryHub MCP bridge endpoint injected into local harnesses",
         "deprecated": true
       }
+    },
+    "/api/v1/spaces/{space_id}/bots/{bot_id}/harness": {
+      "get": { "operationId": "getBotHarness", "summary": "Get bot harness engine and local harness binding configuration" },
+      "put": { "operationId": "updateBotHarness", "summary": "Update bot harness engine and local harness binding configuration" }
+    },
+    "/api/v1/extensions/reload": {
+      "post": { "operationId": "reloadExtensions", "summary": "Reload external plugin catalog and runtime manifests" }
+    },
+    "/api/v1/updater/check": {
+      "get": { "operationId": "checkUpdates", "summary": "Check for newer signed FDBase releases" }
+    },
+    "/api/v1/updater/releases": {
+      "get": { "operationId": "listUpdaterReleases", "summary": "List cached signed release manifests" }
+    },
+    "/api/v1/updater/jobs": {
+      "get": { "operationId": "listUpdaterJobs", "summary": "List historical and in-progress update execution jobs" }
+    },
+    "/api/v1/updater/progress": {
+      "get": { "operationId": "getUpdateProgress", "summary": "Get live updater download, verification, and apply progress snapshot" }
+    },
+    "/api/v1/updater/verify-manifest": {
+      "post": { "operationId": "verifyUpdaterManifest", "summary": "Cryptographically verify a signed release manifest before parsing" }
+    },
+    "/api/v1/updater/apply": {
+      "post": { "operationId": "applyUpdate", "summary": "Download, verify, and atomically apply a signed release with rollback" }
     }
   }
 }

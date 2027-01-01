@@ -22,6 +22,7 @@ import {
 import type { CertInfo, LanService, ServerProbeResult, ServerProfile } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneDialog, ToneIcon, ToneInput, ToneSwitch } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { BackupAndSyncSection } from "./BackupAndSyncSection";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export function ServersSettingsPane(): JSX.Element {
@@ -609,6 +610,8 @@ export function ServersSettingsPane(): JSX.Element {
           </View>
         </View>
       </If>
+
+      <BackupAndSyncSection />
 
       {/* Collapsible Trusted Network Proxy & Custom CA (`ZC-23`) */}
       <View

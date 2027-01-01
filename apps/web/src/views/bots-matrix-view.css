@@ -1581,3 +1581,92 @@
   color: var(--tertiary);
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   P1-1 Local Harness Binding & Execution Target Badge
+   ========================================================================== */
+
+.bots-target-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  max-width: 240px;
+  height: 28px;
+  padding: 0 var(--space-10);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--hover), color var(--hover);
+}
+
+.bots-target-badge:hover {
+  background: var(--field-strong);
+  color: var(--text);
+}
+
+.bots-target-badge.is-local {
+  color: var(--text);
+}
+
+.bots-harness-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.bots-harness-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+}
+
+.bots-harness-switch-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.bots-harness-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--text);
+}
+
+.bots-harness-hint {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.bots-harness-status-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-10);
+  border-radius: var(--radius-s);
+  background: var(--field);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-harness-status-text {
+  line-height: 1.4;
+}
+
+.bots-harness-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+}
+
+.bots-harness-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}

@@ -2,26 +2,23 @@
 //! `BotScopedToolRegistry`, `BotHitlApprovalHandler`, `BotStreamEventSink`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use fdbase_agent_zeroclaw::{
-    AgentApprovalHandler, AgentBoxFuture, AgentError, AgentEvent, AgentEventSink, AgentMessage,
-    AgentModelProvider, AgentResult, AgentRole, AgentToolCall, AgentToolRegistry, AgentToolResult,
-    AgentToolRiskLevel, AgentToolSpec, AgentUsage, ApprovalDecision, ApprovalRequest,
-    ModelStreamChunk, ModelTurnRequest, ModelTurnResponse,
+    AgentApprovalHandler, AgentBoxFuture, AgentError, AgentMessage, AgentModelProvider,
+    AgentResult, AgentRole, AgentToolCall, AgentToolRegistry, AgentToolResult, AgentToolRiskLevel,
+    AgentToolSpec, AgentUsage, ApprovalDecision, ApprovalRequest, ModelStreamChunk,
+    ModelTurnRequest, ModelTurnResponse,
 };
 use fdbase_core::CoreServices;
 use fdbase_core::gateway::{GatewayChatMessage, ToolCallRequest};
 use fdbase_ext::{ToolAccessLevel, ToolRegistry, ToolScopeCeiling};
-use fdbase_mod_bots::BotReplyContext;
 use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary};
-use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::plugin_id_for_module;
-use fdbase_proto::sync::LockExt;
 use fdbase_proto::{
-    ApprovalRiskLevel, Principal, ProviderId, SpaceId, ToolDescriptor, ToolRiskLevel,
+    ApprovalRiskLevel, Principal, ProviderId, SpaceId, SpaceRole, ToolDescriptor, ToolRiskLevel,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -29,14 +26,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::bot_tools::{
-    BotToolServices, BotToolTraceEntry, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS,
+    BotToolServices, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS, TOOL_NODE_RUN_TASK,
     TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS,
     WritePolicyDecision, binding_allows_read, evaluate_write_policy, execute_bot_tool,
-    running_summary_for_tool,
 };
 use crate::zeroclaw_bridge::{is_forbidden_server_tool, plugin_id_for_bot_tool};
-
-const BOT_DELTA_FLUSH_CHARS: usize = 24;
 
 /// Canonical bot tool names implemented natively by [`crate::bot_tools`].
 const CANONICAL_BOT_TOOLS: &[&str] = &[
@@ -46,6 +40,7 @@ const CANONICAL_BOT_TOOLS: &[&str] = &[
     TOOL_TABLES_QUERY_ROWS,
     TOOL_TABLES_CREATE_ROW,
     TOOL_PROJECTS_LIST_TASKS,
+    TOOL_NODE_RUN_TASK,
 ];
 
 /// Optional environment variable specifying a lightweight/cheaper model for
@@ -581,6 +576,52 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                 });
             }
 
+            if request.tool_name == TOOL_NODE_RUN_TASK {
+                if bot.local_harness_binding.is_none() {
+                    return Ok(ApprovalDecision::Deny {
+                        reason: "bot has no local_harness_binding configured for node_run_task"
+                            .to_string(),
+                    });
+                }
+                let role = core
+                    .spaces
+                    .effective_space_role(&principal, space_id)
+                    .await
+                    .map_err(|err| AgentError::Approval(err.to_string()))?;
+                if role == SpaceRole::Viewer {
+                    return Ok(ApprovalDecision::Deny {
+                        reason: format!(
+                            "space viewer role cannot dispatch local compute-node tasks in space '{space_id}'"
+                        ),
+                    });
+                }
+                let outcome = execute_bot_tool(
+                    &core,
+                    &tool_services,
+                    &principal,
+                    space_id,
+                    thread_id,
+                    &bot,
+                    &allowed_plugins,
+                    &request.tool_name,
+                    &request.arguments,
+                )
+                .await;
+                if outcome.status == "pending_approval" {
+                    return Ok(ApprovalDecision::Suspend {
+                        approval_id: outcome.approval_id.map(|id| id.to_string()),
+                        metadata: Some(json!({
+                            "status": "pending_approval",
+                            "summary": outcome.summary,
+                            "approval_id": outcome.approval_id,
+                        })),
+                    });
+                }
+                return Ok(ApprovalDecision::Deny {
+                    reason: outcome.summary,
+                });
+            }
+
             let module_id = descriptor.as_ref().map(|d| d.module_id.as_str());
             let Some(plugin_id) = plugin_id_for_bot_tool(&request.tool_name, module_id) else {
                 return Ok(ApprovalDecision::Deny {
@@ -672,170 +713,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
     }
 }
 
-/// Bridges ZeroClaw [`AgentEvent`]s onto real-time `SystemEvent::BotReplyDelta` and
-/// `SystemEvent::BotToolStep` events and records structured [`BotToolTraceEntry`] items.
-pub(crate) struct BotStreamEventSink {
-    core: Arc<CoreServices>,
-    ctx: BotReplyContext,
-    delta_buffer: Arc<Mutex<String>>,
-    traces: Arc<Mutex<Vec<BotToolTraceEntry>>>,
-}
-
-impl BotStreamEventSink {
-    pub(crate) fn new(core: Arc<CoreServices>, ctx: BotReplyContext) -> Self {
-        Self {
-            core,
-            ctx,
-            delta_buffer: Arc::new(Mutex::new(String::new())),
-            traces: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    pub(crate) fn flush_delta_buffer(&self) {
-        let out = {
-            let mut guard = self.delta_buffer.locked();
-            if guard.is_empty() {
-                return;
-            }
-            std::mem::take(&mut *guard)
-        };
-        self.core.events.publish(SystemEvent::BotReplyDelta {
-            org_id: self.ctx.org_id,
-            space_id: self.ctx.space_id,
-            thread_id: self.ctx.thread_id,
-            bot_id: self.ctx.bot.id,
-            bot_slug: self.ctx.bot.slug.clone(),
-            bot_name: self.ctx.bot.name.clone(),
-            delta: out,
-            done: false,
-        });
-    }
-
-    pub(crate) fn emit_done(&self) {
-        self.flush_delta_buffer();
-        self.core.events.publish(SystemEvent::BotReplyDelta {
-            org_id: self.ctx.org_id,
-            space_id: self.ctx.space_id,
-            thread_id: self.ctx.thread_id,
-            bot_id: self.ctx.bot.id,
-            bot_slug: self.ctx.bot.slug.clone(),
-            bot_name: self.ctx.bot.name.clone(),
-            delta: String::new(),
-            done: true,
-        });
-    }
-
-    pub(crate) fn take_traces(&self) -> Vec<BotToolTraceEntry> {
-        std::mem::take(&mut *self.traces.locked())
-    }
-}
-
-impl AgentEventSink for BotStreamEventSink {
-    fn emit<'a>(&'a self, event: AgentEvent) -> AgentBoxFuture<'a, ()> {
-        let core = Arc::clone(&self.core);
-        let ctx = self.ctx.clone();
-        let delta_buffer = Arc::clone(&self.delta_buffer);
-        let traces = Arc::clone(&self.traces);
-
-        Box::pin(async move {
-            match event {
-                AgentEvent::TextDelta { text } => {
-                    if text.is_empty() {
-                        return;
-                    }
-                    let flush_chunk = {
-                        let mut guard = delta_buffer.locked();
-                        guard.push_str(&text);
-                        if guard.chars().count() >= BOT_DELTA_FLUSH_CHARS {
-                            Some(std::mem::take(&mut *guard))
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(delta) = flush_chunk {
-                        core.events.publish(SystemEvent::BotReplyDelta {
-                            org_id: ctx.org_id,
-                            space_id: ctx.space_id,
-                            thread_id: ctx.thread_id,
-                            bot_id: ctx.bot.id,
-                            bot_slug: ctx.bot.slug,
-                            bot_name: ctx.bot.name,
-                            delta,
-                            done: false,
-                        });
-                    }
-                }
-                AgentEvent::ToolStarted {
-                    tool_name,
-                    arguments,
-                    ..
-                } => {
-                    let summary = running_summary_for_tool(&tool_name, &arguments);
-                    core.events.publish(SystemEvent::BotToolStep {
-                        org_id: ctx.org_id,
-                        space_id: ctx.space_id,
-                        thread_id: ctx.thread_id,
-                        bot_id: ctx.bot.id,
-                        bot_slug: ctx.bot.slug,
-                        tool_name,
-                        summary,
-                        status: "running".to_string(),
-                        approval_id: None,
-                    });
-                }
-                AgentEvent::ToolCompleted { record } => {
-                    let (status, summary, approval_id) = extract_bot_trace_fields(
-                        &record.tool_name,
-                        record.success,
-                        &record.output,
-                        record.metadata.as_ref(),
-                    );
-                    core.events.publish(SystemEvent::BotToolStep {
-                        org_id: ctx.org_id,
-                        space_id: ctx.space_id,
-                        thread_id: ctx.thread_id,
-                        bot_id: ctx.bot.id,
-                        bot_slug: ctx.bot.slug,
-                        tool_name: record.tool_name.clone(),
-                        summary: summary.clone(),
-                        status: status.clone(),
-                        approval_id,
-                    });
-                    traces.locked().push(BotToolTraceEntry {
-                        tool: record.tool_name,
-                        summary,
-                        status,
-                        approval_id,
-                    });
-                }
-                AgentEvent::CompactionNotice {
-                    dropped_messages,
-                    dropped_turns,
-                    tokens_before,
-                    tokens_after,
-                    summarized,
-                } => {
-                    tracing::info!(
-                        space_id = %ctx.space_id,
-                        bot_slug = %ctx.bot.slug,
-                        dropped_messages,
-                        dropped_turns,
-                        tokens_before,
-                        tokens_after,
-                        summarized,
-                        "zeroclaw bot compaction triggered"
-                    );
-                }
-                AgentEvent::ThinkingDelta { .. }
-                | AgentEvent::ApprovalRequired { .. }
-                | AgentEvent::LoopGuardNotice { .. }
-                | AgentEvent::SopStepChanged { .. }
-                | AgentEvent::Usage { .. }
-                | AgentEvent::Finished { .. } => {}
-            }
-        })
-    }
-}
+pub(crate) use crate::zeroclaw_bot_sink::BotStreamEventSink;
 
 fn agent_message_to_gateway(msg: AgentMessage) -> GatewayChatMessage {
     match msg.role {
@@ -860,39 +738,4 @@ fn agent_message_to_gateway(msg: AgentMessage) -> GatewayChatMessage {
             GatewayChatMessage::text(msg.role.as_str(), msg.content)
         }
     }
-}
-
-fn extract_bot_trace_fields(
-    tool_name: &str,
-    success: bool,
-    output: &str,
-    metadata: Option<&Value>,
-) -> (String, String, Option<Uuid>) {
-    let status = metadata
-        .and_then(|m| m.get("status"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if success {
-                "succeeded".to_string()
-            } else {
-                "failed".to_string()
-            }
-        });
-    let summary = metadata
-        .and_then(|m| m.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if success {
-                format!("已执行工具「{tool_name}」")
-            } else {
-                format!("执行工具 {tool_name} 失败：{output}")
-            }
-        });
-    let approval_id = metadata
-        .and_then(|m| m.get("approval_id"))
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    (status, summary, approval_id)
 }

@@ -10,11 +10,15 @@ Official pure-Rust plugin SDK, zero-vendor hard-core sidecar engines, generic de
 plugins/
 ├── crates/
 │   └── fdbase-plugin-sdk/    # Wire v2 JSON-RPC 2.0 SDK, Manifest v2 validator, fdbase-echo-sidecar
-├── plugins/                  # Official zero-vendor hard-core pure-Rust sidecar engines
+├── plugins/                  # Official zero-vendor hard-core pure-Rust sidecar engines (ADR-0002: strictly 3)
 │   ├── ext-office-refinery/  # Zero-egress Office (DOCX/XLSX/PPTX/PDF) DocIR refinery
 │   ├── ext-matrix-extractor/ # Concurrent contract/invoice structured matrix extractor
 │   └── ext-webhook-ingest/   # Authenticated signed webhook ingest & workflow trigger
-├── templates/                # Generic declarative workspace templates
+├── examples/                 # External reference plugins (kept outside plugins/ per ADR-0002)
+│   ├── ext-auth-browser/     # Pure-Rust MCP stdio authenticated browser bridge reference
+│   └── ext-channel-im-bridge/# Pure-Rust Wire v2 IM approval channel bridge reference
+├── templates/                # Generic declarative workspace templates & starter-plugin template
+├── scripts/                  # Community plugin scaffolder (scaffold-plugin.sh)
 ├── themes/                   # Official declarative Tone UI themes
 └── registry/                 # Signed plugin registry index, presets, verification scripts & public key
 ```

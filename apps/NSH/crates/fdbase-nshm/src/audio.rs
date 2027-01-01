@@ -6,6 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use edge_audio::capture::CaptureMode;
+use edge_audio::minutes::{
+    MeetingTranscriptExport, StructuredMeetingMinutesPayload, TranscriptSegment,
+    build_structured_minutes_payload, export_meeting_transcript, segments_from_audio_chunks,
+};
 use edge_audio::spool::{SaveSpooledAudioParams, SpooledAudioEntry};
 use edge_audio::{
     AudioEngine, RecordingConsentMode, StartCaptureRequest, StopCaptureResult,
@@ -56,6 +60,7 @@ pub fn normalize_device_kind(raw: &str) -> String {
 pub struct NshAudioStatus {
     pub recording: bool,
     pub active: bool,
+    pub paused: bool,
     pub mode: Option<CaptureMode>,
     pub consent_mode: Option<String>,
     pub enable_cross_meeting_voiceprint: bool,
@@ -164,6 +169,7 @@ pub async fn status_for_server(
     NshAudioStatus {
         recording: snap.active,
         active: snap.active,
+        paused: snap.paused,
         mode: snap.capture_mode,
         consent_mode,
         enable_cross_meeting_voiceprint: false,
@@ -359,6 +365,152 @@ pub async fn stop_capture(
 
     persist_stop_result_to_spool(audio, &stop_res, &effective_meta).await?;
     Ok(status_for_server(audio, state, Some(&effective_meta.server_id)).await)
+}
+
+/// Pauses the active dual-track or mic recording session without finalizing WAV.
+pub async fn pause_capture(
+    audio: &Arc<AudioEngine>,
+    state: &Arc<IpcAppState>,
+) -> Result<NshAudioStatus, (&'static str, String)> {
+    audio
+        .pause_capture()
+        .await
+        .map_err(|e| ("AUDIO_UNAVAILABLE", e.to_string()))?;
+    Ok(status(audio, state).await)
+}
+
+/// Resumes a paused recording session.
+pub async fn resume_capture(
+    audio: &Arc<AudioEngine>,
+    state: &Arc<IpcAppState>,
+) -> Result<NshAudioStatus, (&'static str, String)> {
+    audio
+        .resume_capture()
+        .await
+        .map_err(|e| ("AUDIO_UNAVAILABLE", e.to_string()))?;
+    Ok(status(audio, state).await)
+}
+
+/// Input payload for exporting an offline meeting transcript.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTranscriptRequest {
+    pub session_id: Option<String>,
+    pub server_id: Option<String>,
+    pub spool_id: Option<String>,
+    pub title: Option<String>,
+    pub consent_mode: Option<String>,
+    #[serde(default)]
+    pub segments: Vec<TranscriptSegment>,
+}
+
+/// Input payload for generating structured meeting minutes + action-item Table rows + MemoryHub proposals.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildMinutesRequest {
+    pub session_id: Option<String>,
+    pub title: Option<String>,
+    pub space_slug: Option<String>,
+    pub consent_mode: Option<String>,
+    #[serde(default)]
+    pub enable_cross_meeting_voiceprint: bool,
+    #[serde(default)]
+    pub segments: Vec<TranscriptSegment>,
+}
+
+fn parse_consent_mode(raw: Option<&str>) -> Result<RecordingConsentMode, (&'static str, String)> {
+    match raw
+        .unwrap_or("explicit_banner")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "explicit_banner" => Ok(RecordingConsentMode::ExplicitBanner),
+        "announced" | "announced_notice" => Ok(RecordingConsentMode::AnnouncedNotice),
+        "local_private" => Ok(RecordingConsentMode::LocalPrivate),
+        other => Err((
+            "INVALID_INPUT",
+            format!("unsupported PIPL consentMode '{other}'"),
+        )),
+    }
+}
+
+/// Exports an offline segmented meeting transcript (JSON + Markdown). When `segments` is empty
+/// and `serverId` + `spoolId` are provided, streams the spooled WAV through `StreamingAudioChunker`
+/// to derive timestamped segments.
+pub async fn export_transcript(
+    audio: &Arc<AudioEngine>,
+    req: ExportTranscriptRequest,
+) -> Result<MeetingTranscriptExport, (&'static str, String)> {
+    let consent_mode = parse_consent_mode(req.consent_mode.as_deref())?;
+    let title = req
+        .title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Meeting Recording".to_string());
+
+    let (session_id, segments) = if !req.segments.is_empty() {
+        let sid = req
+            .session_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("cap-{}", uuid::Uuid::new_v4().simple()));
+        (sid, req.segments)
+    } else if let (Some(server_id), Some(spool_id)) = (req.server_id, req.spool_id) {
+        let audio_ref = audio.clone();
+        let sid_copy = spool_id.clone();
+        let chunks = tokio::task::spawn_blocking(move || {
+            audio_ref.chunk_spooled_recording(&server_id, &spool_id, None, None)
+        })
+        .await
+        .map_err(|e| ("AUDIO_TRANSCRIPT_ERROR", format!("chunk task failed: {e}")))?
+        .map_err(|e| ("AUDIO_TRANSCRIPT_ERROR", e.to_string()))?;
+        (sid_copy, segments_from_audio_chunks(&chunks))
+    } else {
+        let sid = req
+            .session_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "empty-session".to_string());
+        (sid, Vec::new())
+    };
+
+    Ok(export_meeting_transcript(
+        session_id,
+        title,
+        consent_mode,
+        segments,
+    ))
+}
+
+/// Builds a structured meeting minutes + Table action items + MemoryHub proposals JSON payload.
+pub fn build_minutes(
+    req: BuildMinutesRequest,
+) -> Result<StructuredMeetingMinutesPayload, (&'static str, String)> {
+    if req.enable_cross_meeting_voiceprint {
+        return Err((
+            "PERMISSION_DENIED",
+            "enableCrossMeetingVoiceprint is hard-locked to false (PIPL compliance redline)"
+                .to_string(),
+        ));
+    }
+    let consent_mode = parse_consent_mode(req.consent_mode.as_deref())?;
+    let session_id = req
+        .session_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("cap-{}", uuid::Uuid::new_v4().simple()));
+    let title = req
+        .title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Meeting Recording".to_string());
+    let space_slug = req
+        .space_slug
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    Ok(build_structured_minutes_payload(
+        session_id,
+        title,
+        space_slug,
+        consent_mode,
+        &req.segments,
+    ))
 }
 
 pub async fn spool_list(

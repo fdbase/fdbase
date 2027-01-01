@@ -2,11 +2,11 @@
  * ZCodeComposer — Unified ZCode-grade single-box native composer (`rounded-[22px]`)
  * shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`).
  *
- * Capabilities (ZC-06, ZC-07, ZC-12, ZC-15, ZC-16, ZC-25 + C6/C9–C18 + 100x desktop chat):
+ * Capabilities (ZC-06, ZC-07, ZC-12, ZC-15, ZC-16, ZC-25 + C6/C9–C18 + ROADMAP §7):
  * - Single-box Steer / Queue switching while streaming + fixed 28×28 Send ↔ Stop morph
  * - Optional `dictationSlot` (C6), 500ms double-Esc emergency stop with armed hint,
  *   and per-key draft isolation (`composerDraftStore` + `sharedNshDraftStore` + controlled `draftValue`)
- * - Restrained streaming stage strip, quote reply banner, rich attachment chips
+ * - Restrained streaming stage strip, drag-and-drop indicator, quote reply banner, rich attachment chips
  *   (`FileTypeIcon` + `tabular-nums` size + uploading/error/retry/remove) + ContextRefChips
  * - 30-entry `↑/↓` history recall or empty-input `↑` edit-last-message, failed-send snapshot rollback,
  *   reactive Chinese IME guards
@@ -16,6 +16,7 @@
  *   grouped `@mention` (Bots + Workspace resources + `workspaceRefsProvider`), Context Usage,
  *   and narrow-screen overflow menu
  * - Rich paste routing (`files`/`uris`/`tooLarge`/HTML table plain-text/>=15 KiB chip) + native `onFileDrop`
+ *   with both `onAttachmentsChange` and `onAddAttachmentPaths`/`onAddAttachmentFiles` callbacks
  */
 import {
   cleanup,
@@ -221,6 +222,10 @@ export interface ZCodeComposerProps {
   dictationSlot?: JSX.Element | null;
   onToggleVoice?: () => void;
   onPickAttachment?: () => void;
+  onAddAttachmentPaths?: (paths: string[]) => void | Promise<void>;
+  onAddAttachmentFiles?: (
+    files: { name?: string; size?: number; type?: string }[],
+  ) => void;
   onEditLastUserMessage?: () => void;
   onRegisterTextAppender?: (appender: (snippet: string) => void) => () => void;
   onSelectModel: (model: GatewayModelItem) => void;
@@ -486,6 +491,13 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
   const hasCustomSlashCommands = () => Boolean(props.slashCommands && props.slashCommands.length > 0);
   const usesWorkspaceRefsPopover = () => Boolean(props.workspaceRefsProvider);
+  const supportsFileDropOrPaste = () =>
+    Boolean(
+      props.onAttachmentsChange ||
+        props.attachments === undefined ||
+        props.onAddAttachmentPaths ||
+        props.onAddAttachmentFiles,
+    );
 
   const restoreFocusAndSelection = () => {
     queueMicrotask(() => {
@@ -997,9 +1009,20 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const handlePaste = (ev: PasteEvent) => {
     const res = classifyPasteEvent(ev, activeAttachments().length);
     for (const warning of res.warnings) pushToast({ title: warning, severity: "warning" });
-    if (res.convertedLargeText && res.strippedText) pendingStripLargeText = res.strippedText;
-    if (res.attachments.length > 0) {
-      updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+    if (props.onAttachmentsChange || props.attachments === undefined) {
+      if (res.convertedLargeText && res.strippedText) pendingStripLargeText = res.strippedText;
+      if (res.attachments.length > 0) {
+        updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+      }
+      return;
+    }
+    if (res.preferredPlainTextForTable) return;
+    if (ev.uris && ev.uris.length > 0 && props.onAddAttachmentPaths) {
+      void props.onAddAttachmentPaths(ev.uris);
+    } else if (ev.files && ev.files.length > 0 && props.onAddAttachmentFiles) {
+      props.onAddAttachmentFiles(
+        ev.files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+      );
     }
   };
 
@@ -1007,8 +1030,18 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     dropZoneActive.set(dragCounter.reset());
     const res = classifyFileDropEvent(ev, activeAttachments().length, { repoRoot: props.repoRoot });
     for (const warning of res.warnings) pushToast({ title: warning, severity: "warning" });
-    if (res.attachments.length > 0) {
-      updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+    if (props.onAttachmentsChange || props.attachments === undefined) {
+      if (res.attachments.length > 0) {
+        updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+      }
+      return;
+    }
+    if (ev.uris && ev.uris.length > 0 && props.onAddAttachmentPaths) {
+      void props.onAddAttachmentPaths(ev.uris);
+    } else if (ev.files && ev.files.length > 0 && props.onAddAttachmentFiles) {
+      props.onAddAttachmentFiles(
+        ev.files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+      );
     }
   };
 
@@ -1298,7 +1331,9 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   return (
     <View
       class="w-full shrink-0 relative"
-      onFileDragEnter={() => dropZoneActive.set(dragCounter.enter())}
+      onFileDragEnter={() => {
+        if (supportsFileDropOrPaste()) dropZoneActive.set(dragCounter.enter());
+      }}
       onFileDragLeave={() => dropZoneActive.set(dragCounter.leave())}
       onFileDrop={(ev) => handleFileDrop(ev)}
     >
@@ -1321,7 +1356,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
           <View
             testID={`${props.testIDPrefix}-mention-picker`}
             style={AGENT_MOTION.popover}
-            class="w-full max-w-[780px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
+            class="w-full max-w-[780px] max-h-[240px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
           >
             <Scroll class="max-h-[260px]" contentClass="gap-0.5">
               <If when={botMentionOptions().length > 0}>

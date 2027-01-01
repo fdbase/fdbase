@@ -5,6 +5,7 @@
 //! desktop/audio OS FFI crates so `fdbase-node` stays cleanly cross-compilable for headless servers.
 
 pub mod agent_shim;
+pub mod backup_vault;
 pub mod browser_guard;
 pub mod compute_node;
 pub mod credentials;
@@ -17,6 +18,7 @@ pub mod folder_trust;
 pub mod harness;
 pub mod ipc;
 pub mod lifecycle;
+pub mod local_ai_import;
 pub mod memory_import;
 pub mod modes;
 pub mod pty;

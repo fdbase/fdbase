@@ -328,7 +328,7 @@ export function ThreadSidebarPane(props: ThreadSidebarPaneProps): JSX.Element {
         </View>
       </View>
 
-      {/* Collapsible IME-safe search bar & compact filter pills */}
+      {/* Collapsible IME-safe full-text search bar & compact filter pills */}
       <If when={searchOpen()}>
         <View class="px-3 pb-2 gap-1.5 shrink-0">
           <ToneInput

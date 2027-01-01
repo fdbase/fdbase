@@ -113,6 +113,12 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
     return "neutral";
   };
 
+  const normalizedDetail = () => {
+    const raw = (props.detail ?? "").trim();
+    if (!raw || raw === "{}" || raw === "[]") return "";
+    return raw;
+  };
+
   return (
     <View
       testID={props.testID ?? `hitl-card-${props.approvalId}`}
@@ -120,21 +126,25 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
       class="w-full rounded-lg bg-panel border border-outline p-3.5 gap-2.5"
     >
       <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 flex-1 min-w-0">
+        <View class="flex-row items-center gap-2 flex-1 min-w-0 overflow-hidden">
           <View class={`w-2 h-2 rounded-full shrink-0 ${dotClass()}`} />
-          <Text class="text-sm font-medium text-foreground truncate">{props.title}</Text>
+          <Text class="text-sm font-medium text-foreground truncate min-w-0 shrink">
+            {props.title}
+          </Text>
           <If when={Boolean(props.toolCode)}>
-            <Text class="text-xs font-mono text-ink-tertiary shrink-0">
+            <Text class="text-xs font-mono text-ink-tertiary truncate min-w-0 shrink">
               {props.toolCode ?? ""}
             </Text>
           </If>
         </View>
-        <ToneBadge label={badgeLabel()} tone={badgeTone()} />
+        <View class="shrink-0">
+          <ToneBadge label={badgeLabel()} tone={badgeTone()} />
+        </View>
       </View>
 
-      <If when={Boolean(props.detail && props.detail.trim())}>
+      <If when={Boolean(normalizedDetail())}>
         <View style={G2} class="rounded-md bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{props.detail}</Text>
+          <Text class="text-xs font-mono text-foreground">{normalizedDetail()}</Text>
         </View>
       </If>
 

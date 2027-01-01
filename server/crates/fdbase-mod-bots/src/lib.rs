@@ -7,7 +7,9 @@
 pub mod archive;
 pub mod domain;
 mod repo;
+mod repo_threads;
 pub mod service;
+mod service_dispatch;
 mod trigger_domain;
 pub mod trigger_reliability;
 mod trigger_repo;
@@ -23,21 +25,24 @@ pub use archive::{
 
 pub use domain::{
     ALLOWED_HARNESS_ENGINES, ALLOWED_PLUGIN_DRIVERS, ALLOWED_TRIGGER_EVENT_TYPES,
-    ALLOWED_TRIGGER_KINDS, ALLOWED_TRIGGER_SOURCES, MentionPlan, TEAM_TASK_STATUS_CANCELLED,
-    TEAM_TASK_STATUS_COMPLETED, TEAM_TASK_STATUS_FAILED, TEAM_TASK_STATUS_IN_PROGRESS,
-    TEAM_TASK_STATUS_PENDING, TRIGGER_STATUS_FAILED, TRIGGER_STATUS_IDLE, TRIGGER_STATUS_RUNNING,
-    TRIGGER_STATUS_SUCCEEDED, compute_next_cron_run, evaluate_bot_plugin_access, extract_mentions,
-    render_trigger_prompt, sanitize_capabilities, validate_bot_slug, validate_cron_expr,
-    validate_event_type, validate_harness_engine, validate_plugin_driver, validate_required_role,
+    ALLOWED_TRIGGER_KINDS, ALLOWED_TRIGGER_SOURCES, LOCAL_HARNESS_BINDING_PLUGIN_ID, MentionPlan,
+    TEAM_TASK_STATUS_CANCELLED, TEAM_TASK_STATUS_COMPLETED, TEAM_TASK_STATUS_FAILED,
+    TEAM_TASK_STATUS_IN_PROGRESS, TEAM_TASK_STATUS_PENDING, TRIGGER_STATUS_FAILED,
+    TRIGGER_STATUS_IDLE, TRIGGER_STATUS_RUNNING, TRIGGER_STATUS_SUCCEEDED, compute_next_cron_run,
+    encode_local_harness_binding_json, evaluate_bot_plugin_access, extract_mentions,
+    parse_local_harness_binding_json, render_trigger_prompt, sanitize_capabilities,
+    validate_bot_slug, validate_cron_expr, validate_event_type, validate_harness_engine,
+    validate_local_harness_binding, validate_plugin_driver, validate_required_role,
     validate_team_task_transition, validate_trigger_kind, validate_trigger_source,
 };
 pub use fdbase_proto::dto::bots::{
-    BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
-    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto, BotTriggerRunDto,
-    CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest, CreateBotTriggerRequest,
-    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
-    RunBotTriggerRequest, RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotRequest,
-    UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
+    BotHarnessStatusDto, BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput,
+    BotSummary, BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto,
+    BotTriggerRunDto, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
+    CreateBotTriggerRequest, EvaluateBotPluginAccessRequest, LocalHarnessBinding, LocalHarnessKind,
+    PostBotThreadMessageRequest, PostBotThreadMessageResponse, RunBotTriggerRequest,
+    RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotHarnessBindingRequest,
+    UpdateBotRequest, UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
 };
 pub use service::{
     BotReplyContext, BotReplyExecutor, BotReplyFuture, BotSummaryContext, BotsService,

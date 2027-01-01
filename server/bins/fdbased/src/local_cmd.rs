@@ -231,6 +231,7 @@ async fn ensure_local_workspace_initialized(services: &RuntimeServices) -> Resul
                                 .to_string(),
                         ),
                         harness_engine: None,
+                        local_harness_binding: None,
                         model: None,
                         enabled: Some(true),
                     },

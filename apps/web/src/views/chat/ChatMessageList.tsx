@@ -1,0 +1,304 @@
+import { Fragment, type RefObject } from 'react';
+import { ArrowDown, RefreshCw } from 'lucide-react';
+import type {
+  ApprovalId,
+  ApprovalSummary,
+  ConversationSummary,
+  DocumentCitation,
+  DocumentId,
+  MessageId,
+  MessageView,
+} from '../../api/types';
+import { MemoryDreamStreamSlot } from '../../components/chat/MemoryChatSlotBridge';
+import type {
+  LiveToolTraceStep,
+  MessageThinkingState,
+  QuoteTarget,
+} from '../../hooks/useChatCanvas';
+import type {
+  DeclarativeCardAction,
+  DeclarativeCardSpec,
+} from '../../plugins/types';
+import type { NavSection } from '../../shell/NavRail';
+import type { LocalRunPermissionItem, LocalRunTurn } from '../chat-local-harness';
+import { formatApprovalCopy } from './approvalCopy';
+import { ChatCompactionDivider } from './ChatCompactionDivider';
+import { ChatThreadWelcome } from './ChatEmptyState';
+import { ChatMessageItem } from './ChatMessageItem';
+import { InlineApprovalCard } from './InlineApprovalCard';
+import { LocalRunTurnView } from './LocalRunTurnView';
+import {
+  extractCompactionFromMetadata,
+  shouldShowTimeDivider,
+  type CompactionDividerEntry,
+  type DiffDecisionStatus,
+  type SplitPaneArtifact,
+} from './types';
+
+export interface ChatMessageListProps {
+  readonly streamContainerRef: RefObject<HTMLDivElement | null>;
+  readonly conversation: ConversationSummary;
+  readonly messages: readonly MessageView[];
+  readonly loadingMessages: boolean;
+  readonly loadError: string | null;
+  readonly compactionDividers: readonly CompactionDividerEntry[];
+  readonly localTurns: readonly LocalRunTurn[];
+  readonly unattachedApprovals: readonly ApprovalSummary[];
+  readonly messageById: ReadonlyMap<MessageId, MessageView>;
+  readonly approvalById: ReadonlyMap<ApprovalId, ApprovalSummary>;
+  readonly streamedToolTraces: Readonly<Record<MessageId, LiveToolTraceStep[]>>;
+  readonly streamedThinking: Readonly<Record<MessageId, MessageThinkingState>>;
+  readonly decidingId: ApprovalId | null;
+  readonly decideErrors: Readonly<Record<ApprovalId, string>>;
+  readonly diffDecisions: Readonly<Record<string, DiffDecisionStatus>>;
+  readonly isAnyStreaming: boolean;
+  readonly showScrollBottom: boolean;
+  readonly onStreamScroll: () => void;
+  readonly onScrollToBottom: () => void;
+  readonly onRetryLoad: () => void;
+  readonly onPickStarter: (prompt: string) => void;
+  readonly onQuote: (target: QuoteTarget) => void;
+  readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
+  readonly onRegenerate: (assistantMessageId: MessageId) => void;
+  readonly onDecideApproval: (id: ApprovalId, decision: 'approve' | 'reject') => void;
+  readonly onRespondLocalPermission: (
+    runId: string,
+    permission: LocalRunPermissionItem,
+    decision: 'allow_once' | 'deny',
+  ) => void;
+  readonly onJumpToApprovals?: (approvalId?: ApprovalId) => void;
+  readonly onArtifactAction: (
+    action: DeclarativeCardAction,
+    spec: DeclarativeCardSpec,
+  ) => void;
+  readonly onOpenFdbUri: (uri: string, label?: string) => void;
+  readonly onOpenCitation: (citation: DocumentCitation) => void;
+  readonly onOpenSplitPane: (artifact: SplitPaneArtifact) => void;
+  readonly onNavigateFdbUri?: (sourceUri: string) => void;
+  readonly onOpenDocument?: (documentId: DocumentId) => void;
+  readonly onNavigateSection?: (section: NavSection) => void;
+}
+
+export function ChatMessageList({
+  streamContainerRef,
+  conversation,
+  messages,
+  loadingMessages,
+  loadError,
+  compactionDividers,
+  localTurns,
+  unattachedApprovals,
+  messageById,
+  approvalById,
+  streamedToolTraces,
+  streamedThinking,
+  decidingId,
+  decideErrors,
+  diffDecisions,
+  isAnyStreaming,
+  showScrollBottom,
+  onStreamScroll,
+  onScrollToBottom,
+  onRetryLoad,
+  onPickStarter,
+  onQuote,
+  onEditAndResend,
+  onRegenerate,
+  onDecideApproval,
+  onRespondLocalPermission,
+  onJumpToApprovals,
+  onArtifactAction,
+  onOpenFdbUri,
+  onOpenCitation,
+  onOpenSplitPane,
+  onNavigateFdbUri,
+  onOpenDocument,
+  onNavigateSection,
+}: ChatMessageListProps) {
+  const bannerCopy =
+    conversation.pending_approval_count > 0 && conversation.pending_approval_title
+      ? formatApprovalCopy({ title: conversation.pending_approval_title })
+      : null;
+
+  const trailingDividers = compactionDividers.filter(
+    (entry) =>
+      !entry.afterMessageId ||
+      !messages.some((m) => m.id === entry.afterMessageId),
+  );
+
+  return (
+    <>
+      <div
+        ref={streamContainerRef}
+        className="chat-stream"
+        onScroll={onStreamScroll}
+      >
+        <div className="chat-stream-inner">
+          {conversation.pending_approval_count > 0 ? (
+            <div className="chat-approval-banner" role="status">
+              <span className="chat-approval-banner-left">
+                <span className="chat-approval-dot" aria-hidden="true" />
+                <span className="truncate">
+                  待审批：
+                  {bannerCopy
+                    ? bannerCopy.title
+                    : `${conversation.pending_approval_count} 项操作等待确认`}
+                </span>
+                {bannerCopy?.toolName ? (
+                  <code className="chat-approval-tool-code">
+                    {bannerCopy.toolName}
+                  </code>
+                ) : null}
+              </span>
+              {onJumpToApprovals ? (
+                <button
+                  type="button"
+                  className="chat-approval-link"
+                  onClick={() => onJumpToApprovals()}
+                >
+                  前往审批
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {loadingMessages && messages.length === 0 && localTurns.length === 0 ? (
+            <div className="chat-status-hint" role="status">
+              正在加载会话消息…
+            </div>
+          ) : null}
+
+          {loadError ? (
+            <div className="chat-error-banner" role="alert">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                className="chat-retry-btn"
+                onClick={onRetryLoad}
+              >
+                <RefreshCw size={12} strokeWidth={1.75} />
+                <span>重试</span>
+              </button>
+            </div>
+          ) : null}
+
+          {!loadingMessages &&
+          !loadError &&
+          messages.length === 0 &&
+          localTurns.length === 0 ? (
+            <ChatThreadWelcome
+              conversation={conversation}
+              onPickStarter={onPickStarter}
+            />
+          ) : null}
+
+          {messages.map((msg, index) => {
+            const serverCompaction = extractCompactionFromMetadata(
+              msg.metadata_json,
+              msg.id,
+              msg.created_at,
+            );
+            const attachedDividers = compactionDividers.filter(
+              (entry) => entry.afterMessageId === msg.id,
+            );
+            const prevMsg = index > 0 ? messages[index - 1] : undefined;
+            const showDivider = shouldShowTimeDivider(
+              prevMsg?.created_at,
+              msg.created_at,
+            );
+            const hasPrecedingUser = messages
+              .slice(0, index)
+              .some((m) => m.role === 'user' && m.content.trim().length > 0);
+
+            return (
+              <Fragment key={msg.id}>
+                {serverCompaction ? (
+                  <ChatCompactionDivider entry={serverCompaction} />
+                ) : (
+                  <ChatMessageItem
+                    message={msg}
+                    conversation={conversation}
+                    showTimeDivider={showDivider}
+                    quotedMsg={
+                      msg.reply_to_id ? messageById.get(msg.reply_to_id) : undefined
+                    }
+                    linkedApproval={
+                      msg.approval_id ? approvalById.get(msg.approval_id) : undefined
+                    }
+                    liveToolSteps={streamedToolTraces[msg.id]}
+                    liveThinking={streamedThinking[msg.id]}
+                    decidingId={decidingId}
+                    decideError={
+                      msg.approval_id
+                        ? (decideErrors[msg.approval_id] ?? null)
+                        : null
+                    }
+                    isAnyStreaming={isAnyStreaming}
+                    canRegenerate={msg.role === 'assistant' && hasPrecedingUser}
+                    onQuote={onQuote}
+                    onEditAndResend={onEditAndResend}
+                    onRegenerate={onRegenerate}
+                    onDecideApproval={onDecideApproval}
+                    onJumpToApprovals={onJumpToApprovals}
+                    onArtifactAction={onArtifactAction}
+                    onOpenFdbUri={onOpenFdbUri}
+                    onOpenCitation={onOpenCitation}
+                    onOpenSplitPane={onOpenSplitPane}
+                    onNavigateFdbUri={onNavigateFdbUri}
+                    onOpenDocument={onOpenDocument}
+                    onNavigateSection={onNavigateSection}
+                  />
+                )}
+                {attachedDividers.map((div) => (
+                  <ChatCompactionDivider key={div.id} entry={div} />
+                ))}
+              </Fragment>
+            );
+          })}
+
+          {trailingDividers.map((div) => (
+            <ChatCompactionDivider key={div.id} entry={div} />
+          ))}
+
+          {localTurns.map((turn) => (
+            <LocalRunTurnView
+              key={turn.runId}
+              turn={turn}
+              diffDecisions={diffDecisions}
+              onRespondPermission={onRespondLocalPermission}
+              onArtifactAction={onArtifactAction}
+              onOpenFdbUri={onOpenFdbUri}
+              onOpenSplitPane={onOpenSplitPane}
+            />
+          ))}
+
+          {unattachedApprovals.map((item) => (
+            <div key={item.id} className="chat-unattached-approval">
+              <InlineApprovalCard
+                approval={item}
+                busy={decidingId === item.id}
+                error={decideErrors[item.id] ?? null}
+                onDecide={onDecideApproval}
+                onJumpToApprovals={onJumpToApprovals}
+              />
+            </div>
+          ))}
+          <MemoryDreamStreamSlot spaceId={conversation.space_id} />
+        </div>
+      </div>
+
+      {showScrollBottom ? (
+        <div className="chat-scroll-bottom-wrap">
+          <button
+            type="button"
+            className="chat-scroll-bottom-btn"
+            onClick={onScrollToBottom}
+          >
+            <ArrowDown size={13} strokeWidth={2} />
+            <span>回到底部</span>
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}

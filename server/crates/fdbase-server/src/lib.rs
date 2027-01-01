@@ -2,7 +2,9 @@
 
 pub mod auth;
 pub mod bot_executor;
+mod bot_executor_harness;
 pub mod bot_tools;
+mod bot_tools_node;
 pub mod bot_trigger_scheduler;
 pub mod canvas_service;
 pub mod chat_bridge;
@@ -17,6 +19,7 @@ mod spa;
 pub mod state;
 pub mod tools;
 mod zeroclaw_bot_adapters;
+mod zeroclaw_bot_sink;
 pub mod zeroclaw_bridge;
 
 use axum::Router;
@@ -65,13 +68,24 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::system::system_version),
         )
         .route("/api/v1/openapi.json", get(routes::system::openapi_json))
-        // Setup wizard (public)
-        .route("/api/v1/setup/status", get(routes::setup::setup_status))
-        .route("/api/v1/setup/init", post(routes::setup::setup_init))
-        // Local desktop zero-config bootstrap (enabled only in `fdbase local`)
+        // Setup wizard (public) & 60-second onboarding
+        .merge(routes::setup::router())
+        // Local desktop zero-config bootstrap & portable encrypted backup/restore/sync
         .route(
             "/api/v1/local/bootstrap-session",
             post(routes::local::bootstrap_session),
+        )
+        .route(
+            "/api/v1/local/backups",
+            post(routes::local::create_encrypted_backup),
+        )
+        .route(
+            "/api/v1/local/backups/verify-or-restore",
+            post(routes::local::verify_or_restore_backup),
+        )
+        .route(
+            "/api/v1/local/backups/sync-remote",
+            post(routes::local::sync_backup_to_remote),
         )
         // Auth, sessions, API tokens, OIDC & org members
         .route("/api/v1/auth/login", post(routes::auth::login))
@@ -309,32 +323,7 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::plugins::list_plugins).patch(routes::plugins::update_plugin_state),
         )
         // Chat & streaming
-        .route(
-            "/api/v1/conversations",
-            get(routes::chat::list_conversations).post(routes::chat::create_conversation),
-        )
-        .route(
-            "/api/v1/conversations/{id}",
-            get(routes::chat::get_conversation)
-                .patch(routes::chat::update_conversation)
-                .delete(routes::chat::delete_conversation),
-        )
-        .route(
-            "/api/v1/conversations/{id}/messages",
-            get(routes::chat::list_messages),
-        )
-        .route(
-            "/api/v1/conversations/{id}/messages/stream",
-            post(routes::chat::stream_message),
-        )
-        .route(
-            "/api/v1/conversations/{id}/messages/regenerate",
-            post(routes::chat::regenerate_message),
-        )
-        .route(
-            "/api/v1/conversations/{id}/stop",
-            post(routes::chat::stop_stream),
-        )
+        .merge(routes::chat::router())
         // Knowledge base & files
         .route(
             "/api/v1/kb/folders",
@@ -712,6 +701,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/channels/cards/callback",
             post(routes::channels::handle_card_callback),
         )
+        .route(
+            "/api/v1/channels/webhook/inbound",
+            post(routes::channels::inbound_webhook),
+        )
+        .route(
+            "/api/v1/channels/approvals/callback",
+            post(routes::channels::approval_callback),
+        )
+        .route(
+            "/api/v1/channels/approvals/dispatch",
+            post(routes::channels::dispatch_approval_notification),
+        )
         // Developer Studio Probes (core.devstudio)
         .route(
             "/api/v1/devstudio/probes",
@@ -739,10 +740,7 @@ pub fn build_router(state: AppState) -> Router {
         // bidirectional MCP, and Space SKILL.md capsules
         .route("/api/v1/tools", get(routes::ext::list_tools))
         .route("/api/v1/search", get(routes::ext::global_search))
-        .route(
-            "/api/v1/extensions/catalog",
-            get(routes::ext_catalog::list_extension_catalog),
-        )
+        .merge(routes::ext_catalog::router())
         .route("/api/v1/ext/wire/ws", get(routes::wire::wire_ws))
         .route("/api/v1/ext/plugins", get(routes::wire::list_plugins))
         .route(
@@ -779,6 +777,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/events/stream", get(routes::events::events_stream))
         // Continuous updater
         .route("/api/v1/updater/check", get(routes::updater::check_updates))
+        .route(
+            "/api/v1/updater/verify-manifest",
+            post(routes::updater::verify_manifest),
+        )
+        .route(
+            "/api/v1/updater/progress",
+            get(routes::updater::get_update_progress),
+        )
+        .route("/api/v1/updater/apply", post(routes::updater::apply_update))
         .route(
             "/api/v1/updater/releases",
             get(routes::updater::list_releases),
@@ -941,15 +948,95 @@ mod tests {
             .await?;
         assert_eq!(response.status(), StatusCode::OK);
 
-        let body = to_bytes(response.into_body(), 1024 * 1024).await?;
+        let body = to_bytes(response.into_body(), 4 * 1024 * 1024).await?;
         let doc: serde_json::Value = serde_json::from_slice(&body)?;
         assert!(doc["paths"]["/healthz"].is_object());
         assert!(doc["paths"]["/api/v1/system/version"].is_object());
         assert!(doc["paths"]["/api/v1/setup/status"].is_object());
+        assert!(doc["paths"]["/api/v1/setup/templates"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/setup/templates/bootstrap"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/setup/import-local-providers"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/auth/login"].is_object());
         assert!(doc["paths"]["/api/v1/conversations/{id}/messages/stream"].is_object());
+        assert!(
+            doc["paths"]["/api/v1/conversations/{id}/messages/{message_id}/edit"]["post"]
+                .is_object()
+        );
+        assert!(
+            doc["paths"]["/api/v1/conversations/{id}/messages/{message_id}/regenerate"]["post"]
+                .is_object()
+        );
+        assert!(doc["paths"]["/api/v1/conversations/{id}/auto-title"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/conversations/{id}/compactions"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/chat/search"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["put"].is_object());
+        assert!(doc["paths"]["/api/v1/channels/webhook/inbound"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/channels/approvals/callback"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/channels/approvals/dispatch"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/extensions/catalog"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/extensions/reload"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/events/stream"].is_object());
-        assert!(doc["paths"]["/api/v1/updater/check"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/check"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/verify-manifest"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/progress"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/updater/apply"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/local/backups"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/local/backups/verify-or-restore"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/local/backups/sync-remote"]["post"].is_object());
+
+        let schemas = &doc["components"]["schemas"];
+        for schema_name in [
+            "BotHarnessStatusDto",
+            "UpdateBotHarnessBindingRequest",
+            "LocalHarnessBinding",
+            "LocalHarnessKind",
+            "ReloadExtensionsRequest",
+            "ReloadExtensionsResponse",
+        ] {
+            assert!(
+                schemas[schema_name].is_object(),
+                "missing OpenAPI schema: {schema_name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mounted_harness_and_reload_routes_require_auth_and_never_404()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let app = test_router()?;
+        for (method, uri) in [
+            (
+                "GET",
+                "/api/v1/spaces/00000000-0000-0000-0000-000000000000/bots/00000000-0000-0000-0000-000000000000/harness",
+            ),
+            (
+                "PUT",
+                "/api/v1/spaces/00000000-0000-0000-0000-000000000000/bots/00000000-0000-0000-0000-000000000000/harness",
+            ),
+            ("POST", "/api/v1/extensions/reload"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_ne!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "{method} {uri} must be mounted (got 404)"
+            );
+            assert_ne!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {uri} method must be allowed (got 405)"
+            );
+        }
         Ok(())
     }
 

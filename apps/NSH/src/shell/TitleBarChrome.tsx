@@ -52,6 +52,8 @@ const ROUTE_TITLE_KEYS: Record<WorkbenchRoute, MessageKey> = {
   memory: "nav.memory",
   agent: "nav.agent",
   bots: "nav.bots",
+  meetings: "nav.meetings",
+  approvals: "nav.approvals",
   plugins: "nav.plugins",
   settings: "nav.settings",
 };
@@ -339,7 +341,7 @@ export function TitleBarChrome(): JSX.Element {
           <Button
             accessibilityLabel={t("nav.recording")}
             style={MOTION.press}
-            onPress={() => navigate("settings", { settingsSection: "audio" })}
+            onPress={() => navigate("meetings")}
             class="h-7 flex-row items-center gap-1.5 rounded-full bg-tint-field hover:bg-tint-strong px-2.5"
           >
             <View class="h-2 w-2 rounded-full bg-destructive" />

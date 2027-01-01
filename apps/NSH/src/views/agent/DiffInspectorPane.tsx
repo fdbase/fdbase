@@ -23,6 +23,7 @@ import {
   ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
+  ToneTooltip,
 } from "../../ui";
 import type { AgentWorkbenchStore, DiffFileEntry } from "./agentState";
 import { AGENT_MOTION, resolveMotionStyle } from "./motionPresets";
@@ -260,18 +261,23 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
                 const badgeChar = () =>
                   file().status ||
                   (file().kind === "staged" ? "S" : file().kind === "untracked" ? "U" : "M");
+                const shortName = () => file().path.split("/").pop() || file().path;
                 return (
                   <Button
                     selected={isSelected()}
+                    accessibilityLabel={file().path}
+                    tooltip={<ToneTooltip label={file().path} placement="top" />}
                     style={resolveMotionStyle(AGENT_MOTION.hover)}
                     onPress={() => void props.store.loadDiff(null, file().path)}
-                    class={`px-2 py-0.5 rounded-sm flex-row items-center gap-1.5 ${
+                    class={`px-2 py-0.5 rounded-sm flex-row items-center gap-1.5 max-w-[200px] shrink-0 ${
                       isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
                     }`}
                   >
                     <FileTypeIcon name={file().path} size={13} />
-                    <Text class="text-xs font-mono text-ink-tertiary">{badgeChar()}</Text>
-                    <Text class="text-xs font-mono text-foreground">{file().path}</Text>
+                    <Text class="text-xs font-mono text-ink-tertiary shrink-0">{badgeChar()}</Text>
+                    <Text class="text-xs font-mono text-foreground truncate min-w-0">
+                      {shortName()}
+                    </Text>
                   </Button>
                 );
               }}

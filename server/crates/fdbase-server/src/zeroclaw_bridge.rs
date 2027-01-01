@@ -15,7 +15,7 @@ use fdbase_agent_zeroclaw::{
 use fdbase_core::CoreServices;
 use fdbase_ext::ToolRegistry;
 use fdbase_mod_bots::{BotReplyContext, validate_sop_graph_json};
-use fdbase_proto::dto::bots::BotPluginBindingDto;
+use fdbase_proto::dto::bots::{BotPluginBindingDto, LocalHarnessBinding};
 use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_KB, CORE_PLUGIN_PROJECTS, CORE_PLUGIN_TABLES, plugin_id_for_module,
@@ -29,8 +29,9 @@ use uuid::Uuid;
 use crate::bot_executor::format_reply_with_tool_trace;
 use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS,
-    TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS,
-    WritePolicyDecision, binding_allows_read, build_bot_tool_descriptors, evaluate_write_policy,
+    TOOL_NODE_RUN_TASK, TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST,
+    TOOL_TABLES_QUERY_ROWS, WritePolicyDecision, binding_allows_read,
+    build_bot_tool_descriptors_for_bot, evaluate_write_policy,
 };
 use crate::zeroclaw_bot_adapters::{
     BotHitlApprovalHandler, BotScopedToolRegistry, BotStreamEventSink, GatewayBotModelProvider,
@@ -110,14 +111,17 @@ pub fn plugin_id_for_bot_tool(tool_name: &str, module_id: Option<&str>) -> Optio
 
 /// Assembles the complete RBAC-filtered, server-safe tool list for a bot:
 /// 1. Canonical bot tools from [`crate::bot_tools`] authorized by `allowed_plugins`,
-/// 2. Additional authorized space tools from [`ToolRegistry`] (excluding KB/Tables duplicates
+/// 2. Controlled `node_run_task` delegation tool when `local_harness_binding` is configured,
+/// 3. Additional authorized space tools from [`ToolRegistry`] (excluding KB/Tables duplicates
 ///    and any tool blocked by [`is_forbidden_server_tool`]).
 #[must_use]
-pub fn assemble_bot_tool_descriptors(
+pub fn assemble_bot_tool_descriptors_for_bot(
     allowed_plugins: &[BotPluginBindingDto],
+    local_harness_binding: Option<&LocalHarnessBinding>,
     tool_registry: Option<&ToolRegistry>,
 ) -> Vec<ToolDescriptor> {
-    let mut descriptors = build_bot_tool_descriptors(allowed_plugins);
+    let mut descriptors =
+        build_bot_tool_descriptors_for_bot(allowed_plugins, local_harness_binding);
     let mut seen: HashSet<String> = descriptors.iter().map(|d| d.name.clone()).collect();
 
     if let Some(registry) = tool_registry {
@@ -127,6 +131,7 @@ pub fn assemble_bot_tool_descriptors(
             }
             if matches!(desc.module_id.as_str(), "kb" | "tables")
                 || desc.name == TOOL_PROJECTS_LIST_TASKS
+                || desc.name == TOOL_NODE_RUN_TASK
             {
                 continue;
             }
@@ -152,6 +157,15 @@ pub fn assemble_bot_tool_descriptors(
     descriptors
 }
 
+/// Assembles the RBAC-filtered server-safe tool list for a cloud-only bot.
+#[must_use]
+pub fn assemble_bot_tool_descriptors(
+    allowed_plugins: &[BotPluginBindingDto],
+    tool_registry: Option<&ToolRegistry>,
+) -> Vec<ToolDescriptor> {
+    assemble_bot_tool_descriptors_for_bot(allowed_plugins, None, tool_registry)
+}
+
 /// Validates that a list of tool descriptors obeys the `fdbased` server security invariant
 /// (zero host shell / host filesystem write tools).
 pub fn verify_server_tool_descriptors_safe(descriptors: &[ToolDescriptor]) -> Result<(), AppError> {
@@ -162,6 +176,88 @@ pub fn verify_server_tool_descriptors_safe(descriptors: &[ToolDescriptor]) -> Re
                 desc.name
             )));
         }
+    }
+    Ok(())
+}
+
+/// Renders space-scoped attachments and `@` workspace resource references (`fdb://page/...`,
+/// `fdb://table/...`, `fdb://file/...`) into a nonce-fenced `<context_data>` block via
+/// [`fdbase_core::prompt::XmlElement`], strictly enforcing that every workspace ref belongs to
+/// `expected_space_id`.
+pub fn build_fenced_rich_context_block(
+    nonce: &fdbase_core::prompt::PromptNonce,
+    expected_space_id: fdbase_proto::SpaceId,
+    attachments: &[fdbase_mod_chat::ChatAttachment],
+    workspace_refs: &[fdbase_mod_chat::WorkspaceRefContext],
+) -> Result<Option<String>, AppError> {
+    for wref in workspace_refs {
+        if wref.space_id != expected_space_id {
+            return Err(AppError::Forbidden(format!(
+                "workspace resource '{}' is outside active space '{}'",
+                wref.uri, expected_space_id
+            )));
+        }
+    }
+
+    let mut elements = Vec::new();
+    if !workspace_refs.is_empty() {
+        let body = fdbase_mod_chat::build_workspace_refs_system_context(workspace_refs);
+        elements.push(
+            fdbase_core::prompt::XmlElement::untrusted_fenced(
+                fdbase_core::prompt::PromptTag::Document,
+                nonce,
+                &body,
+            )
+            .attr("uri", &format!("fdb://{expected_space_id}/workspace_refs"))
+            .attr("title", "Referenced Workspace Resources"),
+        );
+    }
+    if !attachments.is_empty() {
+        let body = fdbase_mod_chat::build_attachments_system_context(attachments);
+        elements.push(
+            fdbase_core::prompt::XmlElement::untrusted_fenced(
+                fdbase_core::prompt::PromptTag::Document,
+                nonce,
+                &body,
+            )
+            .attr("uri", &format!("fdb://{expected_space_id}/attachments"))
+            .attr("title", "User Message Attachments"),
+        );
+    }
+
+    if elements.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(
+        fdbase_core::prompt::XmlElement::new(fdbase_core::prompt::PromptTag::ContextData)
+            .children(elements)
+            .render(),
+    ))
+}
+
+/// Inserts a nonce-fenced `<context_data>` user message carrying attachments and `@` workspace
+/// refs right before the latest user message without mutating the frozen `<system>` prefix.
+pub fn inject_rich_context_into_agent_messages(
+    nonce: &fdbase_core::prompt::PromptNonce,
+    expected_space_id: fdbase_proto::SpaceId,
+    attachments: &[fdbase_mod_chat::ChatAttachment],
+    workspace_refs: &[fdbase_mod_chat::WorkspaceRefContext],
+    messages: &mut Vec<AgentMessage>,
+) -> Result<(), AppError> {
+    let Some(block) =
+        build_fenced_rich_context_block(nonce, expected_space_id, attachments, workspace_refs)?
+    else {
+        return Ok(());
+    };
+    let ctx_msg = AgentMessage::user(block);
+    if let Some(last_user_idx) = messages
+        .iter()
+        .rposition(|m| m.role == fdbase_agent_zeroclaw::AgentRole::User)
+    {
+        messages.insert(last_user_idx, ctx_msg);
+    } else {
+        messages.push(ctx_msg);
     }
     Ok(())
 }
@@ -520,7 +616,11 @@ pub async fn run_bot_zeroclaw_completion(
     initial_messages: Vec<AgentMessage>,
     skills_prompt: Option<String>,
 ) -> Option<String> {
-    let descriptors = assemble_bot_tool_descriptors(&ctx.allowed_plugins, tool_registry.as_deref());
+    let descriptors = assemble_bot_tool_descriptors_for_bot(
+        &ctx.allowed_plugins,
+        ctx.bot.local_harness_binding.as_ref(),
+        tool_registry.as_deref(),
+    );
 
     let model_provider = Arc::new(GatewayBotModelProvider::new(
         Arc::clone(core),
@@ -887,5 +987,26 @@ mod tests {
             parameters_schema: json!({}),
         };
         assert!(verify_server_tool_descriptors_safe(&[bad_tool]).is_err());
+    }
+
+    #[test]
+    fn assemble_bot_tools_for_bot_exposes_node_run_task_only_when_bound() {
+        use fdbase_proto::dto::bots::LocalHarnessKind;
+
+        let binding = LocalHarnessBinding {
+            harness: LocalHarnessKind::Codex,
+            compute_node_id: Some("mac-mini".to_string()),
+            workspace_dir: Some("repo".to_string()),
+            fallback_to_cloud: true,
+        };
+
+        let unbound = assemble_bot_tool_descriptors_for_bot(&[], None, None);
+        assert!(unbound.iter().all(|d| d.name != TOOL_NODE_RUN_TASK));
+
+        let bound = assemble_bot_tool_descriptors_for_bot(&[], Some(&binding), None);
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].name, TOOL_NODE_RUN_TASK);
+        assert_eq!(bound[0].risk_level, ToolRiskLevel::WriteRequiresApproval);
+        assert!(verify_server_tool_descriptors_safe(&bound).is_ok());
     }
 }

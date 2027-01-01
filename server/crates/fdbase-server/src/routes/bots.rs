@@ -29,6 +29,7 @@ pub use crate::routes::bot_triggers::{
     ListBotTriggerRunsQuery, ListBotTriggersQuery, create_bot_trigger, delete_bot_trigger,
     list_bot_trigger_runs, list_bot_triggers, run_bot_trigger, update_bot_trigger,
 };
+pub use crate::routes::bots_harness::*;
 use crate::state::{AppState, RuntimeServices};
 
 /// Query parameters for `GET /api/v1/spaces/{space_id}/bots`.
@@ -107,6 +108,14 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers",
             post(create_bot_trigger),
+        )
+        // Wave 2 OpenAPI/mount note: register `routes::bots::get_bot_harness_status` and
+        // `routes::bots::update_bot_harness_binding` in `openapi.rs` and `LocalHarnessKind`,
+        // `LocalHarnessBinding`, `UpdateBotHarnessBindingRequest`, `BotHarnessStatusDto` in
+        // `openapi_schemas.rs` (kept untouched in Wave 1).
+        .route(
+            "/api/v1/spaces/{space_id}/bots/{bot_id}/harness",
+            get(get_bot_harness_status).put(update_bot_harness_binding),
         )
         .route(
             "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings",
@@ -209,7 +218,12 @@ pub async fn create_bot(
             "bots.create",
             "bot",
             Some(&target_id),
-            json!({ "slug": bot.slug, "name": bot.name, "harness_engine": bot.harness_engine }),
+            json!({
+                "slug": bot.slug,
+                "name": bot.name,
+                "harness_engine": bot.harness_engine,
+                "local_harness_binding": bot.local_harness_binding,
+            }),
             None,
         )
         .await;

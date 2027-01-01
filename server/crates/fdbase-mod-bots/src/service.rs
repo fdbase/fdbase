@@ -12,21 +12,20 @@ use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::bots::{
     BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
     BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
-    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
-    UpdateBotRequest, UpdateBotTeamTaskRequest,
+    LocalHarnessBinding, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
+    SetBotPluginBindingsRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, SpaceId};
 use serde_json::{Value, json};
-use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::domain::{
-    DEFAULT_BOT_REPLY_TIMEOUT_SECS, GroupRoutingMode, MAX_BINDINGS_PER_BOT, MAX_DESCRIPTION_CHARS,
-    MAX_MESSAGE_CHARS, MAX_NAME_CHARS, MAX_RESULT_CHARS, MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS,
-    MentionPlan, PARALLEL_ANTI_ANCHORING_GUIDANCE, SINGLE_BOT_PLEASANTRY_GUIDANCE,
-    evaluate_bot_plugin_access, find_last_speaker_bot_id, find_pending_approval_bot_id,
-    is_pass_reply, plan_group_routing, sanitize_capabilities, synthesize_bot_reply,
-    synthesize_summary, validate_bot_slug, validate_harness_engine, validate_non_empty_text,
+    DEFAULT_BOT_REPLY_TIMEOUT_SECS, GroupRoutingMode, LOCAL_HARNESS_BINDING_PLUGIN_ID,
+    MAX_BINDINGS_PER_BOT, MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
+    MAX_RESULT_CHARS, MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS, evaluate_bot_plugin_access,
+    find_last_speaker_bot_id, find_pending_approval_bot_id, plan_group_routing,
+    sanitize_capabilities, synthesize_bot_reply, synthesize_summary, validate_bot_slug,
+    validate_harness_engine, validate_local_harness_binding, validate_non_empty_text,
     validate_optional_text, validate_plugin_driver, validate_required_role,
     validate_team_task_transition,
 };
@@ -34,6 +33,7 @@ use crate::repo::{
     BindingSpec, BotsRepo, InsertBotParams, InsertMessageParams, InsertTeamTaskParams,
     UpdateBotParams,
 };
+pub use crate::service_dispatch::execute_group_turn_dispatch;
 
 const MAX_RECENT_HISTORY_MESSAGES: usize = 20;
 
@@ -200,7 +200,18 @@ impl BotsService {
         let system_prompt =
             validate_optional_text(req.system_prompt, "system_prompt", MAX_SYSTEM_PROMPT_CHARS)?
                 .unwrap_or_default();
-        let harness_engine = validate_harness_engine(req.harness_engine)?;
+        let local_harness_binding = req
+            .local_harness_binding
+            .as_ref()
+            .map(validate_local_harness_binding)
+            .transpose()?;
+        let harness_engine = match req.harness_engine {
+            Some(raw) => validate_harness_engine(Some(raw))?,
+            None => match local_harness_binding.as_ref() {
+                Some(binding) => binding.harness.as_str().to_string(),
+                None => validate_harness_engine(None)?,
+            },
+        };
         let model = validate_optional_text(req.model, "model", 128)?;
         let enabled = req.enabled.unwrap_or(true);
 
@@ -214,6 +225,7 @@ impl BotsService {
                 avatar_emoji,
                 system_prompt,
                 harness_engine,
+                local_harness_binding,
                 model,
                 enabled,
                 created_by: principal.user_id,
@@ -250,6 +262,11 @@ impl BotsService {
                 .unwrap_or_default(),
             None => existing.system_prompt,
         };
+        let (local_harness_binding, update_local_harness_binding) = match req.local_harness_binding
+        {
+            Some(raw) => (Some(validate_local_harness_binding(&raw)?), true),
+            None => (existing.local_harness_binding, false),
+        };
         let harness_engine = match req.harness_engine {
             Some(v) => validate_harness_engine(Some(v))?,
             None => existing.harness_engine,
@@ -270,9 +287,35 @@ impl BotsService {
                 avatar_emoji,
                 system_prompt,
                 harness_engine,
+                local_harness_binding,
+                update_local_harness_binding,
                 model,
                 enabled,
             })
+            .await
+    }
+
+    /// Sets or clears a bot's local compute-node harness binding, synchronizing `harness_engine`.
+    pub async fn update_local_harness_binding(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        bot_id: Uuid,
+        binding: Option<LocalHarnessBinding>,
+    ) -> Result<BotSummary, AppError> {
+        let validated = binding
+            .as_ref()
+            .map(validate_local_harness_binding)
+            .transpose()?;
+        let sync_engine = validated.as_ref().map(|b| b.harness.as_str());
+        self.repo
+            .set_local_harness_binding(
+                principal.org_id,
+                space_id,
+                bot_id,
+                validated.as_ref(),
+                sync_engine,
+            )
             .await
     }
 
@@ -325,6 +368,12 @@ impl BotsService {
         let mut specs = Vec::with_capacity(req.bindings.len());
         for item in req.bindings {
             let plugin_id = validate_non_empty_text(&item.plugin_id, "plugin_id", 128)?;
+            if plugin_id == LOCAL_HARNESS_BINDING_PLUGIN_ID {
+                return Err(AppError::BadRequest(
+                    "plugin_id '__local_harness_binding__' is reserved for internal harness metadata"
+                        .into(),
+                ));
+            }
             if !seen_plugins.insert(plugin_id.clone()) {
                 return Err(AppError::BadRequest(format!(
                     "duplicate plugin_id '{plugin_id}' in bindings request"
@@ -658,8 +707,6 @@ impl BotsService {
         req: CreateBotTeamTaskRequest,
     ) -> Result<BotTeamTaskDto, AppError> {
         let title = validate_non_empty_text(&req.title, "title", MAX_TITLE_CHARS)?;
-
-        // Verify target bot (and optional source bot / thread) belong to the same space.
         let _ = self
             .repo
             .get_bot(principal.org_id, space_id, req.to_bot_id)
@@ -676,14 +723,12 @@ impl BotsService {
                 .get_thread(principal.org_id, space_id, tid)
                 .await?;
         }
-
         let payload = req.payload.unwrap_or_else(|| json!({}));
         if !payload.is_object() {
             return Err(AppError::BadRequest(
                 "team task payload must be a JSON object".into(),
             ));
         }
-
         self.repo
             .insert_team_task(InsertTeamTaskParams {
                 org_id: principal.org_id,
@@ -709,7 +754,6 @@ impl BotsService {
             .repo
             .get_team_task(principal.org_id, space_id, task_id)
             .await?;
-
         let next_status = match req.status {
             Some(ref target) => validate_team_task_transition(&existing.status, target)?,
             None => existing.status,
@@ -718,7 +762,6 @@ impl BotsService {
             Some(v) => validate_optional_text(Some(v), "result_text", MAX_RESULT_CHARS)?,
             None => existing.result_text,
         };
-
         self.repo
             .update_team_task(
                 principal.org_id,
@@ -728,171 +771,6 @@ impl BotsService {
                 next_result.as_deref(),
             )
             .await
-    }
-}
-
-/// Orchestrates a single group-chat user turn:
-/// - `ExplicitMention` (2+ bots): runs `N-1` `target_bots` in blind parallel (`JoinSet` with
-///   per-bot timeout; timeouts/errors mark failed without blocking summary) + anti-anchoring rules,
-///   then invokes `summarizer_bot` once to fuse its own view.
-/// - `UnmentionedFallback`: cascades `fallback_chain` with pleasantry rule until first non-`(pass)`.
-/// - Bot reply bodies are NEVER re-parsed for `@slug` mentions (zero secondary fanout).
-#[allow(clippy::too_many_arguments)]
-// reason: pure orchestration boundary decoupled from PG17 repository for deterministic unit testing
-pub async fn execute_group_turn_dispatch(
-    executor: Arc<dyn BotReplyExecutor>,
-    plan: &MentionPlan,
-    org_id: OrgId,
-    space_id: SpaceId,
-    thread_id: Uuid,
-    user_prompt: &str,
-    recent_history: &[BotThreadMessageDto],
-    allowed_plugins_by_bot: &HashMap<Uuid, Vec<BotPluginBindingDto>>,
-    reasoning_effort: Option<String>,
-    sop_graph_json: Option<Value>,
-    reply_timeout: Duration,
-) -> Result<GroupTurnDispatchResult, AppError> {
-    let empty = GroupTurnDispatchResult {
-        parallel_replies: Vec::new(),
-        summary_reply: None,
-        failed_bot_slugs: Vec::new(),
-        all_passed: false,
-    };
-    let make_ctx = |bot: &BotSummary, prompt: String| BotReplyContext {
-        org_id,
-        space_id,
-        thread_id,
-        bot: bot.clone(),
-        user_prompt: prompt,
-        recent_history: recent_history.to_vec(),
-        allowed_plugins: allowed_plugins_by_bot
-            .get(&bot.id)
-            .cloned()
-            .unwrap_or_default(),
-        reasoning_effort: reasoning_effort.clone(),
-        sop_graph_json: sop_graph_json.clone(),
-    };
-    match plan.routing_mode {
-        GroupRoutingMode::None => Ok(empty),
-        GroupRoutingMode::UnmentionedFallback => {
-            let guided = format!("{SINGLE_BOT_PLEASANTRY_GUIDANCE}\n\n{user_prompt}");
-            for bot in &plan.fallback_chain {
-                let ctx = make_ctx(bot, guided.clone());
-                let (reply, failed) =
-                    run_bot_reply_bounded(&*executor, ctx, reply_timeout, false).await;
-                if !failed && is_pass_reply(&reply) {
-                    continue;
-                }
-                return Ok(GroupTurnDispatchResult {
-                    parallel_replies: vec![(bot.clone(), reply)],
-                    failed_bot_slugs: failed.then(|| bot.slug.clone()).into_iter().collect(),
-                    ..empty
-                });
-            }
-            let quiet = plan
-                .fallback_chain
-                .first()
-                .cloned()
-                .map(|b| vec![(b, "(pass) 本轮群内机器人均无补充。".to_string())])
-                .unwrap_or_default();
-            Ok(GroupTurnDispatchResult {
-                parallel_replies: quiet,
-                all_passed: true,
-                ..empty
-            })
-        }
-        GroupRoutingMode::ExplicitMention => {
-            let prompt_for_parallel = if plan.summarizer_bot.is_some() {
-                format!("{PARALLEL_ANTI_ANCHORING_GUIDANCE}\n\n{user_prompt}")
-            } else {
-                user_prompt.to_string()
-            };
-            let mut join_set: JoinSet<(usize, BotSummary, String, bool)> = JoinSet::new();
-            for (idx, bot) in plan.target_bots.iter().cloned().enumerate() {
-                let exec = Arc::clone(&executor);
-                let ctx = make_ctx(&bot, prompt_for_parallel.clone());
-                join_set.spawn(async move {
-                    let (reply, failed) =
-                        run_bot_reply_bounded(&*exec, ctx, reply_timeout, true).await;
-                    (idx, bot, reply, failed)
-                });
-            }
-            let mut ordered = Vec::with_capacity(plan.target_bots.len());
-            while let Some(joined) = join_set.join_next().await {
-                ordered.push(joined.map_err(|e| {
-                    AppError::Internal(format!("concurrent bot dispatch task failed: {e}"))
-                })?);
-            }
-            ordered.sort_by_key(|(idx, _, _, _)| *idx);
-            let mut parallel_replies = Vec::with_capacity(ordered.len());
-            let mut failed_bot_slugs = Vec::new();
-            for (_, bot, reply, failed) in ordered {
-                if failed {
-                    failed_bot_slugs.push(bot.slug.clone());
-                }
-                parallel_replies.push((bot, reply));
-            }
-            let summary_reply = if let Some(summarizer) = plan.summarizer_bot.as_ref() {
-                let sum_ctx = BotSummaryContext {
-                    org_id,
-                    space_id,
-                    thread_id,
-                    summarizer: summarizer.clone(),
-                    user_prompt: user_prompt.to_string(),
-                    bot_replies: parallel_replies.clone(),
-                    reasoning_effort,
-                };
-                let text =
-                    match tokio::time::timeout(reply_timeout, executor.generate_summary(sum_ctx))
-                        .await
-                    {
-                        Ok(Ok(t)) => t,
-                        Ok(Err(e)) => format!("[汇总失败] @{} 汇总失败：{e}", summarizer.slug),
-                        Err(_) => format!(
-                            "[汇总超时] @{} 超过 {}s 未完成汇总。",
-                            summarizer.slug,
-                            reply_timeout.as_secs()
-                        ),
-                    };
-                Some((summarizer.clone(), text))
-            } else {
-                None
-            };
-            Ok(GroupTurnDispatchResult {
-                parallel_replies,
-                summary_reply,
-                failed_bot_slugs,
-                all_passed: false,
-            })
-        }
-    }
-}
-
-async fn run_bot_reply_bounded(
-    executor: &dyn BotReplyExecutor,
-    ctx: BotReplyContext,
-    timeout: Duration,
-    continue_summary: bool,
-) -> (String, bool) {
-    let slug = ctx.bot.slug.clone();
-    let tail = if continue_summary {
-        "并继续汇总。"
-    } else {
-        "。"
-    };
-    match tokio::time::timeout(timeout, executor.generate_bot_reply(ctx)).await {
-        Ok(Ok(reply)) => (reply, false),
-        Ok(Err(err)) => (
-            format!("[响应失败] @{slug} 执行失败：{err}，已跳过{tail}"),
-            true,
-        ),
-        Err(_) => (
-            format!(
-                "[响应超时] @{slug} 超过 {}s 未响应，已标记失败{tail}",
-                timeout.as_secs()
-            ),
-            true,
-        ),
     }
 }
 
@@ -915,6 +793,7 @@ mod tests {
             avatar_emoji: None,
             system_prompt: prompt.to_string(),
             harness_engine: "react".to_string(),
+            local_harness_binding: None,
             model: Some("gpt-4o-mini".to_string()),
             enabled: true,
             created_by: UserId::new(),

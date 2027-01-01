@@ -68,6 +68,7 @@ import {
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { StyledSelect } from "../workspace/StyledSelect";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
+import { UpdaterSection } from "./UpdaterSection";
 
 const PREF_SHOW_MENU_BAR_ICON = "fdbase.nsh.showMenuBarIcon";
 
@@ -814,6 +815,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
           <Text class="text-xs font-mono text-foreground">{snapshotPreview()}</Text>
         </View>
       </If>
+      <UpdaterSection />
     </View>
   );
 }

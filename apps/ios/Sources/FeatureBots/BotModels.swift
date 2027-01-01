@@ -47,8 +47,8 @@ public struct BotInlineApproval: Identifiable, Sendable, Codable, Equatable, Has
     }
 }
 
-/// Bot or multi-Bot Group Chat summary rendered in `FeatureBots`.
-public struct BotSummary: Identifiable, Sendable, Codable, Equatable, Hashable {
+/// Local/offline Bot or multi-Bot Group Chat summary model (distinct from `FDBCore.BotSummary`).
+public struct BotLocalSummary: Identifiable, Sendable, Codable, Equatable, Hashable {
     public let id: String
     public let name: String
     public let roleDescription: String

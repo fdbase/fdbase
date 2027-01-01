@@ -8,14 +8,20 @@ use fdbase_ext::{
     WireChannelInboundParams, WireChannelOutboundParams, WireHttpInvokeParams,
     WireHttpInvokeResult, WirePluginInfo,
 };
+use fdbase_mod_channels::{
+    ApprovalActionKind, ApprovalCallbackAction, ApprovalCallbackRequest, ApprovalCallbackResponse,
+    DispatchApprovalNotificationRequest, InboundMessage, InboundWebhookRequest,
+    InboundWebhookResponse, OutboundApprovalCard,
+};
 use fdbase_mod_memory_dreamer::{DreamAction, DreamProposalDraft};
 use fdbase_proto::dto::bots::{
-    BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput, BotSummary,
-    BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto, BotTriggerRunDto,
-    CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest, CreateBotTriggerRequest,
-    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
-    RunBotTriggerRequest, RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotRequest,
-    UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
+    BotHarnessStatusDto, BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput,
+    BotSummary, BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto,
+    BotTriggerRunDto, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
+    CreateBotTriggerRequest, EvaluateBotPluginAccessRequest, LocalHarnessBinding, LocalHarnessKind,
+    PostBotThreadMessageRequest, PostBotThreadMessageResponse, RunBotTriggerRequest,
+    RunBotTriggerResponse, SetBotPluginBindingsRequest, UpdateBotHarnessBindingRequest,
+    UpdateBotRequest, UpdateBotTeamTaskRequest, UpdateBotTriggerRequest,
 };
 use fdbase_proto::dto::canvases::{
     BuiltinWidgetSource, CanvasLayout, CanvasScopeType, CanvasSourcesResponse, CanvasSummary,
@@ -71,9 +77,23 @@ use fdbase_proto::{
     FitoutInstallSummary, FitoutManifestSpec, ImportFitoutRequest, OverlayLayerKind,
     OverlayRevisionId, OverlayRevisionSummary, OverlayUpgradeResult,
 };
-use fdbase_updater::{ReleaseArtifact, SignedReleaseManifest};
+use fdbase_updater::{
+    ApplyUpdateOutcome, BackupBlobEntry, EncryptedBackupManifest, ReleaseArtifact,
+    RemoteSyncReceipt, RestoreBackupReceipt, SignedReleaseManifest, UpdatePhase,
+    UpdateProgressSnapshot, UpdateStatus,
+};
 use utoipa::{Modify, OpenApi};
 
+use crate::routes::chat::{
+    AutoTitleRequest, ChatAttachmentInput, ChatAttachmentKindDto, ChatMessageSearchHitDto,
+    CompactionRecordDto, EditMessageAndResendRequest, RegenerateMessageRequest,
+    SearchMessagesResponse,
+};
+use crate::routes::ext_catalog::{ReloadExtensionsRequest, ReloadExtensionsResponse};
+use crate::routes::local::{
+    BackupRestoreMode, CreateEncryptedBackupRequest, CreateEncryptedBackupResponse,
+    SyncBackupToRemoteRequest, VerifyOrRestoreBackupRequest, VerifyOrRestoreBackupResponse,
+};
 use crate::routes::memory_evolution::{
     DreamEvidenceTurnInput, DreamSanitizeStatsView, ForgetMemorySubjectRequest,
     HistoryMessageSnippetView, MemoryBatchImportError, MemoryBatchImportItem,
@@ -84,6 +104,15 @@ use crate::routes::memory_evolution::{
     MemorySearchHistoryRequest, MemorySearchHistoryResponse, RightToBeForgottenProofView,
     TriggerDreamRunRequest, TriggerDreamRunResponse, UpdateMemoryPolicyRequest,
     UpdatePreferenceOptInRequest, UserCrossSpacePreferenceConfigView,
+};
+use crate::routes::setup::{
+    BootstrapSetupTemplatesRequest, BootstrapSetupTemplatesResponse, BootstrappedPresetBot,
+    DetectedLocalProviderInput, ImportLocalProvidersRequest, ImportLocalProvidersResponse,
+    ImportedProviderResult, PresetBotPermissionBinding, PresetBotTemplate,
+    PresetBotTriggerTemplate, SetupTemplatesResponse,
+};
+use crate::routes::updater::{
+    ApplyUpdateRequest, ApplyUpdateResponse, VerifyManifestRequest, VerifyManifestResponse,
 };
 
 #[derive(OpenApi)]
@@ -135,11 +164,24 @@ use crate::routes::memory_evolution::{
     SendChannelImCardRequest,
     ChannelImCardCallbackRequest,
     ChannelImCardCallbackResponse,
+    ApprovalActionKind,
+    InboundMessage,
+    ApprovalCallbackAction,
+    OutboundApprovalCard,
+    InboundWebhookRequest,
+    InboundWebhookResponse,
+    ApprovalCallbackRequest,
+    ApprovalCallbackResponse,
+    DispatchApprovalNotificationRequest,
     // DevStudio (core.devstudio)
     DevStudioProbeId,
     DevStudioProbeSummary,
     RunDevStudioProbeRequest,
     // Core Bots (core.bots)
+    LocalHarnessKind,
+    LocalHarnessBinding,
+    UpdateBotHarnessBindingRequest,
+    BotHarnessStatusDto,
     BotSummary,
     CreateBotRequest,
     UpdateBotRequest,
@@ -198,6 +240,8 @@ use crate::routes::memory_evolution::{
     PluginWidgetDecl,
     UnifiedExtensionEntry,
     UnifiedExtensionCatalogResponse,
+    ReloadExtensionsRequest,
+    ReloadExtensionsResponse,
     RuntimeTier,
     TransportType,
     PgIsolationMode,
@@ -272,6 +316,38 @@ use crate::routes::memory_evolution::{
     SkillSummary,
     CreateSkillRequest,
     UpdateSkillRequest,
+    // Chat extensions (Wave 2)
+    ChatAttachmentKindDto,
+    ChatAttachmentInput,
+    EditMessageAndResendRequest,
+    RegenerateMessageRequest,
+    AutoTitleRequest,
+    ChatMessageSearchHitDto,
+    SearchMessagesResponse,
+    CompactionRecordDto,
+    // Setup 60-second onboarding templates & local provider import
+    PresetBotTriggerTemplate,
+    PresetBotPermissionBinding,
+    PresetBotTemplate,
+    SetupTemplatesResponse,
+    BootstrapSetupTemplatesRequest,
+    BootstrappedPresetBot,
+    BootstrapSetupTemplatesResponse,
+    DetectedLocalProviderInput,
+    ImportLocalProvidersRequest,
+    ImportedProviderResult,
+    ImportLocalProvidersResponse,
+    // Local encrypted backup, restore & remote sync
+    BackupBlobEntry,
+    EncryptedBackupManifest,
+    RestoreBackupReceipt,
+    RemoteSyncReceipt,
+    CreateEncryptedBackupRequest,
+    CreateEncryptedBackupResponse,
+    BackupRestoreMode,
+    VerifyOrRestoreBackupRequest,
+    VerifyOrRestoreBackupResponse,
+    SyncBackupToRemoteRequest,
     // Events & Updater
     AttentionDot,
     SequencedEvent,
@@ -281,6 +357,14 @@ use crate::routes::memory_evolution::{
     TriggerUpdateRequest,
     ReleaseArtifact,
     SignedReleaseManifest,
+    UpdatePhase,
+    UpdateProgressSnapshot,
+    UpdateStatus,
+    ApplyUpdateOutcome,
+    VerifyManifestRequest,
+    VerifyManifestResponse,
+    ApplyUpdateRequest,
+    ApplyUpdateResponse,
     // Multi-client compatibility, bootstrap, pairing & compute nodes
     MinClientVersion,
     ClientCapabilitiesResponse,

@@ -1,0 +1,20 @@
+[package]
+name = "ext-auth-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight pure-Rust MCP + ManifestV2 authenticated browser bridge plugin with domain allowlist guardrails"
+
+[dependencies]
+chrono.workspace = true
+fdbase-plugin-sdk.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -40,6 +40,7 @@ import type {
   ReasoningEffortLevel,
 } from "../../lib/types";
 import {
+  EngineIcon,
   MOTION,
   resolveMotionStyle,
   ToneBadge,
@@ -80,7 +81,16 @@ import {
   toolTraceStepsToUnifiedSteps,
   type UnifiedToolStep as ZCodeUnifiedToolStep,
 } from "../agent/zcodeChatModel";
-import { type BotStreamingReply, formatShortTime } from "./botsData";
+import {
+  type BotHarnessStatus,
+  type BotStreamingReply,
+  type BotSummaryWithHarness,
+  formatLocalHarnessBadge,
+  formatShortTime,
+  type LocalHarnessBadgeInfo,
+  localHarnessEngineIconId,
+  resolveBotAvatarIcon,
+} from "./botsData";
 import type { BotsDrawerMode, BotsDrawerTab } from "./BotsDrawer";
 import {
   type BotsStreamErrorState,
@@ -114,9 +124,10 @@ import {
 
 export interface BotsStreamPaneProps {
   activeThread: BotThreadSummary | null;
-  selectedBot: BotSummary | null;
-  bots: BotSummary[];
-  participantBots: BotSummary[];
+  selectedBot: BotSummaryWithHarness | null;
+  bots: BotSummaryWithHarness[];
+  participantBots: BotSummaryWithHarness[];
+  harnessStatusByBotId?: Record<string, BotHarnessStatus>;
   messages: BotThreadMessage[];
   streamingReplies: BotStreamingReply[];
   /** Optional per-bot isolated streaming drafts. Takes precedence over `streamingReplies` when provided. */
@@ -313,7 +324,7 @@ function BotAvatarBadge(props: {
   bot?: BotSummary | null;
   fallbackName?: string;
 }): JSX.Element {
-  const emoji = () => props.bot?.avatar_emoji?.trim() || "";
+  const avatarIcon = () => resolveBotAvatarIcon(props.bot?.avatar_emoji);
   const initial = () => {
     const name = props.bot?.name?.trim() || props.fallbackName?.trim() || "AI";
     return name.slice(0, 1).toUpperCase();
@@ -322,12 +333,12 @@ function BotAvatarBadge(props: {
   return (
     <View class="w-5 h-5 rounded-full bg-tint-strong border border-border items-center justify-center shrink-0">
       <If
-        when={Boolean(emoji())}
+        when={Boolean(avatarIcon())}
         else={
           <Text class="text-xs font-semibold text-foreground">{initial()}</Text>
         }
       >
-        <Text class="text-xs">{emoji()}</Text>
+        <ToneIcon name={avatarIcon()!} size={12} class="tint-foreground" />
       </If>
     </View>
   );
@@ -426,6 +437,13 @@ function BotInlineApprovalCard(props: {
       payloadPreview: props.approval.payload_preview,
     });
 
+  const isLocalNodeDispatch = () => {
+    const tool = String(props.approval.tool_name ?? "").toLowerCase();
+    const actionKind = String(
+      (props.approval as { action_kind?: string }).action_kind ?? "",
+    ).toLowerCase();
+    return tool.includes("node_run_task") || actionKind.includes("node_run_task");
+  };
   return (
     <If
       when={isDecided()}
@@ -453,10 +471,17 @@ function BotInlineApprovalCard(props: {
                 </Text>
               </If>
             </View>
-            <ToneBadge
-              label="待审批"
-              tone={props.approval.risk_level === "high" ? "danger" : "warning"}
-            />
+            <View class="flex-row items-center gap-1.5 shrink-0">
+              <If when={isLocalNodeDispatch()}>
+                <View testID={`inline-approval-hitl-gate-${props.approval.id}`}>
+                  <ToneBadge label="L1 HITL 本机门禁" tone="accent" />
+                </View>
+              </If>
+              <ToneBadge
+                label="待审批"
+                tone={props.approval.risk_level === "high" ? "danger" : "warning"}
+              />
+            </View>
           </View>
 
           <If when={Boolean(presentation().payloadPreview)}>
@@ -631,6 +656,7 @@ function MentionHighlightText(props: { text: string }): JSX.Element {
 function BotMessageRow(props: {
   message: BotThreadMessage;
   senderLabel: string;
+  senderHarnessBadge?: LocalHarnessBadgeInfo | null;
   senderBot?: BotSummary | null;
   linkedApprovals: ApprovalItem[];
   motionGate: SeenMotionGate;
@@ -718,6 +744,12 @@ function BotMessageRow(props: {
             <Text class="text-xs font-medium text-ink-secondary">
               {props.senderLabel}
             </Text>
+            <If when={Boolean(props.senderHarnessBadge)}>
+              <ToneBadge
+                label={props.senderHarnessBadge?.shortLabel ?? ""}
+                tone={props.senderHarnessBadge?.tone ?? "neutral"}
+              />
+            </If>
             <If when={isSummary()}>
               <View testID={`bots-msg-${props.message.id}-summary-badge`}>
                 <ToneBadge label="团队总结" tone="accent" />
@@ -790,7 +822,7 @@ function BotMessageRow(props: {
                     </View>
                   </If>
 
-                  {/* Clean body via MessageRichBody (upgraded CodeBlockCard + file:line + fdb://) */}
+                  {/* Clean body via MessageRichBody (upgraded CodeBlockCard + DiffPatchCollapsible + file:line + fdb://) */}
                   <If when={Boolean(copyPayload().trim())}>
                     <MessageRichBody
                       content={copyPayload()}
@@ -871,7 +903,12 @@ function BotMessageRow(props: {
                 !isUser() && props.isLatestBotReply ? props.onRegenerate : undefined
               }
             />
-            <If when={Boolean(props.onResend)}>
+            <If
+              when={
+                Boolean(props.onResend) &&
+                (isUser() || !props.isLatestBotReply || !props.onRegenerate)
+              }
+            >
               <Button
                 testID={`bots-msg-${props.message.id}-resend`}
                 disabled={props.sending}
@@ -1222,6 +1259,49 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     return null;
   });
 
+  const resolveSenderBot = (msg: BotThreadMessage): BotSummaryWithHarness | null =>
+    msg.sender_bot_id ? botsById().get(msg.sender_bot_id) ?? null : null;
+
+  const resolveLinkedApprovals = (msg: BotThreadMessage): ApprovalItem[] => {
+    const parsedSteps =
+      msg.sender_type === "user" ? [] : parseBotMessageContent(msg.content).toolSteps;
+    const linkedIdSet = new Set<string>(extractApprovalIdsFromContent(msg.content));
+    for (const step of parsedSteps) {
+      if (step.approvalId) linkedIdSet.add(step.approvalId);
+    }
+    return Array.from(linkedIdSet)
+      .map((id) => effectiveApprovalsById().get(id))
+      .filter((a): a is ApprovalItem => Boolean(a));
+  };
+
+  const resolveSenderHarnessBadge = (msg: BotThreadMessage): LocalHarnessBadgeInfo | null => {
+    if (msg.sender_type !== "bot" || !msg.sender_bot_id) return null;
+    const found = props.bots.find((b) => b.id === msg.sender_bot_id);
+    if (!found) return null;
+    return formatLocalHarnessBadge(
+      found.local_harness_binding,
+      props.harnessStatusByBotId?.[found.id],
+    );
+  };
+
+  const primaryHarnessBadge = computed<LocalHarnessBadgeInfo | null>(() => {
+    const candidates: BotSummaryWithHarness[] = [
+      ...props.participantBots,
+      ...(props.selectedBot ? [props.selectedBot] : []),
+    ];
+    const seen = new Set<string>();
+    for (const bot of candidates) {
+      if (seen.has(bot.id)) continue;
+      seen.add(bot.id);
+      const badge = formatLocalHarnessBadge(
+        bot.local_harness_binding,
+        props.harnessStatusByBotId?.[bot.id],
+      );
+      if (badge) return badge;
+    }
+    return null;
+  });
+
   // Prefer per-bot isolated `streamingDrafts` when supplied; fall back to legacy `streamingReplies`
   const resolvedStreamingDrafts = computed<BotStreamingDraft[]>(() => {
     if (props.streamingDrafts !== undefined) {
@@ -1467,6 +1547,32 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
               <ToneBadge label={bt("msg.streaming")} tone="warning" />
             </View>
           </If>
+          <If when={Boolean(primaryHarnessBadge())}>
+            <Button
+              testID="bots-header-harness-badge"
+              style={AGENT_MOTION.press}
+              onPress={() => props.onOpenDrawer("settings")}
+              class="flex-row items-center gap-1.5 rounded-full border border-border bg-tint-field px-2 py-0.5 shrink-0 hover:bg-tint-strong active:scale-[0.98]"
+            >
+              <EngineIcon
+                engineId={localHarnessEngineIconId(primaryHarnessBadge()!.harness)}
+                size={12}
+              />
+              <ToneBadge
+                label={primaryHarnessBadge()!.label}
+                tone={primaryHarnessBadge()!.tone}
+              />
+            </Button>
+          </If>
+          <If when={Boolean(primaryHarnessBadge())}>
+            <View
+              testID="bots-header-hitl-hint"
+              class="flex-row items-center gap-1 rounded-full bg-tint-field px-2 py-0.5 shrink-0"
+            >
+              <ToneIcon name="shield" size={12} class="tint-ink-tertiary" />
+              <Text class="text-xs text-ink-tertiary">L1 HITL</Text>
+            </View>
+          </If>
           <If when={props.participantBots.length > 0}>
             <View class="flex-row items-center gap-1 overflow-hidden">
               <Each of={props.participantBots} key={(b) => b.id}>
@@ -1618,85 +1724,105 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                             else={
                               <If
                                 when={row().kind === "stream"}
-                                else={(() => {
-                                  const msg = (
-                                    row() as { kind: "message"; message: BotThreadMessage }
-                                  ).message;
-                                  const parsedSteps =
-                                    msg.sender_type === "user"
-                                      ? []
-                                      : parseBotMessageContent(msg.content).toolSteps;
-                                  const linkedIdSet = new Set<string>(
-                                    extractApprovalIdsFromContent(msg.content),
-                                  );
-                                  for (const step of parsedSteps) {
-                                    if (step.approvalId) linkedIdSet.add(step.approvalId);
-                                  }
-                                  const linked = Array.from(linkedIdSet)
-                                    .map((id) => effectiveApprovalsById().get(id))
-                                    .filter((a): a is ApprovalItem => Boolean(a));
-                                  const senderBot = msg.sender_bot_id
-                                    ? botsById().get(msg.sender_bot_id) ?? null
-                                    : null;
-                                  const live =
-                                    !isUserScrolling() &&
-                                    Boolean(props.isMessageLive?.(msg.id));
-                                  return (
-                                    <BotMessageRow
-                                      message={msg}
-                                      senderLabel={resolveSenderLabel(msg)}
-                                      senderBot={senderBot}
-                                      linkedApprovals={linked}
-                                      motionGate={motionGate}
-                                      isAtBottom={!scrolledUp()}
-                                      approvalsById={effectiveApprovalsById()}
-                                      isLive={live}
-                                      isLatestBotReply={latestBotMessageId() === msg.id}
-                                      highlighted={activeHighlightMsgId() === msg.id}
-                                      highlightApprovalId={activeHighlightApprovalId()}
-                                      sending={props.sending}
-                                      onSettled={() => props.onMessageSettled?.(msg.id)}
-                                      onQuote={(ref) => quotedMessage.set(ref)}
-                                      onResend={props.onResendMessage}
-                                      onEditResend={
-                                        props.onEditResendMessage
-                                          ? () =>
-                                              editingMessage.set({
-                                                id: msg.id,
-                                                text: msg.content,
-                                              })
-                                          : undefined
-                                      }
-                                      onRegenerate={
-                                        props.onRegenerateLastReply
-                                          ? () => void props.onRegenerateLastReply?.()
-                                          : undefined
-                                      }
-                                      onSaveCodeAsPage={props.onSaveCodeAsPage}
-                                      onOpenFileLink={props.onOpenFileLink}
-                                      onOpenFdbUri={props.onOpenFdbUri}
-                                      onDecideApproval={props.onDecideApproval}
-                                    />
-                                  );
-                                })()}
+                                else={
+                                  <BotMessageRow
+                                    message={
+                                      (row() as { kind: "message"; message: BotThreadMessage })
+                                        .message
+                                    }
+                                    senderLabel={resolveSenderLabel(
+                                      (row() as { kind: "message"; message: BotThreadMessage })
+                                        .message,
+                                    )}
+                                    senderHarnessBadge={resolveSenderHarnessBadge(
+                                      (row() as { kind: "message"; message: BotThreadMessage })
+                                        .message,
+                                    )}
+                                    senderBot={resolveSenderBot(
+                                      (row() as { kind: "message"; message: BotThreadMessage })
+                                        .message,
+                                    )}
+                                    linkedApprovals={resolveLinkedApprovals(
+                                      (row() as { kind: "message"; message: BotThreadMessage })
+                                        .message,
+                                    )}
+                                    motionGate={motionGate}
+                                    isAtBottom={!scrolledUp()}
+                                    approvalsById={effectiveApprovalsById()}
+                                    isLive={
+                                      !isUserScrolling() &&
+                                      Boolean(
+                                        props.isMessageLive?.(
+                                          (row() as { kind: "message"; message: BotThreadMessage })
+                                            .message.id,
+                                        ),
+                                      )
+                                    }
+                                    isLatestBotReply={
+                                      latestBotMessageId() ===
+                                      (row() as { kind: "message"; message: BotThreadMessage })
+                                        .message.id
+                                    }
+                                    highlighted={
+                                      activeHighlightMsgId() ===
+                                      (row() as { kind: "message"; message: BotThreadMessage })
+                                        .message.id
+                                    }
+                                    highlightApprovalId={activeHighlightApprovalId()}
+                                    sending={props.sending}
+                                    onSettled={() =>
+                                      props.onMessageSettled?.(
+                                        (row() as { kind: "message"; message: BotThreadMessage })
+                                          .message.id,
+                                      )
+                                    }
+                                    onQuote={(ref) => quotedMessage.set(ref)}
+                                    onResend={props.onResendMessage}
+                                    onEditResend={
+                                      props.onEditResendMessage
+                                        ? () => {
+                                            const m = (
+                                              row() as {
+                                                kind: "message";
+                                                message: BotThreadMessage;
+                                              }
+                                            ).message;
+                                            editingMessage.set({
+                                              id: m.id,
+                                              text: m.content,
+                                            });
+                                          }
+                                        : undefined
+                                    }
+                                    onRegenerate={
+                                      props.onRegenerateLastReply
+                                        ? () => void props.onRegenerateLastReply?.()
+                                        : undefined
+                                    }
+                                    onSaveCodeAsPage={props.onSaveCodeAsPage}
+                                    onOpenFileLink={props.onOpenFileLink}
+                                    onOpenFdbUri={props.onOpenFdbUri}
+                                    onDecideApproval={props.onDecideApproval}
+                                  />
+                                }
                               >
-                                {(() => {
-                                  const draft = (
-                                    row() as { kind: "stream"; draft: BotStreamingDraft }
-                                  ).draft;
-                                  return (
-                                    <BotStreamingRow
-                                      draft={draft}
-                                      bot={botsById().get(draft.bot_id) ?? null}
-                                      approvalsById={effectiveApprovalsById()}
-                                      isLive={!isUserScrolling()}
-                                      onSaveCodeAsPage={props.onSaveCodeAsPage}
-                                      onOpenFileLink={props.onOpenFileLink}
-                                      onOpenFdbUri={props.onOpenFdbUri}
-                                      onDecideApproval={props.onDecideApproval}
-                                    />
-                                  );
-                                })()}
+                                <BotStreamingRow
+                                  draft={
+                                    (row() as { kind: "stream"; draft: BotStreamingDraft }).draft
+                                  }
+                                  bot={
+                                    botsById().get(
+                                      (row() as { kind: "stream"; draft: BotStreamingDraft })
+                                        .draft.bot_id,
+                                    ) ?? null
+                                  }
+                                  approvalsById={effectiveApprovalsById()}
+                                  isLive={!isUserScrolling()}
+                                  onSaveCodeAsPage={props.onSaveCodeAsPage}
+                                  onOpenFileLink={props.onOpenFileLink}
+                                  onOpenFdbUri={props.onOpenFdbUri}
+                                  onDecideApproval={props.onDecideApproval}
+                                />
                               </If>
                             }
                           >

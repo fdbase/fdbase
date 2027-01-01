@@ -16,18 +16,20 @@ import { Button } from "nsh/base";
 import type {
   BotPluginBindingInput,
   BotSummary,
-  CreateBotRequest,
   CreateBotThreadRequest,
   GatewayModelItem,
 } from "../../lib/types";
 import {
+  EngineIcon,
   MOTION,
   resolveMotionStyle,
   ToneBadge,
   ToneButton,
   ToneDialog,
   ToneIcon,
+  type ToneIconName,
   ToneInput,
+  ToneSwitch,
 } from "../../ui";
 import {
   accessLevelToCapabilities,
@@ -36,13 +38,20 @@ import {
   type BotLocalProjectBinding,
   type BotRolePreset,
   clampMaxConcurrentTasks,
+  type CreateBotPayloadWithHarness,
   type CreateBotRequestWithHarness,
   CURATED_BOT_AVATARS,
   formatHarnessEngineLabel,
+  formatLocalHarnessLabel,
   formatWorktreeModeLabel,
   HARNESS_ENGINES,
   type HarnessEngineOption,
+  LOCAL_HARNESS_KINDS,
+  localHarnessEngineIconId,
+  type LocalHarnessKind,
   type LocalProjectAccessMode,
+  resolveBotAvatarIcon,
+  serializeLocalHarnessBinding,
   slugifyBotName,
   validateBotLocalProjectPath,
   WORKTREE_MODE_OPTIONS,
@@ -50,7 +59,7 @@ import {
 } from "./botsData";
 import { bt } from "./botsI18n";
 
-const QUICK_AVATAR_EMOJIS: readonly string[] = CURATED_BOT_AVATARS;
+const QUICK_AVATAR_ICONS: readonly ToneIconName[] = CURATED_BOT_AVATARS;
 
 function resolveInitialPreset(presetId?: string | null): BotRolePreset {
   if (presetId) {
@@ -94,10 +103,10 @@ export interface CreateBotDialogProps {
   availableNodes?: readonly string[];
   trustedFolders?: readonly string[] | null;
   onClose: () => void;
-  onCreate: (payload: CreateBotRequest) => Promise<void>;
+  onCreate: (payload: CreateBotPayloadWithHarness) => Promise<void>;
   gatewayModels?: GatewayModelItem[];
   onCreateWithBindings?: (
-    req: CreateBotRequest,
+    req: CreateBotPayloadWithHarness,
     bindings: BotPluginBindingInput[],
   ) => Promise<void>;
   initialPresetId?: string | null;
@@ -123,10 +132,10 @@ interface CreateBotDialogInnerProps {
   availableNodes?: readonly string[];
   trustedFolders?: readonly string[] | null;
   onClose: () => void;
-  onCreate: (payload: CreateBotRequest) => Promise<void>;
+  onCreate: (payload: CreateBotPayloadWithHarness) => Promise<void>;
   gatewayModels?: GatewayModelItem[];
   onCreateWithBindings?: (
-    req: CreateBotRequest,
+    req: CreateBotPayloadWithHarness,
     bindings: BotPluginBindingInput[],
   ) => Promise<void>;
   initialPresetId?: string | null;
@@ -154,6 +163,14 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
     initial.recommendedCapabilities.map((c) => c.pluginId),
   );
   const showAdvanced = signal(false);
+
+  // Local Compute-Node Harness Routing Binding (ROADMAP §7 P1-1)
+  const localBindingEnabled = signal(false);
+  const localHarnessKind = signal<LocalHarnessKind>("zeroclaw");
+  const computeNodeId = signal("");
+  const workspaceDir = signal("");
+  const fallbackToCloud = signal(true);
+
   const submitting = signal(false);
   const errorMsg = signal<string | null>(null);
 
@@ -209,7 +226,14 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
       return;
     }
     const finalSlug = (slug().trim() || slugifyBotName(trimmedName)).replace(/^@+/, "");
-    const req: CreateBotRequest = {
+    const localBinding = serializeLocalHarnessBinding({
+      enabled: localBindingEnabled(),
+      harness: localHarnessKind(),
+      computeNodeId: computeNodeId(),
+      workspaceDir: workspaceDir(),
+      fallbackToCloud: fallbackToCloud(),
+    });
+    const req: CreateBotPayloadWithHarness = {
       name: trimmedName,
       slug: finalSlug,
       description: description().trim(),
@@ -218,6 +242,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
       avatar_emoji: avatarEmoji().trim() || null,
       system_prompt: systemPrompt().trim() || description().trim(),
       enabled: true,
+      ...(localBinding ? { local_harness_binding: localBinding } : {}),
     };
     const bindings = buildBindingsFromSelection(activePreset(), selectedCapIds());
 
@@ -225,7 +250,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
     errorMsg.set(null);
     try {
       const trimmedNode = boundNodeSlug().trim();
-      const payload: CreateBotRequestWithHarness = {
+      const payload: CreateBotPayloadWithHarness & CreateBotRequestWithHarness = {
         ...req,
         ...(trimmedNode ? { bound_node_slug: trimmedNode } : {}),
         ...(localProjects().length > 0 ? { local_projects_json: localProjects() } : {}),
@@ -388,6 +413,109 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
           </View>
         </View>
 
+        {/* Local Compute-Node Harness Routing Binding Section */}
+        <View
+          testID="bots-create-local-harness-section"
+          class="gap-2.5 rounded-[12px] border border-border bg-tint-group p-3"
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="gap-0.5 flex-1">
+              <Text class="text-xs font-medium text-foreground">本机算力执行器绑定</Text>
+              <Text class="text-xs text-ink-tertiary">
+                云端默认直接对话，或绑定本机 Harness 经 L1 HITL 审批执行代码任务
+              </Text>
+            </View>
+          </View>
+
+          <View class="flex-row items-center gap-1.5">
+            <ToneButton
+              size="sm"
+              variant="secondary"
+              selected={!localBindingEnabled()}
+              label="云端默认"
+              testID="bots-create-routing-cloud"
+              onPress={() => localBindingEnabled.set(false)}
+            />
+            <ToneButton
+              size="sm"
+              variant="secondary"
+              selected={localBindingEnabled()}
+              label="指定本机 Harness"
+              testID="bots-create-routing-local"
+              onPress={() => localBindingEnabled.set(true)}
+            />
+          </View>
+
+          <If when={localBindingEnabled()}>
+            <View testID="bots-create-local-harness-fields" class="gap-2.5 pt-0.5">
+              <View class="gap-1.5">
+                <Text class="text-xs font-medium text-ink-secondary">本机执行器（内置 ZeroClaw 置顶）</Text>
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
+                    {(kind) => {
+                      const active = () => localHarnessKind() === kind();
+                      return (
+                        <Button
+                          selected={active()}
+                          testID={`bots-create-local-harness-${kind()}`}
+                          style={MOTION.press}
+                          onPress={() => localHarnessKind.set(kind())}
+                          class={`flex-row items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 active:scale-[0.98] ${
+                            active()
+                              ? "bg-tint-strong border-outline"
+                              : "bg-background border-border hover:bg-tint-field"
+                          }`}
+                        >
+                          <EngineIcon engineId={localHarnessEngineIconId(kind())} size={13} />
+                          <Text
+                            class={`text-xs ${
+                              active() ? "font-medium text-foreground" : "text-ink-secondary"
+                            }`}
+                          >
+                            {formatLocalHarnessLabel(kind())}
+                          </Text>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </View>
+
+              <ToneInput
+                label="目标计算节点 ID"
+                value={computeNodeId()}
+                placeholder="例如：desktop-mac-studio（留空则执行时指定）"
+                testID="bots-create-local-node-input"
+                onChange={(v) => computeNodeId.set(v)}
+              />
+
+              <ToneInput
+                label="工作区目录"
+                value={workspaceDir()}
+                placeholder="例如：services/api（须位于节点已授权根目录内）"
+                testID="bots-create-local-workdir-input"
+                onChange={(v) => workspaceDir.set(v)}
+              />
+
+              <View class="flex-row items-center justify-between gap-2 pt-0.5">
+                <View class="gap-0.5 flex-1 pr-2">
+                  <Text class="text-xs font-medium text-foreground">节点离线时自动回退云端</Text>
+                  <Text class="text-xs text-ink-tertiary">
+                    关闭后，节点离线将暂停执行以避免静默降级
+                  </Text>
+                </View>
+                <ToneSwitch
+                  size="sm"
+                  checked={fallbackToCloud()}
+                  accessibilityLabel="节点离线时自动回退云端"
+                  testID="bots-create-local-fallback-switch"
+                  onChange={(next) => fallbackToCloud.set(next)}
+                />
+              </View>
+            </View>
+          </If>
+        </View>
+
         {/* Collapsible Advanced Configuration */}
         <View class="gap-2">
           <Button
@@ -429,22 +557,27 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                   </If>
                 </View>
                 <View class="flex-row flex-wrap items-center gap-1.5">
-                  <Each of={QUICK_AVATAR_EMOJIS} key={(em) => em}>
-                    {(em) => {
-                      const active = () => avatarEmoji() === em();
+                  <Each of={QUICK_AVATAR_ICONS} key={(ic) => ic}>
+                    {(iconName) => {
+                      const active = () => avatarEmoji() === iconName();
                       return (
                         <Button
                           selected={active()}
-                          testID={`bots-create-emoji-${em()}`}
+                          testID={`bots-create-emoji-${iconName()}`}
+                          accessibilityLabel={`选择头像图标 ${iconName()}`}
                           style={resolveMotionStyle(MOTION.press)}
-                          onPress={() => avatarEmoji.set(em())}
+                          onPress={() => avatarEmoji.set(iconName())}
                           class={`h-7 w-7 rounded-md border items-center justify-center ${
                             active()
                               ? "bg-tint-strong border-outline"
                               : "bg-surface border-border hover:bg-tint-field"
                           }`}
                         >
-                          <Text class="text-sm">{em()}</Text>
+                          <ToneIcon
+                            name={iconName()}
+                            size={14}
+                            class={active() ? "tint-foreground" : "tint-ink-secondary"}
+                          />
                         </Button>
                       );
                     }}
@@ -812,9 +945,9 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
             <Each of={props.bots} key={(b) => b.id}>
               {(bot) => {
                 const picked = () => selectedIds().includes(bot().id);
-                const glyph = () =>
-                  bot().avatar_emoji?.trim() ||
-                  (bot().name.trim().slice(0, 1).toUpperCase() || "?");
+                const avatarIcon = () => resolveBotAvatarIcon(bot().avatar_emoji);
+                const initial = () =>
+                  bot().name.trim().slice(0, 1).toUpperCase() || "?";
                 return (
                   <Button
                     selected={picked()}
@@ -829,7 +962,14 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
                   >
                     <View class="flex-row items-center gap-2 min-w-0 flex-1">
                       <View class="h-6 w-6 rounded-full bg-tint-group items-center justify-center shrink-0">
-                        <Text class="text-xs">{glyph()}</Text>
+                        <If
+                          when={Boolean(avatarIcon())}
+                          else={
+                            <Text class="text-xs font-medium text-foreground">{initial()}</Text>
+                          }
+                        >
+                          <ToneIcon name={avatarIcon()!} size={13} class="tint-foreground" />
+                        </If>
                       </View>
                       <Text class="text-sm font-medium text-foreground truncate">
                         {bot().name}

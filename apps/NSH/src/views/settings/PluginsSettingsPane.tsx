@@ -31,8 +31,10 @@ import {
   activeSpaceId,
   activeThemePreset,
   applyStoreTheme,
+  buildExtensionSlotContributions,
   navigate,
   pushToast,
+  setExtensionSlotContributions,
   type StoreThemeSlug,
   syncSpacePluginEnabled,
 } from "../../lib/store";
@@ -44,7 +46,16 @@ import type {
   SkillSummary,
   UnifiedExtensionEntry,
 } from "../../lib/types";
-import { MOTION, ToneButton, ToneEmpty, ToneIcon, ToneInput, TonePopover } from "../../ui";
+import {
+  MOTION,
+  ToneBadge,
+  ToneButton,
+  ToneDialog,
+  ToneEmpty,
+  ToneIcon,
+  ToneInput,
+  TonePopover,
+} from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
 import { McpServerSheet } from "./McpServerSheet";
 import { PluginDetailView } from "./PluginDetailView";
@@ -98,8 +109,12 @@ export function PluginsSettingsPane(): JSX.Element {
   const searchQuery = signal("");
   const selectedPluginId = signal<string | null>(null);
   const loading = signal(false);
+  const hotReloading = signal(false);
+  const hotReloadStatus = signal("");
+  const pendingPermissionItem = signal<StorePluginItem | null>(null);
   const sourcePopoverOpen = signal(false);
   const addPopoverOpen = signal(false);
+  const isZh = () => resolvedLocale() === "zh-CN";
 
   const busyIds = signal<Record<string, boolean>>({});
   const applyingBundleId = signal<string | null>(null);
@@ -251,6 +266,7 @@ export function PluginsSettingsPane(): JSX.Element {
       if (seq !== loadSeq) return;
       backendPlugins.set(plugRes.plugins);
       extensionCatalog.set(catRes.entries);
+      setExtensionSlotContributions(buildExtensionSlotContributions(catRes.entries));
       mcpServers.set(mcpList);
       skills.set(skillList);
       fitoutInstalls.set(fitoutList);
@@ -292,7 +308,44 @@ export function PluginsSettingsPane(): JSX.Element {
     });
   };
 
-  const handleToggle = async (item: StorePluginItem, enabled: boolean) => {
+  const handleHotReload = async () => {
+    if (hotReloading()) return;
+    hotReloading.set(true);
+    hotReloadStatus.set(isZh() ? "热重载中…" : "Reloading…");
+    try {
+      let reloadedCount: number | null = null;
+      try {
+        const res = await apiClient.reloadExtensions(activeSpaceId(), true);
+        if (typeof res?.reloaded === "number") {
+          reloadedCount = res.reloaded;
+        }
+      } catch {
+        // Fallback to full catalog reload when dev reload endpoint is unavailable
+      }
+      await loadAll();
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const ss = String(now.getSeconds()).padStart(2, "0");
+      hotReloadStatus.set(
+        reloadedCount !== null
+          ? isZh()
+            ? `已热重载 ${reloadedCount} 个插件 · ${hh}:${mm}:${ss}`
+            : `Reloaded ${reloadedCount} plugins · ${hh}:${mm}:${ss}`
+          : isZh()
+            ? `已热重载目录 · ${hh}:${mm}:${ss}`
+            : `Catalog reloaded · ${hh}:${mm}:${ss}`,
+      );
+      pushToast({
+        title: isZh() ? "本地开发插件已完成热重载" : "Local dev plugins hot-reloaded",
+        severity: "success",
+      });
+    } finally {
+      hotReloading.set(false);
+    }
+  };
+
+  const executeToggle = async (item: StorePluginItem, enabled: boolean) => {
     if (isBusy(item.id)) return;
     setBusy(item.id, true);
 
@@ -525,6 +578,15 @@ export function PluginsSettingsPane(): JSX.Element {
     }
   };
 
+  const handleToggle = async (item: StorePluginItem, enabled: boolean) => {
+    // Built-in core switches toggle immediately; enabling external/non-core plugins requires ManifestV2 permission review.
+    if (enabled && item.kind !== "core") {
+      pendingPermissionItem.set(item);
+      return;
+    }
+    await executeToggle(item, enabled);
+  };
+
   const handleOpenRoute = (item: StorePluginItem) => {
     if (!item.openRoute) return;
     navigate(item.openRoute);
@@ -637,6 +699,33 @@ export function PluginsSettingsPane(): JSX.Element {
               </Text>
 
               <View class="flex-row items-center gap-2 shrink-0">
+                <If when={hotReloadStatus().length > 0}>
+                  <Text
+                    testID="plugins-hot-reload-status"
+                    class="text-xs font-mono text-ink-tertiary"
+                  >
+                    {hotReloadStatus()}
+                  </Text>
+                </If>
+
+                {/* Local Dev Plugin Hot-Reload Button */}
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  testID="plugins-hot-reload-btn"
+                  disabled={hotReloading()}
+                  label={
+                    hotReloading()
+                      ? isZh()
+                        ? "热重载中…"
+                        : "Reloading…"
+                      : isZh()
+                        ? "热重载"
+                        : "Hot Reload"
+                  }
+                  onPress={() => void handleHotReload()}
+                />
+
                 {/* Refresh Button (32x32) */}
                 <Button
                   testID="plugins-refresh-btn"
@@ -842,7 +931,7 @@ export function PluginsSettingsPane(): JSX.Element {
                   </Button>
 
                   <View class="h-[1px] bg-border my-0.5" />
-                  <Text class="text-[11px] text-ink-tertiary px-2.5 py-0.5">
+                  <Text class="text-xs text-ink-tertiary px-2.5 py-0.5">
                     {t("settings.plugins.addMenu.cliDivider")}
                   </Text>
 
@@ -1030,6 +1119,93 @@ export function PluginsSettingsPane(): JSX.Element {
                 </Each>
               </View>
             </If>
+
+            {/* P2-3: External Authenticated Browser & IM Channel External Plugin Guide */}
+            <View
+              testID="plugins-external-guide"
+              class="rounded-[14px] border border-border bg-surface p-4 gap-3"
+            >
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="gap-0.5 flex-1 min-w-0">
+                  <Text class="text-sm font-semibold text-foreground">
+                    {isZh()
+                      ? "外部插件接入指南 · 已登录浏览器与 IM 渠道"
+                      : "External Plugin Guide · Authenticated Browser & IM Channels"}
+                  </Text>
+                  <Text class="text-xs text-ink-secondary">
+                    {isZh()
+                      ? "核心端保持零侵入架构：已登录浏览器自动化与飞书 / 企微 / Slack 等 IM 渠道均通过隔离 MCP / Sidecar 外部插件接入，并受 ManifestV2 权限审查约束。"
+                      : "Zero-intrusion core architecture: authenticated browser automation and Feishu / WeCom / Slack IM channels connect via isolated MCP / Sidecar plugins governed by ManifestV2 permissions."}
+                  </Text>
+                </View>
+                <ToneBadge
+                  label={isZh() ? "ManifestV2 沙箱" : "ManifestV2 Sandbox"}
+                  tone="neutral"
+                />
+              </View>
+
+              <View class="flex-row gap-3">
+                <View class="flex-1 min-w-0 rounded-[12px] border border-border bg-background p-3 gap-2">
+                  <View class="flex-row items-center gap-1.5">
+                    <ToneIcon name="globe" size={14} class="tint-ink-secondary" />
+                    <Text class="text-xs font-semibold text-foreground">
+                      {isZh()
+                        ? "外部已登录浏览器 (MCP / CDP)"
+                        : "Authenticated Local Browser (MCP / CDP)"}
+                    </Text>
+                  </View>
+                  <Text class="text-xs text-ink-secondary">
+                    {isZh()
+                      ? "复用本地已登录 Chrome / Edge 会话执行受控只读采集或需审批写操作，凭证不出本机。"
+                      : "Reuse your local signed-in Chrome / Edge session for scoped read-only capture or HITL-gated writes; credentials stay on-device."}
+                  </Text>
+                  <View class="flex-row items-center justify-between gap-2 rounded-[8px] bg-tint-field px-2.5 py-1.5">
+                    <Text class="flex-1 text-xs font-mono text-foreground truncate">
+                      fdbase mcp add browser-cdp -- npx @playwright/mcp
+                    </Text>
+                    <ToneButton
+                      variant="secondary"
+                      size="sm"
+                      testID="plugins-guide-copy-browser"
+                      label={isZh() ? "复制" : "Copy"}
+                      onPress={() =>
+                        void copyCliSnippet("fdbase mcp add browser-cdp -- npx @playwright/mcp")
+                      }
+                    />
+                  </View>
+                </View>
+
+                <View class="flex-1 min-w-0 rounded-[12px] border border-border bg-background p-3 gap-2">
+                  <View class="flex-row items-center gap-1.5">
+                    <ToneIcon name="message-square" size={14} class="tint-ink-secondary" />
+                    <Text class="text-xs font-semibold text-foreground">
+                      {isZh()
+                        ? "IM 渠道桥接与本地热重载开发"
+                        : "IM Channel Bridge & Local Hot-Reload Dev"}
+                    </Text>
+                  </View>
+                  <Text class="text-xs text-ink-secondary">
+                    {isZh()
+                      ? "通过外部 Sidecar 接入企微 / 飞书 / Slack 审批与消息，并用 watch 模式本地热重载调试。"
+                      : "Connect WeCom / Feishu / Slack approvals and messages via an external Sidecar, and iterate locally with watch hot-reload."}
+                  </Text>
+                  <View class="flex-row items-center justify-between gap-2 rounded-[8px] bg-tint-field px-2.5 py-1.5">
+                    <Text class="flex-1 text-xs font-mono text-foreground truncate">
+                      fdbase plugin dev --watch ./ext-im-bridge
+                    </Text>
+                    <ToneButton
+                      variant="secondary"
+                      size="sm"
+                      testID="plugins-guide-copy-im"
+                      label={isZh() ? "复制" : "Copy"}
+                      onPress={() =>
+                        void copyCliSnippet("fdbase plugin dev --watch ./ext-im-bridge")
+                      }
+                    />
+                  </View>
+                </View>
+              </View>
+            </View>
           </View>
         }
       >
@@ -1042,6 +1218,9 @@ export function PluginsSettingsPane(): JSX.Element {
           onSelectPlugin={openDetail}
           onToggle={(item, enabled) => void handleToggle(item, enabled)}
           onOpenRoute={handleOpenRoute}
+          onHotReload={() => void handleHotReload()}
+          hotReloading={hotReloading()}
+          hotReloadStatus={hotReloadStatus()}
           onDeployTemplate={(item) => void handleDeployTemplate(item)}
           onApplyTheme={handleApplyTheme}
           onRefreshHarnesses={() => void handleRefreshHarnesses()}
@@ -1085,6 +1264,87 @@ export function PluginsSettingsPane(): JSX.Element {
           onSaved={handleSkillSaved}
         />
       </If>
+      {/* ManifestV2 Permission Confirmation Modal for enabling external/non-core plugins */}
+      <ToneDialog
+        open={pendingPermissionItem() !== null}
+        testID="plugin-permission-dialog"
+        title={
+          pendingPermissionItem()
+            ? isZh()
+              ? `ManifestV2 权限确认 · ${pendingPermissionItem()!.title}`
+              : `ManifestV2 Permission Review · ${pendingPermissionItem()!.title}`
+            : isZh()
+              ? "ManifestV2 权限确认"
+              : "ManifestV2 Permission Review"
+        }
+        description={
+          isZh()
+            ? "启用外部插件前请核对其网络出站策略、文件范围与声明工具；写操作将在审批中心触发 HITL 确认。"
+            : "Review outbound network policy, file scopes, and declared tools before enabling this external plugin; write actions require HITL approval."
+        }
+        onClose={() => pendingPermissionItem.set(null)}
+        footer={
+          <View class="flex-row items-center justify-end gap-2">
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              testID="plugin-permission-cancel-btn"
+              label={isZh() ? "取消" : "Cancel"}
+              onPress={() => pendingPermissionItem.set(null)}
+            />
+            <ToneButton
+              variant="primary"
+              size="sm"
+              testID="plugin-permission-confirm-btn"
+              label={isZh() ? "确认授权并启用" : "Approve & Enable"}
+              onPress={() => {
+                const target = pendingPermissionItem();
+                pendingPermissionItem.set(null);
+                if (target) {
+                  void executeToggle(target, true);
+                }
+              }}
+            />
+          </View>
+        }
+      >
+        <If when={pendingPermissionItem() !== null}>
+          <View class="gap-2.5">
+            <View class="flex-row items-center justify-between">
+              <Text class="text-xs text-ink-tertiary">
+                {isZh() ? "运行时与安全等级" : "Runtime & Security Tier"}
+              </Text>
+              <Text class="text-xs font-mono text-foreground">
+                {pendingPermissionItem()!.runtimeLabel} · {pendingPermissionItem()!.securityLabel}
+              </Text>
+            </View>
+            <View class="flex-row items-center justify-between">
+              <Text class="text-xs text-ink-tertiary">
+                {isZh() ? "空间与文件权限" : "Space & File Scopes"}
+              </Text>
+              <Text class="text-xs font-mono text-foreground">
+                {pendingPermissionItem()!.scopes && pendingPermissionItem()!.scopes!.length > 0
+                  ? pendingPermissionItem()!.scopes!.join(", ")
+                  : isZh()
+                    ? "仅当前 Space 隔离沙箱"
+                    : "Current Space Isolated Sandbox"}
+              </Text>
+            </View>
+            <View class="flex-row items-center justify-between">
+              <Text class="text-xs text-ink-tertiary">
+                {isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}
+              </Text>
+              <Text class="text-xs font-mono text-foreground">
+                {pendingPermissionItem()!.uiSlots && pendingPermissionItem()!.uiSlots!.length > 0
+                  ? pendingPermissionItem()!.uiSlots!.join(", ")
+                  : isZh()
+                    ? "无 UI 插槽声明"
+                    : "No UI slots declared"}
+              </Text>
+            </View>
+          </View>
+        </If>
+      </ToneDialog>
     </View>
   );
 }

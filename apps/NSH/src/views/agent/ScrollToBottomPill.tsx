@@ -51,7 +51,7 @@ export function ScrollToBottomPill(props: ScrollToBottomPillProps): JSX.Element 
     <If when={props.visible}>
       <View
         style={pillMotion.style}
-        class="absolute bottom-2 self-center z-10"
+        class="absolute right-4 bottom-3 z-10"
       >
         <Button
           testID={props.testID ?? "agent-scroll-bottom"}

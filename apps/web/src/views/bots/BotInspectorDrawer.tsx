@@ -2,9 +2,10 @@ import { useMemo, useState, type KeyboardEvent } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 import {
   BOT_PLUGIN_CATALOG, formatHarnessEngineLabel, normalizeHarnessEngineValue,
-  type BotBindingRole, type BotCapabilityBinding,
+  type BotBindingRole, type BotCapabilityBinding, type BotHarnessStatus,
   type BotSummary, type BotTeamTask, type BotTrigger, type BotTriggerRun,
-  type CreateBotTriggerRequest, type RunBotTriggerResponse,
+  type CreateBotTriggerRequest, type LocalHarnessBinding,
+  type RunBotTriggerResponse,
 } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import { formatMessageTime, isImeComposing, PLUGIN_COPY } from '../../hooks/botsWorkbenchHelpers';
@@ -12,6 +13,7 @@ import type {
   CreateTeamTaskPayload, InspectorMode, OpenInspectorTab,
 } from '../../hooks/useBotsWorkbench';
 import { BaseSwitch, Select, type SelectOption } from '../../primitives';
+import { BotHarnessBindingCard } from './BotHarnessBindingSection';
 import { BotTriggersPanel } from './BotTriggersPanel';
 
 export interface BotInspectorDrawerProps {
@@ -19,6 +21,7 @@ export interface BotInspectorDrawerProps {
   readonly bots: readonly BotSummary[];
   readonly inspectedBot: BotSummary | null;
   readonly bindings: readonly BotCapabilityBinding[];
+  readonly harnessStatus: BotHarnessStatus | null;
   readonly teamTasks: readonly BotTeamTask[];
   readonly triggers: readonly BotTrigger[];
   readonly runsByTriggerId: Readonly<Record<string, readonly BotTriggerRun[]>>;
@@ -35,6 +38,10 @@ export interface BotInspectorDrawerProps {
     botId: string,
     patch: { readonly enabled?: boolean; readonly model_hint?: string },
   ) => Promise<void>;
+  readonly onUpdateHarnessBinding: (
+    botId: string,
+    binding: LocalHarnessBinding | null,
+  ) => Promise<boolean>;
   readonly onUpsertBinding: (
     botId: string,
     pluginId: string,
@@ -73,10 +80,10 @@ function taskStatusLabel(status: string): string {
 
 export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
   const {
-    mode, bots, inspectedBot, bindings, teamTasks, triggers, runsByTriggerId,
+    mode, bots, inspectedBot, bindings, harnessStatus, teamTasks, triggers, runsByTriggerId,
     loadingRunsId, runningTriggerId, triggerError, onClearTriggerError,
     engineOptions, saving, onClose, onSwitchMode,
-    onSelectInspectedBot, onUpdateBot, onUpsertBinding, onCreateTeamTask,
+    onSelectInspectedBot, onUpdateBot, onUpdateHarnessBinding, onUpsertBinding, onCreateTeamTask,
     onCreateTrigger, onToggleTrigger, onDeleteTrigger, onRunTrigger, onLoadRuns,
   } = props;
 
@@ -198,6 +205,13 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
                     />
                   </div>
                 </section>
+
+                <BotHarnessBindingCard
+                  inspectedBot={inspectedBot}
+                  harnessStatus={harnessStatus}
+                  saving={saving}
+                  onUpdateHarnessBinding={onUpdateHarnessBinding}
+                />
 
                 <section className="bots-inspector-section" aria-label="能力权限矩阵">
                   <div className="bots-inspector-section-title">能力权限矩阵</div>

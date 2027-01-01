@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+pub use crate::tools::node_dispatch::TOOL_NODE_RUN_TASK;
+
 /// Maximum Markdown characters returned from `kb_read_document` to keep LLM context bounded.
 pub const MAX_KB_READ_CHARS: usize = 8_000;
 const DEFAULT_KB_SEARCH_LIMIT: i64 = 10;
@@ -255,6 +257,12 @@ pub fn build_bot_tool_descriptors(allowed_plugins: &[BotPluginBindingDto]) -> Ve
     tools
 }
 
+use crate::bot_tools_node::exec_node_run_task_hitl;
+pub use crate::bot_tools_node::{
+    apply_local_harness_defaults, build_bot_tool_descriptors_for_bot,
+    build_node_run_task_descriptor_for_bot,
+};
+
 /// Generates a Chinese sentence-level progress summary emitted before a tool starts running.
 #[must_use]
 pub fn running_summary_for_tool(tool_name: &str, args: &Value) -> String {
@@ -281,6 +289,25 @@ pub fn running_summary_for_tool(tool_name: &str, args: &Value) -> String {
         TOOL_TABLES_QUERY_ROWS => "正在查询多维表记录".to_string(),
         TOOL_TABLES_CREATE_ROW => "正在准备向多维表新增记录".to_string(),
         TOOL_PROJECTS_LIST_TASKS => "正在获取当前空间项目任务列表".to_string(),
+        TOOL_NODE_RUN_TASK => {
+            let node = args
+                .get("node_slug")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("已绑定节点");
+            let harness = args
+                .get("harness")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("local");
+            format!(
+                "正在准备向本地算力节点「{}」下发 {} 任务",
+                truncate_chars(node, 32),
+                truncate_chars(harness, 16)
+            )
+        }
         other => format!("正在调用工具「{other}」"),
     }
 }
@@ -325,6 +352,9 @@ pub async fn execute_bot_tool(
         }
         TOOL_PROJECTS_LIST_TASKS => {
             exec_projects_list_tasks(services, principal, space_id, allowed_plugins, args).await
+        }
+        TOOL_NODE_RUN_TASK => {
+            exec_node_run_task_hitl(core, principal, space_id, thread_id, bot, args).await
         }
         other => Err(AppError::BadRequest(format!(
             "unsupported or unauthorized bot tool '{other}'"
@@ -807,7 +837,7 @@ pub fn truncate_markdown(content: &str, max_chars: usize) -> (String, bool) {
     (format!("{prefix}\n\n...(正文过长已截断)"), true)
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
     }
@@ -819,6 +849,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 mod tests {
     use chrono::Utc;
     use fdbase_proto::OrgId;
+    use fdbase_proto::dto::bots::LocalHarnessBinding;
 
     use super::*;
 
@@ -948,5 +979,49 @@ mod tests {
         assert!(trunc_long);
         assert!(long.starts_with("一二三四五"));
         assert!(long.contains("已截断"));
+    }
+
+    #[test]
+    fn local_harness_binding_exposes_node_run_task_with_write_approval_and_defaults() {
+        use fdbase_proto::dto::bots::LocalHarnessKind;
+
+        let binding = LocalHarnessBinding {
+            harness: LocalHarnessKind::Claude,
+            compute_node_id: Some("mac-studio".to_string()),
+            workspace_dir: Some("repo/app".to_string()),
+            fallback_to_cloud: true,
+        };
+
+        // Without binding -> node_run_task not advertised
+        let without = build_bot_tool_descriptors_for_bot(&[], None);
+        assert!(without.is_empty());
+
+        // With binding -> node_run_task advertised strictly as WriteRequiresApproval
+        let with = build_bot_tool_descriptors_for_bot(&[], Some(&binding));
+        assert_eq!(with.len(), 1);
+        assert_eq!(with[0].name, TOOL_NODE_RUN_TASK);
+        assert_eq!(with[0].risk_level, ToolRiskLevel::WriteRequiresApproval);
+
+        // Defaults inject missing node_slug, harness, and working_dir without overriding explicit args
+        let enriched = apply_local_harness_defaults(
+            &json!({ "task_prompt": "run cargo test" }),
+            Some(&binding),
+        );
+        assert_eq!(enriched["node_slug"], "mac-studio");
+        assert_eq!(enriched["harness"], "claude");
+        assert_eq!(enriched["working_dir"], "repo/app");
+
+        let overridden = apply_local_harness_defaults(
+            &json!({
+                "node_slug": "linux-box",
+                "harness": "codex",
+                "working_dir": "custom/dir",
+                "task_prompt": "build"
+            }),
+            Some(&binding),
+        );
+        assert_eq!(overridden["node_slug"], "linux-box");
+        assert_eq!(overridden["harness"], "codex");
+        assert_eq!(overridden["working_dir"], "custom/dir");
     }
 }

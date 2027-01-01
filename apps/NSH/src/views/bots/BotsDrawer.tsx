@@ -29,12 +29,14 @@ import type {
   UpdateBotRequest,
 } from "../../lib/types";
 import {
+  EngineIcon,
   MOTION,
   resolveMotionStyle,
   ToneBadge,
   ToneButton,
   ToneEmpty,
   ToneIcon,
+  type ToneIconName,
   ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
@@ -52,6 +54,7 @@ import type {
 import {
   accessLevelToCapabilities,
   BOT_CAPABILITY_MATRIX,
+  type BotHarnessStatus,
   type BotLocalProjectBinding,
   type BotSummaryWithHarness,
   type BotTeamTaskWithWorkCapsule,
@@ -61,14 +64,23 @@ import {
   CURATED_BOT_AVATARS,
   DEFAULT_BOT_AVATAR,
   formatHarnessEngineLabel,
+  formatLocalHarnessBadge,
+  formatLocalHarnessLabel,
   formatShortTime,
   formatWorktreeModeLabel,
   type HarnessEngineOption,
+  LOCAL_HARNESS_KINDS,
+  type LocalHarnessBinding,
+  localHarnessEngineIconId,
+  type LocalHarnessKind,
   type LocalProjectAccessMode,
   normalizeHarnessEngine,
+  normalizeLocalHarnessBinding,
   normalizeWorktreeMode,
   parseBotLocalProjects,
   type RbacAccessLevel,
+  resolveBotAvatarIcon,
+  serializeLocalHarnessBinding,
   summarizeWorkCapsule,
   taskPhaseLabel,
   taskPhaseTone,
@@ -97,7 +109,7 @@ const DRAWER_MODE_ITEMS: readonly ToneSegmentedItem<BotsDrawerTab>[] = [
   { value: "tasks", label: "协作派活", testID: "bots-drawer-tab-tasks" },
 ];
 
-const CURATED_AVATAR_EMOJIS: readonly string[] = CURATED_BOT_AVATARS.slice(0, 8);
+const CURATED_AVATAR_ICONS: readonly ToneIconName[] = CURATED_BOT_AVATARS.slice(0, 8);
 
 const EXTERNAL_HARNESS_ENGINES: readonly HarnessEngineOption[] = [
   "claude",
@@ -128,8 +140,10 @@ const TASK_FILTER_OPTIONS: readonly { id: TaskStatusFilter; label: string }[] = 
 
 export interface BotsDrawerProps {
   mode: BotsDrawerMode;
-  bots: BotSummary[];
-  selectedBot: BotSummary | null;
+  bots: BotSummaryWithHarness[];
+  selectedBot: BotSummaryWithHarness | null;
+  harnessStatus?: BotHarnessStatus | null;
+  harnessStatusLoading?: boolean;
   bindings: BotPluginBinding[];
   bindingsLoading: boolean;
   tasks: BotTeamTask[];
@@ -156,6 +170,11 @@ export interface BotsDrawerProps {
     botId: string,
     patch: UpdateBotRequest,
     bindings: BotPluginBindingInput[],
+    localHarnessBinding?: LocalHarnessBinding | null,
+  ) => Promise<void>;
+  onSaveLocalHarness?: (
+    botId: string,
+    localHarnessBinding: LocalHarnessBinding | null,
   ) => Promise<void>;
   onUpdateBotFull?: (botId: string, req: UpdateBotFullRequest) => Promise<void>;
   onRequestDeleteBot?: (bot: BotSummary) => void;
@@ -201,6 +220,8 @@ export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
         mode={props.mode!}
         bots={props.bots}
         selectedBot={props.selectedBot}
+        harnessStatus={props.harnessStatus ?? null}
+        harnessStatusLoading={Boolean(props.harnessStatusLoading)}
         bindings={props.bindings}
         bindingsLoading={props.bindingsLoading}
         tasks={props.tasks}
@@ -224,6 +245,7 @@ export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
         onChangeMode={props.onChangeMode}
         onSelectBot={props.onSelectBot}
         onSaveBotAndBindings={props.onSaveBotAndBindings}
+        onSaveLocalHarness={props.onSaveLocalHarness}
         onUpdateBotFull={props.onUpdateBotFull}
         onRequestDeleteBot={props.onRequestDeleteBot}
         onEvaluateAccess={props.onEvaluateAccess}
@@ -248,12 +270,19 @@ export function BotsDrawer(props: BotsDrawerProps): JSX.Element {
 
 interface BotsDrawerInnerProps extends Omit<BotsDrawerProps, "mode"> {
   mode: BotsDrawerTab;
+  harnessStatus: BotHarnessStatus | null;
+  harnessStatusLoading: boolean;
 }
 
 function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
-  const initialBot = props.selectedBot as BotSummaryWithHarness | null;
+  const initialBot = props.selectedBot;
+  const initialBinding = normalizeLocalHarnessBinding(
+    props.harnessStatus?.local_harness_binding ?? props.selectedBot?.local_harness_binding,
+  );
   // Tab 1: Identity, Prompt, Model, Engine, Local Harness, MemoryHub, PG17 MCP & RBAC drafts
-  const avatarDraft = signal<string>(props.selectedBot?.avatar_emoji ?? DEFAULT_BOT_AVATAR);
+  const avatarDraft = signal<string>(
+    resolveBotAvatarIcon(props.selectedBot?.avatar_emoji) ?? DEFAULT_BOT_AVATAR,
+  );
   const nameDraft = signal<string>(props.selectedBot?.name ?? "");
   const descDraft = signal<string>(props.selectedBot?.description ?? "");
   const promptDraft = signal<string>(props.selectedBot?.system_prompt ?? "");
@@ -276,6 +305,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const newProjectPath = signal("");
   const newProjectAccess = signal<LocalProjectAccessMode>("read_only");
   const projectError = signal<string | null>(null);
+  const localBindingEnabled = signal(Boolean(initialBinding));
+  const localHarnessKind = signal<LocalHarnessKind>(initialBinding?.harness ?? "zeroclaw");
+  const computeNodeId = signal(initialBinding?.compute_node_id ?? "");
+  const workspaceDir = signal(initialBinding?.workspace_dir ?? "");
+  const fallbackToCloud = signal(initialBinding?.fallback_to_cloud ?? true);
   const capRows = signal<CapabilityDraftRow[]>(buildCapabilityDraft(props.bindings));
   const memoryHubDraft = signal<MemoryHubDraftState>(extractMemoryHubBinding(props.bindings));
   const mcpRows = signal<BotMcpBindingDraftRow[]>(
@@ -312,9 +346,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
   const expandedTaskResultId = signal<string | null>(null);
 
   effect(() => {
-    const bot = props.selectedBot as BotSummaryWithHarness | null;
+    const bot = props.selectedBot;
+    const status = props.harnessStatus;
     if (bot) {
-      const nextAvatar = bot.avatar_emoji || DEFAULT_BOT_AVATAR;
+      const nextAvatar = resolveBotAvatarIcon(bot.avatar_emoji) ?? DEFAULT_BOT_AVATAR;
       const nextName = bot.name;
       const nextDesc = bot.description;
       const nextPrompt = bot.system_prompt;
@@ -326,6 +361,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
       const nextConcurrent = clampMaxConcurrentTasks(bot.max_concurrent_tasks);
       const nextProjects = parseBotLocalProjects(bot.local_projects_json);
       const botId = bot.id;
+      const nextBinding = normalizeLocalHarnessBinding(
+        status?.bot_id === bot.id
+          ? status.local_harness_binding
+          : bot.local_harness_binding,
+      );
       queueMicrotask(() => {
         avatarDraft.set(nextAvatar);
         nameDraft.set(nextName);
@@ -339,6 +379,11 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
         maxConcurrentDraft.set(nextConcurrent);
         projectsDraft.set(nextProjects);
         projectError.set(null);
+        localBindingEnabled.set(Boolean(nextBinding));
+        localHarnessKind.set(nextBinding?.harness ?? "zeroclaw");
+        computeNodeId.set(nextBinding?.compute_node_id ?? "");
+        workspaceDir.set(nextBinding?.workspace_dir ?? "");
+        fallbackToCloud.set(nextBinding?.fallback_to_cloud ?? true);
         evalResult.set(null);
         if (!taskTargetBotId()) {
           taskTargetBotId.set(botId);
@@ -507,6 +552,13 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
         memoryHubDraft(),
         mcpRows(),
       );
+      const localBinding = serializeLocalHarnessBinding({
+        enabled: localBindingEnabled(),
+        harness: localHarnessKind(),
+        computeNodeId: computeNodeId(),
+        workspaceDir: workspaceDir(),
+        fallbackToCloud: fallbackToCloud(),
+      });
       const fullPatch: UpdateBotFullRequest & UpdateBotRequestWithHarness = {
         name: nameDraft().trim() || bot.name,
         description: descDraft().trim(),
@@ -523,10 +575,26 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
       if (props.onUpdateBotFull) {
         await props.onUpdateBotFull(bot.id, fullPatch);
         if (canManage() && bindingsDirty()) {
-          await props.onSaveBotAndBindings(bot.id, fullPatch, mergedBindings);
+          await props.onSaveBotAndBindings(
+            bot.id,
+            fullPatch,
+            mergedBindings,
+            localBinding,
+          );
+        }
+        if (props.onSaveLocalHarness) {
+          await props.onSaveLocalHarness(bot.id, localBinding);
         }
       } else {
-        await props.onSaveBotAndBindings(bot.id, fullPatch, mergedBindings);
+        await props.onSaveBotAndBindings(
+          bot.id,
+          fullPatch,
+          mergedBindings,
+          localBinding,
+        );
+        if (props.onSaveLocalHarness) {
+          await props.onSaveLocalHarness(bot.id, localBinding);
+        }
       }
       bindingsDirty.set(false);
     } finally {
@@ -698,23 +766,32 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                 <View testID="bots-section-identity" class="gap-3">
                   <Text class="text-xs font-medium text-ink-secondary">身份档案与模型</Text>
 
-                  {/* Curated Avatar Emoji Picker */}
+                  {/* Curated Monochrome Icon Avatar Picker */}
                   <View class="flex-row items-center flex-wrap gap-1.5">
-                    <Each of={CURATED_AVATAR_EMOJIS} key={(em) => em}>
-                      {(emoji) => (
-                        <Button
-                          testID={`bots-avatar-pick-${emoji()}`}
-                          style={resolveMotionStyle(MOTION.press)}
-                          onPress={() => avatarDraft.set(emoji())}
-                          class={`h-8 w-8 rounded-md items-center justify-center ${
-                            avatarDraft() === emoji()
-                              ? "bg-tint-strong border border-outline"
-                              : "bg-tint-field hover:bg-tint-strong"
-                          }`}
-                        >
-                          <Text class="text-base">{emoji()}</Text>
-                        </Button>
-                      )}
+                    <Each of={CURATED_AVATAR_ICONS} key={(ic) => ic}>
+                      {(iconName) => {
+                        const selected = () => avatarDraft() === iconName();
+                        return (
+                          <Button
+                            selected={selected()}
+                            testID={`bots-avatar-pick-${iconName()}`}
+                            accessibilityLabel={`选择头像图标 ${iconName()}`}
+                            style={resolveMotionStyle(MOTION.press)}
+                            onPress={() => avatarDraft.set(iconName())}
+                            class={`h-8 w-8 rounded-md items-center justify-center ${
+                              selected()
+                                ? "bg-tint-strong border border-outline"
+                                : "bg-tint-field hover:bg-tint-strong"
+                            }`}
+                          >
+                            <ToneIcon
+                              name={iconName()}
+                              size={15}
+                              class={selected() ? "tint-foreground" : "tint-ink-secondary"}
+                            />
+                          </Button>
+                        );
+                      }}
                     </Each>
                   </View>
 
@@ -1057,6 +1134,144 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         </View>
                       </If>
                     </View>
+                  </View>
+
+                  {/* Local Compute-Node Harness Routing Binding Section */}
+                  <View
+                    testID="bots-drawer-local-harness-section"
+                    class="gap-3 rounded-[12px] border border-border bg-tint-group p-3 mt-1"
+                  >
+                    <View class="flex-row items-center justify-between gap-2">
+                      <Text class="text-xs font-medium text-foreground">本机算力执行器绑定</Text>
+                      <If
+                        when={Boolean(
+                          formatLocalHarnessBadge(
+                            props.selectedBot?.local_harness_binding,
+                            props.harnessStatus,
+                          ),
+                        )}
+                        else={
+                          <If when={props.harnessStatusLoading}>
+                            <Text class="text-xs text-ink-tertiary">检测节点中…</Text>
+                          </If>
+                        }
+                      >
+                        {(() => {
+                          const badge = formatLocalHarnessBadge(
+                            props.selectedBot?.local_harness_binding,
+                            props.harnessStatus,
+                          );
+                          return badge ? (
+                            <ToneBadge label={badge.shortLabel} tone={badge.tone} />
+                          ) : null;
+                        })()}
+                      </If>
+                    </View>
+
+                    <View class="flex-row items-center gap-1.5">
+                      <ToneButton
+                        size="sm"
+                        variant="secondary"
+                        selected={!localBindingEnabled()}
+                        label="云端默认"
+                        testID="bots-drawer-routing-cloud"
+                        onPress={() => localBindingEnabled.set(false)}
+                      />
+                      <ToneButton
+                        size="sm"
+                        variant="secondary"
+                        selected={localBindingEnabled()}
+                        label="指定本机 Harness"
+                        testID="bots-drawer-routing-local"
+                        onPress={() => localBindingEnabled.set(true)}
+                      />
+                    </View>
+
+                    <If when={localBindingEnabled()}>
+                      <View testID="bots-drawer-local-harness-fields" class="gap-2.5">
+                        <View class="gap-1.5">
+                          <Text class="text-xs font-medium text-ink-secondary">
+                            本机执行器（内置 ZeroClaw 置顶）
+                          </Text>
+                          <View class="flex-row flex-wrap items-center gap-1.5">
+                            <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
+                              {(kind) => {
+                                const active = () => localHarnessKind() === kind();
+                                return (
+                                  <Button
+                                    selected={active()}
+                                    testID={`bots-drawer-local-harness-${kind()}`}
+                                    style={resolveMotionStyle(MOTION.press)}
+                                    onPress={() => localHarnessKind.set(kind())}
+                                    class={`flex-row items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 active:scale-[0.98] ${
+                                      active()
+                                        ? "bg-tint-strong border-outline"
+                                        : "bg-background border-border hover:bg-tint-field"
+                                    }`}
+                                  >
+                                    <EngineIcon
+                                      engineId={localHarnessEngineIconId(kind())}
+                                      size={13}
+                                    />
+                                    <Text
+                                      class={`text-xs ${
+                                        active()
+                                          ? "font-medium text-foreground"
+                                          : "text-ink-secondary"
+                                      }`}
+                                    >
+                                      {formatLocalHarnessLabel(kind())}
+                                    </Text>
+                                  </Button>
+                                );
+                              }}
+                            </Each>
+                          </View>
+                        </View>
+
+                        <ToneInput
+                          label="目标计算节点 ID"
+                          value={computeNodeId()}
+                          placeholder="例如：desktop-mac-studio（留空则执行时指定）"
+                          testID="bots-drawer-local-node-input"
+                          onChange={(v) => computeNodeId.set(v)}
+                        />
+
+                        <ToneInput
+                          label="工作区目录"
+                          value={workspaceDir()}
+                          placeholder="例如：services/api（须位于节点已授权根目录内）"
+                          testID="bots-drawer-local-workdir-input"
+                          onChange={(v) => workspaceDir.set(v)}
+                        />
+
+                        <View class="flex-row items-center justify-between gap-2">
+                          <View class="gap-0.5 flex-1 pr-2">
+                            <Text class="text-xs font-medium text-foreground">
+                              节点离线时自动回退云端
+                            </Text>
+                            <Text class="text-xs text-ink-tertiary">
+                              关闭后，节点离线将暂停执行以避免静默降级
+                            </Text>
+                          </View>
+                          <ToneSwitch
+                            size="sm"
+                            checked={fallbackToCloud()}
+                            accessibilityLabel="节点离线时自动回退云端"
+                            testID="bots-drawer-local-fallback-switch"
+                            onChange={(next) => fallbackToCloud.set(next)}
+                          />
+                        </View>
+
+                        <If when={Boolean(props.harnessStatus?.status_message)}>
+                          <View class="rounded-[8px] bg-background border border-border px-2.5 py-1.5">
+                            <Text class="text-xs text-ink-secondary">
+                              {props.harnessStatus?.status_message ?? ""}
+                            </Text>
+                          </View>
+                        </If>
+                      </View>
+                    </If>
                   </View>
                 </View>
 
@@ -1577,7 +1792,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   props.pendingApprovalCount ?? 0,
                 ).headline}
               </Text>
-              <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+              <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                 {`运行 ${summarizeWorkCapsule(props.tasks as BotTeamTaskWithWorkCapsule[], props.pendingApprovalCount ?? 0).runningCount} · 排队 ${summarizeWorkCapsule(props.tasks as BotTeamTaskWithWorkCapsule[], props.pendingApprovalCount ?? 0).queuedCount}`}
               </Text>
             </View>

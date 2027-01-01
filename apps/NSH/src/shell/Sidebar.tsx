@@ -18,11 +18,14 @@ import {
   agentNotificationDot,
   botsNotificationDot,
   effectiveSidebarMode,
+  extensionSlotContributions,
+  handleExtensionSlotAction,
   navigate,
+  pendingApprovalsCount,
   settingsNotificationDot,
 } from "../lib/store";
 import type { NotificationDot, WorkbenchRoute } from "../lib/types";
-import { MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
+import { ExtensionSlotHost, MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
 import { UserAccountPopover } from "./UserAccountPopover";
 
 interface NavItemSpec {
@@ -37,6 +40,8 @@ const PRIMARY_ITEMS: NavItemSpec[] = [
   { route: "workspace", labelKey: "nav.workspace", icon: "book-open" },
   { route: "memory", labelKey: "nav.memory", icon: "brain" },
   { route: "bots", labelKey: "nav.bots", icon: "users" },
+  { route: "meetings", labelKey: "nav.meetings", icon: "mic" },
+  { route: "approvals", labelKey: "nav.approvals", icon: "shield" },
   { route: "plugins", labelKey: "nav.plugins", icon: "blocks" },
 ];
 
@@ -55,6 +60,7 @@ function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): bo
 function resolveRouteDot(route: WorkbenchRoute): NotificationDot {
   if (route === "agent") return agentNotificationDot();
   if (route === "bots") return botsNotificationDot();
+  if (route === "approvals") return pendingApprovalsCount() > 0 ? "needs-you" : "none";
   if (route === "settings") return settingsNotificationDot();
   return "none";
 }
@@ -157,6 +163,14 @@ export function Sidebar(): JSX.Element {
             );
           }}
         </Each>
+        <If when={isExpanded()}>
+          <ExtensionSlotHost
+            slot="sidebar_panel"
+            contributions={extensionSlotContributions()}
+            onAction={handleExtensionSlotAction}
+            class="pt-2"
+          />
+        </If>
       </View>
 
       {/* Bottom Rail: Settings + User avatar Popover */}

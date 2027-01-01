@@ -1,18 +1,15 @@
 import { useState, type KeyboardEvent } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { DEFAULT_HARNESS_ENGINE, type BotSummary } from '../../api/bots';
+import {
+  DEFAULT_HARNESS_ENGINE, type BotSummary, type LocalHarnessBinding, type LocalHarnessKind,
+} from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
-  BOT_ROLE_PRESETS,
-  deriveBotHandle,
-  isImeComposing,
-  type BotRolePreset,
+  BOT_ROLE_PRESETS, deriveBotHandle, isImeComposing, type BotRolePreset,
 } from '../../hooks/botsWorkbenchHelpers';
-import type {
-  CreateBotPayload,
-  CreateRoomPayload,
-} from '../../hooks/useBotsWorkbench';
-import { ModalDialog, Select, type SelectOption } from '../../primitives';
+import type { CreateBotPayload, CreateRoomPayload } from '../../hooks/useBotsWorkbench';
+import { BaseSwitch, ModalDialog, Select, type SelectOption } from '../../primitives';
+import { BotHarnessBindingFields } from './BotHarnessBindingSection';
 
 export interface CreateBotDialogProps {
   readonly open: boolean;
@@ -23,11 +20,7 @@ export interface CreateBotDialogProps {
 }
 
 export function CreateBotDialog({
-  open,
-  saving,
-  engineOptions,
-  onOpenChange,
-  onSubmit,
+  open, saving, engineOptions, onOpenChange, onSubmit,
 }: CreateBotDialogProps) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -35,9 +28,12 @@ export function CreateBotDialog({
   const [modelHint, setModelHint] = useState<string>(DEFAULT_HARNESS_ENGINE);
   const [systemPrompt, setSystemPrompt] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
-  const [advancedMode, setAdvancedMode] = useState<'collapsed' | 'expanded'>(
-    'collapsed',
-  );
+  const [advancedMode, setAdvancedMode] = useState<'collapsed' | 'expanded'>('collapsed');
+  const [bindLocalHarness, setBindLocalHarness] = useState(false);
+  const [localHarness, setLocalHarness] = useState<LocalHarnessKind>('zeroclaw');
+  const [computeNodeId, setComputeNodeId] = useState('');
+  const [workspaceDir, setWorkspaceDir] = useState('');
+  const [fallbackToCloud, setFallbackToCloud] = useState(true);
 
   const previewSeed = handle.trim() || name.trim() || 'new-colleague';
   const previewHandle = name.trim()
@@ -52,6 +48,11 @@ export function CreateBotDialog({
     setSystemPrompt('');
     setSelectedPresetId(null);
     setAdvancedMode('collapsed');
+    setBindLocalHarness(false);
+    setLocalHarness('zeroclaw');
+    setComputeNodeId('');
+    setWorkspaceDir('');
+    setFallbackToCloud(true);
   };
 
   const applyPreset = (preset: BotRolePreset) => {
@@ -65,12 +66,21 @@ export function CreateBotDialog({
 
   const handleSubmit = async () => {
     if (!name.trim() || saving) return;
+    const localHarnessBinding: LocalHarnessBinding | null = bindLocalHarness
+      ? {
+          harness: localHarness,
+          compute_node_id: computeNodeId.trim() || null,
+          workspace_dir: workspaceDir.trim() || null,
+          fallback_to_cloud: fallbackToCloud,
+        }
+      : null;
     const ok = await onSubmit({
       displayName: name.trim(),
       description: description.trim() || undefined,
       handle: handle.trim() || undefined,
       modelHint: modelHint.trim() || undefined,
       systemPrompt: systemPrompt.trim() || undefined,
+      localHarnessBinding,
     });
     if (ok) {
       resetForm();
@@ -213,6 +223,38 @@ export function CreateBotDialog({
                 disabled={saving}
               />
             </div>
+
+            <div className="bots-harness-switch-row">
+              <div className="bots-harness-switch-meta">
+                <span className="bots-inspector-label">绑定本机算力</span>
+                <span className="bots-harness-hint">
+                  将执行路由到已配对的本机桌面算力节点
+                </span>
+              </div>
+              <BaseSwitch
+                checked={bindLocalHarness}
+                onCheckedChange={(checked) => {
+                  if (!saving) setBindLocalHarness(checked);
+                }}
+                ariaLabel="启用本机算力绑定"
+              />
+            </div>
+
+            {bindLocalHarness ? (
+              <BotHarnessBindingFields
+                harness={localHarness}
+                computeNodeId={computeNodeId}
+                workspaceDir={workspaceDir}
+                fallbackToCloud={fallbackToCloud}
+                saving={saving}
+                fieldClassName="bots-field-group"
+                onHarnessChange={setLocalHarness}
+                onComputeNodeIdChange={setComputeNodeId}
+                onWorkspaceDirChange={setWorkspaceDir}
+                onFallbackToCloudChange={setFallbackToCloud}
+                onEnterKey={() => void handleSubmit()}
+              />
+            ) : null}
           </div>
         ) : null}
       </div>

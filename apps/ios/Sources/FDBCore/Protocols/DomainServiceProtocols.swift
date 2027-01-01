@@ -606,6 +606,104 @@ public extension PluginsToneIRClientProtocol {
     }
 }
 
+/// Named Bots, group-chat channels, and autonomous duty triggers (`/api/v1/spaces/{space_id}/bots*`).
+public protocol BotsClientProtocol: Sendable {
+    func listBots(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotSummary]
+    func listBotThreads(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotThreadSummary]
+    func createBotThread(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        request: CreateBotThreadRequest
+    ) async throws -> BotThreadSummary
+    func listBotThreadMessages(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        threadID: String,
+        sinceRev: Int64?
+    ) async throws -> [BotThreadMessage]
+    func postBotThreadMessage(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        threadID: String,
+        request: PostBotThreadMessageRequest
+    ) async throws -> PostBotThreadMessageResponse
+    func listSpaceBotTriggers(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotTriggerSummary]
+    func runBotTrigger(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        triggerID: String,
+        request: RunBotTriggerRequest
+    ) async throws -> RunBotTriggerResponse
+}
+
+public extension BotsClientProtocol {
+    func listBots(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotSummary] {
+        _ = (endpoint, spaceID)
+        return []
+    }
+
+    func listBotThreads(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotThreadSummary] {
+        _ = (endpoint, spaceID)
+        return []
+    }
+
+    func createBotThread(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        request: CreateBotThreadRequest
+    ) async throws -> BotThreadSummary {
+        _ = (endpoint, spaceID, request)
+        throw FDBAppError.unexpected(typeName: "UnimplementedBotsAPI", detail: "createBotThread")
+    }
+
+    func listBotThreadMessages(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        threadID: String,
+        sinceRev: Int64?
+    ) async throws -> [BotThreadMessage] {
+        _ = (endpoint, spaceID, threadID, sinceRev)
+        return []
+    }
+
+    func postBotThreadMessage(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        threadID: String,
+        request: PostBotThreadMessageRequest
+    ) async throws -> PostBotThreadMessageResponse {
+        _ = (endpoint, spaceID, threadID, request)
+        throw FDBAppError.unexpected(typeName: "UnimplementedBotsAPI", detail: "postBotThreadMessage")
+    }
+
+    func listSpaceBotTriggers(endpoint: ServerEndpoint, spaceID: String) async throws -> [BotTriggerSummary] {
+        _ = (endpoint, spaceID)
+        return []
+    }
+
+    func runBotTrigger(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        triggerID: String,
+        request: RunBotTriggerRequest
+    ) async throws -> RunBotTriggerResponse {
+        _ = (endpoint, spaceID, triggerID, request)
+        throw FDBAppError.unexpected(typeName: "UnimplementedBotsAPI", detail: "runBotTrigger")
+    }
+}
+
+/// AI Gateway model capability catalog (`GET /api/v1/gateway/models`).
+public protocol GatewayModelsClientProtocol: Sendable {
+    func listGatewayModels(endpoint: ServerEndpoint) async throws -> [GatewayModelEntry]
+}
+
+public extension GatewayModelsClientProtocol {
+    func listGatewayModels(endpoint: ServerEndpoint) async throws -> [GatewayModelEntry] {
+        _ = endpoint
+        return []
+    }
+}
+
 /// Space-scoped MemoryHub lightweight verification, keyword recall, and bidirectional tombstone forget contract
 /// (`/api/v1/spaces/{space_id}/memory*`). Strictly stateless / volatile-only on iOS (zero local persistence).
 public protocol MemoryAPI: Sendable {

@@ -39,15 +39,21 @@ import {
   filterBotsForMention,
   findDirectThreadForBot,
   formatHarnessEngineLabel,
+  formatLocalHarnessBadge,
+  formatLocalHarnessLabel,
   formatTriggerDateTime,
   HARNESS_ENGINES,
   hasActiveDutyTrigger,
   insertAtMention,
+  LOCAL_HARNESS_KINDS,
+  localHarnessEngineIconId,
   normalizeHarnessEngine,
+  normalizeLocalHarnessBinding,
   reduceBotAttentionDots,
   reduceBotReplyDelta,
   reduceBotThinkingDelta,
   reduceBotToolStep,
+  serializeLocalHarnessBinding,
   summarizeTriggerSopGraph,
   taskStatusLabel,
   toBindingInputs,
@@ -55,9 +61,11 @@ import {
   validateCronExpr,
 } from "./bots/botsData";
 import {
+  countDiffPatchStats,
   extractApprovalIdsFromContent,
   formatQuotedMessage,
   linkifyFileLineRefs,
+  parseDiffPatchBlock,
   parseFileLineLink,
   parseMessageSegments,
   parseToolTraceBlock,
@@ -243,7 +251,7 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
         system_prompt: "你是知识研究员",
         harness_engine: "zeroclaw",
         model: null,
-        avatar_emoji: "📚",
+        avatar_emoji: "book-open",
         enabled: true,
         created_by: "user-1",
         created_at: "2026-04-02T10:30:00.000Z",
@@ -312,6 +320,43 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
         updated_at: "2026-04-02T10:40:00.000Z",
       },
     ]),
+    "GET */api/v1/spaces/default/bots/bot-dev/harness": jsonResp({
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      harness_engine: "claude",
+      local_harness_binding: {
+        harness: "zeroclaw",
+        compute_node_id: "desktop-mac-studio",
+        workspace_dir: "services/api",
+        fallback_to_cloud: true,
+      },
+      node_online: true,
+      routing_mode: "local_ready",
+      status_message: "节点 desktop-mac-studio 在线，将优先通过本机 ZeroClaw 执行代码任务",
+    }),
+    "PUT */api/v1/spaces/default/bots/bot-dev/harness": jsonResp({
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      harness_engine: "codex",
+      local_harness_binding: {
+        harness: "claude",
+        compute_node_id: "desktop-mac-studio",
+        workspace_dir: "apps/NSH",
+        fallback_to_cloud: false,
+      },
+      node_online: true,
+      routing_mode: "local_ready",
+      status_message: "节点 desktop-mac-studio 在线，已切换至本机 Claude 执行",
+    }),
+    "GET */api/v1/spaces/default/bots/bot-data/harness": jsonResp({
+      bot_id: "bot-data",
+      bot_slug: "table-assistant",
+      harness_engine: "codex",
+      local_harness_binding: null,
+      node_online: false,
+      routing_mode: "cloud_only",
+      status_message: "当前使用云端默认执行",
+    }),
     "PUT */api/v1/spaces/default/bots/bot-researcher/bindings": jsonResp([
       {
         id: "bind-res-1",
@@ -1239,6 +1284,96 @@ describe("botsData pure helpers", () => {
     expect(cache.get("t1")).toBeUndefined();
     expect(cache.get("t3")?.index).toBe(3);
   });
+
+  test("handles LocalHarnessBinding normalization, serialization, badges, and DiffPatch parsing", () => {
+    expect(LOCAL_HARNESS_KINDS).toEqual(["zeroclaw", "claude", "codex", "pi", "acp"]);
+    expect(localHarnessEngineIconId("zeroclaw")).toBe("fdbase");
+    expect(localHarnessEngineIconId("claude")).toBe("claude");
+    expect(formatLocalHarnessLabel("zeroclaw")).toBe("内置 ZeroClaw");
+
+    const normalized = normalizeLocalHarnessBinding({
+      harness: "claude",
+      compute_node_id: " desktop-mac ",
+      workspace_dir: " apps/NSH ",
+      fallback_to_cloud: false,
+    });
+    expect(normalized).toEqual({
+      harness: "claude",
+      compute_node_id: "desktop-mac",
+      workspace_dir: "apps/NSH",
+      fallback_to_cloud: false,
+    });
+
+    expect(
+      serializeLocalHarnessBinding({
+        enabled: false,
+        harness: "zeroclaw",
+        computeNodeId: "node-1",
+        workspaceDir: "",
+        fallbackToCloud: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      serializeLocalHarnessBinding({
+        enabled: true,
+        harness: "zeroclaw",
+        computeNodeId: " desktop-mac ",
+        workspaceDir: " services/api ",
+        fallbackToCloud: true,
+      }),
+    ).toEqual({
+      harness: "zeroclaw",
+      compute_node_id: "desktop-mac",
+      workspace_dir: "services/api",
+      fallback_to_cloud: true,
+    });
+
+    const readyBadge = formatLocalHarnessBadge(normalized, {
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      harness_engine: "claude",
+      local_harness_binding: normalized,
+      node_online: true,
+      routing_mode: "local_ready",
+      status_message: "在线",
+    });
+    expect(readyBadge?.tone).toBe("success");
+    expect(readyBadge?.label).toBe("本机就绪 · Claude · desktop-mac");
+
+    const offlineBadge = formatLocalHarnessBadge(normalized, {
+      bot_id: "bot-dev",
+      bot_slug: "dev-buddy",
+      harness_engine: "claude",
+      local_harness_binding: normalized,
+      node_online: false,
+      routing_mode: "local_unavailable",
+      status_message: "离线",
+    });
+    expect(offlineBadge?.tone).toBe("danger");
+
+    const diffJson = JSON.stringify({
+      diff_patches: [
+        {
+          path: "apps/NSH/src/views/BotsView.tsx",
+          diff: "@@ -1,2 +1,3 @@\n-old line\n+new line 1\n+new line 2",
+        },
+      ],
+    });
+    const parsedDiff = parseDiffPatchBlock(diffJson);
+    expect(parsedDiff?.patches.length).toBe(1);
+    expect(parsedDiff?.patches[0].path).toBe("apps/NSH/src/views/BotsView.tsx");
+    expect(countDiffPatchStats(parsedDiff?.patches[0].diff ?? "")).toEqual({
+      added: 2,
+      deleted: 1,
+    });
+
+    const diffSegments = parseMessageSegments(
+      `本机执行完成：\n\`\`\`diff_patch\n${diffJson}\n\`\`\``,
+    );
+    expect(diffSegments.length).toBe(2);
+    expect(diffSegments[1].kind).toBe("diff_patch");
+  });
 });
 
 describe("BotsView (headless UI integration against core.bots OpenAPI contracts)", () => {
@@ -1564,6 +1699,93 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.press("id:harness-emit-thinking-done");
     await app.waitUntil(() => !app.shows("id:bots-stream-bot-dev-reasoning-content"));
     expect(app.texts().join(" ")).toContain("已思考 3.4s");
+  });
+
+  test("binds local compute-node harness in create dialog & drawer, shows header/roster badges, L1 HITL gate & collapsible DiffPatch", async () => {
+    const baseNet = buildBotsNetwork();
+    const customNet: Record<string, StubResponse> = {
+      ...baseNet,
+      "GET */api/v1/approvals?space_id=default": jsonResp([
+        {
+          id: "apr-node-1",
+          conversation_id: "th-release",
+          title: "本机节点执行 node_run_task",
+          action_kind: "node_run_task",
+          summary: "在 desktop-mac-studio 上通过 ZeroClaw 运行测试并生成补丁",
+          risk_level: "high",
+          status: "pending",
+          created_at: "2026-04-02T09:52:00.000Z",
+        },
+      ]),
+      "GET */api/v1/spaces/default/bots/threads/th-release/messages*": jsonResp([
+        {
+          id: "msg-diff-1",
+          org_id: "org-1",
+          thread_id: "th-release",
+          sender_type: "bot",
+          sender_user_id: null,
+          sender_bot_id: "bot-dev",
+          content:
+            "已完成本机算力节点代码修改：\n```diff_patch\n" +
+            JSON.stringify({
+              diff_patches: [
+                {
+                  path: "apps/NSH/src/views/BotsView.tsx",
+                  diff: "@@ -10,2 +10,3 @@\n-const x = 1;\n+const x = 2;\n+const y = 3;",
+                },
+              ],
+            }) +
+            "\n```",
+          mentioned_bot_slugs: [],
+          is_summary: false,
+          rev: 1,
+          created_at: "2026-04-02T09:55:00.000Z",
+        },
+      ]),
+    };
+
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: customNet,
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-header-harness-badge");
+    await app.waitFor("id:bots-header-hitl-hint");
+    await app.waitFor("id:bots-roster-harness-bot-dev");
+    expect(app.texts().join(" ")).toContain("本机就绪 · 内置 ZeroClaw · desktop-mac-studio");
+    expect(app.texts()).toContain("L1 HITL");
+
+    // L1 HITL approval card displays local gate badge for node_run_task
+    await app.waitFor("id:inline-approval-hitl-gate-apr-node-1");
+    expect(app.texts()).toContain("L1 HITL 本机门禁");
+
+    // Collapsible DiffPatch viewer is collapsed by default and expands on click
+    await app.waitFor("id:bots-msg-msg-diff-1-diff-1-toggle");
+    expect(app.shows("id:bots-msg-msg-diff-1-diff-1-body")).toBe(false);
+    await app.press("id:bots-msg-msg-diff-1-diff-1-toggle");
+    await app.waitFor("id:bots-msg-msg-diff-1-diff-1-body");
+    expect(app.texts().join(" ")).toContain("apps/NSH/src/views/BotsView.tsx");
+    expect(app.texts().join(" ")).toContain("+const y = 3;");
+
+    // Create bot dialog supports local compute-node harness binding
+    await app.press("id:bots-new-bot-btn");
+    await app.waitFor("id:bots-create-local-harness-section");
+    await app.press("id:bots-create-routing-local");
+    await app.waitFor("id:bots-create-local-harness-fields");
+    await app.waitFor("id:bots-create-local-harness-zeroclaw");
+    await app.type("id:bots-create-local-node-input", "desktop-mac-studio");
+    await app.type("id:bots-create-local-workdir-input", "services/api");
+    await app.press("id:bots-create-bot-cancel");
+
+    // Settings drawer edits local harness binding and persists via PUT /harness
+    await app.press("id:bots-header-harness-badge");
+    await app.waitFor("id:bots-drawer-local-harness-section");
+    await app.waitFor("id:bots-drawer-local-harness-fields");
+    await app.press("id:bots-drawer-local-harness-claude");
+    await app.press("id:bots-settings-save-btn");
+    await app.waitFor("text:已保存 研发搭子 设定与权限");
   });
 
   // ── New E2E UI Regression Tests (7 Scenarios) ─────────────────────────

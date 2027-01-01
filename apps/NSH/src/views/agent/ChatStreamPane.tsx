@@ -7,9 +7,10 @@
  *   (with `••••` redaction + 64 KiB cap) + adjacent settled approval folding (`SettledApprovalGroupRow`),
  *   `AskUserQuestionCard`, `TurnFileSummaryCard`, `TimelineMarkerDivider`, `TurnNavigatorRail`,
  *   `StreamRecoveryBanner`, semantic `path:line` chips
- * - 100x Desktop Chat (`bac0238`): `ChatEmptyHero`, `CompactionDivider`, inline `MessageEditCard`,
- *   restrained `StreamStatusStrip`, `fdb://` workspace asset preview, Export Markdown,
- *   `/` Slash commands, grouped `@mention` (Bots + Workspace), attachments, per-thread draft sync
+ * - 100x Desktop Chat & ROADMAP §7: `ChatEmptyHero`, `CompactionDivider`, inline `MessageEditCard`,
+ *   restrained `StreamStatusStrip` (1s elapsed timer), `fdb://` workspace asset preview, Export Markdown,
+ *   `/` Slash commands, grouped `@mention` (Bots + Workspace), attachments picker + drag/drop/paste,
+ *   per-thread `draftKey` sync, and empty-input `↑` quick edit
  * - Memory Evolution M6 (`a291125`): `MemoryInlineBookkeepingPill`, `MemoryInlineAttribution`,
  *   `MemoryInlineDreamApprovalCard`, one-click Save-as-Memory (`MemoryInlineDistillModal`)
  * - Zero duplicate steer input (single unified `ZCodeComposer` handles Steer / Queue / Edit / Modes).
@@ -25,6 +26,7 @@ import {
   List,
   type ListRef,
   reduceMotion,
+  Scroll,
   signal,
   Text,
   View,
@@ -551,6 +553,42 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     findIndex.clear();
   });
 
+  const diffLineStatsByFile = computed<Map<string, { added: number; deleted: number }>>(() => {
+    const patch = props.store.diffPatch();
+    const map = new Map<string, { added: number; deleted: number }>();
+    if (!patch) return map;
+    let currentFile: string | null = null;
+    for (const line of patch.split("\n")) {
+      if (line.startsWith("diff --git ")) {
+        const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+        currentFile = match ? match[2].trim() : null;
+        if (currentFile && !map.has(currentFile)) {
+          map.set(currentFile, { added: 0, deleted: 0 });
+        }
+        continue;
+      }
+      if (!currentFile) continue;
+      if (line.startsWith("+++") || line.startsWith("---")) continue;
+      const stats = map.get(currentFile);
+      if (!stats) continue;
+      if (line.startsWith("+")) stats.added += 1;
+      else if (line.startsWith("-")) stats.deleted += 1;
+    }
+    return map;
+  });
+
+  const resolveChangedFilesForMessage = (msgId: string) => {
+    const ckpt = props.store.turnCheckpoints()[msgId];
+    if (!ckpt || ckpt.files.length === 0) return undefined;
+    const statsByFile = diffLineStatsByFile();
+    return ckpt.files.map((file) => {
+      if (file.added > 0 || file.deleted > 0) return file;
+      const parsed = statsByFile.get(file.path);
+      if (!parsed) return file;
+      return { path: file.path, added: parsed.added, deleted: parsed.deleted };
+    });
+  };
+
   // Track conversation switches: seed motion gate / seen IDs and restore scroll position
   effect(() => {
     const convId = props.store.activeConversationId();
@@ -780,6 +818,9 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const pendingServerApprovalsOnly = computed(() =>
     props.store.serverApprovals().filter((a) => a.status === "pending"),
   );
+  const totalPendingApprovals = computed(
+    () => pendingPermissionsOnly().length + pendingServerApprovalsOnly().length,
+  );
   const collapsedSettledApprovals = computed(() => {
     const items: SettledApprovalSummaryItem[] = [
       ...props.store
@@ -953,7 +994,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       {/* Single 52px Chat Header */}
       <View class="h-[52px] px-5 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <Text class="text-base font-semibold text-foreground truncate">
+          <Text testID="agent-chat-title" class="text-base font-semibold text-foreground truncate">
             {props.store.activeConversation()?.title ?? t("common.newConversation")}
           </Text>
           <If when={streamExit().visible}>
@@ -1075,7 +1116,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
 
       {/* Centered Reading Column: Empty Hero OR Inverted Streaming List + Turn Navigator Rail */}
       <View class="flex-1 min-h-0 flex-row">
-        <View class="flex-1 min-h-0 items-center relative">
+        <View class="flex-1 min-h-0 items-center relative overflow-hidden">
           <If
             when={props.store.invertedMessages().length > 0}
             else={
@@ -1161,7 +1202,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                         busy={props.store.streaming()}
                         repoRoot={props.store.repoRoot()}
                         checkpointId={ckpt()?.checkpointId}
-                        changedFiles={ckpt()?.files}
+                        changedFiles={resolveChangedFilesForMessage(item().id)}
                         searchMatches={msgMatches()}
                         currentSearchMatch={currentMatchInMsg()}
                         onQuote={(q) => quotedMessage.set(q)}
@@ -1213,7 +1254,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
 
           {/* Shared ScrollToBottomPill (ZC-02) */}
           <ScrollToBottomPill
-            visible={!scrollFollow().following}
+            visible={!scrollFollow().following && !findOpen()}
             streaming={props.store.streaming()}
             unreadCount={scrollFollow().unreadCount}
             onPress={() => {
@@ -1264,127 +1305,152 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       {/* Pending & Settled Inline HITL Approvals, Dream Batch Approvals & AskUserQuestion Cards */}
       <If
         when={
-          pendingPermissionsOnly().length > 0 ||
-          pendingServerApprovalsOnly().length > 0 ||
-          collapsedSettledApprovals().length > 0 ||
-          props.store.pendingQuestions().length > 0
+          totalPendingApprovals() > 0 ||
+          collapsedSettledApprovals().length > 0
         }
       >
         <View class="items-center px-5 pb-2 shrink-0">
-          <View class="w-full max-w-[780px] gap-2">
-            <Each
-              of={collapsedSettledApprovals()}
-              key={(e) => (e.kind === "group" ? e.id : e.item.id)}
+          <View class="w-full max-w-[780px] gap-1.5">
+            <If when={totalPendingApprovals() > 1}>
+              <View class="flex-row items-center justify-between px-1">
+                <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+                  {resolvedLocale() === "en"
+                    ? `${totalPendingApprovals()} pending approvals`
+                    : `${totalPendingApprovals()} 项待审批操作`}
+                </Text>
+              </View>
+            </If>
+            <Scroll
+              class={
+                totalPendingApprovals() > 1 || props.store.pendingQuestions().length > 0
+                  ? "max-h-[188px]"
+                  : ""
+              }
+              contentClass="gap-2"
             >
-              {(entry) => <SettledApprovalGroupRow entry={entry()} />}
-            </Each>
+              <Each
+                of={collapsedSettledApprovals()}
+                key={(e) => (e.kind === "group" ? e.id : e.item.id)}
+              >
+                {(entry) => <SettledApprovalGroupRow entry={entry()} />}
+              </Each>
 
-            <Each of={pendingPermissionsOnly()} key={(p) => p.requestId}>
-              {(perm) => {
-                const pres = () =>
-                  formatApprovalPresentation({
-                    title: perm().title,
-                    toolName: perm().toolName,
-                    payloadPreview: perm().payloadPreview,
-                  });
-                const redactedDetail = () =>
-                  formatApprovalPayloadWithRedaction(perm().payloadPreview)?.text ??
-                  pres().payloadPreview;
-                const cardStatus = (): "pending" | "approved" | "rejected" => {
-                  if (perm().status === "deny") return "rejected";
-                  if (perm().status === "approve_once" || perm().status === "allow_workspace") {
-                    return "approved";
-                  }
-                  return "pending";
-                };
-                const settledLabel = () => {
-                  if (perm().status === "approve_once") return t("agent.perm.approvedOnce");
-                  if (perm().status === "allow_workspace") return t("agent.perm.allowedWorkspace");
-                  if (perm().status === "deny") return t("agent.perm.denied");
-                  return undefined;
-                };
-                return (
-                  <HitlApprovalCard
-                    approvalId={perm().requestId}
-                    title={pres().title}
-                    detail={redactedDetail()}
-                    toolCode={pres().toolCode}
-                    riskLevel={perm().riskLevel}
-                    status={cardStatus()}
-                    submitting={perm().status === "submitting"}
-                    error={perm().error}
-                    settledLabel={settledLabel()}
-                    isLive={perm().isLive}
-                    onDecision={(decision, note) => {
-                      const mapped =
-                        decision === "approve"
-                          ? "approve_once"
-                          : decision === "allow_workspace"
-                            ? "allow_workspace"
-                            : "deny";
-                      void props.store.respondPermission(perm().requestId, mapped, note);
-                    }}
-                  />
-                );
-              }}
-            </Each>
-
-            <Each of={pendingServerApprovalsOnly()} key={(a) => a.id}>
-              {(approval) => {
-                const dreamBatch = () => extractDreamBatchFromApproval(approval());
-                const pres = () =>
-                  formatApprovalPresentation({
-                    title: approval().title,
-                    toolName: approval().tool_name,
-                    payloadPreview: approval().payload_preview,
-                  });
-                const redactedDetail = () =>
-                  formatApprovalPayloadWithRedaction(pres().payloadPreview)?.text ??
-                  pres().payloadPreview;
-                return (
-                  <If
-                    when={Boolean(dreamBatch())}
-                    else={
-                      <HitlApprovalCard
-                        approvalId={approval().id}
-                        testID={`server-approval-${approval().id}`}
-                        title={pres().title}
-                        detail={redactedDetail()}
-                        toolCode={pres().toolCode}
-                        riskLevel={approval().risk_level ?? "medium"}
-                        status={approval().status}
-                        showAllowWorkspace={false}
-                        enableShortcuts={false}
-                        isLive={true}
-                        onDecision={(decision) => {
-                          void props.store.decideServerApproval(
-                            approval(),
-                            decision === "reject" ? "rejected" : "approved",
-                          );
-                        }}
-                      />
+              <Each of={pendingPermissionsOnly()} key={(p) => p.requestId}>
+                {(perm) => {
+                  const pres = () =>
+                    formatApprovalPresentation({
+                      title: perm().title,
+                      toolName: perm().toolName,
+                      payloadPreview: perm().payloadPreview,
+                    });
+                  const redactedDetail = () =>
+                    formatApprovalPayloadWithRedaction(perm().payloadPreview)?.text ??
+                    pres().payloadPreview;
+                  const cardStatus = (): "pending" | "approved" | "rejected" => {
+                    if (perm().status === "deny") return "rejected";
+                    if (perm().status === "approve_once" || perm().status === "allow_workspace") {
+                      return "approved";
                     }
-                  >
-                    <MemoryInlineDreamApprovalCard
-                      batch={dreamBatch()!}
-                      onDecide={handleDreamBatchDecide}
+                    return "pending";
+                  };
+                  const settledLabel = () => {
+                    if (perm().status === "approve_once") return t("agent.perm.approvedOnce");
+                    if (perm().status === "allow_workspace") return t("agent.perm.allowedWorkspace");
+                    if (perm().status === "deny") return t("agent.perm.denied");
+                    return undefined;
+                  };
+                  return (
+                    <HitlApprovalCard
+                      approvalId={perm().requestId}
+                      title={pres().title}
+                      detail={redactedDetail()}
+                      toolCode={pres().toolCode}
+                      riskLevel={perm().riskLevel}
+                      status={cardStatus()}
+                      submitting={perm().status === "submitting"}
+                      error={perm().error}
+                      settledLabel={settledLabel()}
+                      isLive={perm().isLive}
+                      onDecision={(decision, note) => {
+                        const mapped =
+                          decision === "approve"
+                            ? "approve_once"
+                            : decision === "allow_workspace"
+                              ? "allow_workspace"
+                              : "deny";
+                        void props.store.respondPermission(perm().requestId, mapped, note);
+                      }}
                     />
-                  </If>
-                );
-              }}
-            </Each>
+                  );
+                }}
+              </Each>
 
-            <Each of={props.store.pendingQuestions()} key={(q) => q.requestId}>
-              {(req) => (
-                <AskUserQuestionCard
-                  request={req()}
-                  isLive={true}
-                  onSubmit={(reqId, answers) =>
-                    void props.store.submitQuestionAnswer(reqId, answers)
-                  }
-                />
-              )}
-            </Each>
+              <Each of={pendingServerApprovalsOnly()} key={(a) => a.id}>
+                {(approval) => {
+                  const dreamBatch = () => extractDreamBatchFromApproval(approval());
+                  const pres = () =>
+                    formatApprovalPresentation({
+                      title: approval().title,
+                      toolName: approval().tool_name,
+                      payloadPreview: approval().payload_preview,
+                    });
+                  const redactedDetail = () =>
+                    formatApprovalPayloadWithRedaction(pres().payloadPreview)?.text ??
+                    pres().payloadPreview;
+                  return (
+                    <If
+                      when={Boolean(dreamBatch())}
+                      else={
+                        <HitlApprovalCard
+                          approvalId={approval().id}
+                          testID={`server-approval-${approval().id}`}
+                          title={pres().title}
+                          detail={redactedDetail()}
+                          toolCode={pres().toolCode}
+                          riskLevel={approval().risk_level ?? "medium"}
+                          status={approval().status}
+                          showAllowWorkspace={false}
+                          enableShortcuts={false}
+                          isLive={true}
+                          onDecision={(decision) => {
+                            void props.store.decideServerApproval(
+                              approval(),
+                              decision === "reject" ? "rejected" : "approved",
+                            );
+                          }}
+                        />
+                      }
+                    >
+                      <MemoryInlineDreamApprovalCard
+                        batch={dreamBatch()!}
+                        onDecide={handleDreamBatchDecide}
+                      />
+                    </If>
+                  );
+                }}
+              </Each>
+            </Scroll>
+          </View>
+        </View>
+      </If>
+
+      {/* AskUserQuestion Cards in dedicated bounded scroll container */}
+      <If when={props.store.pendingQuestions().length > 0}>
+        <View class="items-center px-5 pb-2 shrink-0">
+          <View class="w-full max-w-[780px]">
+            <Scroll class="max-h-[260px]" contentClass="gap-2">
+              <Each of={props.store.pendingQuestions()} key={(q) => q.requestId}>
+                {(req) => (
+                  <AskUserQuestionCard
+                    request={req()}
+                    isLive={true}
+                    onSubmit={(reqId, answers) =>
+                      void props.store.submitQuestionAnswer(reqId, answers)
+                    }
+                  />
+                )}
+              </Each>
+            </Scroll>
           </View>
         </View>
       </If>
@@ -1466,6 +1532,8 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         slashCommands={slashCommands()}
         onExecuteSlashCommand={(cmd, args) => void handleExecuteSlashCommand(cmd, args)}
         onPickAttachment={() => void props.store.pickAndAttachLocalFile()}
+        onAddAttachmentPaths={(paths) => props.store.addAttachmentPaths(paths)}
+        onAddAttachmentFiles={(files) => props.store.addAttachmentFiles(files)}
         onRemoveAttachment={(id) => props.store.removeAttachment(id)}
         onEditLastUserMessage={handleEditLastUserMessage}
         voiceDictationActive={props.store.voiceDictationActive()}
