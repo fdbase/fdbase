@@ -1,26 +1,39 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Edit3,
   ExternalLink,
+  FileCheck2,
   History,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
   MemoryDriverKind,
-  MemoryEntryView,
   MemoryKind,
   MemoryTier,
   SpaceId,
 } from '../api/types';
-import { useMemoryHub } from '../hooks/useMemoryHub';
-import { Select, Sheet } from '../primitives';
+import {
+  isMemoryEntryStale,
+  useMemoryHub,
+  type MemoryDreamRunStatus,
+  type MemoryEntryWithStaleView,
+  type MemoryPolicyPresetSlug,
+  type MemoryWriteMode,
+} from '../hooks/useMemoryHub';
+import { BaseSwitch, Select, Sheet } from '../primitives';
 import { MemoryConflictBox } from './MemoryConflictBox';
 import { MemoryVersionsPanel } from './MemoryVersionsPanel';
 import './memory-inspector-drawer.css';
@@ -34,6 +47,7 @@ export interface MemoryInspectorDrawerProps {
 }
 
 type InspectorTab = 'entries' | 'config';
+type ExpandedOverviewPanel = 'none' | 'metrics' | 'dream_runs';
 
 const KIND_OPTIONS: ReadonlyArray<{ id: MemoryKind; label: string }> = [
   { id: 'fact', label: '事实' },
@@ -62,6 +76,40 @@ const TIER_OPTIONS: ReadonlyArray<{ value: MemoryTier; label: string }> = [
   { value: 'cold_note', label: '冷层主题（按需召回）' },
 ];
 
+const POLICY_PRESETS: ReadonlyArray<{
+  slug: MemoryPolicyPresetSlug;
+  title: string;
+  badge: string;
+  desc: string;
+}> = [
+  {
+    slug: 'memory-default-personal',
+    title: '个人私有默认（memory-default-personal）',
+    badge: 'add_only_auto',
+    desc: '低摩擦自动沉淀新增记忆，保留完整快照支持整轮一键撤销。',
+  },
+  {
+    slug: 'memory-enterprise-strict',
+    title: '团队共享严格合规（memory-enterprise-strict）',
+    badge: 'hitl_batch',
+    desc: '后台整理走单张批量 HITL 审批卡，严格脱敏并强制 fdb:// 溯源。',
+  },
+];
+
+const WRITE_MODE_LABELS: Record<MemoryWriteMode, string> = {
+  add_only_auto: '自动新增 + 可撤销',
+  hitl_batch: '批量 HITL 审批',
+  strict_hitl: '逐条严格审批',
+};
+
+const DREAM_STATUS_LABELS: Record<MemoryDreamRunStatus, string> = {
+  completed: '已完成',
+  pending_approval: '待审批',
+  tripped: '已熔断',
+  undone: '已撤销',
+  failed: '失败',
+};
+
 function isImeComposing(event: KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229;
 }
@@ -88,6 +136,24 @@ function formatMemoryTime(iso: string): string {
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
   return `${mo}-${dd} ${hh}:${mm}`;
+}
+
+function formatPercent(ratio: number): string {
+  if (!Number.isFinite(ratio)) return '0%';
+  return `${Math.round(ratio * 100)}%`;
+}
+
+function formatPolicyLabel(slug: string, writeMode?: MemoryWriteMode): string {
+  if (slug === 'memory-default-personal') {
+    return '个人私有 · 自动新增';
+  }
+  if (slug === 'memory-enterprise-strict') {
+    return '团队合规 · 批量审批';
+  }
+  if (writeMode) {
+    return `${slug || '默认策略'} · ${WRITE_MODE_LABELS[writeMode]}`;
+  }
+  return slug || '默认内建策略';
 }
 
 type SourceUriAction =
@@ -152,6 +218,8 @@ export function MemoryInspectorDrawer({
   const hub = useMemoryHub({ open, spaceId });
 
   const [activeTab, setActiveTab] = useState<InspectorTab>('entries');
+  const [expandedOverview, setExpandedOverview] =
+    useState<ExpandedOverviewPanel>('none');
   const [searchInput, setSearchInput] = useState('');
   const [showIngestForm, setShowIngestForm] = useState(false);
 
@@ -167,7 +235,7 @@ export function MemoryInspectorDrawer({
   const [newSourceLabel, setNewSourceLabel] = useState('');
   const [newTags, setNewTags] = useState('');
 
-  // Inline edit / forget / versions / copy state
+  // Inline edit / forget / versions / dream undo / copy state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
   const [editKind, setEditKind] = useState<MemoryKind>('fact');
@@ -175,14 +243,16 @@ export function MemoryInspectorDrawer({
   const [editTopicPath, setEditTopicPath] = useState('');
   const [editTags, setEditTags] = useState('');
   const [confirmForgetId, setConfirmForgetId] = useState<string | null>(null);
+  const [confirmUndoRunId, setConfirmUndoRunId] = useState<string | null>(null);
   const [versionsEntryId, setVersionsEntryId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Driver & strategy form state
+  // Driver, policy & RTBF form state
   const [draftDriver, setDraftDriver] =
     useState<MemoryDriverKind>('builtin.space');
   const [draftMcpServerId, setDraftMcpServerId] = useState('');
   const [draftSkillSlug, setDraftSkillSlug] = useState('');
+  const [rtbfSubject, setRtbfSubject] = useState('');
 
   useEffect(() => {
     setNewSourceUri(
@@ -190,6 +260,7 @@ export function MemoryInspectorDrawer({
     );
     setEditingId(null);
     setConfirmForgetId(null);
+    setConfirmUndoRunId(null);
     setVersionsEntryId(null);
   }, [spaceId]);
 
@@ -243,7 +314,7 @@ export function MemoryInspectorDrawer({
     }
   };
 
-  const startEdit = (entry: MemoryEntryView) => {
+  const startEdit = (entry: MemoryEntryWithStaleView) => {
     setConfirmForgetId(null);
     setVersionsEntryId(null);
     setEditingId(entry.id);
@@ -313,6 +384,13 @@ export function MemoryInspectorDrawer({
     }
   };
 
+  const handleConfirmUndoRun = async (runId: string) => {
+    const ok = await hub.undoDreamRun(runId);
+    if (ok) {
+      setConfirmUndoRunId(null);
+    }
+  };
+
   const handleCopyProvenance = async (entryId: string, sourceUri: string) => {
     try {
       await navigator.clipboard.writeText(sourceUri);
@@ -334,8 +412,22 @@ export function MemoryInspectorDrawer({
     });
   };
 
+  const handleExportRtbf = async () => {
+    const subject = rtbfSubject.trim();
+    if (!subject) return;
+    await hub.exportRtbfProof({ subject_identifier: subject });
+  };
+
+  const handleRtbfKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event)) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void handleExportRtbf();
+    }
+  };
+
   const displayItems: Array<{
-    entry: MemoryEntryView;
+    entry: MemoryEntryWithStaleView;
     score?: number;
     matchedVia?: string;
   }> = hub.recallHits
@@ -345,7 +437,7 @@ export function MemoryInspectorDrawer({
             hub.tierFilter === 'all' || hit.entry.tier === hub.tierFilter,
         )
         .map((hit) => ({
-          entry: hit.entry,
+          entry: hit.entry as MemoryEntryWithStaleView,
           score: hit.score,
           matchedVia: hit.matched_via,
         }))
@@ -355,14 +447,29 @@ export function MemoryInspectorDrawer({
     hub.phase.kind === 'saving' && hub.phase.action === 'ingest';
   const isSavingConfig =
     hub.phase.kind === 'saving' && hub.phase.action === 'config';
+  const isSavingPolicy =
+    hub.phase.kind === 'saving' && hub.phase.action === 'policy';
+  const isExportingRtbf =
+    hub.phase.kind === 'saving' && hub.phase.action === 'rtbf_export';
 
-  const hotCap = hub.config?.hot_token_cap ?? 1200;
+  const hotCap = hub.policy?.hot_token_cap ?? hub.config?.hot_token_cap ?? 1200;
   const hotTokens = hub.hotTokenUsage;
   const isHotOverBudget = hotTokens > hotCap;
+
+  const activePolicySlug =
+    hub.policy?.policy_slug ?? hub.config?.strategy_skill_slug ?? '';
+  const policyBadgeText = formatPolicyLabel(
+    activePolicySlug,
+    hub.policy?.write_mode,
+  );
 
   const sheetDescription = spaceId
     ? `${spaceName || spaceId} · ${hub.activeDriver === 'mcp' ? '外部 MCP 驱动' : 'Space 内置驱动'}`
     : '请先选择或创建工作空间';
+
+  const toggleOverviewPanel = (target: 'metrics' | 'dream_runs') => {
+    setExpandedOverview((prev) => (prev === target ? 'none' : target));
+  };
 
   return (
     <Sheet
@@ -398,6 +505,235 @@ export function MemoryInspectorDrawer({
             驱动与策略
           </button>
         </div>
+
+        {/* Space Policy Badge + Stale Summary + Collapsible Metrics / Dream Logs Triggers */}
+        {spaceId ? (
+          <div className="mem-meta-strip">
+            <span
+              className="mem-policy-tag"
+              title={activePolicySlug || '默认内建策略'}
+            >
+              {policyBadgeText}
+            </span>
+            {hub.staleCount > 0 ? (
+              <span
+                className="mem-stale-summary-pill tabular-nums"
+                title="关联来源已变更或删除，建议复核"
+              >
+                <AlertTriangle size={11} strokeWidth={1.9} aria-hidden="true" />
+                <span>{hub.staleCount} 条标脏</span>
+              </span>
+            ) : null}
+            <div className="mem-meta-strip-actions">
+              <button
+                type="button"
+                className={`mem-mini-toggle tone-focus${expandedOverview === 'metrics' ? ' is-active' : ''}`}
+                aria-expanded={expandedOverview === 'metrics'}
+                onClick={() => toggleOverviewPanel('metrics')}
+              >
+                <Activity size={11} strokeWidth={1.8} aria-hidden="true" />
+                <span>北极星指标</span>
+                {expandedOverview === 'metrics' ? (
+                  <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className={`mem-mini-toggle tone-focus${expandedOverview === 'dream_runs' ? ' is-active' : ''}`}
+                aria-expanded={expandedOverview === 'dream_runs'}
+                onClick={() => toggleOverviewPanel('dream_runs')}
+              >
+                <Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />
+                <span className="tabular-nums">
+                  整理日志 ({hub.dreamRuns.length})
+                </span>
+                {expandedOverview === 'dream_runs' ? (
+                  <ChevronDown size={11} strokeWidth={1.8} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={11} strokeWidth={1.8} aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* E7 Collapsible 5 North-Star Metrics Overview */}
+        {spaceId && expandedOverview === 'metrics' ? (
+          <section
+            className="mem-overview-card"
+            aria-label="5 项记忆北极星指标概览"
+          >
+            <div className="mem-overview-head">
+              <span className="mem-overview-title">5 项北极星健康指标</span>
+              <button
+                type="button"
+                className="mem-banner-close tone-focus"
+                aria-label="收起北极星指标"
+                onClick={() => setExpandedOverview('none')}
+              >
+                <X size={12} strokeWidth={1.8} />
+              </button>
+            </div>
+            {hub.northStarMetrics ? (
+              <dl className="mem-metrics-grid">
+                <div className="mem-metric-cell">
+                  <dt className="mem-metric-label">召回 Top-5 命中</dt>
+                  <dd className="mem-metric-value tabular-nums">
+                    {formatPercent(hub.northStarMetrics.recall_top5_hit_rate)}
+                  </dd>
+                  <span className="mem-metric-sub tabular-nums">
+                    二次追问 {formatPercent(hub.northStarMetrics.follow_up_reask_rate)}
+                  </span>
+                </div>
+                <div className="mem-metric-cell">
+                  <dt className="mem-metric-label">写前误拒率</dt>
+                  <dd className="mem-metric-value tabular-nums">
+                    {formatPercent(hub.northStarMetrics.prewrite_false_reject_rate)}
+                  </dd>
+                  <span className="mem-metric-sub">越低越健康</span>
+                </div>
+                <div className="mem-metric-cell">
+                  <dt className="mem-metric-label">热层 Token 水位</dt>
+                  <dd className="mem-metric-value tabular-nums">
+                    {formatPercent(hub.northStarMetrics.avg_hot_tier_utilization)}
+                  </dd>
+                  <span className="mem-metric-sub tabular-nums">
+                    超限截断 {hub.northStarMetrics.hot_tier_truncation_events} 次
+                  </span>
+                </div>
+                <div className="mem-metric-cell">
+                  <dt className="mem-metric-label">Prompt Cache 命中</dt>
+                  <dd className="mem-metric-value tabular-nums">
+                    {formatPercent(hub.northStarMetrics.prompt_cache_hit_rate)}
+                  </dd>
+                  <span className="mem-metric-sub">开场冻结收益</span>
+                </div>
+                <div className="mem-metric-cell">
+                  <dt className="mem-metric-label">Dream 提案采纳</dt>
+                  <dd className="mem-metric-value tabular-nums">
+                    {formatPercent(
+                      hub.northStarMetrics.dream_proposal_acceptance_rate,
+                    )}
+                  </dd>
+                  <span className="mem-metric-sub tabular-nums">
+                    撤销率 {formatPercent(hub.northStarMetrics.dream_run_undo_rate)}
+                  </span>
+                </div>
+              </dl>
+            ) : (
+              <p className="mem-overview-empty">
+                暂无北极星遥测样本，产生召回与后台整理后将自动聚合。
+              </p>
+            )}
+          </section>
+        ) : null}
+
+        {/* M2 / M3 Collapsible Dream Run Logs + One-Click Undo */}
+        {spaceId && expandedOverview === 'dream_runs' ? (
+          <section
+            className="mem-overview-card"
+            aria-label="Dream 后台整理运行日志"
+          >
+            <div className="mem-overview-head">
+              <span className="mem-overview-title">后台整理（Dream）日志</span>
+              <button
+                type="button"
+                className="mem-banner-close tone-focus"
+                aria-label="收起后台整理日志"
+                onClick={() => setExpandedOverview('none')}
+              >
+                <X size={12} strokeWidth={1.8} />
+              </button>
+            </div>
+            {hub.dreamRuns.length === 0 ? (
+              <p className="mem-overview-empty">
+                当前空间暂无后台整理运行记录。
+              </p>
+            ) : (
+              <ul className="mem-dream-runs-list">
+                {hub.dreamRuns.map((run) => {
+                  const isUndoing =
+                    hub.phase.kind === 'saving' &&
+                    hub.phase.action === 'dream_undo' &&
+                    hub.phase.targetId === run.id;
+                  const canUndo =
+                    run.status === 'completed' && !run.undo_applied_at;
+                  const isConfirmingUndo = confirmUndoRunId === run.id;
+
+                  return (
+                    <li key={run.id} className="mem-dream-run-item">
+                      <div className="mem-dream-run-head">
+                        <div className="mem-entry-badges">
+                          <span
+                            className={`mem-dream-run-status${
+                              run.status === 'tripped' ||
+                              run.status === 'failed'
+                                ? ' is-danger'
+                                : run.status === 'pending_approval'
+                                  ? ' is-attention'
+                                  : ''
+                            }`}
+                          >
+                            {DREAM_STATUS_LABELS[run.status]}
+                          </span>
+                          <span className="mem-rev-badge tabular-nums">
+                            合入 {run.applied_count}/{run.proposed_count}
+                          </span>
+                        </div>
+                        <span className="mem-timestamp tabular-nums">
+                          {formatMemoryTime(run.created_at)}
+                        </span>
+                      </div>
+                      <p className="mem-dream-run-meta">
+                        触发：{run.trigger_reason || '定时整理'}
+                        {run.trip_reason ? ` · 熔断：${run.trip_reason}` : ''}
+                      </p>
+                      {canUndo ? (
+                        <div className="mem-dream-run-footer">
+                          {isConfirmingUndo ? (
+                            <div className="mem-version-confirm">
+                              <span className="mem-version-confirm-prompt">
+                                确认整轮回滚本轮整理变更？
+                              </span>
+                              <button
+                                type="button"
+                                className="mem-ghost-btn tone-focus"
+                                disabled={isUndoing}
+                                onClick={() => setConfirmUndoRunId(null)}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                className="mem-danger-btn tone-focus"
+                                disabled={isUndoing}
+                                onClick={() => void handleConfirmUndoRun(run.id)}
+                              >
+                                {isUndoing ? '撤销中…' : '确认撤销'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="mem-action-pill tone-focus"
+                              disabled={isUndoing}
+                              onClick={() => setConfirmUndoRunId(run.id)}
+                            >
+                              <RotateCcw size={11} strokeWidth={1.8} />
+                              <span>一键撤销</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        ) : null}
 
         {hub.phase.kind === 'error' ? (
           <div className="mem-banner is-error" role="alert">
@@ -701,6 +1037,7 @@ export function MemoryInspectorDrawer({
                   const isEditing = editingId === entry.id;
                   const isConfirmingForget = confirmForgetId === entry.id;
                   const isShowingVersions = versionsEntryId === entry.id;
+                  const isStale = isMemoryEntryStale(entry);
                   const isBusy =
                     hub.phase.kind === 'saving' &&
                     hub.phase.targetId === entry.id;
@@ -731,6 +1068,22 @@ export function MemoryInspectorDrawer({
                           <span className="mem-provider-badge">
                             {formatProviderLabel(entry.provider_id)}
                           </span>
+                          {isStale ? (
+                            <span
+                              className="mem-stale-badge"
+                              title={
+                                entry.stale_reason ??
+                                '来源文档或表格记录已变更，请复核'
+                              }
+                            >
+                              <AlertTriangle
+                                size={11}
+                                strokeWidth={1.9}
+                                aria-hidden="true"
+                              />
+                              <span>源已变更</span>
+                            </span>
+                          ) : null}
                           {entry.topic_path ? (
                             <span
                               className="mem-topic-pill mem-mono"
@@ -752,6 +1105,12 @@ export function MemoryInspectorDrawer({
                           {formatMemoryTime(entry.updated_at)}
                         </span>
                       </div>
+
+                      {isStale && entry.stale_reason ? (
+                        <div className="mem-stale-callout">
+                          标脏提示：{entry.stale_reason}
+                        </div>
+                      ) : null}
 
                       {isEditing ? (
                         <div className="mem-edit-box">
@@ -1103,6 +1462,56 @@ export function MemoryInspectorDrawer({
         ) : (
           /* Driver & Strategy Configuration Tab */
           <div className="mem-config-panel">
+            {/* M1 Space Policy Preset Switcher */}
+            <section className="mem-config-section">
+              <h3 className="mem-section-title">Space 写入治理策略模板</h3>
+              <div
+                className="mem-driver-group"
+                role="radiogroup"
+                aria-label="Space 记忆治理策略模板"
+              >
+                {POLICY_PRESETS.map((preset) => {
+                  const isSelected = activePolicySlug === preset.slug;
+                  return (
+                    <button
+                      key={preset.slug}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      disabled={isSavingPolicy}
+                      className={`mem-driver-option tone-focus${isSelected ? ' is-selected' : ''}`}
+                      onClick={() => void hub.switchPolicyPreset(preset.slug)}
+                    >
+                      <span className="mem-driver-name">{preset.title}</span>
+                      <span className="mem-driver-desc">{preset.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* M3 User-level Cross-Space Preference Opt-in Switch */}
+            <section className="mem-config-section">
+              <div className="mem-switch-row">
+                <div className="mem-switch-copy">
+                  <h3 className="mem-section-title">
+                    个人偏好跨 Space 共享（opt-in）
+                  </h3>
+                  <p className="mem-field-hint">
+                    默认关闭。开启后仅跨空间注入显式标记为 preference
+                    的工作习惯与输出风格，严格拦截任何业务实体与客户事实。
+                  </p>
+                </div>
+                <BaseSwitch
+                  checked={Boolean(hub.crossSpacePrefOptIn?.opt_in_enabled)}
+                  onCheckedChange={(checked) => {
+                    void hub.setCrossSpacePrefOptIn(checked);
+                  }}
+                  ariaLabel="开启个人偏好跨 Space 共享"
+                />
+              </div>
+            </section>
+
             <section className="mem-config-section">
               <h3 className="mem-section-title">记忆落点驱动</h3>
               <div
@@ -1206,6 +1615,44 @@ export function MemoryInspectorDrawer({
                   {isSavingConfig ? '保存中…' : '保存驱动与策略'}
                 </button>
               </div>
+            </section>
+
+            {/* E5 Right-to-be-Forgotten Compliance Proof Export */}
+            <section className="mem-config-section">
+              <h3 className="mem-section-title">被遗忘权审计证明（RTBF）</h3>
+              <div className="mem-rtbf-row">
+                <input
+                  type="text"
+                  className="mem-input mem-mono"
+                  value={rtbfSubject}
+                  onChange={(e) => setRtbfSubject(e.target.value)}
+                  onKeyDown={handleRtbfKeyDown}
+                  placeholder="主体标识（如 user:alice@acme.example）"
+                  aria-label="被遗忘权主体标识"
+                  disabled={isExportingRtbf}
+                />
+                <button
+                  type="button"
+                  className="mem-ghost-btn tone-focus"
+                  disabled={isExportingRtbf || !rtbfSubject.trim()}
+                  onClick={() => void handleExportRtbf()}
+                >
+                  <FileCheck2 size={12} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{isExportingRtbf ? '导出中…' : '导出证明'}</span>
+                </button>
+              </div>
+              {hub.lastRtbfProof ? (
+                <div className="mem-rtbf-proof-well mem-mono">
+                  <div>证明编号：{hub.lastRtbfProof.proof_id}</div>
+                  <div>
+                    清除 {hub.lastRtbfProof.purged_entry_count} 条 · 墓碑指纹{' '}
+                    {hub.lastRtbfProof.tombstone_fingerprint_count}
+                  </div>
+                  <div title={hub.lastRtbfProof.sha256_checksum}>
+                    SHA-256：{hub.lastRtbfProof.sha256_checksum.slice(0, 24)}…
+                  </div>
+                </div>
+              ) : null}
             </section>
 
             <section className="mem-redline-card" aria-label="MemoryHub 三条安全红线">
