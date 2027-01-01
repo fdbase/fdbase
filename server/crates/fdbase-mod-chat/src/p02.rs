@@ -537,19 +537,48 @@ pub struct CompactionRecord {
 /// Attaches structured compaction visualization metadata (`compaction_divider` + `compaction`)
 /// onto a message's `metadata_json` object.
 pub fn attach_compaction_metadata(metadata: &mut Value, record: &CompactionRecord) {
+    attach_compaction_records_metadata(metadata, std::slice::from_ref(record));
+}
+
+/// Attaches one or more [`CompactionRecord`] entries onto a message's `metadata_json` object
+/// without discarding earlier compactions that occurred during the same turn.
+///
+/// Preserves the singular `compaction` key (set to the latest record) so existing readers and
+/// the PG17 partial index (`metadata_json ? 'compaction'`) continue matching seamlessly, while
+/// storing the complete chronological list under `compactions`.
+pub fn attach_compaction_records_metadata(metadata: &mut Value, records: &[CompactionRecord]) {
+    let Some(latest) = records.last() else {
+        return;
+    };
     if let Some(obj) = metadata.as_object_mut() {
         obj.insert("compaction_divider".to_string(), json!(true));
-        if let Ok(val) = serde_json::to_value(record) {
+        if let Ok(val) = serde_json::to_value(latest) {
             obj.insert("compaction".to_string(), val);
+        }
+        if let Ok(arr) = serde_json::to_value(records) {
+            obj.insert("compactions".to_string(), arr);
         }
     }
 }
 
-/// Extracts a [`CompactionRecord`] from a message's `metadata_json`, if present.
+/// Extracts a single [`CompactionRecord`] from a message's `metadata_json`, if present.
 #[must_use]
 pub fn extract_compaction_record(metadata: &Value) -> Option<CompactionRecord> {
     let raw = metadata.get("compaction")?;
     serde_json::from_value(raw.clone()).ok()
+}
+
+/// Extracts all [`CompactionRecord`] entries persisted on a message's `metadata_json` in
+/// chronological order, falling back to the legacy singular `compaction` field.
+#[must_use]
+pub fn extract_compaction_records(metadata: &Value) -> Vec<CompactionRecord> {
+    if let Some(arr) = metadata.get("compactions")
+        && let Ok(parsed) = serde_json::from_value::<Vec<CompactionRecord>>(arr.clone())
+        && !parsed.is_empty()
+    {
+        return parsed;
+    }
+    extract_compaction_record(metadata).into_iter().collect()
 }
 
 /// Returns `true` when the conversation's current title is a generic placeholder eligible for
@@ -989,6 +1018,22 @@ mod tests {
         assert_eq!(meta["compaction_divider"], json!(true));
         let extracted = extract_compaction_record(&meta).ok_or("expected compaction record")?;
         assert_eq!(extracted, record);
+
+        // Multiple compactions in the same turn must ALL be retained in order without dropping earlier records.
+        let record2 = CompactionRecord {
+            summary: "Second pass compaction".to_string(),
+            compacted_count: 6,
+            created_at: now,
+            tokens_before: Some(12_000),
+            tokens_after: Some(4_000),
+            redaction_count: Some(0),
+            anchor_message_id: None,
+        };
+        let mut multi_meta = json!({ "model": "gpt-4o" });
+        attach_compaction_records_metadata(&mut multi_meta, &[record.clone(), record2.clone()]);
+        let all = extract_compaction_records(&multi_meta);
+        assert_eq!(all, vec![record, record2.clone()]);
+        assert_eq!(extract_compaction_record(&multi_meta), Some(record2));
 
         assert_eq!(compute_next_rev(0), 1);
         assert_eq!(compute_next_rev(5), 6);

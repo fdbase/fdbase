@@ -1,6 +1,5 @@
 //! Chat bridge (`CoreChatBridge`), session-frozen prompt nonce & opening caches, and turn assembly.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use fdbase_core::CoreServices;
@@ -18,19 +17,15 @@ use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::dto::skills::SkillSummary;
 use fdbase_proto::{
     AppError, ConversationId, OrgId, Principal, ProviderId, SpaceId, ToolDescriptor,
-    ToolExecutionOutput, ToolInvocation, UserId,
+    ToolExecutionOutput, ToolInvocation,
 };
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::chat_bridge_session::extract_compaction_fingerprint;
 pub use crate::chat_bridge_session::{
     CachedSessionOpening, SessionNonceCache, SessionOpeningCache, assemble_gateway_turn_messages,
 };
-use crate::chat_bridge_session::{
-    MAX_SESSION_OPENING_CACHE_ENTRIES, derive_conversation_id, derive_session_anchor,
-};
-
-type ActiveConvKey = (OrgId, SpaceId, UserId);
 
 /// Concrete bridge delegating `fdbase-mod-chat` traits to `fdbase-core` and `ToolRegistry`.
 #[derive(Debug, Clone)]
@@ -41,7 +36,6 @@ pub struct CoreChatBridge {
     skills: Arc<SkillStore>,
     session_nonces: SessionNonceCache,
     session_openings: SessionOpeningCache,
-    active_conversations: Arc<RwLock<HashMap<ActiveConvKey, ConversationId>>>,
 }
 
 impl CoreChatBridge {
@@ -59,7 +53,6 @@ impl CoreChatBridge {
             skills,
             session_nonces: SessionNonceCache::new(),
             session_openings: SessionOpeningCache::new(),
-            active_conversations: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -126,21 +119,6 @@ async fn load_space_memory_strategy_skill(
             None
         }
     }
-}
-
-async fn record_active_conversation(
-    active: &RwLock<HashMap<ActiveConvKey, ConversationId>>,
-    key: ActiveConvKey,
-    conversation_id: ConversationId,
-) {
-    let mut guard = active.write().await;
-    if guard.len() >= MAX_SESSION_OPENING_CACHE_ENTRIES
-        && !guard.contains_key(&key)
-        && let Some(evict_key) = guard.keys().next().copied()
-    {
-        guard.remove(&evict_key);
-    }
-    guard.insert(key, conversation_id);
 }
 
 /// Maximum characters per rendered `SKILL.md` instruction excerpt injected into `skills_prompt`.
@@ -225,6 +203,7 @@ impl ChatLlmBridge for CoreChatBridge {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         history: Vec<ChatHistoryMessage>,
@@ -236,7 +215,6 @@ impl ChatLlmBridge for CoreChatBridge {
         let skills = Arc::clone(&self.skills);
         let session_nonces = self.session_nonces.clone();
         let session_openings = self.session_openings.clone();
-        let active_conversations = Arc::clone(&self.active_conversations);
         let turn_messages: Vec<LlmTurnMessage> = history
             .into_iter()
             .map(|msg| LlmTurnMessage::text(msg.role, msg.content))
@@ -249,30 +227,26 @@ impl ChatLlmBridge for CoreChatBridge {
             .to_string();
 
         Box::pin(async move {
-            let (anchor, epoch) = derive_session_anchor(&turn_messages);
-            let conversation_id = derive_conversation_id(principal.org_id, space_id, &anchor);
-            record_active_conversation(
-                &active_conversations,
-                (principal.org_id, space_id, principal.user_id),
-                conversation_id,
-            )
-            .await;
-            let nonce =
-                session_nonces.derive_turn_nonce(principal.org_id, space_id, &anchor, epoch);
-            let strategy_skill =
-                load_space_memory_strategy_skill(&memory, &skills, principal.org_id, space_id)
-                    .await;
-            let (frozen_opening, warm_patch) = session_openings
+            let compaction_fp = extract_compaction_fingerprint(&turn_messages);
+            let (epoch, nonce) = session_nonces
+                .resolve_turn_nonce(conversation_id, compaction_fp.as_deref())
+                .await;
+            let (frozen_opening, frozen_strategy_skill, warm_patch) = session_openings
                 .resolve_turn_memory(
                     conversation_id,
                     epoch,
                     || {
                         let memory = Arc::clone(&memory);
+                        let skills = Arc::clone(&skills);
                         let org_id = principal.org_id;
                         async move {
                             let (opening, rev) =
                                 memory.render_space_opening(org_id, space_id, None).await?;
-                            Ok((opening.rendered_text, rev))
+                            let strategy_skill = load_space_memory_strategy_skill(
+                                &memory, &skills, org_id, space_id,
+                            )
+                            .await;
+                            Ok((opening.rendered_text, strategy_skill, rev))
                         }
                     },
                     |since_rev| {
@@ -291,7 +265,7 @@ impl ChatLlmBridge for CoreChatBridge {
                     },
                 )
                 .await;
-            let strategy_ref = strategy_skill
+            let strategy_ref = frozen_strategy_skill
                 .as_ref()
                 .map(|(slug, md)| (slug.as_str(), md.as_str()));
             let gateway_messages = assemble_gateway_turn_messages(
@@ -338,6 +312,7 @@ impl ChatLlmBridge for CoreChatBridge {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         messages: Vec<LlmTurnMessage>,
@@ -360,6 +335,7 @@ impl ChatLlmBridge for CoreChatBridge {
                 .stream_turn_with_tools_and_reasoning(
                     principal,
                     space_id,
+                    conversation_id,
                     provider_id,
                     model_override,
                     None,
@@ -378,6 +354,7 @@ impl ChatLlmBridge for CoreChatBridge {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         reasoning_effort: Option<&'a str>,
@@ -391,7 +368,6 @@ impl ChatLlmBridge for CoreChatBridge {
         let skills = Arc::clone(&self.skills);
         let session_nonces = self.session_nonces.clone();
         let session_openings = self.session_openings.clone();
-        let active_conversations = Arc::clone(&self.active_conversations);
         let effective_model = model_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -399,30 +375,26 @@ impl ChatLlmBridge for CoreChatBridge {
             .to_string();
 
         Box::pin(async move {
-            let (anchor, epoch) = derive_session_anchor(&messages);
-            let conversation_id = derive_conversation_id(principal.org_id, space_id, &anchor);
-            record_active_conversation(
-                &active_conversations,
-                (principal.org_id, space_id, principal.user_id),
-                conversation_id,
-            )
-            .await;
-            let nonce =
-                session_nonces.derive_turn_nonce(principal.org_id, space_id, &anchor, epoch);
-            let strategy_skill =
-                load_space_memory_strategy_skill(&memory, &skills, principal.org_id, space_id)
-                    .await;
-            let (frozen_opening, warm_patch) = session_openings
+            let compaction_fp = extract_compaction_fingerprint(&messages);
+            let (epoch, nonce) = session_nonces
+                .resolve_turn_nonce(conversation_id, compaction_fp.as_deref())
+                .await;
+            let (frozen_opening, frozen_strategy_skill, warm_patch) = session_openings
                 .resolve_turn_memory(
                     conversation_id,
                     epoch,
                     || {
                         let memory = Arc::clone(&memory);
+                        let skills = Arc::clone(&skills);
                         let org_id = principal.org_id;
                         async move {
                             let (opening, rev) =
                                 memory.render_space_opening(org_id, space_id, None).await?;
-                            Ok((opening.rendered_text, rev))
+                            let strategy_skill = load_space_memory_strategy_skill(
+                                &memory, &skills, org_id, space_id,
+                            )
+                            .await;
+                            Ok((opening.rendered_text, strategy_skill, rev))
                         }
                     },
                     |since_rev| {
@@ -441,7 +413,7 @@ impl ChatLlmBridge for CoreChatBridge {
                     },
                 )
                 .await;
-            let strategy_ref = strategy_skill
+            let strategy_ref = frozen_strategy_skill
                 .as_ref()
                 .map(|(slug, md)| (slug.as_str(), md.as_str()));
             let gateway_messages = assemble_gateway_turn_messages(
@@ -528,6 +500,57 @@ impl ChatLlmBridge for CoreChatBridge {
             Ok(format_space_skills_prompt(&list, hint.as_deref()))
         })
     }
+
+    fn resolve_context_window<'a>(
+        &'a self,
+        principal: &'a Principal,
+        _space_id: SpaceId,
+        provider_id: Option<ProviderId>,
+        model_override: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<u32>, AppError>> {
+        let core = Arc::clone(&self.core);
+        let override_owned = model_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Box::pin(async move {
+            if let Ok(providers) = core.gateway.list_providers(principal).await {
+                let target_provider = provider_id
+                    .and_then(|pid| providers.iter().find(|p| p.id == pid && p.enabled))
+                    .or_else(|| providers.iter().find(|p| p.enabled && p.is_default))
+                    .or_else(|| providers.iter().find(|p| p.enabled));
+                if let Some(provider) = target_provider {
+                    let effective_model = override_owned
+                        .as_deref()
+                        .unwrap_or(provider.default_model.trim());
+                    if !effective_model.is_empty() {
+                        if let Some(ov_win) = provider
+                            .model_overrides
+                            .get(effective_model)
+                            .and_then(|o| o.context_window)
+                        {
+                            return Ok(Some(ov_win));
+                        }
+                        if let Some(inferred) =
+                            fdbase_core::gateway::context_window_for_model(effective_model)
+                        {
+                            return Ok(Some(inferred));
+                        }
+                    }
+                }
+            }
+            Ok(override_owned
+                .as_deref()
+                .and_then(fdbase_core::gateway::context_window_for_model))
+        })
+    }
+
+    fn notify_compaction<'a>(&'a self, conversation_id: ConversationId) -> BoxFuture<'a, ()> {
+        let this = self.clone();
+        Box::pin(async move {
+            let _ = this.bump_compaction_epoch(conversation_id).await;
+        })
+    }
 }
 
 impl ChatApprovalBridge for CoreChatBridge {
@@ -582,11 +605,20 @@ impl ChatToolBridge for CoreChatBridge {
         space_id: SpaceId,
         invocation: ToolInvocation,
     ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+        self.invoke_tool_in_conversation(principal, space_id, None, invocation)
+    }
+
+    fn invoke_tool_in_conversation<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        conversation_id: Option<ConversationId>,
+        invocation: ToolInvocation,
+    ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
         let core = Arc::clone(&self.core);
         let tools = Arc::clone(&self.tools);
         let memory = Arc::clone(&self.memory);
         let session_openings = self.session_openings.clone();
-        let active_conversations = Arc::clone(&self.active_conversations);
         Box::pin(async move {
             let handler = tools.get(&invocation.tool_name).ok_or_else(|| {
                 AppError::NotFound(format!("tool '{}' not found", invocation.tool_name))
@@ -625,19 +657,12 @@ impl ChatToolBridge for CoreChatBridge {
                     invocation.tool_name.as_str(),
                     "memory_ingest" | "memory_forget"
                 )
+                && let Some(conv_id) = conversation_id
+                && let Ok(cfg) = memory.get_provider_config(principal.org_id, space_id).await
             {
-                let active_conv = active_conversations
-                    .read()
-                    .await
-                    .get(&(principal.org_id, space_id, principal.user_id))
-                    .copied();
-                if let Some(conv_id) = active_conv
-                    && let Ok(cfg) = memory.get_provider_config(principal.org_id, space_id).await
-                {
-                    session_openings
-                        .advance_announced_rev(conv_id, cfg.memory_rev)
-                        .await;
-                }
+                session_openings
+                    .advance_announced_rev(conv_id, cfg.memory_rev)
+                    .await;
             }
 
             Ok(output)

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use fdbase_agent_zeroclaw::CompactionConfig;
 use fdbase_platform::db::DbPool;
 use fdbase_platform::memory::compaction::{
     CompactionDecision, CompactionMessage, TokenBudget, plan_compaction,
@@ -55,23 +56,76 @@ pub use crate::domain::{
     ApprovalTrigger, ToolTraceStep, detect_approval_trigger, detect_tool_command, make_preview,
 };
 pub use plan_work::{
-    ChatPlanVersion, MAX_PLAN_CONTENT_BYTES, MAX_PROPOSED_TASKS, PLAN_CONVERSATION_PREFIX,
-    PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN, PlanCommand, PlanStatus, PlanVersionLedger,
-    ProposalStatus, ProposedWorkTask, SpawnedWorkTaskSpec, StoppedBy, TitleBy,
-    WATCHDOG_APPROVAL_REMINDER_SECS, WATCHDOG_FAILING_THRESHOLD, WATCHDOG_INTERVAL_SECS,
-    WATCHDOG_LOOPING_THRESHOLD, WATCHDOG_QUIET_SECS, WATCHDOG_SETTLE_DEADLINE_SECS, WatchdogAction,
-    WatchdogSignals, WorkCapsuleSummary, WorkCompletionReport, WorkPhase, WorkTaskRecord,
-    build_completion_report, build_plan_task_payload, collect_undelivered_reports,
-    detect_plan_command, evaluate_watchdog, is_plan_conversation_title, schedule_runnable_tasks,
-    should_archive_task, summarize_work_capsule, validate_plan_content, validate_proposed_tasks,
+    APPROVAL_ACTION_PLAN_PROPOSE_START_WORK, ChatPlanVersion, MAX_PLAN_CONTENT_BYTES,
+    MAX_PROPOSED_TASKS, PLAN_CONVERSATION_PREFIX, PLAN_TOOL_PROPOSE_START_WORK,
+    PLAN_TOOL_SAVE_PLAN, PlanCommand, PlanStatus, PlanVersionLedger, ProposalStatus,
+    ProposedWorkTask, SpawnedWorkTaskSpec, StoppedBy, TitleBy, WATCHDOG_APPROVAL_REMINDER_SECS,
+    WATCHDOG_FAILING_THRESHOLD, WATCHDOG_INTERVAL_SECS, WATCHDOG_LOOPING_THRESHOLD,
+    WATCHDOG_QUIET_SECS, WATCHDOG_SETTLE_DEADLINE_SECS, WatchdogAction, WatchdogSignals,
+    WorkCapsuleSummary, WorkCompletionReport, WorkPhase, WorkTaskRecord, build_completion_report,
+    build_plan_task_payload, collect_undelivered_reports, detect_plan_command, evaluate_watchdog,
+    is_plan_conversation_title, schedule_runnable_tasks, should_archive_task,
+    summarize_work_capsule, topo_sort_proposed_tasks, validate_plan_content,
+    validate_proposed_tasks,
 };
 
-/// Default token budget used when compacting conversation history for LLM turns.
+/// Fallback context window (tokens) used when the active model's window cannot be inferred.
+pub const DEFAULT_FALLBACK_CONTEXT_WINDOW_TOKENS: usize = 64_000;
+/// Minimum effective history compaction budget (tokens).
+const MIN_DYNAMIC_HISTORY_TOKENS: usize = 8_000;
+/// Maximum effective history compaction budget (tokens) to cap single-turn prompt size.
+const MAX_DYNAMIC_HISTORY_TOKENS: usize = 180_000;
+
+/// Default token budget used when compacting conversation history for unrecognized models.
 pub const DEFAULT_HISTORY_TOKEN_BUDGET: TokenBudget = TokenBudget {
-    max_context_tokens: 16_000,
-    reserve_reply_tokens: 4_000,
+    max_context_tokens: 48_000,
+    reserve_reply_tokens: 9_600,
     min_recent_messages: 12,
 };
+
+/// Dynamically derives a [`TokenBudget`] from the effective model's `context_window`.
+///
+/// Allocates 75% of the model context window (clamped to `[8_000, 180_000]`) for conversation
+/// history and reserves 20% of that budget (clamped to `[2_000, 16_000]`) for model replies.
+/// Falls back to [`DEFAULT_HISTORY_TOKEN_BUDGET`] when `context_window` is `None` or tiny.
+#[must_use]
+pub fn derive_history_token_budget(context_window: Option<u32>) -> TokenBudget {
+    let Some(window) = context_window.map(|w| w as usize).filter(|&w| w >= 4_096) else {
+        return DEFAULT_HISTORY_TOKEN_BUDGET;
+    };
+    let max_context_tokens = window
+        .saturating_mul(3)
+        .saturating_div(4)
+        .clamp(MIN_DYNAMIC_HISTORY_TOKENS, MAX_DYNAMIC_HISTORY_TOKENS);
+    let reserve_reply_tokens = (max_context_tokens / 5).clamp(2_000, 16_000);
+    TokenBudget {
+        max_context_tokens,
+        reserve_reply_tokens,
+        min_recent_messages: 12,
+    }
+}
+
+/// Derives an effective ZeroClaw [`CompactionConfig`] from `base` and the active model's
+/// `context_window`. Preserves explicit non-default caller overrides (e.g. tight test budgets).
+#[must_use]
+pub fn derive_zeroclaw_compaction_config(
+    base: &CompactionConfig,
+    context_window: Option<u32>,
+) -> CompactionConfig {
+    let default_max = CompactionConfig::default().max_context_tokens;
+    if base.max_context_tokens != default_max {
+        return base.clone();
+    }
+    let Some(window) = context_window.map(|w| w as usize).filter(|&w| w >= 4_096) else {
+        return base.clone();
+    };
+    let mut cfg = base.clone();
+    cfg.max_context_tokens = window
+        .saturating_mul(3)
+        .saturating_div(4)
+        .clamp(MIN_DYNAMIC_HISTORY_TOKENS, MAX_DYNAMIC_HISTORY_TOKENS);
+    cfg
+}
 
 /// System preface marker prepended when older history turns are compacted.
 pub const COMPACTED_HISTORY_PREFIX: &str = "[Compacted Conversation Summary]";
@@ -721,5 +775,45 @@ mod tests {
         assert!(record.compacted_count >= 1);
         assert!(!record.summary.is_empty());
         assert!(record.redaction_count.unwrap_or(0) >= 2);
+    }
+
+    #[test]
+    fn dynamic_context_budget_scales_with_model_window_and_falls_back_cleanly() {
+        // Fallback when model window is unknown or unrecognised.
+        assert_eq!(
+            derive_history_token_budget(None),
+            DEFAULT_HISTORY_TOKEN_BUDGET
+        );
+        assert_eq!(
+            derive_history_token_budget(Some(1_024)),
+            DEFAULT_HISTORY_TOKEN_BUDGET
+        );
+
+        // 128k GPT-4o window -> 96k history budget (not prematurely crushed to 16k).
+        let b128 = derive_history_token_budget(Some(128_000));
+        assert_eq!(b128.max_context_tokens, 96_000);
+        assert_eq!(b128.reserve_reply_tokens, 16_000);
+
+        // 200k Claude window -> 150k history budget.
+        let b200 = derive_history_token_budget(Some(200_000));
+        assert_eq!(b200.max_context_tokens, 150_000);
+
+        // 1M Gemini window -> capped at 180k to prevent unbounded single-turn prompts.
+        let b1m = derive_history_token_budget(Some(1_000_000));
+        assert_eq!(b1m.max_context_tokens, 180_000);
+
+        // ZeroClaw config scales default budget dynamically while respecting custom overrides.
+        let default_zc = CompactionConfig::default();
+        let scaled_zc = derive_zeroclaw_compaction_config(&default_zc, Some(200_000));
+        assert_eq!(scaled_zc.max_context_tokens, 150_000);
+
+        let custom_zc = CompactionConfig {
+            max_context_tokens: 400,
+            ..CompactionConfig::default()
+        };
+        assert_eq!(
+            derive_zeroclaw_compaction_config(&custom_zc, Some(200_000)).max_context_tokens,
+            400
+        );
     }
 }

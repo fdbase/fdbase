@@ -20,7 +20,7 @@ use crate::domain::{
     build_suspended_metadata, detect_approval_trigger, detect_tool_command,
     format_pending_approval_message, make_preview, normalize_optional_str, resolve_preview,
 };
-use crate::p02::{CompactionRecord, RichMessageContext, attach_compaction_metadata};
+use crate::p02::{CompactionRecord, RichMessageContext, attach_compaction_records_metadata};
 use crate::react::{self, ReactOutcome, ReactParams, StreamDriveOutcome};
 use crate::zeroclaw::{self, ChatEngine};
 
@@ -118,6 +118,43 @@ impl ChatService {
         Ok(finalized)
     }
 
+    #[allow(clippy::too_many_arguments)] // reason: persists failed assistant message with structured error logging, SSE notification, and attention dot
+    async fn persist_failed_assistant_and_notify(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+        assistant_msg_id: MessageId,
+        partial_content: &str,
+        metadata: Value,
+        err: &AppError,
+        events: &Arc<dyn ChatEventBridge>,
+        stream_tx: &mpsc::Sender<ChatStreamEvent>,
+    ) {
+        if let Err(db_err) = self
+            .repo
+            .finalize_assistant_message(
+                assistant_msg_id,
+                principal.org_id,
+                partial_content,
+                None,
+                MessageStatus::Failed,
+                metadata,
+            )
+            .await
+        {
+            tracing::error!(
+                conversation_id = %conversation_id,
+                message_id = %assistant_msg_id,
+                error = format!("{db_err:#}"),
+                cause = %err,
+                "failed persisting failed assistant message state in PG17"
+            );
+        }
+        Self::emit_stream_error(stream_tx, err).await;
+        self.emit_conversation_updated(principal, conversation_id, AttentionDot::Failed, events)
+            .await;
+    }
+
     #[allow(clippy::too_many_arguments)] // reason: marks streaming assistant row failed while preserving partial content and emitting SSE error + attention dot
     pub(super) async fn fail_assistant_message(
         &self,
@@ -131,20 +168,17 @@ impl ChatService {
         stream_tx: &mpsc::Sender<ChatStreamEvent>,
     ) {
         let metadata = build_failed_metadata(err, "", 0, None, &[], &[], tool_trace);
-        let _ = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                partial_content,
-                None,
-                MessageStatus::Failed,
-                metadata,
-            )
-            .await;
-        Self::emit_stream_error(stream_tx, err).await;
-        self.emit_conversation_updated(principal, conversation_id, AttentionDot::Failed, events)
-            .await;
+        self.persist_failed_assistant_and_notify(
+            principal,
+            conversation_id,
+            assistant_msg_id,
+            partial_content,
+            metadata,
+            err,
+            events,
+            stream_tx,
+        )
+        .await;
     }
 
     pub(super) async fn emit_conversation_updated(
@@ -213,7 +247,7 @@ impl ChatService {
 
         if cancel.is_cancelled() {
             return self
-                .finalize_stream_outcome_p02(
+                .finalize_stream_outcome(
                     principal,
                     conversation_id,
                     assistant_msg_id,
@@ -318,7 +352,7 @@ impl ChatService {
 
         match react_outcome {
             ReactOutcome::Stream(outcome, tool_outputs, tool_trace, compactions) => {
-                self.finalize_stream_outcome_p02(
+                self.finalize_stream_outcome(
                     principal,
                     conversation_id,
                     assistant_msg_id,
@@ -460,7 +494,7 @@ impl ChatService {
     }
 
     #[allow(clippy::too_many_arguments)] // reason: finalization consolidates stream metrics, tool traces, and compaction metadata
-    async fn finalize_stream_outcome_p02(
+    async fn finalize_stream_outcome(
         &self,
         principal: &Principal,
         conversation_id: ConversationId,
@@ -547,27 +581,30 @@ impl ChatService {
         };
 
         merge_json_object(&mut metadata, extra_metadata);
-        if let Some(latest) = compactions.last() {
-            let mut anchored = latest.clone();
-            anchored.anchor_message_id = Some(assistant_msg_id);
-            attach_compaction_metadata(&mut metadata, &anchored);
+        if !compactions.is_empty() {
+            let anchored: Vec<CompactionRecord> = compactions
+                .iter()
+                .cloned()
+                .map(|mut rec| {
+                    rec.anchor_message_id = Some(assistant_msg_id);
+                    rec
+                })
+                .collect();
+            attach_compaction_records_metadata(&mut metadata, &anchored);
         }
 
         if let Some(error) = err_to_return {
-            let _ = self
-                .repo
-                .finalize_assistant_message(
-                    assistant_msg_id,
-                    principal.org_id,
-                    &content,
-                    None,
-                    status,
-                    metadata,
-                )
-                .await;
-            Self::emit_stream_error(stream_tx, &error).await;
-            self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
-                .await;
+            self.persist_failed_assistant_and_notify(
+                principal,
+                conversation_id,
+                assistant_msg_id,
+                &content,
+                metadata,
+                &error,
+                &events,
+                stream_tx,
+            )
+            .await;
             return Err(error);
         }
 

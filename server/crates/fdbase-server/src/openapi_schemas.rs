@@ -170,6 +170,12 @@ use crate::routes::chat::{
     CompactionRecordDto, EditMessageAndResendRequest, RegenerateMessageRequest,
     SearchMessagesResponse, StreamMessageRequest,
 };
+use crate::routes::chat_plan::{
+    ChatPlanVersionDto, ConversationPlanResponse, PlanStatusDto, ProposalStatusDto,
+    ProposePlanStartWorkRequest, ProposePlanStartWorkResponse, ProposedWorkTaskDto,
+    SavePlanVersionRequest, WorkCapsuleResponse, WorkCapsuleSummaryDto, WorkPhaseDto,
+    WorkTaskSummaryDto,
+};
 use crate::routes::ext_catalog::{ReloadExtensionsRequest, ReloadExtensionsResponse};
 use crate::routes::local::{
     BackupRestoreMode, CreateEncryptedBackupRequest, CreateEncryptedBackupResponse,
@@ -371,7 +377,7 @@ use crate::routes::updater::{
     SkillSummary,
     CreateSkillRequest,
     UpdateSkillRequest,
-    // Chat extensions (Wave 2)
+    // Chat extensions (Wave 2 + Slice 4 Plan & Work Capsule)
     ChatAttachmentKindDto,
     ChatAttachmentInput,
     StreamMessageRequest,
@@ -381,6 +387,18 @@ use crate::routes::updater::{
     ChatMessageSearchHitDto,
     SearchMessagesResponse,
     CompactionRecordDto,
+    PlanStatusDto,
+    ProposalStatusDto,
+    ProposedWorkTaskDto,
+    ChatPlanVersionDto,
+    ConversationPlanResponse,
+    SavePlanVersionRequest,
+    ProposePlanStartWorkRequest,
+    ProposePlanStartWorkResponse,
+    WorkPhaseDto,
+    WorkTaskSummaryDto,
+    WorkCapsuleSummaryDto,
+    WorkCapsuleResponse,
     // Setup 60-second onboarding templates & local provider import
     PresetBotTriggerTemplate,
     PresetBotPermissionBinding,

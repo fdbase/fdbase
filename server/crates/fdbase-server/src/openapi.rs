@@ -97,10 +97,11 @@ use crate::routes::workspace_flow::{
     WorkspaceKnowledgeFlowResponse,
 };
 use crate::routes::{
-    approvals, audit, auth, bot_triggers, bots, calendar, canvases, chat, compat, events, ext,
-    ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory, memory_evolution,
-    oidc, plugins, settings, setup, shares, skills, spaces, system, tables, tables_aggregate,
-    tables_projection, tables_views, updater, wire, workflows, workspace, workspace_flow,
+    approvals, audit, auth, bot_triggers, bots, calendar, canvases, chat, chat_plan, compat,
+    events, ext, ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory,
+    memory_evolution, oidc, plugins, settings, setup, shares, skills, spaces, system, tables,
+    tables_aggregate, tables_projection, tables_views, updater, wire, workflows, workspace,
+    workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -277,6 +278,10 @@ impl Modify for BearerSecurityAddon {
         chat::search_messages,
         chat::list_compactions,
         chat::stop_stream,
+        chat_plan::get_conversation_plan,
+        chat_plan::save_conversation_plan,
+        chat_plan::propose_plan_start_work,
+        chat_plan::get_work_capsule,
         kb::list_folders,
         kb::create_folder,
         kb::update_folder,

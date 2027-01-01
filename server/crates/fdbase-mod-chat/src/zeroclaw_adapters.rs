@@ -14,7 +14,9 @@ use fdbase_agent_zeroclaw::{
 use fdbase_proto::dto::chat::ChatStreamEvent;
 use fdbase_proto::dto::ext::{ToolDescriptor, ToolExecutionOutput, ToolInvocation, ToolRiskLevel};
 use fdbase_proto::sync::LockExt;
-use fdbase_proto::{AppError, MessageId, MessageRole, Principal, ProviderId, SpaceId};
+use fdbase_proto::{
+    AppError, ConversationId, MessageId, MessageRole, Principal, ProviderId, SpaceId,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -40,14 +42,12 @@ pub(crate) const ENV_SUMMARY_MODEL: &str = "FDBASE_SUMMARY_MODEL";
 /// Strict timeout ceiling for cloud LLM summarization requests.
 const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Low target temperature for deterministic structured compaction summaries.
-const SUMMARY_TEMPERATURE: f32 = 0.15;
-
 /// Adapter mapping [`ChatLlmBridge`] onto [`AgentModelProvider`].
 pub(crate) struct ChatLlmModelProvider {
     llm: Arc<dyn ChatLlmBridge>,
     principal: Principal,
     space_id: SpaceId,
+    conversation_id: ConversationId,
     provider_id: Option<ProviderId>,
     model_override: Option<String>,
     reasoning_effort: Option<String>,
@@ -58,10 +58,12 @@ pub(crate) struct ChatLlmModelProvider {
 }
 
 impl ChatLlmModelProvider {
+    #[allow(clippy::too_many_arguments)] // reason: bridges chat principal, space, conversation, provider, model, and descriptors
     pub(crate) fn new(
         llm: Arc<dyn ChatLlmBridge>,
         principal: Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<String>,
         descriptors: &[ToolDescriptor],
@@ -79,6 +81,7 @@ impl ChatLlmModelProvider {
             llm,
             principal,
             space_id,
+            conversation_id,
             provider_id,
             model_override,
             reasoning_effort: None,
@@ -111,6 +114,7 @@ impl AgentModelProvider for ChatLlmModelProvider {
         let llm = Arc::clone(&self.llm);
         let principal = self.principal.clone();
         let space_id = self.space_id;
+        let conversation_id = self.conversation_id;
         let provider_id = self.provider_id;
         let model_override = self.model_override.clone();
         let reasoning_effort = self.reasoning_effort.clone();
@@ -170,6 +174,7 @@ impl AgentModelProvider for ChatLlmModelProvider {
                 .stream_turn_with_tools_and_reasoning(
                     &principal,
                     space_id,
+                    conversation_id,
                     provider_id,
                     model_override.as_deref(),
                     reasoning_effort.as_deref(),
@@ -245,6 +250,7 @@ impl AgentModelProvider for ChatLlmModelProvider {
         let llm = Arc::clone(&self.llm);
         let principal = self.principal.clone();
         let space_id = self.space_id;
+        let conversation_id = self.conversation_id;
         let provider_id = self.provider_id;
         let effective_model = self
             .summary_model_override
@@ -282,6 +288,7 @@ impl AgentModelProvider for ChatLlmModelProvider {
             let call_fut = llm.stream_turn_with_tools(
                 &principal,
                 space_id,
+                conversation_id,
                 provider_id,
                 effective_model.as_deref(),
                 messages,
@@ -301,8 +308,8 @@ impl AgentModelProvider for ChatLlmModelProvider {
                     let timeout_ms = summary_timeout.as_millis() as u64;
                     tracing::warn!(
                         space_id = %space_id,
+                        conversation_id = %conversation_id,
                         model = model_label,
-                        temperature = SUMMARY_TEMPERATURE,
                         timeout_ms,
                         "chat zeroclaw summarize timed out; falling back to deterministic trimming"
                     );
@@ -323,8 +330,8 @@ impl AgentModelProvider for ChatLlmModelProvider {
                     // fall back smoothly without failing the user's chat turn with 500.
                     tracing::warn!(
                         space_id = %space_id,
+                        conversation_id = %conversation_id,
                         model = model_label,
-                        temperature = SUMMARY_TEMPERATURE,
                         error = %err,
                         "chat zeroclaw summarize failed; falling back to deterministic trimming"
                     );
@@ -341,8 +348,8 @@ impl AgentModelProvider for ChatLlmModelProvider {
             if trimmed.is_empty() {
                 tracing::warn!(
                     space_id = %space_id,
+                    conversation_id = %conversation_id,
                     model = model_label,
-                    temperature = SUMMARY_TEMPERATURE,
                     "chat zeroclaw summarize returned empty text; falling back to deterministic trimming"
                 );
                 return Ok(String::new());
@@ -358,6 +365,7 @@ pub(crate) struct ChatToolBridgeRegistry {
     tools: Option<Arc<dyn ChatToolBridge>>,
     principal: Principal,
     space_id: SpaceId,
+    conversation_id: Option<ConversationId>,
     descriptors: Vec<ToolDescriptor>,
     read_only_plan_mode: bool,
     recorded_outputs: Arc<Mutex<Vec<ToolExecutionOutput>>>,
@@ -368,12 +376,14 @@ impl ChatToolBridgeRegistry {
         tools: Option<Arc<dyn ChatToolBridge>>,
         principal: Principal,
         space_id: SpaceId,
+        conversation_id: Option<ConversationId>,
         descriptors: Vec<ToolDescriptor>,
     ) -> Self {
         Self {
             tools,
             principal,
             space_id,
+            conversation_id,
             descriptors,
             read_only_plan_mode: false,
             recorded_outputs: Arc::new(Mutex::new(Vec::new())),
@@ -387,6 +397,7 @@ impl ChatToolBridgeRegistry {
         tools: Option<Arc<dyn ChatToolBridge>>,
         principal: Principal,
         space_id: SpaceId,
+        conversation_id: Option<ConversationId>,
         descriptors: Vec<ToolDescriptor>,
     ) -> Self {
         let pruned = prune_descriptors_for_plan_mode(&descriptors);
@@ -394,6 +405,7 @@ impl ChatToolBridgeRegistry {
             tools,
             principal,
             space_id,
+            conversation_id,
             descriptors: pruned,
             read_only_plan_mode: true,
             recorded_outputs: Arc::new(Mutex::new(Vec::new())),
@@ -421,6 +433,7 @@ impl AgentToolRegistry for ChatToolBridgeRegistry {
         let tools = self.tools.clone();
         let principal = self.principal.clone();
         let space_id = self.space_id;
+        let conversation_id = self.conversation_id;
         let recorded = Arc::clone(&self.recorded_outputs);
         let read_only_plan_mode = self.read_only_plan_mode;
         let is_allowed_in_plan = !read_only_plan_mode
@@ -460,7 +473,7 @@ impl AgentToolRegistry for ChatToolBridgeRegistry {
                 arguments: call.arguments,
             };
             match tool_bridge
-                .invoke_tool(&principal, space_id, invocation)
+                .invoke_tool_in_conversation(&principal, space_id, conversation_id, invocation)
                 .await
             {
                 Ok(output) => {
@@ -507,6 +520,7 @@ pub(crate) struct ChatStreamEventSink {
     thinking_elapsed_ms: Arc<Mutex<u64>>,
     compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
     anchor_message_id: Option<MessageId>,
+    compaction_notifier: Option<(Arc<dyn ChatLlmBridge>, ConversationId)>,
     compactions: Arc<Mutex<Vec<CompactionRecord>>>,
     tool_records: Arc<Mutex<Vec<AgentToolExecutionRecord>>>,
     recorded_usage: Arc<Mutex<Option<AgentUsage>>>,
@@ -522,10 +536,20 @@ impl ChatStreamEventSink {
             thinking_elapsed_ms: Arc::new(Mutex::new(0)),
             compaction_tx: None,
             anchor_message_id: None,
+            compaction_notifier: None,
             compactions: Arc::new(Mutex::new(Vec::new())),
             tool_records: Arc::new(Mutex::new(Vec::new())),
             recorded_usage: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn with_compaction_notifier(
+        mut self,
+        llm: Arc<dyn ChatLlmBridge>,
+        conversation_id: ConversationId,
+    ) -> Self {
+        self.compaction_notifier = Some((llm, conversation_id));
+        self
     }
 
     pub(crate) fn with_compaction_tx(
@@ -573,6 +597,7 @@ impl AgentEventSink for ChatStreamEventSink {
         let thinking_elapsed_ms = Arc::clone(&self.thinking_elapsed_ms);
         let compaction_tx = self.compaction_tx.clone();
         let anchor_message_id = self.anchor_message_id;
+        let compaction_notifier = self.compaction_notifier.clone();
         let compactions = Arc::clone(&self.compactions);
         let tool_records = Arc::clone(&self.tool_records);
         let recorded_usage = Arc::clone(&self.recorded_usage);
@@ -667,6 +692,9 @@ impl AgentEventSink for ChatStreamEventSink {
                         anchor_message_id,
                     };
                     compactions.locked().push(record.clone());
+                    if let Some((llm, conv_id)) = compaction_notifier {
+                        llm.notify_compaction(conv_id).await;
+                    }
                     if let Some(c_tx) = compaction_tx {
                         let _ = c_tx.send(record).await;
                     }
@@ -872,6 +900,7 @@ mod tests {
             mock.clone(),
             test_principal(),
             SpaceId::new(),
+            ConversationId::new(),
             None,
             Some("gpt-4o".to_string()),
             &[descriptor],
@@ -904,8 +933,15 @@ mod tests {
     async fn chat_model_provider_summarize_error_and_timeout_do_not_poison_last_error()
     -> Result<(), Box<dyn std::error::Error>> {
         let failing = Arc::new(MockChatBridges::new().with_error("upstream 503"));
-        let provider =
-            ChatLlmModelProvider::new(failing, test_principal(), SpaceId::new(), None, None, &[]);
+        let provider = ChatLlmModelProvider::new(
+            failing,
+            test_principal(),
+            SpaceId::new(),
+            ConversationId::new(),
+            None,
+            None,
+            &[],
+        );
         let err = provider
             .summarize(
                 "sys".to_string(),
@@ -924,9 +960,16 @@ mod tests {
                 .with_chunks(vec!["slow".to_string()])
                 .with_chunk_delay(Duration::from_secs(5)),
         );
-        let timeout_provider =
-            ChatLlmModelProvider::new(slow, test_principal(), SpaceId::new(), None, None, &[])
-                .with_summary_timeout(Duration::from_millis(40));
+        let timeout_provider = ChatLlmModelProvider::new(
+            slow,
+            test_principal(),
+            SpaceId::new(),
+            ConversationId::new(),
+            None,
+            None,
+            &[],
+        )
+        .with_summary_timeout(Duration::from_millis(40));
         let timed = timeout_provider
             .summarize(
                 "sys".to_string(),
@@ -1058,6 +1101,7 @@ mod tests {
             Some(inner.clone()),
             principal,
             space_id,
+            None,
             inner.list_tools(),
         );
         let res = registry

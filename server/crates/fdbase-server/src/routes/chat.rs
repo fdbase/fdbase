@@ -1,6 +1,5 @@
 //! Multi-space chat conversations, paginated messages, and cancellation-safe SSE streaming routes.
 
-use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,9 +10,7 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use chrono::{DateTime, Utc};
 use fdbase_mod_chat::{
-    ChatAttachment, ChatAttachmentKind, ChatCitationContext, CompactionRecord,
-    MAX_WORKSPACE_REFS_PER_MESSAGE, RichMessageContext, WorkspaceRefContext, WorkspaceRefKind,
-    parse_workspace_ref_uri, truncate_utf8,
+    ChatAttachment, ChatAttachmentKind, ChatCitationContext, CompactionRecord, RichMessageContext,
 };
 use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
@@ -21,11 +18,9 @@ use fdbase_proto::dto::chat::{
     UpdateConversationRequest,
 };
 use fdbase_proto::dto::events::SystemEvent;
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_TABLES};
-use fdbase_proto::dto::tables::QueryRecordsRequest;
+use fdbase_proto::dto::plugins::CORE_PLUGIN_CHAT;
 use fdbase_proto::{
-    AppError, ConversationId, DocumentId, ErrorBody, MessageRole, Principal, SpaceId, SpaceRole,
-    TableId,
+    AppError, ConversationId, ErrorBody, MessageRole, Principal, SpaceId, SpaceRole,
 };
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
@@ -41,9 +36,6 @@ const DEFAULT_MESSAGE_LIMIT: i64 = 50;
 pub(super) const DEFAULT_SEARCH_LIMIT: i64 = 20;
 pub(super) const STREAM_CHANNEL_CAPACITY: usize = 64;
 pub(super) const COMPACTION_CHANNEL_CAPACITY: usize = 16;
-const MAX_WORKSPACE_REF_EXCERPT_BYTES: usize = 4_000;
-const MAX_FILE_BLOB_PREVIEW_BYTES: usize = 64 * 1024;
-const MAX_TABLE_SAMPLE_ROWS: i64 = 10;
 
 /// Query parameters for `GET /api/v1/conversations`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -139,188 +131,6 @@ impl Drop for StreamCancelGuard {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
-}
-
-/// Resolves `@` workspace resource URIs (`fdb://page/<uuid>`, `fdb://table/<uuid>`,
-/// `fdb://file/<uuid>`) strictly within `expected_space_id`.
-pub(super) async fn resolve_workspace_refs(
-    services: &RuntimeServices,
-    principal: &Principal,
-    expected_space_id: SpaceId,
-    raw_uris: &[String],
-) -> Result<Vec<WorkspaceRefContext>, AppError> {
-    if raw_uris.is_empty() {
-        return Ok(Vec::new());
-    }
-    if raw_uris.len() > MAX_WORKSPACE_REFS_PER_MESSAGE {
-        return Err(AppError::BadRequest(format!(
-            "at most {MAX_WORKSPACE_REFS_PER_MESSAGE} workspace_refs are allowed per message"
-        )));
-    }
-
-    let mut seen = HashSet::with_capacity(raw_uris.len());
-    let mut resolved = Vec::with_capacity(raw_uris.len());
-
-    for raw in raw_uris {
-        let parsed = parse_workspace_ref_uri(raw)?;
-        if let Some(embedded_space) = parsed.embedded_space_id
-            && embedded_space != expected_space_id
-        {
-            return Err(AppError::Forbidden(format!(
-                "workspace reference '{}' targets another space",
-                parsed.canonical_uri
-            )));
-        }
-        if !seen.insert((parsed.kind, parsed.resource_id)) {
-            continue;
-        }
-
-        match parsed.kind {
-            WorkspaceRefKind::Page => {
-                let doc = services
-                    .kb
-                    .get_document(principal, DocumentId::from_uuid(parsed.resource_id))
-                    .await?;
-                if doc.space_id != expected_space_id {
-                    return Err(AppError::Forbidden(format!(
-                        "workspace reference '{}' belongs to another space",
-                        parsed.canonical_uri
-                    )));
-                }
-                let content_excerpt =
-                    truncate_utf8(doc.content_md.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES);
-                resolved.push(WorkspaceRefContext {
-                    uri: parsed.canonical_uri,
-                    kind: WorkspaceRefKind::Page,
-                    resource_id: doc.id.to_string(),
-                    space_id: doc.space_id,
-                    title: doc.title,
-                    content_excerpt,
-                    metadata: serde_json::json!({ "mime_type": doc.mime_type }),
-                });
-            }
-            WorkspaceRefKind::Table => {
-                services
-                    .core
-                    .plugins
-                    .require_plugin_enabled(
-                        principal.org_id,
-                        Some(expected_space_id),
-                        CORE_PLUGIN_TABLES,
-                    )
-                    .await?;
-                let table_id = TableId::from_uuid(parsed.resource_id);
-                let detail = services.tables.get_table(principal, table_id).await?;
-                if detail.table.space_id != expected_space_id {
-                    return Err(AppError::Forbidden(format!(
-                        "workspace reference '{}' belongs to another space",
-                        parsed.canonical_uri
-                    )));
-                }
-                let query_res = services
-                    .tables
-                    .query_records(
-                        principal,
-                        table_id,
-                        QueryRecordsRequest {
-                            q: None,
-                            filter_field: None,
-                            filter_value: None,
-                            sort_field: None,
-                            sort_dir: None,
-                            limit: Some(MAX_TABLE_SAMPLE_ROWS),
-                            offset: Some(0),
-                        },
-                    )
-                    .await?;
-                let field_names: Vec<String> = detail
-                    .fields
-                    .iter()
-                    .map(|f| format!("{} ({})", f.name, f.key))
-                    .collect();
-                let mut summary = format!(
-                    "Table '{}' (total rows: {})\nFields: {}",
-                    detail.table.name,
-                    query_res.total,
-                    field_names.join(", ")
-                );
-                if !query_res.records.is_empty() {
-                    summary.push_str("\nSample rows:\n");
-                    for row in &query_res.records {
-                        let line = serde_json::to_string(&row.data).unwrap_or_default();
-                        summary.push_str("- ");
-                        summary.push_str(&line);
-                        summary.push('\n');
-                    }
-                }
-                resolved.push(WorkspaceRefContext {
-                    uri: parsed.canonical_uri,
-                    kind: WorkspaceRefKind::Table,
-                    resource_id: table_id.to_string(),
-                    space_id: detail.table.space_id,
-                    title: detail.table.name,
-                    content_excerpt: truncate_utf8(&summary, MAX_WORKSPACE_REF_EXCERPT_BYTES),
-                    metadata: serde_json::json!({ "total_rows": query_res.total }),
-                });
-            }
-            WorkspaceRefKind::File => {
-                let doc = services
-                    .kb
-                    .get_document(principal, DocumentId::from_uuid(parsed.resource_id))
-                    .await?;
-                if doc.space_id != expected_space_id {
-                    return Err(AppError::Forbidden(format!(
-                        "workspace reference '{}' belongs to another space",
-                        parsed.canonical_uri
-                    )));
-                }
-                let content_excerpt = if !doc.content_md.trim().is_empty() {
-                    truncate_utf8(doc.content_md.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES)
-                } else if let Some(blob_key) = doc.blob_key.as_deref() {
-                    if is_blob_size_previewable(doc.size_bytes) {
-                        match services.blobs.get(blob_key).await {
-                            Ok(bytes) if bytes.len() <= MAX_FILE_BLOB_PREVIEW_BYTES => {
-                                match std::str::from_utf8(&bytes) {
-                                    Ok(text) => {
-                                        truncate_utf8(text.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES)
-                                    }
-                                    Err(_) => format!(
-                                        "[Binary file '{}' ({}, {} bytes, blob_key={})]",
-                                        doc.title, doc.mime_type, doc.size_bytes, blob_key
-                                    ),
-                                }
-                            }
-                            Ok(_) | Err(_) => format!(
-                                "[File '{}' ({}, {} bytes, blob_key={})]",
-                                doc.title, doc.mime_type, doc.size_bytes, blob_key
-                            ),
-                        }
-                    } else {
-                        format!(
-                            "[File '{}' ({}, {} bytes, blob_key={})]",
-                            doc.title, doc.mime_type, doc.size_bytes, blob_key
-                        )
-                    }
-                } else {
-                    format!(
-                        "[File '{}' ({}, {} bytes)]",
-                        doc.title, doc.mime_type, doc.size_bytes
-                    )
-                };
-                resolved.push(WorkspaceRefContext {
-                    uri: parsed.canonical_uri,
-                    kind: WorkspaceRefKind::File,
-                    resource_id: doc.id.to_string(),
-                    space_id: doc.space_id,
-                    title: doc.title,
-                    content_excerpt,
-                    metadata: serde_json::json!({ "mime_type": doc.mime_type, "size_bytes": doc.size_bytes }),
-                });
-            }
-        }
-    }
-
-    Ok(resolved)
 }
 
 /// Builds a multiplexed SSE stream emitting `event: chat` frames and `event: compaction` frames.
@@ -465,7 +275,7 @@ pub async fn create_conversation(
     Ok((StatusCode::CREATED, Json(conv)))
 }
 
-async fn require_chat_conv_access<'a>(
+pub(super) async fn require_chat_conv_access<'a>(
     state: &'a AppState,
     principal: &Principal,
     id: ConversationId,
@@ -478,16 +288,33 @@ async fn require_chat_conv_access<'a>(
         .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
         .await?;
     let conv = services.chat.get_conversation(principal, id).await?;
+    // Verify minimum Viewer membership BEFORE plugin or write-role checks so cross-space
+    // outsiders always receive 404 NotFound (preventing 403-vs-404 existence oracles),
+    // while legitimate Space Viewers attempting Editor mutations still receive 403 Forbidden.
+    match services
+        .core
+        .spaces
+        .require_space_access(principal, conv.space_id, SpaceRole::Viewer)
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden(_)) => {
+            return Err(AppError::NotFound(format!("conversation '{id}' not found")));
+        }
+        Err(err) => return Err(err),
+    }
     services
         .core
         .plugins
         .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
         .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(principal, conv.space_id, role)
-        .await?;
+    if role != SpaceRole::Viewer {
+        services
+            .core
+            .spaces
+            .require_space_access(principal, conv.space_id, role)
+            .await?;
+    }
     Ok((services, conv))
 }
 
@@ -628,9 +455,7 @@ pub async fn stream_message(
     Path(id): Path<ConversationId>,
     Json(req): Json<StreamMessageRequest>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    if req.base.content.trim().is_empty() {
-        return Err(AppError::BadRequest("message content must not be empty".into()).into());
-    }
+    fdbase_mod_chat::validate_message_content(&req.base.content)?;
 
     let (services, conv) =
         require_chat_conv_access(&state, &principal, id, SpaceRole::Editor).await?;
@@ -846,12 +671,6 @@ pub async fn regenerate_latest_message(
     ))
 }
 
-/// Returns `true` when `size_bytes` is non-negative and within [`MAX_FILE_BLOB_PREVIEW_BYTES`],
-/// preventing large file blobs from being loaded into memory before size checks.
-pub(crate) fn is_blob_size_previewable(size_bytes: i64) -> bool {
-    usize::try_from(size_bytes).is_ok_and(|sz| sz <= MAX_FILE_BLOB_PREVIEW_BYTES)
-}
-
 /// Mounts all chat conversation, message streaming, edit/regenerate, search, and compaction routes.
 pub fn router() -> axum::Router<AppState> {
     use axum::routing::{get, post};
@@ -894,6 +713,7 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/api/v1/conversations/{id}/stop", post(stop_stream))
         .route("/api/v1/chat/search", get(search_messages))
+        .merge(crate::routes::chat_plan::router())
 }
 
 #[cfg(test)]

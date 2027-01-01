@@ -1,7 +1,7 @@
 //! Plan thread, Work Capsule, and background work-task orchestration methods on [`ChatService`].
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use fdbase_proto::dto::approvals::ApprovalSummary;
 use fdbase_proto::dto::chat::ConversationSummary;
@@ -11,9 +11,9 @@ use uuid::Uuid;
 
 use super::ChatService;
 use super::plan_work::{
-    ChatPlanVersion, PLAN_CONVERSATION_PREFIX, PlanVersionLedger, ProposedWorkTask, StoppedBy,
-    WatchdogAction, WatchdogSignals, WorkCapsuleSummary, WorkCompletionReport, WorkPhase,
-    WorkTaskRecord, collect_undelivered_reports, detect_plan_command, evaluate_watchdog,
+    ChatPlanVersion, PLAN_CONVERSATION_PREFIX, ProposedWorkTask, StoppedBy, WatchdogAction,
+    WatchdogSignals, WorkCapsuleSummary, WorkCompletionReport, WorkPhase, WorkTaskRecord,
+    collect_undelivered_reports, detect_plan_command, evaluate_watchdog,
     is_plan_conversation_title, summarize_work_capsule, validate_proposed_tasks,
 };
 use crate::bridge::{ChatApprovalBridge, ChatEventBridge, ChatToolBridge};
@@ -41,7 +41,7 @@ impl ChatService {
                 .unwrap_or(false);
 
         if is_plan_thread {
-            let _ = self
+            if let Err(err) = self
                 .repo
                 .plan_work()
                 .invalidate_pending_proposals(
@@ -49,22 +49,46 @@ impl ChatService {
                     conv.id,
                     "invalidated_by_followup_message",
                 )
-                .await;
+                .await
+            {
+                tracing::warn!(
+                    conversation_id = %conv.id,
+                    error = format!("{err:#}"),
+                    "failed invalidating pending plan proposals on follow-up message"
+                );
+            }
             let topic = plan_cmd
                 .as_ref()
                 .map(|c| c.topic.clone())
-                .unwrap_or_else(|| conv.title.clone());
-            let ledger = Arc::new(Mutex::new(PlanVersionLedger::new(
-                principal.org_id,
-                conv.space_id,
+                .unwrap_or_else(|| {
+                    conv.title
+                        .strip_prefix(PLAN_CONVERSATION_PREFIX)
+                        .unwrap_or(&conv.title)
+                        .to_string()
+                });
+            Some(Arc::new(PlanReadOnlyToolBridge::new_persistent(
+                tools,
+                self.repo.plan_work(),
                 conv.id,
                 None,
                 topic,
-            )));
-            Some(Arc::new(PlanReadOnlyToolBridge::new(tools, ledger)))
+            )))
         } else {
             tools
         }
+    }
+
+    /// Fetches the latest saved version of a plan conversation, if any exists.
+    pub async fn get_latest_plan(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+    ) -> Result<Option<ChatPlanVersion>, AppError> {
+        let _ = self.get_conversation(principal, conversation_id).await?;
+        self.repo
+            .plan_work()
+            .get_latest_plan(principal.org_id, conversation_id)
+            .await
     }
 
     /// Opens a read-only `/plan <topic>` sub-thread immediately without occupying a work seat.
@@ -208,6 +232,33 @@ impl ChatService {
             .await
     }
 
+    /// Rejects an active L1 HITL plan proposal without spawning work tasks, keeping the plan open.
+    pub async fn reject_plan_proposal(
+        &self,
+        principal: &Principal,
+        conversation_id: ConversationId,
+        proposal_id: Uuid,
+        reason: Option<&str>,
+    ) -> Result<ChatPlanVersion, AppError> {
+        let _ = self.get_conversation(principal, conversation_id).await?;
+        self.repo
+            .plan_work()
+            .reject_plan_proposal(principal.org_id, conversation_id, proposal_id, reason)
+            .await
+    }
+
+    /// Lists non-archived work tasks in a space for Work Capsule inspection.
+    pub async fn list_active_work_tasks(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+    ) -> Result<Vec<WorkTaskRecord>, AppError> {
+        self.repo
+            .plan_work()
+            .list_active_work_tasks(principal.org_id, space_id)
+            .await
+    }
+
     /// Returns the 1-line Work Capsule summary for the active space.
     pub async fn get_work_capsule(
         &self,
@@ -300,8 +351,9 @@ mod tests {
     use serde_json::json;
 
     use super::super::plan_work::{
-        ProposalStatus, TitleBy, WATCHDOG_APPROVAL_REMINDER_SECS, WATCHDOG_LOOPING_THRESHOLD,
-        WATCHDOG_QUIET_SECS, WATCHDOG_SETTLE_DEADLINE_SECS, schedule_runnable_tasks,
+        PlanVersionLedger, ProposalStatus, TitleBy, WATCHDOG_APPROVAL_REMINDER_SECS,
+        WATCHDOG_LOOPING_THRESHOLD, WATCHDOG_QUIET_SECS, WATCHDOG_SETTLE_DEADLINE_SECS,
+        schedule_runnable_tasks,
     };
     use super::*;
 

@@ -830,6 +830,10 @@ mod tests {
         );
         assert!(doc["paths"]["/api/v1/conversations/{id}/auto-title"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/conversations/{id}/compactions"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/conversations/{id}/plan"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/conversations/{id}/plan"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/conversations/{id}/plan/propose"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/chat/work-capsule"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/chat/search"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["put"].is_object());

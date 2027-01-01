@@ -10,6 +10,7 @@ pub mod calendar;
 pub mod canvases;
 pub mod chat;
 pub mod chat_p02;
+pub mod chat_plan;
 pub mod compat;
 pub mod events;
 pub mod ext;

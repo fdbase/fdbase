@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::service::plan_work::{
     ChatPlanVersion, PlanStatus, ProposalStatus, ProposedWorkTask, SpawnedWorkTaskSpec, StoppedBy,
     TitleBy, WORK_TASK_ARCHIVE_DAYS, WorkPhase, WorkTaskRecord, build_plan_task_payload,
-    validate_plan_content, validate_proposed_tasks,
+    topo_sort_proposed_tasks, validate_plan_content, validate_proposed_tasks,
 };
 
 const PLAN_COLS: &str = "id, org_id, space_id, conversation_id, parent_conversation_id, \
@@ -72,6 +72,24 @@ impl PlanWorkRepo {
             .begin()
             .await
             .map_err(|err| AppError::Internal(format!("failed starting plan tx: {err}")))?;
+
+        // Serialize concurrent version allocations on the parent conversation row so two
+        // simultaneous `save_plan` calls never collide on `UNIQUE (conversation_id, version)`.
+        let locked_conv: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM conversations WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(conversation_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed locking conversation for plan: {err}"))
+        })?;
+        if locked_conv.is_none() {
+            return Err(AppError::NotFound(format!(
+                "conversation '{conversation_id}' not found"
+            )));
+        }
 
         let latest_ver: Option<i32> = sqlx::query_scalar(
             "SELECT MAX(version) FROM chat_plans WHERE org_id = $1 AND conversation_id = $2",
@@ -243,22 +261,36 @@ impl PlanWorkRepo {
             )));
         }
 
+        let ordered_tasks = topo_sort_proposed_tasks(&plan.proposed_tasks)?;
         let insert_sql = format!(
             "INSERT INTO bot_team_tasks (org_id, space_id, to_bot_id, title, title_by, payload, \
              status, phase, after_task_id, worktree_branch, source_plan_id, created_by) \
              VALUES ($1, $2, $3, $4, 'bot', $5, 'pending', 'turn', $6, $7, $8, $9) \
              RETURNING {WORK_TASK_COLS}"
         );
-        let mut spawned = Vec::with_capacity(plan.proposed_tasks.len());
-        let mut id_by_key: HashMap<String, Uuid> = HashMap::new();
+        let mut spawned = Vec::with_capacity(ordered_tasks.len());
+        let mut id_by_key: HashMap<String, Uuid> = HashMap::with_capacity(ordered_tasks.len());
 
-        for task in &plan.proposed_tasks {
-            let after_task_id = task
+        for task in &ordered_tasks {
+            let trimmed_key = task.task_key.trim();
+            let after_task_id = match task
                 .after_task_key
                 .as_deref()
-                .and_then(|k| id_by_key.get(k).copied());
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+            {
+                Some(dep_key) => {
+                    let dep_id = id_by_key.get(dep_key).copied().ok_or_else(|| {
+                        AppError::BadRequest(format!(
+                            "proposed task '{trimmed_key}' dependency '{dep_key}' was not resolved in topological order"
+                        ))
+                    })?;
+                    Some(dep_id)
+                }
+                None => None,
+            };
             let spec = SpawnedWorkTaskSpec {
-                task_key: task.task_key.clone(),
+                task_key: trimmed_key.to_string(),
                 title: task.title.clone(),
                 after_task_key: task.after_task_key.clone(),
                 worktree_branch: task.worktree_branch.clone(),
@@ -280,7 +312,7 @@ impl PlanWorkRepo {
                 .await
                 .map_err(|err| AppError::Internal(format!("failed spawning work task: {err}")))?;
             let record = row_to_work_task(&task_row)?;
-            id_by_key.insert(task.task_key.clone(), record.id);
+            id_by_key.insert(trimmed_key.to_string(), record.id);
             spawned.push(record);
         }
 
@@ -301,6 +333,67 @@ impl PlanWorkRepo {
             .await
             .map_err(|err| AppError::Internal(format!("failed committing spawned tasks: {err}")))?;
         Ok(spawned)
+    }
+
+    /// Marks a pending latest-version plan proposal as rejected and re-opens the plan for
+    /// further editing without spawning any work tasks.
+    pub async fn reject_plan_proposal(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        proposal_id: Uuid,
+        reason: Option<&str>,
+    ) -> Result<ChatPlanVersion, AppError> {
+        let mut tx =
+            self.db.pool().begin().await.map_err(|err| {
+                AppError::Internal(format!("failed starting reject plan tx: {err}"))
+            })?;
+
+        let lock_sql = format!(
+            "SELECT {PLAN_COLS} FROM chat_plans WHERE org_id = $1 AND conversation_id = $2 \
+             ORDER BY version DESC LIMIT 1 FOR UPDATE"
+        );
+        let latest_row = sqlx::query(&lock_sql)
+            .bind(org_id.as_uuid())
+            .bind(conversation_id.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|err| AppError::Internal(format!("failed locking latest plan: {err}")))?;
+
+        let plan = latest_row
+            .as_ref()
+            .map(row_to_plan_version)
+            .transpose()?
+            .ok_or_else(|| AppError::NotFound("plan not found".into()))?;
+
+        if plan.proposal_id != Some(proposal_id) || plan.proposal_status != ProposalStatus::Pending
+        {
+            return Err(AppError::Conflict(format!(
+                "plan proposal '{proposal_id}' is not pending"
+            )));
+        }
+
+        let clean_reason = reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("rejected_by_reviewer");
+        let update_sql = format!(
+            "UPDATE chat_plans SET status = 'open', plan_open = TRUE, \
+             proposal_status = 'rejected', invalidated_reason = $3, updated_at = NOW() \
+             WHERE id = $1 AND org_id = $2 RETURNING {PLAN_COLS}"
+        );
+        let updated_row = sqlx::query(&update_sql)
+            .bind(plan.id)
+            .bind(org_id.as_uuid())
+            .bind(clean_reason)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|err| AppError::Internal(format!("failed rejecting plan proposal: {err}")))?;
+
+        tx.commit().await.map_err(|err| {
+            AppError::Internal(format!("failed committing plan rejection: {err}"))
+        })?;
+        row_to_plan_version(&updated_row)
     }
 
     /// Lists non-archived work tasks in a space for Work Capsule & Event Box scheduling.

@@ -2,6 +2,8 @@
 
 #[path = "approvals_bots.rs"]
 mod approvals_bots;
+#[path = "approvals_plan.rs"]
+mod approvals_plan;
 #[path = "approvals_tables.rs"]
 mod tables_exec;
 
@@ -11,6 +13,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use fdbase_ext::{ToolAccessLevel, ToolScopeCeiling};
+use fdbase_mod_chat::APPROVAL_ACTION_PLAN_PROPOSE_START_WORK;
 use fdbase_proto::dto::approvals::{
     ApprovalSummary, AwaitApprovalResponse, CreateApprovalRequest, DecideApprovalRequest,
     LOCAL_TOOL_TIMEOUT_SECS,
@@ -361,6 +364,16 @@ pub async fn decide_approval(
         None
     };
 
+    let prepared_plan_start_work = if existing.action_kind
+        == APPROVAL_ACTION_PLAN_PROPOSE_START_WORK
+    {
+        Some(
+            approvals_plan::prepare_plan_start_work(services, &principal, &existing, is_approve)
+                .await?,
+        )
+    } else {
+        None
+    };
     let should_resume_chat = existing.action_kind.starts_with("tool.")
         || existing
             .payload_json
@@ -391,7 +404,23 @@ pub async fn decide_approval(
         None
     };
 
-    if approval.status == ApprovalStatus::Approved
+    if let Some(prepared) = prepared_plan_start_work {
+        match approval.status {
+            ApprovalStatus::Approved => {
+                approvals_plan::execute_plan_start_work_approval(
+                    services, &principal, &approval, prepared,
+                )
+                .await?;
+            }
+            ApprovalStatus::Rejected => {
+                approvals_plan::execute_plan_start_work_rejection(
+                    services, &principal, &approval, prepared,
+                )
+                .await?;
+            }
+            ApprovalStatus::Pending | ApprovalStatus::Expired => {}
+        }
+    } else if approval.status == ApprovalStatus::Approved
         && let Some((tool_name, arguments, ceiling)) = prepared_tool
     {
         if tool_name == TOOL_NODE_RUN_TASK

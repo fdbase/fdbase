@@ -7,20 +7,25 @@ use fdbase_core::gateway::{GatewayChatMessage, ToolCallRequest};
 use fdbase_core::prompt::{PromptBuilder, PromptNonce, PromptTag, XmlElement};
 use fdbase_mod_chat::{ATTACHMENTS_CONTEXT_HEADER, LlmTurnMessage, WORKSPACE_REFS_CONTEXT_HEADER};
 use fdbase_platform::memory::opening::{WarmPatchItem, render_warm_patch};
-use fdbase_proto::{AppError, ConversationId, MessageRole, OrgId, SpaceId};
+use fdbase_proto::{AppError, ConversationId, MessageRole, SpaceId};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use tokio::sync::RwLock;
-use uuid::Uuid;
 
 /// Maximum number of per-conversation frozen nonces retained in memory.
 const MAX_SESSION_NONCE_CACHE_ENTRIES: usize = 4_096;
 /// Maximum number of per-conversation frozen memory openings retained in memory.
 pub(crate) const MAX_SESSION_OPENING_CACHE_ENTRIES: usize = 4_096;
 
+/// Prefix of ZeroClaw LLM-summarized compaction crumbs.
+const ZEROCLAW_SUMMARY_CRUMB_PREFIX: &str = "[Conversation summary of earlier turns]";
+/// Prefix of deterministic `plan_compaction` history summary prefaces.
+const STATIC_COMPACTED_HISTORY_PREFIX: &str = "[Compacted Conversation Summary]";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedSessionNonce {
     epoch: u64,
+    compaction_fingerprint: Option<String>,
     nonce: PromptNonce,
 }
 
@@ -87,6 +92,7 @@ impl SessionNonceCache {
             conversation_id,
             CachedSessionNonce {
                 epoch: compaction_epoch,
+                compaction_fingerprint: None,
                 nonce: derived.clone(),
             },
         );
@@ -105,33 +111,77 @@ impl SessionNonceCache {
             .await
     }
 
-    /// Derives a session-frozen [`PromptNonce`] for a turn stream identified by its stable
-    /// conversation anchor when an explicit `ConversationId` is not supplied by the trait.
-    #[must_use]
-    pub fn derive_turn_nonce(
+    /// Resolves `(compaction_epoch, PromptNonce)` strictly keyed by the real [`ConversationId`].
+    ///
+    /// - Consecutive turns in the same conversation reuse the exact same `(epoch, nonce)`.
+    /// - Two distinct conversations in the same Space starting with identical text NEVER collide.
+    /// - Each distinct compaction summary observed in `messages` monotonically increments `epoch`
+    ///   (`0 -> 1 -> 2 -> ...`), rotating the cryptographic nonce cleanly.
+    pub async fn resolve_turn_nonce(
         &self,
-        org_id: OrgId,
-        space_id: SpaceId,
-        anchor: &str,
-        compaction_epoch: u64,
-    ) -> PromptNonce {
-        let scoped_key = format!("{org_id}:{space_id}:{anchor}");
-        PromptNonce::for_conversation(&scoped_key, compaction_epoch, &self.salt)
+        conversation_id: ConversationId,
+        compaction_fingerprint: Option<&str>,
+    ) -> (u64, PromptNonce) {
+        {
+            let guard = self.entries.read().await;
+            if let Some(existing) = guard.get(&conversation_id) {
+                let needs_rotation = match compaction_fingerprint {
+                    Some(fp) => existing.compaction_fingerprint.as_deref() != Some(fp),
+                    None => false,
+                };
+                if !needs_rotation {
+                    return (existing.epoch, existing.nonce.clone());
+                }
+            }
+        }
+
+        let mut guard = self.entries.write().await;
+        let (next_epoch, next_fp) = if let Some(existing) = guard.get(&conversation_id) {
+            match compaction_fingerprint {
+                Some(fp) if existing.compaction_fingerprint.as_deref() != Some(fp) => {
+                    (existing.epoch.saturating_add(1), Some(fp.to_string()))
+                }
+                _ => return (existing.epoch, existing.nonce.clone()),
+            }
+        } else {
+            let initial_epoch = u64::from(compaction_fingerprint.is_some());
+            (initial_epoch, compaction_fingerprint.map(str::to_string))
+        };
+
+        let derived =
+            PromptNonce::for_conversation(&conversation_id.to_string(), next_epoch, &self.salt);
+        if guard.len() >= MAX_SESSION_NONCE_CACHE_ENTRIES
+            && !guard.contains_key(&conversation_id)
+            && let Some(evict_key) = guard.keys().next().copied()
+        {
+            guard.remove(&evict_key);
+        }
+        guard.insert(
+            conversation_id,
+            CachedSessionNonce {
+                epoch: next_epoch,
+                compaction_fingerprint: next_fp,
+                nonce: derived.clone(),
+            },
+        );
+        (next_epoch, derived)
     }
 }
 
-/// Frozen session-opening `<memory>` text and monotonic revision cursors for one conversation.
+/// Frozen session-opening `<memory>` text, frozen Space `strategy_skill` snapshot, and monotonic
+/// revision cursors for one conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedSessionOpening {
     pub compaction_epoch: u64,
     pub opening_text: String,
+    pub strategy_skill: Option<(String, String)>,
     pub opening_memory_rev: i64,
     pub announced_memory_rev: i64,
 }
 
-/// Bounded in-memory cache of session-frozen memory openings keyed by [`ConversationId`].
+/// Bounded in-memory cache of session-frozen memory openings and strategy skills keyed by [`ConversationId`].
 ///
-/// Preserves byte-identical `<system>` prompts across consecutive turns while tracking
+/// Preserves byte-identical `<system>` prompts across consecutive turns (ADR-0006) while tracking
 /// `announced_memory_rev` so out-of-band Space memory changes are delivered via transient
 /// `<warm_patch kind="memory">` messages rather than mutating the cached prefix.
 #[derive(Debug, Clone, Default)]
@@ -151,18 +201,21 @@ impl SessionOpeningCache {
         self.entries.read().await.get(&conversation_id).cloned()
     }
 
-    /// Freezes a rendered opening for `(conversation_id, compaction_epoch)` at `memory_rev`,
-    /// initializing both `opening_memory_rev` and `announced_memory_rev` to `memory_rev`.
+    /// Freezes a rendered opening and optional Space `strategy_skill` snapshot for
+    /// `(conversation_id, compaction_epoch)` at `memory_rev`, initializing both
+    /// `opening_memory_rev` and `announced_memory_rev` to `memory_rev`.
     pub async fn freeze(
         &self,
         conversation_id: ConversationId,
         compaction_epoch: u64,
         opening_text: String,
+        strategy_skill: Option<(String, String)>,
         memory_rev: i64,
     ) -> CachedSessionOpening {
         let entry = CachedSessionOpening {
             compaction_epoch,
             opening_text,
+            strategy_skill,
             opening_memory_rev: memory_rev,
             announced_memory_rev: memory_rev,
         };
@@ -192,18 +245,23 @@ impl SessionOpeningCache {
         self.entries.write().await.remove(&conversation_id);
     }
 
-    /// Computes the `(opening_text, optional_warm_patch)` pair for a turn using caller-supplied
-    /// opening-render and warm-patch loaders.
+    /// Computes `(opening_text, frozen_strategy_skill, optional_warm_patch)` for a turn using
+    /// caller-supplied opening-render and warm-patch loaders.
+    ///
+    /// Both `opening_text` and `strategy_skill` are frozen for the lifetime of
+    /// `(conversation_id, compaction_epoch)` so mid-session Space edits never bust the LLM
+    /// prompt cache prefix (ADR-0006).
     pub async fn resolve_turn_memory<FRender, FutRender, FPatch, FutPatch>(
         &self,
         conversation_id: ConversationId,
         compaction_epoch: u64,
         render_opening: FRender,
         load_warm_patch: FPatch,
-    ) -> (String, Option<String>)
+    ) -> (String, Option<(String, String)>, Option<String>)
     where
         FRender: FnOnce() -> FutRender,
-        FutRender: std::future::Future<Output = Result<(String, i64), AppError>>,
+        FutRender:
+            std::future::Future<Output = Result<(String, Option<(String, String)>, i64), AppError>>,
         FPatch: FnOnce(i64) -> FutPatch,
         FutPatch: std::future::Future<Output = Result<(Vec<WarmPatchItem>, i64), AppError>>,
     {
@@ -229,10 +287,10 @@ impl SessionOpeningCache {
                     None
                 }
             };
-            return (cached.opening_text, warm_patch);
+            return (cached.opening_text, cached.strategy_skill, warm_patch);
         }
 
-        let (opening_text, rev) = match render_opening().await {
+        let (opening_text, strategy_skill, rev) = match render_opening().await {
             Ok(rendered) => rendered,
             Err(err) => {
                 tracing::warn!(
@@ -240,60 +298,44 @@ impl SessionOpeningCache {
                     error = format!("{err:#}"),
                     "failed rendering space memory opening; degrading to empty opening"
                 );
-                (String::new(), 0)
+                (String::new(), None, 0)
             }
         };
         let frozen = self
-            .freeze(conversation_id, compaction_epoch, opening_text, rev)
+            .freeze(
+                conversation_id,
+                compaction_epoch,
+                opening_text,
+                strategy_skill,
+                rev,
+            )
             .await;
-        (frozen.opening_text, None)
+        (frozen.opening_text, frozen.strategy_skill, None)
     }
 }
 
-pub(crate) fn is_transient_turn_context_system_msg(content: &str) -> bool {
-    content.starts_with("[Referenced Knowledge Base Documents]")
-        || content.starts_with("[Agent Tool Execution Results]")
-        || content.starts_with("<space_skills>")
-        || content.starts_with(ATTACHMENTS_CONTEXT_HEADER)
-        || content.starts_with(WORKSPACE_REFS_CONTEXT_HEADER)
-}
-
-/// Extracts a stable session anchor and compaction epoch from a turn's message history.
-///
-/// Transient per-turn attachments (`[Referenced Knowledge Base Documents]`,
-/// `[Agent Tool Execution Results]`, `[User-Provided Attachments]`,
-/// `[Referenced Workspace Resources]`) are skipped so consecutive turns in the same conversation
-/// resolve to the exact same anchor and frozen [`PromptNonce`], while compacted histories
-/// (`[Compacted Conversation Summary]`) automatically rotate the epoch.
-pub(crate) fn derive_session_anchor(messages: &[LlmTurnMessage]) -> (String, u64) {
+/// Extracts a deterministic fingerprint of any compacted conversation summary messages present in
+/// `messages` so each new compaction rotates the session's `compaction_epoch` monotonically.
+#[must_use]
+pub(crate) fn extract_compaction_fingerprint(messages: &[LlmTurnMessage]) -> Option<String> {
+    let mut crumbs = Vec::new();
     for msg in messages {
-        if msg.role == MessageRole::System && is_transient_turn_context_system_msg(&msg.content) {
-            continue;
-        }
-        let epoch = if msg.role == MessageRole::System
-            && msg.content.starts_with("[Compacted Conversation Summary]")
+        if (msg.role == MessageRole::System || msg.role == MessageRole::User)
+            && (msg.content.starts_with(STATIC_COMPACTED_HISTORY_PREFIX)
+                || msg.content.starts_with(ZEROCLAW_SUMMARY_CRUMB_PREFIX))
         {
-            1
-        } else {
-            0
-        };
-        return (format!("{}:{}", msg.role.as_str(), msg.content), epoch);
+            crumbs.push(msg.content.as_str());
+        }
     }
-    ("empty-session".to_string(), 0)
-}
-
-/// Derives a deterministic [`ConversationId`] from `(org_id, space_id, anchor)` when the trait
-/// boundary does not pass an explicit conversation identifier.
-pub(crate) fn derive_conversation_id(
-    org_id: OrgId,
-    space_id: SpaceId,
-    anchor: &str,
-) -> ConversationId {
-    let scoped_key = format!("{org_id}:{space_id}:{anchor}");
-    let digest_hex =
-        PromptNonce::for_conversation(&scoped_key, 0, b"fdbase:conversation-anchor:v1");
-    let uuid = Uuid::parse_str(digest_hex.as_str()).unwrap_or_else(|_| Uuid::nil());
-    ConversationId::from_uuid(uuid)
+    if crumbs.is_empty() {
+        return None;
+    }
+    let joined = crumbs.join("\n---\n");
+    Some(
+        PromptNonce::for_conversation(&joined, 0, b"fdbase:compaction-fingerprint:v1")
+            .as_str()
+            .to_string(),
+    )
 }
 
 /// Builds the static, cache-frozen `<system>` prompt prefix (plus optional stable Space
@@ -468,10 +510,11 @@ mod tests {
         assert_eq!(bumped, after_bump);
     }
 
-    #[test]
-    fn static_system_prompt_prefix_stays_byte_identical_across_turns_with_dynamic_citations() {
+    #[tokio::test]
+    async fn static_system_prompt_prefix_stays_byte_identical_across_turns_with_dynamic_citations()
+    {
         let cache = SessionNonceCache::with_salt([7u8; 32]);
-        let org_id = OrgId::new();
+        let conv_id = ConversationId::new();
         let space_id = SpaceId::new();
         let skill = Some(("mem-strategy", "Always cite fdb:// sources."));
 
@@ -479,8 +522,9 @@ mod tests {
             MessageRole::User,
             "Start architecture review",
         )];
-        let (anchor1, epoch1) = derive_session_anchor(&turn1_msgs);
-        let nonce1 = cache.derive_turn_nonce(org_id, space_id, &anchor1, epoch1);
+        let fp1 = extract_compaction_fingerprint(&turn1_msgs);
+        let (epoch1, nonce1) = cache.resolve_turn_nonce(conv_id, fp1.as_deref()).await;
+        assert_eq!(epoch1, 0);
         let assembled1 =
             assemble_gateway_turn_messages(&nonce1, space_id, skill, None, None, turn1_msgs);
 
@@ -493,8 +537,9 @@ mod tests {
             LlmTurnMessage::text(MessageRole::Assistant, "Let's inspect the architecture."),
             LlmTurnMessage::text(MessageRole::User, "Now compare ADR-0006"),
         ];
-        let (anchor2, epoch2) = derive_session_anchor(&turn2_msgs);
-        let nonce2 = cache.derive_turn_nonce(org_id, space_id, &anchor2, epoch2);
+        let fp2 = extract_compaction_fingerprint(&turn2_msgs);
+        let (epoch2, nonce2) = cache.resolve_turn_nonce(conv_id, fp2.as_deref()).await;
+        assert_eq!(epoch2, 0);
         let assembled2 =
             assemble_gateway_turn_messages(&nonce2, space_id, skill, None, None, turn2_msgs);
 
@@ -523,29 +568,66 @@ mod tests {
             nonce2.as_str()
         )));
 
-        // Compacted history rotates the session nonce cleanly.
-        let compacted_msgs = vec![
+        // Repeated compactions monotonically advance epoch (0 -> 1 -> 2) and rotate nonces.
+        let compacted_1 = vec![
             LlmTurnMessage::text(
                 MessageRole::System,
-                "[Compacted Conversation Summary]\n[Compacted History]\n- user: earlier turns",
+                "[Compacted Conversation Summary]\n- user: earlier turns batch 1",
             ),
-            LlmTurnMessage::text(MessageRole::User, "Post-compaction question"),
+            LlmTurnMessage::text(MessageRole::User, "Post-compaction question 1"),
         ];
-        let (anchor3, epoch3) = derive_session_anchor(&compacted_msgs);
-        let nonce3 = cache.derive_turn_nonce(org_id, space_id, &anchor3, epoch3);
+        let fp3 = extract_compaction_fingerprint(&compacted_1);
+        let (epoch3, nonce3) = cache.resolve_turn_nonce(conv_id, fp3.as_deref()).await;
         assert_eq!(epoch3, 1);
         assert_ne!(nonce1, nonce3);
+
+        // Same summary on next turn preserves epoch=1 and nonce3.
+        let (epoch3_repeat, nonce3_repeat) =
+            cache.resolve_turn_nonce(conv_id, fp3.as_deref()).await;
+        assert_eq!(epoch3_repeat, 1);
+        assert_eq!(nonce3_repeat, nonce3);
+
+        // Second compaction advances epoch to 2 and rotates nonce again.
+        let compacted_2 = vec![
+            LlmTurnMessage::text(
+                MessageRole::System,
+                "[Conversation summary of earlier turns]\n- user: earlier turns batch 2",
+            ),
+            LlmTurnMessage::text(MessageRole::User, "Post-compaction question 2"),
+        ];
+        let fp4 = extract_compaction_fingerprint(&compacted_2);
+        let (epoch4, nonce4) = cache.resolve_turn_nonce(conv_id, fp4.as_deref()).await;
+        assert_eq!(epoch4, 2);
+        assert_ne!(nonce3, nonce4);
     }
 
-    #[test]
-    fn static_system_prompt_stays_byte_identical_with_attachments_and_workspace_refs() {
+    #[tokio::test]
+    async fn distinct_conversations_with_identical_first_message_never_collide_nonces() {
+        let cache = SessionNonceCache::with_salt([23u8; 32]);
+        let conv_a = ConversationId::new();
+        let conv_b = ConversationId::new();
+        let identical_msgs = vec![LlmTurnMessage::text(MessageRole::User, "你好")];
+        let fp = extract_compaction_fingerprint(&identical_msgs);
+
+        let (epoch_a, nonce_a) = cache.resolve_turn_nonce(conv_a, fp.as_deref()).await;
+        let (epoch_b, nonce_b) = cache.resolve_turn_nonce(conv_b, fp.as_deref()).await;
+        assert_eq!(epoch_a, 0);
+        assert_eq!(epoch_b, 0);
+        assert_ne!(
+            nonce_a, nonce_b,
+            "distinct ConversationIds in the same Space must never collide even with identical opening messages"
+        );
+    }
+
+    #[tokio::test]
+    async fn static_system_prompt_stays_byte_identical_with_attachments_and_workspace_refs() {
         let cache = SessionNonceCache::with_salt([19u8; 32]);
-        let org_id = OrgId::new();
+        let conv_id = ConversationId::new();
         let space_id = SpaceId::new();
 
         let turn1 = vec![LlmTurnMessage::text(MessageRole::User, "Review Q1 roadmap")];
-        let (anchor1, epoch1) = derive_session_anchor(&turn1);
-        let nonce1 = cache.derive_turn_nonce(org_id, space_id, &anchor1, epoch1);
+        let fp1 = extract_compaction_fingerprint(&turn1);
+        let (_, nonce1) = cache.resolve_turn_nonce(conv_id, fp1.as_deref()).await;
         let assembled1 = assemble_gateway_turn_messages(&nonce1, space_id, None, None, None, turn1);
 
         let turn2 = vec![
@@ -565,8 +647,8 @@ mod tests {
             LlmTurnMessage::text(MessageRole::Assistant, "Looks solid."),
             LlmTurnMessage::text(MessageRole::User, "Check attachment against @Roadmap"),
         ];
-        let (anchor2, epoch2) = derive_session_anchor(&turn2);
-        let nonce2 = cache.derive_turn_nonce(org_id, space_id, &anchor2, epoch2);
+        let fp2 = extract_compaction_fingerprint(&turn2);
+        let (_, nonce2) = cache.resolve_turn_nonce(conv_id, fp2.as_deref()).await;
         let assembled2 = assemble_gateway_turn_messages(&nonce2, space_id, None, None, None, turn2);
 
         assert_eq!(nonce1, nonce2);
@@ -590,7 +672,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn frozen_opening_keeps_system_byte_identical_and_emits_transient_warm_patch() {
+    async fn frozen_opening_and_strategy_skill_keep_system_byte_identical_and_emit_warm_patch() {
         let nonce_cache = SessionNonceCache::with_salt([11u8; 32]);
         let opening_cache = SessionOpeningCache::new();
         let conv_id = ConversationId::new();
@@ -598,15 +680,19 @@ mod tests {
         let nonce = nonce_cache.nonce_for_conversation(conv_id, 0).await;
         let render_calls = Arc::new(AtomicUsize::new(0));
 
-        // Turn 1: cold cache renders opening at rev 3 and produces no warm patch.
+        // Turn 1: cold cache renders opening + strategy_skill at rev 3 and produces no warm patch.
         let rc1 = Arc::clone(&render_calls);
-        let (opening1, patch1) = opening_cache
+        let (opening1, skill1, patch1) = opening_cache
             .resolve_turn_memory(
                 conv_id,
                 0,
                 || async move {
                     rc1.fetch_add(1, Ordering::SeqCst);
-                    Ok(("## Hot Memory\n- [m1] PG17 single SSOT".to_string(), 3))
+                    Ok((
+                        "## Hot Memory\n- [m1] PG17 single SSOT".to_string(),
+                        Some(("mem-v1".to_string(), "Original strategy skill".to_string())),
+                        3,
+                    ))
                 },
                 |_| async { Ok((Vec::new(), 3)) },
             )
@@ -617,7 +703,7 @@ mod tests {
         let turn1 = assemble_gateway_turn_messages(
             &nonce,
             space_id,
-            None,
+            skill1.as_ref().map(|(s, md)| (s.as_str(), md.as_str())),
             Some(&opening1),
             patch1.as_deref(),
             vec![LlmTurnMessage::text(MessageRole::User, "Turn 1 question")],
@@ -626,17 +712,22 @@ mod tests {
             "<memory nonce=\"{}\">\n## Hot Memory",
             nonce.as_str()
         )));
+        assert!(turn1[0].content.contains("Original strategy skill"));
 
-        // Turn 2: out-of-band update bumps space rev to 5; <system> stays byte-identical while
-        // warm_patch is attached transiently before the latest user message and cursor advances.
+        // Turn 2: out-of-band update bumps space rev to 5 AND edits strategy_skill; <system> stays
+        // byte-identical (frozen opening + frozen strategy_skill) while warm_patch is transient.
         let rc2 = Arc::clone(&render_calls);
-        let (opening2, patch2) = opening_cache
+        let (opening2, skill2, patch2) = opening_cache
             .resolve_turn_memory(
                 conv_id,
                 0,
                 || async move {
                     rc2.fetch_add(1, Ordering::SeqCst);
-                    Ok(("## Hot Memory\n- [m2] SHOULD NOT RE-RENDER".to_string(), 5))
+                    Ok((
+                        "## Hot Memory\n- [m2] SHOULD NOT RE-RENDER".to_string(),
+                        Some(("mem-v2".to_string(), "MUTATED strategy skill".to_string())),
+                        5,
+                    ))
                 },
                 |since_rev| async move {
                     assert_eq!(since_rev, 3);
@@ -653,12 +744,13 @@ mod tests {
             .await;
         assert_eq!(render_calls.load(Ordering::SeqCst), 1);
         assert_eq!(opening2, opening1);
+        assert_eq!(skill2, skill1);
         assert!(patch2.is_some());
 
         let turn2 = assemble_gateway_turn_messages(
             &nonce,
             space_id,
-            None,
+            skill2.as_ref().map(|(s, md)| (s.as_str(), md.as_str())),
             Some(&opening2),
             patch2.as_deref(),
             vec![
@@ -690,11 +782,11 @@ mod tests {
 
         // Turn 3: after self-write cursor advance to rev 6, no redundant warm patch is emitted.
         opening_cache.advance_announced_rev(conv_id, 6).await;
-        let (_, patch3) = opening_cache
+        let (_, _, patch3) = opening_cache
             .resolve_turn_memory(
                 conv_id,
                 0,
-                || async { Ok(("unused".to_string(), 6)) },
+                || async { Ok(("unused".to_string(), None, 6)) },
                 |since_rev| async move {
                     assert_eq!(since_rev, 6);
                     Ok((Vec::new(), 6))
@@ -705,31 +797,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compaction_epoch_bump_rerenders_fresh_opening() {
+    async fn compaction_epoch_bump_rerenders_fresh_opening_and_strategy_skill() {
         let opening_cache = SessionOpeningCache::new();
         let conv_id = ConversationId::new();
 
-        let (opening_e0, patch_e0) = opening_cache
+        let (opening_e0, skill_e0, patch_e0) = opening_cache
             .resolve_turn_memory(
                 conv_id,
                 0,
-                || async { Ok(("## Hot Memory\n- [m1] v1".to_string(), 2)) },
+                || async {
+                    Ok((
+                        "## Hot Memory\n- [m1] v1".to_string(),
+                        Some(("s1".to_string(), "skill v1".to_string())),
+                        2,
+                    ))
+                },
                 |_| async { Ok((Vec::new(), 2)) },
             )
             .await;
         assert_eq!(opening_e0, "## Hot Memory\n- [m1] v1");
+        assert_eq!(skill_e0, Some(("s1".to_string(), "skill v1".to_string())));
         assert!(patch_e0.is_none());
 
-        // Bumping compaction epoch to 1 must re-render fresh opening and reset cursors.
-        let (opening_e1, patch_e1) = opening_cache
+        // Bumping compaction epoch to 1 must re-render fresh opening + strategy_skill and reset cursors.
+        let (opening_e1, skill_e1, patch_e1) = opening_cache
             .resolve_turn_memory(
                 conv_id,
                 1,
-                || async { Ok(("## Hot Memory\n- [m1] v1\n- [m2] v2".to_string(), 7)) },
+                || async {
+                    Ok((
+                        "## Hot Memory\n- [m1] v1\n- [m2] v2".to_string(),
+                        Some(("s2".to_string(), "skill v2".to_string())),
+                        7,
+                    ))
+                },
                 |_| async { Ok((Vec::new(), 7)) },
             )
             .await;
         assert_eq!(opening_e1, "## Hot Memory\n- [m1] v1\n- [m2] v2");
+        assert_eq!(skill_e1, Some(("s2".to_string(), "skill v2".to_string())));
         assert!(patch_e1.is_none());
 
         let cached = opening_cache.get(conv_id).await;

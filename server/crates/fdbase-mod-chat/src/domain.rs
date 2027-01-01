@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::bridge::{ChatCitationContext, LlmToolCall, StreamUsage};
+use crate::service::plan_work::APPROVAL_ACTION_PLAN_PROPOSE_START_WORK;
 
+/// Maximum UTF-8 byte size accepted for a single user chat message (256 KiB).
+pub const MAX_MESSAGE_CONTENT_BYTES: usize = 256 * 1024;
 pub(crate) const DEFAULT_CONVERSATION_TITLE: &str = "New conversation";
 pub(crate) const DEFAULT_AGENT_NAME: &str = "Copilot";
 pub(crate) const DEFAULT_AGENT_COLOR: &str = "#6366f1";
@@ -209,12 +212,20 @@ pub(crate) fn resolve_updated_model_override(
     }
 }
 
-/// Validates that incoming user message content is non-empty after trimming.
-pub(crate) fn validate_message_content(content: &str) -> Result<(), AppError> {
+/// Validates that incoming user message content is non-empty after trimming and does not
+/// exceed [`MAX_MESSAGE_CONTENT_BYTES`] (256 KiB).
+pub fn validate_message_content(content: &str) -> Result<(), AppError> {
     if content.trim().is_empty() {
         return Err(AppError::BadRequest(
             "message content must not be empty".into(),
         ));
+    }
+    if content.len() > MAX_MESSAGE_CONTENT_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "message content exceeds {} KiB limit ({} > {MAX_MESSAGE_CONTENT_BYTES} bytes)",
+            MAX_MESSAGE_CONTENT_BYTES / 1024,
+            content.len()
+        )));
     }
     Ok(())
 }
@@ -454,7 +465,7 @@ pub(crate) fn build_plan_proposal_approval_request(
     CreateApprovalRequest {
         space_id: conv.space_id,
         conversation_id: Some(conv.id),
-        action_kind: "plan.propose_start_work".to_string(),
+        action_kind: APPROVAL_ACTION_PLAN_PROPOSE_START_WORK.to_string(),
         title: format!(
             "启动规划执行（v{plan_version}）：{}",
             truncate_chars(topic, 80)
@@ -524,6 +535,14 @@ pub(crate) fn bound_json_value_for_metadata(val: &Value, max_bytes: usize) -> Va
         "_truncated": true,
         "original_bytes": serialized.len(),
         "preview": truncate_chars(&serialized, preview_budget),
+    })
+}
+
+fn compact_tool_call_summary(output: &ToolExecutionOutput) -> Value {
+    json!({
+        "tool_name": output.tool_name,
+        "ok": output.ok,
+        "summary": truncate_chars(&output.summary, MAX_PERSISTED_TOOL_SUMMARY_CHARS),
     })
 }
 
@@ -678,9 +697,11 @@ pub(crate) fn build_resumed_metadata(
     if let Some(output) = tool_output
         && let Some(obj) = metadata.as_object_mut()
     {
+        // Full `output` payload is already stored on `tool_trace[0]`; keep compact
+        // `tool_calls` entry for backwards compatibility without duplicating large JSON.
         obj.insert(
             "tool_calls".to_string(),
-            json!([sanitize_tool_output_for_metadata(output)]),
+            json!([compact_tool_call_summary(output)]),
         );
     }
     attach_usage_and_thinking(&mut metadata, "", 0, usage_opt);
@@ -699,19 +720,32 @@ fn attach_optional_context(
     if !citation_dtos.is_empty() {
         obj.insert("citations".to_string(), json!(citation_dtos));
     }
-    if !tool_outputs.is_empty() {
-        let sanitized: Vec<ToolExecutionOutput> = tool_outputs
-            .iter()
-            .map(sanitize_tool_output_for_metadata)
-            .collect();
-        obj.insert("tool_calls".to_string(), json!(sanitized));
-    }
     if !tool_trace.is_empty() {
         let sanitized: Vec<ToolTraceStep> = tool_trace
             .iter()
             .map(sanitize_tool_trace_step_for_metadata)
             .collect();
         obj.insert("tool_trace".to_string(), json!(sanitized));
+    }
+    if !tool_outputs.is_empty() {
+        // When `tool_trace` is already present (carrying full sanitized `output`), store compact
+        // `{ tool_name, ok, summary }` entries in `tool_calls` to eliminate double full-payload
+        // storage while preserving compatibility for readers checking `tool_calls[i].tool_name/ok`.
+        let has_trace = !tool_trace.is_empty()
+            || obj
+                .get("tool_trace")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty());
+        if has_trace {
+            let compact: Vec<Value> = tool_outputs.iter().map(compact_tool_call_summary).collect();
+            obj.insert("tool_calls".to_string(), Value::Array(compact));
+        } else {
+            let sanitized: Vec<ToolExecutionOutput> = tool_outputs
+                .iter()
+                .map(sanitize_tool_output_for_metadata)
+                .collect();
+            obj.insert("tool_calls".to_string(), json!(sanitized));
+        }
     }
 }
 
@@ -950,5 +984,65 @@ mod tests {
             failed_meta["tool_trace"][0]["output"]["_truncated"],
             json!(true)
         );
+    }
+
+    #[test]
+    fn validate_message_content_enforces_256_kib_ceiling() {
+        assert!(validate_message_content("   ").is_err());
+        assert!(validate_message_content(&"a".repeat(MAX_MESSAGE_CONTENT_BYTES)).is_ok());
+        let oversized = "a".repeat(MAX_MESSAGE_CONTENT_BYTES + 1);
+        let err = validate_message_content(&oversized);
+        assert!(matches!(err, Err(AppError::BadRequest(_))));
+    }
+
+    #[test]
+    fn build_completed_metadata_deduplicates_tool_calls_payload_when_tool_trace_present()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let payload = json!({ "rows": vec!["data-chunk"; 200] });
+        let output = ToolExecutionOutput {
+            tool_name: "kb_search".to_string(),
+            ok: true,
+            summary: "Found 200 rows".to_string(),
+            result_json: payload.clone(),
+        };
+        let trace = vec![ToolTraceStep::from_output(
+            Some("call-1".to_string()),
+            json!({ "q": "pg17" }),
+            &output,
+            22,
+        )];
+        let usage = StreamUsage {
+            prompt_tokens: 50,
+            completion_tokens: 20,
+            latency_ms: 100,
+            model: "claude-sonnet-4-5".to_string(),
+            context_window: Some(200_000),
+        };
+        let token_usage = usage.to_token_usage();
+
+        let meta = build_completed_metadata(
+            &usage,
+            &token_usage,
+            "",
+            0,
+            &[],
+            std::slice::from_ref(&output),
+            &trace,
+        );
+        // Backwards-compatible summary fields remain on `tool_calls`.
+        assert_eq!(meta["tool_calls"][0]["tool_name"], json!("kb_search"));
+        assert_eq!(meta["tool_calls"][0]["ok"], json!(true));
+        assert_eq!(meta["tool_calls"][0]["summary"], json!("Found 200 rows"));
+        // Heavy `result_json` is omitted from `tool_calls` because `tool_trace[0].output` holds it.
+        assert!(meta["tool_calls"][0].get("result_json").is_none());
+        assert_eq!(meta["tool_trace"][0]["output"], payload);
+
+        let payload_len = serde_json::to_string(&payload)?.len();
+        let meta_len = serde_json::to_string(&meta)?.len();
+        assert!(
+            meta_len < payload_len * 2,
+            "deduplicated metadata ({meta_len} bytes) must not store two full copies of payload ({payload_len} bytes)"
+        );
+        Ok(())
     }
 }

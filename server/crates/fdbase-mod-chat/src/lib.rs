@@ -19,6 +19,7 @@ pub use bridge::{
     ChatLlmBridge, ChatToolBridge, LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput,
     MockChatBridges, StreamUsage,
 };
+pub use domain::{MAX_MESSAGE_CONTENT_BYTES, validate_message_content};
 pub use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
     SendMessageRequest, TokenUsage, UpdateConversationRequest,
@@ -28,15 +29,19 @@ pub use p02::{
     ATTACHMENTS_CONTEXT_HEADER, ChatAttachment, ChatAttachmentKind, ChatMessageSearchHit,
     CompactionRecord, MAX_WORKSPACE_REFS_PER_MESSAGE, ParsedWorkspaceRef, RichMessageContext,
     SearchMessagesResult, WORKSPACE_REFS_CONTEXT_HEADER, WorkspaceRefContext, WorkspaceRefKind,
-    attach_compaction_metadata, attachments_metadata_json, build_attachments_system_context,
-    build_search_snippet, build_workspace_refs_system_context, escape_like_pattern,
-    extract_compaction_record, parse_workspace_ref_uri, restore_rich_context_from_metadata,
-    should_auto_title, suggest_conversation_title, truncate_utf8,
-    validate_and_normalize_attachments, workspace_refs_metadata_json,
+    attach_compaction_metadata, attach_compaction_records_metadata, attachments_metadata_json,
+    build_attachments_system_context, build_search_snippet, build_workspace_refs_system_context,
+    escape_like_pattern, extract_compaction_record, extract_compaction_records,
+    parse_workspace_ref_uri, restore_rich_context_from_metadata, should_auto_title,
+    suggest_conversation_title, truncate_utf8, validate_and_normalize_attachments,
+    workspace_refs_metadata_json,
 };
 pub use service::{
-    ApprovalTrigger, ChatService, ToolTraceStep, compact_history_for_llm,
-    compact_history_with_report, detect_approval_trigger, detect_tool_command, make_preview,
+    APPROVAL_ACTION_PLAN_PROPOSE_START_WORK, ApprovalTrigger, ChatPlanVersion, ChatService,
+    PlanStatus, ProposalStatus, ProposedWorkTask, StoppedBy, TitleBy, ToolTraceStep,
+    WorkCapsuleSummary, WorkPhase, WorkTaskRecord, compact_history_for_llm,
+    compact_history_with_report, derive_history_token_budget, derive_zeroclaw_compaction_config,
+    detect_approval_trigger, detect_tool_command, make_preview, topo_sort_proposed_tasks,
 };
 pub use zeroclaw::{ChatEngine, ENV_CHAT_ENGINE, ZeroClawChatOptions};
 
@@ -169,6 +174,7 @@ mod tests {
             &mock,
             &principal,
             space_id,
+            ConversationId::new(),
             None,
             None,
             vec![ChatHistoryMessage {

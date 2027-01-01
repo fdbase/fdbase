@@ -4,13 +4,16 @@ use std::sync::{Arc, Mutex};
 
 use fdbase_proto::dto::ext::{ToolDescriptor, ToolExecutionOutput, ToolInvocation, ToolRiskLevel};
 use fdbase_proto::sync::LockExt;
-use fdbase_proto::{AppError, Principal, SpaceId};
+use fdbase_proto::{AppError, ConversationId, Principal, SpaceId};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::bridge::{BoxFuture, ChatToolBridge};
 use crate::service::plan_work::{
     PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN, PlanVersionLedger, ProposedWorkTask,
+    validate_proposed_tasks,
 };
+use crate::service::plan_work_repo::PlanWorkRepo;
 
 /// Returns the built-in plan-thread tool descriptors (`save_plan` and `propose_start_work`).
 #[must_use]
@@ -76,28 +79,68 @@ pub fn prune_descriptors_for_plan_mode(descriptors: &[ToolDescriptor]) -> Vec<To
     out
 }
 
+#[derive(Clone)]
+enum PlanBridgeStorage {
+    Postgres {
+        repo: PlanWorkRepo,
+        conversation_id: ConversationId,
+        parent_conversation_id: Option<ConversationId>,
+        fallback_topic: String,
+    },
+    InMemory(Arc<Mutex<PlanVersionLedger>>),
+}
+
 /// `ChatToolBridge` decorator enforcing hard read-only isolation in `/plan` threads:
 /// - `list_tools*` physically strips every `WriteRequiresApproval` tool from the underlying bridge.
 /// - `invoke_tool` deterministically rejects any non-read-only tool call (even hallucinated or
 ///   explicit `/tool <write_tool>` calls) before reaching the inner bridge.
-/// - Executes `save_plan` / `propose_start_work` directly against the thread's [`PlanVersionLedger`].
+/// - Executes `save_plan` / `propose_start_work` against PG17 [`PlanWorkRepo`] in production
+///   (or an in-memory [`PlanVersionLedger`] for pure unit tests).
 pub struct PlanReadOnlyToolBridge {
     inner: Option<Arc<dyn ChatToolBridge>>,
-    ledger: Arc<Mutex<PlanVersionLedger>>,
+    storage: PlanBridgeStorage,
 }
 
 impl PlanReadOnlyToolBridge {
+    /// Creates a read-only plan bridge backed by an in-memory [`PlanVersionLedger`] (unit tests).
     #[must_use]
     pub fn new(
         inner: Option<Arc<dyn ChatToolBridge>>,
         ledger: Arc<Mutex<PlanVersionLedger>>,
     ) -> Self {
-        Self { inner, ledger }
+        Self {
+            inner,
+            storage: PlanBridgeStorage::InMemory(ledger),
+        }
+    }
+
+    /// Creates a read-only plan bridge persisted directly to PG17 [`PlanWorkRepo`] so
+    /// `save_plan` reads back historical versions and increments version numbers across turns.
+    #[must_use]
+    pub fn new_persistent(
+        inner: Option<Arc<dyn ChatToolBridge>>,
+        repo: PlanWorkRepo,
+        conversation_id: ConversationId,
+        parent_conversation_id: Option<ConversationId>,
+        fallback_topic: impl Into<String>,
+    ) -> Self {
+        Self {
+            inner,
+            storage: PlanBridgeStorage::Postgres {
+                repo,
+                conversation_id,
+                parent_conversation_id,
+                fallback_topic: fallback_topic.into(),
+            },
+        }
     }
 
     #[must_use]
-    pub fn ledger(&self) -> Arc<Mutex<PlanVersionLedger>> {
-        Arc::clone(&self.ledger)
+    pub fn ledger(&self) -> Option<Arc<Mutex<PlanVersionLedger>>> {
+        match &self.storage {
+            PlanBridgeStorage::InMemory(ledger) => Some(Arc::clone(ledger)),
+            PlanBridgeStorage::Postgres { .. } => None,
+        }
     }
 }
 
@@ -131,7 +174,17 @@ impl ChatToolBridge for PlanReadOnlyToolBridge {
         space_id: SpaceId,
         invocation: ToolInvocation,
     ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
-        let ledger = Arc::clone(&self.ledger);
+        self.invoke_tool_in_conversation(principal, space_id, None, invocation)
+    }
+
+    fn invoke_tool_in_conversation<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        conversation_id: Option<ConversationId>,
+        invocation: ToolInvocation,
+    ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+        let storage = self.storage.clone();
         let inner = self.inner.clone();
         Box::pin(async move {
             if invocation.tool_name == PLAN_TOOL_SAVE_PLAN {
@@ -142,9 +195,36 @@ impl ChatToolBridge for PlanReadOnlyToolBridge {
                     .ok_or_else(|| {
                         AppError::BadRequest("save_plan requires string field 'content'".into())
                     })?;
-                let saved = ledger
-                    .locked()
-                    .save_plan(content.to_string(), Some(principal.user_id))?;
+                let saved = match &storage {
+                    PlanBridgeStorage::Postgres {
+                        repo,
+                        conversation_id: conv_id,
+                        parent_conversation_id,
+                        fallback_topic,
+                    } => {
+                        let latest = repo.get_latest_plan(principal.org_id, *conv_id).await?;
+                        let topic = latest
+                            .as_ref()
+                            .map(|p| p.topic.clone())
+                            .unwrap_or_else(|| fallback_topic.clone());
+                        let parent_id = latest
+                            .and_then(|p| p.parent_conversation_id)
+                            .or(*parent_conversation_id);
+                        repo.save_plan_version(
+                            principal.org_id,
+                            space_id,
+                            *conv_id,
+                            parent_id,
+                            &topic,
+                            content,
+                            Some(principal.user_id),
+                        )
+                        .await?
+                    }
+                    PlanBridgeStorage::InMemory(ledger) => ledger
+                        .locked()
+                        .save_plan(content.to_string(), Some(principal.user_id))?,
+                };
                 return Ok(ToolExecutionOutput {
                     tool_name: PLAN_TOOL_SAVE_PLAN.to_string(),
                     ok: true,
@@ -153,6 +233,7 @@ impl ChatToolBridge for PlanReadOnlyToolBridge {
                         "plan_id": saved.id,
                         "version": saved.version,
                         "plan_open": saved.plan_open,
+                        "topic": saved.topic,
                     }),
                 });
             }
@@ -165,7 +246,31 @@ impl ChatToolBridge for PlanReadOnlyToolBridge {
                     serde_json::from_value(tasks_val).map_err(|err| {
                         AppError::BadRequest(format!("invalid proposed tasks payload: {err}"))
                     })?;
-                let (proposal_id, plan) = ledger.locked().propose_start_work(tasks)?;
+                validate_proposed_tasks(&tasks)?;
+                let (proposal_id, plan) = match &storage {
+                    PlanBridgeStorage::Postgres {
+                        repo,
+                        conversation_id: conv_id,
+                        ..
+                    } => {
+                        let _latest = repo
+                            .get_latest_plan(principal.org_id, *conv_id)
+                            .await?
+                            .ok_or_else(|| {
+                                AppError::BadRequest(
+                                    "save_plan must be called before propose_start_work".into(),
+                                )
+                            })?;
+                        let proposal_id = Uuid::new_v4();
+                        let updated = repo
+                            .record_plan_proposal(principal.org_id, *conv_id, proposal_id, &tasks)
+                            .await?;
+                        (proposal_id, updated)
+                    }
+                    PlanBridgeStorage::InMemory(ledger) => {
+                        ledger.locked().propose_start_work(tasks)?
+                    }
+                };
                 return Ok(ToolExecutionOutput {
                     tool_name: PLAN_TOOL_PROPOSE_START_WORK.to_string(),
                     ok: true,
@@ -201,7 +306,15 @@ impl ChatToolBridge for PlanReadOnlyToolBridge {
                     invocation.tool_name
                 )));
             }
-            bridge.invoke_tool(principal, space_id, invocation).await
+            let effective_conv_id = conversation_id.or(match &storage {
+                PlanBridgeStorage::Postgres {
+                    conversation_id, ..
+                } => Some(*conversation_id),
+                PlanBridgeStorage::InMemory(_) => None,
+            });
+            bridge
+                .invoke_tool_in_conversation(principal, space_id, effective_conv_id, invocation)
+                .await
         })
     }
 }

@@ -1,7 +1,7 @@
 //! Domain models and deterministic state machine for read-only `/plan` threads,
 //! versioned plans (`save_plan`), and L1 HITL `propose_start_work` invalidation (C9).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use fdbase_proto::{AppError, ConversationId, OrgId, SpaceId, UserId};
@@ -28,6 +28,8 @@ pub const PLAN_CONVERSATION_PREFIX: &str = "[Plan] ";
 pub const PLAN_TOOL_SAVE_PLAN: &str = "save_plan";
 /// Built-in plan-thread tool name for proposing L1 HITL transition to execution tasks.
 pub const PLAN_TOOL_PROPOSE_START_WORK: &str = "propose_start_work";
+/// Canonical HITL approval `action_kind` for `propose_start_work`.
+pub const APPROVAL_ACTION_PLAN_PROPOSE_START_WORK: &str = "plan.propose_start_work";
 
 /// Parsed `/plan <topic>` command from user chat input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,15 +387,19 @@ pub fn validate_plan_content(content: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Validates `propose_start_work` task list: 1..=6 tasks, unique keys, valid references, acyclic DAG.
-pub fn validate_proposed_tasks(tasks: &[ProposedWorkTask]) -> Result<(), AppError> {
+/// Validates `propose_start_work` task list (1..=6 tasks, unique keys, valid dependencies,
+/// acyclic DAG) and returns tasks in deterministic topological order (Kahn's algorithm preserving
+/// original relative order among ready tasks) so every dependency precedes its dependents.
+pub fn topo_sort_proposed_tasks(
+    tasks: &[ProposedWorkTask],
+) -> Result<Vec<ProposedWorkTask>, AppError> {
     if tasks.is_empty() || tasks.len() > MAX_PROPOSED_TASKS {
         return Err(AppError::BadRequest(format!(
             "proposed tasks must contain between 1 and {MAX_PROPOSED_TASKS} items"
         )));
     }
-    let mut keys = HashSet::with_capacity(tasks.len());
-    for task in tasks {
+    let mut index_by_key: HashMap<&str, usize> = HashMap::with_capacity(tasks.len());
+    for (idx, task) in tasks.iter().enumerate() {
         let key = task.task_key.trim();
         let title = task.title.trim();
         if key.is_empty() || title.is_empty() {
@@ -401,17 +407,16 @@ pub fn validate_proposed_tasks(tasks: &[ProposedWorkTask]) -> Result<(), AppErro
                 "every proposed task requires non-empty task_key and title".into(),
             ));
         }
-        if !keys.insert(key.to_string()) {
+        if index_by_key.insert(key, idx).is_some() {
             return Err(AppError::BadRequest(format!(
                 "duplicate proposed task_key '{key}'"
             )));
         }
     }
 
-    let mut indegree: HashMap<&str, usize> =
-        tasks.iter().map(|t| (t.task_key.trim(), 0usize)).collect();
-    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
-    for task in tasks {
+    let mut indegree = vec![0usize; tasks.len()];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); tasks.len()];
+    for (idx, task) in tasks.iter().enumerate() {
         let key = task.task_key.trim();
         if let Some(after) = task
             .after_task_key
@@ -419,47 +424,47 @@ pub fn validate_proposed_tasks(tasks: &[ProposedWorkTask]) -> Result<(), AppErro
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if !keys.contains(after) {
+            let Some(&dep_idx) = index_by_key.get(after) else {
                 return Err(AppError::BadRequest(format!(
                     "proposed task '{key}' references unknown dependency '{after}'"
                 )));
-            }
-            if after == key {
+            };
+            if dep_idx == idx {
                 return Err(AppError::BadRequest(format!(
                     "proposed task '{key}' cannot depend on itself"
                 )));
             }
-            if let Some(deg) = indegree.get_mut(key) {
-                *deg += 1;
-            }
-            dependents.entry(after).or_default().push(key);
+            indegree[idx] += 1;
+            dependents[dep_idx].push(idx);
         }
     }
 
-    let mut queue: VecDeque<&str> = indegree
+    let mut ready: BTreeSet<usize> = indegree
         .iter()
-        .filter_map(|(k, &deg)| (deg == 0).then_some(*k))
+        .enumerate()
+        .filter_map(|(idx, &deg)| (deg == 0).then_some(idx))
         .collect();
-    let mut visited = 0usize;
-    while let Some(node) = queue.pop_front() {
-        visited += 1;
-        if let Some(children) = dependents.get(node) {
-            for &child in children {
-                if let Some(deg) = indegree.get_mut(child) {
-                    *deg = deg.saturating_sub(1);
-                    if *deg == 0 {
-                        queue.push_back(child);
-                    }
-                }
+    let mut ordered = Vec::with_capacity(tasks.len());
+    while let Some(idx) = ready.pop_first() {
+        ordered.push(tasks[idx].clone());
+        for &child in &dependents[idx] {
+            indegree[child] = indegree[child].saturating_sub(1);
+            if indegree[child] == 0 {
+                ready.insert(child);
             }
         }
     }
-    if visited != tasks.len() {
+    if ordered.len() != tasks.len() {
         return Err(AppError::BadRequest(
             "proposed tasks contain a dependency cycle".into(),
         ));
     }
-    Ok(())
+    Ok(ordered)
+}
+
+/// Validates `propose_start_work` task list: 1..=6 tasks, unique keys, valid references, acyclic DAG.
+pub fn validate_proposed_tasks(tasks: &[ProposedWorkTask]) -> Result<(), AppError> {
+    topo_sort_proposed_tasks(tasks).map(|_| ())
 }
 
 /// Builds the JSON payload stored in a derived `bot_team_tasks` row seeded strictly from a finalized plan.
@@ -472,4 +477,50 @@ pub fn build_plan_task_payload(spec: &SpawnedWorkTaskSpec) -> Value {
         "after_task_key": spec.after_task_key,
         "finalized_plan_text": spec.finalized_plan_text,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_task(key: &str, after: Option<&str>) -> ProposedWorkTask {
+        ProposedWorkTask {
+            task_key: key.to_string(),
+            title: format!("Task {key}"),
+            after_task_key: after.map(str::to_string),
+            worktree_branch: None,
+        }
+    }
+
+    #[test]
+    fn topo_sort_orders_reverse_dependencies_before_dependents()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tasks = vec![
+            mk_task("deploy", Some("build")),
+            mk_task("build", Some("migrate")),
+            mk_task("migrate", None),
+            mk_task("docs", None),
+        ];
+        let ordered = topo_sort_proposed_tasks(&tasks)?;
+        let keys: Vec<&str> = ordered.iter().map(|t| t.task_key.as_str()).collect();
+        assert_eq!(keys, vec!["migrate", "build", "deploy", "docs"]);
+        Ok(())
+    }
+
+    #[test]
+    fn topo_sort_rejects_cycles_and_unknown_dependencies() {
+        let cycle = vec![
+            mk_task("a", Some("b")),
+            mk_task("b", Some("c")),
+            mk_task("c", Some("a")),
+        ];
+        let err = topo_sort_proposed_tasks(&cycle);
+        assert!(err.is_err());
+
+        let unknown = vec![mk_task("a", Some("missing"))];
+        assert!(topo_sort_proposed_tasks(&unknown).is_err());
+
+        let self_dep = vec![mk_task("a", Some("a"))];
+        assert!(topo_sort_proposed_tasks(&self_dep).is_err());
+    }
 }

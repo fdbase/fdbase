@@ -1,6 +1,7 @@
 //! P0.2 chat HTTP routes: edit-and-resend, regenerate, auto-title, full-text search,
 //! compaction records, and stream stop.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,14 +11,16 @@ use axum::extract::{Path, Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use chrono::{DateTime, Utc};
 use fdbase_mod_chat::{
-    ChatCitationContext, ChatMessageSearchHit, CompactionRecord, RichMessageContext,
-    SearchMessagesResult,
+    ChatCitationContext, ChatMessageSearchHit, CompactionRecord, MAX_WORKSPACE_REFS_PER_MESSAGE,
+    RichMessageContext, SearchMessagesResult, WorkspaceRefContext, WorkspaceRefKind,
+    parse_workspace_ref_uri, truncate_utf8,
 };
 use fdbase_proto::dto::chat::{ChatStreamEvent, ConversationSummary};
-use fdbase_proto::dto::plugins::CORE_PLUGIN_CHAT;
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_CHAT, CORE_PLUGIN_TABLES};
+use fdbase_proto::dto::tables::QueryRecordsRequest;
 use fdbase_proto::{
-    AppError, ConversationId, DocumentId, ErrorBody, MessageId, MessageRole, ProviderId, SpaceId,
-    SpaceRole,
+    AppError, ConversationId, DocumentId, ErrorBody, MessageId, MessageRole, Principal, ProviderId,
+    SpaceId, SpaceRole, TableId,
 };
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
@@ -28,9 +31,201 @@ use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
 use crate::routes::chat::{
     COMPACTION_CHANNEL_CAPACITY, ChatAttachmentInput, DEFAULT_SEARCH_LIMIT,
-    STREAM_CHANNEL_CAPACITY, StreamCancelGuard, build_chat_sse_stream, resolve_workspace_refs,
+    STREAM_CHANNEL_CAPACITY, StreamCancelGuard, build_chat_sse_stream, require_chat_conv_access,
 };
-use crate::state::AppState;
+use crate::state::{AppState, RuntimeServices};
+
+const MAX_WORKSPACE_REF_EXCERPT_BYTES: usize = 4_000;
+pub(crate) const MAX_FILE_BLOB_PREVIEW_BYTES: usize = 64 * 1024;
+const MAX_TABLE_SAMPLE_ROWS: i64 = 10;
+
+/// Returns `true` when `size_bytes` is non-negative and within [`MAX_FILE_BLOB_PREVIEW_BYTES`],
+/// preventing large file blobs from being loaded into memory before size checks.
+pub(crate) fn is_blob_size_previewable(size_bytes: i64) -> bool {
+    usize::try_from(size_bytes).is_ok_and(|sz| sz <= MAX_FILE_BLOB_PREVIEW_BYTES)
+}
+
+/// Resolves `@` workspace resource URIs (`fdb://page/<uuid>`, `fdb://table/<uuid>`,
+/// `fdb://file/<uuid>`) strictly within `expected_space_id`.
+pub(super) async fn resolve_workspace_refs(
+    services: &RuntimeServices,
+    principal: &Principal,
+    expected_space_id: SpaceId,
+    raw_uris: &[String],
+) -> Result<Vec<WorkspaceRefContext>, AppError> {
+    if raw_uris.is_empty() {
+        return Ok(Vec::new());
+    }
+    if raw_uris.len() > MAX_WORKSPACE_REFS_PER_MESSAGE {
+        return Err(AppError::BadRequest(format!(
+            "at most {MAX_WORKSPACE_REFS_PER_MESSAGE} workspace_refs are allowed per message"
+        )));
+    }
+
+    let mut seen = HashSet::with_capacity(raw_uris.len());
+    let mut resolved = Vec::with_capacity(raw_uris.len());
+
+    for raw in raw_uris {
+        let parsed = parse_workspace_ref_uri(raw)?;
+        if let Some(embedded_space) = parsed.embedded_space_id
+            && embedded_space != expected_space_id
+        {
+            return Err(AppError::Forbidden(format!(
+                "workspace reference '{}' targets another space",
+                parsed.canonical_uri
+            )));
+        }
+        if !seen.insert((parsed.kind, parsed.resource_id)) {
+            continue;
+        }
+
+        match parsed.kind {
+            WorkspaceRefKind::Page => {
+                let doc = services
+                    .kb
+                    .get_document(principal, DocumentId::from_uuid(parsed.resource_id))
+                    .await?;
+                if doc.space_id != expected_space_id {
+                    return Err(AppError::Forbidden(format!(
+                        "workspace reference '{}' belongs to another space",
+                        parsed.canonical_uri
+                    )));
+                }
+                let content_excerpt =
+                    truncate_utf8(doc.content_md.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES);
+                resolved.push(WorkspaceRefContext {
+                    uri: parsed.canonical_uri,
+                    kind: WorkspaceRefKind::Page,
+                    resource_id: doc.id.to_string(),
+                    space_id: doc.space_id,
+                    title: doc.title,
+                    content_excerpt,
+                    metadata: serde_json::json!({ "mime_type": doc.mime_type }),
+                });
+            }
+            WorkspaceRefKind::Table => {
+                services
+                    .core
+                    .plugins
+                    .require_plugin_enabled(
+                        principal.org_id,
+                        Some(expected_space_id),
+                        CORE_PLUGIN_TABLES,
+                    )
+                    .await?;
+                let table_id = TableId::from_uuid(parsed.resource_id);
+                let detail = services.tables.get_table(principal, table_id).await?;
+                if detail.table.space_id != expected_space_id {
+                    return Err(AppError::Forbidden(format!(
+                        "workspace reference '{}' belongs to another space",
+                        parsed.canonical_uri
+                    )));
+                }
+                let query_res = services
+                    .tables
+                    .query_records(
+                        principal,
+                        table_id,
+                        QueryRecordsRequest {
+                            q: None,
+                            filter_field: None,
+                            filter_value: None,
+                            sort_field: None,
+                            sort_dir: None,
+                            limit: Some(MAX_TABLE_SAMPLE_ROWS),
+                            offset: Some(0),
+                        },
+                    )
+                    .await?;
+                let field_names: Vec<String> = detail
+                    .fields
+                    .iter()
+                    .map(|f| format!("{} ({})", f.name, f.key))
+                    .collect();
+                let mut summary = format!(
+                    "Table '{}' (total rows: {})\nFields: {}",
+                    detail.table.name,
+                    query_res.total,
+                    field_names.join(", ")
+                );
+                if !query_res.records.is_empty() {
+                    summary.push_str("\nSample rows:\n");
+                    for row in &query_res.records {
+                        let line = serde_json::to_string(&row.data).unwrap_or_default();
+                        summary.push_str("- ");
+                        summary.push_str(&line);
+                        summary.push('\n');
+                    }
+                }
+                resolved.push(WorkspaceRefContext {
+                    uri: parsed.canonical_uri,
+                    kind: WorkspaceRefKind::Table,
+                    resource_id: table_id.to_string(),
+                    space_id: detail.table.space_id,
+                    title: detail.table.name,
+                    content_excerpt: truncate_utf8(&summary, MAX_WORKSPACE_REF_EXCERPT_BYTES),
+                    metadata: serde_json::json!({ "total_rows": query_res.total }),
+                });
+            }
+            WorkspaceRefKind::File => {
+                let doc = services
+                    .kb
+                    .get_document(principal, DocumentId::from_uuid(parsed.resource_id))
+                    .await?;
+                if doc.space_id != expected_space_id {
+                    return Err(AppError::Forbidden(format!(
+                        "workspace reference '{}' belongs to another space",
+                        parsed.canonical_uri
+                    )));
+                }
+                let content_excerpt = if !doc.content_md.trim().is_empty() {
+                    truncate_utf8(doc.content_md.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES)
+                } else if let Some(blob_key) = doc.blob_key.as_deref() {
+                    if is_blob_size_previewable(doc.size_bytes) {
+                        match services.blobs.get(blob_key).await {
+                            Ok(bytes) if bytes.len() <= MAX_FILE_BLOB_PREVIEW_BYTES => {
+                                match std::str::from_utf8(&bytes) {
+                                    Ok(text) => {
+                                        truncate_utf8(text.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES)
+                                    }
+                                    Err(_) => format!(
+                                        "[Binary file '{}' ({}, {} bytes, blob_key={})]",
+                                        doc.title, doc.mime_type, doc.size_bytes, blob_key
+                                    ),
+                                }
+                            }
+                            Ok(_) | Err(_) => format!(
+                                "[File '{}' ({}, {} bytes, blob_key={})]",
+                                doc.title, doc.mime_type, doc.size_bytes, blob_key
+                            ),
+                        }
+                    } else {
+                        format!(
+                            "[File '{}' ({}, {} bytes, blob_key={})]",
+                            doc.title, doc.mime_type, doc.size_bytes, blob_key
+                        )
+                    }
+                } else {
+                    format!(
+                        "[File '{}' ({}, {} bytes)]",
+                        doc.title, doc.mime_type, doc.size_bytes
+                    )
+                };
+                resolved.push(WorkspaceRefContext {
+                    uri: parsed.canonical_uri,
+                    kind: WorkspaceRefKind::File,
+                    resource_id: doc.id.to_string(),
+                    space_id: doc.space_id,
+                    title: doc.title,
+                    content_excerpt,
+                    metadata: serde_json::json!({ "mime_type": doc.mime_type, "size_bytes": doc.size_bytes }),
+                });
+            }
+        }
+    }
+
+    Ok(resolved)
+}
 
 /// Response returned by `POST /api/v1/conversations/{id}/stop`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -189,27 +384,10 @@ pub async fn edit_message_and_resend(
     Path((id, message_id)): Path<(ConversationId, MessageId)>,
     Json(req): Json<EditMessageAndResendRequest>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    if req.content.trim().is_empty() {
-        return Err(AppError::BadRequest("message content must not be empty".into()).into());
-    }
+    fdbase_mod_chat::validate_message_content(&req.content)?;
 
-    let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
-        .await?;
-    let conv = services.chat.get_conversation(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
-        .await?;
+    let (services, conv) =
+        require_chat_conv_access(&state, &principal, id, SpaceRole::Editor).await?;
 
     let citations = if req.referenced_doc_ids.is_empty() {
         Vec::new()
@@ -318,23 +496,7 @@ pub async fn regenerate_message(
     Path((id, message_id)): Path<(ConversationId, MessageId)>,
     Json(req): Json<RegenerateMessageRequest>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
-        .await?;
-    let conv = services.chat.get_conversation(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
-        .await?;
+    let (services, _) = require_chat_conv_access(&state, &principal, id, SpaceRole::Editor).await?;
 
     let _ = state.cancel_stream(id).await;
     let (stream_id, cancel) = state.register_stream(id).await;
@@ -412,23 +574,7 @@ pub async fn auto_title_conversation(
     Path(id): Path<ConversationId>,
     Json(req): Json<AutoTitleRequest>,
 ) -> ApiResult<Json<ConversationSummary>> {
-    let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
-        .await?;
-    let conv = services.chat.get_conversation(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
-        .await?;
+    let (services, _) = require_chat_conv_access(&state, &principal, id, SpaceRole::Editor).await?;
 
     let updated = services
         .chat
@@ -508,23 +654,7 @@ pub async fn list_compactions(
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<ConversationId>,
 ) -> ApiResult<Json<Vec<CompactionRecordDto>>> {
-    let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
-        .await?;
-    let conv = services.chat.get_conversation(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, conv.space_id, SpaceRole::Viewer)
-        .await?;
+    let (services, _) = require_chat_conv_access(&state, &principal, id, SpaceRole::Viewer).await?;
 
     let records = services.chat.list_compactions(&principal, id).await?;
     Ok(Json(records.into_iter().map(Into::into).collect()))
@@ -548,23 +678,7 @@ pub async fn stop_stream(
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<ConversationId>,
 ) -> ApiResult<Json<StopStreamResponse>> {
-    let services = state.require_services()?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, None, CORE_PLUGIN_CHAT)
-        .await?;
-    let conv = services.chat.get_conversation(&principal, id).await?;
-    services
-        .core
-        .plugins
-        .require_plugin_enabled(principal.org_id, Some(conv.space_id), CORE_PLUGIN_CHAT)
-        .await?;
-    services
-        .core
-        .spaces
-        .require_space_access(&principal, conv.space_id, SpaceRole::Editor)
-        .await?;
+    let _ = require_chat_conv_access(&state, &principal, id, SpaceRole::Editor).await?;
 
     let stopped = state.cancel_stream(id).await;
     Ok(Json(StopStreamResponse { stopped }))

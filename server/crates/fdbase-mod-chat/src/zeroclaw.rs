@@ -20,11 +20,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{ChatEventBridge, ChatLlmBridge, ChatToolBridge, LlmToolCall};
 use crate::domain::{
-    build_citation_system_context, build_resume_plan, build_resumed_metadata,
-    build_write_tool_approval_request, make_preview,
+    build_citation_system_context, build_plan_proposal_approval_request, build_resume_plan,
+    build_resumed_metadata, build_write_tool_approval_request, make_preview,
 };
 use crate::react::{ApprovalSuspension, ReactOutcome, ReactParams, StreamDriveOutcome};
 use crate::repo::ChatRepo;
+use crate::service::derive_zeroclaw_compaction_config;
+use crate::service::plan_work::{
+    PLAN_TOOL_PROPOSE_START_WORK, ProposedWorkTask, validate_proposed_tasks,
+};
 use crate::zeroclaw_adapters::{
     ChatLlmModelProvider, ChatStreamEventSink, ChatToolBridgeRegistry, agent_usage_to_stream_usage,
     history_role_to_agent_message, map_tool_trace,
@@ -148,6 +152,57 @@ fn non_empty_stream_usage(
         .map(agent_usage_to_stream_usage)
 }
 
+/// Builds the canonical L1 HITL approval request for a suspended write tool, unifying
+/// `propose_start_work` onto `plan.propose_start_work` and persisting the proposal in PG17.
+pub(crate) async fn build_approval_request_for_suspended_tool(
+    params: &ReactParams<'_>,
+    descriptor: &ToolDescriptor,
+    call_id: Option<&str>,
+    arguments: &serde_json::Value,
+) -> Result<fdbase_proto::dto::approvals::CreateApprovalRequest, AppError> {
+    if descriptor.name == PLAN_TOOL_PROPOSE_START_WORK {
+        let tasks_val = arguments.get("tasks").cloned().ok_or_else(|| {
+            AppError::BadRequest("propose_start_work requires array field 'tasks'".into())
+        })?;
+        let tasks: Vec<ProposedWorkTask> = serde_json::from_value(tasks_val).map_err(|err| {
+            AppError::BadRequest(format!("invalid proposed tasks payload: {err}"))
+        })?;
+        validate_proposed_tasks(&tasks)?;
+        let latest = params
+            .repo
+            .plan_work()
+            .get_latest_plan(params.principal.org_id, params.conv.id)
+            .await?
+            .ok_or_else(|| {
+                AppError::BadRequest("save_plan must be called before propose_start_work".into())
+            })?;
+        let proposal_id = uuid::Uuid::new_v4();
+        let tasks_json = serde_json::to_value(&tasks).map_err(|err| {
+            AppError::Internal(format!("failed serializing proposed tasks: {err}"))
+        })?;
+        let _ = params
+            .repo
+            .plan_work()
+            .record_plan_proposal(params.principal.org_id, params.conv.id, proposal_id, &tasks)
+            .await?;
+        return Ok(build_plan_proposal_approval_request(
+            params.conv,
+            latest.id,
+            latest.version,
+            proposal_id,
+            &latest.topic,
+            tasks_json,
+        ));
+    }
+    Ok(build_write_tool_approval_request(
+        params.conv,
+        params.assistant_msg_id,
+        descriptor,
+        call_id,
+        arguments,
+    ))
+}
+
 /// Runs a `core.chat` turn through [`FdbZeroClawEngine`] with full ADR-0006 frozen prompt
 /// preservation, streaming, cancellation, compaction, malformed tool-call recovery, and HITL
 /// `WriteRequiresApproval` suspension.
@@ -155,22 +210,40 @@ pub(crate) async fn run_zeroclaw_loop(
     params: ReactParams<'_>,
     options: &ZeroClawChatOptions,
 ) -> Result<ReactOutcome, AppError> {
-    let (history, history_compaction) = params
+    // Load raw history without static pre-truncation so ZeroClaw performs a single unified
+    // compaction pass sized dynamically to the effective model's context window.
+    let history = params
         .repo
-        .load_history_for_llm_with_compaction(
+        .load_raw_history_for_llm(
             params.principal.org_id,
             params.conv.id,
             Some(params.assistant_msg_id),
         )
         .await?;
     let mut compactions = Vec::new();
-    if let Some(mut rec) = history_compaction {
-        rec.anchor_message_id = Some(params.assistant_msg_id);
-        if let Some(c_tx) = params.compaction_tx {
-            let _ = c_tx.send(rec.clone()).await;
+    let effective_context_window = match params
+        .llm
+        .resolve_context_window(
+            params.principal,
+            params.conv.space_id,
+            params.provider_id,
+            params.model_override,
+        )
+        .await
+    {
+        Ok(win) => win,
+        Err(err) => {
+            tracing::warn!(
+                space_id = %params.conv.space_id,
+                conversation_id = %params.conv.id,
+                error = format!("{err:#}"),
+                "failed resolving model context window; using fallback compaction budget"
+            );
+            None
         }
-        compactions.push(rec);
-    }
+    };
+    let effective_compaction =
+        derive_zeroclaw_compaction_config(&options.compaction, effective_context_window);
 
     let mut initial_messages: Vec<AgentMessage> = Vec::with_capacity(history.len() + 3);
     if !params.citations.is_empty() {
@@ -207,6 +280,7 @@ pub(crate) async fn run_zeroclaw_loop(
             Arc::clone(params.llm),
             params.principal.clone(),
             params.conv.space_id,
+            params.conv.id,
             params.provider_id,
             params.model_override.map(str::to_string),
             &available_descriptors,
@@ -217,12 +291,14 @@ pub(crate) async fn run_zeroclaw_loop(
         params.tools.cloned(),
         params.principal.clone(),
         params.conv.space_id,
+        Some(params.conv.id),
         available_descriptors.clone(),
     ));
     let event_sink = Arc::new(
         ChatStreamEventSink::new(params.stream_tx.clone())
             .with_compaction_tx(params.compaction_tx.cloned())
-            .with_anchor_message_id(params.assistant_msg_id),
+            .with_anchor_message_id(params.assistant_msg_id)
+            .with_compaction_notifier(Arc::clone(params.llm), params.conv.id),
     );
 
     let engine = FdbZeroClawEngine::new(
@@ -265,7 +341,7 @@ pub(crate) async fn run_zeroclaw_loop(
         warm_patch: None,
         initial_messages,
         max_steps: options.max_steps.max(1),
-        compaction: options.compaction.clone(),
+        compaction: effective_compaction,
         max_parse_retries: options.max_parse_retries,
         auto_approve_read_only: true,
         ..AgentRunConfig::default()
@@ -318,13 +394,13 @@ pub(crate) async fn run_zeroclaw_loop(
                     risk_level: ToolRiskLevel::WriteRequiresApproval,
                     parameters_schema: json!({}),
                 });
-            let approval_req = build_write_tool_approval_request(
-                params.conv,
-                params.assistant_msg_id,
+            let approval_req = build_approval_request_for_suspended_tool(
+                &params,
                 &descriptor,
                 Some(&susp.request.call_id),
                 &susp.request.arguments,
-            );
+            )
+            .await?;
             Ok(ReactOutcome::SuspendForApproval(Box::new(
                 ApprovalSuspension {
                     approval_req,
@@ -442,8 +518,20 @@ pub(crate) async fn resume_after_approval(
         )));
     }
     let history = repo
-        .load_history_for_llm(principal.org_id, conversation_id, None)
+        .load_raw_history_for_llm(principal.org_id, conversation_id, None)
         .await?;
+    let effective_context_window = llm
+        .resolve_context_window(
+            principal,
+            conv.space_id,
+            conv.provider_id,
+            conv.model_override.as_deref(),
+        )
+        .await
+        .ok()
+        .flatten();
+    let effective_compaction =
+        derive_zeroclaw_compaction_config(&options.compaction, effective_context_window);
 
     let mut initial_messages: Vec<AgentMessage> = history
         .into_iter()
@@ -469,6 +557,7 @@ pub(crate) async fn resume_after_approval(
         llm,
         principal.clone(),
         conv.space_id,
+        conversation_id,
         conv.provider_id,
         conv.model_override.clone(),
         &readonly_descriptors,
@@ -477,6 +566,7 @@ pub(crate) async fn resume_after_approval(
         tools,
         principal.clone(),
         conv.space_id,
+        Some(conversation_id),
         readonly_descriptors,
     ));
 
@@ -505,7 +595,7 @@ pub(crate) async fn resume_after_approval(
         warm_patch: None,
         initial_messages,
         max_steps: options.max_steps.clamp(1, 6),
-        compaction: options.compaction.clone(),
+        compaction: effective_compaction,
         max_parse_retries: options.max_parse_retries,
         auto_approve_read_only: true,
         ..AgentRunConfig::default()
@@ -735,6 +825,7 @@ mod tests {
             llm,
             p.clone(),
             space_id,
+            ConversationId::new(),
             None,
             None,
             &descriptors,
@@ -743,6 +834,7 @@ mod tests {
             Some(tool_bridge.clone()),
             p,
             space_id,
+            None,
             descriptors,
         ));
         let (tx, mut rx) = mpsc::channel(32);
@@ -814,11 +906,18 @@ mod tests {
             llm.clone(),
             p.clone(),
             space_id,
+            ConversationId::new(),
             None,
             None,
             &[],
         ));
-        let registry = Arc::new(ChatToolBridgeRegistry::new(None, p, space_id, Vec::new()));
+        let registry = Arc::new(ChatToolBridgeRegistry::new(
+            None,
+            p,
+            space_id,
+            None,
+            Vec::new(),
+        ));
         let (tx, _rx) = mpsc::channel(16);
         let sink = Arc::new(ChatStreamEventSink::new(tx));
 
@@ -888,6 +987,7 @@ mod tests {
             llm,
             p.clone(),
             space_id,
+            ConversationId::new(),
             None,
             None,
             &descriptors,
@@ -896,6 +996,7 @@ mod tests {
             Some(tool_bridge.clone()),
             p.clone(),
             space_id,
+            None,
             descriptors,
         ));
         let engine = FdbZeroClawEngine::new(model_provider, registry)
@@ -936,11 +1037,18 @@ mod tests {
             slow_llm,
             p.clone(),
             space_id,
+            ConversationId::new(),
             None,
             None,
             &[],
         ));
-        let empty_registry = Arc::new(ChatToolBridgeRegistry::new(None, p, space_id, Vec::new()));
+        let empty_registry = Arc::new(ChatToolBridgeRegistry::new(
+            None,
+            p,
+            space_id,
+            None,
+            Vec::new(),
+        ));
         let cancel_engine = FdbZeroClawEngine::new(slow_provider, empty_registry);
         let cancel_outcome = cancel_engine
             .run_turn(
@@ -979,13 +1087,20 @@ mod tests {
                 Arc::clone(&llm) as Arc<dyn ChatLlmBridge>,
                 p.clone(),
                 space_id,
+                ConversationId::new(),
                 None,
                 None,
                 &[],
             )
             .with_reasoning_effort(Some("high".to_string())),
         );
-        let registry = Arc::new(ChatToolBridgeRegistry::new(None, p, space_id, Vec::new()));
+        let registry = Arc::new(ChatToolBridgeRegistry::new(
+            None,
+            p,
+            space_id,
+            None,
+            Vec::new(),
+        ));
         let engine = FdbZeroClawEngine::new(model_provider, registry);
 
         let outcome = engine
@@ -1075,6 +1190,7 @@ mod tests {
             llm,
             p.clone(),
             space_id,
+            ConversationId::new(),
             None,
             None,
             &descriptors,
@@ -1083,6 +1199,7 @@ mod tests {
             Some(tool_bridge),
             p,
             space_id,
+            None,
             descriptors,
         ));
         let (tx, _rx) = mpsc::channel(32);
@@ -1141,6 +1258,65 @@ mod tests {
         let recorded = sink.take_compactions();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].anchor_message_id, Some(anchor_id));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zeroclaw_forwards_real_conversation_id_and_notifies_compaction_epoch()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let p = principal();
+        let space_id = SpaceId::new();
+        let conv_id = ConversationId::new();
+        let llm = Arc::new(
+            MockChatBridges::new().with_scripted_turns(vec![scripted("Done", Vec::new())]),
+        );
+
+        let model_provider = Arc::new(ChatLlmModelProvider::new(
+            Arc::clone(&llm) as Arc<dyn ChatLlmBridge>,
+            p.clone(),
+            space_id,
+            conv_id,
+            None,
+            None,
+            &[],
+        ));
+        let registry = Arc::new(ChatToolBridgeRegistry::new(
+            None,
+            p,
+            space_id,
+            Some(conv_id),
+            Vec::new(),
+        ));
+        let (tx, _rx) = mpsc::channel(16);
+        let sink = Arc::new(
+            ChatStreamEventSink::new(tx)
+                .with_compaction_notifier(Arc::clone(&llm) as Arc<dyn ChatLlmBridge>, conv_id),
+        );
+        let engine = FdbZeroClawEngine::new(model_provider, registry);
+        let _ = engine
+            .run_turn(
+                None,
+                AgentRunConfig {
+                    session_id: Some(conv_id.to_string()),
+                    initial_messages: vec![AgentMessage::user("你好")],
+                    ..AgentRunConfig::default()
+                },
+                Arc::clone(&sink) as Arc<dyn AgentEventSink>,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert_eq!(llm.recorded_conversation_ids(), vec![conv_id]);
+
+        sink.emit(fdbase_agent_zeroclaw::AgentEvent::CompactionNotice {
+            dropped_messages: 4,
+            dropped_turns: 2,
+            tokens_before: 10_000,
+            tokens_after: 3_000,
+            summarized: true,
+        })
+        .await;
+        assert_eq!(llm.recorded_compaction_notifications(), vec![conv_id]);
         Ok(())
     }
 }

@@ -18,14 +18,16 @@ use crate::bridge::{
 };
 use crate::domain::{build_resume_plan, build_resumed_metadata, make_preview};
 use crate::repo::ChatRepo;
+use crate::service::derive_history_token_budget;
 
 /// Drives a single wrap-up LLM turn while concurrently draining the bounded 64-slot delta channel
 /// so upstream streams emitting >64 chunks never deadlock waiting for a consumer.
-#[allow(clippy::too_many_arguments)] // reason: forwards space/provider/model context to ChatLlmBridge::stream_turn_with_tools
+#[allow(clippy::too_many_arguments)] // reason: forwards space/conversation/provider/model context to ChatLlmBridge::stream_turn_with_tools
 pub(crate) async fn stream_resume_turn_with_concurrent_drain(
     llm: &dyn ChatLlmBridge,
     principal: &Principal,
     space_id: SpaceId,
+    conversation_id: ConversationId,
     provider_id: Option<ProviderId>,
     model_override: Option<&str>,
     messages: Vec<LlmTurnMessage>,
@@ -43,6 +45,7 @@ pub(crate) async fn stream_resume_turn_with_concurrent_drain(
         .stream_turn_with_tools(
             principal,
             space_id,
+            conversation_id,
             provider_id,
             model_override,
             messages,
@@ -83,8 +86,19 @@ pub(crate) async fn resume_after_approval(
             conv.space_id, approval.id, approval.space_id
         )));
     }
-    let history = repo
-        .load_history_for_llm(principal.org_id, conversation_id, None)
+    let context_window = llm
+        .resolve_context_window(
+            principal,
+            conv.space_id,
+            conv.provider_id,
+            conv.model_override.as_deref(),
+        )
+        .await
+        .ok()
+        .flatten();
+    let history_budget = derive_history_token_budget(context_window);
+    let (history, _) = repo
+        .load_history_for_llm_with_budget(principal.org_id, conversation_id, None, &history_budget)
         .await?;
 
     let mut messages: Vec<LlmTurnMessage> = history
@@ -99,6 +113,7 @@ pub(crate) async fn resume_after_approval(
         llm.as_ref(),
         principal,
         conv.space_id,
+        conversation_id,
         conv.provider_id,
         conv.model_override.as_deref(),
         messages,
@@ -197,6 +212,7 @@ mod tests {
                 &mock,
                 &principal,
                 space_id,
+                ConversationId::new(),
                 None,
                 None,
                 vec![LlmTurnMessage::text(MessageRole::User, "Resume")],

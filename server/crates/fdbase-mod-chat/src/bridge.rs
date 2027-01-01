@@ -15,8 +15,8 @@ use fdbase_proto::dto::ext::{ToolDescriptor, ToolExecutionOutput, ToolInvocation
 use fdbase_proto::dto::kb::DocumentCitation;
 use fdbase_proto::sync::LockExt;
 use fdbase_proto::{
-    AppError, ApprovalId, ApprovalRiskLevel, ApprovalStatus, MessageRole, Principal, ProviderId,
-    SpaceId,
+    AppError, ApprovalId, ApprovalRiskLevel, ApprovalStatus, ConversationId, MessageRole,
+    Principal, ProviderId, SpaceId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -154,6 +154,7 @@ pub trait ChatLlmBridge: Send + Sync {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         history: Vec<ChatHistoryMessage>,
@@ -170,6 +171,7 @@ pub trait ChatLlmBridge: Send + Sync {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         messages: Vec<LlmTurnMessage>,
@@ -203,6 +205,7 @@ pub trait ChatLlmBridge: Send + Sync {
                 .stream_reply(
                     principal,
                     space_id,
+                    conversation_id,
                     provider_id,
                     model_override,
                     history,
@@ -232,6 +235,7 @@ pub trait ChatLlmBridge: Send + Sync {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         _reasoning_effort: Option<&'a str>,
@@ -254,6 +258,7 @@ pub trait ChatLlmBridge: Send + Sync {
                 .stream_turn_with_tools(
                     principal,
                     space_id,
+                    conversation_id,
                     provider_id,
                     model_override,
                     messages,
@@ -277,6 +282,25 @@ pub trait ChatLlmBridge: Send + Sync {
         _context_hint: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<String>, AppError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Resolves the effective model context window (in tokens) for dynamic compaction budgeting.
+    ///
+    /// Default returns `Ok(None)` so mocks and unrecognized models fall back cleanly.
+    fn resolve_context_window<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        _space_id: SpaceId,
+        _provider_id: Option<ProviderId>,
+        _model_override: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<u32>, AppError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Notifies the bridge that context compaction occurred on `conversation_id` so its
+    /// session-frozen `PromptNonce` epoch and memory opening snapshot can rotate monotonically.
+    fn notify_compaction<'a>(&'a self, _conversation_id: ConversationId) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
     }
 }
 
@@ -318,12 +342,28 @@ pub trait ChatToolBridge: Send + Sync {
         space_id: SpaceId,
         invocation: ToolInvocation,
     ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>>;
+
+    /// Executes a tool invocation scoped to `(principal.org_id, space_id)` and explicitly
+    /// correlated to `conversation_id` so per-conversation caches avoid cross-tab crosstalk.
+    ///
+    /// Default implementation delegates to [`Self::invoke_tool`].
+    fn invoke_tool_in_conversation<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        _conversation_id: Option<ConversationId>,
+        invocation: ToolInvocation,
+    ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+        self.invoke_tool(principal, space_id, invocation)
+    }
 }
 
 #[derive(Debug, Default)]
 struct MockState {
     histories: Vec<Vec<ChatHistoryMessage>>,
     turn_calls: Vec<(Vec<LlmTurnMessage>, Vec<ToolDescriptor>)>,
+    conversation_ids: Vec<ConversationId>,
+    compaction_notifications: Vec<ConversationId>,
     reasoning_efforts: Vec<Option<String>>,
     scripted_turns: VecDeque<LlmTurnOutput>,
     approval_requests: Vec<CreateApprovalRequest>,
@@ -338,6 +378,7 @@ pub struct MockChatBridges {
     chunks: Vec<String>,
     chunk_delay: Duration,
     model: String,
+    context_window: Option<u32>,
     prompt_tokens: i32,
     completion_tokens: i32,
     latency_ms: i32,
@@ -360,6 +401,7 @@ impl MockChatBridges {
             chunks: vec!["Hello".into(), ", ".into(), "world!".into()],
             chunk_delay: Duration::ZERO,
             model: "mock-gpt-4o".to_string(),
+            context_window: None,
             prompt_tokens: 12,
             completion_tokens: 8,
             latency_ms: 25,
@@ -367,6 +409,13 @@ impl MockChatBridges {
             skills_prompt: None,
             state: Arc::new(Mutex::new(MockState::default())),
         }
+    }
+
+    /// Configures a model context window returned by `resolve_context_window`.
+    #[must_use]
+    pub const fn with_context_window(mut self, context_window: u32) -> Self {
+        self.context_window = Some(context_window);
+        self
     }
 
     /// Configures a Space `SKILL.md` prompt returned by `resolve_space_skills_prompt`.
@@ -435,6 +484,18 @@ impl MockChatBridges {
         self.state.locked().reasoning_efforts.clone()
     }
 
+    /// Returns a snapshot of all `ConversationId` values passed to LLM streaming calls.
+    #[must_use]
+    pub fn recorded_conversation_ids(&self) -> Vec<ConversationId> {
+        self.state.locked().conversation_ids.clone()
+    }
+
+    /// Returns a snapshot of all `ConversationId` values notified via `notify_compaction`.
+    #[must_use]
+    pub fn recorded_compaction_notifications(&self) -> Vec<ConversationId> {
+        self.state.locked().compaction_notifications.clone()
+    }
+
     /// Returns a snapshot of all approval requests submitted to `request_approval`.
     #[must_use]
     pub fn recorded_approval_requests(&self) -> Vec<CreateApprovalRequest> {
@@ -459,6 +520,7 @@ impl ChatLlmBridge for MockChatBridges {
         &'a self,
         _principal: &'a Principal,
         _space_id: SpaceId,
+        conversation_id: ConversationId,
         _provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         history: Vec<ChatHistoryMessage>,
@@ -472,6 +534,7 @@ impl ChatLlmBridge for MockChatBridges {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| self.model.clone());
+        let context_window = self.context_window;
         let prompt_tokens = self.prompt_tokens;
         let completion_tokens = self.completion_tokens;
         let latency_ms = self.latency_ms;
@@ -479,7 +542,11 @@ impl ChatLlmBridge for MockChatBridges {
         let state = Arc::clone(&self.state);
 
         Box::pin(async move {
-            state.locked().histories.push(history);
+            {
+                let mut guard = state.locked();
+                guard.conversation_ids.push(conversation_id);
+                guard.histories.push(history);
+            }
 
             if let Some(err_msg) = fail_with {
                 return Err(AppError::Internal(err_msg));
@@ -495,7 +562,7 @@ impl ChatLlmBridge for MockChatBridges {
                                 completion_tokens: 0,
                                 latency_ms,
                                 model,
-                                context_window: None,
+                                context_window,
                             });
                         }
                         () = tokio::time::sleep(delay) => {}
@@ -506,7 +573,7 @@ impl ChatLlmBridge for MockChatBridges {
                         completion_tokens: 0,
                         latency_ms,
                         model,
-                        context_window: None,
+                        context_window,
                     });
                 }
 
@@ -520,7 +587,7 @@ impl ChatLlmBridge for MockChatBridges {
                 completion_tokens,
                 latency_ms,
                 model,
-                context_window: None,
+                context_window,
             })
         })
     }
@@ -529,6 +596,7 @@ impl ChatLlmBridge for MockChatBridges {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         messages: Vec<LlmTurnMessage>,
@@ -538,6 +606,7 @@ impl ChatLlmBridge for MockChatBridges {
     ) -> BoxFuture<'a, Result<LlmTurnOutput, AppError>> {
         let scripted = {
             let mut guard = self.state.locked();
+            guard.conversation_ids.push(conversation_id);
             guard.turn_calls.push((messages.clone(), tools.clone()));
             guard.scripted_turns.pop_front()
         };
@@ -605,6 +674,7 @@ impl ChatLlmBridge for MockChatBridges {
                 .stream_reply(
                     principal,
                     space_id,
+                    conversation_id,
                     provider_id,
                     model_override,
                     history,
@@ -628,6 +698,7 @@ impl ChatLlmBridge for MockChatBridges {
         &'a self,
         principal: &'a Principal,
         space_id: SpaceId,
+        conversation_id: ConversationId,
         provider_id: Option<ProviderId>,
         model_override: Option<&'a str>,
         reasoning_effort: Option<&'a str>,
@@ -638,6 +709,7 @@ impl ChatLlmBridge for MockChatBridges {
     ) -> BoxFuture<'a, Result<LlmTurnOutput, AppError>> {
         let scripted = {
             let mut guard = self.state.locked();
+            guard.conversation_ids.push(conversation_id);
             guard
                 .reasoning_efforts
                 .push(reasoning_effort.map(str::to_string));
@@ -715,6 +787,7 @@ impl ChatLlmBridge for MockChatBridges {
                 .stream_reply(
                     principal,
                     space_id,
+                    conversation_id,
                     provider_id,
                     model_override,
                     history,
@@ -742,6 +815,27 @@ impl ChatLlmBridge for MockChatBridges {
     ) -> BoxFuture<'a, Result<Option<String>, AppError>> {
         let prompt = self.skills_prompt.clone();
         Box::pin(async move { Ok(prompt) })
+    }
+
+    fn resolve_context_window<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        _space_id: SpaceId,
+        _provider_id: Option<ProviderId>,
+        _model_override: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<u32>, AppError>> {
+        let ctx_win = self.context_window;
+        Box::pin(async move { Ok(ctx_win) })
+    }
+
+    fn notify_compaction<'a>(&'a self, conversation_id: ConversationId) -> BoxFuture<'a, ()> {
+        let state = Arc::clone(&self.state);
+        Box::pin(async move {
+            state
+                .locked()
+                .compaction_notifications
+                .push(conversation_id);
+        })
     }
 }
 

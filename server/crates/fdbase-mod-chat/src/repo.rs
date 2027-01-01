@@ -5,6 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
+use fdbase_platform::memory::compaction::TokenBudget;
 use fdbase_proto::dto::chat::{ConversationSummary, MessageView};
 use fdbase_proto::{
     AppError, ApprovalId, ConversationId, MessageId, MessageRole, MessageStatus, OrgId, Principal,
@@ -612,27 +613,14 @@ impl ChatRepo {
     }
 
     /// Loads up to [`HISTORY_COMPACTION_WINDOW`] recent completed/cancelled messages in
-    /// chronological order and compacts overflowing prefixes via [`compact_history_with_report`].
-    pub(crate) async fn load_history_for_llm(
+    /// chronological order without running static prefix compaction (used by ZeroClaw, which
+    /// owns unified dynamic-budget LLM compaction).
+    pub(crate) async fn load_raw_history_for_llm(
         &self,
         org_id: OrgId,
         conversation_id: ConversationId,
         exclude_message_id: Option<MessageId>,
     ) -> Result<Vec<ChatHistoryMessage>, AppError> {
-        let (history, _) = self
-            .load_history_for_llm_with_compaction(org_id, conversation_id, exclude_message_id)
-            .await?;
-        Ok(history)
-    }
-
-    /// Loads recent messages and returns both the compacted LLM history and an optional
-    /// [`CompactionRecord`] whenever prefix compaction was triggered.
-    pub(crate) async fn load_history_for_llm_with_compaction(
-        &self,
-        org_id: OrgId,
-        conversation_id: ConversationId,
-        exclude_message_id: Option<MessageId>,
-    ) -> Result<(Vec<ChatHistoryMessage>, Option<CompactionRecord>), AppError> {
         let rows = sqlx::query(
             r"
             SELECT role, content
@@ -666,10 +654,42 @@ impl ChatRepo {
             let role: MessageRole = role_raw.parse()?;
             history.push(ChatHistoryMessage { role, content });
         }
-        Ok(compact_history_with_report(
-            history,
-            &DEFAULT_HISTORY_TOKEN_BUDGET,
-        ))
+        Ok(history)
+    }
+
+    /// Loads up to [`HISTORY_COMPACTION_WINDOW`] recent completed/cancelled messages in
+    /// chronological order and compacts overflowing prefixes using `budget`.
+    pub(crate) async fn load_history_for_llm_with_budget(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        exclude_message_id: Option<MessageId>,
+        budget: &TokenBudget,
+    ) -> Result<(Vec<ChatHistoryMessage>, Option<CompactionRecord>), AppError> {
+        let history = self
+            .load_raw_history_for_llm(org_id, conversation_id, exclude_message_id)
+            .await?;
+        Ok(compact_history_with_report(history, budget))
+    }
+
+    /// Loads up to [`HISTORY_COMPACTION_WINDOW`] recent completed/cancelled messages in
+    /// chronological order and compacts overflowing prefixes via [`compact_history_with_report`].
+    #[allow(dead_code)] // reason: retained for lightweight default-budget history reads and unit tests
+    pub(crate) async fn load_history_for_llm(
+        &self,
+        org_id: OrgId,
+        conversation_id: ConversationId,
+        exclude_message_id: Option<MessageId>,
+    ) -> Result<Vec<ChatHistoryMessage>, AppError> {
+        let (history, _) = self
+            .load_history_for_llm_with_budget(
+                org_id,
+                conversation_id,
+                exclude_message_id,
+                &DEFAULT_HISTORY_TOKEN_BUDGET,
+            )
+            .await?;
+        Ok(history)
     }
     /// Finds the most recent user message in `(org_id, conversation_id)`.
     pub(crate) async fn find_last_user_message(

@@ -13,7 +13,7 @@ use crate::domain::make_preview;
 use crate::p02::{
     ChatMessageSearchHit, CompactionRecord, SearchMessagesResult, apply_edit_metadata,
     build_regenerate_metadata, build_search_snippet, compute_next_rev, escape_like_pattern,
-    extract_compaction_record,
+    extract_compaction_records,
 };
 use crate::repo::{ChatRepo, row_to_message_view};
 
@@ -642,7 +642,7 @@ impl ChatRepo {
             let metadata_json: Value = row
                 .try_get("metadata_json")
                 .map_err(|err| AppError::Internal(format!("invalid compaction metadata: {err}")))?;
-            if let Some(mut rec) = extract_compaction_record(&metadata_json) {
+            for mut rec in extract_compaction_records(&metadata_json) {
                 if rec.anchor_message_id.is_none() {
                     rec.anchor_message_id = Some(MessageId::from_uuid(id));
                 }

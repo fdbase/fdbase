@@ -8,7 +8,9 @@ use std::time::Instant;
 use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::chat::{ChatStreamEvent, ConversationSummary};
 use fdbase_proto::dto::ext::{ToolDescriptor, ToolExecutionOutput, ToolInvocation, ToolRiskLevel};
-use fdbase_proto::{AppError, MessageId, MessageRole, Principal, ProviderId, SpaceId};
+use fdbase_proto::{
+    AppError, ConversationId, MessageId, MessageRole, Principal, ProviderId, SpaceId,
+};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -19,7 +21,6 @@ use crate::bridge::{
 };
 use crate::domain::{
     ToolTraceStep, UsageAccumulator, build_citation_system_context, build_tool_system_context,
-    build_write_tool_approval_request,
 };
 use crate::guard::{GuardDecision, MAX_REACT_STEPS, RepeatToolGuard};
 use crate::p02::{
@@ -27,6 +28,8 @@ use crate::p02::{
     build_workspace_refs_system_context,
 };
 use crate::repo::ChatRepo;
+use crate::service::derive_history_token_budget;
+use crate::zeroclaw::build_approval_request_for_suspended_tool;
 
 #[path = "react_resume.rs"]
 mod react_resume;
@@ -245,6 +248,7 @@ pub(crate) async fn drive_llm_stream(
     llm: &dyn ChatLlmBridge,
     principal: &Principal,
     space_id: SpaceId,
+    conversation_id: ConversationId,
     provider_id: Option<ProviderId>,
     model_override: Option<&str>,
     history: Vec<ChatHistoryMessage>,
@@ -263,6 +267,7 @@ pub(crate) async fn drive_llm_stream(
     let llm_fut = llm.stream_reply(
         principal,
         space_id,
+        conversation_id,
         provider_id,
         model_override,
         history,
@@ -330,13 +335,13 @@ pub(crate) async fn run_explicit_tool_command(
     };
 
     if descriptor.risk_level == ToolRiskLevel::WriteRequiresApproval {
-        let approval_req = build_write_tool_approval_request(
-            params.conv,
-            params.assistant_msg_id,
+        let approval_req = build_approval_request_for_suspended_tool(
+            &params,
             &descriptor,
             None,
             &invocation.arguments,
-        );
+        )
+        .await?;
         return Ok(ReactOutcome::SuspendForApproval(Box::new(
             ApprovalSuspension {
                 approval_req,
@@ -360,7 +365,12 @@ pub(crate) async fn run_explicit_tool_command(
     let started = Instant::now();
     let args_clone = invocation.arguments.clone();
     let output = match tool_bridge
-        .invoke_tool(params.principal, params.conv.space_id, invocation)
+        .invoke_tool_in_conversation(
+            params.principal,
+            params.conv.space_id,
+            Some(params.conv.id),
+            invocation,
+        )
         .await
     {
         Ok(out) => out,
@@ -397,17 +407,31 @@ pub(crate) async fn run_explicit_tool_command(
     )];
     let tool_outputs = vec![output];
 
+    let context_window = params
+        .llm
+        .resolve_context_window(
+            params.principal,
+            params.conv.space_id,
+            params.provider_id,
+            params.model_override,
+        )
+        .await
+        .ok()
+        .flatten();
+    let history_budget = derive_history_token_budget(context_window);
     let (mut history, history_compaction) = params
         .repo
-        .load_history_for_llm_with_compaction(
+        .load_history_for_llm_with_budget(
             params.principal.org_id,
             params.conv.id,
             Some(params.assistant_msg_id),
+            &history_budget,
         )
         .await?;
     let mut compactions = Vec::new();
     if let Some(mut rec) = history_compaction {
         rec.anchor_message_id = Some(params.assistant_msg_id);
+        params.llm.notify_compaction(params.conv.id).await;
         if let Some(c_tx) = params.compaction_tx {
             let _ = c_tx.send(rec.clone()).await;
         }
@@ -452,6 +476,7 @@ pub(crate) async fn run_explicit_tool_command(
         params.llm.as_ref(),
         params.principal,
         params.conv.space_id,
+        params.conv.id,
         params.provider_id,
         params.model_override,
         history,
@@ -470,17 +495,31 @@ pub(crate) async fn run_explicit_tool_command(
 
 /// Runs the multi-step ReAct loop with `RepeatToolGuard` and HITL write-tool suspension.
 pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutcome, AppError> {
+    let context_window = params
+        .llm
+        .resolve_context_window(
+            params.principal,
+            params.conv.space_id,
+            params.provider_id,
+            params.model_override,
+        )
+        .await
+        .ok()
+        .flatten();
+    let history_budget = derive_history_token_budget(context_window);
     let (history, history_compaction) = params
         .repo
-        .load_history_for_llm_with_compaction(
+        .load_history_for_llm_with_budget(
             params.principal.org_id,
             params.conv.id,
             Some(params.assistant_msg_id),
+            &history_budget,
         )
         .await?;
     let mut compactions = Vec::new();
     if let Some(mut rec) = history_compaction {
         rec.anchor_message_id = Some(params.assistant_msg_id);
+        params.llm.notify_compaction(params.conv.id).await;
         if let Some(c_tx) = params.compaction_tx {
             let _ = c_tx.send(rec.clone()).await;
         }
@@ -537,6 +576,7 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
         let llm_fut = params.llm.stream_turn_with_tools_and_reasoning(
             params.principal,
             params.conv.space_id,
+            params.conv.id,
             params.provider_id,
             params.model_override,
             params.reasoning_effort,
@@ -685,13 +725,13 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
             };
 
             if descriptor.risk_level == ToolRiskLevel::WriteRequiresApproval {
-                let approval_req = build_write_tool_approval_request(
-                    params.conv,
-                    params.assistant_msg_id,
+                let approval_req = build_approval_request_for_suspended_tool(
+                    &params,
                     descriptor,
                     Some(&call.id),
                     &call.arguments,
-                );
+                )
+                .await?;
                 return Ok(ReactOutcome::SuspendForApproval(Box::new(
                     ApprovalSuspension {
                         approval_req,
@@ -706,6 +746,7 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
             execute_readonly_tool_call(
                 params.principal,
                 params.conv.space_id,
+                Some(params.conv.id),
                 tool_bridge.as_ref(),
                 call,
                 &mut messages,
@@ -750,6 +791,7 @@ fn push_guard_trip_result(messages: &mut Vec<LlmTurnMessage>, call: &LlmToolCall
 async fn execute_readonly_tool_call(
     principal: &Principal,
     space_id: SpaceId,
+    conversation_id: Option<ConversationId>,
     tool_bridge: &dyn ChatToolBridge,
     call: &LlmToolCall,
     messages: &mut Vec<LlmTurnMessage>,
@@ -770,7 +812,7 @@ async fn execute_readonly_tool_call(
         arguments: call.arguments.clone(),
     };
     match tool_bridge
-        .invoke_tool(principal, space_id, invocation)
+        .invoke_tool_in_conversation(principal, space_id, conversation_id, invocation)
         .await
     {
         Ok(output) => {
@@ -884,6 +926,7 @@ mod tests {
         execute_readonly_tool_call(
             &principal,
             space_id,
+            None,
             &bridge,
             &call,
             &mut messages,

@@ -2871,6 +2871,53 @@
         ]
       }
     },
+    "/api/v1/chat/work-capsule": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Returns the Space-scoped 1-line Work Capsule summary and active Event Box work tasks.",
+        "operationId": "get_work_capsule",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Space ID to summarize active work tasks and pending approvals for.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Work Capsule status for the space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkCapsuleResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/compute-nodes/heartbeat": {
       "post": {
         "tags": [
@@ -3817,6 +3864,205 @@
           },
           "404": {
             "description": "Conversation or message not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/plan": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Fetches the latest persisted plan version for a conversation (if any).",
+        "operationId": "get_conversation_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Latest plan version for the conversation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationPlanResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Saves a new versioned Markdown plan (`vN`) for a conversation, superseding prior versions\nand invalidating any pending `propose_start_work` proposal card.",
+        "operationId": "save_conversation_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavePlanVersionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved plan version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatPlanVersionDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid plan content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/plan/propose": {
+      "post": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Creates an L1 HITL `plan.propose_start_work` approval card bound to the latest saved plan.",
+        "operationId": "propose_plan_start_work",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConversationId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposePlanStartWorkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Plan start-work proposal and approval created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposePlanStartWorkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid proposed task DAG or missing saved plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -19422,6 +19668,100 @@
           }
         }
       },
+      "ChatPlanVersionDto": {
+        "type": "object",
+        "description": "Persisted versioned plan record returned by `/api/v1/conversations/{id}/plan`.",
+        "required": [
+          "id",
+          "space_id",
+          "conversation_id",
+          "topic",
+          "version",
+          "content",
+          "status",
+          "plan_open",
+          "proposal_status",
+          "proposed_tasks",
+          "spawned_task_ids",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invalidated_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_conversation_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConversationId"
+              }
+            ]
+          },
+          "plan_open": {
+            "type": "boolean"
+          },
+          "proposal_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "proposal_status": {
+            "$ref": "#/components/schemas/ProposalStatusDto"
+          },
+          "proposed_tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProposedWorkTaskDto"
+            }
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "spawned_task_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlanStatusDto"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "ChatStreamEvent": {
         "oneOf": [
           {
@@ -19835,6 +20175,28 @@
         "type": "string",
         "format": "uuid",
         "description": "Strongly-typed conversation identifier."
+      },
+      "ConversationPlanResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/conversations/{id}/plan`.",
+        "required": [
+          "conversation_id"
+        ],
+        "properties": {
+          "conversation_id": {
+            "$ref": "#/components/schemas/ConversationId"
+          },
+          "plan": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatPlanVersionDto"
+              }
+            ]
+          }
+        }
       },
       "ConversationSummary": {
         "type": "object",
@@ -25961,6 +26323,17 @@
           "separate_db"
         ]
       },
+      "PlanStatusDto": {
+        "type": "string",
+        "description": "Lifecycle status of a persisted `/plan` version.",
+        "enum": [
+          "open",
+          "proposed",
+          "approved",
+          "superseded",
+          "archived"
+        ]
+      },
       "PluginCapabilitySlot": {
         "type": "string",
         "description": "Five canonical plugin capability slots defined by ADR-0002 §4.",
@@ -26439,6 +26812,76 @@
           },
           "target_space_id": {
             "$ref": "#/components/schemas/SpaceId"
+          }
+        }
+      },
+      "ProposalStatusDto": {
+        "type": "string",
+        "description": "Lifecycle status of the L1 HITL `propose_start_work` proposal on a plan version.",
+        "enum": [
+          "none",
+          "pending",
+          "approved",
+          "invalidated",
+          "rejected"
+        ]
+      },
+      "ProposePlanStartWorkRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/conversations/{id}/plan/propose`.",
+        "required": [
+          "tasks"
+        ],
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProposedWorkTaskDto"
+            }
+          }
+        }
+      },
+      "ProposePlanStartWorkResponse": {
+        "type": "object",
+        "description": "Response returned by `POST /api/v1/conversations/{id}/plan/propose`.",
+        "required": [
+          "plan",
+          "approval"
+        ],
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ApprovalSummary"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ChatPlanVersionDto"
+          }
+        }
+      },
+      "ProposedWorkTaskDto": {
+        "type": "object",
+        "description": "Single proposed task inside a `/plan` start-work proposal.",
+        "required": [
+          "task_key",
+          "title"
+        ],
+        "properties": {
+          "after_task_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "worktree_branch": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -27454,6 +27897,18 @@
           "sidecar",
           "container"
         ]
+      },
+      "SavePlanVersionRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/conversations/{id}/plan`.",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        }
       },
       "ScanSkillRequest": {
         "type": "object",
@@ -31855,6 +32310,143 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "WorkCapsuleResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/chat/work-capsule`.",
+        "required": [
+          "space_id",
+          "summary",
+          "tasks"
+        ],
+        "properties": {
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/WorkCapsuleSummaryDto"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkTaskSummaryDto"
+            }
+          }
+        }
+      },
+      "WorkCapsuleSummaryDto": {
+        "type": "object",
+        "description": "1-line Work Capsule summary metrics displayed above the chat composer.",
+        "required": [
+          "pending_approvals",
+          "running_count",
+          "queued_count",
+          "undelivered_reports",
+          "headline"
+        ],
+        "properties": {
+          "active_task_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headline": {
+            "type": "string"
+          },
+          "pending_approvals": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queued_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "running_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "undelivered_reports": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "WorkPhaseDto": {
+        "type": "string",
+        "description": "Execution phase of a background Event Box work task.",
+        "enum": [
+          "turn",
+          "background",
+          "awaiting_user",
+          "awaiting_external",
+          "settling"
+        ]
+      },
+      "WorkTaskSummaryDto": {
+        "type": "object",
+        "description": "Compact summary of an active Event Box work task shown in the Work Capsule drawer.",
+        "required": [
+          "id",
+          "space_id",
+          "to_bot_id",
+          "title",
+          "status",
+          "phase",
+          "updated_at"
+        ],
+        "properties": {
+          "after_task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/WorkPhaseDto"
+          },
+          "result_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_plan_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "to_bot_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "worktree_branch": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
