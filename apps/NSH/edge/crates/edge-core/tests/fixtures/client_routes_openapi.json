@@ -126,13 +126,25 @@
       "post": { "operationId": "uploadMeetingAudio", "summary": "Upload meeting audio attachment" }
     },
     "/api/v1/ext/routes/workspace-meetings/meetings": {
-      "post": { "operationId": "createWorkspaceMeeting", "summary": "Create workspace-meetings record" }
+      "post": {
+        "operationId": "createWorkspaceMeeting",
+        "summary": "Legacy fdbase-edge fallback for workspace-meetings plugin",
+        "deprecated": true
+      }
     },
     "/api/v1/ext/routes/workspace-meetings/meetings/{id}/audio/ticket": {
-      "post": { "operationId": "issueMeetingAudioUploadTicket", "summary": "Mint scoped VFS stream ticket for meeting audio upload" }
+      "post": {
+        "operationId": "issueMeetingAudioUploadTicket",
+        "summary": "Legacy fdbase-edge fallback for workspace-meetings audio ticket",
+        "deprecated": true
+      }
     },
     "/api/v1/ext/routes/workspace-meetings/meetings/{id}/transcribe": {
-      "post": { "operationId": "transcribeWorkspaceMeeting", "summary": "Trigger ASR transcription for uploaded meeting audio segment" }
+      "post": {
+        "operationId": "transcribeWorkspaceMeeting",
+        "summary": "Legacy fdbase-edge fallback for workspace-meetings transcribe",
+        "deprecated": true
+      }
     },
     "/api/v1/ext/vfs-stream/{ticket}": {
       "put": {
@@ -179,6 +191,27 @@
     "/api/v1/providers": {
       "get": { "operationId": "listProviders", "summary": "List configured LLM gateway providers for the organization" },
       "post": { "operationId": "createProvider", "summary": "Create a new LLM gateway provider and encrypt any API key in Vault" }
+    },
+    "/api/v1/gateway/providers/{id}/clone": {
+      "post": {
+        "operationId": "cloneGatewayProvider",
+        "summary": "Live server/routes/gateway.rs endpoint pending utoipa OpenAPI registration",
+        "deprecated": true
+      }
+    },
+    "/api/v1/gateway/providers/{id}/models/fetch": {
+      "post": {
+        "operationId": "fetchGatewayProviderModels",
+        "summary": "Live server/routes/gateway.rs endpoint pending utoipa OpenAPI registration",
+        "deprecated": true
+      }
+    },
+    "/api/v1/gateway/providers/fetch-models": {
+      "post": {
+        "operationId": "fetchDraftGatewayProviderModels",
+        "summary": "Live server/routes/gateway.rs endpoint pending utoipa OpenAPI registration",
+        "deprecated": true
+      }
     },
     "/api/v1/setup/templates": {
       "get": { "operationId": "listSetupTemplates", "summary": "List preset duty bot templates for 60-second onboarding" }

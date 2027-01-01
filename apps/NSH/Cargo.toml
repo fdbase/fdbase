@@ -107,7 +107,9 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem
 unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.lints.clippy]
-all = "warn"
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
 
 [profile.release]
 opt-level = "s"

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! End-to-end integration tests for ADR-0001 Phase 1 Wave 2 local IPC routes:
 //! - Authentication enforcement (401 Unauthorized) across all new `/v1/*` routes
 //! - Dynamic ACP harness registry discovery (`GET /v1/harness/registry`)

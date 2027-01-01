@@ -152,7 +152,7 @@ function buildMemoryEvolutionNetwork(): Record<string, StubResponse> {
       dream_adoption_rate_pct: 78,
       stale_count: 1,
     }),
-    "POST */api/v1/spaces/default/memory/import": jsonResp({
+    "POST */api/v1/spaces/default/memory/batch-import": jsonResp({
       imported_count: 1,
       dedup_skipped_count: 1,
       tombstone_skipped_count: 1,

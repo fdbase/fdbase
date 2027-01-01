@@ -414,3 +414,19 @@ async fn p1_n6_audio_spool_retry_uses_builtin_meetings_and_audio_endpoints() {
     ctx.shutdown().await;
     srv.abort();
 }
+
+#[tokio::test]
+async fn w1_on_event_early_cancel_never_loses_wakeup() {
+    let (_tx, rx) = tokio::sync::oneshot::channel::<u32>();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // Simulate Stop running synchronously BEFORE cx.start polls the async future.
+    cancel.cancel();
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        fdbase_nshm::await_ready_or_cancel(rx, cancel),
+    )
+    .await
+    .expect("early cancel must resolve immediately without lost wakeup");
+    assert!(outcome.is_none());
+}

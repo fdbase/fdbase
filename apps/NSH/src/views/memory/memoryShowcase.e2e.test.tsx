@@ -497,7 +497,7 @@ function buildMemoryShowcaseNetwork(): Record<
         dream_adoption_rate_pct: 84.0,
         stale_count: 2,
       }),
-    "POST */api/v1/spaces/default/memory/import": () =>
+    "POST */api/v1/spaces/default/memory/batch-import": () =>
       jsonResp({
         imported_count: 2,
         dedup_skipped_count: 1,

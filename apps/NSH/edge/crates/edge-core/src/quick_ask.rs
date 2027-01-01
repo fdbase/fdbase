@@ -183,15 +183,15 @@ pub struct RedactionResult {
 }
 
 struct RedactPatterns {
-    private_key: Regex,
-    dsn_secret: Regex,
-    bearer_header: Regex,
-    jwt_token: Regex,
-    fdb_token: Regex,
-    api_key: Regex,
-    env_secret: Regex,
-    cn_phone: Regex,
-    card_candidate: Regex,
+    private_key: Option<Regex>,
+    dsn_secret: Option<Regex>,
+    bearer_header: Option<Regex>,
+    jwt_token: Option<Regex>,
+    fdb_token: Option<Regex>,
+    api_key: Option<Regex>,
+    env_secret: Option<Regex>,
+    cn_phone: Option<Regex>,
+    card_candidate: Option<Regex>,
 }
 
 fn redact_patterns() -> &'static RedactPatterns {
@@ -200,29 +200,25 @@ fn redact_patterns() -> &'static RedactPatterns {
         private_key: Regex::new(
             r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
         )
-        .expect("valid private_key regex"),
+        .ok(),
         dsn_secret: Regex::new(
             r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|https?)://[^/\s:@"'<>]+:[^/\s@"'<>]+@[^\s"'<>]+"#,
         )
-        .expect("valid dsn_secret regex"),
-        bearer_header: Regex::new(r"(?i)\b(bearer)\s+([A-Za-z0-9._~+/=-]{8,})")
-            .expect("valid bearer_header regex"),
+        .ok(),
+        bearer_header: Regex::new(r"(?i)\b(bearer)\s+([A-Za-z0-9._~+/=-]{8,})").ok(),
         jwt_token: Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
-            .expect("valid jwt_token regex"),
-        fdb_token: Regex::new(r"\bfdb_(?:pat|tok|node|live|sec|key)_[A-Za-z0-9_-]{8,}\b")
-            .expect("valid fdb_token regex"),
+            .ok(),
+        fdb_token: Regex::new(r"\bfdb_(?:pat|tok|node|live|sec|key)_[A-Za-z0-9_-]{8,}\b").ok(),
         api_key: Regex::new(
             r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,})\b",
         )
-        .expect("valid api_key regex"),
+        .ok(),
         env_secret: Regex::new(
             r#"(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_KEY|ACCESS_KEY|PRIVATE_KEY|TOKEN|AUTH_KEY|CLIENT_SECRET)[A-Z0-9_]*)\s*([=:])\s*([^\s"';,#]+|"[^"\n]*"|'[^'\n]*')"#,
         )
-        .expect("valid env_secret regex"),
-        cn_phone: Regex::new(r"(^|[^0-9])(1[3-9]\d{9})([^0-9]|$)")
-            .expect("valid cn_phone regex"),
-        card_candidate: Regex::new(r"(^|[^0-9])((?:\d[ -]?){12,18}\d)([^0-9]|$)")
-            .expect("valid card_candidate regex"),
+        .ok(),
+        cn_phone: Regex::new(r"(^|[^0-9])(1[3-9]\d{9})([^0-9]|$)").ok(),
+        card_candidate: Regex::new(r"(^|[^0-9])((?:\d[ -]?){12,18}\d)([^0-9]|$)").ok(),
     })
 }
 
@@ -266,66 +262,62 @@ impl RedactEngine {
         let mut cats: BTreeSet<&'static str> = BTreeSet::new();
 
         // 1. PEM Private Keys
-        let pk_matches = p.private_key.find_iter(&out).count();
-        if pk_matches > 0 {
-            out = p
-                .private_key
-                .replace_all(&out, "[REDACTED:PRIVATE_KEY]")
-                .into_owned();
-            count += pk_matches;
-            cats.insert("private_key");
+        if let Some(ref re) = p.private_key {
+            let pk_matches = re.find_iter(&out).count();
+            if pk_matches > 0 {
+                out = re.replace_all(&out, "[REDACTED:PRIVATE_KEY]").into_owned();
+                count += pk_matches;
+                cats.insert("private_key");
+            }
         }
 
         // 2. DSN with embedded credentials
-        let dsn_matches = p.dsn_secret.find_iter(&out).count();
-        if dsn_matches > 0 {
-            out = p
-                .dsn_secret
-                .replace_all(&out, "[REDACTED:DSN]")
-                .into_owned();
-            count += dsn_matches;
-            cats.insert("env_secret");
+        if let Some(ref re) = p.dsn_secret {
+            let dsn_matches = re.find_iter(&out).count();
+            if dsn_matches > 0 {
+                out = re.replace_all(&out, "[REDACTED:DSN]").into_owned();
+                count += dsn_matches;
+                cats.insert("env_secret");
+            }
         }
 
         // 3. Cloud / API Keys (AKIA/ASIA, sk-*, gh[pousr]_*, AIza*)
-        let api_matches = p.api_key.find_iter(&out).count();
-        if api_matches > 0 {
-            out = p
-                .api_key
-                .replace_all(&out, "[REDACTED:API_KEY]")
-                .into_owned();
-            count += api_matches;
-            cats.insert("api_key");
+        if let Some(ref re) = p.api_key {
+            let api_matches = re.find_iter(&out).count();
+            if api_matches > 0 {
+                out = re.replace_all(&out, "[REDACTED:API_KEY]").into_owned();
+                count += api_matches;
+                cats.insert("api_key");
+            }
         }
 
         // 4. Bearer / JWT / fdb_* tokens
         let mut tok_hits = 0usize;
-        out = p
-            .bearer_header
-            .replace_all(&out, |caps: &regex::Captures<'_>| {
-                let val = &caps[2];
-                if val.starts_with("[REDACTED") {
-                    return caps[0].to_string();
-                }
-                tok_hits += 1;
-                format!("{} [REDACTED:TOKEN]", &caps[1])
-            })
-            .into_owned();
-        let jwt_hits = p.jwt_token.find_iter(&out).count();
-        if jwt_hits > 0 {
-            out = p
-                .jwt_token
-                .replace_all(&out, "[REDACTED:TOKEN]")
+        if let Some(ref re) = p.bearer_header {
+            out = re
+                .replace_all(&out, |caps: &regex::Captures<'_>| {
+                    let val = &caps[2];
+                    if val.starts_with("[REDACTED") {
+                        return caps[0].to_string();
+                    }
+                    tok_hits += 1;
+                    format!("{} [REDACTED:TOKEN]", &caps[1])
+                })
                 .into_owned();
-            tok_hits += jwt_hits;
         }
-        let fdb_hits = p.fdb_token.find_iter(&out).count();
-        if fdb_hits > 0 {
-            out = p
-                .fdb_token
-                .replace_all(&out, "[REDACTED:TOKEN]")
-                .into_owned();
-            tok_hits += fdb_hits;
+        if let Some(ref re) = p.jwt_token {
+            let jwt_hits = re.find_iter(&out).count();
+            if jwt_hits > 0 {
+                out = re.replace_all(&out, "[REDACTED:TOKEN]").into_owned();
+                tok_hits += jwt_hits;
+            }
+        }
+        if let Some(ref re) = p.fdb_token {
+            let fdb_hits = re.find_iter(&out).count();
+            if fdb_hits > 0 {
+                out = re.replace_all(&out, "[REDACTED:TOKEN]").into_owned();
+                tok_hits += fdb_hits;
+            }
         }
         if tok_hits > 0 {
             count += tok_hits;
@@ -334,17 +326,18 @@ impl RedactEngine {
 
         // 5. .env / key=value secrets
         let mut env_hits = 0usize;
-        out = p
-            .env_secret
-            .replace_all(&out, |caps: &regex::Captures<'_>| {
-                let val = caps[3].trim_matches(|c| c == '"' || c == '\'');
-                if val.starts_with("[REDACTED") {
-                    return caps[0].to_string();
-                }
-                env_hits += 1;
-                format!("{}{}[REDACTED:SECRET]", &caps[1], &caps[2])
-            })
-            .into_owned();
+        if let Some(ref re) = p.env_secret {
+            out = re
+                .replace_all(&out, |caps: &regex::Captures<'_>| {
+                    let val = caps[3].trim_matches(|c| c == '"' || c == '\'');
+                    if val.starts_with("[REDACTED") {
+                        return caps[0].to_string();
+                    }
+                    env_hits += 1;
+                    format!("{}{}[REDACTED:SECRET]", &caps[1], &caps[2])
+                })
+                .into_owned();
+        }
         if env_hits > 0 {
             count += env_hits;
             cats.insert("env_secret");
@@ -352,18 +345,19 @@ impl RedactEngine {
 
         // 6. Bank cards (13-19 digits, Luhn validated) — run before CN phone to avoid partial overlap
         let mut card_hits = 0usize;
-        out = p
-            .card_candidate
-            .replace_all(&out, |caps: &regex::Captures<'_>| {
-                let digits: String = caps[2].chars().filter(|c| c.is_ascii_digit()).collect();
-                if is_valid_luhn(&digits) {
-                    card_hits += 1;
-                    format!("{}[REDACTED:CARD]{}", &caps[1], &caps[3])
-                } else {
-                    caps[0].to_string()
-                }
-            })
-            .into_owned();
+        if let Some(ref re) = p.card_candidate {
+            out = re
+                .replace_all(&out, |caps: &regex::Captures<'_>| {
+                    let digits: String = caps[2].chars().filter(|c| c.is_ascii_digit()).collect();
+                    if is_valid_luhn(&digits) {
+                        card_hits += 1;
+                        format!("{}[REDACTED:CARD]{}", &caps[1], &caps[3])
+                    } else {
+                        caps[0].to_string()
+                    }
+                })
+                .into_owned();
+        }
         if card_hits > 0 {
             count += card_hits;
             cats.insert("pii_card");
@@ -371,18 +365,19 @@ impl RedactEngine {
 
         // 7. CN 11-digit mobile phones (run in loop to handle adjacent comma-separated numbers)
         let mut phone_hits = 0usize;
-        loop {
-            let mut pass_hits = 0usize;
-            out = p
-                .cn_phone
-                .replace_all(&out, |caps: &regex::Captures<'_>| {
-                    pass_hits += 1;
-                    format!("{}[REDACTED:PHONE]{}", &caps[1], &caps[3])
-                })
-                .into_owned();
-            phone_hits += pass_hits;
-            if pass_hits == 0 {
-                break;
+        if let Some(ref re) = p.cn_phone {
+            loop {
+                let mut pass_hits = 0usize;
+                out = re
+                    .replace_all(&out, |caps: &regex::Captures<'_>| {
+                        pass_hits += 1;
+                        format!("{}[REDACTED:PHONE]{}", &caps[1], &caps[3])
+                    })
+                    .into_owned();
+                phone_hits += pass_hits;
+                if pass_hits == 0 {
+                    break;
+                }
             }
         }
         if phone_hits > 0 {

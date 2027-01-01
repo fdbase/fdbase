@@ -1146,6 +1146,7 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
   // Popover open signals (strictly controlled via onOpenChange ONLY — zero trigger onPress!)
   const tagPickerOpen = signal<boolean>(false);
   const newTagDraft = signal<string>("");
+  const tagComposing = signal<boolean>(false);
   const memberPickerOpen = signal<boolean>(false);
   const memberSearch = signal<string>("");
   const relationPickerOpen = signal<boolean>(false);
@@ -1321,8 +1322,12 @@ export function TableFieldWidgetEditor(props: TableFieldWidgetEditorProps): JSX.
                   placeholder={copy().addTagPlaceholder}
                   submitBehavior="submit"
                   class="flex-1 h-7 px-2 rounded-[6px] bg-tint-field border border-input text-xs text-foreground placeholder:text-ink-tertiary"
+                  onCompositionChange={({ composing }) => tagComposing.set(composing)}
                   onChange={({ value }) => newTagDraft.set(value)}
-                  onSubmit={addDraftTag}
+                  onSubmit={() => {
+                    if (tagComposing()) return;
+                    addDraftTag();
+                  }}
                 />
                 <ToneButton label="+" variant="secondary" size="sm" onPress={addDraftTag} />
               </View>

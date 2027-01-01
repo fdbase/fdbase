@@ -92,6 +92,7 @@ export {
 } from "./TonePopoverContent";
 export {
   buildScrollFadeGradient,
+  resolveScrollFadeFallbackColor,
   ToneScrollFade,
   type ToneScrollFadeProps,
   type ToneScrollFadeSurface,

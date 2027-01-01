@@ -5115,8 +5115,7 @@ pub fn resolve_default_unix_socket_path(data_dir: &std::path::Path) -> PathBuf {
 }
 
 /// Process-wide mutex serializing temporary `umask(0o077)` during Unix socket creation so
-/// sockets are created atomically with zero group/other permissions (zero TOCTOU window before
-/// `chmod 0600`) while keeping owner `+x` intact for any concurrent `mkdir` on other threads.
+/// concurrent UDS binds across `ipc` and `agent_shim` never race on process-global `umask`.
 #[cfg(unix)]
 static UDS_UMASK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -5140,6 +5139,27 @@ impl Drop for UmaskGuard {
             libc::umask(self.prev);
         }
     }
+}
+
+/// Binds a Unix domain socket under the single process-wide `UDS_UMASK_LOCK`, tightening the
+/// socket inode to `0600` and non-blocking mode before releasing the lock.
+#[cfg(unix)]
+pub(crate) fn bind_private_unix_listener(
+    bind_path: &std::path::Path,
+) -> EdgeResult<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = UDS_UMASK_LOCK
+        .lock()
+        .map_err(|_| EdgeError::Ipc("UDS umask mutex poisoned".to_string()))?;
+    let _umask = UmaskGuard::set_owner_only();
+    let listener = std::os::unix::net::UnixListener::bind(bind_path)?;
+    if let Err(err) = std::fs::set_permissions(bind_path, std::fs::Permissions::from_mode(0o600))
+        .and_then(|()| listener.set_nonblocking(true))
+    {
+        let _ = std::fs::remove_file(bind_path);
+        return Err(EdgeError::Io(err));
+    }
+    Ok(listener)
 }
 
 /// Serves the `axum::Router` over a Unix Domain Socket (`0700` dir, `0600` socket, peer UID check)
@@ -5223,24 +5243,9 @@ where
                 }
             }
 
-            // Bind under serialized umask(0o077) so the socket inode is created atomically with
-            // zero group/other access bits, then tighten to strict 0600 before releasing the lock.
-            let std_listener = {
-                let _lock = UDS_UMASK_LOCK
-                    .lock()
-                    .map_err(|_| EdgeError::Ipc("UDS umask mutex poisoned".to_string()))?;
-                let _umask = UmaskGuard::set_owner_only();
-                let listener = std::os::unix::net::UnixListener::bind(&bind_path)?;
-                if let Err(err) =
-                    std::fs::set_permissions(&bind_path, std::fs::Permissions::from_mode(0o600))
-                        .and_then(|()| listener.set_nonblocking(true))
-                {
-                    let _ = std::fs::remove_file(&bind_path);
-                    return Err(EdgeError::Io(err));
-                }
-                listener
-            };
-            Ok(std_listener)
+            // Bind under the shared process-wide umask(0o077) guard so socket inodes are created
+            // atomically with zero group/other bits and tightened to strict 0600 before unlock.
+            bind_private_unix_listener(&bind_path)
         })
         .await
         .map_err(|e| EdgeError::Ipc(format!("UDS bind task failed: {e}")))??;

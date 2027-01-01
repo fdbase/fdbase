@@ -7,6 +7,17 @@
  * Fades in/out over 120ms (0ms when `reduceMotion()` is enabled) only on edges with overflow.
  */
 import { type JSX, reduceMotion, token, View, type ViewStyle } from "nsh";
+import { activeThemePreset, appearanceMode } from "../lib/store";
+
+const LIGHT_SURFACE_FALLBACKS: Record<ToneScrollFadeSurface, string> = {
+  background: "#FFFFFF", surface: "#F8F8F8", sidebar: "#F4F4F4", card: "#FFFFFF",
+  panel: "#FFFFFF", popover: "#FFFFFF", sheet: "#FFFFFF", "code-bg": "#F5F5F5",
+};
+
+const DARK_SURFACE_FALLBACKS: Record<ToneScrollFadeSurface, string> = {
+  background: "#161616", surface: "#1B1B1B", sidebar: "#111111", card: "#1C1C1C",
+  panel: "#202020", popover: "#222222", sheet: "#2E2E2E", "code-bg": "#0E0E0E",
+};
 
 export type ToneScrollFadeSurface =
   | "background"
@@ -27,6 +38,8 @@ export interface ToneScrollFadeProps {
   surface?: ToneScrollFadeSurface;
   /** Optional explicit hex color (`#RRGGBB` or `#RRGGBBAA`) overriding `surface`. */
   color?: string;
+  /** Optional dark-mode override for fallback surface resolution when theme host is absent. */
+  dark?: boolean;
   /** Edge strip height in points (default `20`, clamped to `12..32`). */
   height?: number;
   testID?: string;
@@ -58,15 +71,33 @@ export function buildScrollFadeGradient(
   return `linear-gradient(${direction}, rgba(${r}, ${g}, ${b}, 1), rgba(${r}, ${g}, ${b}, 0))`;
 }
 
-function resolveSurfaceColor(surface: ToneScrollFadeSurface, explicit?: string): string {
+export function resolveScrollFadeFallbackColor(
+  surface: ToneScrollFadeSurface,
+  isDark: boolean,
+): string {
+  return (isDark ? DARK_SURFACE_FALLBACKS : LIGHT_SURFACE_FALLBACKS)[surface];
+}
+
+function resolveSurfaceColor(
+  surface: ToneScrollFadeSurface,
+  explicit?: string,
+  darkOverride?: boolean,
+): string {
   if (explicit && explicit.trim().length > 0) {
     return explicit.trim();
   }
   try {
-    return token(surface);
+    const resolved = token(surface);
+    if (resolved && resolved.trim().length > 0) {
+      return resolved;
+    }
   } catch {
-    return "#FFFFFF";
+    // Headless or pre-theme-init fallback below (strictly dark-mode aware)
   }
+  const isDark =
+    darkOverride ??
+    (appearanceMode() === "dark" || activeThemePreset() === "tone-obsidian-dark");
+  return resolveScrollFadeFallbackColor(surface, isDark);
 }
 
 export function ToneScrollFade(props: ToneScrollFadeProps): JSX.Element {
@@ -76,7 +107,8 @@ export function ToneScrollFade(props: ToneScrollFadeProps): JSX.Element {
     return Math.min(32, Math.max(12, Math.round(raw)));
   };
 
-  const baseColor = () => resolveSurfaceColor(props.surface ?? "background", props.color);
+  const baseColor = () =>
+    resolveSurfaceColor(props.surface ?? "background", props.color, props.dark);
 
   const edgeStyle = (edge: "top" | "bottom", visible: boolean): ViewStyle => ({
     pointerEvents: "none",

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Comprehensive integration tests for all 4 local CLI harness adapters
 //! (`pi_rpc`, `codex_app_server`, `claude_byok`, `acp_stdio`), `RunRaceStateMachine`,
 //! `read_ndjson_lines` OOM guard, `DeltaCoalescer`, `TransientRunSpool`, and `SyncReplayer`.

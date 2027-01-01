@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Comprehensive IPC Server security, connection saturation, SSE multi-subscriber lag recovery,
 //! graceful shutdown draining, and companion config backup/symlink tests.
 

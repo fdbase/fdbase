@@ -23,6 +23,7 @@ import {
   initToneScrollbarTheme,
   isWindowActiveForMotion,
   MOTION,
+  resolveScrollFadeFallbackColor,
   setWindowActiveForMotion,
   TONE_MARKDOWN_CLASSES,
   TONE_MARKDOWN_STATIC_OPTIONS,
@@ -100,6 +101,11 @@ describe("GPUI motion base & ScrollFade helpers (ZC-25 / ZC-31)", () => {
     expect(buildScrollFadeGradient("top", "#000")).toBe(
       "linear-gradient(to bottom, rgba(0, 0, 0, 1), rgba(0, 0, 0, 0))",
     );
+    // Dark-mode fallback must NEVER fall back to pure white #FFFFFF
+    expect(resolveScrollFadeFallbackColor("background", true)).toBe("#161616");
+    expect(resolveScrollFadeFallbackColor("surface", true)).toBe("#1B1B1B");
+    expect(resolveScrollFadeFallbackColor("sidebar", true)).toBe("#111111");
+    expect(resolveScrollFadeFallbackColor("background", false)).toBe("#FFFFFF");
   });
 });
 

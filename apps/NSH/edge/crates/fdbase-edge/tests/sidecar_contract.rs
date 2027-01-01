@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! End-to-end binary contract tests for `fdbase-edge` verifying 100% compatibility
 //! with `desktop/src/edge-supervisor.ts` (stdin first-line JSON handshake, stdout
 //! JSON readiness announcement, UDS `0600` IPC auth, `/health`, `/v1/audio/status`,

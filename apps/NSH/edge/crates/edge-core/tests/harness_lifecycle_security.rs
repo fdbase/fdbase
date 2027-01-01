@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Harness & Task Executor process lifecycle security tests:
 //! - FDBase secret & `*_SECRET` env scrubbing from spawned child environments
 //! - Command timeout triggering full process-group termination with 0 leaked grandchildren

@@ -4,8 +4,7 @@
  */
 import { createMotion, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, DiffView } from "nsh/base";
-import { getApiOrigin } from "../../../lib/api";
-import { authToken } from "../../../lib/store";
+import { apiClient } from "../../../lib/api";
 import { typographyPrefs } from "../../../lib/store";
 import { resolveDiffLineHeight, resolveMonoFontFamily } from "../../../lib/typography";
 import { G2, MOTION, ToneButton, ToneEmpty, ToneIcon } from "../../../ui";
@@ -43,51 +42,27 @@ export interface PageVersionHistoryModalProps {
   onClose: () => void;
 }
 
-function buildAuthHeaders(): Record<string, string> {
-  const token = authToken();
-  return {
-    Accept: "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-}
-
-async function defaultFetchVersions(
+function defaultFetchVersions(
   spaceId: string,
   pageId: string,
 ): Promise<PageVersionSummary[]> {
-  const origin = getApiOrigin();
-  const url = `${origin}/api/v1/spaces/${encodeURIComponent(spaceId)}/kb/pages/${encodeURIComponent(pageId)}/versions`;
-  const res = await fetch(url, { method: "GET", headers: buildAuthHeaders() });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const raw = (await res.json()) as PageVersionSummary[] | { versions?: PageVersionSummary[] };
-  return Array.isArray(raw) ? raw : (raw.versions ?? []);
+  return apiClient.listPageVersions(spaceId, pageId);
 }
 
-async function defaultFetchVersionDetail(
+function defaultFetchVersionDetail(
   spaceId: string,
   pageId: string,
   versionId: string,
 ): Promise<PageVersionDetail> {
-  const origin = getApiOrigin();
-  const url = `${origin}/api/v1/spaces/${encodeURIComponent(spaceId)}/kb/pages/${encodeURIComponent(pageId)}/versions/${encodeURIComponent(versionId)}`;
-  const res = await fetch(url, { method: "GET", headers: buildAuthHeaders() });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return (await res.json()) as PageVersionDetail;
+  return apiClient.getPageVersionDetail(spaceId, pageId, versionId);
 }
 
-async function defaultRestoreVersion(
+function defaultRestoreVersion(
   spaceId: string,
   pageId: string,
   versionId: string,
 ): Promise<void> {
-  const origin = getApiOrigin();
-  const url = `${origin}/api/v1/spaces/${encodeURIComponent(spaceId)}/kb/pages/${encodeURIComponent(pageId)}/versions/${encodeURIComponent(versionId)}/restore`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { ...buildAuthHeaders(), "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return apiClient.restorePageVersion(spaceId, pageId, versionId);
 }
 
 export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JSX.Element {

@@ -946,81 +946,87 @@ export function SettledApprovalGroupRow(props: {
   entry: CollapsedSettledApprovalEntry;
 }): JSX.Element {
   const expanded = signal(false);
+  const singleItem = () => (props.entry.kind === "single" ? props.entry.item : null);
+  const groupEntry = () => (props.entry.kind === "group" ? props.entry : null);
 
-  if (props.entry.kind === "single") {
-    const item = props.entry.item;
-    const statusLabel = formatSettledOutcomeLabel(item.outcome);
-    return (
+  return (
+    <If
+      when={props.entry.kind === "single"}
+      else={
+        <View testID={groupEntry()?.id} class="w-full gap-1">
+          <Button
+            testID={`${groupEntry()?.id ?? "settled-group"}-toggle`}
+            style={resolveMotionStyle(AGENT_MOTION.hover)}
+            onPress={() => expanded.update((v) => !v)}
+            class="w-full py-1 px-1 flex-row items-center gap-2 bg-transparent"
+          >
+            <Text class="text-xs text-ink-secondary truncate flex-1">
+              {groupEntry()?.headline ?? ""}
+            </Text>
+            <If when={Boolean(groupEntry()?.summaryStatusLabel)}>
+              <Text
+                class={`text-xs shrink-0 ${
+                  groupEntry()?.summaryOutcome === "failed"
+                    ? "text-destructive"
+                    : groupEntry()?.summaryOutcome === "denied"
+                      ? "text-foreground"
+                      : "text-ink-tertiary"
+                }`}
+              >
+                {groupEntry()?.summaryStatusLabel ?? ""}
+              </Text>
+            </If>
+            <ToneIcon
+              name={expanded() ? "chevron-down" : "chevron-right"}
+              size={12}
+              class="tint-ink-tertiary shrink-0"
+            />
+          </Button>
+          <If when={expanded()}>
+            <View class="pl-3 gap-1">
+              <Each of={groupEntry()?.items ?? []} key={(i) => i.id}>
+                {(item) => (
+                  <View class="w-full py-0.5 flex-row items-center gap-2">
+                    <Text class="text-xs text-ink-secondary truncate flex-1">
+                      {item().title}
+                    </Text>
+                    <If when={Boolean(formatSettledOutcomeLabel(item().outcome))}>
+                      <Text class="text-xs text-ink-tertiary shrink-0">
+                        {formatSettledOutcomeLabel(item().outcome) ?? ""}
+                      </Text>
+                    </If>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+        </View>
+      }
+    >
       <View class="w-full py-1 px-1 flex-row items-center gap-2">
-        <Text class="text-xs text-ink-secondary truncate flex-1">{item.title}</Text>
-        <If when={Boolean(item.toolCode)}>
+        <Text class="text-xs text-ink-secondary truncate flex-1">
+          {singleItem()?.title ?? ""}
+        </Text>
+        <If when={Boolean(singleItem()?.toolCode)}>
           <Text class="text-xs font-mono text-ink-tertiary shrink-0">
-            {item.toolCode ?? ""}
+            {singleItem()?.toolCode ?? ""}
           </Text>
         </If>
-        <If when={Boolean(statusLabel)}>
+        <If when={Boolean(singleItem() && formatSettledOutcomeLabel(singleItem()!.outcome))}>
           <Text
             class={`text-xs shrink-0 ${
-              item.outcome === "failed"
+              singleItem()?.outcome === "failed"
                 ? "text-destructive"
-                : item.outcome === "denied"
+                : singleItem()?.outcome === "denied"
                   ? "text-foreground"
                   : "text-ink-tertiary"
             }`}
           >
-            {statusLabel ?? ""}
+            {singleItem() ? (formatSettledOutcomeLabel(singleItem()!.outcome) ?? "") : ""}
           </Text>
         </If>
       </View>
-    );
-  }
-
-  const group = props.entry;
-  return (
-    <View testID={group.id} class="w-full gap-1">
-      <Button
-        testID={`${group.id}-toggle`}
-        style={resolveMotionStyle(AGENT_MOTION.hover)}
-        onPress={() => expanded.update((v) => !v)}
-        class="w-full py-1 px-1 flex-row items-center gap-2 bg-transparent"
-      >
-        <Text class="text-xs text-ink-secondary truncate flex-1">{group.headline}</Text>
-        <If when={Boolean(group.summaryStatusLabel)}>
-          <Text
-            class={`text-xs shrink-0 ${
-              group.summaryOutcome === "failed"
-                ? "text-destructive"
-                : group.summaryOutcome === "denied"
-                  ? "text-foreground"
-                  : "text-ink-tertiary"
-            }`}
-          >
-            {group.summaryStatusLabel ?? ""}
-          </Text>
-        </If>
-        <ToneIcon
-          name={expanded() ? "chevron-down" : "chevron-right"}
-          size={12}
-          class="tint-ink-tertiary shrink-0"
-        />
-      </Button>
-      <If when={expanded()}>
-        <View class="pl-3 gap-1">
-          <Each of={group.items} key={(i) => i.id}>
-            {(item) => (
-              <View class="w-full py-0.5 flex-row items-center gap-2">
-                <Text class="text-xs text-ink-secondary truncate flex-1">{item().title}</Text>
-                <If when={Boolean(formatSettledOutcomeLabel(item().outcome))}>
-                  <Text class="text-xs text-ink-tertiary shrink-0">
-                    {formatSettledOutcomeLabel(item().outcome) ?? ""}
-                  </Text>
-                </If>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
-    </View>
+    </If>
   );
 }
 

@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! End-to-end integration tests for ADR-0001 Phase 2 Wave 3 local IPC routes:
 //! - Authentication enforcement (401 Unauthorized) across all new Phase 2 `/v1/*` routes
 //! - Fallback chain (`/v1/fallback/profiles`, `/v1/fallback/status`, `/v1/fallback/clear-health`)

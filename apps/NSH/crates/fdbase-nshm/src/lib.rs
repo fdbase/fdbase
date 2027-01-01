@@ -3153,8 +3153,8 @@ impl Edge {
             None::<crate::events::EventPumpHandle>,
         ));
         let pump_handle_task = pump_handle.clone();
-        let cancel_before_ready = std::sync::Arc::new(tokio::sync::Notify::new());
-        let cancel_notify_task = cancel_before_ready.clone();
+        let cancel_before_ready = tokio_util::sync::CancellationToken::new();
+        let cancel_token_task = cancel_before_ready.clone();
         let rt_handle = rt.handle();
 
         cx.start(async move {
@@ -3167,12 +3167,9 @@ impl Edge {
                         let _ = tx.send(global.ensure_context(dirs.0, dirs.1).await);
                     }
                 });
-                tokio::select! {
-                    _ = cancel_notify_task.notified() => return,
-                    res = rx => match res {
-                        Ok(Ok(c)) => c,
-                        _ => return,
-                    }
+                match await_ready_or_cancel(rx, cancel_token_task).await {
+                    Some(Ok(c)) => c,
+                    _ => return,
                 }
             };
             if stop_flag.get() {
@@ -3195,11 +3192,27 @@ impl Edge {
 
         Ok(Stop::new(move || {
             stopped.set(true);
-            cancel_before_ready.notify_waiters();
+            cancel_before_ready.cancel();
             if let Some(handle) = pump_handle.borrow_mut().take() {
                 handle.stop();
             }
         }))
+    }
+}
+
+/// Awaits `rx` unless `cancel` is already cancelled or fires first (zero lost-wakeup window
+/// even when `cancel.cancel()` runs before this future is first polled).
+pub async fn await_ready_or_cancel<T>(
+    rx: tokio::sync::oneshot::Receiver<T>,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Option<T> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => None,
+        res = rx => res.ok(),
     }
 }
 

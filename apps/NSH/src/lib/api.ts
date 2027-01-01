@@ -1057,6 +1057,50 @@ export const apiClient = {
     return mapDocToKbNode(raw as unknown as ServerDocument);
   },
 
+  listPageVersions: async (
+    spaceId: string,
+    pageId: string,
+  ): Promise<
+    {
+      id: string;
+      version_num: number;
+      title: string;
+      char_count: number;
+      created_at: string;
+      created_by?: string | null;
+    }[]
+  > => {
+    const raw = await request<
+      | { id: string; version_num: number; title: string; char_count: number; created_at: string; created_by?: string | null }[]
+      | { versions?: { id: string; version_num: number; title: string; char_count: number; created_at: string; created_by?: string | null }[] }
+    >(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/kb/pages/${encodeURIComponent(pageId)}/versions`,
+    );
+    return Array.isArray(raw) ? raw : (raw.versions ?? []);
+  },
+
+  getPageVersionDetail: (spaceId: string, pageId: string, versionId: string) =>
+    request<{
+      id: string;
+      version_num: number;
+      title: string;
+      char_count: number;
+      created_at: string;
+      created_by?: string | null;
+      content_md: string;
+    }>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/kb/pages/${encodeURIComponent(pageId)}/versions/${encodeURIComponent(versionId)}`,
+    ),
+
+  restorePageVersion: (spaceId: string, pageId: string, versionId: string): Promise<void> =>
+    request<void>(
+      "POST",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/kb/pages/${encodeURIComponent(pageId)}/versions/${encodeURIComponent(versionId)}/restore`,
+      {},
+    ),
+
   getKbDownloadUrl: (docId: string) =>
     `${getApiOrigin()}/api/v1/kb/documents/${encodeURIComponent(docId)}/download`,
 
@@ -1666,7 +1710,7 @@ export const apiClient = {
   ): Promise<MemoryImportReport> =>
     request<MemoryImportReport>(
       "POST",
-      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/import`,
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/batch-import`,
       {
         items: items.map((item) => ({
           kind: item.kind ?? mapCategoryToMemoryKind(item.category),

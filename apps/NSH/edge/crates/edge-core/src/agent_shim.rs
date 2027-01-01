@@ -938,30 +938,6 @@ mod unix_impl {
     use tokio_util::sync::CancellationToken;
     use tracing::{info, warn};
 
-    static SHIM_UDS_UMASK_LOCK: Mutex<()> = Mutex::new(());
-
-    struct UmaskGuard {
-        prev: libc::mode_t,
-    }
-
-    impl UmaskGuard {
-        fn set_owner_only() -> Self {
-            // SAFETY: `umask` is a process-wide POSIX syscall; callers hold `SHIM_UDS_UMASK_LOCK`
-            // so concurrent socket binds do not race on the process umask.
-            let prev = unsafe { libc::umask(0o077) };
-            Self { prev }
-        }
-    }
-
-    impl Drop for UmaskGuard {
-        fn drop(&mut self) {
-            // SAFETY: Restores the exact previous umask saved in `set_owner_only`.
-            unsafe {
-                libc::umask(self.prev);
-            }
-        }
-    }
-
     fn current_euid() -> u32 {
         // SAFETY: `geteuid()` is a thread-safe, infallible POSIX syscall.
         unsafe { libc::geteuid() }
@@ -1040,18 +1016,7 @@ mod unix_impl {
             }
         }
 
-        let _lock = SHIM_UDS_UMASK_LOCK
-            .lock()
-            .map_err(|_| EdgeError::Ipc("agent-shim UDS umask mutex poisoned".to_string()))?;
-        let _umask = UmaskGuard::set_owner_only();
-        let listener = std::os::unix::net::UnixListener::bind(socket_path)?;
-        if let Err(err) = fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))
-            .and_then(|()| listener.set_nonblocking(true))
-        {
-            let _ = fs::remove_file(socket_path);
-            return Err(EdgeError::Io(err));
-        }
-        Ok(listener)
+        crate::ipc::bind_private_unix_listener(socket_path)
     }
 
     pub(super) struct ShimHostInner {

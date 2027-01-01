@@ -48,13 +48,12 @@ import {
   unsetLink,
 } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
-import { apiClient, getApiOrigin } from "../lib/api";
+import { apiClient } from "../lib/api";
 import { t } from "../lib/i18n";
 import {
   activeRouteParams,
   activeSpace,
   activeSpaceId,
-  authToken,
   dataRefreshTick,
   newItemRequest,
   pushToast,
@@ -1117,27 +1116,19 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     lightboxImage.set(null);
   };
 
-  // W18: Restore document version from PageVersionHistoryModal
+  // W18: Restore document version from PageVersionHistoryModal (strictly via apiClient; never overwrite on error)
   const handleRestorePageVersion = async (ver: PageVersionDetail) => {
     const current = selectedPage();
     if (!current) return;
-    const origin = getApiOrigin();
-    const token = authToken();
     try {
-      await fetch(
-        `${origin}/api/v1/spaces/${encodeURIComponent(activeSpaceId())}/kb/pages/${encodeURIComponent(current.id)}/versions/${encodeURIComponent(ver.id)}/restore`,
-        {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({}),
-        },
-      );
-    } catch {
-      // Fall back to direct editor apply + save below
+      await apiClient.restorePageVersion(activeSpaceId(), current.id, ver.id);
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : editorCopy().versionHistoryError,
+        severity: "danger",
+        timeout: 3000,
+      });
+      return;
     }
     const nextTitle = ver.title?.trim() || pageTitle();
     pageTitle.set(nextTitle);

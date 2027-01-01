@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! End-to-end closed-loop integration tests for ADR-0001 Wave 5:
 //! 1. `requireFolderTrust: true` on `POST /v1/runs/start` rejects untrusted cwd with 403 `FOLDER_UNTRUSTED`.
 //! 2. Automatic `FallbackRouter` handoff on `POST /v1/runs/start` marks primary profile `AuthBlocked`

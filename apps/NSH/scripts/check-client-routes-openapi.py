@@ -36,10 +36,13 @@ def normalize_route(raw: str) -> str:
     for seg in parts:
         if not seg:
             continue
-        if PARAM_SEGMENT_RE.search(seg):
+        # Strip query-string template suffixes appended directly to a literal path segment
+        # (e.g. `/api/v1/plugins${q}` -> `/api/v1/plugins`).
+        stripped = re.sub(r"(?<=[A-Za-z0-9_-])\$\{[^}]+\}$", "", seg)
+        if PARAM_SEGMENT_RE.search(stripped):
             out.append("{param}")
         else:
-            out.append(seg)
+            out.append(stripped)
     if has_trailing_slash:
         out.append("{param}")
     return "/" + "/".join(out)
@@ -51,12 +54,28 @@ def strip_rust_cfg_test(text: str) -> str:
     return text[: m.start()] if m else text
 
 
+def is_ts_test_or_harness(path: Path) -> bool:
+    name = path.name
+    return (
+        ".test." in name
+        or ".spec." in name
+        or name.endswith("TestHarness.tsx")
+        or name.endswith("ShowcaseHarness.tsx")
+    )
+
+
 def iter_production_sources(repo_root: Path) -> list[Path]:
     files: list[Path] = []
     for crates_dir in (repo_root / "crates", repo_root / "edge" / "crates"):
         if crates_dir.is_dir():
             for path in sorted(crates_dir.glob("*/src/**/*.rs")):
                 files.append(path)
+    src_dir = repo_root / "src"
+    if src_dir.is_dir():
+        for pattern in ("**/*.ts", "**/*.tsx"):
+            for path in sorted(src_dir.glob(pattern)):
+                if not is_ts_test_or_harness(path):
+                    files.append(path)
     return files
 
 
@@ -105,8 +124,17 @@ def main() -> int:
     allowed_norm, forbidden_norm, canonical_map, deprecated_norm = load_openapi_paths(args.contract)
 
     upstream_norm: set[str] | None = None
-    if args.openapi is not None:
-        upstream_norm, _, _, _ = load_openapi_paths(args.openapi)
+    upstream_canonical: dict[str, str] = {}
+    openapi_path = args.openapi
+    if openapi_path is None:
+        monorepo_openapi = repo_root.parent.parent / "docs" / "openapi.json"
+        if monorepo_openapi.is_file():
+            openapi_path = monorepo_openapi
+    if openapi_path is not None:
+        upstream_norm, _, upstream_canonical, _ = load_openapi_paths(openapi_path)
+        allowed_norm = allowed_norm | upstream_norm
+        for k, v in upstream_canonical.items():
+            canonical_map.setdefault(k, v)
 
     errors: list[str] = []
     discovered: dict[str, list[str]] = {}
@@ -135,7 +163,6 @@ def main() -> int:
                     upstream_norm is not None
                     and norm not in upstream_norm
                     and norm not in deprecated_norm
-                    and not norm.startswith("/api/v1/ext/routes/")
                 ):
                     errors.append(
                         f"UPSTREAM MISMATCH: {raw_route!r} ({canonical_map[norm]}) in {loc} "
