@@ -46,13 +46,13 @@ pub enum LocalAiToolKind {
 }
 
 impl LocalAiToolKind {
-    /// Returns the default FDBase `ProviderKind` wire identifier.
+    /// Returns the default FDBase `ProviderKind` wire identifier
+    /// (`ollama` | `anthropic` | `openai_compatible` | `gemini`).
     pub const fn default_provider_kind(self) -> &'static str {
         match self {
             Self::Ollama => "ollama",
             Self::ClaudeCode => "anthropic",
-            Self::Codex => "openai",
-            Self::ZCode | Self::OpenAiCompatible => "openai_compatible",
+            Self::Codex | Self::ZCode | Self::OpenAiCompatible => "openai_compatible",
         }
     }
 }
@@ -864,7 +864,19 @@ mod tests {
             .find(|c| c.id == "codex-cli")
             .expect("codex");
         assert!(codex.has_api_key);
+        assert_eq!(codex.kind, "openai_compatible");
         assert_eq!(codex.default_model, "o4-mini");
+        for cand in &candidates {
+            assert!(
+                matches!(
+                    cand.kind.as_str(),
+                    "ollama" | "anthropic" | "openai_compatible" | "gemini"
+                ),
+                "invalid ProviderKind '{}' for {}",
+                cand.kind,
+                cand.id
+            );
+        }
 
         let zcode = candidates.iter().find(|c| c.id == "zcode").expect("zcode");
         assert!(zcode.has_api_key);
