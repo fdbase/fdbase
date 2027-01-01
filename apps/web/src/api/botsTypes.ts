@@ -195,9 +195,16 @@ export interface BotTrigger {
   readonly sop_graph_json?: Record<string, unknown> | null;
   readonly enabled: boolean;
   readonly require_hitl: boolean;
+  readonly time_zone?: string;
+  readonly schedule_summary?: string;
+  readonly quiet_pass_enabled?: boolean;
+  readonly progress_note?: string;
+  readonly setup_wait_reason?: string | null;
+  readonly retry_attempt?: number;
+  readonly retry_not_before?: string | null;
   readonly last_run_at: string | null;
   readonly next_run_at: string | null;
-  readonly last_status: BotTriggerStatus;
+  readonly last_status: BotTriggerStatus | 'passed' | 'setup_wait';
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -207,11 +214,12 @@ export interface BotTriggerRun {
   readonly trigger_id: string;
   readonly bot_id: string;
   readonly thread_id: string | null;
-  readonly status: BotTriggerStatus | string;
+  readonly status: BotTriggerStatus | 'passed' | 'setup_wait' | string;
   readonly trigger_source: string;
   readonly summary: string | null;
   readonly output_message_id: string | null;
   readonly error_message: string | null;
+  readonly acted?: boolean;
   readonly started_at: string;
   readonly finished_at: string | null;
 }
@@ -226,6 +234,9 @@ export interface CreateBotTriggerRequest {
   readonly sop_graph_json?: Record<string, unknown> | null;
   readonly enabled?: boolean;
   readonly require_hitl?: boolean;
+  readonly time_zone?: string;
+  readonly quiet_pass_enabled?: boolean;
+  readonly progress_note?: string;
 }
 
 export interface UpdateBotTriggerRequest {
@@ -238,6 +249,9 @@ export interface UpdateBotTriggerRequest {
   readonly sop_graph_json?: Record<string, unknown> | null;
   readonly enabled?: boolean;
   readonly require_hitl?: boolean;
+  readonly time_zone?: string;
+  readonly quiet_pass_enabled?: boolean;
+  readonly progress_note?: string;
 }
 
 export interface RunBotTriggerResponse {

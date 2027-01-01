@@ -108,6 +108,36 @@ impl CompatRuntimeState {
         Self::store_grant(&self.pair_codes, raw_code, grant).await
     }
 
+    /// Read-only, non-consuming lookup for a pairing code grant (`POST /api/v1/auth/pair-codes/preview`).
+    /// Calling this repeatedly never consumes or mutates the stored code.
+    pub async fn peek_pair_code(&self, raw_code: &str) -> Result<SingleUseGrant, AppError> {
+        let trimmed = raw_code.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Unauthorized("missing pair code".into()));
+        }
+        let digest = AuthService::hash_token(trimmed);
+        let now = Utc::now();
+        let guard = self.pair_codes.read().await;
+        let Some(grant) = guard.get(&digest) else {
+            return Err(AppError::Unauthorized(
+                "invalid, expired, or already redeemed pair code".into(),
+            ));
+        };
+        if grant.expires_at <= now {
+            return Err(AppError::Unauthorized("pair code has expired".into()));
+        }
+        Ok(grant.clone())
+    }
+
+    /// Derives a deterministic 6-digit verification fingerprint for out-of-band pairing preview.
+    #[must_use]
+    pub fn pair_code_verification_fingerprint(raw_code: &str) -> String {
+        let tagged = format!("fdbase:pair-preview:v1:{}", raw_code.trim());
+        let hex_digest = AuthService::hash_token(&tagged);
+        let prefix_u32 = u32::from_str_radix(&hex_digest[..8], 16).unwrap_or(0);
+        format!("{:06}", prefix_u32 % 1_000_000)
+    }
+
     /// Atomically consumes a pairing code grant once, rejecting unknown, replayed, or expired codes.
     pub async fn consume_pair_code(&self, raw_code: &str) -> Result<SingleUseGrant, AppError> {
         Self::consume_grant(&self.pair_codes, raw_code, "pair code").await
@@ -641,6 +671,32 @@ mod tests {
 
         let replay = state.consume_pair_code(&raw).await;
         assert!(matches!(replay, Err(AppError::Unauthorized(_))));
+
+        // Non-consuming preview can be called repeatedly without consuming the grant,
+        // and redeem still succeeds once and fails with 401 on the 2nd attempt.
+        let preview_raw = generate_random_secret("fdb_pc_", 24);
+        let preview_grant = SingleUseGrant {
+            user_id: UserId::new(),
+            org_id: OrgId::new(),
+            expires_at: Utc::now() + Duration::seconds(SINGLE_USE_TTL_SECS),
+        };
+        state.store_pair_code(&preview_raw, preview_grant.clone()).await?;
+        let peek1 = state.peek_pair_code(&preview_raw).await?;
+        let peek2 = state.peek_pair_code(&preview_raw).await?;
+        assert_eq!(peek1.user_id, preview_grant.user_id);
+        assert_eq!(peek2.org_id, preview_grant.org_id);
+        let fp = CompatRuntimeState::pair_code_verification_fingerprint(&preview_raw);
+        assert_eq!(fp.len(), 6);
+        assert!(fp.chars().all(|c| c.is_ascii_digit()));
+        assert!(state.consume_pair_code(&preview_raw).await.is_ok());
+        assert!(matches!(
+            state.consume_pair_code(&preview_raw).await,
+            Err(AppError::Unauthorized(_))
+        ));
+        assert!(matches!(
+            state.peek_pair_code(&preview_raw).await,
+            Err(AppError::Unauthorized(_))
+        ));
 
         let expired_raw = generate_random_secret("fdb_wt_", 32);
         let expired_grant = SingleUseGrant {

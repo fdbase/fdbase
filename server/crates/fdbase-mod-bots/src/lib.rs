@@ -8,6 +8,7 @@ pub mod domain;
 mod repo;
 pub mod service;
 mod trigger_domain;
+pub mod trigger_reliability;
 mod trigger_repo;
 mod trigger_service;
 
@@ -35,6 +36,14 @@ pub use service::{
 };
 pub use trigger_domain::{
     extract_sop_referenced_tools, is_forbidden_sop_tool, validate_sop_graph_json,
+};
+pub use trigger_reliability::{
+    DEFAULT_TRIGGER_TIME_ZONE, FoldedTriggerRunEntry, MAX_PROGRESS_NOTE_TOKENS,
+    RETRY_BACKOFF_MINUTES, TRIGGER_STATUS_PASSED, TRIGGER_STATUS_SETUP_WAIT,
+    TriggerFailureRecovery, compute_next_cron_run_in_tz, describe_cron_schedule_zh,
+    describe_trigger_schedule_zh, fold_consecutive_pass_runs, is_quiet_pass_reply,
+    plan_trigger_failure_recovery, validate_progress_note, validate_time_zone,
+    wrap_progress_note_with_nonce,
 };
 
 use fdbase_proto::{FdbModule, ModuleMeta};

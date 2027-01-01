@@ -53,6 +53,26 @@ pub struct PairCodeCreateResponse {
     pub ttl_seconds: u64,
 }
 
+/// Request payload to preview a single-use pairing code without consuming it
+/// (`POST /api/v1/auth/pair-codes/preview`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PairCodePreviewRequest {
+    pub code: String,
+}
+
+/// Non-consuming preview metadata returned by `POST /api/v1/auth/pair-codes/preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct PairCodePreviewResponse {
+    pub org_name: String,
+    pub instance_name: String,
+    pub origin: String,
+    pub username: String,
+    pub display_name: String,
+    pub expires_at: DateTime<Utc>,
+    pub ttl_seconds: u64,
+    pub verification_fingerprint: String,
+}
+
 /// Request payload to redeem a single-use pairing code (`POST /api/v1/auth/pair-codes/redeem`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PairCodeRedeemRequest {

@@ -78,24 +78,28 @@ pub fn validate_trigger_source(
 }
 
 #[derive(Debug, Clone)]
-struct ParsedCronField {
-    allowed: Vec<bool>,
-    is_wildcard: bool,
+pub(crate) struct ParsedCronField {
+    pub(crate) allowed: Vec<bool>,
+    pub(crate) is_wildcard: bool,
 }
 
 impl ParsedCronField {
-    fn matches(&self, val: usize) -> bool {
+    pub(crate) fn matches(&self, val: usize) -> bool {
         self.allowed.get(val).copied().unwrap_or(false)
     }
 }
 
 #[derive(Debug, Clone)]
-struct ParsedCronSchedule {
-    minutes: ParsedCronField,
-    hours: ParsedCronField,
-    days_of_month: ParsedCronField,
-    months: ParsedCronField,
-    days_of_week: ParsedCronField,
+pub(crate) struct ParsedCronSchedule {
+    pub(crate) minutes: ParsedCronField,
+    pub(crate) hours: ParsedCronField,
+    pub(crate) days_of_month: ParsedCronField,
+    pub(crate) months: ParsedCronField,
+    pub(crate) days_of_week: ParsedCronField,
+}
+
+pub(crate) fn parse_cron_schedule_parts(parts: &[&str]) -> Result<ParsedCronSchedule, AppError> {
+    parse_cron_schedule(parts)
 }
 
 /// Validates a standard 5-field Cron expression (`minute hour day_of_month month day_of_week`)

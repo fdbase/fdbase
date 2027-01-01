@@ -38,6 +38,24 @@ const EVENT_OPTIONS: SelectOption[] = [
   { value: 'page.updated', label: BOT_TRIGGER_EVENT_LABELS['page.updated'] },
 ];
 
+const BASE_TIMEZONE_OPTIONS: SelectOption[] = [
+  { value: 'Asia/Shanghai', label: '北京时间 (Asia/Shanghai)' },
+  { value: 'UTC', label: '协调世界时 (UTC)' },
+  { value: 'America/Los_Angeles', label: '太平洋时间 (America/Los_Angeles)' },
+  { value: 'America/New_York', label: '美东时间 (America/New_York)' },
+  { value: 'Europe/London', label: '伦敦时间 (Europe/London)' },
+  { value: 'Asia/Tokyo', label: '东京时间 (Asia/Tokyo)' },
+];
+
+function detectDefaultTimeZone(): string {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return resolved && resolved.includes('/') ? resolved : 'Asia/Shanghai';
+  } catch {
+    return 'Asia/Shanghai';
+  }
+}
+
 export function BotTriggerCreateForm({
   botId,
   initialPreset = null,
@@ -47,17 +65,27 @@ export function BotTriggerCreateForm({
   onCancel,
   onSubmit,
 }: BotTriggerCreateFormProps) {
+  const defaultTz = useMemo(() => detectDefaultTimeZone(), []);
+  const timezoneOptions = useMemo<SelectOption[]>(() => {
+    if (BASE_TIMEZONE_OPTIONS.some((opt) => opt.value === defaultTz)) {
+      return BASE_TIMEZONE_OPTIONS;
+    }
+    return [{ value: defaultTz, label: `本地时区 (${defaultTz})` }, ...BASE_TIMEZONE_OPTIONS];
+  }, [defaultTz]);
+
   const [activePresetId, setActivePresetId] = useState(initialPreset?.id ?? '');
   const [name, setName] = useState(initialPreset?.name ?? '');
   const [kind, setKind] = useState<BotTriggerKind>(initialPreset?.kind ?? 'cron');
   const [cronExpr, setCronExpr] = useState(
     initialPreset?.kind === 'cron' ? initialPreset.cronExpr : '0 9 * * *',
   );
+  const [timeZone, setTimeZone] = useState(defaultTz);
   const [eventType, setEventType] = useState<BotTriggerEventType>(
     initialPreset?.eventType ?? 'file.ingested',
   );
   const [promptTemplate, setPromptTemplate] = useState(initialPreset?.promptTemplate ?? '');
   const [requireHitl, setRequireHitl] = useState(false);
+  const [quietPassEnabled, setQuietPassEnabled] = useState(true);
   const [sopOpen, setSopOpen] = useState(false);
   const [sopGraphText, setSopGraphText] = useState('');
 
@@ -98,6 +126,8 @@ export function BotTriggerCreateForm({
       prompt_template: promptTemplate.trim(),
       enabled: true,
       require_hitl: requireHitl,
+      time_zone: timeZone,
+      quiet_pass_enabled: quietPassEnabled,
       ...(sopCheck.value ? { sop_graph_json: sopCheck.value } : {}),
     });
     if (ok) onCancel();
@@ -156,22 +186,36 @@ export function BotTriggerCreateForm({
       </div>
 
       {kind === 'cron' ? (
-        <div className="bots-field-group">
-          <span className="bots-inspector-label">Cron 表达式（分 时 日 月 周）</span>
-          <input
-            type="text"
-            className="bots-input bots-mono-input"
-            value={cronExpr}
-            onChange={(e) => setCronExpr(e.target.value)}
-            onKeyDown={handleInputKeyDown}
-            placeholder="0 9 * * *"
-            aria-label="Cron 表达式"
-            disabled={saving}
-          />
-          {!cronCheck.valid && cronCheck.reason ? (
-            <span className="bots-field-error">{cronCheck.reason}</span>
-          ) : null}
-        </div>
+        <>
+          <div className="bots-field-group">
+            <span className="bots-inspector-label">Cron 表达式（分 时 日 月 周）</span>
+            <input
+              type="text"
+              className="bots-input bots-mono-input"
+              value={cronExpr}
+              onChange={(e) => setCronExpr(e.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder="0 9 * * *"
+              aria-label="Cron 表达式"
+              disabled={saving}
+            />
+            {!cronCheck.valid && cronCheck.reason ? (
+              <span className="bots-field-error">{cronCheck.reason}</span>
+            ) : null}
+          </div>
+
+          <div className="bots-field-group">
+            <span className="bots-inspector-label">执行时区（IANA）</span>
+            <Select
+              ariaLabel="执行时区"
+              className="bots-engine-select"
+              value={timeZone}
+              onChange={setTimeZone}
+              options={timezoneOptions}
+              disabled={saving}
+            />
+          </div>
+        </>
       ) : null}
 
       {kind === 'event' ? (
@@ -207,6 +251,15 @@ export function BotTriggerCreateForm({
           checked={requireHitl}
           ariaLabel="执行前需人工审批"
           onCheckedChange={setRequireHitl}
+        />
+      </div>
+
+      <div className="bots-trigger-switch-row">
+        <span className="bots-inspector-label">无异常 (pass) 静默完成</span>
+        <BaseSwitch
+          checked={quietPassEnabled}
+          ariaLabel="无异常 (pass) 静默完成"
+          onCheckedChange={setQuietPassEnabled}
         />
       </div>
 

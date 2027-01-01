@@ -9,13 +9,15 @@ use sqlx::{Decode, Postgres, Row, Type};
 use uuid::Uuid;
 
 use crate::repo::BotsRepo;
+use crate::trigger_reliability::describe_trigger_schedule_zh;
 
 const TRIGGER_COLS: &str = "id, org_id, space_id, bot_id, thread_id, name, kind, cron_expr, \
-    event_type, prompt_template, sop_graph_json, enabled, require_hitl, last_run_at, next_run_at, \
-    last_status, created_by, created_at, updated_at";
+    event_type, prompt_template, sop_graph_json, enabled, require_hitl, time_zone, \
+    quiet_pass_enabled, progress_note, setup_wait_reason, retry_attempt, retry_not_before, \
+    last_run_at, next_run_at, last_status, created_by, created_at, updated_at";
 
 const TRIGGER_RUN_COLS: &str = "id, org_id, space_id, trigger_id, bot_id, thread_id, status, \
-    trigger_source, summary, output_message_id, error_message, started_at, finished_at";
+    trigger_source, summary, output_message_id, error_message, acted, started_at, finished_at";
 
 pub(crate) struct InsertTriggerParams {
     pub org_id: OrgId,
@@ -30,6 +32,9 @@ pub(crate) struct InsertTriggerParams {
     pub sop_graph_json: Option<Value>,
     pub enabled: bool,
     pub require_hitl: bool,
+    pub time_zone: String,
+    pub quiet_pass_enabled: bool,
+    pub progress_note: String,
     pub next_run_at: Option<DateTime<Utc>>,
     pub created_by: UserId,
 }
@@ -46,6 +51,9 @@ pub(crate) struct UpdateTriggerParams {
     pub sop_graph_json: Option<Value>,
     pub enabled: bool,
     pub require_hitl: bool,
+    pub time_zone: String,
+    pub quiet_pass_enabled: bool,
+    pub progress_note: String,
     pub next_run_at: Option<DateTime<Utc>>,
 }
 
@@ -57,6 +65,9 @@ pub(crate) struct UpdateTriggerRunStateParams<'a> {
     pub last_run_at: Option<DateTime<Utc>>,
     pub next_run_at: Option<DateTime<Utc>>,
     pub last_status: &'a str,
+    pub setup_wait_reason: Option<&'a str>,
+    pub retry_attempt: i16,
+    pub retry_not_before: Option<DateTime<Utc>>,
 }
 
 pub(crate) struct InsertTriggerRunParams {
@@ -76,6 +87,7 @@ pub(crate) struct FinishTriggerRunParams<'a> {
     pub summary: &'a str,
     pub output_message_id: Option<Uuid>,
     pub error_message: Option<&'a str>,
+    pub acted: bool,
 }
 
 impl BotsRepo {
@@ -135,8 +147,9 @@ impl BotsRepo {
         let sql = format!(
             "INSERT INTO bot_triggers \
              (org_id, space_id, bot_id, thread_id, name, kind, cron_expr, event_type, \
-              prompt_template, sop_graph_json, enabled, require_hitl, next_run_at, last_status, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'idle', $14) \
+              prompt_template, sop_graph_json, enabled, require_hitl, time_zone, \
+              quiet_pass_enabled, progress_note, next_run_at, last_status, created_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'idle', $17) \
              RETURNING {TRIGGER_COLS}"
         );
         let row = sqlx::query(&sql)
@@ -152,6 +165,9 @@ impl BotsRepo {
             .bind(&p.sop_graph_json)
             .bind(p.enabled)
             .bind(p.require_hitl)
+            .bind(&p.time_zone)
+            .bind(p.quiet_pass_enabled)
+            .bind(&p.progress_note)
             .bind(p.next_run_at)
             .bind(p.created_by.as_uuid())
             .fetch_one(self.pool())
@@ -168,8 +184,9 @@ impl BotsRepo {
             "UPDATE bot_triggers \
              SET thread_id = $1, name = $2, cron_expr = $3, event_type = $4, \
                  prompt_template = $5, sop_graph_json = $6, enabled = $7, require_hitl = $8, \
-                 next_run_at = $9, updated_at = NOW() \
-             WHERE id = $10 AND org_id = $11 AND space_id = $12 \
+                 time_zone = $9, quiet_pass_enabled = $10, progress_note = $11, \
+                 next_run_at = $12, updated_at = NOW() \
+             WHERE id = $13 AND org_id = $14 AND space_id = $15 \
              RETURNING {TRIGGER_COLS}"
         );
         let row = sqlx::query(&sql)
@@ -181,6 +198,9 @@ impl BotsRepo {
             .bind(&p.sop_graph_json)
             .bind(p.enabled)
             .bind(p.require_hitl)
+            .bind(&p.time_zone)
+            .bind(p.quiet_pass_enabled)
+            .bind(&p.progress_note)
             .bind(p.next_run_at)
             .bind(p.trigger_id)
             .bind(p.org_id.as_uuid())
@@ -228,8 +248,9 @@ impl BotsRepo {
         let sql = format!(
             "UPDATE bot_triggers \
              SET thread_id = $1, last_run_at = $2, next_run_at = $3, last_status = $4, \
+                 setup_wait_reason = $5, retry_attempt = $6, retry_not_before = $7, \
                  updated_at = NOW() \
-             WHERE id = $5 AND org_id = $6 AND space_id = $7 \
+             WHERE id = $8 AND org_id = $9 AND space_id = $10 \
              RETURNING {TRIGGER_COLS}"
         );
         let row = sqlx::query(&sql)
@@ -237,6 +258,9 @@ impl BotsRepo {
             .bind(p.last_run_at)
             .bind(p.next_run_at)
             .bind(p.last_status)
+            .bind(p.setup_wait_reason)
+            .bind(p.retry_attempt)
+            .bind(p.retry_not_before)
             .bind(p.trigger_id)
             .bind(p.org_id.as_uuid())
             .bind(p.space_id.as_uuid())
@@ -264,6 +288,7 @@ impl BotsRepo {
             "SELECT {TRIGGER_COLS} FROM bot_triggers \
              WHERE org_id = $1 AND space_id = $2 \
                AND enabled = TRUE AND kind = 'event' AND event_type = $3 \
+               AND last_status <> 'setup_wait' \
              ORDER BY created_at ASC LIMIT 100"
         );
         let rows = sqlx::query(&sql)
@@ -282,9 +307,11 @@ impl BotsRepo {
     ) -> Result<Vec<BotTriggerDto>, AppError> {
         let sql = format!(
             "SELECT {TRIGGER_COLS} FROM bot_triggers \
-             WHERE enabled = TRUE AND kind = 'cron' \
-               AND next_run_at IS NOT NULL AND next_run_at <= $1 \
-             ORDER BY next_run_at ASC LIMIT 100"
+             WHERE enabled = TRUE AND ( \
+                 (kind = 'cron' AND next_run_at IS NOT NULL AND next_run_at <= $1) \
+                 OR (retry_not_before IS NOT NULL AND retry_not_before <= $1) \
+             ) \
+             ORDER BY COALESCE(retry_not_before, next_run_at) ASC LIMIT 100"
         );
         let rows = sqlx::query(&sql)
             .bind(now)
@@ -323,8 +350,8 @@ impl BotsRepo {
     ) -> Result<BotTriggerRunDto, AppError> {
         let sql = format!(
             "INSERT INTO bot_trigger_runs \
-             (org_id, space_id, trigger_id, bot_id, thread_id, status, trigger_source, summary) \
-             VALUES ($1, $2, $3, $4, $5, 'running', $6, '') \
+             (org_id, space_id, trigger_id, bot_id, thread_id, status, trigger_source, summary, acted) \
+             VALUES ($1, $2, $3, $4, $5, 'running', $6, '', FALSE) \
              RETURNING {TRIGGER_RUN_COLS}"
         );
         let row = sqlx::query(&sql)
@@ -347,8 +374,8 @@ impl BotsRepo {
         let sql = format!(
             "UPDATE bot_trigger_runs \
              SET status = $1, summary = $2, output_message_id = $3, error_message = $4, \
-                 finished_at = NOW() \
-             WHERE id = $5 AND org_id = $6 AND space_id = $7 \
+                 acted = $5, finished_at = NOW() \
+             WHERE id = $6 AND org_id = $7 AND space_id = $8 \
              RETURNING {TRIGGER_RUN_COLS}"
         );
         let row = sqlx::query(&sql)
@@ -356,6 +383,7 @@ impl BotsRepo {
             .bind(p.summary)
             .bind(p.output_message_id)
             .bind(p.error_message)
+            .bind(p.acted)
             .bind(p.run_id)
             .bind(p.org_id.as_uuid())
             .bind(p.space_id.as_uuid())
@@ -383,6 +411,17 @@ where
 }
 
 fn row_to_trigger(row: &PgRow) -> Result<BotTriggerDto, AppError> {
+    let kind: String = col(row, "bot_triggers", "kind")?;
+    let cron_expr: Option<String> = col(row, "bot_triggers", "cron_expr")?;
+    let event_type: Option<String> = col(row, "bot_triggers", "event_type")?;
+    let time_zone: String = col(row, "bot_triggers", "time_zone")?;
+    let schedule_summary = describe_trigger_schedule_zh(
+        &kind,
+        cron_expr.as_deref(),
+        event_type.as_deref(),
+        &time_zone,
+    );
+
     Ok(BotTriggerDto {
         id: col(row, "bot_triggers", "id")?,
         org_id: OrgId::from_uuid(col(row, "bot_triggers", "org_id")?),
@@ -390,13 +429,20 @@ fn row_to_trigger(row: &PgRow) -> Result<BotTriggerDto, AppError> {
         bot_id: col(row, "bot_triggers", "bot_id")?,
         thread_id: col(row, "bot_triggers", "thread_id")?,
         name: col(row, "bot_triggers", "name")?,
-        kind: col(row, "bot_triggers", "kind")?,
-        cron_expr: col(row, "bot_triggers", "cron_expr")?,
-        event_type: col(row, "bot_triggers", "event_type")?,
+        kind,
+        cron_expr,
+        event_type,
         prompt_template: col(row, "bot_triggers", "prompt_template")?,
         sop_graph_json: col::<Option<Value>>(row, "bot_triggers", "sop_graph_json")?,
         enabled: col(row, "bot_triggers", "enabled")?,
         require_hitl: col(row, "bot_triggers", "require_hitl")?,
+        time_zone,
+        schedule_summary,
+        quiet_pass_enabled: col(row, "bot_triggers", "quiet_pass_enabled")?,
+        progress_note: col(row, "bot_triggers", "progress_note")?,
+        setup_wait_reason: col(row, "bot_triggers", "setup_wait_reason")?,
+        retry_attempt: col(row, "bot_triggers", "retry_attempt")?,
+        retry_not_before: col::<Option<DateTime<Utc>>>(row, "bot_triggers", "retry_not_before")?,
         last_run_at: col::<Option<DateTime<Utc>>>(row, "bot_triggers", "last_run_at")?,
         next_run_at: col::<Option<DateTime<Utc>>>(row, "bot_triggers", "next_run_at")?,
         last_status: col(row, "bot_triggers", "last_status")?,
@@ -419,6 +465,7 @@ fn row_to_trigger_run(row: &PgRow) -> Result<BotTriggerRunDto, AppError> {
         summary: col(row, "bot_trigger_runs", "summary")?,
         output_message_id: col(row, "bot_trigger_runs", "output_message_id")?,
         error_message: col(row, "bot_trigger_runs", "error_message")?,
+        acted: col(row, "bot_trigger_runs", "acted")?,
         started_at: col::<DateTime<Utc>>(row, "bot_trigger_runs", "started_at")?,
         finished_at: col::<Option<DateTime<Utc>>>(row, "bot_trigger_runs", "finished_at")?,
     })

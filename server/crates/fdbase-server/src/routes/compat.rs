@@ -14,8 +14,9 @@ use fdbase_core::auth::AuthService;
 use fdbase_proto::dto::auth::{OrgSummary, UserSummary};
 use fdbase_proto::dto::compat::{
     ClientCapabilitiesResponse, ComputeNodeHeartbeatRequest, ComputeNodeHeartbeatResponse,
-    PairCodeCreateResponse, PairCodeRedeemRequest, PairCodeRedeemResponse, ShellBootstrapResponse,
-    WebTicketCreateResponse, WebTicketRedeemRequest, WebTicketRedeemResponse,
+    PairCodeCreateResponse, PairCodePreviewRequest, PairCodePreviewResponse, PairCodeRedeemRequest,
+    PairCodeRedeemResponse, ShellBootstrapResponse, WebTicketCreateResponse,
+    WebTicketRedeemRequest, WebTicketRedeemResponse,
 };
 use fdbase_proto::{AppError, ErrorBody, OrgId, Principal, SessionId, SpaceId, UserId, UserStatus};
 use futures_util::{SinkExt, StreamExt};
@@ -279,6 +280,104 @@ pub async fn create_pair_code(
             ttl_seconds: SINGLE_USE_TTL_SECS as u64,
         }),
     ))
+}
+
+/// Masks an organization/instance/user label for safe unauthenticated pairing preview.
+fn mask_preview_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((local, domain)) = trimmed.split_once('@') {
+        return format!("{}@{domain}", mask_preview_segment(local));
+    }
+    mask_preview_segment(trimmed)
+}
+
+fn mask_preview_segment(segment: &str) -> String {
+    let chars: Vec<char> = segment.chars().collect();
+    match chars.len() {
+        0 => String::new(),
+        1 => "*".to_string(),
+        2 => format!("{}*", chars[0]),
+        3..=5 => format!("{}***{}", chars[0], chars[chars.len() - 1]),
+        _ => format!(
+            "{}{}***{}{}",
+            chars[0],
+            chars[1],
+            chars[chars.len() - 2],
+            chars[chars.len() - 1]
+        ),
+    }
+}
+
+fn resolve_preview_origin(headers: &HeaderMap) -> String {
+    if let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return origin.to_string();
+    }
+    if let Some(host) = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let scheme = if host.starts_with("127.0.0.1") || host.starts_with("localhost") {
+            "http"
+        } else {
+            "https"
+        };
+        return format!("{scheme}://{host}");
+    }
+    String::new()
+}
+
+/// Read-only, non-consuming preview of a single-use pairing code.
+///
+/// Repeated calls return desensitized organization/instance metadata, remaining TTL, and a
+/// 6-digit verification fingerprint without consuming the code.
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/pair-codes/preview",
+    tag = "Compatibility",
+    request_body = PairCodePreviewRequest,
+    responses(
+        (status = 200, description = "Non-consuming pairing code preview", body = PairCodePreviewResponse),
+        (status = 401, description = "Invalid, expired, or already redeemed pair code", body = ErrorBody),
+        (status = 403, description = "Account disabled", body = ErrorBody)
+    )
+)]
+pub async fn preview_pair_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PairCodePreviewRequest>,
+) -> ApiResult<Json<PairCodePreviewResponse>> {
+    let services = state.require_services()?;
+    let grant = state.compat.peek_pair_code(&req.code).await?;
+    let (user, org) = load_user_and_org(services, grant.user_id, grant.org_id).await?;
+    if user.status != UserStatus::Active {
+        return Err(AppError::Forbidden("user account is disabled".into()).into());
+    }
+    let remaining_secs = (grant.expires_at - Utc::now()).num_seconds().max(0) as u64;
+    let masked_org = mask_preview_label(&org.name);
+    let masked_user = mask_preview_label(&user.email);
+    let masked_display = mask_preview_label(&user.display_name);
+    let fingerprint = CompatRuntimeState::pair_code_verification_fingerprint(&req.code);
+
+    Ok(Json(PairCodePreviewResponse {
+        org_name: masked_org.clone(),
+        instance_name: masked_org,
+        origin: resolve_preview_origin(&headers),
+        username: masked_user,
+        display_name: masked_display,
+        expires_at: grant.expires_at,
+        ttl_seconds: remaining_secs,
+        verification_fingerprint: fingerprint,
+    }))
 }
 
 /// Consumes a single-use pairing code immediately and issues a fresh Bearer session token.

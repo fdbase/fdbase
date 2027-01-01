@@ -225,6 +225,20 @@ pub struct BotTriggerDto {
     pub sop_graph_json: Option<Value>,
     pub enabled: bool,
     pub require_hitl: bool,
+    #[serde(default)]
+    pub time_zone: String,
+    #[serde(default)]
+    pub schedule_summary: String,
+    #[serde(default)]
+    pub quiet_pass_enabled: bool,
+    #[serde(default)]
+    pub progress_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_wait_reason: Option<String>,
+    #[serde(default)]
+    pub retry_attempt: i16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_not_before: Option<DateTime<Utc>>,
     pub last_run_at: Option<DateTime<Utc>>,
     pub next_run_at: Option<DateTime<Utc>>,
     pub last_status: String,
@@ -251,6 +265,12 @@ pub struct CreateBotTriggerRequest {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub require_hitl: Option<bool>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub quiet_pass_enabled: Option<bool>,
+    #[serde(default)]
+    pub progress_note: Option<String>,
 }
 
 /// Request to partially update an existing bot trigger.
@@ -265,6 +285,12 @@ pub struct UpdateBotTriggerRequest {
     pub sop_graph_json: Option<Value>,
     pub enabled: Option<bool>,
     pub require_hitl: Option<bool>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub quiet_pass_enabled: Option<bool>,
+    #[serde(default)]
+    pub progress_note: Option<String>,
 }
 
 /// Execution history record for a bot trigger invocation.
@@ -281,6 +307,8 @@ pub struct BotTriggerRunDto {
     pub summary: String,
     pub output_message_id: Option<Uuid>,
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub acted: bool,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
 }
