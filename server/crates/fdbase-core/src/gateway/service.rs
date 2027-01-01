@@ -1,39 +1,42 @@
-//! Orchestration service for LLM provider lifecycle, secret encryption/re-sealing, RBAC,
-//! audit logging, streaming completions, model discovery, and token usage accounting.
+//! Orchestration service for LLM provider lifecycle, secret encryption & server-side
+//! re-sealing clone, RBAC, audit logging, streaming completions, and token usage accounting.
 
-use std::collections::BTreeMap;
 use std::time::Instant;
 
 use fdbase_platform::db::DbPool;
 use fdbase_platform::vault::SecretStore;
 use fdbase_proto::dto::ext::ToolDescriptor;
 use fdbase_proto::dto::gateway::{
-    CreateProviderRequest, FetchProviderModelsRequest, FetchProviderModelsResponse,
-    GatewayModelsResponse, ProviderSummary, ProviderTestRequest, ProviderTestResponse,
-    UpdateProviderRequest, UsageSummary,
+    CloneProviderRequest, CreateProviderRequest, FetchProviderModelsRequest,
+    FetchProviderModelsResponse, GatewayModelsResponse, ProviderSummary, ProviderTestResponse,
+    TestProviderRequest, UpdateProviderRequest, UsageSummary,
 };
 use fdbase_proto::{
     AppError, OrgId, Principal, ProviderId, ProviderKind, Role, SecretId, SecretScopeType, SpaceId,
 };
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::audit::AuditService;
 
-use super::catalog::{build_model_catalog_with_options, context_window_for_model};
+use super::catalog::{build_model_catalog, context_window_for_model};
 use super::client::{
     build_gateway_http_client, stream_mock_turn_with_events, stream_remote_provider_with_events,
 };
 use super::domain::{
     ChatMessage, CompletionUsage, GatewayChatMessage, ReasoningEffort, StreamDelta,
-    StreamTurnOutput, estimate_rich_prompt_tokens,
+    StreamTurnOutput, estimate_rich_prompt_tokens, is_mock_url,
+    validate_provider_url_with_local_loopback,
 };
-use super::probe::{fetch_provider_models, probe_provider};
+use super::probe::{
+    fetch_upstream_models, mock_fetch_models_response, mock_probe_response, probe_provider,
+};
+use super::protocol::{validate_custom_headers, validate_extra_body, validate_model_overrides};
 use super::repo::{
     self, InsertProviderParams, ProviderRow, UpdateProviderParams, UsageLedgerEntry,
 };
-use super::url::{is_mock_url, sanitize_extra_headers, validate_provider_url_with_local_loopback};
 
 /// LLM provider management, connectivity probing, streaming gateway, and token ledger service.
 #[derive(Debug, Clone)]
@@ -59,7 +62,7 @@ impl GatewayService {
     }
 
     /// Enables loopback `OpenaiCompatible`/`OpenaiResponses` endpoints in local desktop mode
-    /// (cloud IMDS and RFC1918 remain blocked).
+    /// (IMDS remains unconditionally blocked).
     #[must_use]
     pub const fn with_local_openai_loopback(mut self, allow: bool) -> Self {
         self.allow_local_openai_loopback = allow;
@@ -67,11 +70,13 @@ impl GatewayService {
     }
 
     fn http_for_provider(&self, kind: ProviderKind) -> &reqwest::Client {
-        let is_openai_family = matches!(
-            kind,
-            ProviderKind::OpenaiCompatible | ProviderKind::OpenaiResponses
-        );
-        if kind == ProviderKind::Ollama || (self.allow_local_openai_loopback && is_openai_family) {
+        if kind == ProviderKind::Ollama
+            || (self.allow_local_openai_loopback
+                && matches!(
+                    kind,
+                    ProviderKind::OpenaiCompatible | ProviderKind::OpenaiResponses
+                ))
+        {
             &self.private_http
         } else {
             &self.public_http
@@ -86,30 +91,17 @@ impl GatewayService {
         repo::list_providers(&self.db, principal.org_id).await
     }
 
-    /// Lists unified model catalog metadata derived from enabled providers for `principal.org_id`
-    /// (hiding models disabled via `model_configs_json`).
+    /// Lists unified model catalog metadata derived from enabled providers for `principal.org_id`.
     pub async fn list_models(
         &self,
         principal: &Principal,
     ) -> Result<GatewayModelsResponse, AppError> {
-        self.list_models_with_options(principal, false).await
-    }
-
-    /// Lists unified model catalog metadata, optionally including models disabled in settings.
-    pub async fn list_models_with_options(
-        &self,
-        principal: &Principal,
-        include_disabled: bool,
-    ) -> Result<GatewayModelsResponse, AppError> {
         let providers = repo::list_providers(&self.db, principal.org_id).await?;
-        Ok(build_model_catalog_with_options(
-            &providers,
-            include_disabled,
-        ))
+        Ok(build_model_catalog(&providers))
     }
 
-    /// Registers a new LLM provider, encrypting any API key in [`SecretStore`] or securely
-    /// re-sealing an existing same-org provider's secret into an independent `secret_id`.
+    /// Registers a new LLM provider, encrypting any supplied API key (or server-side re-sealing
+    /// from `clone_secret_from_provider_id` within the same org) in [`SecretStore`].
     pub async fn create_provider(
         &self,
         principal: &Principal,
@@ -135,26 +127,23 @@ impl GatewayService {
             req.kind,
             self.allow_local_openai_loopback,
         )?;
+        let extra_headers = validate_custom_headers(&req.extra_headers.unwrap_or_default())?;
+        let extra_body =
+            validate_extra_body(&req.extra_body.unwrap_or_else(|| Value::Object(Map::new())))?;
+        let model_overrides = validate_model_overrides(req.model_overrides.unwrap_or_default())?;
+        let sort_order = req.sort_order.unwrap_or(0);
+
         let provider_id = ProviderId::new();
         let is_default = req.is_default.unwrap_or(false);
         let enabled = req.enabled.unwrap_or(true);
-        let sort_order = req.sort_order.unwrap_or(0);
 
         let mut models = req.models.unwrap_or_default();
         if models.is_empty() {
             models.push(default_model.to_string());
         }
-        let models_json = serde_json::to_value(&models)
-            .map_err(|err| AppError::Internal(format!("failed serializing models: {err}")))?;
-
-        let safe_headers = sanitize_extra_headers(&req.extra_headers.unwrap_or_default());
-        let extra_headers_json = serde_json::to_value(&safe_headers).map_err(|err| {
-            AppError::Internal(format!("failed serializing extra_headers: {err}"))
-        })?;
-        let model_configs = req.model_configs.unwrap_or_default();
-        let model_configs_json = serde_json::to_value(&model_configs).map_err(|err| {
-            AppError::Internal(format!("failed serializing model_configs: {err}"))
-        })?;
+        let models_json = to_json_value(&models, "models")?;
+        let extra_headers_json = to_json_value(&extra_headers, "extra_headers")?;
+        let model_overrides_json = to_json_value(&model_overrides, "model_overrides")?;
 
         let secret_id = if let Some(api_key) = req
             .api_key
@@ -174,30 +163,9 @@ impl GatewayService {
                 )
                 .await?;
             Some(sid)
-        } else if let Some(source_provider_id) = req.clone_secret_from_provider_id {
-            // Strictly scoped to principal.org_id; cross-org IDs return 404 NotFound.
-            let source =
-                repo::load_provider(&self.db, principal.org_id, source_provider_id).await?;
-            if let Some(source_sid) = source.secret_id {
-                let plaintext = self
-                    .secrets
-                    .get_secret_plaintext(principal.org_id, source_sid)
-                    .await?;
-                let new_sid = self
-                    .secrets
-                    .upsert_secret(
-                        principal.org_id,
-                        SecretScopeType::Provider,
-                        Some(provider_id.as_uuid()),
-                        "api_key",
-                        &plaintext,
-                        Some(principal.user_id),
-                    )
-                    .await?;
-                Some(new_sid)
-            } else {
-                None
-            }
+        } else if let Some(source_pid) = req.clone_secret_from_provider_id {
+            self.reseal_provider_secret(principal, source_pid, provider_id)
+                .await?
         } else {
             None
         };
@@ -220,35 +188,102 @@ impl GatewayService {
                 is_default,
                 enabled,
                 extra_headers_json: &extra_headers_json,
-                model_configs_json: &model_configs_json,
+                extra_body_json: &extra_body,
+                model_overrides_json: &model_overrides_json,
                 sort_order,
             },
         )
         .await?;
 
-        self.audit
-            .record(
-                principal.org_id,
-                None,
-                Some(principal.user_id),
-                "provider.created",
-                "llm_provider",
-                Some(&summary.id.to_string()),
-                json!({
-                    "name": summary.name,
-                    "kind": summary.kind.as_str(),
-                    "has_api_key": summary.has_api_key,
-                    "cloned_secret": req.clone_secret_from_provider_id.is_some(),
-                }),
-                None,
-            )
-            .await?;
+        self.record_provider_audit(
+            principal,
+            "provider.created",
+            &summary.id.to_string(),
+            json!({
+                "name": summary.name,
+                "kind": summary.kind.as_str(),
+                "has_api_key": summary.has_api_key,
+                "cloned_secret": req.clone_secret_from_provider_id.is_some(),
+            }),
+        )
+        .await?;
 
         Ok(summary)
     }
 
-    /// Updates an existing LLM provider configuration (including `kind`, headers, and sparse model
-    /// overlays) and optionally rotates/clears its secret.
+    /// Clones an existing provider within `principal.org_id`, re-sealing any Vault secret
+    /// server-side into a fresh independent `SecretId` without exposing plaintext to clients.
+    pub async fn clone_provider(
+        &self,
+        principal: &Principal,
+        source_provider_id: ProviderId,
+        req: CloneProviderRequest,
+    ) -> Result<ProviderSummary, AppError> {
+        require_org_admin(principal)?;
+        let source = repo::load_provider(&self.db, principal.org_id, source_provider_id).await?;
+        let target_id = ProviderId::new();
+
+        let new_name = match req.name {
+            Some(ref n) => {
+                let trimmed = n.trim();
+                if trimmed.is_empty() {
+                    return Err(AppError::BadRequest(
+                        "cloned provider name must not be empty".into(),
+                    ));
+                }
+                trimmed.to_string()
+            }
+            None => format!("{} (Copy)", source.summary.name),
+        };
+        let new_enabled = req.enabled.unwrap_or(source.summary.enabled);
+
+        let new_secret_id = self
+            .reseal_provider_secret_from_row(principal, source.secret_id, target_id)
+            .await?;
+
+        let models_json = to_json_value(&source.summary.models, "models")?;
+        let extra_headers_json = to_json_value(&source.summary.extra_headers, "extra_headers")?;
+        let model_overrides_json =
+            to_json_value(&source.summary.model_overrides, "model_overrides")?;
+
+        let summary = repo::insert_provider(
+            &self.db,
+            InsertProviderParams {
+                provider_id: target_id,
+                org_id: principal.org_id,
+                name: &new_name,
+                kind: source.summary.kind,
+                base_url: &source.summary.base_url,
+                default_model: &source.summary.default_model,
+                models_json: &models_json,
+                secret_id: new_secret_id,
+                is_default: false,
+                enabled: new_enabled,
+                extra_headers_json: &extra_headers_json,
+                extra_body_json: &source.summary.extra_body,
+                model_overrides_json: &model_overrides_json,
+                sort_order: source.summary.sort_order.saturating_add(1),
+            },
+        )
+        .await?;
+
+        self.record_provider_audit(
+            principal,
+            "provider.cloned",
+            &summary.id.to_string(),
+            json!({
+                "source_provider_id": source_provider_id.to_string(),
+                "name": summary.name,
+                "has_api_key": summary.has_api_key,
+            }),
+        )
+        .await?;
+
+        Ok(summary)
+    }
+
+    /// Updates an existing LLM provider configuration (including `kind`, custom headers,
+    /// `extra_body`, sparse `model_overrides`, `enabled`, and optional secret rotation).
     pub async fn update_provider(
         &self,
         principal: &Principal,
@@ -279,17 +314,11 @@ impl GatewayService {
                 new_kind,
                 self.allow_local_openai_loopback,
             )?,
-            None => {
-                if req.kind.is_some() {
-                    validate_provider_url_with_local_loopback(
-                        &existing.summary.base_url,
-                        new_kind,
-                        self.allow_local_openai_loopback,
-                    )?
-                } else {
-                    existing.summary.base_url.clone()
-                }
-            }
+            None => validate_provider_url_with_local_loopback(
+                &existing.summary.base_url,
+                new_kind,
+                self.allow_local_openai_loopback,
+            )?,
         };
 
         let new_default_model = match req.default_model {
@@ -308,23 +337,24 @@ impl GatewayService {
         let new_models = req
             .models
             .unwrap_or_else(|| existing.summary.models.clone());
-        let models_json = serde_json::to_value(&new_models)
-            .map_err(|err| AppError::Internal(format!("failed serializing models: {err}")))?;
+        let models_json = to_json_value(&new_models, "models")?;
 
-        let new_headers = match req.extra_headers {
-            Some(h) => sanitize_extra_headers(&h),
+        let new_extra_headers = match req.extra_headers {
+            Some(raw) => validate_custom_headers(&raw)?,
             None => existing.summary.extra_headers.clone(),
         };
-        let extra_headers_json = serde_json::to_value(&new_headers).map_err(|err| {
-            AppError::Internal(format!("failed serializing extra_headers: {err}"))
-        })?;
+        let extra_headers_json = to_json_value(&new_extra_headers, "extra_headers")?;
 
-        let new_model_configs = req
-            .model_configs
-            .unwrap_or_else(|| existing.summary.model_configs.clone());
-        let model_configs_json = serde_json::to_value(&new_model_configs).map_err(|err| {
-            AppError::Internal(format!("failed serializing model_configs: {err}"))
-        })?;
+        let new_extra_body = match req.extra_body {
+            Some(raw) => validate_extra_body(&raw)?,
+            None => existing.summary.extra_body.clone(),
+        };
+
+        let new_model_overrides = match req.model_overrides {
+            Some(raw) => validate_model_overrides(raw)?,
+            None => existing.summary.model_overrides.clone(),
+        };
+        let model_overrides_json = to_json_value(&new_model_overrides, "model_overrides")?;
 
         let new_sort_order = req.sort_order.unwrap_or(existing.summary.sort_order);
         let new_is_default = req.is_default.unwrap_or(existing.summary.is_default);
@@ -377,29 +407,25 @@ impl GatewayService {
                 is_default: new_is_default,
                 enabled: new_enabled,
                 extra_headers_json: &extra_headers_json,
-                model_configs_json: &model_configs_json,
+                extra_body_json: &new_extra_body,
+                model_overrides_json: &model_overrides_json,
                 sort_order: new_sort_order,
             },
         )
         .await?;
 
-        self.audit
-            .record(
-                principal.org_id,
-                None,
-                Some(principal.user_id),
-                "provider.updated",
-                "llm_provider",
-                Some(&summary.id.to_string()),
-                json!({
-                    "name": summary.name,
-                    "kind": summary.kind.as_str(),
-                    "enabled": summary.enabled,
-                    "has_api_key": summary.has_api_key,
-                }),
-                None,
-            )
-            .await?;
+        self.record_provider_audit(
+            principal,
+            "provider.updated",
+            &summary.id.to_string(),
+            json!({
+                "name": summary.name,
+                "kind": summary.kind.as_str(),
+                "enabled": summary.enabled,
+                "has_api_key": summary.has_api_key,
+            }),
+        )
+        .await?;
 
         Ok(summary)
     }
@@ -419,72 +445,57 @@ impl GatewayService {
             let _ = self.secrets.delete_secret(principal.org_id, sid).await?;
         }
 
-        self.audit
-            .record(
-                principal.org_id,
-                None,
-                Some(principal.user_id),
-                "provider.deleted",
-                "llm_provider",
-                Some(&provider_id.to_string()),
-                json!({ "name": existing.summary.name }),
-                None,
-            )
-            .await?;
+        self.record_provider_audit(
+            principal,
+            "provider.deleted",
+            &provider_id.to_string(),
+            json!({ "name": existing.summary.name }),
+        )
+        .await?;
 
         Ok(())
     }
 
-    /// Probes an LLM provider (defaults to streaming inference probe measuring `ttft_ms`).
+    /// Probes connectivity to an LLM provider using default streaming inference mode.
     pub async fn test_provider(
         &self,
         principal: &Principal,
         provider_id: ProviderId,
     ) -> Result<ProviderTestResponse, AppError> {
-        self.test_provider_with_options(principal, provider_id, None)
+        self.test_provider_with_options(principal, provider_id, TestProviderRequest::default())
             .await
     }
 
-    /// Probes an LLM provider with optional model / probe mode overrides.
+    /// Probes connectivity to an LLM provider with explicit probe mode (`inference` or `models`)
+    /// and optional model override.
     pub async fn test_provider_with_options(
         &self,
         principal: &Principal,
         provider_id: ProviderId,
-        req: Option<ProviderTestRequest>,
+        req: TestProviderRequest,
     ) -> Result<ProviderTestResponse, AppError> {
-        require_org_admin(principal)?;
         let provider = repo::load_provider(&self.db, principal.org_id, provider_id).await?;
-        let tested_model = req
-            .as_ref()
-            .and_then(|r| r.model.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&provider.summary.default_model)
-            .to_string();
-
+        let mode = req.mode.unwrap_or_default();
         if is_mock_url(&provider.summary.base_url) {
-            return Ok(ProviderTestResponse {
-                ok: true,
-                latency_ms: 1,
-                ttft_ms: Some(1),
-                upstream_request_id: Some("mock-req-local".to_string()),
-                tested_model: Some(tested_model),
-                error_code: None,
-                http_status: Some(200),
-                resolved_url: Some(provider.summary.base_url.clone()),
-                remediation: None,
-                message: "Local mock provider is healthy".to_string(),
-            });
+            let model = req.model.unwrap_or(provider.summary.default_model);
+            return Ok(mock_probe_response(provider.summary.base_url, mode, model));
         }
 
         let api_key = self
             .resolve_api_key(principal.org_id, provider.secret_id)
             .await?;
         let http = self.http_for_provider(provider.summary.kind);
-        Ok(probe_provider(http, &provider.summary, api_key.as_deref(), req.as_ref()).await)
+        Ok(probe_provider(
+            http,
+            &provider.summary,
+            api_key.as_deref(),
+            mode,
+            req.model.as_deref(),
+        )
+        .await)
     }
 
-    /// Fetches available models from a saved LLM provider (enforcing `netsec` SSRF protection).
+    /// Fetches available upstream models for a persisted provider (SSRF-validated).
     pub async fn fetch_provider_models(
         &self,
         principal: &Principal,
@@ -492,82 +503,56 @@ impl GatewayService {
     ) -> Result<FetchProviderModelsResponse, AppError> {
         require_org_admin(principal)?;
         let provider = repo::load_provider(&self.db, principal.org_id, provider_id).await?;
-        let validated_url = validate_provider_url_with_local_loopback(
-            &provider.summary.base_url,
-            provider.summary.kind,
-            self.allow_local_openai_loopback,
-        )?;
-        if is_mock_url(&validated_url) {
-            return Ok(FetchProviderModelsResponse {
-                models: vec![],
-                resolved_url: validated_url,
-                latency_ms: 1,
-            });
+        if is_mock_url(&provider.summary.base_url) {
+            return Ok(mock_fetch_models_response(
+                provider.summary.base_url,
+                provider.summary.models,
+            ));
         }
+
         let api_key = self
             .resolve_api_key(principal.org_id, provider.secret_id)
             .await?;
         let http = self.http_for_provider(provider.summary.kind);
-        fetch_provider_models(
+        Ok(fetch_upstream_models(
             http,
             provider.summary.kind,
-            &validated_url,
+            &provider.summary.base_url,
             api_key.as_deref(),
             &provider.summary.extra_headers,
         )
-        .await
+        .await)
     }
 
-    /// Fetches available models from an unsaved draft provider configuration (enforcing `netsec`
-    /// SSRF protection and org-scoped secret cloning).
+    /// Fetches available upstream models for an unsaved draft provider (SSRF-validated).
     pub async fn fetch_draft_models(
         &self,
         principal: &Principal,
         req: FetchProviderModelsRequest,
     ) -> Result<FetchProviderModelsResponse, AppError> {
         require_org_admin(principal)?;
-        let validated_url = validate_provider_url_with_local_loopback(
+        let base_url = validate_provider_url_with_local_loopback(
             &req.base_url,
             req.kind,
             self.allow_local_openai_loopback,
         )?;
-        if is_mock_url(&validated_url) {
-            return Ok(FetchProviderModelsResponse {
-                models: vec![],
-                resolved_url: validated_url,
-                latency_ms: 1,
-            });
+        let extra_headers = validate_custom_headers(&req.extra_headers.unwrap_or_default())?;
+        if is_mock_url(&base_url) {
+            return Ok(mock_fetch_models_response(base_url, Vec::new()));
         }
-        let api_key = if let Some(key) = req
+
+        let api_key = req
             .api_key
             .as_deref()
             .map(str::trim)
-            .filter(|k| !k.is_empty())
-        {
-            Some(key.to_string())
-        } else if let Some(source_id) = req.clone_secret_from_provider_id {
-            let source = repo::load_provider(&self.db, principal.org_id, source_id).await?;
-            self.resolve_api_key(principal.org_id, source.secret_id)
-                .await?
-        } else {
-            None
-        };
-        let extra_headers =
-            sanitize_extra_headers(&req.extra_headers.unwrap_or_else(BTreeMap::new));
+            .filter(|k| !k.is_empty());
         let http = self.http_for_provider(req.kind);
-        fetch_provider_models(
-            http,
-            req.kind,
-            &validated_url,
-            api_key.as_deref(),
-            &extra_headers,
-        )
-        .await
+        Ok(fetch_upstream_models(http, req.kind, &base_url, api_key, &extra_headers).await)
     }
 
     /// Streams a chat completion over SSE or the deterministic local mock responder,
     /// respecting `cancel` immediately via `tokio::select!` and recording `llm_usage_ledger`.
-    #[allow(clippy::too_many_arguments)] // reason: public streaming API matching existing callers
+    #[allow(clippy::too_many_arguments)] // reason: stable public gateway streaming entry point
     pub async fn stream_chat(
         &self,
         principal: &Principal,
@@ -595,7 +580,8 @@ impl GatewayService {
         Ok(turn.usage)
     }
 
-    /// Streams a chat completion with optional tool schemas and rich message history.
+    /// Streams a chat completion with optional tool schemas and rich message history,
+    /// assembling incremental SSE `tool_calls` / `tool_use` fragments alongside text deltas.
     #[allow(clippy::too_many_arguments)] // reason: mirrors stream_chat with tool schemas and rich message history
     pub async fn stream_chat_with_tools(
         &self,
@@ -656,7 +642,7 @@ impl GatewayService {
             .resolve_provider_for_chat(principal.org_id, provider_id)
             .await?;
 
-        let (resolved_provider_id, model, outcome) = match resolved {
+        let (resolved_provider_id, model, override_ctx_window, outcome) = match resolved {
             None => {
                 let model = model_override
                     .map(str::trim)
@@ -665,12 +651,12 @@ impl GatewayService {
                     .to_string();
                 let res = stream_mock_turn_with_events(messages, cancel.clone(), event_tx)
                     .await
-                    .map_err(|err| super::client::StreamCallError {
-                        error_code: err.error_code().to_string(),
-                        err,
+                    .map_err(|error| super::client::StreamFailure {
+                        error_code: error.error_code().to_string(),
+                        error,
                         attempts: 1,
                     });
-                (None, model, res)
+                (None, model, None, res)
             }
             Some(provider) => {
                 let model = model_override
@@ -679,15 +665,20 @@ impl GatewayService {
                     .unwrap_or(&provider.summary.default_model)
                     .to_string();
                 let pid = Some(provider.summary.id);
+                let ov_ctx = provider
+                    .summary
+                    .model_overrides
+                    .get(&model)
+                    .and_then(|o| o.context_window);
                 if is_mock_url(&provider.summary.base_url) {
                     let res = stream_mock_turn_with_events(messages, cancel.clone(), event_tx)
                         .await
-                        .map_err(|err| super::client::StreamCallError {
-                            error_code: err.error_code().to_string(),
-                            err,
+                        .map_err(|error| super::client::StreamFailure {
+                            error_code: error.error_code().to_string(),
+                            error,
                             attempts: 1,
                         });
-                    (pid, model, res)
+                    (pid, model, ov_ctx, res)
                 } else {
                     let api_key = self
                         .resolve_api_key(principal.org_id, provider.secret_id)
@@ -704,7 +695,7 @@ impl GatewayService {
                         event_tx,
                     )
                     .await;
-                    (pid, model, res)
+                    (pid, model, ov_ctx, res)
                 }
             }
         };
@@ -745,10 +736,12 @@ impl GatewayService {
                         cancelled: raw.cancelled,
                     },
                     finish_reason: raw.finish_reason,
-                    context_window: context_window_for_model(&model),
+                    context_window: override_ctx_window
+                        .or_else(|| context_window_for_model(&model)),
+                    thought_signatures: raw.thought_signatures,
                 })
             }
-            Err(call_err) => {
+            Err(failure) => {
                 let _ = repo::record_usage(
                     &self.db,
                     UsageLedgerEntry {
@@ -761,12 +754,12 @@ impl GatewayService {
                         completion_tokens: 0,
                         latency_ms,
                         status: "failed",
-                        error_code: Some(&call_err.error_code),
-                        attempts: call_err.attempts,
+                        error_code: Some(&failure.error_code),
+                        attempts: failure.attempts,
                     },
                 )
                 .await;
-                Err(call_err.err)
+                Err(failure.error)
             }
         }
     }
@@ -778,6 +771,45 @@ impl GatewayService {
         days: i32,
     ) -> Result<UsageSummary, AppError> {
         repo::query_usage_summary(&self.db, principal.org_id, days).await
+    }
+
+    async fn reseal_provider_secret(
+        &self,
+        principal: &Principal,
+        source_provider_id: ProviderId,
+        target_provider_id: ProviderId,
+    ) -> Result<Option<SecretId>, AppError> {
+        // Strictly scoped to `principal.org_id` — cross-org IDs always fail with NotFound.
+        let source = repo::load_provider(&self.db, principal.org_id, source_provider_id).await?;
+        self.reseal_provider_secret_from_row(principal, source.secret_id, target_provider_id)
+            .await
+    }
+
+    async fn reseal_provider_secret_from_row(
+        &self,
+        principal: &Principal,
+        source_secret_id: Option<SecretId>,
+        target_provider_id: ProviderId,
+    ) -> Result<Option<SecretId>, AppError> {
+        let Some(src_sid) = source_secret_id else {
+            return Ok(None);
+        };
+        let plaintext = self
+            .secrets
+            .get_secret_plaintext(principal.org_id, src_sid)
+            .await?;
+        let new_sid = self
+            .secrets
+            .upsert_secret(
+                principal.org_id,
+                SecretScopeType::Provider,
+                Some(target_provider_id.as_uuid()),
+                "api_key",
+                &plaintext,
+                Some(principal.user_id),
+            )
+            .await?;
+        Ok(Some(new_sid))
     }
 
     async fn resolve_provider_for_chat(
@@ -795,8 +827,29 @@ impl GatewayService {
             }
             return Ok(Some(provider));
         }
-
         repo::find_default_enabled_provider(&self.db, org_id).await
+    }
+
+    async fn record_provider_audit(
+        &self,
+        principal: &Principal,
+        action: &str,
+        target_id: &str,
+        detail: Value,
+    ) -> Result<(), AppError> {
+        self.audit
+            .record(
+                principal.org_id,
+                None,
+                Some(principal.user_id),
+                action,
+                "llm_provider",
+                Some(target_id),
+                detail,
+                None,
+            )
+            .await?;
+        Ok(())
     }
 
     async fn resolve_api_key(
@@ -813,6 +866,11 @@ impl GatewayService {
         })?;
         Ok(Some(key))
     }
+}
+
+fn to_json_value<T: Serialize>(value: &T, field: &str) -> Result<Value, AppError> {
+    serde_json::to_value(value)
+        .map_err(|err| AppError::Internal(format!("failed serializing {field}: {err}")))
 }
 
 fn require_org_admin(principal: &Principal) -> Result<(), AppError> {

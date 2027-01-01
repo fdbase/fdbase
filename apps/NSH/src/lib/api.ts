@@ -28,6 +28,7 @@ import type {
   ChatMessage,
   ChatMessageAttachment,
   ChatStreamEvent,
+  CloneProviderRequest,
   ConversationItem,
   CreateBotRequest,
   CreateBotTeamTaskRequest,
@@ -37,12 +38,15 @@ import type {
   CreateProviderRequest,
   CreateSkillRequest,
   CreateWorkspaceNodeRequest,
+  FetchProviderModelsRequest,
+  FetchProviderModelsResponse,
   FitoutInstallSummary,
   GatewayModelItem,
   GatewayModelsResponse,
   ImportFitoutRequest,
   InvokeMcpToolRequest,
   KbNode,
+  McpDiscoveredTool,
   McpServerSummary,
   McpSyncResponse,
   McpToolCallResponse,
@@ -67,6 +71,7 @@ import type {
   ProviderTestResponse,
   ReasoningEffortLevel,
   RecordMarkdownProjection,
+  RegenerateMessageRequest,
   ReorderWorkspaceNodeItem,
   RunBotTriggerRequest,
   RunBotTriggerResponse,
@@ -75,6 +80,7 @@ import type {
   SkillSummary,
   SpaceItem,
   SystemEvent,
+  SystemSettingsView,
   TableAggregateRequest,
   TableAggregateResponse,
   TableField,
@@ -83,6 +89,7 @@ import type {
   TableRecord,
   TableSavedView,
   TableSchema,
+  TestProviderRequest,
   UnifiedExtensionCatalogResponse,
   UnifiedExtensionEntry,
   UpdateBotRequest,
@@ -91,6 +98,7 @@ import type {
   UpdateMemoryProviderConfigRequest,
   UpdateProviderRequest,
   UpdateSkillRequest,
+  UpdateSystemSettingsRequest,
   UpdateWorkspaceNodeRequest,
   UsageSummary,
   WorkspaceNode,
@@ -1868,55 +1876,6 @@ export const apiClient = {
     };
   },
 
-  listMcpServers: async (spaceId?: string): Promise<McpServerSummary[]> => {
-    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
-    const raw = await request<
-      McpServerSummary[] | { servers?: McpServerSummary[]; items?: McpServerSummary[] }
-    >("GET", `/api/v1/mcp/servers${q}`);
-    if (Array.isArray(raw)) return raw;
-    return raw.servers ?? raw.items ?? [];
-  },
-
-  createMcpServer: (payload: CreateMcpServerRequest): Promise<McpServerSummary> =>
-    request<McpServerSummary>("POST", "/api/v1/mcp/servers", payload),
-
-  updateMcpServer: (id: string, payload: UpdateMcpServerRequest): Promise<McpServerSummary> =>
-    request<McpServerSummary>("PATCH", `/api/v1/mcp/servers/${encodeURIComponent(id)}`, payload),
-
-  deleteMcpServer: (id: string): Promise<void> =>
-    request<void>("DELETE", `/api/v1/mcp/servers/${encodeURIComponent(id)}`),
-
-  syncMcpServer: (id: string): Promise<McpSyncResponse> =>
-    request<McpSyncResponse>("POST", `/api/v1/mcp/servers/${encodeURIComponent(id)}/sync`),
-
-  invokeMcpTool: (id: string, payload: InvokeMcpToolRequest): Promise<McpToolCallResponse> =>
-    request<McpToolCallResponse>(
-      "POST",
-      `/api/v1/mcp/servers/${encodeURIComponent(id)}/invoke`,
-      payload,
-    ),
-
-  listSkills: async (spaceId?: string): Promise<SkillSummary[]> => {
-    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
-    const raw = await request<
-      SkillSummary[] | { skills?: SkillSummary[]; items?: SkillSummary[] }
-    >("GET", `/api/v1/skills${q}`);
-    if (Array.isArray(raw)) return raw;
-    return raw.skills ?? raw.items ?? [];
-  },
-
-  createSkill: (payload: CreateSkillRequest): Promise<SkillSummary> =>
-    request<SkillSummary>("POST", "/api/v1/skills", payload),
-
-  updateSkill: (id: string, payload: UpdateSkillRequest): Promise<SkillSummary> =>
-    request<SkillSummary>("PATCH", `/api/v1/skills/${encodeURIComponent(id)}`, payload),
-
-  deleteSkill: (id: string): Promise<void> =>
-    request<void>("DELETE", `/api/v1/skills/${encodeURIComponent(id)}`),
-
-  scanSkill: (contentMd: string): Promise<SkillScanReport> =>
-    request<SkillScanReport>("POST", "/api/v1/skills/scan", { content_md: contentMd }),
-
   listFitoutInstalls: async (spaceId: string): Promise<FitoutInstallSummary[]> => {
     const raw = await request<
       FitoutInstallSummary[] | { installs?: FitoutInstallSummary[]; items?: FitoutInstallSummary[] }
@@ -1956,12 +1915,98 @@ export const apiClient = {
       body: JSON.stringify(payload),
       signal,
     });
+    if (res.status === 401) {
+      clientConfig.onUnauthorized?.();
+      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+    }
     if (!res.ok) {
-      throw new ApiError(res.status, `Stream failed (HTTP ${res.status})`);
+      let msg = `Stream failed (HTTP ${res.status})`;
+      let code: string | undefined;
+      let errData: Record<string, unknown> = {};
+      try {
+        const errJson = (await res.json()) as Record<string, unknown>;
+        errData = errJson;
+        if (typeof errJson.message === "string") msg = errJson.message;
+        else if (typeof errJson.error === "string") msg = errJson.error;
+        if (typeof errJson.code === "string") code = errJson.code;
+      } catch {
+        // keep status text
+      }
+      const retryAfterHeader = res.headers.get("retry-after");
+      if (retryAfterHeader) {
+        const parsedRetry = Number(retryAfterHeader);
+        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
+          errData = { ...errData, retry_after_secs: parsedRetry };
+        }
+      }
+      throw new ApiError(res.status, msg, code, errData);
     }
     await consumeSse(
       res,
       (eventType, data) => {
+        try {
+          const parsed = JSON.parse(data) as Record<string, unknown>;
+          onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
+        } catch {
+          // ignore malformed keepalive frame
+        }
+      },
+      signal,
+    );
+  },
+
+  /** Regenerates the latest assistant reply or edits-and-resends a user prompt over SSE. */
+  async regenerateChatMessage(
+    conversationId: string,
+    req: RegenerateMessageRequest = {},
+    onEvent?: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const origin = getApiOrigin();
+    const token = clientConfig.getToken();
+    const res = await fetch(
+      `${origin}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/regenerate`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "text/event-stream",
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(req),
+        signal,
+      },
+    );
+    if (res.status === 401) {
+      clientConfig.onUnauthorized?.();
+      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+    }
+    if (!res.ok) {
+      let msg = `Regenerate failed (HTTP ${res.status})`;
+      let code: string | undefined;
+      let errData: Record<string, unknown> = {};
+      try {
+        const errJson = (await res.json()) as Record<string, unknown>;
+        errData = errJson;
+        if (typeof errJson.message === "string") msg = errJson.message;
+        else if (typeof errJson.error === "string") msg = errJson.error;
+        if (typeof errJson.code === "string") code = errJson.code;
+      } catch {
+        // keep status text
+      }
+      const retryAfterHeader = res.headers.get("retry-after");
+      if (retryAfterHeader) {
+        const parsedRetry = Number(retryAfterHeader);
+        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
+          errData = { ...errData, retry_after_secs: parsedRetry };
+        }
+      }
+      throw new ApiError(res.status, msg, code, errData);
+    }
+    await consumeSse(
+      res,
+      (eventType, data) => {
+        if (!onEvent) return;
         try {
           const parsed = JSON.parse(data) as Record<string, unknown>;
           onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
@@ -1978,56 +2023,16 @@ export const apiClient = {
     spaceId: string,
     onEvent: (ev: SystemEvent) => void,
     onResync?: () => void,
-    opts?: {
-      onStateChange?: (state: {
-        status: "connecting" | "connected" | "reconnecting" | "offline";
-        consecutiveFailures: number;
-        lastError?: string | null;
-      }) => void;
-    },
-  ): (() => void) & { reconnectNow: () => void } {
+  ): () => void {
     let closed = false;
     let sinceRev = 0;
     let attempt = 0;
-    let manualReconnect = false;
     let controller: AbortController | null = null;
-    let sleepTimer: ReturnType<typeof setTimeout> | null = null;
-    let sleepResolve: (() => void) | null = null;
     const delays = [1000, 2000, 5000, 10000];
-
-    const wakeSleep = () => {
-      if (sleepTimer) {
-        clearTimeout(sleepTimer);
-        sleepTimer = null;
-      }
-      if (sleepResolve) {
-        const resolve = sleepResolve;
-        sleepResolve = null;
-        resolve();
-      }
-    };
-
-    const waitMs = (ms: number) =>
-      new Promise<void>((resolve) => {
-        sleepResolve = resolve;
-        sleepTimer = setTimeout(() => {
-          sleepTimer = null;
-          sleepResolve = null;
-          resolve();
-        }, ms);
-      });
 
     const loop = async () => {
       while (!closed) {
-        if (attempt === 0) {
-          opts?.onStateChange?.({
-            status: "connecting",
-            consecutiveFailures: 0,
-            lastError: null,
-          });
-        }
         controller = new AbortController();
-        let lastError: string | null = null;
         try {
           const origin = getApiOrigin();
           const token = clientConfig.getToken();
@@ -2046,11 +2051,6 @@ export const apiClient = {
           }
           if (res.ok) {
             attempt = 0;
-            opts?.onStateChange?.({
-              status: "connected",
-              consecutiveFailures: 0,
-              lastError: null,
-            });
             await consumeSse(
               res,
               (eventType, data, id) => {
@@ -2072,44 +2072,22 @@ export const apiClient = {
               },
               controller.signal,
             );
-          } else {
-            lastError = `HTTP ${res.status}`;
           }
-        } catch (err) {
-          if (!closed && !manualReconnect) {
-            lastError = err instanceof Error ? err.message : String(err);
-          }
+        } catch {
+          // retry with backoff unless closed
         }
         if (closed) break;
-        if (manualReconnect) {
-          manualReconnect = false;
-          attempt = 0;
-          continue;
-        }
+        const delay = delays[Math.min(attempt, delays.length - 1)];
         attempt += 1;
-        opts?.onStateChange?.({
-          status: attempt >= delays.length ? "offline" : "reconnecting",
-          consecutiveFailures: attempt,
-          lastError,
-        });
-        const delay = delays[Math.min(attempt - 1, delays.length - 1)];
-        await waitMs(delay);
+        await new Promise((r) => setTimeout(r, delay));
       }
     };
 
     void loop();
-    const stop = (() => {
+    return () => {
       closed = true;
-      wakeSleep();
-      controller?.abort();
-    }) as (() => void) & { reconnectNow: () => void };
-    stop.reconnectNow = () => {
-      if (closed) return;
-      manualReconnect = true;
-      wakeSleep();
       controller?.abort();
     };
-    return stop;
   },
 
   /* ── Composable Home Canvases & Table Aggregations (ADR-0004) ────── */
@@ -2281,40 +2259,215 @@ export const apiClient = {
       body,
     ),
 
-  /* ── ZCode Gateway Models Catalog & Providers ─────────────────────── */
+  /* ── ZCode Gateway Providers, Models, Usage & System Settings ─────── */
   listProviders: (signal?: AbortSignal) =>
     request<ProviderSummary[]>("GET", "/api/v1/providers", undefined, { signal }),
 
-  createProvider: (req: CreateProviderRequest, signal?: AbortSignal) =>
-    request<ProviderSummary>("POST", "/api/v1/providers", req, { signal }),
+  createProvider: (body: CreateProviderRequest, signal?: AbortSignal) =>
+    request<ProviderSummary>("POST", "/api/v1/providers", body, { signal }),
 
-  updateProvider: (id: string, req: UpdateProviderRequest, signal?: AbortSignal) =>
+  updateProvider: (providerId: string, body: UpdateProviderRequest, signal?: AbortSignal) =>
     request<ProviderSummary>(
       "PATCH",
-      `/api/v1/providers/${encodeURIComponent(id)}`,
-      req,
+      `/api/v1/providers/${encodeURIComponent(providerId)}`,
+      body,
       { signal },
     ),
 
-  deleteProvider: (id: string, signal?: AbortSignal) =>
-    request<void>("DELETE", `/api/v1/providers/${encodeURIComponent(id)}`, undefined, { signal }),
+  deleteProvider: (providerId: string, signal?: AbortSignal) =>
+    request<void>("DELETE", `/api/v1/providers/${encodeURIComponent(providerId)}`, undefined, {
+      signal,
+    }),
 
-  testProvider: (id: string, signal?: AbortSignal) =>
-    request<ProviderTestResponse>(
+  cloneProvider: (providerId: string, body?: CloneProviderRequest) =>
+    request<ProviderSummary>(
       "POST",
-      `/api/v1/providers/${encodeURIComponent(id)}/test`,
-      undefined,
+      `/api/v1/gateway/providers/${encodeURIComponent(providerId)}/clone`,
+      body ?? {},
+    ),
+
+  testProvider: (
+    providerId: string,
+    bodyOrSignal?: TestProviderRequest | AbortSignal,
+    signal?: AbortSignal,
+  ) => {
+    const isSignal =
+      bodyOrSignal !== undefined &&
+      typeof bodyOrSignal === "object" &&
+      bodyOrSignal !== null &&
+      "aborted" in bodyOrSignal;
+    const body = isSignal ? {} : (bodyOrSignal ?? {});
+    const resolvedSignal = isSignal ? (bodyOrSignal as AbortSignal) : signal;
+    return request<ProviderTestResponse>(
+      "POST",
+      `/api/v1/providers/${encodeURIComponent(providerId)}/test`,
+      body,
+      { signal: resolvedSignal },
+    );
+  },
+
+  /**
+   * Fetches upstream models either for a saved provider ID
+   * (`POST /api/v1/gateway/providers/{id}/models/fetch`) or for an unsaved draft config
+   * (`POST /api/v1/gateway/providers/fetch-models`).
+   */
+  fetchProviderModels: (
+    providerIdOrDraft: string | FetchProviderModelsRequest,
+    signal?: AbortSignal,
+  ) =>
+    typeof providerIdOrDraft === "string"
+      ? request<FetchProviderModelsResponse>(
+          "POST",
+          `/api/v1/gateway/providers/${encodeURIComponent(providerIdOrDraft)}/models/fetch`,
+          undefined,
+          { signal },
+        )
+      : request<FetchProviderModelsResponse>(
+          "POST",
+          "/api/v1/gateway/providers/fetch-models",
+          providerIdOrDraft,
+          { signal },
+        ),
+
+  fetchDraftProviderModels: (body: FetchProviderModelsRequest, signal?: AbortSignal) =>
+    request<FetchProviderModelsResponse>(
+      "POST",
+      "/api/v1/gateway/providers/fetch-models",
+      body,
       { signal },
     ),
 
-  getUsageSummary: (days = 30, signal?: AbortSignal) =>
-    request<UsageSummary>(
-      "GET",
-      `/api/v1/usage?days=${encodeURIComponent(String(days))}`,
-      undefined,
-      { signal },
+  getUsageSummary: async (days = 30, signal?: AbortSignal): Promise<UsageSummary> => {
+    const qs = days !== undefined ? `?days=${encodeURIComponent(String(days))}` : "";
+    const raw = await request<Partial<UsageSummary>>("GET", `/api/v1/usage${qs}`, undefined, {
+      signal,
+    });
+    return {
+      total_requests: Number(raw.total_requests ?? 0),
+      prompt_tokens: Number(raw.prompt_tokens ?? 0),
+      completion_tokens: Number(raw.completion_tokens ?? 0),
+      by_model: Array.isArray(raw.by_model) ? raw.by_model : [],
+      by_day: Array.isArray(raw.by_day) ? raw.by_day : [],
+      by_provider: Array.isArray(raw.by_provider) ? raw.by_provider : [],
+    };
+  },
+
+  getSystemSettings: async (signal?: AbortSignal): Promise<SystemSettingsView> => {
+    const raw = await request<SystemSettingsView>("GET", "/api/v1/settings", undefined, { signal });
+    return {
+      ...raw,
+      model_roles: raw.model_roles ?? {},
+    };
+  },
+
+  updateSystemSettings: async (body: UpdateSystemSettingsRequest): Promise<SystemSettingsView> => {
+    const raw = await request<SystemSettingsView>("PATCH", "/api/v1/settings", body);
+    return {
+      ...raw,
+      model_roles: raw.model_roles ?? {},
+    };
+  },
+
+  /* ── PG17 Outbound MCP Servers (`/api/v1/mcp/servers`) ────────────── */
+  listMcpServers: async (spaceId?: string, signal?: AbortSignal): Promise<McpServerSummary[]> => {
+    const qs = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<
+      McpServerSummary[] | { servers?: McpServerSummary[]; items?: McpServerSummary[] }
+    >("GET", `/api/v1/mcp/servers${qs}`, undefined, { signal });
+    if (Array.isArray(raw)) return raw;
+    return raw.servers ?? raw.items ?? [];
+  },
+
+  createMcpServer: (body: CreateMcpServerRequest) =>
+    request<McpServerSummary>("POST", "/api/v1/mcp/servers", body),
+
+  updateMcpServer: (serverId: string, body: UpdateMcpServerRequest) =>
+    request<McpServerSummary>(
+      "PATCH",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}`,
+      body,
     ),
 
+  deleteMcpServer: (serverId: string) =>
+    request<void>("DELETE", `/api/v1/mcp/servers/${encodeURIComponent(serverId)}`),
+
+  syncMcpServer: (serverId: string) =>
+    request<McpSyncResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+    ),
+
+  /** Tests connectivity and refreshes discovered tools via `POST /api/v1/mcp/servers/{id}/sync`. */
+  testMcpServer: (serverId: string) =>
+    request<McpSyncResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+    ),
+
+  /** Returns discovered tools for an MCP server (syncing live when `refresh: true`). */
+  listMcpServerTools: async (
+    serverId: string,
+    opts?: { refresh?: boolean; spaceId?: string; signal?: AbortSignal },
+  ): Promise<McpDiscoveredTool[]> => {
+    if (opts?.refresh) {
+      const synced = await request<McpSyncResponse>(
+        "POST",
+        `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+        undefined,
+        { signal: opts.signal },
+      );
+      return Array.isArray(synced.server?.discovered_tools) ? synced.server.discovered_tools : [];
+    }
+    const qs = opts?.spaceId ? `?space_id=${encodeURIComponent(opts.spaceId)}` : "";
+    const raw = await request<
+      McpServerSummary[] | { servers?: McpServerSummary[]; items?: McpServerSummary[] }
+    >("GET", `/api/v1/mcp/servers${qs}`, undefined, {
+      signal: opts?.signal,
+    });
+    const servers = Array.isArray(raw) ? raw : (raw.servers ?? raw.items ?? []);
+    const matched = servers.find((s) => s.id === serverId);
+    if (matched) {
+      return Array.isArray(matched.discovered_tools) ? matched.discovered_tools : [];
+    }
+    const synced = await request<McpSyncResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/sync`,
+      undefined,
+      { signal: opts?.signal },
+    );
+    return Array.isArray(synced.server?.discovered_tools) ? synced.server.discovered_tools : [];
+  },
+
+  invokeMcpTool: (serverId: string, body: InvokeMcpToolRequest) =>
+    request<McpToolCallResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(serverId)}/invoke`,
+      body,
+    ),
+
+  /* ── PG17 Space SKILL.md Management (`/api/v1/skills`) ────────────── */
+  listSkills: async (spaceId?: string, signal?: AbortSignal): Promise<SkillSummary[]> => {
+    const qs = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<
+      SkillSummary[] | { skills?: SkillSummary[]; items?: SkillSummary[] }
+    >("GET", `/api/v1/skills${qs}`, undefined, { signal });
+    if (Array.isArray(raw)) return raw;
+    return raw.skills ?? raw.items ?? [];
+  },
+
+  createSkill: (body: CreateSkillRequest) =>
+    request<SkillSummary>("POST", "/api/v1/skills", body),
+
+  updateSkill: (skillId: string, body: UpdateSkillRequest) =>
+    request<SkillSummary>("PATCH", `/api/v1/skills/${encodeURIComponent(skillId)}`, body),
+
+  deleteSkill: (skillId: string) =>
+    request<void>("DELETE", `/api/v1/skills/${encodeURIComponent(skillId)}`),
+
+  scanSkill: (contentMd: string) =>
+    request<SkillScanReport>("POST", "/api/v1/skills/scan", { content_md: contentMd }),
+
+  /* ── ZCode Gateway Models Catalog ─────────────────────────────────── */
   listGatewayModels: async (signal?: AbortSignal): Promise<GatewayModelsResponse> => {
     try {
       const raw = await request<GatewayModelsResponse | GatewayModelItem[]>(

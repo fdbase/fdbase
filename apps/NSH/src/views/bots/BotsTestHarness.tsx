@@ -1,7 +1,8 @@
 /**
  * Isolated headless test harness for `BotsView` (`nsh/test`).
- * Exercises real `/api/v1/spaces/{space_id}/bots*` & `/api/v1/approvals/*` OpenAPI contracts
- * via `nsh/test` `network` stubs, plus simulated real-time SSE bot stream events and deep-links.
+ * Exercises real `/api/v1/spaces/{space_id}/bots*`, `/api/v1/providers`, `/api/v1/mcp/servers`,
+ * & `/api/v1/approvals/*` OpenAPI contracts via `nsh/test` `network` stubs, plus simulated
+ * real-time SSE bot stream events, SSE disconnect/reconnect transitions, and deep-links.
  */
 import { mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -30,9 +31,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-delta</Text>
+          <Text class="text-xs text-ink-tertiary">emit-delta</Text>
         </Button>
         <Button
           testID="harness-emit-tool-step"
@@ -51,9 +52,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-tool</Text>
+          <Text class="text-xs text-ink-tertiary">emit-tool</Text>
         </Button>
         <Button
           testID="harness-emit-activity"
@@ -70,9 +71,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-activity</Text>
+          <Text class="text-xs text-ink-tertiary">emit-activity</Text>
         </Button>
         <Button
           testID="harness-emit-thinking-start"
@@ -93,9 +94,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-think</Text>
+          <Text class="text-xs text-ink-tertiary">emit-think</Text>
         </Button>
         <Button
           testID="harness-emit-thinking-done"
@@ -116,9 +117,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-think-done</Text>
+          <Text class="text-xs text-ink-tertiary">emit-think-done</Text>
         </Button>
         <Button
           testID="harness-emit-read-group"
@@ -148,9 +149,28 @@ function BotsTestHarness() {
               },
             });
           }}
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-read-group</Text>
+          <Text class="text-xs text-ink-tertiary">emit-read-group</Text>
+        </Button>
+        <Button
+          testID="harness-emit-sse-reconnecting"
+          onPress={() =>
+            dispatchBotStreamEvent({
+              type: "bot_activity",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                action: "sse_reconnecting",
+                summary: "SSE reconnecting",
+                attention_dot: "none",
+              },
+            })
+          }
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
+        >
+          <Text class="text-xs text-ink-tertiary">emit-sse-drop</Text>
         </Button>
         <Button
           testID="harness-emit-multi-bot"
@@ -204,9 +224,9 @@ function BotsTestHarness() {
               },
             });
           }}
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-multi-bot</Text>
+          <Text class="text-xs text-ink-tertiary">emit-multi-bot</Text>
         </Button>
         <Button
           testID="harness-emit-pending-approval"
@@ -223,9 +243,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-approval-dot</Text>
+          <Text class="text-xs text-ink-tertiary">emit-approval-dot</Text>
         </Button>
         <Button
           testID="harness-deeplink-bot-drawer"
@@ -235,9 +255,9 @@ function BotsTestHarness() {
               drawerTab: "settings",
             } as RouteParams)
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">deeplink-data</Text>
+          <Text class="text-xs text-ink-tertiary">deeplink-data</Text>
         </Button>
       </View>
       <BotsView />

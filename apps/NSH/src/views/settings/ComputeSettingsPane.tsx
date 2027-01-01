@@ -1,14 +1,20 @@
 /**
- * ComputeSettingsPane — Clean Codync grouped rows for Compute Node & SSH remote nodes.
+ * ComputeSettingsPane — Clean Codync grouped rows for Compute Node, SSH remote nodes,
+ * Trusted Network Proxy & Custom CA, and Enterprise Policy Lock surfacing (ZC-23, ZC-30, ZC-32).
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, signal, Text, View } from "nsh";
+import { FileDialog } from "nsh/desktop";
 import { type MessageKey, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { activeServer, activeServerId, pushToast } from "../../lib/store";
-import type { ComputeNodeStatus, SshNodeInfo } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneEmpty, ToneInput, ToneSwitch } from "../../ui";
-import { animateAgentLayout, G2 } from "../agent/motionPresets";
-import { st } from "./settingsI18n";
+import type {
+  ComputeNodeStatus,
+  NetworkProxyStateResponse,
+  ServerProfile,
+  SshNodeInfo,
+} from "../../lib/types";
+import { G2, ToneBadge, ToneButton, ToneEmpty, ToneIcon, ToneInput, ToneSwitch } from "../../ui";
+import { animateAgentLayout } from "../agent/motionPresets";
 
 const ALL_CAPABILITIES: { id: string; labelKey?: MessageKey; literal?: string }[] = [
   { id: "local_cli", labelKey: "settings.compute.cap.local_cli" },
@@ -16,6 +22,26 @@ const ALL_CAPABILITIES: { id: string; labelKey?: MessageKey; literal?: string }[
   { id: "audio_transcribe", labelKey: "settings.compute.cap.audio_transcribe" },
   { id: "worktree_exec", literal: "Worktree" },
 ];
+
+export interface ComputePolicyLocks {
+  computeLocked: boolean;
+  localCliLocked: boolean;
+  localLlmLocked: boolean;
+  anyLocked: boolean;
+}
+
+/** Resolves enterprise server policy locks for Compute Node, Local CLI, and Local LLM (ZC-30). */
+export function resolveComputePolicyLocks(server: ServerProfile | null): ComputePolicyLocks {
+  const computeLocked = Boolean(server && server.allowComputeNode === false);
+  const localCliLocked = Boolean(server && server.allowLocalCli === false);
+  const localLlmLocked = Boolean(server && server.allowLocalLlm === false);
+  return {
+    computeLocked,
+    localCliLocked,
+    localLlmLocked,
+    anyLocked: computeLocked || localCliLocked || localLlmLocked,
+  };
+}
 
 function extractSelectedCaps(ns: ComputeNodeStatus): string[] {
   const result = new Set<string>();
@@ -53,7 +79,7 @@ export function ComputeSettingsPane(): JSX.Element {
   const sshNodes = signal<SshNodeInfo[]>([]);
   const probingId = signal<string | null>(null);
 
-  // Add / Edit SSH Host form signals (#7538 per-field)
+  // Add / Edit SSH Host form signals
   const sshFormOpen = signal(false);
   const editingSshId = signal<string | null>(null);
   const sshLabel = signal("");
@@ -61,23 +87,56 @@ export function ComputeSettingsPane(): JSX.Element {
   const sshPort = signal("22");
   const sshUser = signal("root");
   const savingSsh = signal(false);
-  const policyBlocksCompute = () => activeServer()?.allowComputeNode === false;
+
+  // Trusted Network Proxy & Custom CA (ZC-23 / ZC-32)
+  const proxyState = signal<NetworkProxyStateResponse>({
+    config: { enabled: false },
+    configEpoch: 1,
+    effectScope: "reconnect_required",
+  });
+  const proxyEnabled = signal(false);
+  const httpProxy = signal("");
+  const httpsProxy = signal("");
+  const noProxy = signal("");
+  const customCaPath = signal("");
+  const savingProxy = signal(false);
+
+  const locks = computed(() => resolveComputePolicyLocks(activeServer()));
 
   const loadData = async () => {
-    const [ns, ssh] = await Promise.all([
+    const [ns, ssh, proxyRes] = await Promise.all([
       nativeBridge.nodeStatus(activeServerId()).catch(() => status()),
       nativeBridge.sshList().catch(() => [] as SshNodeInfo[]),
+      nativeBridge.networkProxyGet().catch(() => proxyState()),
     ]);
     status.set(ns);
     const derivedCaps = extractSelectedCaps(ns);
     if (derivedCaps.length > 0) selectedCaps.set(derivedCaps);
     if (ns.nodeSlug) nodeName.set(ns.nodeSlug);
     sshNodes.set(ssh);
+    proxyState.set(proxyRes);
+    proxyEnabled.set(Boolean(proxyRes.config.enabled));
+    httpProxy.set(proxyRes.config.httpProxy ?? "");
+    httpsProxy.set(proxyRes.config.httpsProxy ?? "");
+    noProxy.set(proxyRes.config.noProxy ?? "");
+    customCaPath.set(proxyRes.config.customCaPath ?? "");
   };
 
-  void loadData();
+  effect(() => {
+    void activeServerId();
+    void loadData();
+  });
+
+  const isCapLocked = (capId: string): boolean => {
+    const l = locks();
+    if (l.computeLocked) return true;
+    if (capId === "local_cli" && l.localCliLocked) return true;
+    if (capId === "local_llm" && l.localLlmLocked) return true;
+    return false;
+  };
 
   const toggleCap = async (capId: string) => {
+    if (isCapLocked(capId)) return;
     const prev = selectedCaps();
     const next = prev.includes(capId) ? prev.filter((c) => c !== capId) : [...prev, capId];
     selectedCaps.set(next);
@@ -105,7 +164,7 @@ export function ComputeSettingsPane(): JSX.Element {
   };
 
   const handleToggleEnabled = async (next: boolean) => {
-    if (policyBlocksCompute()) return;
+    if (locks().computeLocked) return;
     try {
       const updated = await nativeBridge.nodeSetEnabled(next, activeServerId());
       status.set(updated);
@@ -119,7 +178,7 @@ export function ComputeSettingsPane(): JSX.Element {
   };
 
   const handleBind = async () => {
-    if (policyBlocksCompute()) return;
+    if (locks().computeLocked) return;
     const cleanName = nodeName().trim();
     const cleanToken = nodeToken().trim();
     if (!cleanName) return;
@@ -197,7 +256,8 @@ export function ComputeSettingsPane(): JSX.Element {
     const host = sshHost().trim();
     if (!host) return;
     const parsedPort = Number(sshPort().trim());
-    const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 22;
+    const port =
+      Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 22;
     savingSsh.set(true);
     try {
       const saved = await nativeBridge.sshUpsert({
@@ -270,30 +330,77 @@ export function ComputeSettingsPane(): JSX.Element {
     }
   };
 
-  return (
-    <View class="gap-5">
-      <Text class="text-2xl font-semibold text-foreground">{t("settings.compute.title")}</Text>
+  const handlePickCaFile = async () => {
+    try {
+      const picked = await FileDialog.openFile();
+      if (picked) {
+        const path = Array.isArray(picked) ? picked[0] : picked;
+        if (typeof path === "string" && path) customCaPath.set(path);
+      }
+    } catch {
+      // cancelled or headless
+    }
+  };
 
-      <If when={policyBlocksCompute()}>
+  const handleSaveProxy = async () => {
+    savingProxy.set(true);
+    try {
+      const updated = await nativeBridge.networkProxySet({
+        enabled: proxyEnabled(),
+        httpProxy: httpProxy().trim() || null,
+        httpsProxy: httpsProxy().trim() || null,
+        noProxy: noProxy().trim() || null,
+        customCaPath: customCaPath().trim() || null,
+      });
+      proxyState.set(updated);
+      pushToast({
+        title: t("settings.network.savedToast"),
+        description: t("settings.network.reconnectNotice"),
+        severity: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: t("settings.network.saveFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    } finally {
+      savingProxy.set(false);
+    }
+  };
+
+  return (
+    <View testID="compute-settings-pane" class="gap-5">
+      <View class="flex-row items-center gap-2">
+        <Text class="text-2xl font-semibold text-foreground">{t("settings.compute.title")}</Text>
+        <ToneBadge label={t("settings.scope.localMachineBadge")} tone="neutral" />
+      </View>
+
+      {/* Enterprise Policy Lock Notice (ZC-30) */}
+      <If when={locks().anyLocked}>
         <View
-          style={G2}
           testID="compute-policy-lock-banner"
-          class="rounded-[12px] bg-tint-group border border-border px-4 py-3 gap-1"
+          style={G2}
+          class="rounded-lg bg-warning/12 px-4 py-3 flex-row items-center gap-2.5"
         >
-          <View class="flex-row items-center gap-2">
-            <ToneBadge label={st("scope.policyLockedTitle")} tone="warning" />
-            <Text class="text-xs font-medium text-foreground">
-              {activeServer()?.name ?? ""}
+          <ToneIcon name="lock" size={15} class="tint-attention shrink-0" />
+          <View class="flex-1 gap-0.5">
+            <Text class="text-sm font-medium text-attention">
+              {t("settings.scope.edgePolicyLocked")}
+            </Text>
+            <Text class="text-xs text-ink-secondary">
+              {`${activeServer()?.name ?? ""}: allowComputeNode=${String(!locks().computeLocked)}, allowLocalCli=${String(!locks().localCliLocked)}, allowLocalLlm=${String(!locks().localLlmLocked)}`}
             </Text>
           </View>
-          <Text class="text-xs text-ink-secondary">{st("scope.policyLockedCompute")}</Text>
         </View>
       </If>
 
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+      <View style={G2} class="rounded-xl bg-surface overflow-hidden">
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-2 flex-wrap">
-            <Text class="text-sm font-medium text-foreground">{t("settings.compute.enableLocal")}</Text>
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.compute.enableLocal")}
+            </Text>
             <ToneBadge
               label={
                 status().connected
@@ -323,7 +430,7 @@ export function ComputeSettingsPane(): JSX.Element {
             </If>
             <ToneSwitch
               checked={status().enabled}
-              disabled={policyBlocksCompute()}
+              disabled={locks().computeLocked}
               accessibilityLabel={t("settings.compute.enableLocal")}
               onChange={(checked) => void handleToggleEnabled(checked)}
             />
@@ -340,7 +447,7 @@ export function ComputeSettingsPane(): JSX.Element {
                   size="sm"
                   label={cap().labelKey ? t(cap().labelKey!) : (cap().literal ?? cap().id)}
                   selected={selectedCaps().includes(cap().id)}
-                  disabled={policyBlocksCompute()}
+                  disabled={isCapLocked(cap().id)}
                   testID={`compute-cap-${cap().id}`}
                   onPress={() => void toggleCap(cap().id)}
                 />
@@ -354,6 +461,7 @@ export function ComputeSettingsPane(): JSX.Element {
             <ToneInput
               label={t("settings.compute.nodeName")}
               value={nodeName()}
+              readonly={locks().computeLocked}
               placeholder="mac-workstation"
               testID="compute-node-name-input"
               class="flex-1"
@@ -362,7 +470,9 @@ export function ComputeSettingsPane(): JSX.Element {
             <ToneInput
               label={t("settings.compute.nodeToken")}
               value={nodeToken()}
+              readonly={locks().computeLocked}
               masked={true}
+              revealToggle={true}
               placeholder={t("settings.compute.nodeTokenPlaceholder")}
               error={nodeTokenError()}
               testID="compute-node-token-input"
@@ -380,7 +490,7 @@ export function ComputeSettingsPane(): JSX.Element {
               size="sm"
               label={t("settings.compute.bind")}
               busy={binding()}
-              disabled={policyBlocksCompute()}
+              disabled={locks().computeLocked}
               testID="compute-node-bind-btn"
               onPress={() => void handleBind()}
             />
@@ -388,6 +498,88 @@ export function ComputeSettingsPane(): JSX.Element {
         </View>
       </View>
 
+      {/* Trusted Network Proxy & Custom CA (ZC-23 / ZC-32) */}
+      <View
+        testID="compute-network-proxy-card"
+        style={G2}
+        class="rounded-xl bg-surface overflow-hidden"
+      >
+        <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
+          <View class="flex-row items-center gap-2 flex-wrap">
+            <Text class="text-sm font-semibold text-foreground">{t("settings.network.title")}</Text>
+            <ToneBadge
+              label={t("settings.runtime.configEpoch", { epoch: proxyState().configEpoch })}
+              tone="neutral"
+            />
+            <ToneBadge label={t("settings.runtime.scope.reconnect_required")} tone="warning" />
+          </View>
+          <ToneSwitch
+            checked={proxyEnabled()}
+            accessibilityLabel={t("settings.network.enableProxy")}
+            testID="compute-proxy-enabled-switch"
+            onChange={(checked) => proxyEnabled.set(checked)}
+          />
+        </View>
+
+        <View class="p-4 gap-3">
+          <View class="flex-row gap-2">
+            <ToneInput
+              label={t("settings.network.httpProxyLabel")}
+              value={httpProxy()}
+              placeholder="http://127.0.0.1:7890"
+              testID="compute-http-proxy-input"
+              class="flex-1"
+              onChange={(v) => httpProxy.set(v)}
+            />
+            <ToneInput
+              label={t("settings.network.httpsProxyLabel")}
+              value={httpsProxy()}
+              placeholder="http://127.0.0.1:7890"
+              testID="compute-https-proxy-input"
+              class="flex-1"
+              onChange={(v) => httpsProxy.set(v)}
+            />
+          </View>
+          <ToneInput
+            label={t("settings.network.noProxyLabel")}
+            value={noProxy()}
+            placeholder={t("settings.network.noProxyPlaceholder")}
+            testID="compute-no-proxy-input"
+            onChange={(v) => noProxy.set(v)}
+          />
+          <View class="flex-row items-end gap-2">
+            <ToneInput
+              label={t("settings.network.customCaLabel")}
+              value={customCaPath()}
+              placeholder={t("settings.network.customCaPlaceholder")}
+              testID="compute-custom-ca-input"
+              class="flex-1"
+              onChange={(v) => customCaPath.set(v)}
+            />
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              label={t("settings.network.chooseCaFile")}
+              onPress={() => void handlePickCaFile()}
+            />
+          </View>
+          <View class="flex-row items-center justify-between gap-2 pt-1">
+            <Text class="text-xs text-ink-tertiary flex-1">
+              {t("settings.network.reconnectNotice")}
+            </Text>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              label={t("settings.network.save")}
+              busy={savingProxy()}
+              testID="compute-proxy-save-btn"
+              onPress={() => void handleSaveProxy()}
+            />
+          </View>
+        </View>
+      </View>
+
+      {/* SSH Remote Nodes */}
       <View class="gap-2">
         <View class="flex-row items-center justify-between px-1">
           <Text class="text-xs text-ink-tertiary">{t("settings.compute.sshHosts")}</Text>
@@ -415,7 +607,7 @@ export function ComputeSettingsPane(): JSX.Element {
         </View>
 
         <If when={sshFormOpen()}>
-          <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3" testID="ssh-form">
+          <View style={G2} class="rounded-xl bg-surface p-4 gap-3" testID="ssh-form">
             <View class="flex-row gap-2">
               <ToneInput
                 label={t("settings.compute.sshLabel")}
@@ -471,11 +663,8 @@ export function ComputeSettingsPane(): JSX.Element {
           </View>
         </If>
 
-        <If
-          when={sshNodes().length > 0}
-          else={<ToneEmpty title={t("settings.compute.emptySsh")} />}
-        >
-          <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+        <If when={sshNodes().length > 0} else={<ToneEmpty title={t("settings.compute.emptySsh")} />}>
+          <View style={G2} class="rounded-xl bg-surface overflow-hidden">
             <Each of={sshNodes()} key={(n) => n.id}>
               {(node, idx) => (
                 <View

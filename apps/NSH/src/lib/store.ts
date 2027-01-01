@@ -3,8 +3,6 @@
  * - Auto-boots bundled local `fdbase local` + PG17 on launch and binds its dynamic loopback URL.
  * - Persists non-secret UI preferences (`route`, `space`, `appearance`, `sidebar`) via NSH `Storage`.
  * - Subscribes to both zero-IPC `fdbase-native` EdgeEvents and `/api/v1/events/stream` SSE.
- * - Tracks window lifecycle, non-destructive narrow-screen yielding, connectionState reconnect micro-bar,
- *   domain-isolated sidebar attention dots, active run quit guard, and generation-safe cold-start deep links.
  */
 import { batch, computed, setColorScheme, signal, Storage } from "nsh";
 import { ToastManager } from "nsh/base";
@@ -37,14 +35,12 @@ import type {
   BotThinkingDeltaEvent,
   BotToolStepEvent,
   ComputeNodeStatus,
-  ConnectionStatus,
   DesktopPrefs,
   EdgeEventEnvelope,
   LocalServerStatus,
   LocalUserProfileOverride,
   NotificationDot,
   NotificationItem,
-  PendingDeepLink,
   QuickCaptureMode,
   RouteParams,
   ServerProfile,
@@ -67,26 +63,52 @@ export interface PendingPairLink {
   fingerprint?: string | null;
 }
 
-export interface QuickCaptureDraft {
-  mode: QuickCaptureMode;
-  title: string;
-  body: string;
+export interface WindowBoundsRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
-export type DesktopNotificationHookEvent =
-  | {
-      kind: "approval";
-      requestId: string;
-      title: string;
-      body?: string;
-      conversationId?: string;
-    }
-  | {
-      kind: "run_completed" | "run_failed";
-      conversationId: string;
-      title?: string;
-      body?: string;
-    };
+export interface PendingDeepLinkEntry {
+  rawUri: string;
+  generation: number;
+  queuedAt: number;
+}
+
+export interface HighlightTarget {
+  kind: "approval" | "conversation" | "message" | "bot_thread" | "resource";
+  id: string;
+  route: WorkbenchRoute;
+  conversationId?: string;
+  approvalId?: string;
+  anchor?: string;
+  requestedAt: number;
+  seq: number;
+}
+
+export interface OsNotificationRequest {
+  kind: "approval" | "completed" | "failed";
+  title: string;
+  body?: string;
+  requestId?: string;
+  approvalId?: string;
+  conversationId?: string;
+  inAppNotificationId?: string;
+  route?: WorkbenchRoute;
+  params?: RouteParams;
+  forceWhileFocused?: boolean;
+}
+
+export interface ConversationActivityInput {
+  conversationId: string;
+  title?: string;
+  body?: string;
+  severity?: "unread" | "failed";
+  route?: WorkbenchRoute;
+  params?: RouteParams;
+  marker?: string;
+}
 
 const PREF_APPEARANCE = "fdbase.pref.appearance";
 const PREF_THEME_PRESET = "fdbase.pref.themePreset";
@@ -95,10 +117,10 @@ const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
 const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";
 const PREF_SPACE = "fdbase.pref.activeSpaceId";
 const PREF_ROUTE = "fdbase.pref.activeRoute";
+const PREF_WINDOW_BOUNDS = "fdbase.pref.windowBounds";
 
-export const PENDING_DEEP_LINK_TTL_MS = 15_000;
-const RECONNECT_BANNER_DELAY_MS = 1_500;
-const TARGET_HIGHLIGHT_MS = 2_400;
+export const NARROW_WINDOW_BREAKPOINT = 920;
+export const DEEP_LINK_QUEUE_TTL_MS = 15_000;
 
 const VALID_ROUTES = new Set<WorkbenchRoute>([
   "home",
@@ -168,12 +190,6 @@ function localizeUser(u: UserProfile): UserProfile {
 const historyStack = signal<HistoryEntry[]>([{ route: "home", params: {} }]);
 const historyIndex = signal<number>(0);
 
-/** Monotonic generation bumped on every user navigation so stale cold-start deep links cannot hijack navigation. */
-export const navigationGeneration = signal<number>(0);
-
-/** Pending cold-start resource deep link (valid for 15s and only if `navigationGeneration` did not advance). */
-export const pendingDeepLink = signal<PendingDeepLink | null>(null);
-
 export const activeEntry = computed<HistoryEntry>(
   () => historyStack()[historyIndex()] ?? { route: "home", params: {} },
 );
@@ -183,89 +199,116 @@ export const canGoBack = computed<boolean>(() => historyIndex() > 0);
 export const canGoForward = computed<boolean>(() => historyIndex() < historyStack().length - 1);
 
 export const zenMode = signal<boolean>(false);
-
-/** Persisted user preference for sidebar mode (`expanded` | `rail` | `hidden`). */
 export const sidebarMode = signal<SidebarMode>("expanded");
-
-/** Window lifecycle & responsive breakpoints (ZC-17 / ZC-31). */
-export const windowActive = signal<boolean>(true);
-export const windowMinimized = signal<boolean>(false);
-export const windowSize = signal<{ width: number; height: number }>({ width: 1360, height: 860 });
-
-/** Narrow-screen responsive yielding (<960px yields expanded sidebar to rail; <820px compacts secondary panes). */
-export const narrowScreenRailActive = computed<boolean>(() => windowSize().width < 960);
-export const narrowScreenCompactSecondary = computed<boolean>(() => windowSize().width < 820);
-
-/**
- * Effective sidebar mode rendered by the shell.
- * Non-destructively yields `expanded` -> `rail` below 960px without mutating persisted `sidebarMode`.
- */
-export const effectiveSidebarMode = computed<SidebarMode>(() => {
-  const saved = sidebarMode();
-  if (saved === "hidden") return "hidden";
-  if (narrowScreenRailActive() && saved === "expanded") return "rail";
-  return saved;
-});
-
-export const sidebarCollapsed = computed<boolean>(() => effectiveSidebarMode() === "hidden");
-
-export function setWindowBounds(width: number, height: number): void {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
-  const prev = windowSize();
-  if (prev.width === width && prev.height === height) return;
-  windowSize.set({ width, height });
-}
-
-export function setWindowFocused(focused: boolean): void {
-  windowActive.set(Boolean(focused));
-  // Focus unread invariant (ZC-17): returning focus NEVER auto-clears `needs-you` approval notifications.
-}
-
-export function setWindowMode(mode: string): void {
-  windowMinimized.set(mode === "minimized");
-  if (mode === "minimized") {
-    windowActive.set(false);
-  }
-}
-
+export const sidebarCollapsed = computed<boolean>(() => sidebarMode() === "hidden");
 export const inspectorOpen = signal<boolean>(false);
+export const inspectorFullView = signal<boolean>(false);
 export const commandPaletteOpen = signal<boolean>(false);
 export const quickCaptureOpen = signal<boolean>(false);
-export const notificationsOpen = signal<boolean>(false);
-export const quitConfirmOpen = signal<boolean>(false);
-
-/** ZC-08: QuickCapture draft preserved across accidental close; cleared only on successful submit or explicit reset. */
-export const quickCaptureDraft = signal<QuickCaptureDraft>({
+export const quickCaptureDraft = signal<{
+  mode: QuickCaptureMode;
+  title: string;
+  body: string;
+}>({
   mode: "note",
   title: "",
   body: "",
 });
+export const notificationsOpen = signal<boolean>(false);
+export const quitConfirmOpen = signal<boolean>(false);
 
+/** Clears QuickCapture text draft after successful submission (Esc preserves draft). */
 export function clearQuickCaptureDraft(): void {
-  quickCaptureDraft.set({
-    mode: quickCaptureDraft().mode,
-    title: "",
-    body: "",
-  });
+  quickCaptureDraft.update((prev) => ({ ...prev, title: "", body: "" }));
 }
 
-/** ZC-33: Transient target highlight ID when jumping from an OS notification or deep link. */
-export const highlightedTargetId = signal<string | null>(null);
-let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+/* ── Window Lifecycle, Narrow-Window Collapse & Navigation Generation ── */
 
-export function triggerTargetHighlight(id?: string | null): void {
-  if (highlightTimer) {
-    clearTimeout(highlightTimer);
-    highlightTimer = null;
+export const windowFocused = signal<boolean>(true);
+export const windowMinimized = signal<boolean>(false);
+export const windowActive = computed<boolean>(() => windowFocused() && !windowMinimized());
+export const windowMode = signal<"normal" | "maximized" | "fullScreen">("normal");
+export const windowBounds = signal<WindowBoundsRect | null>(null);
+export const persistedWindowBounds = signal<WindowBoundsRect | null>(null);
+export const windowWidth = computed<number>(() => windowBounds()?.width ?? 1360);
+export const isNarrowWindow = computed<boolean>(() => windowWidth() < NARROW_WINDOW_BREAKPOINT);
+
+/** Non-destructive override when user explicitly cycles sidebar while narrow. */
+const narrowSidebarOverride = signal<SidebarMode | null>(null);
+let wasNarrowWindow = false;
+let inspectorCollapsedByNarrow = false;
+let windowBoundsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Effective sidebar display mode:
+ * - On normal windows (`>= 920px`), mirrors persisted `sidebarMode()`.
+ * - On narrow windows (`< 920px`), automatically collapses to `"hidden"` without overwriting
+ *   the user's persisted `sidebarMode()` preference unless the user explicitly toggles it.
+ */
+export const effectiveSidebarMode = computed<SidebarMode>(() => {
+  if (!isNarrowWindow()) return sidebarMode();
+  const override = narrowSidebarOverride();
+  if (override !== null) return override;
+  return "hidden";
+});
+
+export const effectiveSidebarCollapsed = computed<boolean>(
+  () => effectiveSidebarMode() === "hidden",
+);
+
+/** Monotonic generation counter incremented on user navigation to guard cold-start deep links. */
+export const navigationGeneration = signal<number>(0);
+
+export function bumpNavigationGeneration(): number {
+  let next = 0;
+  navigationGeneration.update((n) => {
+    next = n + 1;
+    return next;
+  });
+  return next;
+}
+
+/** Queued cold-start resource deep link waiting for `bootState() === "ready"`. */
+export const pendingDeepLink = signal<PendingDeepLinkEntry | null>(null);
+
+/** Pending highlight target consumed by views when arriving from OS/in-app notification or deep link. */
+export const pendingHighlightTarget = signal<HighlightTarget | null>(null);
+let highlightSeq = 0;
+let highlightClearTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function setPendingHighlightTarget(
+  target: Omit<HighlightTarget, "requestedAt" | "seq"> | null,
+): void {
+  if (highlightClearTimer) {
+    clearTimeout(highlightClearTimer);
+    highlightClearTimer = null;
   }
-  const clean = id?.trim() || null;
-  highlightedTargetId.set(clean);
-  if (clean) {
-    highlightTimer = setTimeout(() => {
-      highlightedTargetId.set(null);
-      highlightTimer = null;
-    }, TARGET_HIGHLIGHT_MS);
+  if (!target) {
+    pendingHighlightTarget.set(null);
+    return;
   }
+  highlightSeq += 1;
+  const seq = highlightSeq;
+  pendingHighlightTarget.set({
+    ...target,
+    requestedAt: Date.now(),
+    seq,
+  });
+  highlightClearTimer = setTimeout(() => {
+    if (pendingHighlightTarget()?.seq === seq) {
+      pendingHighlightTarget.set(null);
+    }
+    highlightClearTimer = null;
+  }, 3000);
+}
+
+export function clearPendingHighlightTarget(seq?: number): void {
+  if (seq !== undefined && pendingHighlightTarget()?.seq !== seq) return;
+  if (highlightClearTimer) {
+    clearTimeout(highlightClearTimer);
+    highlightClearTimer = null;
+  }
+  pendingHighlightTarget.set(null);
 }
 
 /** Pending `fdb://pair` payload received via deep link for onboarding/settings pre-fill. */
@@ -291,21 +334,45 @@ export function requestNewItem(route: WorkbenchRoute = activeRoute()): void {
   newItemRequest.update((prev) => ({ route, seq: prev.seq + 1 }));
 }
 
+/** Prev/next conversation switch trigger (`⇧⌘[` / `⇧⌘]`) consumed by AgentWorkbenchView. */
+export const threadSwitchRequest = signal<{ direction: "prev" | "next"; seq: number }>({
+  direction: "next",
+  seq: 0,
+});
+
+export function requestThreadSwitch(direction: "prev" | "next"): void {
+  threadSwitchRequest.update((prev) => ({ direction, seq: prev.seq + 1 }));
+}
+
 export function toggleInspector(): void {
   animateLayout(200);
-  inspectorOpen.update((v) => !v);
+  inspectorOpen.update((v) => {
+    const next = !v;
+    if (!next) inspectorFullView.set(false);
+    return next;
+  });
+}
+
+export function toggleInspectorFullView(): void {
+  animateLayout(180);
+  if (!inspectorOpen()) {
+    inspectorOpen.set(true);
+    inspectorFullView.set(true);
+    return;
+  }
+  inspectorFullView.update((v) => !v);
 }
 
 export function navigate(
   route: WorkbenchRoute,
   params: RouteParams = {},
-  opts?: { internal?: boolean },
+  options?: { bumpGeneration?: boolean },
 ): void {
   const canonical = resolveCanonicalRoute(route, params);
+  if (options?.bumpGeneration !== false) {
+    bumpNavigationGeneration();
+  }
   batch(() => {
-    if (!opts?.internal) {
-      navigationGeneration.update((g) => g + 1);
-    }
     const stack = historyStack().slice(0, historyIndex() + 1);
     const current = stack[stack.length - 1];
     if (
@@ -319,28 +386,21 @@ export function navigate(
     historyStack.set(nextStack);
     historyIndex.set(nextStack.length - 1);
   });
-  if (canonical.params.highlightId) {
-    triggerTargetHighlight(canonical.params.highlightId);
-  }
   void Storage.setItem(PREF_ROUTE, canonical.route).catch(() => undefined);
   void nativeBridge.appStatePatch({ activeRoute: canonical.route }).catch(() => undefined);
 }
 
 export function goBack(): void {
   if (historyIndex() > 0) {
-    batch(() => {
-      navigationGeneration.update((g) => g + 1);
-      historyIndex.update((i) => i - 1);
-    });
+    bumpNavigationGeneration();
+    historyIndex.update((i) => i - 1);
   }
 }
 
 export function goForward(): void {
   if (historyIndex() < historyStack().length - 1) {
-    batch(() => {
-      navigationGeneration.update((g) => g + 1);
-      historyIndex.update((i) => i + 1);
-    });
+    bumpNavigationGeneration();
+    historyIndex.update((i) => i + 1);
   }
 }
 
@@ -351,6 +411,11 @@ const SIDEBAR_CYCLE: Record<SidebarMode, SidebarMode> = {
 };
 
 export function setSidebarMode(next: SidebarMode): void {
+  if (isNarrowWindow()) {
+    animateLayout(180);
+    narrowSidebarOverride.set(next);
+    return;
+  }
   if (sidebarMode() === next) return;
   animateLayout(180);
   sidebarMode.set(next);
@@ -361,11 +426,39 @@ export function setSidebarMode(next: SidebarMode): void {
 }
 
 export function cycleSidebarMode(): void {
-  setSidebarMode(SIDEBAR_CYCLE[sidebarMode()]);
+  const current = isNarrowWindow() ? effectiveSidebarMode() : sidebarMode();
+  setSidebarMode(SIDEBAR_CYCLE[current]);
 }
 
 export function toggleSidebarCollapsed(): void {
   cycleSidebarMode();
+}
+
+export function handleWindowBoundsChange(bounds: WindowBoundsRect): void {
+  if (!Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) return;
+  windowBounds.set(bounds);
+  const narrow = bounds.width < NARROW_WINDOW_BREAKPOINT;
+  if (narrow && !wasNarrowWindow) {
+    narrowSidebarOverride.set(null);
+    if (inspectorOpen()) {
+      inspectorCollapsedByNarrow = true;
+      inspectorOpen.set(false);
+    }
+  } else if (!narrow && wasNarrowWindow) {
+    narrowSidebarOverride.set(null);
+    if (inspectorCollapsedByNarrow) {
+      inspectorCollapsedByNarrow = false;
+      inspectorOpen.set(true);
+    }
+  }
+  wasNarrowWindow = narrow;
+
+  if (windowBoundsPersistTimer) clearTimeout(windowBoundsPersistTimer);
+  windowBoundsPersistTimer = setTimeout(() => {
+    windowBoundsPersistTimer = null;
+    persistedWindowBounds.set(bounds);
+    void Storage.setItem(PREF_WINDOW_BOUNDS, JSON.stringify(bounds)).catch(() => undefined);
+  }, 400);
 }
 
 /* ── Boot, Servers, Auth & Workspace Signals ──────────────────────────── */
@@ -466,6 +559,7 @@ export const activeSpace = computed<SpaceItem>(
 );
 
 export function selectSpace(spaceId: string): void {
+  bumpNavigationGeneration();
   activeSpaceId.set(spaceId);
   void Storage.setItem(PREF_SPACE, spaceId).catch(() => undefined);
   void nativeBridge.appStatePatch({ activeSpaceId: spaceId }).catch(() => undefined);
@@ -520,7 +614,7 @@ export function syncSpacePluginEnabled(spaceId: string, pluginId: string, enable
   );
 }
 
-/* ── Appearance, Recording, Active Runs & Notifications ("Three Dots") ── */
+/* ── Appearance, Recording & Notifications ("Three Dots") ─────────────── */
 
 export const appearanceMode = signal<AppearanceMode>("system");
 
@@ -564,104 +658,207 @@ export function resetTypographyPrefs(): void {
 export const activeRecording = signal<boolean>(false);
 export const recordingSeconds = signal<number>(0);
 
-/** ZC-17 / ZC-33: Active background/streaming Agent or Bot run tracking for Quit Guard & Window.progress. */
-export const activeRunCount = signal<number>(0);
-export const activeRunProgress = signal<number | null>(null);
+/* ── Active Local Runs & Quit Guard ───────────────────────────────────── */
 
-export const hasActiveWorkForQuitGuard = computed<boolean>(
+export const activeLocalRunIds = signal<string[]>([]);
+export const localRunProgress = signal<number | null>(null);
+export const activeRunCount = computed<number>(() => activeLocalRunIds().length);
+export const hasActiveWorkBeforeQuit = computed<boolean>(
   () => activeRecording() || activeRunCount() > 0,
 );
 
-export function setActiveRunCount(count: number): void {
-  activeRunCount.set(Math.max(0, Math.floor(count)));
+export function registerActiveLocalRun(runId: string): void {
+  const clean = runId.trim();
+  if (!clean) return;
+  activeLocalRunIds.update((list) => (list.includes(clean) ? list : [...list, clean]));
 }
 
-export function beginActiveRun(): () => void {
-  activeRunCount.update((n) => n + 1);
-  let ended = false;
+export function unregisterActiveLocalRun(runId: string): void {
+  const clean = runId.trim();
+  if (!clean) return;
+  activeLocalRunIds.update((list) => {
+    const next = list.filter((id) => id !== clean);
+    if (next.length === 0) localRunProgress.set(null);
+    return next;
+  });
+}
+
+export function setLocalRunProgress(progress: number | null): void {
+  localRunProgress.set(progress);
+}
+
+/* ── Notifications, Domain-Isolated Dots & Focus Unread State Machine ─── */
+
+type OsNotificationListener = (req: OsNotificationRequest) => void;
+const osNotificationListeners = new Set<OsNotificationListener>();
+
+export function subscribeOsNotificationRequest(listener: OsNotificationListener): () => void {
+  osNotificationListeners.add(listener);
   return () => {
-    if (ended) return;
-    ended = true;
-    activeRunCount.update((n) => Math.max(0, n - 1));
+    osNotificationListeners.delete(listener);
   };
+}
+
+export function emitOsNotificationRequest(req: OsNotificationRequest): void {
+  for (const fn of osNotificationListeners) {
+    fn(req);
+  }
 }
 
 export const notifications = signal<NotificationItem[]>([]);
 
-function highestDotSeverity(items: NotificationItem[]): NotificationDot {
-  if (items.some((n) => n.severity === "needs-you")) return "needs-you";
-  if (items.some((n) => n.severity === "failed")) return "failed";
-  if (items.length > 0) return "unread";
+function resolveNotificationDot(list: NotificationItem[]): NotificationDot {
+  const unread = list.filter((n) => !n.read);
+  if (unread.some((n) => n.severity === "needs-you")) return "needs-you";
+  if (unread.some((n) => n.severity === "failed")) return "failed";
+  if (unread.length > 0) return "unread";
   return "none";
 }
 
-export const notificationDot = computed<NotificationDot>(() => {
-  const unread = notifications().filter((n) => !n.read);
-  return highestDotSeverity(unread);
-});
+export const notificationDot = computed<NotificationDot>(() =>
+  resolveNotificationDot(notifications()),
+);
 
-export const pendingApprovalItems = computed<NotificationItem[]>(() =>
+/** Domain-isolated dot for `agent` nav item (approvals & agent activity ONLY; excludes meetings). */
+export const agentNotificationDot = computed<NotificationDot>(() =>
+  resolveNotificationDot(
+    notifications().filter(
+      (n) => n.category === "approvals" || n.category === "agent" || n.route === "agent",
+    ),
+  ),
+);
+
+/** Domain-isolated dot for `settings` nav item (meetings & watch folders). */
+export const settingsNotificationDot = computed<NotificationDot>(() =>
+  resolveNotificationDot(
+    notifications().filter(
+      (n) => n.category === "meetings" || n.category === "watch_folder" || n.route === "settings",
+    ),
+  ),
+);
+
+export const unreadNotificationsCount = computed<number>(
+  () => notifications().filter((n) => !n.read).length,
+);
+
+export const pendingApprovalNotifications = computed<NotificationItem[]>(() =>
   notifications().filter((n) => !n.read && n.category === "approvals"),
 );
 
-export const pendingApprovalsCount = computed<number>(() => pendingApprovalItems().length);
+export const pendingApprovalsCount = computed<number>(() => pendingApprovalNotifications().length);
 
-/** ZC-08: Domain-isolated sidebar dot for Agent (`approvals` / `agent` only). */
-export const agentAttentionDot = computed<NotificationDot>(() => {
-  const unread = notifications().filter(
-    (n) => !n.read && (n.category === "approvals" || n.category === "agent"),
+/** Active conversation currently viewed on screen, used by the focus-aware unread state machine. */
+export const activeConversationIdForUnread = signal<string | null>(null);
+/** Conversations that finished or errored while unfocused or while user was elsewhere. */
+export const unreadConversationIds = signal<string[]>([]);
+/** Latest completion marker per conversation (`conversationId -> marker`). */
+export const conversationCompletionMarkers = signal<Record<string, string>>({});
+
+export function clearConversationUnread(conversationId: string): void {
+  const clean = conversationId.trim();
+  if (!clean) return;
+  unreadConversationIds.update((list) => list.filter((id) => id !== clean));
+  // Auto-clear non-approval unread notifications for this conversation; NEVER clear `needs-you` approvals!
+  notifications.update((list) =>
+    list.map((n) => {
+      if (n.severity === "needs-you") return n;
+      if (n.params?.conversationId === clean) return { ...n, read: true };
+      return n;
+    }),
   );
-  return highestDotSeverity(unread);
-});
-
-/** ZC-08: Domain-isolated sidebar dot for Settings (`meetings` / `watch_folder` only). */
-export const settingsAttentionDot = computed<NotificationDot>(() => {
-  const unread = notifications().filter(
-    (n) => !n.read && (n.category === "meetings" || n.category === "watch_folder"),
-  );
-  return highestDotSeverity(unread);
-});
-
-const desktopNotificationListeners = new Set<(ev: DesktopNotificationHookEvent) => void>();
-
-export function subscribeDesktopNotificationEvents(
-  listener: (ev: DesktopNotificationHookEvent) => void,
-): () => void {
-  desktopNotificationListeners.add(listener);
-  return () => {
-    desktopNotificationListeners.delete(listener);
-  };
 }
 
-export function emitDesktopNotificationEvent(ev: DesktopNotificationHookEvent): void {
-  for (const fn of desktopNotificationListeners) {
-    fn(ev);
+export function setActiveConversationForUnread(conversationId: string | null): void {
+  const clean = conversationId?.trim() || null;
+  activeConversationIdForUnread.set(clean);
+  if (clean && windowActive()) {
+    clearConversationUnread(clean);
   }
 }
 
-export function pushNotification(item: Omit<NotificationItem, "id" | "read" | "createdAt">): void {
+export function recordConversationActivity(input: ConversationActivityInput): void {
+  const convId = input.conversationId.trim();
+  if (!convId) return;
+  const route = input.route ?? "agent";
+  const marker = input.marker ?? new Date().toISOString();
+  conversationCompletionMarkers.update((prev) => ({ ...prev, [convId]: marker }));
+
+  const viewingInForeground =
+    windowActive() && activeRoute() === route && activeConversationIdForUnread() === convId;
+  if (viewingInForeground) {
+    return;
+  }
+
+  unreadConversationIds.update((list) => (list.includes(convId) ? list : [...list, convId]));
+
+  const sev = input.severity ?? "unread";
+  const inAppId = pushNotification({
+    title: input.title ?? t("common.unnamedConversation"),
+    body: input.body,
+    severity: sev,
+    category: "agent",
+    route,
+    params: { ...(input.params ?? {}), conversationId: convId },
+  });
+
+  if (!windowActive()) {
+    emitOsNotificationRequest({
+      kind: sev === "failed" ? "failed" : "completed",
+      title: input.title ?? t("common.unnamedConversation"),
+      body: input.body,
+      conversationId: convId,
+      inAppNotificationId: inAppId ?? undefined,
+      route,
+      params: { ...(input.params ?? {}), conversationId: convId },
+    });
+  }
+}
+
+function syncUnreadOnWindowActivated(): void {
+  const activeConv = activeConversationIdForUnread();
+  if (activeConv && (activeRoute() === "agent" || activeRoute() === "bots")) {
+    clearConversationUnread(activeConv);
+  }
+}
+
+export function handleWindowFocusChange(focused: boolean): void {
+  const wasActive = windowActive();
+  windowFocused.set(focused);
+  if (!wasActive && windowActive()) {
+    syncUnreadOnWindowActivated();
+  }
+}
+
+export function handleWindowModeChange(
+  mode: "normal" | "maximized" | "fullScreen",
+  minimized: boolean,
+): void {
+  const wasActive = windowActive();
+  windowMode.set(mode);
+  windowMinimized.set(minimized);
+  if (!wasActive && windowActive()) {
+    syncUnreadOnWindowActivated();
+  }
+}
+
+export function pushNotification(
+  item: Omit<NotificationItem, "id" | "read" | "createdAt">,
+): string | null {
   if (item.approvalId) {
     const exists = notifications().some(
       (n) => !n.read && n.category === "approvals" && n.approvalId === item.approvalId,
     );
-    if (exists) return;
+    if (exists) return null;
   }
+  const id = `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const next: NotificationItem = {
     ...item,
-    id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id,
     read: false,
     createdAt: new Date().toISOString(),
   };
   notifications.update((list) => [next, ...list].slice(0, 60));
-  if (next.category === "approvals") {
-    emitDesktopNotificationEvent({
-      kind: "approval",
-      requestId: next.approvalId ?? next.id,
-      title: next.title,
-      body: next.body,
-      conversationId: next.params?.conversationId,
-    });
-  }
+  return id;
 }
 
 export function clearApprovalNotification(approvalId?: string | null): void {
@@ -695,7 +892,7 @@ export async function syncPendingApprovals(spaceId: string): Promise<void> {
     const pending = approvals.filter((a) => a.status === "pending");
     const pendingIds = new Set(pending.map((a) => a.id));
     notifications.update((list) => {
-      // Remove stale server approval items that are no longer pending; keep local permission prompts (no server match) intact if prefixed with local-perm:
+      // Remove stale server approval items that are no longer pending; keep local permission prompts (no server match) intact if prefixed with req-
       const kept = list.filter((n) => {
         if (n.category !== "approvals" || !n.approvalId) return true;
         if (n.approvalId.startsWith("local-perm:")) return true;
@@ -725,7 +922,7 @@ export async function syncPendingApprovals(spaceId: string): Promise<void> {
   }
 }
 
-/* ── Headless ToastManager Integration (100ms tick, paused when unfocused) ── */
+/* ── Headless ToastManager Integration (JS Map preserves onAction fns) ── */
 
 export const toastManager = new ToastManager();
 const toastActions = new Map<string, () => void>();
@@ -796,66 +993,7 @@ export function toastUndo(title: string, onUndo: () => void, description?: strin
   });
 }
 
-/* ── Edge Event Fan-Out & System SSE Stream (+ ZC-29 Connection State) ── */
-
-export const connectionState = signal<ConnectionStatus>({
-  state: "connected",
-  attempt: 0,
-  sinceMs: null,
-  lastError: null,
-});
-
-/** ZC-29: Shown when SSE has >=1 consecutive failure or stays disconnected >1.5s; auto-hides on recovery. */
-export const showReconnectBanner = signal<boolean>(false);
-let reconnectBannerTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearReconnectBannerTimer(): void {
-  if (reconnectBannerTimer) {
-    clearTimeout(reconnectBannerTimer);
-    reconnectBannerTimer = null;
-  }
-}
-
-export function updateConnectionState(next: {
-  status: "connecting" | "connected" | "reconnecting" | "offline";
-  consecutiveFailures: number;
-  lastError?: string | null;
-}): void {
-  const prev = connectionState();
-  const now = Date.now();
-  if (next.status === "connected") {
-    clearReconnectBannerTimer();
-    connectionState.set({
-      state: "connected",
-      attempt: 0,
-      sinceMs: null,
-      lastError: null,
-    });
-    showReconnectBanner.set(false);
-    return;
-  }
-
-  const mappedState = next.status === "offline" ? "offline" : "reconnecting";
-  const sinceMs = prev.sinceMs ?? now;
-  connectionState.set({
-    state: mappedState,
-    attempt: next.consecutiveFailures,
-    sinceMs,
-    lastError: next.lastError ?? null,
-  });
-
-  if (next.consecutiveFailures >= 1 || now - sinceMs >= RECONNECT_BANNER_DELAY_MS) {
-    clearReconnectBannerTimer();
-    showReconnectBanner.set(true);
-  } else if (!reconnectBannerTimer) {
-    reconnectBannerTimer = setTimeout(() => {
-      reconnectBannerTimer = null;
-      if (connectionState().state !== "connected") {
-        showReconnectBanner.set(true);
-      }
-    }, RECONNECT_BANNER_DELAY_MS);
-  }
-}
+/* ── Edge Event Fan-Out & System SSE Stream ───────────────────────────── */
 
 type EdgeListener = (ev: EdgeEventEnvelope) => void;
 const edgeSubscribers = new Map<string, Set<EdgeListener>>();
@@ -870,12 +1008,12 @@ export const latestBotEvent = signal<(BotStreamEvent & { seq: number }) | null>(
 /** Three Dots attention state keyed by bot ID or thread ID. */
 export const botAttentionDots = signal<Record<string, BotAttentionDot>>({});
 
-/** ZC-08: Domain-isolated sidebar dot for Bots (`botAttentionDots` only). */
-export const botsAttentionDot = computed<NotificationDot>(() => {
-  const values = Object.values(botAttentionDots());
-  if (values.includes("pending_approval")) return "needs-you";
-  if (values.includes("failed")) return "failed";
-  if (values.includes("unread")) return "unread";
+/** Domain-isolated dot for `bots` nav item derived from `botAttentionDots()`. */
+export const botsNotificationDot = computed<NotificationDot>(() => {
+  const dots = Object.values(botAttentionDots());
+  if (dots.some((d) => d === "pending_approval")) return "needs-you";
+  if (dots.some((d) => d === "failed")) return "failed";
+  if (dots.some((d) => d === "unread")) return "unread";
   return "none";
 });
 
@@ -1030,25 +1168,13 @@ export function dispatchBotStreamEvent(ev: BotStreamEvent): void {
   }
 }
 
-let stopSystemSse: ((() => void) & { reconnectNow?: () => void }) | null = null;
-
-export function reconnectSystemEventsNow(): void {
-  if (stopSystemSse?.reconnectNow) {
-    stopSystemSse.reconnectNow();
-    return;
-  }
-  const spaceId = activeSpaceId();
-  if (authToken() && spaceId) {
-    restartSystemEventStream(spaceId);
-  }
-}
+let stopSystemSse: (() => void) | null = null;
 
 function restartSystemEventStream(spaceId: string): void {
   if (stopSystemSse) {
     stopSystemSse();
     stopSystemSse = null;
   }
-  clearReconnectBannerTimer();
   if (!authToken() || !spaceId) return;
   stopSystemSse = apiClient.subscribeSystemEvents(
     spaceId,
@@ -1061,12 +1187,25 @@ function restartSystemEventStream(spaceId: string): void {
       if (ev.type === "approval_created") {
         const approvalId = String(ev.payload?.approval_id ?? ev.payload?.id ?? "");
         const convId = ev.payload?.conversation_id ? String(ev.payload.conversation_id) : undefined;
-        pushNotification({
+        const title = String(ev.payload?.title ?? t("common.pendingApproval"));
+        const body = String(ev.payload?.summary ?? "");
+        const inAppId = pushNotification({
           approvalId: approvalId || undefined,
-          title: String(ev.payload?.title ?? t("common.pendingApproval")),
-          body: String(ev.payload?.summary ?? ""),
+          title,
+          body,
           severity: "needs-you",
           category: "approvals",
+          route: "agent",
+          params: convId ? { conversationId: convId } : {},
+        });
+        emitOsNotificationRequest({
+          kind: "approval",
+          requestId: approvalId || undefined,
+          approvalId: approvalId || undefined,
+          conversationId: convId,
+          inAppNotificationId: inAppId ?? undefined,
+          title,
+          body,
           route: "agent",
           params: convId ? { conversationId: convId } : {},
         });
@@ -1076,24 +1215,6 @@ function restartSystemEventStream(spaceId: string): void {
           clearApprovalNotification(approvalId);
         } else {
           void syncPendingApprovals(spaceId);
-        }
-      } else if (ev.type === "conversation_updated") {
-        const convId = String(ev.payload?.conversation_id ?? ev.payload?.id ?? "");
-        const runStatus = String(ev.payload?.status ?? ev.payload?.run_status ?? "").toLowerCase();
-        if (convId && (runStatus === "completed" || runStatus === "done")) {
-          emitDesktopNotificationEvent({
-            kind: "run_completed",
-            conversationId: convId,
-            title: ev.payload?.title ? String(ev.payload.title) : undefined,
-            body: ev.payload?.summary ? String(ev.payload.summary) : undefined,
-          });
-        } else if (convId && (runStatus === "failed" || runStatus === "error")) {
-          emitDesktopNotificationEvent({
-            kind: "run_failed",
-            conversationId: convId,
-            title: ev.payload?.title ? String(ev.payload.title) : undefined,
-            body: ev.payload?.error ? String(ev.payload.error) : undefined,
-          });
         }
       }
       if (
@@ -1106,9 +1227,6 @@ function restartSystemEventStream(spaceId: string): void {
     },
     () => {
       void hydrateBootstrapData();
-    },
-    {
-      onStateChange: (st) => updateConnectionState(st),
     },
   );
 }
@@ -1137,15 +1255,72 @@ function handleCoreEdgeEvent(ev: EdgeEventEnvelope): void {
       break;
     }
     case "permission.requested": {
-      const reqId = payload.requestId ? `local-perm:${String(payload.requestId)}` : undefined;
-      pushNotification({
+      const rawReqId = payload.requestId ? String(payload.requestId) : undefined;
+      const reqId = rawReqId ? `local-perm:${rawReqId}` : undefined;
+      const convId =
+        typeof payload.conversationId === "string"
+          ? payload.conversationId
+          : typeof payload.threadId === "string"
+            ? payload.threadId
+            : undefined;
+      const title = String(payload.title ?? t("common.agentPermissionRequest"));
+      const body = String(payload.tool_name ?? payload.toolName ?? "");
+      const inAppId = pushNotification({
         approvalId: reqId,
-        title: String(payload.title ?? t("common.agentPermissionRequest")),
-        body: String(payload.tool_name ?? payload.toolName ?? ""),
+        title,
+        body,
         severity: "needs-you",
         category: "approvals",
         route: "agent",
+        params: convId ? { conversationId: convId } : {},
       });
+      emitOsNotificationRequest({
+        kind: "approval",
+        requestId: rawReqId ?? reqId,
+        approvalId: reqId,
+        conversationId: convId,
+        inAppNotificationId: inAppId ?? undefined,
+        title,
+        body,
+        route: "agent",
+        params: convId ? { conversationId: convId } : {},
+      });
+      break;
+    }
+    case "run.started": {
+      const runId = typeof payload.runId === "string" ? payload.runId : typeof payload.run_id === "string" ? payload.run_id : "";
+      if (runId) registerActiveLocalRun(runId);
+      break;
+    }
+    case "run.progress": {
+      const pct = typeof payload.progress === "number" ? payload.progress : null;
+      if (pct !== null && Number.isFinite(pct)) {
+        setLocalRunProgress(pct);
+      }
+      break;
+    }
+    case "run.completed":
+    case "run.finished":
+    case "run.failed":
+    case "run.cancelled":
+    case "run.stopped": {
+      const runId = typeof payload.runId === "string" ? payload.runId : typeof payload.run_id === "string" ? payload.run_id : "";
+      if (runId) unregisterActiveLocalRun(runId);
+      const convId =
+        typeof payload.conversationId === "string"
+          ? payload.conversationId
+          : typeof payload.threadId === "string"
+            ? payload.threadId
+            : "";
+      if (convId && (ev.event_type === "run.completed" || ev.event_type === "run.finished" || ev.event_type === "run.failed")) {
+        recordConversationActivity({
+          conversationId: convId,
+          title: typeof payload.title === "string" ? payload.title : t("common.unnamedConversation"),
+          body: typeof payload.error === "string" ? payload.error : undefined,
+          severity: ev.event_type === "run.failed" ? "failed" : "unread",
+          route: "agent",
+        });
+      }
       break;
     }
     case "oidc_auth_result": {
@@ -1337,23 +1512,109 @@ export function dispatchEdgeEvent(ev: EdgeEventEnvelope): void {
   }
 }
 
-/** Flushes a queued cold-start deep link once `bootState === "ready"` if within 15s and generation unchanged. */
+function applyResourceDeepLink(
+  verdict: ReturnType<typeof nativeBridge.validateDeepLink>,
+): void {
+  const res = verdict.parsed?.kind === "resource" ? verdict.parsed.resource : null;
+  const route = verdict.route ?? res?.routePath ?? "";
+  const anchor = res?.anchor ?? (route.includes("#") ? route.split("#")[1] : undefined);
+  const cleanRoute = route.split("#")[0];
+
+  if (res?.space) {
+    const matchedSpace = spaces().find(
+      (sp) => sp.slug === res.space || sp.id === res.space,
+    );
+    if (matchedSpace && matchedSpace.id !== activeSpaceId()) {
+      selectSpace(matchedSpace.id);
+    }
+  }
+
+  const tablesMatch = /\/tables\/([^/?#]+)/.exec(cleanRoute);
+  const convMatch = /\/conversations\/([^/?#]+)/.exec(cleanRoute);
+  const pagesMatch = /\/pages\/([^/?#]+)/.exec(cleanRoute);
+  const filesMatch = /\/files\/([^/?#]+)/.exec(cleanRoute);
+
+  if (res?.provider === "tables" || res?.kind === "table" || tablesMatch) {
+    const tableId = res?.id ?? (tablesMatch ? decodeURIComponent(tablesMatch[1]) : undefined);
+    navigate("tables", { ...(tableId ? { tableId } : {}), ...(anchor ? { anchor } : {}) });
+    if (tableId) {
+      setPendingHighlightTarget({ kind: "resource", id: tableId, route: "workspace", anchor });
+    }
+    return;
+  }
+  if (
+    res?.provider === "conversations" ||
+    res?.provider === "chat" ||
+    res?.kind === "conversation" ||
+    convMatch
+  ) {
+    const conversationId = res?.id ?? (convMatch ? decodeURIComponent(convMatch[1]) : undefined);
+    navigate("agent", {
+      ...(conversationId ? { conversationId } : {}),
+      ...(anchor ? { anchor } : {}),
+    });
+    if (conversationId) {
+      setPendingHighlightTarget({
+        kind: "conversation",
+        id: conversationId,
+        route: "agent",
+        conversationId,
+        anchor,
+      });
+    }
+    return;
+  }
+  if (res?.provider === "files" || res?.kind === "file" || filesMatch) {
+    const fileId = res?.id ?? (filesMatch ? decodeURIComponent(filesMatch[1]) : undefined);
+    navigate("files", { ...(fileId ? { fileId } : {}), ...(anchor ? { anchor } : {}) });
+    if (fileId) {
+      setPendingHighlightTarget({ kind: "resource", id: fileId, route: "workspace", anchor });
+    }
+    return;
+  }
+  if (res?.provider === "memory" || res?.kind === "memory" || cleanRoute.includes("/memory")) {
+    navigate("memory", anchor ? { anchor } : {});
+    return;
+  }
+
+  const pageId =
+    res?.id ??
+    (pagesMatch ? decodeURIComponent(pagesMatch[1]) : undefined);
+  navigate("pages", { ...(pageId ? { pageId } : {}), ...(anchor ? { anchor } : {}) });
+  if (pageId) {
+    setPendingHighlightTarget({ kind: "resource", id: pageId, route: "workspace", anchor });
+  }
+}
+
+/**
+ * Flushes a cold-start queued resource deep link once `bootState() === "ready"`.
+ * Drops stale entries if TTL (`15s`) elapsed or if the user manually navigated (`navigationGeneration` changed).
+ */
 export function flushPendingDeepLink(nowMs: number = Date.now()): boolean {
-  const pending = pendingDeepLink();
-  if (!pending) return false;
-  pendingDeepLink.set(null);
+  const entry = pendingDeepLink();
+  if (!entry) return false;
   if (bootState() !== "ready") return false;
-  if (nowMs - pending.enqueuedAt > PENDING_DEEP_LINK_TTL_MS) return false;
-  if (pending.generation !== navigationGeneration()) return false;
-  openDeepLink(pending.rawUri, { fromPending: true });
-  return true;
+  pendingDeepLink.set(null);
+
+  if (nowMs - entry.queuedAt > DEEP_LINK_QUEUE_TTL_MS) {
+    return false;
+  }
+  if (entry.generation !== navigationGeneration()) {
+    return false;
+  }
+
+  try {
+    const verdict = nativeBridge.validateDeepLink(entry.rawUri);
+    if (!verdict.valid) return false;
+    applyResourceDeepLink(verdict);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Handles validated `fdb://` deep links (called by `main.tsx` and clickable `fdb://` links). */
-export function openDeepLink(
-  rawUri: string,
-  opts?: { fromPending?: boolean; nowMs?: number },
-): void {
+export function openDeepLink(rawUri: string): void {
   let verdict;
   try {
     verdict = nativeBridge.validateDeepLink(rawUri);
@@ -1433,76 +1694,17 @@ export function openDeepLink(
     return;
   }
 
-  // ZC-27: Queue resource deep links during cold-start until bootState === "ready".
-  if (bootState() !== "ready" && !opts?.fromPending) {
+  // Cold-start safety: queue resource deep links until workspace is ready and validate generation token
+  if (bootState() !== "ready") {
     pendingDeepLink.set({
       rawUri,
-      enqueuedAt: opts?.nowMs ?? Date.now(),
       generation: navigationGeneration(),
+      queuedAt: Date.now(),
     });
     return;
   }
 
-  const res = verdict.parsed?.kind === "resource" ? verdict.parsed.resource : null;
-  const route = verdict.route ?? res?.routePath ?? "";
-  const anchor = res?.anchor ?? (route.includes("#") ? route.split("#")[1] : undefined);
-  const cleanRoute = route.split("#")[0];
-
-  if (res?.space) {
-    const matchedSpace = spaces().find(
-      (sp) => sp.slug === res.space || sp.id === res.space,
-    );
-    if (matchedSpace && matchedSpace.id !== activeSpaceId()) {
-      selectSpace(matchedSpace.id);
-    }
-  }
-
-  const tablesMatch = /\/tables\/([^/?#]+)/.exec(cleanRoute);
-  const convMatch = /\/conversations\/([^/?#]+)/.exec(cleanRoute);
-  const pagesMatch = /\/pages\/([^/?#]+)/.exec(cleanRoute);
-  const filesMatch = /\/files\/([^/?#]+)/.exec(cleanRoute);
-
-  if (res?.provider === "tables" || res?.kind === "table" || tablesMatch) {
-    const tableId = res?.id ?? (tablesMatch ? decodeURIComponent(tablesMatch[1]) : undefined);
-    navigate("tables", {
-      ...(tableId ? { tableId, highlightId: tableId } : {}),
-      ...(anchor ? { anchor } : {}),
-    });
-    return;
-  }
-  if (
-    res?.provider === "conversations" ||
-    res?.provider === "chat" ||
-    res?.kind === "conversation" ||
-    convMatch
-  ) {
-    const conversationId = res?.id ?? (convMatch ? decodeURIComponent(convMatch[1]) : undefined);
-    navigate("agent", {
-      ...(conversationId ? { conversationId, highlightId: conversationId } : {}),
-      ...(anchor ? { anchor } : {}),
-    });
-    return;
-  }
-  if (res?.provider === "files" || res?.kind === "file" || filesMatch) {
-    const fileId = res?.id ?? (filesMatch ? decodeURIComponent(filesMatch[1]) : undefined);
-    navigate("files", {
-      ...(fileId ? { fileId, highlightId: fileId } : {}),
-      ...(anchor ? { anchor } : {}),
-    });
-    return;
-  }
-  if (res?.provider === "memory" || res?.kind === "memory" || cleanRoute.includes("/memory")) {
-    navigate("memory", anchor ? { anchor } : {});
-    return;
-  }
-
-  const pageId =
-    res?.id ??
-    (pagesMatch ? decodeURIComponent(pagesMatch[1]) : undefined);
-  navigate("pages", {
-    ...(pageId ? { pageId, highlightId: pageId } : {}),
-    ...(anchor ? { anchor } : {}),
-  });
+  applyResourceDeepLink(verdict);
 }
 
 function updateLocalServerOrigin(url: string): void {
@@ -1538,6 +1740,8 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       savedSidebar,
       savedRoute,
       savedLocale,
+      savedBoundsRaw,
+      savedSpace,
     ] = await Promise.all([
       nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
       Storage.getItem(PREF_APPEARANCE).catch(() => null),
@@ -1547,6 +1751,8 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       Storage.getItem(PREF_SIDEBAR).catch(() => null),
       Storage.getItem(PREF_ROUTE).catch(() => null),
       Storage.getItem(PREF_LOCALE).catch(() => null),
+      Storage.getItem(PREF_WINDOW_BOUNDS).catch(() => null),
+      Storage.getItem(PREF_SPACE).catch(() => null),
       loadUserProfileOverrides().catch(() => undefined),
     ]);
     const mode = prefs.appearanceMode ?? savedAppearance;
@@ -1590,6 +1796,30 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     } else if (prefs.sidebarCollapsed === true || savedSidebar === "1") {
       sidebarMode.set("hidden");
     }
+    const restoredSpace = savedSpace ?? prefs.activeSpaceId ?? null;
+    if (restoredSpace) {
+      activeSpaceId.set(restoredSpace);
+    }
+    if (savedBoundsRaw) {
+      try {
+        const parsed = JSON.parse(savedBoundsRaw) as Partial<WindowBoundsRect>;
+        if (
+          typeof parsed.width === "number" &&
+          typeof parsed.height === "number" &&
+          parsed.width >= 760 &&
+          parsed.height >= 520
+        ) {
+          persistedWindowBounds.set({
+            x: typeof parsed.x === "number" ? parsed.x : 0,
+            y: typeof parsed.y === "number" ? parsed.y : 0,
+            width: parsed.width,
+            height: parsed.height,
+          });
+        }
+      } catch {
+        // ignore invalid saved bounds
+      }
+    }
     const route = prefs.activeRoute ?? savedRoute;
     if (route && VALID_ROUTES.has(route as WorkbenchRoute)) {
       const canonical = resolveCanonicalRoute(route as WorkbenchRoute, {});
@@ -1613,9 +1843,10 @@ export async function hydrateBootstrapData(): Promise<void> {
       currentUser.set(boot.user);
       if (boot.spaces.length > 0) {
         spaces.set(boot.spaces);
+        const preferredCandidate = savedSpaceId ?? activeSpaceId();
         const preferred =
-          savedSpaceId && boot.spaces.some((sp) => sp.id === savedSpaceId)
-            ? savedSpaceId
+          preferredCandidate && boot.spaces.some((sp) => sp.id === preferredCandidate)
+            ? preferredCandidate
             : boot.default_space_id ?? boot.spaces[0].id;
         activeSpaceId.set(preferred);
       }
@@ -1624,8 +1855,8 @@ export async function hydrateBootstrapData(): Promise<void> {
     });
     restartSystemEventStream(activeSpaceId());
     void syncPendingApprovals(activeSpaceId());
-    flushPendingDeepLink();
     triggerDataRefresh();
+    flushPendingDeepLink();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     bootError.set(msg);
@@ -1694,14 +1925,17 @@ export function initAppSession(): () => void {
       stopSystemSse();
       stopSystemSse = null;
     }
-    clearReconnectBannerTimer();
-    if (highlightTimer) {
-      clearTimeout(highlightTimer);
-      highlightTimer = null;
-    }
     if (toastTickTimer) {
       clearInterval(toastTickTimer);
       toastTickTimer = null;
+    }
+    if (windowBoundsPersistTimer) {
+      clearTimeout(windowBoundsPersistTimer);
+      windowBoundsPersistTimer = null;
+    }
+    if (highlightClearTimer) {
+      clearTimeout(highlightClearTimer);
+      highlightClearTimer = null;
     }
   };
 }
@@ -1896,7 +2130,6 @@ export async function prepareAppShutdown(): Promise<void> {
     stopSystemSse();
     stopSystemSse = null;
   }
-  clearReconnectBannerTimer();
   await Promise.race([
     (async () => {
       await nativeBridge.localServerStop().catch(() => undefined);

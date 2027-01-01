@@ -11,12 +11,24 @@
  *   duplicate (`⌘D`), rename (`⌘⇧R`), move (`⌘⇧P`), sibling reorder, trash + Undo, and footer meta
  * - Optimistic `handleUpdateNodeMeta` + `selectedNodeBreadcrumbs` bridge reserved for right-side canvases
  */
-import { cleanup, Clipboard, computed, effect, type JSX, keymap, signal, Storage, Text, View } from "nsh";
+import {
+  cleanup,
+  Clipboard,
+  computed,
+  effect,
+  type JSX,
+  keymap,
+  signal,
+  Storage,
+  Text,
+  View,
+} from "nsh";
 import {
   Button,
   Popover,
   ResizablePanel,
   ResizablePanelGroup,
+  type ResizeHandleContext,
   Tree,
   type TreeEntry,
   type TreeItem,
@@ -47,6 +59,7 @@ import {
   animateLayout,
   G2,
   MOTION,
+  resolveMotionStyle,
   ToneButton,
   ToneDialog,
   ToneEmpty,
@@ -100,6 +113,55 @@ import {
   type WorkspaceNavHistoryState,
 } from "./workspace/workspaceData";
 
+/** ZC-17 native ResizablePanelGroup layout constraints & explicit/drag transition constants. */
+export const WORKSPACE_SIDEBAR_DEFAULT_WIDTH = 272;
+export const WORKSPACE_SIDEBAR_MIN_WIDTH = 200;
+export const WORKSPACE_SIDEBAR_DRAG_MIN_WIDTH = 120;
+export const WORKSPACE_SIDEBAR_SNAP_COLLAPSE_THRESHOLD = 148;
+export const WORKSPACE_SIDEBAR_MAX_WIDTH = 440;
+export const WORKSPACE_MAIN_MIN_WIDTH = 360;
+export const WORKSPACE_SIDEBAR_EXPLICIT_TRANSITION_MS = 180;
+
+export interface WorkspacePaneLayoutState {
+  sidebarWidth: number;
+  lastExpandedWidth: number;
+  sidebarCollapsed: boolean;
+  lastSelectedNodeId?: string | null;
+}
+
+/** Per-space persistence key for Workspace split-pane width, collapse state & active node (ZC-17). */
+export function workspaceLayoutStorageKey(spaceId: string): string {
+  return `fdbase.workspace.layout.v1:space:${(spaceId || "default").trim() || "default"}`;
+}
+
+/** Clamps an expanded workspace sidebar width into its valid ergonomic range `[200, 440]`. */
+export function clampWorkspaceSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) return WORKSPACE_SIDEBAR_DEFAULT_WIDTH;
+  return Math.round(
+    Math.min(WORKSPACE_SIDEBAR_MAX_WIDTH, Math.max(WORKSPACE_SIDEBAR_MIN_WIDTH, width)),
+  );
+}
+
+/**
+ * Pure magnetic snap-collapse resolver for native `<ResizablePanel onResize>` (ZC-17).
+ * Dragging narrower than `WORKSPACE_SIDEBAR_SNAP_COLLAPSE_THRESHOLD` (148px) collapses
+ * the sidebar while preserving `lastExpandedWidth` so explicit re-open restores it cleanly.
+ */
+export function resolveWorkspaceSidebarResize(
+  reportedSize: number,
+  currentLastExpanded: number,
+): { collapsed: boolean; width: number; lastExpandedWidth: number } {
+  const safeLast = clampWorkspaceSidebarWidth(currentLastExpanded);
+  if (!Number.isFinite(reportedSize)) {
+    return { collapsed: false, width: safeLast, lastExpandedWidth: safeLast };
+  }
+  if (reportedSize < WORKSPACE_SIDEBAR_SNAP_COLLAPSE_THRESHOLD) {
+    return { collapsed: true, width: safeLast, lastExpandedWidth: safeLast };
+  }
+  const nextExpanded = clampWorkspaceSidebarWidth(reportedSize);
+  return { collapsed: false, width: nextExpanded, lastExpandedWidth: nextExpanded };
+}
+
 /**
  * Reserved metadata sync contract for right-side Notion chrome (`PageEditorCanvas` / `TableCanvas`).
  * Ready for `verifier-notion` integration once Page/Table canvas components expose these props.
@@ -125,46 +187,6 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 export function WorkspaceView(): JSX.Element {
-  // ZC-17: Resizable magnetic sidebar split state (drag 0ms vs explicit toggle 180ms)
-  const WORKSPACE_SIDEBAR_DEFAULT_WIDTH = 272;
-  const WORKSPACE_SIDEBAR_MIN_WIDTH = 200;
-  const WORKSPACE_SIDEBAR_MAX_WIDTH = 420;
-  const WORKSPACE_SIDEBAR_MAGNETIC_THRESHOLD = 148;
-  const sidebarWidth = signal<number>(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
-  const lastExpandedSidebarWidth = signal<number>(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
-  const sidebarCollapsedLocal = signal<boolean>(false);
-
-  const toggleWorkspaceSidebar = () => {
-    animateLayout(180);
-    if (sidebarCollapsedLocal()) {
-      sidebarCollapsedLocal.set(false);
-      sidebarWidth.set(lastExpandedSidebarWidth());
-    } else {
-      lastExpandedSidebarWidth.set(
-        Math.max(WORKSPACE_SIDEBAR_MIN_WIDTH, sidebarWidth()),
-      );
-      sidebarCollapsedLocal.set(true);
-    }
-  };
-
-  effect(() => {
-    const spaceId = activeSpaceId();
-    void Storage.getItem(`fdbase.workspace.sidebarWidth.${spaceId}`)
-      .then((raw) => {
-        if (!raw) return;
-        const parsed = Number.parseFloat(raw);
-        if (
-          Number.isFinite(parsed) &&
-          parsed >= WORKSPACE_SIDEBAR_MIN_WIDTH &&
-          parsed <= WORKSPACE_SIDEBAR_MAX_WIDTH
-        ) {
-          sidebarWidth.set(parsed);
-          lastExpandedSidebarWidth.set(parsed);
-        }
-      })
-      .catch(() => undefined);
-  });
-
   const nodes = signal<WorkspaceNode[]>([]);
   const loading = signal<boolean>(true);
   const usingFallback = signal<boolean>(false);
@@ -174,6 +196,14 @@ export function WorkspaceView(): JSX.Element {
   const selectedNodeId = signal<string | null>(null);
   const expandedIds = signal<string[]>([]);
   const favoritesExpanded = signal<boolean>(true);
+
+  // ZC-17: Native ResizablePanelGroup split-pane state (drag 0ms vs explicit toggle 180ms)
+  const sidebarSeedWidth = signal<number>(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+  const lastExpandedSidebarWidth = signal<number>(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+  const sidebarCollapsed = signal<boolean>(false);
+  const persistedLastNodeId = signal<string | null>(null);
+  let layoutPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  let loadedLayoutSpaceId: string | null = null;
 
   // Active right-click context menu key (`"tree:<nodeId>"` or `"fav:<nodeId>"`)
   const openContextMenuKey = signal<string | null>(null);
@@ -352,12 +382,115 @@ export function WorkspaceView(): JSX.Element {
     );
   };
 
+  const persistWorkspaceLayoutNow = (spaceId: string = activeSpaceId()) => {
+    if (layoutPersistTimer) {
+      clearTimeout(layoutPersistTimer);
+      layoutPersistTimer = null;
+    }
+    const payload: WorkspacePaneLayoutState = {
+      sidebarWidth: lastExpandedSidebarWidth(),
+      lastExpandedWidth: lastExpandedSidebarWidth(),
+      sidebarCollapsed: sidebarCollapsed(),
+      lastSelectedNodeId: selectedNodeId(),
+    };
+    void Storage.setItem(workspaceLayoutStorageKey(spaceId), JSON.stringify(payload)).catch(
+      () => undefined,
+    );
+  };
+
+  const schedulePersistWorkspaceLayout = (spaceId: string = activeSpaceId()) => {
+    if (layoutPersistTimer) clearTimeout(layoutPersistTimer);
+    layoutPersistTimer = setTimeout(() => {
+      layoutPersistTimer = null;
+      persistWorkspaceLayoutNow(spaceId);
+    }, 180);
+  };
+
+  const restoreWorkspaceLayoutForSpace = async (spaceId: string) => {
+    loadedLayoutSpaceId = spaceId;
+    try {
+      const raw = await Storage.getItem(workspaceLayoutStorageKey(spaceId));
+      if (loadedLayoutSpaceId !== spaceId) return;
+      if (!raw) {
+        sidebarSeedWidth.set(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+        lastExpandedSidebarWidth.set(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+        sidebarCollapsed.set(false);
+        persistedLastNodeId.set(null);
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<WorkspacePaneLayoutState>;
+      const restoredWidth = clampWorkspaceSidebarWidth(
+        typeof parsed.lastExpandedWidth === "number"
+          ? parsed.lastExpandedWidth
+          : typeof parsed.sidebarWidth === "number"
+            ? parsed.sidebarWidth
+            : WORKSPACE_SIDEBAR_DEFAULT_WIDTH,
+      );
+      sidebarSeedWidth.set(restoredWidth);
+      lastExpandedSidebarWidth.set(restoredWidth);
+      sidebarCollapsed.set(Boolean(parsed.sidebarCollapsed));
+      persistedLastNodeId.set(
+        typeof parsed.lastSelectedNodeId === "string" && parsed.lastSelectedNodeId
+          ? parsed.lastSelectedNodeId
+          : null,
+      );
+    } catch {
+      if (loadedLayoutSpaceId !== spaceId) return;
+      sidebarSeedWidth.set(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+      lastExpandedSidebarWidth.set(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+      sidebarCollapsed.set(false);
+      persistedLastNodeId.set(null);
+    }
+  };
+
+  /**
+   * Drag / double-click handler from native `<ResizablePanel onResize>`.
+   * Strictly 0ms (NEVER calls `animateLayout`) so pointer drags follow at native frame rate.
+   */
+  const handleSidebarPanelResize = (reportedSize: number) => {
+    const resolved = resolveWorkspaceSidebarResize(reportedSize, lastExpandedSidebarWidth());
+    if (resolved.collapsed) {
+      lastExpandedSidebarWidth.set(resolved.lastExpandedWidth);
+      sidebarCollapsed.set(true);
+      persistWorkspaceLayoutNow();
+      return;
+    }
+    lastExpandedSidebarWidth.set(resolved.lastExpandedWidth);
+    schedulePersistWorkspaceLayout();
+  };
+
+  /** Explicit sidebar toggle: uses 180ms layout transition (guarded by `reduceMotion()`). */
+  const toggleWorkspaceSidebar = (collapse: boolean) => {
+    animateLayout(WORKSPACE_SIDEBAR_EXPLICIT_TRANSITION_MS);
+    if (!collapse) {
+      const targetWidth = clampWorkspaceSidebarWidth(lastExpandedSidebarWidth());
+      sidebarSeedWidth.set(targetWidth);
+      sidebarCollapsed.set(false);
+    } else {
+      sidebarCollapsed.set(true);
+    }
+    persistWorkspaceLayoutNow();
+  };
+
+  /** Explicit width reset back to default 272px with 180ms transition. */
+  const resetWorkspaceSidebarWidth = () => {
+    animateLayout(WORKSPACE_SIDEBAR_EXPLICIT_TRANSITION_MS);
+    sidebarSeedWidth.set(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+    lastExpandedSidebarWidth.set(WORKSPACE_SIDEBAR_DEFAULT_WIDTH);
+    sidebarCollapsed.set(false);
+    persistWorkspaceLayoutNow();
+  };
+
   const selectWorkspaceNode = (
     node: WorkspaceNode,
     syncRoute = true,
     recordHistory = true,
   ) => {
     selectedNodeId.set(node.id);
+    if (node.node_kind !== "folder") {
+      persistedLastNodeId.set(node.id);
+      schedulePersistWorkspaceLayout();
+    }
     if (recordHistory && node.node_kind !== "folder") {
       navHistory.update((h) => pushNavHistory(h, node.id));
     }
@@ -437,6 +570,9 @@ export function WorkspaceView(): JSX.Element {
     if (!match && selectedNodeId()) {
       match = usable.find((n) => n.id === selectedNodeId());
     }
+    if (!match && persistedLastNodeId()) {
+      match = usable.find((n) => n.id === persistedLastNodeId());
+    }
     if (!match) {
       match = usable.find((n) => n.node_kind !== "folder") ?? usable[0];
     }
@@ -502,7 +638,12 @@ export function WorkspaceView(): JSX.Element {
   effect(() => {
     const spaceId = activeSpaceId();
     const _tick = dataRefreshTick();
-    void Promise.resolve().then(() => loadWorkspaceTree(spaceId));
+    void Promise.resolve().then(async () => {
+      if (loadedLayoutSpaceId !== spaceId) {
+        await restoreWorkspaceLayoutForSpace(spaceId);
+      }
+      await loadWorkspaceTree(spaceId);
+    });
   });
 
   // React to route param changes (e.g., deep links or legacy `pages`/`tables`/`files` navigation)
@@ -1439,6 +1580,10 @@ export function WorkspaceView(): JSX.Element {
   cleanup(() => {
     unbindEscape();
     unbindWorkspaceShortcuts();
+    if (layoutPersistTimer) {
+      clearTimeout(layoutPersistTimer);
+      layoutPersistTimer = null;
+    }
     for (const timer of pendingDeleteTimers.values()) {
       clearTimeout(timer);
     }
@@ -1594,40 +1739,78 @@ export function WorkspaceView(): JSX.Element {
     };
   });
 
+  const popoverSlideBottom = () => MOTION.popoverSlide("bottom");
+
   return (
     <View class="flex-1 flex-row bg-background overflow-hidden" testID="workspace-view">
+      {/* ZC-17: Compact expand rail when sidebar is collapsed (explicit 180ms restore, zero dead ends) */}
+      <If when={sidebarCollapsed()}>
+        <View
+          class="w-10 bg-sidebar border-r border-border flex-col items-center py-2.5 gap-1.5 shrink-0"
+          testID="workspace-sidebar-collapsed-rail"
+        >
+          <Button
+            testID="workspace-sidebar-expand-btn"
+            accessibilityLabel={isEn() ? "Expand workspace sidebar" : "展开工作区侧栏"}
+            tooltip={<ToneTooltip label={isEn() ? "Expand sidebar" : "展开侧栏"} placement="right" />}
+            style={resolveMotionStyle(MOTION.press)}
+            class="h-7 w-7 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+            onPress={() => toggleWorkspaceSidebar(false)}
+          >
+            <ToneIcon name="panel-left" size={14} class="tint-ink-secondary" />
+          </Button>
+          <If when={lastExpandedSidebarWidth() !== WORKSPACE_SIDEBAR_DEFAULT_WIDTH}>
+            <Button
+              testID="workspace-sidebar-reset-width-btn"
+              accessibilityLabel={isEn() ? "Reset sidebar width" : "重置侧栏宽度"}
+              tooltip={
+                <ToneTooltip label={isEn() ? "Reset default width" : "恢复默认宽度"} placement="right" />
+              }
+              style={resolveMotionStyle(MOTION.press)}
+              class="h-7 w-7 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={() => resetWorkspaceSidebarWidth()}
+            >
+              <ToneIcon name="rotate-ccw" size={13} class="tint-ink-tertiary" />
+            </Button>
+          </If>
+        </View>
+      </If>
+
+      {/* ZC-17: Native ResizablePanelGroup (0ms drag, magnetic snap-collapse <148px, double-click reset) */}
       <ResizablePanelGroup
         axis="horizontal"
-        class="flex-1 min-w-0"
-        handleClass="bg-border group-hover:bg-ring/60 group-active:bg-ring"
-        handleThumbClass="h-6 w-[3px] rounded-full bg-ink-tertiary opacity-0 group-hover:opacity-60"
-        handleAccessibilityLabel={isEn() ? "Resize workspace sidebar" : "调整工作区侧栏宽度"}
+        class="flex-1 min-w-0 overflow-hidden"
+        testID="workspace-split-group"
+        handleAccessibilityLabel={
+          isEn()
+            ? "Resize workspace sidebar (double-click to reset)"
+            : "拖拽调整工作区侧栏宽度（双击复位）"
+        }
+        handleClass="w-[1px] bg-border group-hover:w-[2px] group-hover:bg-outline group-active:w-[2px] group-active:bg-ring group-focus-visible:w-[2px] group-focus-visible:bg-ring"
+        handleThumbClass="h-6 w-[3px] rounded-full bg-ink-tertiary opacity-0 group-hover:opacity-60 group-active:opacity-100"
+        renderHandle={(ctx: ResizeHandleContext) => (
+          <View
+            testID="workspace-split-handle"
+            class={`h-full ${
+              ctx.state === "dragging" || ctx.state === "pressed"
+                ? "w-[2px] bg-ring"
+                : ctx.state === "hovered"
+                  ? "w-[2px] bg-outline"
+                  : "w-[1px] bg-border"
+            }`}
+          />
+        )}
       >
-        {/* Left Magnetic Resizable Unified Knowledge Workspace Tree (ZC-17) */}
+        {/* Left Unified Knowledge Workspace Tree Panel */}
         <ResizablePanel
-          fixed={true}
-          visible={!sidebarCollapsedLocal()}
-          size={sidebarWidth()}
-          minSize={WORKSPACE_SIDEBAR_MIN_WIDTH}
+          testID="workspace-sidebar-panel"
+          size={sidebarSeedWidth()}
+          minSize={WORKSPACE_SIDEBAR_DRAG_MIN_WIDTH}
           maxSize={WORKSPACE_SIDEBAR_MAX_WIDTH}
+          fixed={true}
+          visible={!sidebarCollapsed()}
           class="bg-sidebar flex-col overflow-hidden"
-          onResize={({ size }) => {
-            // Drag updates synchronously at 0ms (never call animateLayout during drag).
-            if (size <= WORKSPACE_SIDEBAR_MAGNETIC_THRESHOLD) {
-              sidebarCollapsedLocal.set(true);
-              return;
-            }
-            const clamped = Math.min(
-              WORKSPACE_SIDEBAR_MAX_WIDTH,
-              Math.max(WORKSPACE_SIDEBAR_MIN_WIDTH, Math.round(size)),
-            );
-            sidebarWidth.set(clamped);
-            lastExpandedSidebarWidth.set(clamped);
-            void Storage.setItem(
-              `fdbase.workspace.sidebarWidth.${activeSpaceId()}`,
-              String(clamped),
-            ).catch(() => undefined);
-          }}
+          onResize={({ size }) => handleSidebarPanelResize(size)}
         >
         {/* Clean Notion-style top bar: h-[46px] flush with right WorkspacePageChrome */}
         <View
@@ -1644,8 +1827,8 @@ export function WorkspaceView(): JSX.Element {
                 accessibilityLabel={isEn() ? "Back" : "后退"}
                 tooltip={<ToneTooltip label={isEn() ? "Back" : "后退"} shortcut="⌘[" />}
                 disabled={!canGoBackNav(navHistory())}
-                style={MOTION.press}
-                class="h-6 w-6 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-35"
+                style={resolveMotionStyle(MOTION.press)}
+                class="h-6 w-6 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-35"
                 onPress={() => handleNavBack()}
               >
                 <ToneIcon name="chevron-left" size={13} class="tint-ink-secondary" />
@@ -1655,8 +1838,8 @@ export function WorkspaceView(): JSX.Element {
                 accessibilityLabel={isEn() ? "Forward" : "前进"}
                 tooltip={<ToneTooltip label={isEn() ? "Forward" : "前进"} shortcut="⌘]" />}
                 disabled={!canGoForwardNav(navHistory())}
-                style={MOTION.press}
-                class="h-6 w-6 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-35"
+                style={resolveMotionStyle(MOTION.press)}
+                class="h-6 w-6 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-35"
                 onPress={() => handleNavForward()}
               >
                 <ToneIcon name="chevron-right" size={13} class="tint-ink-secondary" />
@@ -1669,7 +1852,7 @@ export function WorkspaceView(): JSX.Element {
               testID="workspace-search-toggle"
               accessibilityLabel={t("workspace.search")}
               tooltip={<ToneTooltip label={t("workspace.search")} />}
-              style={MOTION.press}
+              style={resolveMotionStyle(MOTION.press)}
               class={`h-7 w-7 rounded-full items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
                 searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
               }`}
@@ -1687,30 +1870,15 @@ export function WorkspaceView(): JSX.Element {
               <ToneIcon name="search" size={14} />
             </Button>
 
-            <Button
-              testID="workspace-sidebar-collapse"
-              accessibilityLabel={isEn() ? "Collapse workspace tree" : "收起工作区目录"}
-              tooltip={
-                <ToneTooltip
-                  label={isEn() ? "Collapse tree" : "收起目录"}
-                />
-              }
-              style={MOTION.press}
-              class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-              onPress={toggleWorkspaceSidebar}
-            >
-              <ToneIcon name="panel-left" size={14} class="tint-ink-secondary" />
-            </Button>
-
             <Popover
               open={createMenuOpen()}
               placement="bottom"
               align="end"
               offset={6}
-              popupStyle={MOTION.popover}
-              popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-              popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
-              popupClass="w-[248px] rounded-[12px] bg-panel border border-outline shadow-tone-m p-1.5"
+              popupStyle={popoverSlideBottom().style}
+              popupStartingClass={popoverSlideBottom().startingClass}
+              popupEndingClass={popoverSlideBottom().endingClass}
+              popupClass="w-[248px] rounded-lg bg-panel border border-outline shadow-tone-m p-1.5"
               onOpenChange={({ open }) => {
                 if (open) {
                   openContextMenuKey.set(null);
@@ -1724,7 +1892,7 @@ export function WorkspaceView(): JSX.Element {
                   testID="workspace-create-menu-btn"
                   accessibilityLabel={t("workspace.newMenu")}
                   tooltip={<ToneTooltip label={t("workspace.newMenu")} shortcut="⌘N" />}
-                  style={MOTION.press}
+                  style={resolveMotionStyle(MOTION.press)}
                   class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <ToneIcon name="plus" size={15} class="tint-foreground" />
@@ -1742,6 +1910,17 @@ export function WorkspaceView(): JSX.Element {
                 onClose={() => createMenuOpen.set(false)}
               />
             </Popover>
+
+            <Button
+              testID="workspace-sidebar-collapse-btn"
+              accessibilityLabel={isEn() ? "Collapse workspace sidebar" : "收起工作区侧栏"}
+              tooltip={<ToneTooltip label={isEn() ? "Collapse sidebar" : "收起侧栏"} />}
+              style={resolveMotionStyle(MOTION.press)}
+              class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={() => toggleWorkspaceSidebar(true)}
+            >
+              <ToneIcon name="panel-left" size={14} class="tint-ink-secondary" />
+            </Button>
           </View>
         </View>
 
@@ -1798,16 +1977,16 @@ export function WorkspaceView(): JSX.Element {
             when={!loading() || visibleNodes().length > 0}
             else={
               <View class="px-3 py-2 gap-1.5">
-                <View style={G2} class="h-8 rounded-[8px] bg-tint-group" />
-                <View style={G2} class="h-8 rounded-[8px] bg-tint-group" />
-                <View style={G2} class="h-8 rounded-[8px] bg-tint-group" />
+                <View style={G2} class="h-8 rounded-md bg-tint-group" />
+                <View style={G2} class="h-8 rounded-md bg-tint-group" />
+                <View style={G2} class="h-8 rounded-md bg-tint-group" />
               </View>
             }
           >
             <Tree
               class="flex-1"
               listClass="px-2 pb-3 gap-0.5"
-              itemClass="group rounded-[8px] bg-transparent hover:bg-tint-field selected:bg-tint-strong"
+              itemClass="group rounded-md bg-transparent hover:bg-tint-field selected:bg-tint-strong"
               itemStyle={G2}
               items={treeItems()}
               selected={selectedNodeId()}
@@ -1823,7 +2002,7 @@ export function WorkspaceView(): JSX.Element {
                       accessibilityLabel={t("workspace.favoritesToggleA11y")}
                       expanded={favoritesExpanded()}
                       style={MOTION.hover}
-                      class="w-full flex-row items-center gap-1 rounded-[6px] px-2 py-1 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
+                      class="w-full flex-row items-center gap-1 rounded-sm px-2 py-1 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
                       onPress={() => {
                         animateLayout(140);
                         favoritesExpanded.update((v) => !v);
@@ -1879,7 +2058,7 @@ export function WorkspaceView(): JSX.Element {
                                     testID={`workspace-favorite-${favNode().id}`}
                                     selected={isSelected()}
                                     style={MOTION.hover}
-                                    class={`w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 focus-visible:outline-2 focus-visible:outline-ring ${
+                                    class={`w-full flex-row items-center gap-2 rounded-md px-2.5 py-1.5 focus-visible:outline-2 focus-visible:outline-ring ${
                                       isSelected() ? "bg-tint-strong" : "hover:bg-tint-field"
                                     }`}
                                     onPress={() => selectWorkspaceNode(favNode())}
@@ -1975,7 +2154,7 @@ export function WorkspaceView(): JSX.Element {
                       onRunAiPipeline={(n) => handleRunAiPipeline(n)}
                       trigger={
                         <View
-                          class={`relative h-[30px] flex-row items-center gap-0.5 pr-1.5 flex-1 min-w-0 rounded-[8px] ${
+                          class={`relative h-[30px] flex-row items-center gap-0.5 pr-1.5 flex-1 min-w-0 rounded-md ${
                             isDragged() ? "opacity-50" : ""
                           } ${
                             activeDrop() === "inside"
@@ -2060,7 +2239,7 @@ export function WorkspaceView(): JSX.Element {
                               })}
                               expanded={isExpanded()}
                               style={MOTION.press}
-                              class={`w-4 h-4 rounded-[4px] items-center justify-center shrink-0 hover:bg-tint-strong/60 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring ${
+                              class={`w-4 h-4 rounded-xs items-center justify-center shrink-0 hover:bg-tint-strong/60 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring ${
                                 hasChildren() || isExpanded()
                                   ? "opacity-100"
                                   : "opacity-0 group-hover:opacity-100"
@@ -2115,10 +2294,10 @@ export function WorkspaceView(): JSX.Element {
                                 placement="bottom"
                                 align="end"
                                 offset={6}
-                                popupStyle={MOTION.popover}
-                                popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-                                popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
-                                popupClass="w-[248px] rounded-[12px] bg-panel border border-outline shadow-tone-m p-1.5"
+                                popupStyle={popoverSlideBottom().style}
+                                popupStartingClass={popoverSlideBottom().startingClass}
+                                popupEndingClass={popoverSlideBottom().endingClass}
+                                popupClass="w-[248px] rounded-lg bg-panel border border-outline shadow-tone-m p-1.5"
                                 onOpenChange={({ open }) => {
                                   if (open) {
                                     openContextMenuKey.set(null);
@@ -2137,8 +2316,8 @@ export function WorkspaceView(): JSX.Element {
                                     tooltip={<ToneTooltip label={t("workspace.newMenu")} />}
                                     hasPopup={true}
                                     expanded={isAddOpen()}
-                                    style={MOTION.press}
-                                    class="w-5 h-5 rounded-[5px] items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
+                                    style={resolveMotionStyle(MOTION.press)}
+                                    class="w-5 h-5 rounded-xs items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
                                   >
                                     <ToneIcon name="plus" size={12} class="tint-ink-secondary" />
                                   </Button>
@@ -2163,10 +2342,10 @@ export function WorkspaceView(): JSX.Element {
                               placement="bottom"
                               align="end"
                               offset={6}
-                              popupStyle={MOTION.popover}
-                              popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-                              popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
-                              popupClass="w-[236px] rounded-[12px] bg-panel border border-outline shadow-tone-m p-1.5"
+                              popupStyle={popoverSlideBottom().style}
+                              popupStartingClass={popoverSlideBottom().startingClass}
+                              popupEndingClass={popoverSlideBottom().endingClass}
+                              popupClass="w-[236px] rounded-lg bg-panel border border-outline shadow-tone-m p-1.5"
                               onOpenChange={({ open }) => {
                                 if (open) {
                                   openContextMenuKey.set(null);
@@ -2185,8 +2364,8 @@ export function WorkspaceView(): JSX.Element {
                                   tooltip={<ToneTooltip label={t("workspace.nodeActions")} />}
                                   hasPopup={true}
                                   expanded={isMoreOpen()}
-                                  style={MOTION.press}
-                                  class="w-5 h-5 rounded-[5px] items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
+                                  style={resolveMotionStyle(MOTION.press)}
+                                  class="w-5 h-5 rounded-xs items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
                                 >
                                   <ToneIcon
                                     name="more-horizontal"
@@ -2254,8 +2433,8 @@ export function WorkspaceView(): JSX.Element {
           <Button
             testID="workspace-trash-btn"
             accessibilityLabel={isEn() ? "Open Trash" : "打开回收站"}
-            style={MOTION.hover}
-            class="w-full h-8 px-2.5 rounded-[8px] flex-row items-center gap-2 hover:bg-tint-field active:bg-tint-strong focus-visible:outline-2 focus-visible:outline-ring"
+            style={resolveMotionStyle(MOTION.hover)}
+            class="w-full h-8 px-2.5 rounded-md flex-row items-center gap-2 hover:bg-tint-field active:bg-tint-strong focus-visible:outline-2 focus-visible:outline-ring"
             onPress={() => handleOpenTrash()}
           >
             <ToneIcon name="trash-2" size={14} class="tint-ink-tertiary shrink-0" />
@@ -2273,25 +2452,12 @@ export function WorkspaceView(): JSX.Element {
 
         {/* Right Main Canvas: seamlessly renders Page / Table / File canvas by selected node kind */}
         <ResizablePanel
-          minSize={360}
-          class="relative flex-1 flex-col overflow-hidden bg-background"
+          minSize={WORKSPACE_MAIN_MIN_WIDTH}
+          class="flex-1 flex-col overflow-hidden bg-background"
           testID="workspace-canvas"
         >
-          <If when={sidebarCollapsedLocal()}>
-            <View class="absolute top-2.5 left-2.5 z-10">
-              <Button
-                testID="workspace-sidebar-expand"
-                accessibilityLabel={isEn() ? "Expand workspace tree" : "展开工作区目录"}
-                tooltip={<ToneTooltip label={isEn() ? "Show tree" : "展开目录"} />}
-                style={{ ...G2, ...MOTION.press }}
-                class="h-7 w-7 rounded-[8px] bg-panel border border-outline shadow-tone-s items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                onPress={toggleWorkspaceSidebar}
-              >
-                <ToneIcon name="panel-left" size={14} class="tint-foreground" />
-              </Button>
-            </View>
-          </If>
-          <If when={activeCanvasKind() === "page"}>
+        <View class="flex-1 flex-col min-w-[360px] overflow-hidden">
+        <If when={activeCanvasKind() === "page"}>
           <View
             class="flex-1 overflow-hidden"
             testID={`workspace-page-canvas-${selectedPageTargetId() ?? "default"}`}
@@ -2391,6 +2557,7 @@ export function WorkspaceView(): JSX.Element {
             />
           </View>
         </If>
+        </View>
         </ResizablePanel>
       </ResizablePanelGroup>
 

@@ -4,17 +4,21 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use chrono::Utc;
+use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError, OtherError,
-    SignatureScheme,
+    RootCertStore, SignatureScheme,
 };
 use rustls_platform_verifier::Verifier as PlatformVerifier;
 use serde::{Deserialize, Serialize};
@@ -25,7 +29,328 @@ use tokio_rustls::TlsConnector;
 use url::Url;
 use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 
+use crate::credentials::{atomic_write_private_file, read_regular_file_nofollow};
 use crate::error::{EdgeError, EdgeResult};
+
+/// Persisted filename for trusted local proxy & custom CA configuration (`0600`).
+pub const NETWORK_PROXY_FILENAME: &str = "network-proxy.json";
+const MAX_CUSTOM_CA_FILE_BYTES: u64 = 1024 * 1024;
+
+static RUNTIME_CONFIG_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Returns the monotonic runtime configuration epoch incremented whenever reconnect-required
+/// settings (proxy, custom CA, trust boundaries) change (`ZC-32`).
+pub fn current_runtime_config_epoch() -> u64 {
+    RUNTIME_CONFIG_EPOCH.load(Ordering::SeqCst)
+}
+
+/// Increments and returns the runtime configuration epoch (`ZC-32`).
+pub fn bump_runtime_config_epoch() -> u64 {
+    RUNTIME_CONFIG_EPOCH
+        .fetch_add(1, Ordering::SeqCst)
+        .saturating_add(1)
+}
+
+/// Trusted local HTTP proxy, `NO_PROXY`, and custom CA bundle configuration persisted to
+/// `<data_dir>/network-proxy.json` (`0600`) (`ZC-23`).
+///
+/// Only `edge-core` injects these settings into `reqwest::Client` and spawned harness children;
+/// untrusted caller `runStart.env` proxy/CA keys remain blocked by `FORBIDDEN_HARNESS_ENV_KEYS`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedNetworkProxyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https_proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_ca_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+static ACTIVE_NETWORK_PROXY_CONFIG: OnceLock<RwLock<TrustedNetworkProxyConfig>> = OnceLock::new();
+static NETWORK_PROXY_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn active_network_proxy_cell() -> &'static RwLock<TrustedNetworkProxyConfig> {
+    ACTIVE_NETWORK_PROXY_CONFIG.get_or_init(|| RwLock::new(TrustedNetworkProxyConfig::default()))
+}
+
+/// Returns a clone of the active in-process trusted network proxy & custom CA configuration.
+pub fn get_active_network_proxy_config() -> TrustedNetworkProxyConfig {
+    match active_network_proxy_cell().read() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
+/// Validates, activates, and invalidates cached HTTP clients for a `TrustedNetworkProxyConfig`.
+pub fn set_active_network_proxy_config(
+    cfg: TrustedNetworkProxyConfig,
+) -> EdgeResult<TrustedNetworkProxyConfig> {
+    let validated = validate_network_proxy_config(cfg)?;
+    if let Ok(mut guard) = active_network_proxy_cell().write() {
+        *guard = validated.clone();
+    }
+    NETWORK_PROXY_GEN.fetch_add(1, Ordering::SeqCst);
+    invalidate_http_client_pool();
+    Ok(validated)
+}
+
+/// Loads `<data_dir>/network-proxy.json` if present (non-fatal fallback to disabled default).
+pub fn load_network_proxy_config(data_dir: &Path) -> TrustedNetworkProxyConfig {
+    let path = data_dir.join(NETWORK_PROXY_FILENAME);
+    let Ok(raw) = read_regular_file_nofollow(&path) else {
+        return TrustedNetworkProxyConfig::default();
+    };
+    let Ok(parsed) = serde_json::from_str::<TrustedNetworkProxyConfig>(&raw) else {
+        return TrustedNetworkProxyConfig::default();
+    };
+    validate_network_proxy_config(parsed).unwrap_or_default()
+}
+
+/// Validates, atomically persists (`0600`) `<data_dir>/network-proxy.json`, and activates it.
+pub fn save_network_proxy_config(
+    data_dir: &Path,
+    mut cfg: TrustedNetworkProxyConfig,
+) -> EdgeResult<TrustedNetworkProxyConfig> {
+    cfg.updated_at = Some(Utc::now().to_rfc3339());
+    let validated = validate_network_proxy_config(cfg)?;
+    let mut text = serde_json::to_string_pretty(&validated)?;
+    text.push('\n');
+    atomic_write_private_file(&data_dir.join(NETWORK_PROXY_FILENAME), text.as_bytes())?;
+    set_active_network_proxy_config(validated)
+}
+
+/// Validates proxy URLs (`http://` or `https://`, no control chars) and optional custom CA PEM file.
+pub fn validate_network_proxy_config(
+    cfg: TrustedNetworkProxyConfig,
+) -> EdgeResult<TrustedNetworkProxyConfig> {
+    let normalize_proxy = |label: &str, raw: Option<String>| -> EdgeResult<Option<String>> {
+        let Some(val) = raw else {
+            return Ok(None);
+        };
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if trimmed.len() > 1024 || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(EdgeError::InvalidConfig(format!(
+                "{label} contains disallowed control characters or exceeds 1024 bytes"
+            )));
+        }
+        let parsed = Url::parse(trimmed)
+            .map_err(|e| EdgeError::InvalidConfig(format!("invalid {label} URL: {e}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(EdgeError::InvalidConfig(format!(
+                "{label} must use http:// or https:// scheme"
+            )));
+        }
+        if parsed.host_str().is_none() {
+            return Err(EdgeError::InvalidConfig(format!(
+                "{label} URL is missing a hostname"
+            )));
+        }
+        Ok(Some(trimmed.to_string()))
+    };
+
+    let http_proxy = normalize_proxy("httpProxy", cfg.http_proxy)?;
+    let https_proxy = normalize_proxy("httpsProxy", cfg.https_proxy)?;
+    let no_proxy = cfg
+        .no_proxy
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref np) = no_proxy
+        && (np.len() > 2048 || np.bytes().any(|b| b < 0x20 || b == 0x7f))
+    {
+        return Err(EdgeError::InvalidConfig(
+            "noProxy contains disallowed control characters or exceeds 2048 bytes".to_string(),
+        ));
+    }
+
+    let custom_ca_path = cfg
+        .custom_ca_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref ca_path) = custom_ca_path {
+        if ca_path.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(EdgeError::InvalidConfig(
+                "customCaPath contains disallowed control characters".to_string(),
+            ));
+        }
+        let certs = load_pem_certificates_from_file(Path::new(ca_path))?;
+        if certs.is_empty() {
+            return Err(EdgeError::InvalidConfig(format!(
+                "custom CA PEM file '{}' does not contain any valid X.509 certificates",
+                ca_path
+            )));
+        }
+    }
+
+    Ok(TrustedNetworkProxyConfig {
+        enabled: cfg.enabled,
+        http_proxy,
+        https_proxy,
+        no_proxy,
+        custom_ca_path,
+        updated_at: cfg.updated_at,
+    })
+}
+
+/// Builds the trusted proxy/CA environment map to inject internally into spawned local harness
+/// child processes when `cfg.enabled == true`.
+pub fn build_trusted_proxy_env(cfg: &TrustedNetworkProxyConfig) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    if !cfg.enabled {
+        return env;
+    }
+    if let Some(ref http) = cfg.http_proxy {
+        env.insert("HTTP_PROXY".to_string(), http.clone());
+        env.insert("http_proxy".to_string(), http.clone());
+    }
+    if let Some(ref https) = cfg.https_proxy {
+        env.insert("HTTPS_PROXY".to_string(), https.clone());
+        env.insert("https_proxy".to_string(), https.clone());
+    } else if let Some(ref http) = cfg.http_proxy {
+        env.insert("HTTPS_PROXY".to_string(), http.clone());
+        env.insert("https_proxy".to_string(), http.clone());
+    }
+    if let Some(ref np) = cfg.no_proxy {
+        env.insert("NO_PROXY".to_string(), np.clone());
+        env.insert("no_proxy".to_string(), np.clone());
+    }
+    if let Some(ref ca) = cfg.custom_ca_path {
+        env.insert("SSL_CERT_FILE".to_string(), ca.clone());
+        env.insert("NODE_EXTRA_CA_CERTS".to_string(), ca.clone());
+    }
+    env
+}
+
+/// Reads and parses PEM-encoded X.509 certificates from a regular (`O_NOFOLLOW`) file <= 1 MiB.
+pub fn load_pem_certificates_from_file(path: &Path) -> EdgeResult<Vec<CertificateDer<'static>>> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| {
+        EdgeError::InvalidConfig(format!(
+            "custom CA file '{}' unavailable: {e}",
+            path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(EdgeError::InvalidConfig(format!(
+            "custom CA path '{}' must be a regular non-symlink file",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_CUSTOM_CA_FILE_BYTES {
+        return Err(EdgeError::InvalidConfig(format!(
+            "custom CA file '{}' exceeds {} byte limit",
+            path.display(),
+            MAX_CUSTOM_CA_FILE_BYTES
+        )));
+    }
+    let raw = read_regular_file_nofollow(path).map_err(|e| {
+        EdgeError::InvalidConfig(format!(
+            "failed reading custom CA file '{}': {e}",
+            path.display()
+        ))
+    })?;
+    parse_pem_certificates(&raw)
+}
+
+/// Parses one or more `-----BEGIN CERTIFICATE-----` PEM blocks into DER certificates and
+/// verifies each block parses as a valid X.509 certificate.
+pub fn parse_pem_certificates(pem_text: &str) -> EdgeResult<Vec<CertificateDer<'static>>> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let mut certs = Vec::new();
+    let mut cursor = pem_text;
+    while let Some(start) = cursor.find(BEGIN) {
+        let after_begin = &cursor[start + BEGIN.len()..];
+        let Some(end) = after_begin.find(END) else {
+            return Err(EdgeError::Tls(
+                "unterminated CERTIFICATE PEM block in custom CA bundle".to_string(),
+            ));
+        };
+        let b64: String = after_begin[..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let der = BASE64
+            .decode(&b64)
+            .map_err(|e| EdgeError::Tls(format!("invalid base64 in custom CA PEM: {e}")))?;
+        X509Certificate::from_der(&der).map_err(|e| {
+            EdgeError::Tls(format!("invalid X.509 certificate in custom CA PEM: {e}"))
+        })?;
+        certs.push(CertificateDer::from(der));
+        cursor = &after_begin[end + END.len()..];
+    }
+    Ok(certs)
+}
+
+/// Clears the process-wide pooled `reqwest::Client` cache (invoked when proxy/CA settings change).
+pub fn invalidate_http_client_pool() {
+    if let Some(cache) = POOLED_HTTP_CLIENTS.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.clear();
+    }
+}
+
+/// Verifier that accepts server certificates trusted by EITHER the OS platform verifier OR
+/// a user-configured custom CA root certificate bundle (`ZC-23`).
+#[derive(Debug)]
+struct CombinedPlatformAndCustomCaVerifier {
+    platform: Arc<PlatformVerifier>,
+    custom: Arc<WebPkiServerVerifier>,
+}
+
+impl ServerCertVerifier for CombinedPlatformAndCustomCaVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        if let Ok(ok) = self.custom.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            return Ok(ok);
+        }
+        self.platform
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.custom.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.custom.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.custom.supported_verify_schemes()
+    }
+}
 
 static RING_PROVIDER_INIT: Once = Once::new();
 
@@ -236,54 +561,11 @@ struct HttpClientCacheKey {
     pinned_spki: Option<String>,
     disable_redirects: bool,
     timeout_bucket_ms: u64,
-    proxy_signature: String,
+    proxy_gen: u64,
 }
 
 static POOLED_HTTP_CLIENTS: OnceLock<Mutex<HashMap<HttpClientCacheKey, reqwest::Client>>> =
     OnceLock::new();
-
-/// Clears the cached pooled `reqwest::Client` map (called when internal proxy or CA config changes).
-pub fn invalidate_http_client_cache() {
-    if let Some(cache) = POOLED_HTTP_CLIENTS.get()
-        && let Ok(mut guard) = cache.lock()
-    {
-        guard.clear();
-    }
-}
-
-fn parse_pem_certificates(pem_bytes: &[u8]) -> EdgeResult<Vec<CertificateDer<'static>>> {
-    let text = std::str::from_utf8(pem_bytes)
-        .map_err(|e| EdgeError::Tls(format!("custom CA PEM file is not valid UTF-8: {e}")))?;
-    let mut certs = Vec::new();
-    let mut in_block = false;
-    let mut b64_buf = String::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line == "-----BEGIN CERTIFICATE-----" {
-            in_block = true;
-            b64_buf.clear();
-            continue;
-        }
-        if line == "-----END CERTIFICATE-----" && in_block {
-            in_block = false;
-            let der = BASE64
-                .decode(&b64_buf)
-                .map_err(|e| EdgeError::Tls(format!("invalid base64 in custom CA PEM: {e}")))?;
-            certs.push(CertificateDer::from(der));
-            b64_buf.clear();
-            continue;
-        }
-        if in_block {
-            b64_buf.push_str(line);
-        }
-    }
-    if certs.is_empty() {
-        return Err(EdgeError::Tls(
-            "custom CA PEM file contained zero CERTIFICATE blocks".to_string(),
-        ));
-    }
-    Ok(certs)
-}
 
 fn shared_platform_verifier(provider: Arc<CryptoProvider>) -> EdgeResult<Arc<PlatformVerifier>> {
     let cell = SHARED_PLATFORM_VERIFIER.get_or_init(|| Mutex::new(None));
@@ -323,28 +605,40 @@ fn build_rustls_client_config_with_alpn(
                 .with_no_client_auth()
         }
         None => {
-            let proxy_cfg = crate::network_proxy::active_network_proxy_config();
-            let verifier = if proxy_cfg.enabled
-                && let Some(ref ca_path) = proxy_cfg.custom_ca_pem_path
+            let platform_verifier = shared_platform_verifier(provider.clone())?;
+            let proxy_cfg = get_active_network_proxy_config();
+            if proxy_cfg.enabled
+                && let Some(ref ca_path) = proxy_cfg.custom_ca_path
             {
-                let pem_bytes = std::fs::read(ca_path).map_err(|e| {
-                    EdgeError::Tls(format!("failed reading custom CA PEM '{ca_path}': {e}"))
-                })?;
-                let extra_roots = parse_pem_certificates(&pem_bytes)?;
-                Arc::new(
-                    PlatformVerifier::new_with_extra_roots(extra_roots, provider).map_err(|e| {
-                        EdgeError::Tls(format!(
-                            "failed initializing platform TLS verifier with custom CA roots: {e}"
-                        ))
-                    })?,
-                )
+                let certs = load_pem_certificates_from_file(Path::new(ca_path))?;
+                let mut root_store = RootCertStore::empty();
+                let (added, _) = root_store.add_parsable_certificates(certs);
+                if added == 0 {
+                    return Err(EdgeError::Tls(format!(
+                        "custom CA file '{}' yielded zero valid root certificates",
+                        ca_path
+                    )));
+                }
+                let custom_verifier =
+                    WebPkiServerVerifier::builder_with_provider(Arc::new(root_store), provider)
+                        .build()
+                        .map_err(|e| {
+                            EdgeError::Tls(format!("failed to build custom CA verifier: {e}"))
+                        })?;
+                let combined = Arc::new(CombinedPlatformAndCustomCaVerifier {
+                    platform: platform_verifier,
+                    custom: custom_verifier,
+                });
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(combined)
+                    .with_no_client_auth()
             } else {
-                shared_platform_verifier(provider)?
-            };
-            builder
-                .dangerous()
-                .with_custom_certificate_verifier(verifier)
-                .with_no_client_auth()
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(platform_verifier)
+                    .with_no_client_auth()
+            }
         }
     };
     config.alpn_protocols = alpn_protocols;
@@ -355,8 +649,7 @@ fn build_rustls_client_config_with_alpn(
 ///
 /// - When `pinned_spki_sha256` is `Some`, uses `SpkiPinningVerifier` so self-signed or
 ///   private-CA deployments are verified purely by their pinned leaf SPKI SHA-256.
-/// - When `None`, uses a process-shared `rustls-platform-verifier` (OS native trust store),
-///   augmented with any active trusted internal `network-proxy.json` custom CA PEM bundle.
+/// - When `None`, uses a process-shared `rustls-platform-verifier` (OS native trust store).
 pub fn build_rustls_client_config(
     pinned_spki_sha256: Option<&str>,
 ) -> EdgeResult<Arc<ClientConfig>> {
@@ -374,8 +667,7 @@ pub fn build_rustls_ws_client_config(
 }
 
 /// Builds (or returns a cached) pooled `reqwest::Client` configured with `rustls` (`ring`),
-/// HTTP/2 + HTTP/1.1 ALPN, optional SPKI pinning, and any active trusted internal
-/// `network-proxy.json` proxy/CA configuration.
+/// HTTP/2 + HTTP/1.1 ALPN, and optional SPKI pinning.
 /// Disables automatic HTTP redirects when `disable_redirects` is true (important for SSRF guards).
 pub fn build_http_client(
     pinned_spki_sha256: Option<&str>,
@@ -388,24 +680,12 @@ pub fn build_http_client(
         .map(|s| s.to_ascii_lowercase());
     let raw_ms = timeout.as_millis().min(u64::MAX as u128) as u64;
     let timeout_bucket_ms = ((raw_ms / 100) * 100).max(100);
-    let proxy_cfg = crate::network_proxy::active_network_proxy_config();
-    let proxy_signature = if proxy_cfg.enabled {
-        format!(
-            "1|{}|{}|{}|{}|{}",
-            proxy_cfg.http_proxy.as_deref().unwrap_or(""),
-            proxy_cfg.https_proxy.as_deref().unwrap_or(""),
-            proxy_cfg.all_proxy.as_deref().unwrap_or(""),
-            proxy_cfg.no_proxy.as_deref().unwrap_or(""),
-            proxy_cfg.custom_ca_pem_path.as_deref().unwrap_or(""),
-        )
-    } else {
-        "0".to_string()
-    };
+    let proxy_gen = NETWORK_PROXY_GEN.load(Ordering::SeqCst);
     let cache_key = HttpClientCacheKey {
         pinned_spki: norm_pin.clone(),
         disable_redirects,
         timeout_bucket_ms,
-        proxy_signature,
+        proxy_gen,
     };
     let cache = POOLED_HTTP_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
@@ -421,28 +701,33 @@ pub fn build_http_client(
         .pool_max_idle_per_host(8)
         .user_agent(concat!("FDBase-Edge/", env!("CARGO_PKG_VERSION")));
 
+    let proxy_cfg = get_active_network_proxy_config();
     if proxy_cfg.enabled {
         let no_proxy = proxy_cfg
             .no_proxy
             .as_deref()
             .and_then(reqwest::NoProxy::from_string);
-        if let Some(ref u) = proxy_cfg.http_proxy {
-            let p = reqwest::Proxy::http(u)
-                .map_err(|e| EdgeError::Tls(format!("invalid http_proxy URL: {e}")))?
-                .no_proxy(no_proxy.clone());
-            builder = builder.proxy(p);
+        if let Some(ref http_url) = proxy_cfg.http_proxy {
+            let mut proxy = reqwest::Proxy::http(http_url).map_err(|e| {
+                EdgeError::InvalidConfig(format!("invalid trusted httpProxy '{http_url}': {e}"))
+            })?;
+            if let Some(ref np) = no_proxy {
+                proxy = proxy.no_proxy(Some(np.clone()));
+            }
+            builder = builder.proxy(proxy);
         }
-        if let Some(ref u) = proxy_cfg.https_proxy {
-            let p = reqwest::Proxy::https(u)
-                .map_err(|e| EdgeError::Tls(format!("invalid https_proxy URL: {e}")))?
-                .no_proxy(no_proxy.clone());
-            builder = builder.proxy(p);
-        }
-        if let Some(ref u) = proxy_cfg.all_proxy {
-            let p = reqwest::Proxy::all(u)
-                .map_err(|e| EdgeError::Tls(format!("invalid all_proxy URL: {e}")))?
-                .no_proxy(no_proxy);
-            builder = builder.proxy(p);
+        if let Some(ref https_url) = proxy_cfg
+            .https_proxy
+            .as_ref()
+            .or(proxy_cfg.http_proxy.as_ref())
+        {
+            let mut proxy = reqwest::Proxy::https(*https_url).map_err(|e| {
+                EdgeError::InvalidConfig(format!("invalid trusted httpsProxy '{https_url}': {e}"))
+            })?;
+            if let Some(ref np) = no_proxy {
+                proxy = proxy.no_proxy(Some(np.clone()));
+            }
+            builder = builder.proxy(proxy);
         }
     }
 
@@ -824,5 +1109,82 @@ mod tests {
                 .verify_server_cert(&valid_der, &[], &sni, &[], now)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn trusted_network_proxy_config_validates_persists_0600_and_builds_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let pem = certified.cert.pem();
+        let ca_path = dir.path().join("corp-ca.pem");
+        std::fs::write(&ca_path, &pem).unwrap();
+
+        let certs = load_pem_certificates_from_file(&ca_path).unwrap();
+        assert_eq!(certs.len(), 1);
+
+        // Reject invalid proxy scheme & control chars
+        assert!(
+            validate_network_proxy_config(TrustedNetworkProxyConfig {
+                enabled: true,
+                http_proxy: Some("ftp://proxy.local:8080".into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_network_proxy_config(TrustedNetworkProxyConfig {
+                enabled: true,
+                custom_ca_path: Some(dir.path().join("missing.pem").to_string_lossy().into()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+
+        let saved = save_network_proxy_config(
+            dir.path(),
+            TrustedNetworkProxyConfig {
+                enabled: true,
+                http_proxy: Some("http://127.0.0.1:7890".into()),
+                https_proxy: None,
+                no_proxy: Some("localhost,127.0.0.1,.corp.internal".into()),
+                custom_ca_path: Some(ca_path.to_string_lossy().into()),
+                updated_at: None,
+            },
+        )
+        .unwrap();
+        assert!(saved.enabled);
+        assert!(saved.updated_at.is_some());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(NETWORK_PROXY_FILENAME))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let env = build_trusted_proxy_env(&saved);
+        assert_eq!(
+            env.get("HTTP_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            env.get("NO_PROXY").map(String::as_str),
+            Some("localhost,127.0.0.1,.corp.internal")
+        );
+        assert_eq!(
+            env.get("SSL_CERT_FILE").map(String::as_str),
+            Some(ca_path.to_string_lossy().as_ref())
+        );
+
+        // Reset global active proxy state so other tests are unaffected
+        let _ = set_active_network_proxy_config(TrustedNetworkProxyConfig::default());
     }
 }

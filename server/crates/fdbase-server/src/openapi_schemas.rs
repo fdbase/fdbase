@@ -49,10 +49,8 @@ use fdbase_proto::dto::ext_catalog::{
     UnifiedExtensionEntry,
 };
 use fdbase_proto::dto::mcp::{
-    CreateMcpServerRequest, InvokeMcpToolRequest, McpDiscoveredTool, McpImportAction,
-    McpImportConflictStrategy, McpImportPreviewItem, McpImportPreviewRequest,
-    McpImportPreviewResponse, McpImportServerEntry, McpJsonRpcError, McpJsonRpcRequest,
-    McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse, McpToolStats,
+    CreateMcpServerRequest, InvokeMcpToolRequest, McpDiscoveredTool, McpJsonRpcError,
+    McpJsonRpcRequest, McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse,
     McpTransport, UpdateMcpServerRequest,
 };
 use fdbase_proto::dto::memory::{
@@ -211,19 +209,12 @@ use crate::routes::memory_evolution::{
     // Bidirectional MCP
     McpTransport,
     McpDiscoveredTool,
-    McpToolStats,
     McpServerSummary,
     CreateMcpServerRequest,
     UpdateMcpServerRequest,
     McpSyncResponse,
     InvokeMcpToolRequest,
     McpToolCallResponse,
-    McpImportConflictStrategy,
-    McpImportServerEntry,
-    McpImportPreviewRequest,
-    McpImportAction,
-    McpImportPreviewItem,
-    McpImportPreviewResponse,
     McpJsonRpcRequest,
     McpJsonRpcError,
     McpJsonRpcResponse,

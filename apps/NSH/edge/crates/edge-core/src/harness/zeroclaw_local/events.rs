@@ -13,23 +13,18 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::folder_trust::{FolderTrustStore, PermissionRuleKind, extract_safe_shell_prefix};
 use crate::harness::types::{
-    LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessUsage, PermissionDecision,
-    PermissionOption, RunRaceStateMachine,
-};
-use crate::permission_rules::{
-    AddPermissionRuleRequest, PermissionMode, PermissionRuleKind, PermissionRulesStore,
+    EffectiveExecutionPolicy, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessUsage,
+    PermissionDecision, PermissionOption, RunRaceStateMachine,
 };
 
 use super::sandbox::LocalDiffPatch;
 
 /// Slot 4a (`AgentApprovalHandler`): bridges ZeroClaw HITL approval requests into
-/// `RunRaceStateMachine` and emits `LocalHarnessEventPayload::PermissionRequest`.
-///
-/// Enforces orthogonal `PermissionMode` (`ask` | `guarded` | `auto`), persisted workspace
-/// allowlist rules (`<data_dir>/permission-rules.json`), and relaxed execution policy
-/// (a single denied mutating tool returns `ApprovalDecision::Deny { reason }` without
-/// cancelling read-only tools in the same turn).
+/// `RunRaceStateMachine`, enforces [`EffectiveExecutionPolicy`] (`Plan`/`Ask`/`Guarded`/`Auto`),
+/// evaluates and persists workspace allowlist rules in [`FolderTrustStore`], and injects user
+/// denial notes into the next-turn tool result context (`ZC-12`).
 pub struct LocalHitlApprovalHandler {
     run_id: String,
     server_id: Option<String>,
@@ -37,9 +32,9 @@ pub struct LocalHitlApprovalHandler {
     state_machine: Arc<Mutex<RunRaceStateMachine>>,
     event_tx: mpsc::Sender<LocalHarnessEvent>,
     session_approved_tools: Mutex<HashSet<String>>,
-    workspace_root: Option<PathBuf>,
-    permission_mode: PermissionMode,
-    permission_rules: Option<Arc<PermissionRulesStore>>,
+    policy: EffectiveExecutionPolicy,
+    trust_store: Option<Arc<FolderTrustStore>>,
+    workspace_cwd: Option<PathBuf>,
 }
 
 impl LocalHitlApprovalHandler {
@@ -50,28 +45,28 @@ impl LocalHitlApprovalHandler {
         state_machine: Arc<Mutex<RunRaceStateMachine>>,
         event_tx: mpsc::Sender<LocalHarnessEvent>,
     ) -> Self {
-        Self::with_policy(
+        Self::new_with_policy(
             run_id,
             server_id,
             conversation_id,
             state_machine,
             event_tx,
+            EffectiveExecutionPolicy::default(),
             None,
-            PermissionMode::Guarded,
             None,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn with_policy(
+    pub fn new_with_policy(
         run_id: String,
         server_id: Option<String>,
         conversation_id: Option<String>,
         state_machine: Arc<Mutex<RunRaceStateMachine>>,
         event_tx: mpsc::Sender<LocalHarnessEvent>,
-        workspace_root: Option<PathBuf>,
-        permission_mode: PermissionMode,
-        permission_rules: Option<Arc<PermissionRulesStore>>,
+        policy: EffectiveExecutionPolicy,
+        trust_store: Option<Arc<FolderTrustStore>>,
+        workspace_cwd: Option<PathBuf>,
     ) -> Self {
         Self {
             run_id,
@@ -80,52 +75,40 @@ impl LocalHitlApprovalHandler {
             state_machine,
             event_tx,
             session_approved_tools: Mutex::new(HashSet::new()),
-            workspace_root,
-            permission_mode,
-            permission_rules,
+            policy,
+            trust_store,
+            workspace_cwd,
         }
     }
 
-    fn is_allowlisted_by_workspace_rules(&self, request: &ApprovalRequest) -> bool {
-        let (Some(ws), Some(store)) = (&self.workspace_root, &self.permission_rules) else {
-            return false;
-        };
-        if request.tool_name == "run_shell" {
-            if let Some(cmd) = request.arguments.get("command").and_then(|v| v.as_str()) {
-                return store.allows_bash_command(ws, cmd);
-            }
-            return false;
-        }
-        store.allows_tool(ws, &request.tool_name)
-    }
-
-    fn persist_workspace_rule(&self, request: &ApprovalRequest) {
-        let (Some(ws), Some(store)) = (&self.workspace_root, &self.permission_rules) else {
+    fn persist_workspace_allowlist(&self, request: &ApprovalRequest) {
+        let (Some(store), Some(cwd)) = (&self.trust_store, &self.workspace_cwd) else {
             return;
         };
-        let (kind, pattern) = if request.tool_name == "run_shell" {
-            let cmd = request
-                .arguments
-                .get("command")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim();
-            let prefix: String = cmd.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-            if prefix.is_empty() {
-                return;
+        if request.tool_name == "run_shell" {
+            if let Some(cmd) = request.arguments.get("command").and_then(|v| v.as_str())
+                && let Some(prefix) = extract_safe_shell_prefix(cmd)
+            {
+                let _ = store.add_permission_rule(
+                    cwd,
+                    PermissionRuleKind::ShellPrefix,
+                    &prefix,
+                    Some("Approved via HITL allow_workspace".to_string()),
+                );
             }
-            (PermissionRuleKind::BashPrefix, prefix)
-        } else if request.tool_name.starts_with("mcp__") {
-            (PermissionRuleKind::McpTool, request.tool_name.clone())
+            return;
+        }
+        let kind = if request.tool_name.starts_with("mcp:") {
+            PermissionRuleKind::McpTool
         } else {
-            (PermissionRuleKind::ToolName, request.tool_name.clone())
+            PermissionRuleKind::Tool
         };
-        let _ = store.add(AddPermissionRuleRequest {
-            workspace_root: ws.to_string_lossy().to_string(),
+        let _ = store.add_permission_rule(
+            cwd,
             kind,
-            pattern,
-            note: Some("approved via inline HITL allow_workspace".to_string()),
-        });
+            &request.tool_name,
+            Some("Approved via HITL allow_workspace".to_string()),
+        );
     }
 }
 
@@ -136,12 +119,23 @@ impl AgentApprovalHandler for LocalHitlApprovalHandler {
         cancel: CancellationToken,
     ) -> AgentBoxFuture<'a, AgentResult<ApprovalDecision>> {
         Box::pin(async move {
-            // `PermissionMode::Auto` approves workspace-scoped mutating tools automatically
-            // (FolderTrust::ReadOnly and plan_mode hard-block before/during tool execution).
-            if self.permission_mode == PermissionMode::Auto {
+            // 1. Plan mode strictly forbids mutating tools & shell without cancelling sibling
+            // read-only tool calls in the same turn (relaxed execution policy, ZC-12).
+            if self.policy.is_plan_only() {
+                return Ok(ApprovalDecision::Deny {
+                    reason: format!(
+                        "Blocked by Plan (read-only) mode: tool '{}' cannot modify files or execute commands. Continue planning with read-only tools.",
+                        request.tool_name
+                    ),
+                });
+            }
+
+            // 2. Auto mode auto-approves within FolderTrustStore & OS sandbox boundaries.
+            if self.policy.auto_approves_writes() {
                 return Ok(ApprovalDecision::Allow);
             }
 
+            // 3. Session-level approval cache.
             if self
                 .session_approved_tools
                 .lock()
@@ -151,7 +145,10 @@ impl AgentApprovalHandler for LocalHitlApprovalHandler {
                 return Ok(ApprovalDecision::Allow);
             }
 
-            if self.is_allowlisted_by_workspace_rules(&request) {
+            // 4. Persisted workspace allowlist rules (`permission-rules.json`).
+            if let (Some(store), Some(cwd)) = (&self.trust_store, &self.workspace_cwd)
+                && store.matches_permission_rule(cwd, &request.tool_name, &request.arguments)
+            {
                 return Ok(ApprovalDecision::Allow);
             }
 
@@ -230,35 +227,40 @@ impl AgentApprovalHandler for LocalHitlApprovalHandler {
                         .option_id
                         .as_deref()
                         .is_some_and(|s| s == "allow_workspace");
+                let session_scope = workspace_scope
+                    || decision
+                        .scope
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("session"))
+                    || decision
+                        .option_id
+                        .as_deref()
+                        .is_some_and(|s| s == "allow_session");
                 if workspace_scope {
-                    self.persist_workspace_rule(&request);
+                    self.persist_workspace_allowlist(&request);
+                }
+                if session_scope {
                     self.session_approved_tools
                         .lock()
                         .await
                         .insert(request.tool_name);
-                } else {
-                    let session_scope = decision
-                        .scope
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("session"))
-                        || decision
-                            .option_id
-                            .as_deref()
-                            .is_some_and(|s| s == "allow_session");
-                    if session_scope {
-                        self.session_approved_tools
-                            .lock()
-                            .await
-                            .insert(request.tool_name);
-                    }
                 }
                 Ok(ApprovalDecision::Allow)
             } else {
+                let user_note = decision
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let formatted_reason = match user_note {
+                    Some(note) => format!(
+                        "User denied tool '{}': {note}. Incorporate this feedback into your next step.",
+                        request.tool_name
+                    ),
+                    None => format!("User denied tool '{}'", request.tool_name),
+                };
                 Ok(ApprovalDecision::Deny {
-                    reason: decision
-                        .reason
-                        .filter(|r| !r.trim().is_empty())
-                        .unwrap_or_else(|| format!("user denied tool '{}'", request.tool_name)),
+                    reason: formatted_reason,
                 })
             }
         })

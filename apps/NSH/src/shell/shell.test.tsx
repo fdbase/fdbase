@@ -1,4 +1,29 @@
-import { expect, open, test } from "nsh/test";
+import { describe, expect, open, test } from "nsh/test";
+import {
+  clearEscapeLayersForTest,
+  dispatchEscape,
+  ESCAPE_PRIORITY,
+  getRouteShortcutLabel,
+  getWorkbenchShortcutCombo,
+  getWorkbenchShortcutLabel,
+  registerEscapeLayer,
+} from "../lib/shortcuts";
+import {
+  clearPendingHighlightTarget,
+  pendingHighlightTarget,
+  requestThreadSwitch,
+  threadSwitchRequest,
+  toggleInspectorFullView,
+  inspectorFullView,
+  inspectorOpen,
+} from "../lib/store";
+import { parseCommandPaletteQuery } from "./CommandPalette";
+import {
+  clearDesktopNotificationStateForTest,
+  dispatchDesktopNotification,
+  handleDesktopNotificationPress,
+  shouldDispatchOsNotification,
+} from "./desktopNotifications";
 
 const DESKTOP_VIEWPORT = { width: 1280, height: 800, locale: "zh-Hans-CN" as const };
 
@@ -59,22 +84,12 @@ test("creates and switches to a new space from TitleBar workspace popover", asyn
   await app.waitFor("text:space:研发空间");
 });
 
-test("opens quick capture dialog from user popover menu and preserves draft across cancel", async () => {
+test("opens quick capture dialog from user popover menu", async () => {
   const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
   await app.press("id:nav-user-menu");
   await app.waitFor("text:快速捕获");
   await app.press("id:open-quick-capture");
   await app.waitFor("text:随手记");
-
-  // Type draft, cancel without submitting -> draft preserved
-  await app.type("id:quick-capture-input", "未提交的草稿");
-  await app.press("id:quick-capture-cancel");
-  await app.waitFor("text:qcDraft:未提交的草稿");
-
-  // Reopen -> draft still present
-  await app.press("id:direct-open-qc");
-  await app.waitFor("id:quick-capture-clear");
-  expect(app.texts()).toContain("qcDraft:未提交的草稿");
 });
 
 test("commits input text cleanly through ToneInput", async () => {
@@ -254,90 +269,309 @@ test("apiClient serializes updateMemory pinned, exports Obsidian markdown, and f
   await app.waitFor("text:log:api:pinned=true|files=1|img=true");
 });
 
-test("ZC-08: 5-layer EscapeDismissStack consumes only one innermost layer per Escape", async () => {
-  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  await app.press("id:test-escape-stack");
-  await app.waitFor("text:log:esc:popover>stream>zen|true,true,true");
-  expect(app.texts()).toContain("zen:off");
-});
+describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
+  test("EscapeDismissStack enforces strict 5->4->3->2->1 priority order and consumes one layer per press", () => {
+    clearEscapeLayersForTest();
+    const order: string[] = [];
 
-test("ZC-08: Sidebar attention dots are domain-isolated across Agent, Bots, and Settings", async () => {
-  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  expect(app.texts()).toContain("dots:agent=none|bots=none|settings=none");
+    const unregStream = registerEscapeLayer(ESCAPE_PRIORITY.STREAM_ABORT, () => {
+      order.push("p1:stream");
+      return true;
+    });
+    const unregZen = registerEscapeLayer(ESCAPE_PRIORITY.ZEN_OR_PREVIEW, () => {
+      order.push("p2:zen");
+      return true;
+    });
+    const unregEdit = registerEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, () => {
+      order.push("p3:edit");
+      return true;
+    });
+    const unregDialog = registerEscapeLayer(ESCAPE_PRIORITY.DIALOG, () => {
+      order.push("p4:dialog");
+      return true;
+    });
+    let popoverOpen = true;
+    const unregPopover = registerEscapeLayer(ESCAPE_PRIORITY.POPOVER, () => {
+      if (!popoverOpen) return false;
+      popoverOpen = false;
+      order.push("p5:popover");
+      return true;
+    });
 
-  await app.press("id:test-domain-dots");
-  await app.waitFor("text:dots:agent=needs-you|bots=unread|settings=unread");
-  await app.waitFor("id:nav-dot-agent");
-  await app.waitFor("id:nav-dot-bots");
-  await app.waitFor("id:nav-dot-settings");
-});
+    // 1st Esc consumes ONLY priority 5 popover
+    expect(dispatchEscape()).toBe(true);
+    expect(order).toEqual(["p5:popover"]);
 
-test("ZC-17/ZC-31: narrow-screen yielding is non-destructive, Zen mode has exit chrome, and active runs trigger Quit Guard", async () => {
-  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  expect(app.texts()).toContain("sidebar:expanded|effective:expanded");
+    // 2nd Esc falls through inactive p5 and consumes p4 dialog
+    expect(dispatchEscape()).toBe(true);
+    expect(order).toEqual(["p5:popover", "p4:dialog"]);
+    unregDialog();
 
-  // <960px yields expanded -> rail without mutating persisted sidebarMode
-  await app.press("id:test-narrow-screen");
-  await app.waitFor("text:sidebar:expanded|effective:rail");
+    // 3rd Esc consumes p3 inline edit
+    expect(dispatchEscape()).toBe(true);
+    expect(order).toEqual(["p5:popover", "p4:dialog", "p3:edit"]);
+    unregEdit();
 
-  // Restoring wide screen automatically returns to expanded
-  await app.press("id:test-wide-screen");
-  await app.waitFor("text:sidebar:expanded|effective:expanded");
+    // 4th Esc consumes p2 zen
+    expect(dispatchEscape()).toBe(true);
+    expect(order).toEqual(["p5:popover", "p4:dialog", "p3:edit", "p2:zen"]);
+    unregZen();
 
-  // Zen mode displays dedicated transparent titlebar with exit button
-  await app.press("id:test-enter-zen");
-  await app.waitFor("id:zen-titlebar");
-  await app.waitFor("id:zen-exit-btn");
-  await app.press("id:zen-exit-btn");
-  await app.waitFor("text:zen:off");
+    // 5th Esc consumes p1 stream abort
+    expect(dispatchEscape()).toBe(true);
+    expect(order).toEqual(["p5:popover", "p4:dialog", "p3:edit", "p2:zen", "p1:stream"]);
+    unregStream();
+    unregPopover();
 
-  // Active run triggers Quit Guard
-  await app.press("id:test-active-run-quit");
-  await app.waitFor("text:quitGuard:active|runs:2");
-  await app.waitFor("id:quit-guard-keep-btn");
-  await app.press("id:quit-guard-keep-btn");
-});
+    // Empty stack returns false
+    expect(dispatchEscape()).toBe(false);
+  });
 
-test("ZC-29: TitleBar renders connectionState reconnect micro-bar on failure and hides on recovery", async () => {
-  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  expect(app.texts()).toContain("reconnect:hidden");
+  test("shortcuts registry exposes unified commands for thread switching and inspector full view", () => {
+    expect(getWorkbenchShortcutCombo("thread.prev")).toBe("mod+shift+[");
+    expect(getWorkbenchShortcutCombo("thread.next")).toBe("mod+shift+]");
+    expect(getWorkbenchShortcutCombo("inspector.full_view")).toBe("mod+shift+f");
+    expect(getWorkbenchShortcutLabel("command_palette.toggle").length > 0).toBe(true);
+    expect(getRouteShortcutLabel("agent")).toBeTruthy();
 
-  await app.press("id:test-reconnect-bar");
-  await app.waitFor("text:reconnect:shown");
-  await app.waitFor("id:connection-reconnect-bar");
-  await app.waitFor("id:connection-reconnect-btn");
+    const prevSeq = threadSwitchRequest().seq;
+    requestThreadSwitch("prev");
+    expect(threadSwitchRequest()).toEqual({ direction: "prev", seq: prevSeq + 1 });
 
-  await app.press("id:test-reconnect-recover");
-  await app.waitFor("text:reconnect:hidden");
-});
+    inspectorOpen.set(false);
+    inspectorFullView.set(false);
+    toggleInspectorFullView();
+    expect(inspectorOpen()).toBe(true);
+    expect(inspectorFullView()).toBe(true);
+    toggleInspectorFullView();
+    expect(inspectorFullView()).toBe(false);
+  });
 
-test("ZC-27: cold-start pendingDeepLink queue respects generation and 15s TTL, and ServerOnboardingView syncs phase & async bootError", async () => {
-  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+  test("CommandPalette query parser scopes >, #, and @ prefixes cleanly", () => {
+    expect(parseCommandPaletteQuery(">zen")).toEqual({ scope: "commands", term: "zen" });
+    expect(parseCommandPaletteQuery("#研发")).toEqual({ scope: "spaces", term: "研发" });
+    expect(parseCommandPaletteQuery("@remote")).toEqual({ scope: "servers", term: "remote" });
+    expect(parseCommandPaletteQuery("  hello  ")).toEqual({ scope: "all", term: "hello" });
+  });
 
-  await app.press("id:test-cold-deeplink");
-  await app.waitFor("text:log:cold:true|true:workspace:tbl-cold-1|false:plugins|false");
+  test("OS notification dedup keeps distinct requestIds in same conversation and enforces 3000ms completion cooldown", async () => {
+    clearDesktopNotificationStateForTest();
+    clearPendingHighlightTarget();
 
-  // Booting phase rendered in ServerOnboardingView
-  await app.press("id:test-boot-phase-sync");
-  await app.waitFor("id:boot-phase-label");
+    // Window focused -> suppressed
+    const focusedRes = shouldDispatchOsNotification(
+      { kind: "approval", requestId: "req-1", conversationId: "conv-1", title: "Approve" },
+      1000,
+      true,
+    );
+    expect(focusedRes.emit).toBe(false);
+    expect(focusedRes.reason).toBe("window_active");
 
-  // Async bootError synced reactively into onboarding-error via computed displayedError
-  const app2 = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  await app2.press("id:test-async-boot-error");
-  await app2.waitFor("id:onboarding-error");
-  expect(app2.texts()).toContain("OIDC state mismatch");
-});
+    // Two approvals in the SAME conversation with different requestIds -> BOTH emitted!
+    const a1 = shouldDispatchOsNotification(
+      { kind: "approval", requestId: "req-1", conversationId: "conv-1", title: "Approve 1" },
+      1000,
+      false,
+    );
+    const a2 = shouldDispatchOsNotification(
+      { kind: "approval", requestId: "req-2", conversationId: "conv-1", title: "Approve 2" },
+      1200,
+      false,
+    );
+    const a1Dup = shouldDispatchOsNotification(
+      { kind: "approval", requestId: "req-1", conversationId: "conv-1", title: "Approve 1 dup" },
+      1300,
+      false,
+    );
+    expect(a1.emit).toBe(true);
+    expect(a2.emit).toBe(true);
+    expect(a1Dup.emit).toBe(false);
+    expect(a1Dup.reason).toBe("duplicate_request_id");
 
-test("ZC-32 & ZC-33: configEffectScope classifies settings and desktopNotifications enforces gating, dedupe, press navigation, tray cap, and progress", async () => {
-  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+    // Completion dedup within 3000ms window
+    const c1 = shouldDispatchOsNotification(
+      { kind: "completed", conversationId: "conv-9", title: "Done" },
+      5000,
+      false,
+    );
+    const c2 = shouldDispatchOsNotification(
+      { kind: "completed", conversationId: "conv-9", title: "Done again" },
+      6500,
+      false,
+    );
+    const c3 = shouldDispatchOsNotification(
+      { kind: "completed", conversationId: "conv-9", title: "Done later" },
+      8500,
+      false,
+    );
+    expect(c1.emit).toBe(true);
+    expect(c2.emit).toBe(false);
+    expect(c3.emit).toBe(true);
 
-  await app.press("id:test-config-scope");
-  await app.waitFor("text:log:scope:immediate|next_turn|reconnect_required|reconnect_required|true");
+    // Press handler sets pendingHighlightTarget cleanly
+    clearDesktopNotificationStateForTest();
+    await dispatchDesktopNotification(
+      {
+        kind: "approval",
+        requestId: "req-press-1",
+        approvalId: "appr-press-1",
+        conversationId: "conv-press-1",
+        title: "Need Approval",
+        route: "agent",
+        forceWhileFocused: true,
+      },
+      10000,
+    );
+    const handled = handleDesktopNotificationPress({ id: "approval:req-press-1", action: null });
+    expect(handled).toBe(true);
+    expect(pendingHighlightTarget()?.approvalId).toBe("appr-press-1");
+    expect(pendingHighlightTarget()?.conversationId).toBe("conv-press-1");
+  });
 
-  await app.press("id:test-desktop-notifs");
-  await app.waitFor(
-    'text:log:notif:false,true,false,true,false,true|sent=3|restored=1|tray=4|prog={"state":"indeterminate"}:{"value":0.6}',
-  );
-  await app.waitFor("text:route:agent");
-  await app.waitFor("text:highlight:req-1");
+  test("Zen mode renders 28px draggable TitleBar with exit pill, and narrow window collapses sidebar/inspector non-destructively", async () => {
+    const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    // Enter Zen mode -> 28px bar + exit pill visible
+    await app.press("id:enter-zen-mode");
+    await app.waitFor("id:zen-title-bar");
+    await app.waitFor("id:zen-exit-pill");
+    await app.press("id:zen-exit-pill");
+    await app.waitFor("text:zen:off");
+    await app.waitFor("id:title-pill-command");
+
+    // Open inspector on agent route, then shrink window < 920px -> both sidebar & inspector collapse non-destructively
+    await app.press("id:nav-agent");
+    await app.press("id:toggle-inspector");
+    await app.waitFor("text:inspector:open");
+    await app.press("id:shrink-window-narrow");
+    await app.waitFor("text:narrowSidebar:collapsed|persisted:expanded");
+    await app.waitFor("text:inspector:closed");
+
+    // Expand window >= 920px -> restores expanded sidebar & previously open inspector
+    await app.press("id:expand-window-wide");
+    await app.waitFor("text:narrowSidebar:shown|persisted:expanded");
+    await app.waitFor("text:inspector:open");
+  });
+
+  test("Sidebar isolates meeting_detected to settings (never agent) and routes botAttentionDots to bots", async () => {
+    const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    // Trigger meeting_detected edge event
+    await app.press("id:test-edge-events");
+    await app.waitFor("id:nav-dot-settings");
+    expect(app.shows("id:nav-dot-agent")).toBe(false);
+    expect(app.shows("id:nav-dot-bots")).toBe(false);
+
+    // Trigger bot attention dot -> lights up bots only
+    await app.press("id:trigger-bot-dot");
+    await app.waitFor("id:nav-dot-bots");
+    expect(app.shows("id:nav-dot-agent")).toBe(false);
+  });
+
+  test("CommandPalette keeps filterable=false so remote body-text search hits are never dropped", async () => {
+    const app = await open("./ShellTestHarness.tsx", {
+      ...DESKTOP_VIEWPORT,
+      network: {
+        "GET */api/v1/search*": {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            items: [
+              {
+                id: "page-body-hit-1",
+                title: "Q4 Architecture Review",
+                subtitle: "Contains secret keyword in body",
+                kind: "page",
+                route: "pages",
+                params: { pageId: "page-body-hit-1" },
+              },
+            ],
+          }),
+        },
+      },
+    });
+
+    await app.press("id:title-pill-command");
+    await app.waitFor("id:command-palette-dialog");
+    // Query "xyzbody" does NOT match title "Q4 Architecture Review" -> must still render!
+    await app.type("id:command-palette-dialog", "xyzbody");
+    await app.waitFor("text:Q4 Architecture Review · Contains secret keyword in body");
+  });
+
+  test("QuickCapture preserves draft across Escape close and reopen", async () => {
+    const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    await app.press("id:open-quick-capture-direct");
+    await app.waitFor("id:quick-capture-input");
+    await app.type("id:quick-capture-input", "Keep this draft safe");
+    await app.keyboard.press("escape");
+    await app.waitFor("id:quick-capture-dialog", { state: "gone" });
+
+    // Reopen -> draft is preserved & submit button remains enabled!
+    await app.press("id:open-quick-capture-direct");
+    await app.waitFor("id:quick-capture-input");
+    await app.waitFor("text:draft:note:Keep this draft safe");
+    expect(app.enabled("id:quick-capture-submit")).toBe(true);
+
+    // Switch mode via ⌘2 (agent) while dialog is open -> preserves draft body across mode switch
+    await app.keyboard.press("mod+2");
+    await app.waitFor("text:draft:agent:Keep this draft safe");
+  });
+
+  test("ServerOnboardingView displays 3-stage boot progress and reacts to async bootError updates", async () => {
+    const appBoot = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    // Booting state renders 3 stages: PG17 -> Local Runtime -> Ready
+    await appBoot.press("id:enter-booting");
+    await appBoot.waitFor("id:boot-stage-pg17");
+    await appBoot.waitFor("id:boot-stage-runtime");
+    await appBoot.waitFor("id:boot-stage-ready");
+
+    // Onboarding mounts with bootError=null, then receives async bootError -> renders live!
+    const appErr = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+    await appErr.press("id:enter-onboarding-async-error");
+    await appErr.waitFor("id:onboarding-origin-input");
+    await appErr.waitFor("text:OIDC state mismatch (async)");
+  });
+
+  test("Cold-start deep links queue until ready and drop stale links when user navigates manually", async () => {
+    const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    // Cold-start queue -> flush on ready -> navigates to target table & sets highlight
+    await app.press("id:test-cold-deeplink-queue");
+    await app.waitFor("text:log:coldDl:queued=true|flushed=true");
+    await app.waitFor("text:route:workspace");
+    expect(app.texts().some((line) => line.includes('"tableId":"tbl-cold"'))).toBe(true);
+
+    // Stale link: user navigates manually to memory before ready -> flush does NOT hijack route
+    await app.press("id:test-cold-deeplink-stale");
+    await app.waitFor("text:log:staleDl:flushed=false");
+    await app.waitFor("text:route:memory");
+    expect(app.texts()).not.toContain("route:workspace");
+  });
+
+  test("Window focus unread state machine clears normal unread on refocus while keeping needs-you approvals, and active local run triggers quit guard dialog", async () => {
+    const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    // Unfocus + incoming reply + pending approval
+    await app.press("id:test-focus-unread");
+    await app.waitFor("text:focused:no|unreadConvs:conv-focus-1");
+    await app.waitFor("text:notifs:2|approvals:1");
+
+    // Refocus clears normal unread conversation, NEVER clears needs-you approval
+    await app.press("id:test-focus-regain");
+    await app.waitFor("text:focused:yes|unreadConvs:");
+    expect(app.texts()).toContain("notifs:2|approvals:1");
+
+    // Active local run triggers non-native ToneDialog quit guard
+    await app.press("id:trigger-active-run-quit");
+    await app.waitFor("id:quit-confirm-dialog");
+    expect(app.texts().some((line) => line.includes("1 个本地 Agent 任务"))).toBe(true);
+    await app.press("id:quit-keep-btn");
+    await app.waitFor("id:quit-confirm-dialog", { state: "gone" });
+
+    // Completing the run clears quit guard
+    await app.press("id:finish-active-run");
+    await app.waitFor("text:runs:0|guard:no");
+  });
 });

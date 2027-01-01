@@ -1,145 +1,109 @@
 /**
- * composerAttachments — Unified attachment normalization, `.ts` MIME correction,
- * max-10 capacity cap, full `PasteEvent` routing (files / URIs / tooLarge / HTML `<table>`
- * plain-text preference over screenshot / `>=15KB` clipboard-text auto-chip),
- * per-chip status & retry helpers, and send-lock predicates (ZC-07).
+ * composerAttachments — Rich attachment state machine, clipboard paste routing,
+ * >= 15 KiB large-text-to-chip conversion, `.ts` MIME normalization, and native
+ * `onFileDragEnter/Leave/Drop` full-window dropzone classification (ZC-07).
  */
-import type { PasteEvent, UnreadFile } from "nsh";
-import { resolveFileIconKind } from "../../ui";
+import type { PasteEvent } from "nsh";
+import { composerLocaleText } from "./composerDraftStore";
 
-export const MAX_COMPOSER_ATTACHMENTS = 10;
-export const DEFAULT_PASTE_MAX_SIZE_BYTES = 25 * 1024 * 1024;
+export const MAX_CHAT_ATTACHMENTS = 10;
 export const LARGE_PASTE_TEXT_THRESHOLD_BYTES = 15 * 1024;
+export const MAX_ATTACHMENT_FILE_BYTES = 20 * 1024 * 1024;
 
-export type ComposerAttachmentKind = "image" | "pdf" | "code" | "text" | "file";
-export type ComposerAttachmentStatus = "ready" | "uploading" | "failed";
-export type ComposerAttachmentSource =
-  | "picker"
-  | "drop"
-  | "paste-file"
-  | "paste-uri"
-  | "clipboard-text";
+export type ComposerAttachmentKind =
+  | "file"
+  | "image"
+  | "clipboard-text"
+  | "directory"
+  | "link";
 
-export interface ComposerAttachmentItem {
+export type ComposerAttachmentStatus = "ready" | "uploading" | "error";
+
+export interface ComposerAttachment {
   id: string;
   name: string;
-  sizeBytes?: number;
+  kind: ComposerAttachmentKind;
   mimeType?: string;
-  kind?: ComposerAttachmentKind;
-  status?: ComposerAttachmentStatus;
-  /** Legacy boolean kept in sync for backwards compatibility with existing callers. */
-  uploading?: boolean;
-  error?: string | null;
+  sizeBytes?: number;
   uri?: string;
-  localPath?: string;
-  source?: ComposerAttachmentSource;
-  /** Inline payload for `clipboard-text` chips converted from `>=15KB` pasted text. */
   textContent?: string;
-  /** Raw pasted `File` object when created from `PasteEvent.files`. */
-  file?: File;
+  file?: File | null;
+  status: ComposerAttachmentStatus;
+  errorMessage?: string;
 }
 
-const EXT_TO_MIME: Readonly<Record<string, string>> = {
-  ts: "text/typescript",
-  tsx: "text/typescript",
-  mts: "text/typescript",
-  cts: "text/typescript",
-  js: "text/javascript",
-  jsx: "text/javascript",
-  mjs: "text/javascript",
-  cjs: "text/javascript",
-  json: "application/json",
-  md: "text/markdown",
-  markdown: "text/markdown",
-  txt: "text/plain",
-  log: "text/plain",
-  csv: "text/csv",
-  tsv: "text/tab-separated-values",
-  rs: "text/x-rust",
-  py: "text/x-python",
-  go: "text/x-go",
-  sql: "application/sql",
-  yaml: "application/yaml",
-  yml: "application/yaml",
-  toml: "application/toml",
-  sh: "text/x-shellscript",
-  zsh: "text/x-shellscript",
-  bash: "text/x-shellscript",
-  html: "text/html",
-  htm: "text/html",
-  css: "text/css",
-  xml: "application/xml",
-  pdf: "application/pdf",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-  gif: "image/gif",
-  svg: "image/svg+xml",
-  heic: "image/heic",
-};
+export interface LegacyAttachmentLike {
+  id: string;
+  name: string;
+  kind?: ComposerAttachmentKind;
+  mimeType?: string;
+  sizeBytes?: number;
+  uri?: string;
+  textContent?: string;
+  file?: File | null;
+  status?: ComposerAttachmentStatus;
+  errorMessage?: string;
+}
 
-const CODE_EXTENSIONS = new Set([
-  "ts",
-  "tsx",
-  "mts",
-  "cts",
-  "js",
-  "jsx",
-  "mjs",
-  "cjs",
-  "rs",
-  "py",
-  "go",
-  "java",
-  "kt",
-  "swift",
-  "c",
-  "cc",
-  "cpp",
-  "h",
-  "hpp",
-  "cs",
-  "rb",
-  "php",
-  "sql",
-  "sh",
-  "zsh",
-  "bash",
-  "json",
-  "yaml",
-  "yml",
-  "toml",
-  "xml",
-  "html",
-  "css",
-  "scss",
-]);
+export interface FileDropEventLike {
+  uris: string[];
+  mimeTypes: string[];
+  files: Array<{
+    file: File | null;
+    name: string;
+    type: string;
+    size: number;
+    status: "read" | "tooLarge";
+  }>;
+  links: string[];
+}
 
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "heic", "bmp", "ico"]);
+export interface PasteClassificationResult {
+  attachments: ComposerAttachment[];
+  warnings: string[];
+  /** True when the pasted large text was converted to a chip and should NOT stay inline in input. */
+  convertedLargeText: boolean;
+  /** True when HTML table + plain text preferred text over screenshot bitmap. */
+  preferredPlainTextForTable: boolean;
+  /** Original raw text when converted to a chip so caller can strip it from controlled input. */
+  strippedText?: string;
+}
 
-const TABLE_HTML_RE = /<table(?:\s|>)/i;
+export interface FileDropClassificationResult {
+  attachments: ComposerAttachment[];
+  directoryPaths: string[];
+  warnings: string[];
+}
 
 let attachmentSeq = 0;
 
-function nextAttachmentId(prefix: string, now = Date.now()): string {
+function nextAttachmentId(prefix = "att"): string {
   attachmentSeq += 1;
-  return `${prefix}-${now}-${attachmentSeq}`;
+  return `${prefix}-${Date.now().toString(36)}-${attachmentSeq}`;
 }
 
-function extractExtension(filename: string): string {
-  const base = filename.split(/[\\/]/).pop() ?? filename;
-  const dotIdx = base.lastIndexOf(".");
-  if (dotIdx <= 0 || dotIdx === base.length - 1) return "";
-  return base.slice(dotIdx + 1).toLowerCase();
+/** Normalizes any legacy `{ id, name }` item into a full `ComposerAttachment`. */
+export function normalizeComposerAttachment(item: LegacyAttachmentLike): ComposerAttachment {
+  const mime = normalizeAttachmentMime(item.name, item.mimeType);
+  const inferredKind: ComposerAttachmentKind =
+    item.kind ??
+    (mime.startsWith("image/") ? "image" : item.uri?.startsWith("http") ? "link" : "file");
+  return {
+    id: item.id,
+    name: item.name,
+    kind: inferredKind,
+    mimeType: mime,
+    sizeBytes: item.sizeBytes,
+    uri: item.uri,
+    textContent: item.textContent,
+    file: item.file,
+    status: item.status ?? "ready",
+    errorMessage: item.errorMessage,
+  };
 }
 
-/** Computes exact UTF-8 byte length without relying on Node `Buffer`. */
+/** Accurate UTF-8 byte length calculation without requiring browser `Blob`. */
 export function utf8ByteLength(text: string): number {
-  if (!text) return 0;
-  if (typeof TextEncoder !== "undefined") {
-    return new TextEncoder().encode(text).length;
-  }
   let bytes = 0;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
@@ -147,7 +111,8 @@ export function utf8ByteLength(text: string): number {
       bytes += 1;
     } else if (code <= 0x7ff) {
       bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      // Surrogate pair (4 UTF-8 bytes)
       bytes += 4;
       i += 1;
     } else {
@@ -157,314 +122,337 @@ export function utf8ByteLength(text: string): number {
   return bytes;
 }
 
-/**
- * Normalizes attachment MIME types, explicitly fixing macOS/browser `.ts` -> `video/mp2t`
- * misclassification to `text/typescript` and filling missing/generic MIME types by extension.
- */
-export function normalizeAttachmentMimeType(name: string, rawMime?: string | null): string {
-  const ext = extractExtension(name);
-  const cleanRaw = (rawMime ?? "").trim().toLowerCase();
+/** Fixes common OS MIME misclassifications (notably `.ts` misdetected as `video/mp2t`). */
+export function normalizeAttachmentMime(name: string, rawMime?: string | null): string {
+  const lowerName = name.trim().toLowerCase();
+  const cleanMime = (rawMime ?? "").trim().toLowerCase();
 
-  // Fix `.ts` / `.tsx` / `.mts` / `.cts` misdetected as MPEG-2 Transport Stream (`video/mp2t`)
-  if (ext === "ts" || ext === "tsx" || ext === "mts" || ext === "cts") {
-    return "text/typescript";
-  }
-
-  if (ext && EXT_TO_MIME[ext]) {
-    if (
-      !cleanRaw ||
-      cleanRaw === "application/octet-stream" ||
-      cleanRaw === "video/mp2t" ||
-      cleanRaw === "unknown/unknown"
-    ) {
-      return EXT_TO_MIME[ext];
+  if (/\.(ts|tsx|mts|cts)$/.test(lowerName)) {
+    if (!cleanMime || cleanMime === "video/mp2t" || cleanMime === "application/octet-stream") {
+      return "text/typescript";
     }
   }
+  if (/\.mdx?$/.test(lowerName)) return "text/markdown";
+  if (/\.json$/.test(lowerName)) return "application/json";
+  if (/\.rs$/.test(lowerName)) return "text/x-rust";
+  if (/\.py$/.test(lowerName)) return "text/x-python";
+  if (/\.sql$/.test(lowerName)) return "application/sql";
+  if (/\.(ya?ml)$/.test(lowerName)) return "text/yaml";
+  if (/\.csv$/.test(lowerName)) return "text/csv";
+  if (/\.png$/.test(lowerName)) return "image/png";
+  if (/\.(jpe?g)$/.test(lowerName)) return "image/jpeg";
+  if (/\.webp$/.test(lowerName)) return "image/webp";
+  if (/\.gif$/.test(lowerName)) return "image/gif";
+  if (/\.pdf$/.test(lowerName)) return "application/pdf";
 
-  if (cleanRaw) return cleanRaw;
-  return ext && EXT_TO_MIME[ext] ? EXT_TO_MIME[ext] : "application/octet-stream";
+  return cleanMime || "application/octet-stream";
 }
 
-/** Infers a concise Tone UI attachment kind from filename and normalized MIME type. */
-export function inferAttachmentKind(
-  name: string,
-  mimeType?: string | null,
-): ComposerAttachmentKind {
-  const ext = extractExtension(name);
-  const mime = normalizeAttachmentMimeType(name, mimeType);
-
-  if (mime.startsWith("image/") || IMAGE_EXTENSIONS.has(ext)) return "image";
-  if (mime === "application/pdf" || ext === "pdf") return "pdf";
-  if (CODE_EXTENSIONS.has(ext) || mime === "text/typescript" || mime === "text/javascript") {
-    return "code";
-  }
-  if (mime.startsWith("text/") || ext === "txt" || ext === "md" || ext === "csv" || ext === "log") {
-    return "text";
-  }
-  return "file";
+export function formatAttachmentSize(bytes?: number): string {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 10 * 1024 ? 0 : 1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Resolves effective attachment status (`ready` | `uploading` | `failed`) including legacy `uploading` flag. */
-export function resolveAttachmentStatus(att: ComposerAttachmentItem): ComposerAttachmentStatus {
-  if (att.status === "uploading" || att.status === "failed" || att.status === "ready") {
-    return att.status;
-  }
-  if (att.uploading) return "uploading";
-  if (att.error && att.error.trim().length > 0) return "failed";
-  return "ready";
+/** Detects spreadsheet / rich HTML table clipboard payloads (Excel, Numbers, Google Sheets). */
+export function isHtmlTablePaste(html?: string | null): boolean {
+  if (!html) return false;
+  return /<table[\s>]/i.test(html);
 }
 
-/** Formats attachment byte size into crisp tabular-friendly text (e.g. `512 B`, `4.2 KB`, `1.8 MB`). */
-export function formatAttachmentSize(sizeBytes?: number): string {
-  if (sizeBytes === undefined || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
-    return "";
-  }
-  if (sizeBytes < 1024) {
-    return `${Math.round(sizeBytes)} B`;
-  }
-  if (sizeBytes < 1024 * 1024) {
-    const kb = sizeBytes / 1024;
-    return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
-  }
-  const mb = sizeBytes / (1024 * 1024);
-  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
-}
-
-/** Maps an attachment's name and optional `kind` to a filename recognized by `FileTypeIcon`. */
-export function resolveAttachmentIconName(att: ComposerAttachmentItem): string {
-  const name = (att.name || "").trim();
-  if (name && resolveFileIconKind(name) !== "file") {
-    return name;
-  }
-  switch (att.kind) {
-    case "image":
-      return "attachment.png";
-    case "pdf":
-      return "attachment.pdf";
-    case "code":
-      return "attachment.ts";
-    case "text":
-      return "clipboard.txt";
-    default:
-      return name || "attachment.bin";
-  }
-}
-
-/**
- * Send-lock gate (ZC-07):
- * - Blocks send while any attachment is `uploading` or `failed`.
- * - Allows sending empty text when at least one attachment is `ready`.
- */
-export function evaluateComposerSendReadiness(
-  text: string,
-  attachments: readonly ComposerAttachmentItem[] = [],
-): { allowed: boolean; reason?: "empty" | "uploading" | "failed" } {
-  let hasReadyAttachment = false;
-  for (const att of attachments) {
-    const st = resolveAttachmentStatus(att);
-    if (st === "uploading") return { allowed: false, reason: "uploading" };
-    if (st === "failed") return { allowed: false, reason: "failed" };
-    hasReadyAttachment = true;
-  }
-  if (text.trim().length > 0 || hasReadyAttachment) {
-    return { allowed: true };
-  }
-  return { allowed: false, reason: "empty" };
-}
-
-/** Appends incoming attachments while enforcing the max attachment cap (default 10). */
-export function appendAttachmentsWithCap(
-  existing: readonly ComposerAttachmentItem[],
-  incoming: readonly ComposerAttachmentItem[],
-  maxAttachments = MAX_COMPOSER_ATTACHMENTS,
-): {
-  next: ComposerAttachmentItem[];
-  added: ComposerAttachmentItem[];
-  droppedCount: number;
-} {
-  const cap = Math.max(1, Math.floor(maxAttachments));
-  const remaining = Math.max(0, cap - existing.length);
-  const added = incoming.slice(0, remaining);
-  const droppedCount = Math.max(0, incoming.length - added.length);
-  return {
-    next: [...existing, ...added],
-    added,
-    droppedCount,
-  };
-}
-
-/** Marks a failed attachment back to `uploading` (or `ready`) when retrying a chip. */
-export function markAttachmentRetrying(
-  list: readonly ComposerAttachmentItem[],
-  id: string,
-): ComposerAttachmentItem[] {
-  return list.map((item) =>
-    item.id === id
-      ? { ...item, status: "uploading", uploading: true, error: null }
-      : item,
-  );
-}
-
-/** Extracts a clean display basename and local path from a `file://` URI. */
-export function parseFileUriToNameAndPath(uri: string): { name: string; localPath: string } {
-  let raw = uri.trim();
-  if (raw.toLowerCase().startsWith("file://")) {
-    raw = raw.slice("file://".length);
-    if (raw.startsWith("localhost/")) {
-      raw = raw.slice("localhost".length);
-    }
-  }
-  let decoded = raw;
+function basenameFromUri(uri: string): string {
+  const clean = uri.replace(/^file:\/\//i, "").replace(/\/+$/, "");
+  const parts = clean.split("/");
+  const last = parts[parts.length - 1] || clean;
   try {
-    decoded = decodeURIComponent(raw);
+    return decodeURIComponent(last);
   } catch {
-    decoded = raw;
+    return last;
   }
-  const cleanPath = decoded.replace(/\/+$/, "");
-  const segments = cleanPath.split(/[\\/]/).filter(Boolean);
-  const name = segments[segments.length - 1] || "file";
-  return { name, localPath: cleanPath };
 }
 
-/** Creates a `clipboard-text` attachment chip for large (`>=15KB`) pasted text blocks. */
-export function createClipboardTextAttachment(
-  text: string,
-  now = Date.now(),
-): ComposerAttachmentItem {
-  const sizeBytes = utf8ByteLength(text);
-  const lineCount = text.replace(/\r\n?/g, "\n").split("\n").length;
-  return {
-    id: nextAttachmentId("clip-text", now),
-    name: `pasted-text-${lineCount}L.txt`,
-    sizeBytes,
-    mimeType: "text/plain",
-    kind: "text",
-    status: "ready",
-    uploading: false,
-    source: "clipboard-text",
-    textContent: text,
-  };
-}
-
-export type ComposerPasteEventLike = Pick<
-  PasteEvent,
-  "text" | "html" | "files" | "tooLarge" | "uris"
->;
-
-export interface ComposerPasteResult {
-  /** Non-null when plain text should be inserted directly into the input. */
-  insertPlainText: string | null;
-  /** Attachments produced from pasted `files`, `uris`, or `>=15KB` text. */
-  attachments: ComposerAttachmentItem[];
-  /** Oversized files rejected natively before reading (for explicit Toast notice). */
-  tooLargeFiles: UnreadFile[];
-  /** Number of attachments dropped because the max-10 limit was reached. */
-  droppedByCapCount: number;
-  /** `true` when `>=15KB` pasted text was converted into a `clipboard-text` chip. */
-  convertedLargeText: boolean;
-  /** `true` when HTML containing `<table>` + non-empty `text` prioritized plain text over screenshot files. */
-  tablePreferredPlainText: boolean;
+function toRelativeDisplayPath(uri: string, repoRoot?: string | null): string {
+  let path = uri.replace(/^file:\/\//i, "");
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // Keep raw path if percent-decoding fails.
+  }
+  path = path.replace(/\/+$/, "");
+  if (repoRoot) {
+    const normRoot = repoRoot.replace(/\/+$/, "");
+    if (path === normRoot) return ".";
+    if (path.startsWith(`${normRoot}/`)) {
+      return path.slice(normRoot.length + 1);
+    }
+  }
+  return path;
 }
 
 /**
- * Full ZC-07 `PasteEvent` router:
- * 1. Collects `tooLarge` files for explicit Toast notification.
- * 2. When `html` contains `<table>` and `text` is non-empty (e.g. Excel / Numbers / Sheets),
- *    prefers plain text over bundled screenshot `files`.
- * 3. Converts `>=15KB` plain text into a `clipboard-text` attachment chip.
- * 4. Normalizes `files` and `file:` `uris` with `.ts` MIME correction and enforces max-10 cap.
+ * Classifies a native NSH `<Input onPaste>` payload into attachments + warnings:
+ * - Surfaces `tooLarge` files with human-readable warnings.
+ * - Prefers plain text over spreadsheet screenshot when `html` contains `<table>` and `text` is non-empty.
+ * - Converts large pasted text (`>= 15 KiB` UTF-8) into a `clipboard-text` attachment chip.
+ * - Enforces `MAX_CHAT_ATTACHMENTS = 10`.
  */
-export function processComposerPasteEvent(
-  event: ComposerPasteEventLike,
-  options?: {
-    existingCount?: number;
-    maxAttachments?: number;
-    largeTextThresholdBytes?: number;
-    now?: number;
-  },
-): ComposerPasteResult {
-  const now = options?.now ?? Date.now();
-  const existingCount = Math.max(0, options?.existingCount ?? 0);
-  const maxAttachments = Math.max(1, options?.maxAttachments ?? MAX_COMPOSER_ATTACHMENTS);
-  const threshold = options?.largeTextThresholdBytes ?? LARGE_PASTE_TEXT_THRESHOLD_BYTES;
-
-  const text = typeof event.text === "string" ? event.text : "";
-  const html = typeof event.html === "string" ? event.html : "";
-  const files = Array.isArray(event.files) ? event.files : [];
-  const uris = Array.isArray(event.uris) ? event.uris : [];
-  const tooLargeFiles = Array.isArray(event.tooLarge) ? [...event.tooLarge] : [];
-
-  const isHtmlTableWithText = TABLE_HTML_RE.test(html) && text.trim().length > 0;
-  const candidateAttachments: ComposerAttachmentItem[] = [];
-  let insertPlainText: string | null = null;
+export function classifyPasteEvent(
+  event: Pick<PasteEvent, "text" | "html" | "files" | "tooLarge" | "uris">,
+  existingCount: number,
+  maxAttachments = MAX_CHAT_ATTACHMENTS,
+): PasteClassificationResult {
+  const warnings: string[] = [];
+  const incoming: ComposerAttachment[] = [];
   let convertedLargeText = false;
+  let strippedText: string | undefined;
 
-  if (isHtmlTableWithText) {
-    // Spreadsheet copy puts both HTML <table>, tab-separated text, and a PNG screenshot in `files`:
-    // strictly prefer text over screenshot!
-    if (utf8ByteLength(text) >= threshold) {
-      candidateAttachments.push(createClipboardTextAttachment(text, now));
-      convertedLargeText = true;
-    } else {
-      insertPlainText = text;
-    }
-  } else {
-    for (const file of files) {
-      const name = (file.name || "").trim() || "pasted-image.png";
-      const mimeType = normalizeAttachmentMimeType(name, file.type);
-      const kind = inferAttachmentKind(name, mimeType);
-      candidateAttachments.push({
-        id: nextAttachmentId("paste-file", now),
+  for (const oversized of event.tooLarge ?? []) {
+    warnings.push(
+      composerLocaleText(
+        `已忽略超大文件「${oversized.name}」（${formatAttachmentSize(oversized.size)}）`,
+        `Skipped oversized file "${oversized.name}" (${formatAttachmentSize(oversized.size)})`,
+      ),
+    );
+  }
+
+  const hasText = Boolean(event.text && event.text.trim().length > 0);
+  const preferredPlainTextForTable = isHtmlTablePaste(event.html) && hasText;
+
+  // 1. Large plain text (>= 15 KiB) -> clipboard-text chip
+  if (event.text && utf8ByteLength(event.text) >= LARGE_PASTE_TEXT_THRESHOLD_BYTES) {
+    const bytes = utf8ByteLength(event.text);
+    const lineCount = event.text.split(/\r?\n/).length;
+    convertedLargeText = true;
+    strippedText = event.text;
+    incoming.push({
+      id: nextAttachmentId("clip"),
+      name: composerLocaleText(
+        `粘贴文本（${lineCount} 行）.txt`,
+        `pasted-text-${lineCount}-lines.txt`,
+      ),
+      kind: "clipboard-text",
+      mimeType: "text/plain",
+      sizeBytes: bytes,
+      textContent: event.text,
+      status: "ready",
+    });
+  }
+
+  // 2. Pasted Files (screenshots/images/docs), skipped if spreadsheet table prefers plain text
+  if (!preferredPlainTextForTable) {
+    for (const file of event.files ?? []) {
+      const name = file.name?.trim() || `clipboard-image-${attachmentSeq + 1}.png`;
+      const mime = normalizeAttachmentMime(name, file.type);
+      incoming.push({
+        id: nextAttachmentId("paste"),
         name,
+        kind: mime.startsWith("image/") ? "image" : "file",
+        mimeType: mime,
         sizeBytes: typeof file.size === "number" ? file.size : undefined,
-        mimeType,
-        kind,
-        status: "ready",
-        uploading: false,
-        source: "paste-file",
         file,
-      });
-    }
-
-    for (const rawUri of uris) {
-      const cleanUri = rawUri.trim();
-      if (!cleanUri) continue;
-      const { name, localPath } = parseFileUriToNameAndPath(cleanUri);
-      const mimeType = normalizeAttachmentMimeType(name);
-      const kind = inferAttachmentKind(name, mimeType);
-      candidateAttachments.push({
-        id: nextAttachmentId("paste-uri", now),
-        name,
-        mimeType,
-        kind,
         status: "ready",
-        uploading: false,
-        uri: cleanUri,
-        localPath,
-        source: "paste-uri",
       });
     }
+  }
 
-    if (text.length > 0) {
-      if (utf8ByteLength(text) >= threshold) {
-        candidateAttachments.push(createClipboardTextAttachment(text, now));
-        convertedLargeText = true;
-      } else if (candidateAttachments.length === 0) {
-        insertPlainText = text;
-      }
-    }
+  // 3. Local file URIs copied from Finder / file manager
+  for (const uri of event.uris ?? []) {
+    if (!uri.trim()) continue;
+    const name = basenameFromUri(uri);
+    const mime = normalizeAttachmentMime(name);
+    incoming.push({
+      id: nextAttachmentId("uri"),
+      name,
+      kind: mime.startsWith("image/") ? "image" : "file",
+      mimeType: mime,
+      uri,
+      status: "ready",
+    });
   }
 
   const remaining = Math.max(0, maxAttachments - existingCount);
-  const attachments = candidateAttachments.slice(0, remaining);
-  const droppedByCapCount = Math.max(0, candidateAttachments.length - attachments.length);
+  if (incoming.length > remaining) {
+    warnings.push(
+      composerLocaleText(
+        `单条消息最多附加 ${maxAttachments} 个附件，已保留前 ${remaining} 项`,
+        `Maximum ${maxAttachments} attachments per message; kept first ${remaining}`,
+      ),
+    );
+  }
 
   return {
-    insertPlainText,
-    attachments,
-    tooLargeFiles,
-    droppedByCapCount,
+    attachments: incoming.slice(0, remaining),
+    warnings,
     convertedLargeText,
-    tablePreferredPlainText: isHtmlTableWithText,
+    preferredPlainTextForTable,
+    strippedText,
+  };
+}
+
+/**
+ * Classifies a native `<View onFileDrop>` payload into attachments, local directory paths,
+ * web link chips, and oversized warnings.
+ */
+export function classifyFileDropEvent(
+  event: FileDropEventLike,
+  existingCount: number,
+  options?: { repoRoot?: string | null; maxAttachments?: number },
+): FileDropClassificationResult {
+  const maxAttachments = options?.maxAttachments ?? MAX_CHAT_ATTACHMENTS;
+  const warnings: string[] = [];
+  const incoming: ComposerAttachment[] = [];
+  const directoryPaths: string[] = [];
+
+  for (const droppedFile of event.files ?? []) {
+    if (droppedFile.status === "tooLarge") {
+      warnings.push(
+        composerLocaleText(
+          `已忽略超大文件「${droppedFile.name}」（${formatAttachmentSize(droppedFile.size)}）`,
+          `Skipped oversized file "${droppedFile.name}" (${formatAttachmentSize(droppedFile.size)})`,
+        ),
+      );
+      continue;
+    }
+    const mime = normalizeAttachmentMime(droppedFile.name, droppedFile.type);
+    incoming.push({
+      id: nextAttachmentId("drop"),
+      name: droppedFile.name,
+      kind: mime.startsWith("image/") ? "image" : "file",
+      mimeType: mime,
+      sizeBytes: droppedFile.size,
+      file: droppedFile.file,
+      status: "ready",
+    });
+  }
+
+  const uris = event.uris ?? [];
+  const mimeTypes = event.mimeTypes ?? [];
+  for (let i = 0; i < uris.length; i += 1) {
+    const uri = uris[i];
+    if (!uri?.trim()) continue;
+    const rawMime = mimeTypes[i] ?? "";
+    const isDir = uri.endsWith("/") || rawMime === "inode/directory";
+    const relPath = toRelativeDisplayPath(uri, options?.repoRoot);
+    if (isDir) {
+      directoryPaths.push(relPath);
+      incoming.push({
+        id: nextAttachmentId("dir"),
+        name: basenameFromUri(uri),
+        kind: "directory",
+        mimeType: "inode/directory",
+        uri: `file://${relPath}`,
+        status: "ready",
+      });
+      continue;
+    }
+    const name = basenameFromUri(uri);
+    const mime = normalizeAttachmentMime(name, rawMime);
+    incoming.push({
+      id: nextAttachmentId("drop-uri"),
+      name,
+      kind: mime.startsWith("image/") ? "image" : "file",
+      mimeType: mime,
+      uri,
+      status: "ready",
+    });
+  }
+
+  for (const link of event.links ?? []) {
+    const clean = link.trim();
+    if (!clean) continue;
+    let display = clean;
+    try {
+      const parsed = new URL(clean);
+      display = `${parsed.hostname}${parsed.pathname === "/" ? "" : parsed.pathname}`;
+    } catch {
+      // Keep raw link string.
+    }
+    incoming.push({
+      id: nextAttachmentId("link"),
+      name: display.slice(0, 64),
+      kind: "link",
+      mimeType: "text/uri-list",
+      uri: clean,
+      status: "ready",
+    });
+  }
+
+  const remaining = Math.max(0, maxAttachments - existingCount);
+  if (incoming.length > remaining) {
+    warnings.push(
+      composerLocaleText(
+        `单条消息最多附加 ${maxAttachments} 个附件，已保留前 ${remaining} 项`,
+        `Maximum ${maxAttachments} attachments per message; kept first ${remaining}`,
+      ),
+    );
+  }
+
+  return {
+    attachments: incoming.slice(0, remaining),
+    directoryPaths,
+    warnings,
+  };
+}
+
+/** Merges new attachments up to `maxCount`, deduplicating identical URIs. */
+export function mergeAttachments(
+  existing: readonly ComposerAttachment[],
+  incoming: readonly ComposerAttachment[],
+  maxCount = MAX_CHAT_ATTACHMENTS,
+): { next: ComposerAttachment[]; droppedCount: number } {
+  const seenUris = new Set(existing.map((a) => a.uri).filter((u): u is string => Boolean(u)));
+  const result = [...existing];
+  let droppedCount = 0;
+
+  for (const item of incoming) {
+    if (item.uri && seenUris.has(item.uri)) continue;
+    if (result.length >= maxCount) {
+      droppedCount += 1;
+      continue;
+    }
+    if (item.uri) seenUris.add(item.uri);
+    result.push(item);
+  }
+  return { next: result, droppedCount };
+}
+
+/**
+ * Returns true when the composer is eligible to submit:
+ * - Blocks when any attachment is `uploading` or `error`.
+ * - Allows empty text when at least one `ready` attachment is present.
+ */
+export function canSubmitComposerPayload(
+  text: string,
+  attachments: readonly ComposerAttachment[],
+  contextRefsCount = 0,
+): boolean {
+  if (attachments.some((a) => a.status === "uploading" || a.status === "error")) {
+    return false;
+  }
+  if (text.trim().length > 0) return true;
+  if (attachments.some((a) => a.status === "ready")) return true;
+  return contextRefsCount > 0;
+}
+
+/** Single-owner drag depth tracker preventing flicker when pointer crosses child views. */
+export function createFileDragCounter() {
+  let depth = 0;
+  return {
+    enter(): boolean {
+      depth += 1;
+      return depth > 0;
+    },
+    leave(): boolean {
+      depth = Math.max(0, depth - 1);
+      return depth > 0;
+    },
+    reset(): boolean {
+      depth = 0;
+      return false;
+    },
+    active(): boolean {
+      return depth > 0;
+    },
   };
 }

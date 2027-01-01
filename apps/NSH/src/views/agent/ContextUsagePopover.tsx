@@ -1,414 +1,315 @@
 /**
- * ContextUsagePopover — Compact circular ring progress indicator + direction-aware
- * `<Popover placement="top">` for conversation context window usage (ZC-16):
- * - Native GPUI circular progress ring (`Plot` + `Arc` from `nsh/base/plot`)
- * - 75% warning (`attention`/`warning`) and 90% critical (`destructive`) color tiers
- * - `>=78%` prompt cache hit rate badge
- * - One-click `/compact` trigger
- *
- * Strict invariants:
- * - Zero `onPress` on `<Popover>` trigger (`nsh-no-popover-trigger-onpress`).
- * - Zero Emoji, minimum `text-xs` (>=12px), fill-only surfaces, full zh/en bilingual copy.
+ * ContextUsagePopover — Segmented context-window utilization indicator + native `<TonePopover>`
+ * detailing token breakdown, 75%/90% threshold alerts, >=78% prompt-cache hit badge,
+ * one-click `/compact` trigger, and optional runtime-inspector shortcut (ZC-16).
  */
-import { cleanup, computed, type JSX, type Placement, signal, Text, View } from "nsh";
-import { Button, Popover } from "nsh/base";
-import { Arc, Plot } from "nsh/base/plot";
-import { resolvedLocale, t } from "../../lib/i18n";
-import { registerEscapeDismiss } from "../../lib/shortcuts";
+import { computed, type JSX, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { t } from "../../lib/i18n";
 import {
-  directionalPopupClasses,
   G2,
   MOTION,
   resolveMotionStyle,
+  ToneBadge,
   ToneButton,
   ToneIcon,
-  ToneTooltip,
+  TonePopover,
+  TonePopoverContent,
 } from "../../ui";
-import { formatCompactTokens } from "./zcodeChatModel";
+import { composerLocaleText } from "./composerDraftStore";
+import { computeContextUsageDisplay, formatCompactTokens } from "./zcodeChatModel";
 
-export const CONTEXT_WARNING_RATIO = 0.75;
-export const CONTEXT_DANGER_RATIO = 0.9;
-export const CACHE_HIT_BADGE_MIN_PCT = 78;
-
-export interface ContextUsageStats {
-  usedTokens: number;
-  contextWindow: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheReadTokens?: number;
-  cacheHitRatePct?: number | null;
-}
-
-export interface ComputedContextMetrics {
-  usedTokens: number;
-  contextWindow: number;
-  ratio: number;
-  pct: number;
-  tone: "neutral" | "warning" | "danger";
-  cacheHitRatePct: number | null;
-  showCacheBadge: boolean;
-  formattedUsed: string;
-  formattedWindow: string;
-  triggerLabel: string;
+export interface ContextUsageBreakdown {
+  systemTokens?: number;
+  historyTokens?: number;
+  toolsTokens?: number;
+  cachedTokens?: number;
 }
 
 export interface ContextUsagePopoverProps {
   usedTokens: number;
   contextWindow: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheReadTokens?: number;
-  cacheHitRatePct?: number | null;
+  breakdown?: ContextUsageBreakdown;
+  /** Prompt cache hit ratio in `0..1`; highlighted when `>= 0.78`. */
+  cacheHitRatio?: number;
   compacting?: boolean;
-  /** Compact narrow-toolbar mode (ring only, hides inline text label). */
+  onCompactContext?: () => void;
+  onOpenRuntimeInspector?: () => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   compact?: boolean;
-  onCompact?: () => void | Promise<void>;
-  onCloseRestoreFocus?: () => void;
   testIDPrefix?: string;
 }
 
-/** Computes ring fill ratio, 75%/90% tone, `>=78%` cache hit badge, and compact labels. */
-export function computeContextRingMetrics(
-  stats: ContextUsageStats,
-): ComputedContextMetrics | null {
-  if (!Number.isFinite(stats.contextWindow) || stats.contextWindow <= 0) {
-    return null;
-  }
-  const safeUsed = Math.max(0, Number.isFinite(stats.usedTokens) ? stats.usedTokens : 0);
-  const ratio = Math.min(1, safeUsed / stats.contextWindow);
-  const pct = Math.round(ratio * 100);
-  const tone: "neutral" | "warning" | "danger" =
-    ratio >= CONTEXT_DANGER_RATIO
-      ? "danger"
-      : ratio >= CONTEXT_WARNING_RATIO
-        ? "warning"
-        : "neutral";
-
-  let resolvedCachePct: number | null = null;
-  if (typeof stats.cacheHitRatePct === "number" && Number.isFinite(stats.cacheHitRatePct)) {
-    resolvedCachePct = Math.max(0, Math.min(100, Math.round(stats.cacheHitRatePct)));
-  } else if (
-    typeof stats.cacheReadTokens === "number" &&
-    Number.isFinite(stats.cacheReadTokens) &&
-    stats.cacheReadTokens > 0
-  ) {
-    const denom = Math.max(
-      stats.cacheReadTokens,
-      stats.inputTokens && stats.inputTokens > 0 ? stats.inputTokens : safeUsed,
-    );
-    if (denom > 0) {
-      resolvedCachePct = Math.max(
-        0,
-        Math.min(100, Math.round((stats.cacheReadTokens / denom) * 100)),
-      );
-    }
-  }
-
-  const formattedUsed = formatCompactTokens(safeUsed);
-  const formattedWindow = formatCompactTokens(stats.contextWindow);
-  const triggerLabel = safeUsed > 0 ? `${pct}%` : formattedWindow;
-
-  return {
-    usedTokens: safeUsed,
-    contextWindow: stats.contextWindow,
-    ratio,
-    pct,
-    tone,
-    cacheHitRatePct: resolvedCachePct,
-    showCacheBadge: resolvedCachePct !== null && resolvedCachePct >= CACHE_HIT_BADGE_MIN_PCT,
-    formattedUsed,
-    formattedWindow,
-    triggerLabel,
-  };
+export interface ContextSegment {
+  id: "system" | "history" | "tools" | "free";
+  label: string;
+  tokens: number;
+  pct: number;
+  barClass: string;
 }
 
-function CircularUsageRing(props: {
-  ratio: number;
-  tone: "neutral" | "warning" | "danger";
-  size: number;
-}): JSX.Element {
-  const startAngle = -Math.PI / 2;
-  const clamped = () => Math.max(0, Math.min(1, props.ratio));
-  const endAngle = () => startAngle + Math.max(clamped() > 0 ? 0.04 : 0, clamped()) * Math.PI * 2;
-  const fillClass = () =>
-    props.tone === "danger"
-      ? "fill-destructive"
-      : props.tone === "warning"
-        ? "fill-warning"
-        : "fill-foreground";
+/** Computes normalized segmented context window shares summing to 100%. */
+export function computeContextSegments(
+  usedTokens: number,
+  contextWindow: number,
+  breakdown?: ContextUsageBreakdown,
+): ContextSegment[] {
+  const safeWindow = Math.max(1, contextWindow);
+  const safeUsed = Math.min(safeWindow, Math.max(0, usedTokens));
 
-  return (
-    <View
-      style={{ width: props.size, height: props.size }}
-      class="items-center justify-center shrink-0"
-    >
-      <Plot
-        data={[{ x: 0, y: 1 }]}
-        x={(d) => d.x}
-        y={(d) => d.y}
-        style={{ width: props.size, height: props.size }}
-      >
-        <Arc
-          startAngle={0}
-          endAngle={Math.PI * 2}
-          innerRadius={0.64}
-          outerRadius={0.96}
-          class="fill-tint-strong"
-        />
-        <If when={clamped() > 0}>
-          <Arc
-            startAngle={startAngle}
-            endAngle={endAngle()}
-            innerRadius={0.64}
-            outerRadius={0.96}
-            cornerRadius={2}
-            class={fillClass()}
-          />
-        </If>
-      </Plot>
-    </View>
-  );
+  let sys = breakdown?.systemTokens ?? 0;
+  let hist = breakdown?.historyTokens ?? 0;
+  let tools = breakdown?.toolsTokens ?? 0;
+
+  const providedTotal = sys + hist + tools;
+  if (providedTotal <= 0 && safeUsed > 0) {
+    // Graceful estimated split when backend sends aggregate token count only
+    sys = Math.round(safeUsed * 0.14);
+    tools = Math.round(safeUsed * 0.18);
+    hist = Math.max(0, safeUsed - sys - tools);
+  } else if (providedTotal > safeWindow) {
+    const scale = safeWindow / providedTotal;
+    sys = Math.round(sys * scale);
+    tools = Math.round(tools * scale);
+    hist = Math.max(0, safeWindow - sys - tools);
+  }
+
+  const usedSum = Math.min(safeWindow, sys + hist + tools);
+  const free = Math.max(0, safeWindow - usedSum);
+
+  const toPct = (val: number) => Math.round((val / safeWindow) * 100);
+
+  return [
+    {
+      id: "system",
+      label: composerLocaleText("系统与指令", "System & Instructions"),
+      tokens: sys,
+      pct: toPct(sys),
+      barClass: "bg-foreground",
+    },
+    {
+      id: "history",
+      label: composerLocaleText("对话历史", "Conversation History"),
+      tokens: hist,
+      pct: toPct(hist),
+      barClass: "bg-cobalt",
+    },
+    {
+      id: "tools",
+      label: composerLocaleText("工具与上下文", "Tools & Context"),
+      tokens: tools,
+      pct: toPct(tools),
+      barClass: "bg-attention",
+    },
+    {
+      id: "free",
+      label: composerLocaleText("剩余可用", "Available"),
+      tokens: free,
+      pct: Math.max(0, 100 - toPct(sys) - toPct(hist) - toPct(tools)),
+      barClass: "bg-tint-strong",
+    },
+  ];
 }
 
 export function ContextUsagePopover(props: ContextUsagePopoverProps): JSX.Element {
-  const open = signal(false);
-  const popupPlacement = signal<Placement>("top");
-
+  const internalOpen = signal(false);
   const prefix = () => props.testIDPrefix ?? "composer";
-  const isZh = () => resolvedLocale() === "zh-CN";
-
-  const metrics = computed(() =>
-    computeContextRingMetrics({
-      usedTokens: props.usedTokens,
-      contextWindow: props.contextWindow,
-      inputTokens: props.inputTokens,
-      outputTokens: props.outputTokens,
-      cacheReadTokens: props.cacheReadTokens,
-      cacheHitRatePct: props.cacheHitRatePct,
-    }),
-  );
-
-  const closePopover = () => {
-    if (!open()) return;
-    open.set(false);
-    props.onCloseRestoreFocus?.();
+  const isOpen = () => (props.open !== undefined ? props.open : internalOpen());
+  const setOpen = (next: boolean) => {
+    if (props.open === undefined) internalOpen.set(next);
+    props.onOpenChange?.(next);
   };
 
-  const unregisterEsc = registerEscapeDismiss(
-    2,
-    () => {
-      if (!open()) return false;
-      closePopover();
-      return true;
-    },
-    `${prefix()}-context-usage-popover`,
+  const usage = computed(() =>
+    computeContextUsageDisplay(props.usedTokens, props.contextWindow),
+  );
+  const pct = computed(() => Math.round((usage()?.ratio ?? 0) * 100));
+  const segments = computed(() =>
+    computeContextSegments(props.usedTokens, props.contextWindow, props.breakdown),
+  );
+  const showCacheBadge = computed(
+    () =>
+      typeof props.cacheHitRatio === "number" &&
+      Number.isFinite(props.cacheHitRatio) &&
+      props.cacheHitRatio >= 0.78,
   );
 
-  cleanup(() => {
-    unregisterEsc();
-  });
+  const ringBorderClass = () => {
+    const tone = usage()?.tone;
+    if (tone === "danger") return "border-destructive";
+    if (tone === "warning") return "border-attention";
+    return "border-outline";
+  };
 
-  const dirClasses = () => directionalPopupClasses(popupPlacement());
-
-  const toneTextClass = () => {
-    const tone = metrics()?.tone;
-    if (tone === "danger") return "text-destructive";
-    if (tone === "warning") return "text-attention";
-    return "text-ink-tertiary";
+  const ringDotClass = () => {
+    const tone = usage()?.tone;
+    if (tone === "danger") return "bg-destructive";
+    if (tone === "warning") return "bg-attention";
+    return "bg-foreground";
   };
 
   return (
-    <If when={Boolean(metrics())}>
-      <Popover
-        open={open()}
+    <If when={Boolean(usage())}>
+      <TonePopover
+        open={isOpen()}
         placement="top"
         align="end"
-        offset={8}
-        closeOnEscape={true}
-        closeOnPressOutside={true}
-        popupStyle={resolveMotionStyle(MOTION.popover)}
-        popupStartingClass={dirClasses().startingClass}
-        popupEndingClass={dirClasses().endingClass}
-        popupClass="w-[276px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-3 gap-2.5"
-        onPosition={({ placement }) => popupPlacement.set(placement)}
-        onOpenChange={({ open: next }) => {
-          const prev = open();
-          open.set(next);
-          if (prev && !next) {
-            props.onCloseRestoreFocus?.();
-          }
-        }}
+        offset={6}
+        accessibilityLabel={t("agent.context.usage", { pct: pct() })}
+        onOpenChange={({ open }) => setOpen(open)}
         trigger={
           <Button
             testID={`${prefix()}-context-usage`}
-            selected={open()}
-            accessibilityLabel={t("agent.context.label")}
-            tooltip={
-              <ToneTooltip
-                label={
-                  isZh()
-                    ? `上下文窗口 · ${metrics()?.formattedUsed ?? "0"} / ${metrics()?.formattedWindow ?? ""}`
-                    : `Context window · ${metrics()?.formattedUsed ?? "0"} / ${metrics()?.formattedWindow ?? ""}`
-                }
-                placement="top"
-              />
-            }
+            accessibilityLabel={t("agent.context.usage", { pct: pct() })}
             style={resolveMotionStyle(MOTION.press)}
-            class={`h-7 rounded-[12px] bg-tint-field hover:bg-tint-strong active:scale-[0.97] flex-row items-center gap-1.5 shrink-0 focus-visible:outline-2 focus-visible:outline-ring ${
-              props.compact ? "px-1.5" : "px-2"
-            }`}
+            class="h-7 px-2 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.97] flex-row items-center gap-1.5 shrink-0"
           >
-            <CircularUsageRing
-              ratio={metrics()?.ratio ?? 0}
-              tone={metrics()?.tone ?? "neutral"}
-              size={15}
-            />
+            {/* Compact Context Ring Indicator */}
+            <View
+              class={`w-3.5 h-3.5 rounded-full border-[1.5px] items-center justify-center shrink-0 ${ringBorderClass()}`}
+            >
+              <View
+                style={{
+                  width: Math.max(3, Math.round(7 * Math.min(1, Math.max(0.2, usage()?.ratio ?? 0)))),
+                  height: Math.max(3, Math.round(7 * Math.min(1, Math.max(0.2, usage()?.ratio ?? 0)))),
+                }}
+                class={`rounded-full ${ringDotClass()}`}
+              />
+            </View>
             <If when={!props.compact}>
               <Text
-                testID={`${prefix()}-context-usage-text`}
-                class={`text-xs font-medium tabular-nums shrink-0 ${toneTextClass()}`}
+                class={`text-xs font-medium tabular-nums ${
+                  usage()?.tone === "danger"
+                    ? "text-destructive"
+                    : usage()?.tone === "warning"
+                      ? "text-attention"
+                      : "text-ink-secondary"
+                }`}
               >
-                {metrics()?.triggerLabel ?? ""}
+                {usage()?.label ?? ""}
               </Text>
             </If>
           </Button>
         }
       >
-        <View testID={`${prefix()}-context-popover`} class="gap-2.5">
-          {/* Header: Ring + Usage Summary */}
-          <View class="flex-row items-center gap-3">
-            <CircularUsageRing
-              ratio={metrics()?.ratio ?? 0}
-              tone={metrics()?.tone ?? "neutral"}
-              size={38}
-            />
-            <View class="flex-1 min-w-0 gap-0.5">
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs font-semibold text-foreground">
-                  {t("agent.context.label")}
-                </Text>
-                <Text class={`text-xs font-semibold tabular-nums ${toneTextClass()}`}>
-                  {`${metrics()?.pct ?? 0}%`}
-                </Text>
-              </View>
-              <Text class="text-xs text-ink-secondary tabular-nums">
-                {`${metrics()?.formattedUsed ?? "0"} / ${metrics()?.formattedWindow ?? ""}`}
-              </Text>
-            </View>
+        <TonePopoverContent testID={`${prefix()}-context-popover`} class="w-[296px] gap-2.5 p-1">
+          {/* Header */}
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-sm font-medium text-foreground">
+              {t("agent.context.usage", { pct: pct() })}
+            </Text>
+            <Text class="text-xs text-ink-tertiary font-mono tabular-nums">
+              {t("agent.context.usedTokens", {
+                used: formatCompactTokens(props.usedTokens),
+                limit: formatCompactTokens(props.contextWindow),
+              })}
+            </Text>
           </View>
 
-          {/* Threshold Advisory (75% warning / 90% critical) */}
-          <If when={metrics()?.tone === "warning" || metrics()?.tone === "danger"}>
+          {/* Segmented Utilization Bar */}
+          <View style={G2} class="w-full h-2 rounded-full bg-tint-field overflow-hidden flex-row">
+            <Each of={segments()} key={(s) => s.id}>
+              {(seg) => (
+                <If when={seg().pct > 0}>
+                  <View style={{ flexGrow: seg().pct, flexBasis: 0 }} class={`h-full ${seg().barClass}`} />
+                </If>
+              )}
+            </Each>
+          </View>
+
+          {/* Breakdown Rows */}
+          <View class="gap-1">
+            <Each of={segments()} key={(s) => `row-${s.id}`}>
+              {(seg) => (
+                <View class="flex-row items-center justify-between gap-2">
+                  <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
+                    <View class={`w-2 h-2 rounded-full shrink-0 ${seg().barClass}`} />
+                    <Text class="text-xs text-ink-secondary truncate">{seg().label}</Text>
+                  </View>
+                  <Text class="text-xs text-ink-tertiary tabular-nums font-mono shrink-0">
+                    {`${formatCompactTokens(seg().tokens)} (${seg().pct}%)`}
+                  </Text>
+                </View>
+              )}
+            </Each>
+          </View>
+
+          {/* Prompt Cache Hit Rate Highlight (>= 78%) */}
+          <If when={showCacheBadge()}>
             <View
-              testID={`${prefix()}-context-warning`}
+              testID={`${prefix()}-context-cache-hit`}
               style={G2}
-              class="px-2.5 py-1.5 rounded-[8px] bg-tint-field flex-row items-center gap-1.5"
+              class="px-2 py-1 rounded-sm bg-tint-field flex-row items-center justify-between gap-2"
             >
+              <Text class="text-xs text-ink-secondary">
+                {composerLocaleText("提示词缓存命中率", "Prompt cache hit rate")}
+              </Text>
+              <ToneBadge
+                label={`${Math.round((props.cacheHitRatio ?? 0) * 100)}%`}
+                tone="success"
+              />
+            </View>
+          </If>
+
+          {/* 75% / 90% High Usage Warning */}
+          <If when={usage()?.tone === "warning" || usage()?.tone === "danger"}>
+            <View style={G2} class="px-2 py-1.5 rounded-sm bg-tint-field flex-row items-center gap-1.5">
               <ToneIcon
                 name="alert-circle"
                 size={13}
-                class={
-                  metrics()?.tone === "danger"
-                    ? "tint-destructive shrink-0"
-                    : "tint-attention shrink-0"
-                }
+                class={usage()?.tone === "danger" ? "tint-destructive" : "tint-attention"}
               />
               <Text
                 class={`text-xs flex-1 ${
-                  metrics()?.tone === "danger" ? "text-destructive" : "text-attention"
+                  usage()?.tone === "danger" ? "text-destructive" : "text-attention"
                 }`}
               >
-                {metrics()?.tone === "danger"
-                  ? isZh()
-                    ? "上下文即将满载，建议立即压缩以防截断"
-                    : "Context nearly full. Compact now to avoid truncation."
-                  : isZh()
-                    ? "上下文已超过 75%，可随时压缩释放窗口"
-                    : "Context above 75%. Compact to reclaim space."}
+                {t("agent.context.highWarning")}
               </Text>
             </View>
           </If>
 
-          {/* >=78% Prompt Cache Hit Rate Badge */}
-          <If when={Boolean(metrics()?.showCacheBadge)}>
-            <View
-              testID={`${prefix()}-context-cache-badge`}
-              style={G2}
-              class="px-2.5 py-1.5 rounded-[8px] bg-tint-field flex-row items-center justify-between gap-2"
+          {/* Actions: One-click /compact & optional Runtime Inspector */}
+          <View class="flex-row items-center justify-between gap-2 pt-1 border-t border-border">
+            <If
+              when={Boolean(props.onOpenRuntimeInspector)}
+              else={<View />}
             >
-              <View class="flex-row items-center gap-1.5">
-                <ToneIcon name="zap" size={13} class="tint-added shrink-0" />
-                <Text class="text-xs font-medium text-foreground">
-                  {isZh() ? "缓存命中率高" : "High cache hit rate"}
-                </Text>
-              </View>
-              <Text class="text-xs font-mono font-medium text-added tabular-nums">
-                {`${metrics()?.cacheHitRatePct ?? 0}%`}
-              </Text>
-            </View>
-          </If>
+              <Button
+                testID={`${prefix()}-context-runtime-btn`}
+                style={resolveMotionStyle(MOTION.hover)}
+                onPress={() => {
+                  setOpen(false);
+                  props.onOpenRuntimeInspector?.();
+                }}
+                class="px-2 py-1 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center gap-1"
+              >
+                <ToneIcon name="cpu" size={12} class="tint-ink-secondary" />
+                <Text class="text-xs text-ink-secondary">{t("settings.runtime.inspect")}</Text>
+              </Button>
+            </If>
 
-          {/* Optional Breakdown Rows */}
-          <If
-            when={
-              (props.inputTokens ?? 0) > 0 ||
-              (props.outputTokens ?? 0) > 0 ||
-              (props.cacheReadTokens ?? 0) > 0
-            }
-          >
-            <View class="gap-1 pt-0.5 border-t border-border">
-              <If when={(props.inputTokens ?? 0) > 0}>
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-xs text-ink-tertiary">
-                    {isZh() ? "输入 Token" : "Input tokens"}
-                  </Text>
-                  <Text class="text-xs font-mono text-ink-secondary tabular-nums">
-                    {formatCompactTokens(props.inputTokens ?? 0)}
-                  </Text>
-                </View>
-              </If>
-              <If when={(props.outputTokens ?? 0) > 0}>
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-xs text-ink-tertiary">
-                    {isZh() ? "输出 Token" : "Output tokens"}
-                  </Text>
-                  <Text class="text-xs font-mono text-ink-secondary tabular-nums">
-                    {formatCompactTokens(props.outputTokens ?? 0)}
-                  </Text>
-                </View>
-              </If>
-              <If when={(props.cacheReadTokens ?? 0) > 0}>
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-xs text-ink-tertiary">
-                    {isZh() ? "缓存读取" : "Cache read"}
-                  </Text>
-                  <Text class="text-xs font-mono text-ink-secondary tabular-nums">
-                    {formatCompactTokens(props.cacheReadTokens ?? 0)}
-                  </Text>
-                </View>
-              </If>
-            </View>
-          </If>
-
-          {/* One-Click `/compact` Action */}
-          <If when={Boolean(props.onCompact)}>
-            <View class="pt-1 border-t border-border">
+            <If when={Boolean(props.onCompactContext)}>
               <ToneButton
+                testID={`${prefix()}-context-compact-btn`}
                 variant="secondary"
                 size="sm"
                 busy={Boolean(props.compacting)}
-                label={isZh() ? "压缩上下文 (/compact)" : "Compact context (/compact)"}
-                testID={`${prefix()}-context-compact-btn`}
-                class="w-full"
+                label={
+                  props.compacting
+                    ? t("agent.context.compacting")
+                    : t("agent.context.compactNow")
+                }
                 onPress={() => {
-                  closePopover();
-                  void Promise.resolve(props.onCompact?.());
+                  setOpen(false);
+                  props.onCompactContext?.();
                 }}
               />
-            </View>
-          </If>
-        </View>
-      </Popover>
+            </If>
+          </View>
+        </TonePopoverContent>
+      </TonePopover>
     </If>
   );
 }

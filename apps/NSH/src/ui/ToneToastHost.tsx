@@ -1,9 +1,9 @@
 /**
- * ToneToastHost — Bottom-right non-blocking toasts & Undo actions (`ZC-25` & `ZC-31`).
- * Uses NSH `<Overlay>` anchored to bottom-right with explicit `ToastMotion(180/150)`
- * so toasts float cleanly above the workspace and honor `reduceMotion()`.
+ * ToneToastHost — Bottom-right non-blocking toasts & Undo actions.
+ * Uses NSH `<Overlay>` anchored to bottom-right so toasts float cleanly above the workspace
+ * and never cover the left NavRail.
  */
-import { type JSX, Overlay, reduceMotion, Text, View } from "nsh";
+import { type JSX, Overlay, Text, View } from "nsh";
 import { Toast, ToastStack } from "nsh/base";
 import { dismissToast, toastPaused, visibleToasts } from "../lib/store";
 import type { ToastSeverity } from "../lib/types";
@@ -26,12 +26,8 @@ export function ToneToastHost(): JSX.Element {
       >
         <ToastStack
           placement="bottomRight"
+          motion={MOTION.toastStack}
           closeOnEscape={true}
-          motion={
-            reduceMotion()
-              ? { duration: 0, exitDuration: 0, collapsedPeek: 10 }
-              : { duration: 180, exitDuration: 150, collapsedPeek: 10 }
-          }
           onExpandedChange={({ expanded }) => toastPaused.set(expanded)}
           class="w-[340px]"
         >
@@ -41,10 +37,8 @@ export function ToneToastHost(): JSX.Element {
                 transitionStatus={entry().status}
                 swipeDirection="right"
                 style={resolveMotionStyle(MOTION.toast)}
-                startingClass={
-                  reduceMotion() ? "opacity-0" : "opacity-0 translate-y-2 scale-[0.97]"
-                }
-                endingClass={reduceMotion() ? "opacity-0" : "opacity-0 translate-x-4"}
+                startingClass="opacity-0 translate-y-2 scale-[0.97]"
+                endingClass="opacity-0 translate-x-4"
                 swipingClass="transition-none"
                 onDismissRequest={() => dismissToast(entry().id)}
                 class="w-[320px] flex-row items-center gap-3 rounded-lg bg-panel border border-outline shadow-tone-m px-3.5 py-2.5"

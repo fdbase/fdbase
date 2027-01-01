@@ -1,17 +1,22 @@
 /**
- * TrustSettingsPane — ZC-12 upgraded Codync grouped rows for trusted local folders (`cap-std`):
- * - In-place trust level adjustment (`read_only` / `standard` / `full_agent`)
- * - Native macOS `FileDialog.openFolder()` picker & Undo toast on revoke
- * - Persistent workspace execution whitelist rules (`permission-rules.json` · `0600`)
- *   with single-rule revoke + Undo toast
+ * TrustSettingsPane — Trusted local folders (`cap-std`) with in-place trust-level switching,
+ * default execution permission mode (`Plan`/`Ask`/`Guarded`/`Auto` with `ToneDialog` confirm
+ * for `Auto`), and persistent workspace tool/command whitelist rules (ZC-12).
  */
-import { effect, type JSX, signal, Text, View } from "nsh";
+import { computed, type JSX, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { pushToast, toastUndo } from "../../lib/store";
-import type { FolderTrustLevel, TrustedFolder } from "../../lib/types";
+import type {
+  ExecutionPermissionMode,
+  FolderTrustLevel,
+  PermissionRuleKind,
+  TrustedFolder,
+  WorkspacePermissionRule,
+} from "../../lib/types";
 import {
+  G2,
   ToneBadge,
   ToneButton,
   ToneDialog,
@@ -20,38 +25,101 @@ import {
   ToneSegmented,
   type ToneSegmentedItem,
 } from "../../ui";
-import { animateAgentLayout, G2 } from "../agent/motionPresets";
-import {
-  type PermissionWhitelistRule,
-  settingsApiCompat,
-} from "./settingsApiCompat";
-import { st } from "./settingsI18n";
-import { highlightedSettingAnchor } from "./settingsSearchIndex";
+import { animateAgentLayout } from "../agent/motionPresets";
+
+const FORBIDDEN_SHELL_CHAIN_RE = /(&&|\|\||[;|`<>]|\$\(|\n|\r)/;
+const FORBIDDEN_DANGEROUS_CMD_RE =
+  /(^|\s)(rm\s+-rf\s+\/|sudo\b|mkfs\b|dd\s+if=|chmod\s+-R\s+777\s+\/|shutdown\b|reboot\b)/i;
+
+/** Validates a workspace permission rule pattern before sending to `edge-core`. */
+export function validatePermissionRulePattern(
+  kind: PermissionRuleKind,
+  rawPattern: string,
+): string | null {
+  const pattern = rawPattern.trim();
+  if (!pattern) return t("settings.permissions.rulePatternPlaceholder");
+  if (pattern === "*" || pattern === "**") {
+    return t("settings.permissions.ruleRejected");
+  }
+  if (kind === "shell_prefix") {
+    if (FORBIDDEN_SHELL_CHAIN_RE.test(pattern) || FORBIDDEN_DANGEROUS_CMD_RE.test(pattern)) {
+      return t("settings.permissions.ruleRejected");
+    }
+  }
+  return null;
+}
+
+function permissionModeDesc(mode: ExecutionPermissionMode): string {
+  switch (mode) {
+    case "plan":
+      return t("settings.permissions.mode.planDesc");
+    case "ask":
+      return t("settings.permissions.mode.askDesc");
+    case "guarded":
+      return t("settings.permissions.mode.guardedDesc");
+    case "auto":
+      return t("settings.permissions.mode.autoDesc");
+  }
+}
+
+function ruleKindLabel(kind: PermissionRuleKind): string {
+  switch (kind) {
+    case "tool":
+      return t("settings.permissions.ruleKind.tool");
+    case "shell_prefix":
+      return t("settings.permissions.ruleKind.shell_prefix");
+    case "mcp_tool":
+      return t("settings.permissions.ruleKind.mcp_tool");
+  }
+}
 
 export function TrustSettingsPane(): JSX.Element {
+  // Trusted folders
   const folders = signal<TrustedFolder[]>([]);
-  const rules = signal<PermissionWhitelistRule[]>([]);
   const folderPath = signal("");
   const folderLevel = signal<FolderTrustLevel>("standard");
   const granting = signal(false);
   const updatingPath = signal<string | null>(null);
   const revokeTarget = signal<TrustedFolder | null>(null);
 
+  // Default execution permission mode (ZC-12)
+  const permissionMode = signal<ExecutionPermissionMode>("guarded");
+  const confirmAutoOpen = signal(false);
+
+  // Workspace permission whitelist rules (ZC-12)
+  const rules = signal<WorkspacePermissionRule[]>([]);
+  const ruleWorkspace = signal("");
+  const ruleKind = signal<PermissionRuleKind>("shell_prefix");
+  const rulePattern = signal("");
+  const ruleNote = signal("");
+  const ruleError = signal<string | null>(null);
+  const addingRule = signal(false);
+
   const loadAll = async () => {
-    const [folderList, ruleList] = await Promise.all([
+    const [folderList, ruleList, prefs] = await Promise.all([
       nativeBridge.trustList().catch(() => [] as TrustedFolder[]),
-      settingsApiCompat.permissionRulesList().catch(() => [] as PermissionWhitelistRule[]),
+      nativeBridge.permissionRulesList().catch(() => [] as WorkspacePermissionRule[]),
+      nativeBridge.appStateGet().catch(() => null),
     ]);
     folders.set(folderList);
     rules.set(ruleList);
+    if (!ruleWorkspace() && folderList.length > 0) {
+      ruleWorkspace.set(folderList[0].path);
+    } else if (!ruleWorkspace() && prefs?.lastRepoRoot) {
+      ruleWorkspace.set(prefs.lastRepoRoot);
+    }
+    const savedMode = prefs?.extra?.defaultPermissionMode;
+    if (
+      savedMode === "plan" ||
+      savedMode === "ask" ||
+      savedMode === "guarded" ||
+      savedMode === "auto"
+    ) {
+      permissionMode.set(savedMode);
+    }
   };
 
-  let initialized = false;
-  effect(() => {
-    if (initialized) return;
-    initialized = true;
-    void loadAll();
-  });
+  void loadAll();
 
   const handlePickFolder = async () => {
     try {
@@ -60,7 +128,7 @@ export function TrustSettingsPane(): JSX.Element {
         folderPath.set(picked);
       }
     } catch {
-      // ignore cancelled or headless unavailable dialog
+      // cancelled or headless
     }
   };
 
@@ -72,6 +140,7 @@ export function TrustSettingsPane(): JSX.Element {
       const granted = await nativeBridge.trustGrant(cleanPath, folderLevel());
       animateAgentLayout(160);
       folders.update((list) => [...list.filter((f) => f.path !== granted.path), granted]);
+      if (!ruleWorkspace()) ruleWorkspace.set(granted.path);
       folderPath.set("");
     } catch (err) {
       pushToast({
@@ -84,29 +153,23 @@ export function TrustSettingsPane(): JSX.Element {
     }
   };
 
-  // ZC-12: In-place trust level mutation
-  const handleChangeFolderLevel = async (
-    folder: TrustedFolder,
-    nextLevel: FolderTrustLevel,
-  ) => {
-    if (folder.level === nextLevel || updatingPath() === folder.path) return;
+  /** In-place trust level update without revoking/re-adding the folder (ZC-12). */
+  const handleChangeFolderLevel = async (folder: TrustedFolder, nextLevel: FolderTrustLevel) => {
+    if (folder.level === nextLevel) return;
     updatingPath.set(folder.path);
+    const prevFolders = folders();
+    folders.update((list) =>
+      list.map((f) => (f.path === folder.path ? { ...f, level: nextLevel } : f)),
+    );
     try {
       const updated = await nativeBridge.trustGrant(
         folder.path,
         nextLevel,
         folder.label ?? undefined,
       );
-      folders.update((list) =>
-        list.map((f) => (f.path === folder.path ? updated : f)),
-      );
-      pushToast({
-        title: st("trust.levelUpdatedToast", {
-          name: folder.label || folder.path,
-        }),
-        severity: "success",
-      });
+      folders.update((list) => list.map((f) => (f.path === updated.path ? updated : f)));
     } catch (err) {
+      folders.set(prevFolders);
       pushToast({
         title: t("settings.trust.grantFailed"),
         description: err instanceof Error ? err.message : String(err),
@@ -134,17 +197,95 @@ export function TrustSettingsPane(): JSX.Element {
     });
   };
 
-  // ZC-12: Single whitelist rule revoke with Undo Toast
-  const handleRevokeRule = async (rule: PermissionWhitelistRule) => {
-    await settingsApiCompat.permissionRulesRevoke(rule.id);
-    animateAgentLayout(160);
-    rules.update((list) => list.filter((r) => r.id !== rule.id));
-    toastUndo(st("trust.ruleRevokedToast", { pattern: rule.pattern }), () => {
-      void settingsApiCompat.permissionRulesRestore(rule).then(() => {
-        animateAgentLayout(160);
-        rules.update((list) => [...list.filter((r) => r.id !== rule.id), rule]);
+  const persistPermissionMode = async (nextMode: ExecutionPermissionMode) => {
+    permissionMode.set(nextMode);
+    try {
+      const prefs = await nativeBridge.appStateGet().catch(() => null);
+      await nativeBridge.appStatePatch({
+        extra: { ...(prefs?.extra ?? {}), defaultPermissionMode: nextMode },
       });
-    });
+    } catch {
+      // keep reactive state
+    }
+  };
+
+  const handlePermissionModeSelect = (nextMode: ExecutionPermissionMode) => {
+    if (nextMode === permissionMode()) return;
+    if (nextMode === "auto") {
+      confirmAutoOpen.set(true);
+      return;
+    }
+    void persistPermissionMode(nextMode);
+  };
+
+  const handleAddRule = async () => {
+    const ws = ruleWorkspace().trim();
+    if (!ws) {
+      ruleError.set(t("settings.trust.dirPath"));
+      return;
+    }
+    const validationErr = validatePermissionRulePattern(ruleKind(), rulePattern());
+    if (validationErr) {
+      ruleError.set(validationErr);
+      pushToast({
+        title: t("settings.permissions.ruleRejected"),
+        description: validationErr,
+        severity: "warning",
+      });
+      return;
+    }
+    ruleError.set(null);
+    addingRule.set(true);
+    try {
+      const created = await nativeBridge.permissionRulesAdd({
+        workspacePath: ws,
+        kind: ruleKind(),
+        pattern: rulePattern().trim(),
+        note: ruleNote().trim() || null,
+      });
+      animateAgentLayout(160);
+      rules.update((list) => [...list.filter((r) => r.id !== created.id), created]);
+      rulePattern.set("");
+      ruleNote.set("");
+      pushToast({ title: t("settings.permissions.ruleAdded"), severity: "success" });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      ruleError.set(msg);
+      pushToast({
+        title: t("settings.permissions.ruleRejected"),
+        description: msg,
+        severity: "danger",
+      });
+    } finally {
+      addingRule.set(false);
+    }
+  };
+
+  const handleRemoveRule = async (rule: WorkspacePermissionRule) => {
+    try {
+      await nativeBridge.permissionRulesRemove(rule.id);
+      animateAgentLayout(160);
+      rules.update((list) => list.filter((r) => r.id !== rule.id));
+      toastUndo(t("settings.permissions.ruleRemoved"), () => {
+        void nativeBridge
+          .permissionRulesAdd({
+            workspacePath: rule.workspacePath,
+            kind: rule.kind,
+            pattern: rule.pattern,
+            note: rule.note ?? null,
+          })
+          .then((restored) => {
+            animateAgentLayout(160);
+            rules.update((list) => [...list, restored]);
+          });
+      });
+    } catch (err) {
+      pushToast({
+        title: t("common.updateFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    }
   };
 
   const levelOptions = (): readonly ToneSegmentedItem<FolderTrustLevel>[] => [
@@ -153,18 +294,31 @@ export function TrustSettingsPane(): JSX.Element {
     { value: "full_agent", label: t("settings.trust.level.full_agent") },
   ];
 
+  const permissionModeOptions = (): readonly ToneSegmentedItem<ExecutionPermissionMode>[] => [
+    { value: "plan", label: t("settings.permissions.mode.plan") },
+    { value: "ask", label: t("settings.permissions.mode.ask") },
+    { value: "guarded", label: t("settings.permissions.mode.guarded") },
+    { value: "auto", label: t("settings.permissions.mode.auto") },
+  ];
+
+  const ruleKindOptions = (): readonly ToneSegmentedItem<PermissionRuleKind>[] => [
+    { value: "shell_prefix", label: t("settings.permissions.ruleKind.shell_prefix") },
+    { value: "tool", label: t("settings.permissions.ruleKind.tool") },
+    { value: "mcp_tool", label: t("settings.permissions.ruleKind.mcp_tool") },
+  ];
+
+  const activeWorkspaceRules = computed(() => {
+    const ws = ruleWorkspace().trim();
+    if (!ws) return rules();
+    return rules().filter((r) => r.workspacePath === ws);
+  });
+
   return (
-    <View
-      testID="trust-settings-pane"
-      class={`gap-5 rounded-[14px] ${
-        highlightedSettingAnchor() === "trust-settings-pane"
-          ? "ring-2 ring-primary p-1"
-          : ""
-      }`}
-    >
+    <View testID="trust-settings-pane" class="gap-5">
       <Text class="text-2xl font-semibold text-foreground">{t("settings.trust.title")}</Text>
 
-      <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
+      {/* Grant Trusted Folder Card */}
+      <View style={G2} class="rounded-xl bg-surface p-4 gap-3">
         <View class="flex-row items-end gap-2">
           <ToneInput
             label={t("settings.trust.dirPath")}
@@ -183,7 +337,7 @@ export function TrustSettingsPane(): JSX.Element {
           />
         </View>
 
-        <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center justify-between gap-2 flex-wrap">
           <ToneSegmented
             items={levelOptions()}
             value={folderLevel}
@@ -201,54 +355,49 @@ export function TrustSettingsPane(): JSX.Element {
         </View>
       </View>
 
-      <If
-        when={folders().length > 0}
-        else={<ToneEmpty title={t("settings.trust.empty")} />}
-      >
-        <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+      {/* Trusted Folders List (with in-place level switcher) */}
+      <If when={folders().length > 0} else={<ToneEmpty title={t("settings.trust.empty")} />}>
+        <View style={G2} class="rounded-xl bg-surface overflow-hidden">
           <Each of={folders()} key={(f) => f.path}>
             {(folder, idx) => (
               <View
-                testID={`trust-folder-row-${folder().path}`}
-                class={`min-h-[56px] px-4 py-3 gap-2 ${idx() < folders().length - 1 ? "border-b border-border" : ""}`}
+                class={`min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3 flex-wrap ${idx() < folders().length - 1 ? "border-b border-border" : ""}`}
               >
-                <View class="flex-row items-center justify-between gap-3">
-                  <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-sm font-medium text-foreground truncate">
-                      {folder().label || folder().path}
+                <View class="flex-1 min-w-[180px] gap-0.5">
+                  <Text class="text-sm font-medium text-foreground truncate">
+                    {folder().label || folder().path}
+                  </Text>
+                  <If when={Boolean(folder().label)}>
+                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                      {folder().path}
                     </Text>
-                    <If when={Boolean(folder().label)}>
-                      <Text class="text-xs font-mono text-ink-tertiary truncate">
-                        {folder().path}
-                      </Text>
-                    </If>
-                  </View>
-                  <View class="flex-row items-center gap-1.5 shrink-0">
-                    <ToneSegmented
-                      size="sm"
-                      items={levelOptions()}
-                      value={() => folder().level}
-                      accessibilityLabel={st("trust.changeLevel")}
-                      testID={`trust-level-seg-${folder().path}`}
-                      onChange={(nextLevel) =>
-                        void handleChangeFolderLevel(folder(), nextLevel)
-                      }
-                    />
-                    <ToneButton
-                      variant="ghost"
-                      size="sm"
-                      label={t("settings.trust.finder")}
-                      testID={`trust-reveal-${folder().path}`}
-                      onPress={() => void nativeBridge.revealInFinder(folder().path)}
-                    />
-                    <ToneButton
-                      variant="ghost"
-                      size="sm"
-                      label={t("settings.trust.revoke")}
-                      testID={`trust-revoke-${folder().path}`}
-                      onPress={() => revokeTarget.set(folder())}
-                    />
-                  </View>
+                  </If>
+                </View>
+                <View class="flex-row items-center gap-1.5 shrink-0 flex-wrap">
+                  <ToneSegmented
+                    items={levelOptions()}
+                    value={() => folder().level}
+                    size="sm"
+                    accessibilityLabel={t("settings.trust.levelA11y")}
+                    testID={`trust-level-switch-${folder().path}`}
+                    class="w-[216px]"
+                    onChange={(nextLevel) => void handleChangeFolderLevel(folder(), nextLevel)}
+                  />
+                  <ToneButton
+                    variant="ghost"
+                    size="sm"
+                    label={t("settings.trust.finder")}
+                    testID={`trust-reveal-${folder().path}`}
+                    onPress={() => void nativeBridge.revealInFinder(folder().path)}
+                  />
+                  <ToneButton
+                    variant="ghost"
+                    size="sm"
+                    label={t("settings.trust.revoke")}
+                    disabled={updatingPath() === folder().path}
+                    testID={`trust-revoke-${folder().path}`}
+                    onPress={() => revokeTarget.set(folder())}
+                  />
                 </View>
               </View>
             )}
@@ -256,60 +405,161 @@ export function TrustSettingsPane(): JSX.Element {
         </View>
       </If>
 
-      {/* ZC-12: Persistent Execution Permission Whitelist Rules (`0600`) */}
-      <View class="gap-2" testID="trust-whitelist-section">
-        <Text class="text-xs font-medium text-ink-tertiary px-1">
-          {st("trust.rulesSection")}
+      {/* Default Execution Permission Mode (ZC-12) */}
+      <View testID="trust-permission-mode-card" style={G2} class="rounded-xl bg-surface p-4 gap-3">
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class="text-sm font-semibold text-foreground">
+            {t("settings.permissions.modeLabel")}
+          </Text>
+          <ToneBadge
+            label={t("settings.runtime.scope.immediate")}
+            tone="success"
+          />
+        </View>
+        <ToneSegmented
+          items={permissionModeOptions()}
+          value={permissionMode}
+          size="sm"
+          accessibilityLabel={t("settings.permissions.modeLabel")}
+          testID="trust-permission-mode-segmented"
+          onChange={handlePermissionModeSelect}
+        />
+        <Text class="text-xs text-ink-secondary">{permissionModeDesc(permissionMode())}</Text>
+      </View>
+
+      {/* Workspace Persistent Permission Whitelist Rules (ZC-12) */}
+      <View testID="trust-permission-rules-section" class="gap-2.5">
+        <Text class="text-sm font-semibold text-foreground px-1">
+          {t("settings.permissions.rulesTitle")}
         </Text>
-        <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
-          <If
-            when={rules().length > 0}
-            else={
-              <View class="px-4 py-3">
-                <Text class="text-xs text-ink-secondary">{st("trust.rulesEmpty")}</Text>
-              </View>
-            }
-          >
-            <Each of={rules()} key={(r) => r.id}>
+
+        <View style={G2} class="rounded-xl bg-surface p-4 gap-3">
+          <View class="flex-row gap-2">
+            <ToneInput
+              label={t("settings.trust.dirPath")}
+              value={ruleWorkspace()}
+              placeholder="/Users/you/project"
+              testID="perm-rule-workspace-input"
+              class="flex-1"
+              onChange={(v) => ruleWorkspace.set(v)}
+            />
+          </View>
+
+          <ToneSegmented
+            items={ruleKindOptions()}
+            value={ruleKind}
+            size="sm"
+            testID="perm-rule-kind-segmented"
+            onChange={(k) => {
+              ruleKind.set(k);
+              if (ruleError()) ruleError.set(null);
+            }}
+          />
+
+          <View class="flex-row gap-2">
+            <ToneInput
+              label={t("settings.permissions.rulePatternLabel")}
+              value={rulePattern()}
+              placeholder={t("settings.permissions.rulePatternPlaceholder")}
+              error={ruleError()}
+              testID="perm-rule-pattern-input"
+              class="flex-1"
+              onChange={(v) => {
+                rulePattern.set(v);
+                if (ruleError()) ruleError.set(null);
+              }}
+              onSubmit={() => void handleAddRule()}
+            />
+            <ToneInput
+              label={t("settings.permissions.ruleNoteLabel")}
+              value={ruleNote()}
+              placeholder={t("settings.permissions.ruleNotePlaceholder")}
+              testID="perm-rule-note-input"
+              class="flex-1"
+              onChange={(v) => ruleNote.set(v)}
+              onSubmit={() => void handleAddRule()}
+            />
+          </View>
+
+          <View class="flex-row justify-end">
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              label={t("settings.permissions.addRule")}
+              busy={addingRule()}
+              testID="perm-rule-add-btn"
+              onPress={() => void handleAddRule()}
+            />
+          </View>
+        </View>
+
+        <If
+          when={activeWorkspaceRules().length > 0}
+          else={<ToneEmpty title={t("settings.permissions.ruleEmpty")} />}
+        >
+          <View style={G2} class="rounded-xl bg-surface overflow-hidden">
+            <Each of={activeWorkspaceRules()} key={(r) => r.id}>
               {(rule, idx) => (
                 <View
-                  testID={`trust-rule-row-${rule().id}`}
-                  class={`min-h-[48px] px-4 py-2.5 flex-row items-center justify-between gap-3 ${idx() < rules().length - 1 ? "border-b border-border" : ""}`}
+                  testID={`perm-rule-row-${rule().id}`}
+                  class={`min-h-[48px] px-4 py-2.5 flex-row items-center justify-between gap-3 ${idx() < activeWorkspaceRules().length - 1 ? "border-b border-border" : ""}`}
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
-                    <View class="flex-row items-center gap-1.5 flex-wrap">
-                      <ToneBadge
-                        label={
-                          rule().kind === "mcp_tool"
-                            ? st("trust.ruleKindMcp")
-                            : st("trust.ruleKindBash")
-                        }
-                        tone={rule().kind === "mcp_tool" ? "accent" : "neutral"}
-                      />
-                      <Text class="text-xs font-mono font-medium text-foreground truncate">
+                    <View class="flex-row items-center gap-2 flex-wrap">
+                      <ToneBadge label={ruleKindLabel(rule().kind)} tone="neutral" />
+                      <Text class="text-sm font-mono font-medium text-foreground">
                         {rule().pattern}
                       </Text>
                     </View>
-                    <If when={Boolean(rule().workspace_path)}>
-                      <Text class="text-xs font-mono text-ink-tertiary truncate">
-                        {rule().workspace_path}
-                      </Text>
-                    </If>
+                    <Text class="text-xs text-ink-tertiary truncate">
+                      {rule().note
+                        ? `${rule().note} · ${rule().workspacePath}`
+                        : rule().workspacePath}
+                    </Text>
                   </View>
                   <ToneButton
                     variant="ghost"
                     size="sm"
-                    label={st("trust.ruleRevoke")}
-                    testID={`trust-rule-revoke-${rule().id}`}
-                    onPress={() => void handleRevokeRule(rule())}
+                    label={t("settings.permissions.removeRule")}
+                    testID={`perm-rule-remove-${rule().id}`}
+                    onPress={() => void handleRemoveRule(rule())}
                   />
                 </View>
               )}
             </Each>
-          </If>
-        </View>
+          </View>
+        </If>
       </View>
 
+      {/* Auto Mode High-Risk Confirmation Dialog (ZC-12) */}
+      <ToneDialog
+        open={confirmAutoOpen()}
+        role="alertdialog"
+        title={t("settings.permissions.mode.auto")}
+        description={t("settings.permissions.mode.autoDesc")}
+        testID="trust-auto-confirm-dialog"
+        onClose={() => confirmAutoOpen.set(false)}
+        footer={
+          <>
+            <ToneButton
+              variant="ghost"
+              label={t("common.cancel")}
+              onPress={() => confirmAutoOpen.set(false)}
+            />
+            <ToneButton
+              variant="danger"
+              label={t("common.confirm")}
+              testID="trust-auto-confirm-btn"
+              onPress={() => {
+                confirmAutoOpen.set(false);
+                void persistPermissionMode("auto");
+              }}
+            />
+          </>
+        }
+      />
+
+      {/* Revoke Folder Confirmation Dialog */}
       <ToneDialog
         open={Boolean(revokeTarget())}
         role="alertdialog"
@@ -318,7 +568,11 @@ export function TrustSettingsPane(): JSX.Element {
         onClose={() => revokeTarget.set(null)}
         footer={
           <>
-            <ToneButton variant="ghost" label={t("common.cancel")} onPress={() => revokeTarget.set(null)} />
+            <ToneButton
+              variant="ghost"
+              label={t("common.cancel")}
+              onPress={() => revokeTarget.set(null)}
+            />
             <ToneButton
               variant="danger"
               label={t("settings.trust.confirmRevoke")}

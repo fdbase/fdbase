@@ -5,6 +5,7 @@
  * 3. `AppearanceSettingsPane` typography controls, live computed styles, and Reset behavior
  */
 import { describe, expect, open, test } from "nsh/test";
+import nshConfig from "../../nsh.json";
 import themeJson from "../../theme.json";
 import { FILE_ICON_ASSETS, resolveFileIconKind } from "../ui/FileTypeIcon";
 import {
@@ -109,53 +110,6 @@ describe("Runtime typography engine", () => {
   });
 });
 
-function hexToRelativeLuminance(hex: string): number {
-  const normalized = hex.replace(/^#/, "");
-  const r = parseInt(normalized.slice(0, 2), 16) / 255;
-  const g = parseInt(normalized.slice(2, 4), 16) / 255;
-  const b = parseInt(normalized.slice(4, 6), 16) / 255;
-  const linearize = (c: number) =>
-    c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
-}
-
-function wcagContrastRatio(fgHex: string, bgHex: string): number {
-  const l1 = hexToRelativeLuminance(fgHex);
-  const l2 = hexToRelativeLuminance(bgHex);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-describe("Theme WCAG AA contrast (ZC-01)", () => {
-  const surfaces = ["background", "surface", "sidebar", "card", "popover"] as const;
-  const foregrounds = [
-    "foreground",
-    "ink-secondary",
-    "ink-tertiary",
-    "cobalt",
-    "added",
-    "destructive",
-    "attention",
-  ] as const;
-
-  test("all 7 semantic foregrounds meet >= 4.5:1 across 5 surfaces in Light and Dark", () => {
-    for (const mode of ["light", "dark"] as const) {
-      const palette = themeJson.cssVars[mode] as unknown as Record<string, string>;
-      for (const surface of surfaces) {
-        const bg = palette[surface];
-        expect(typeof bg).toBe("string");
-        for (const fgKey of foregrounds) {
-          const fg = palette[fgKey];
-          expect(typeof fg).toBe("string");
-          const ratio = wcagContrastRatio(fg, bg);
-          expect(ratio).toBeGreaterThanOrEqual(4.5);
-        }
-      }
-    }
-  });
-});
-
 describe("AppearanceSettingsPane typography controls", () => {
   test("updates font size, body/heading weights, line-height live and resets to defaults", async () => {
     const app = await open("../views/settings/AppearanceTestHarness.tsx", DESKTOP_VIEWPORT);
@@ -200,5 +154,44 @@ describe("AppearanceSettingsPane typography controls", () => {
     const resetProbe = app.spanStyle("text:probe-normal");
     expect(resetProbe.fontSize).toBe(14);
     expect(resetProbe.lineHeight).toBe(22);
+  });
+});
+
+describe("Theme WCAG AA contrast and restrained shadows (ZC-01)", () => {
+  const SURFACES = ["background", "surface", "sidebar", "card", "popover"] as const;
+  const FOREGROUNDS = [
+    "foreground",
+    "ink-secondary",
+    "ink-tertiary",
+    "cobalt",
+    "added",
+    "destructive",
+    "attention",
+  ] as const;
+
+  const hexLum = (hex: string): number => {
+    const cleaned = hex.trim().replace(/^#/, "");
+    const [r, g, b] = [0, 2, 4].map((offset) => {
+      const c = Number.parseInt(cleaned.slice(offset, offset + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  test("enforces >= 4.5:1 across Light/Dark × 5 surfaces × 7 semantic foregrounds", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const palette = themeJson.cssVars[mode] as Record<string, unknown>;
+      for (const fg of FOREGROUNDS) {
+        for (const surface of SURFACES) {
+          const l1 = hexLum(palette[fg] as string);
+          const l2 = hexLum(palette[surface] as string);
+          const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+          expect(ratio).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+    expect(nshConfig.tailwind.shadow["tone-s"]).toContain("0.07");
+    expect(nshConfig.tailwind.shadow["tone-m"]).toContain("0.14");
+    expect(nshConfig.tailwind.shadow["tone-l"]).toContain("0.22");
   });
 });

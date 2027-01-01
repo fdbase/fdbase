@@ -1,59 +1,37 @@
 /**
- * Agent Workbench & Chat Stream motion primitives (ZC-02, ZC-04, ZC-14, ZC-31).
- *
- * - Re-exports shared Tone UI `G2`, `MOTION`, `animateLayout`, `resolveMotionStyle`,
- *   `directionalPopupClasses`, `createRestrainedSpinMotion`, and `createRestrainedBreathMotion`.
- * - Gates message / floating pill entrance motion via explicit `isLive` boolean +
- *   per-conversation `createSeenMessageIds` registry so inverted `<List>` recycling
- *   and history loads NEVER replay entrance animations.
- * - Exports `COLLAPSIBLE_REVEAL_SPRING` (`{ stiffness: 420, damping: 34 }`) for native
- *   0-JS `<Collapsible reveal revealSpring={...}>`.
+ * Re-exports shared Tone UI `G2`, `MOTION`, and `animateLayout` from `../../ui`
+ * alongside Live-Only message/pill entrance motion and 30Hz ambient loops (ZC-02/ZC-04/ZC-14/ZC-31).
  */
-import { createMotion, reduceMotion, type ViewStyle } from "nsh";
+import { createMotion, type MotionSpec, reduceMotion, type ViewStyle } from "nsh";
 import {
   animateLayout,
   createRestrainedBreathMotion,
   createRestrainedSpinMotion,
-  directionalPopupClasses,
   G2,
   MOTION,
   resolveMotionStyle,
 } from "../../ui";
 
-export {
-  createRestrainedBreathMotion,
-  createRestrainedSpinMotion,
-  directionalPopupClasses,
-  G2,
-  resolveMotionStyle,
-};
+export { G2, resolveMotionStyle };
 export const AGENT_MOTION = MOTION;
 export const animateAgentLayout = animateLayout;
+export const COLLAPSIBLE_SPRING = MOTION.collapsibleSpring;
 
-/** Critically damped spring for native `<Collapsible reveal revealSpring={...}>` (0 JS frames). */
-export const COLLAPSIBLE_REVEAL_SPRING = {
-  stiffness: 420,
-  damping: 34,
-} as const;
-
-export interface GatedMotionHandle {
-  readonly style: ViewStyle;
-  stop: () => void;
+export interface LiveMotionBinding {
+  style: ViewStyle;
 }
 
-const STATIC_NOOP_MOTION: GatedMotionHandle = {
-  style: {} as ViewStyle,
-  stop: () => undefined,
-};
+const STATIC_MOTION: LiveMotionBinding = { style: {} };
 
 /**
- * Live-only message & interactive card entrance motion (`ZC-14`).
- * When `enabled` is `false` (history / recycled `<List inverted>` item / fast scrolling)
- * or `reduceMotion()` is active, returns a static no-op handle with zero animation replay.
+ * Live-Only entrance motion guard (ZC-14):
+ * - When `isLive === false` (history / recycled `<List inverted>` rows) or `reduceMotion()` is enabled,
+ *   returns a zero-cost static binding so historical messages NEVER replay entrance animations.
+ * - When `isLive === true`, plays a crisp 160ms fade + 6px rise.
  */
-export function createMessageEnterMotion(enabled = true): GatedMotionHandle {
-  if (!enabled || reduceMotion()) {
-    return STATIC_NOOP_MOTION;
+export function createMessageEnterMotion(isLive = true): LiveMotionBinding {
+  if (!isLive || reduceMotion()) {
+    return STATIC_MOTION;
   }
   return createMotion({
     enter: {
@@ -67,13 +45,10 @@ export function createMessageEnterMotion(enabled = true): GatedMotionHandle {
   });
 }
 
-/**
- * Live-only floating pill entrance motion (e.g. `ScrollToBottomPill`).
- * Degrades to static immediately when `enabled === false` or `reduceMotion()`.
- */
-export function createFloatingPillMotion(enabled = true): GatedMotionHandle {
+/** Floating pill entrance motion (respects `reduceMotion()`). */
+export function createFloatingPillMotion(enabled = true): LiveMotionBinding {
   if (!enabled || reduceMotion()) {
-    return STATIC_NOOP_MOTION;
+    return STATIC_MOTION;
   }
   return createMotion({
     enter: {
@@ -88,54 +63,56 @@ export function createFloatingPillMotion(enabled = true): GatedMotionHandle {
   });
 }
 
-/**
- * Per-conversation seen-ID tracker (`ZC-14`) guaranteeing that history messages,
- * HITL approval cards, AskUserQuestion cards, and completed tool indicators never
- * replay entrance/completion animations when virtualized `<List inverted>` recycles rows.
- */
-export interface SeenMessageIdsRegistry {
-  has(id: string): boolean;
-  markSeen(id: string): void;
-  /**
-   * Returns `true` ONLY the first time a live item is encountered (and marks it seen).
-   * Returns `false` if already seen, if `isLiveHint === false`, or if `isUserScrolling === true`.
-   */
-  consumeLive(id: string, isLiveHint?: boolean, isUserScrolling?: boolean): boolean;
-  /** Bulk-marks initial/paginated history IDs as seen without triggering live animations. */
-  seedHistory(ids: readonly string[]): void;
-  clear(): void;
-  size(): number;
+/** One-shot 140ms first-token reveal after TTFT breathing indicator hands off (ZC-02). */
+export function createFirstTokenRevealMotion(enabled = true): LiveMotionBinding {
+  if (!enabled || reduceMotion()) {
+    return STATIC_MOTION;
+  }
+  return createMotion({
+    enter: {
+      keyframes: {
+        opacity: [0, 1],
+      },
+      duration: 140,
+      easing: [0.22, 1, 0.36, 1],
+    },
+  });
 }
 
-export function createSeenMessageIds(
-  initialHistoryIds?: readonly string[],
-): SeenMessageIdsRegistry {
-  const seen = new Set<string>(initialHistoryIds ?? []);
+/** 150ms completion check micro-pop for live tool completion transitions (ZC-04). */
+export function createCompletionPopMotion(isLive = true): LiveMotionBinding {
+  if (!isLive || reduceMotion()) {
+    return STATIC_MOTION;
+  }
+  return createMotion({
+    enter: {
+      keyframes: {
+        scale: [0.82, 1],
+        opacity: [0.5, 1],
+      },
+      duration: 150,
+      easing: [0.22, 1, 0.36, 1],
+    },
+  });
+}
 
+/** 30Hz restrained opacity breathing loop for TTFT slot & streaming pill indicator (ZC-02/ZC-31). */
+export function createTtftBreathSpec(duration = 1400): MotionSpec {
+  return createRestrainedBreathMotion(duration);
+}
+
+/** 30Hz restrained rotation loop for active tool spinners (ZC-04/ZC-31). */
+export function createToolSpinSpec(duration = 900): MotionSpec {
+  return createRestrainedSpinMotion(duration);
+}
+
+/** 850ms restrained caret pulse spec for active streaming tail (ZC-02). */
+export function createStreamingCaretSpec(): MotionSpec {
   return {
-    has(id: string): boolean {
-      return Boolean(id) && seen.has(id);
-    },
-    markSeen(id: string): void {
-      if (id) seen.add(id);
-    },
-    consumeLive(id: string, isLiveHint = true, isUserScrolling = false): boolean {
-      if (!id) return false;
-      if (seen.has(id)) return false;
-      seen.add(id);
-      if (!isLiveHint || isUserScrolling) return false;
-      return true;
-    },
-    seedHistory(ids: readonly string[]): void {
-      for (const id of ids) {
-        if (id) seen.add(id);
-      }
-    },
-    clear(): void {
-      seen.clear();
-    },
-    size(): number {
-      return seen.size;
-    },
+    keyframes: { opacity: [0.25, 1, 0.25] },
+    duration: 850,
+    easing: "easeInOut",
+    iterations: "infinite",
+    frameRate: 30,
   };
 }

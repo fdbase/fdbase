@@ -1,24 +1,25 @@
 /**
- * Sidebar — Codync-aligned adaptive NavRail supporting 3-state cycling via `⌘\`:
+ * Sidebar — Adaptive NavRail supporting 3-state cycling via `sidebar.cycle`:
  * - `expanded` (164px): icon + label rows + compact user row
  * - `rail` (60px): 40x40 monochrome icon rail with right-side shortcut tooltips
- * - `hidden` (0px): unmounted by `WorkbenchShell` for distraction-free canvas
- * ZC-08 & ZC-17:
- * - Reads `effectiveSidebarMode()` (non-destructive `<960px` rail yielding).
- * - Domain-isolated attention dots (`agent` / `bots` / `settings`).
- * - Zero hardcoded shortcut strings (all resolved via `getWorkbenchShortcutLabel`).
+ * - `hidden` (0px): unmounted by `WorkbenchShell` for distraction-free canvas or narrow window (<920px)
+ *
+ * Domain-isolated notification dots (ZC-08):
+ * - `agent` consumes `agentNotificationDot()` (approvals & agent activity ONLY; excludes `meeting_detected`)
+ * - `bots` consumes `botsNotificationDot()` (aggregates `botAttentionDots()`)
+ * - `settings` consumes `settingsNotificationDot()` (`meeting_detected` & watch folders)
  */
 import { type JSX, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
-import { getWorkbenchShortcutLabel, type WorkbenchCommandId } from "../lib/shortcuts";
+import { getRouteShortcutLabel, getWorkbenchShortcutLabel } from "../lib/shortcuts";
 import {
   activeRoute,
-  agentAttentionDot,
-  botsAttentionDot,
+  agentNotificationDot,
+  botsNotificationDot,
   effectiveSidebarMode,
   navigate,
-  settingsAttentionDot,
+  settingsNotificationDot,
 } from "../lib/store";
 import type { NotificationDot, WorkbenchRoute } from "../lib/types";
 import { MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
@@ -28,16 +29,15 @@ interface NavItemSpec {
   route: WorkbenchRoute;
   labelKey: MessageKey;
   icon: ToneIconName;
-  commandId: WorkbenchCommandId;
 }
 
 const PRIMARY_ITEMS: NavItemSpec[] = [
-  { route: "agent", labelKey: "nav.agent", icon: "message-square", commandId: "navAgent" },
-  { route: "home", labelKey: "nav.home", icon: "home", commandId: "navHomeSlot" },
-  { route: "workspace", labelKey: "nav.workspace", icon: "book-open", commandId: "navWorkspace" },
-  { route: "memory", labelKey: "nav.memory", icon: "brain", commandId: "navMemory" },
-  { route: "bots", labelKey: "nav.bots", icon: "users", commandId: "navBots" },
-  { route: "plugins", labelKey: "nav.plugins", icon: "blocks", commandId: "navPlugins" },
+  { route: "agent", labelKey: "nav.agent", icon: "message-square" },
+  { route: "home", labelKey: "nav.home", icon: "home" },
+  { route: "workspace", labelKey: "nav.workspace", icon: "book-open" },
+  { route: "memory", labelKey: "nav.memory", icon: "brain" },
+  { route: "bots", labelKey: "nav.bots", icon: "users" },
+  { route: "plugins", labelKey: "nav.plugins", icon: "blocks" },
 ];
 
 function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): boolean {
@@ -52,10 +52,10 @@ function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): bo
   return current === itemRoute;
 }
 
-function getRouteDot(route: WorkbenchRoute): NotificationDot {
-  if (route === "agent") return agentAttentionDot();
-  if (route === "bots") return botsAttentionDot();
-  if (route === "settings") return settingsAttentionDot();
+function resolveRouteDot(route: WorkbenchRoute): NotificationDot {
+  if (route === "agent") return agentNotificationDot();
+  if (route === "bots") return botsNotificationDot();
+  if (route === "settings") return settingsNotificationDot();
   return "none";
 }
 
@@ -67,8 +67,8 @@ function dotColorClass(dot: NotificationDot): string {
 
 export function Sidebar(): JSX.Element {
   const isExpanded = () => effectiveSidebarMode() === "expanded";
-  const settingsDot = () => getRouteDot("settings");
-  const settingsShortcut = () => getWorkbenchShortcutLabel("openSettings");
+  const settingsShortcut = () => getWorkbenchShortcutLabel("nav.preferences");
+  const settingsDot = () => resolveRouteDot("settings");
 
   return (
     <View
@@ -81,14 +81,16 @@ export function Sidebar(): JSX.Element {
         <Each of={PRIMARY_ITEMS} key={(item) => item.route}>
           {(item) => {
             const isSelected = () => isRouteSelected(item().route, activeRoute());
-            const dot = () => getRouteDot(item().route);
+            const shortcut = () => getRouteShortcutLabel(item().route);
+            const dot = () => resolveRouteDot(item().route);
             const showDot = () => dot() !== "none";
-            const shortcut = () => getWorkbenchShortcutLabel(item().commandId);
 
             return (
               <Button
                 selected={isSelected()}
-                accessibilityLabel={`${t(item().labelKey)} (${shortcut()})`}
+                accessibilityLabel={
+                  shortcut() ? `${t(item().labelKey)} (${shortcut()})` : t(item().labelKey)
+                }
                 tooltip={
                   isExpanded() ? undefined : (
                     <ToneTooltip

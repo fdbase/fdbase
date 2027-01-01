@@ -221,35 +221,6 @@ pub fn apply_sanitized_extra_env(
     }
 }
 
-/// Partitions caller-supplied `extra_env` into `(applied, blocked_with_reason)` using the exact
-/// same security allow/block rules as [`apply_sanitized_extra_env`], enabling runtime inspection.
-pub fn partition_sanitized_extra_env(
-    extra_env: &HashMap<String, String>,
-    extra_scrub: &[&str],
-) -> (HashMap<String, String>, Vec<(String, String)>) {
-    let extra_upper: HashSet<String> = extra_scrub.iter().map(|k| k.to_ascii_uppercase()).collect();
-    let mut applied = HashMap::new();
-    let mut blocked = Vec::new();
-    for (k, v) in extra_env {
-        if is_forbidden_env_key(k) {
-            blocked.push((k.clone(), "forbidden_security_env".to_string()));
-            continue;
-        }
-        let up = k.to_ascii_uppercase();
-        if extra_upper.contains(&up) {
-            blocked.push((k.clone(), "engine_policy_scrub".to_string()));
-            continue;
-        }
-        if v.len() > 4096 || v.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            blocked.push((k.clone(), "invalid_or_oversized_value".to_string()));
-            continue;
-        }
-        applied.insert(k.clone(), v.clone());
-    }
-    blocked.sort_by(|a, b| a.0.cmp(&b.0));
-    (applied, blocked)
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct LocalCliAgentSpec {
     pub id: &'static str,
@@ -262,10 +233,6 @@ pub struct LocalCliAgentSpec {
     pub auth_env_presence_vars: &'static [&'static str],
     pub capabilities: &'static [&'static str],
     pub byok_only_compliance: bool,
-    pub min_supported_version: Option<&'static str>,
-    pub install_cmd: &'static str,
-    pub upgrade_cmd: &'static str,
-    pub byok_env_hint: &'static str,
 }
 
 pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
@@ -285,10 +252,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         ],
         capabilities: &["streaming", "steer", "fork", "byok"],
         byok_only_compliance: false,
-        min_supported_version: Some("0.1.0"),
-        install_cmd: "npm install -g @mariozechner/pi-coding-agent",
-        upgrade_cmd: "npm update -g @mariozechner/pi-coding-agent",
-        byok_env_hint: "export OPENAI_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "codex",
@@ -301,10 +264,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["OPENAI_API_KEY", "CODEX_API_KEY"],
         capabilities: &["streaming", "app_server", "mcp", "byos_local"],
         byok_only_compliance: false,
-        min_supported_version: Some("0.1.0"),
-        install_cmd: "npm install -g @openai/codex",
-        upgrade_cmd: "npm update -g @openai/codex",
-        byok_env_hint: "codex login  # or export OPENAI_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "claude",
@@ -317,10 +276,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["ANTHROPIC_API_KEY"],
         capabilities: &["streaming", "mcp", "byok_api_key_only"],
         byok_only_compliance: true,
-        min_supported_version: Some("1.0.0"),
-        install_cmd: "npm install -g @anthropic-ai/claude-code",
-        upgrade_cmd: "npm update -g @anthropic-ai/claude-code",
-        byok_env_hint: "export ANTHROPIC_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "opencode",
@@ -336,10 +291,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok"],
         byok_only_compliance: false,
-        min_supported_version: Some("0.1.0"),
-        install_cmd: "npm install -g opencode-ai",
-        upgrade_cmd: "npm update -g opencode-ai",
-        byok_env_hint: "export OPENAI_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "dsh",
@@ -352,10 +303,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["DEEPSEEK_API_KEY", "OPENAI_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok"],
         byok_only_compliance: false,
-        min_supported_version: None,
-        install_cmd: "npm install -g dsh",
-        upgrade_cmd: "npm update -g dsh",
-        byok_env_hint: "export DEEPSEEK_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "goose",
@@ -368,10 +315,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok"],
         byok_only_compliance: false,
-        min_supported_version: None,
-        install_cmd: "brew install block-goose-cli",
-        upgrade_cmd: "brew upgrade block-goose-cli",
-        byok_env_hint: "goose configure",
     },
     LocalCliAgentSpec {
         id: "gemini",
@@ -384,10 +327,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok"],
         byok_only_compliance: false,
-        min_supported_version: Some("0.1.0"),
-        install_cmd: "npm install -g @google/gemini-cli",
-        upgrade_cmd: "npm update -g @google/gemini-cli",
-        byok_env_hint: "export GEMINI_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "qwen",
@@ -400,10 +339,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["DASHSCOPE_API_KEY", "OPENAI_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok"],
         byok_only_compliance: false,
-        min_supported_version: None,
-        install_cmd: "npm install -g @qwen-code/qwen-code",
-        upgrade_cmd: "npm update -g @qwen-code/qwen-code",
-        byok_env_hint: "export DASHSCOPE_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "agy",
@@ -416,10 +351,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["GEMINI_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byos_local"],
         byok_only_compliance: false,
-        min_supported_version: None,
-        install_cmd: "brew install agy",
-        upgrade_cmd: "brew upgrade agy",
-        byok_env_hint: "agy login",
     },
     LocalCliAgentSpec {
         id: "omp",
@@ -432,10 +363,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok"],
         byok_only_compliance: false,
-        min_supported_version: None,
-        install_cmd: "npm install -g oh-my-pi",
-        upgrade_cmd: "npm update -g oh-my-pi",
-        byok_env_hint: "export OPENAI_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "cline",
@@ -448,10 +375,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok"],
         byok_only_compliance: false,
-        min_supported_version: None,
-        install_cmd: "npm install -g cline",
-        upgrade_cmd: "npm update -g cline",
-        byok_env_hint: "export OPENAI_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "codex-acp",
@@ -464,10 +387,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["OPENAI_API_KEY", "CODEX_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byos_local"],
         byok_only_compliance: false,
-        min_supported_version: None,
-        install_cmd: "npm install -g codex-acp",
-        upgrade_cmd: "npm update -g codex-acp",
-        byok_env_hint: "export OPENAI_API_KEY=<your-key>",
     },
     LocalCliAgentSpec {
         id: "claude-agent-acp",
@@ -480,10 +399,6 @@ pub const LOCAL_CLI_AGENT_SPECS: &[LocalCliAgentSpec] = &[
         auth_env_presence_vars: &["ANTHROPIC_API_KEY"],
         capabilities: &["streaming", "acp", "mcp", "byok_api_key_only"],
         byok_only_compliance: true,
-        min_supported_version: None,
-        install_cmd: "npm install -g claude-agent-acp",
-        upgrade_cmd: "npm update -g claude-agent-acp",
-        byok_env_hint: "export ANTHROPIC_API_KEY=<your-key>",
     },
 ];
 
@@ -584,14 +499,6 @@ pub struct DiscoveredCliAgent {
     pub protocol: String,
     pub auth_ready: bool,
     pub capabilities: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub health_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diagnostic_summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remediation_command: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_supported_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1237,7 +1144,6 @@ async fn probe_single_cli_agent(
     sanitized_env: &HashMap<String, String>,
     home_dir: Option<&Path>,
 ) -> DiscoveredCliAgent {
-    let min_ver = spec.min_supported_version.map(ToString::to_string);
     let Some(resolved) = resolve_binary_in_dirs_async(spec.binary, search_dirs).await else {
         return DiscoveredCliAgent {
             id: spec.id.to_string(),
@@ -1249,58 +1155,12 @@ async fn probe_single_cli_agent(
             protocol: spec.protocol.to_string(),
             auth_ready: false,
             capabilities: spec.capabilities.iter().map(|s| (*s).to_string()).collect(),
-            health_status: Some("not_installed".to_string()),
-            diagnostic_summary: Some(format!(
-                "{} ({}) was not found on PATH. Install manually using the remediation command.",
-                spec.display_name, spec.binary
-            )),
-            remediation_command: Some(spec.install_cmd.to_string()),
-            min_supported_version: min_ver,
         };
     };
 
     let version = probe_cli_version(&resolved, spec.version_args, sanitized_env).await;
     let auth_ready =
         detect_auth_ready(spec, &resolved, version.is_some(), sanitized_env, home_dir).await;
-    let outdated = match (version.as_deref(), spec.min_supported_version) {
-        (Some(actual), Some(min_v)) => is_version_below_min(actual, min_v),
-        _ => false,
-    };
-    let (health_status, diagnostic_summary, remediation_command) = if outdated {
-        (
-            "outdated".to_string(),
-            format!(
-                "{} version '{}' is older than minimum supported '{}'.",
-                spec.display_name,
-                version.as_deref().unwrap_or("unknown"),
-                spec.min_supported_version.unwrap_or("0.0.0")
-            ),
-            Some(spec.upgrade_cmd.to_string()),
-        )
-    } else if !auth_ready {
-        let diag = if spec.byok_only_compliance {
-            format!(
-                "{} enforces BYOK API-key compliance: OAuth subscription tokens are scrubbed; configure ANTHROPIC_API_KEY.",
-                spec.display_name
-            )
-        } else {
-            format!(
-                "{} is installed but missing local credentials or API key.",
-                spec.display_name
-            )
-        };
-        (
-            "auth_missing".to_string(),
-            diag,
-            Some(spec.byok_env_hint.to_string()),
-        )
-    } else {
-        (
-            "ready".to_string(),
-            format!("{} is installed and ready.", spec.display_name),
-            None,
-        )
-    };
 
     DiscoveredCliAgent {
         id: spec.id.to_string(),
@@ -1312,125 +1172,6 @@ async fn probe_single_cli_agent(
         protocol: spec.protocol.to_string(),
         auth_ready,
         capabilities: spec.capabilities.iter().map(|s| (*s).to_string()).collect(),
-        health_status: Some(health_status),
-        diagnostic_summary: Some(diagnostic_summary),
-        remediation_command,
-        min_supported_version: min_ver,
-    }
-}
-
-/// Parses a loose semver string such as `"claude 1.2.3 (build)"` or `"v0.42.1-beta"` into `(major, minor, patch)`.
-pub fn parse_loose_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    for token in raw.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-')) {
-        let trimmed = token.trim_start_matches(['v', 'V']);
-        let core = trimmed.split('-').next().unwrap_or(trimmed);
-        let mut parts = core.split('.');
-        let Some(major) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
-            continue;
-        };
-        let Some(minor) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
-            continue;
-        };
-        let patch = parts
-            .next()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
-        return Some((major, minor, patch));
-    }
-    None
-}
-
-/// Returns `true` if `actual` parses to a semver strictly below `min_ver`.
-pub fn is_version_below_min(actual: &str, min_ver: &str) -> bool {
-    match (parse_loose_semver(actual), parse_loose_semver(min_ver)) {
-        (Some(a), Some(m)) => a < m,
-        _ => false,
-    }
-}
-
-/// Non-secret candidate discovered on explicit user trigger (Ollama/LM Studio models or env key presence).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalImportCandidate {
-    pub kind: String,
-    pub provider: String,
-    pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub env_var: Option<String>,
-    pub detected: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalImportScanResult {
-    pub scanned_at: String,
-    pub candidates: Vec<LocalImportCandidate>,
-}
-
-/// Explicit-trigger local discovery helper: probes local Ollama/LM Studio servers and checks
-/// presence (NEVER values) of common BYOK API key env vars in the sanitized environment.
-pub async fn scan_local_import_candidates() -> LocalImportScanResult {
-    let mut candidates = Vec::new();
-    let snapshot = discover_local_intelligence_with_options(true).await;
-    for srv in &snapshot.local_models {
-        if srv.status != "online" && srv.status != "available" {
-            continue;
-        }
-        if srv.models.is_empty() {
-            candidates.push(LocalImportCandidate {
-                kind: "local_model_server".to_string(),
-                provider: srv.engine.clone(),
-                label: format!("{} ({})", srv.engine, srv.base_url),
-                base_url: Some(srv.base_url.clone()),
-                model: None,
-                env_var: None,
-                detected: true,
-            });
-        } else {
-            for model in srv.models.iter().take(12) {
-                candidates.push(LocalImportCandidate {
-                    kind: "local_model".to_string(),
-                    provider: srv.engine.clone(),
-                    label: format!("{} / {}", srv.engine, model),
-                    base_url: Some(srv.base_url.clone()),
-                    model: Some(model.clone()),
-                    env_var: None,
-                    detected: true,
-                });
-            }
-        }
-    }
-    const BYOK_ENV_CANDIDATES: &[(&str, &str)] = &[
-        ("ANTHROPIC_API_KEY", "anthropic"),
-        ("OPENAI_API_KEY", "openai"),
-        ("DEEPSEEK_API_KEY", "deepseek"),
-        ("OPENROUTER_API_KEY", "openrouter"),
-        ("GEMINI_API_KEY", "google"),
-        ("DASHSCOPE_API_KEY", "qwen"),
-    ];
-    for (env_var, provider) in BYOK_ENV_CANDIDATES {
-        let present = std::env::var(env_var)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty());
-        if present {
-            candidates.push(LocalImportCandidate {
-                kind: "env_api_key".to_string(),
-                provider: (*provider).to_string(),
-                label: format!("{provider} ({env_var} present)"),
-                base_url: None,
-                model: None,
-                env_var: Some((*env_var).to_string()),
-                detected: true,
-            });
-        }
-    }
-    LocalImportScanResult {
-        scanned_at: Utc::now().to_rfc3339(),
-        candidates,
     }
 }
 
@@ -1895,6 +1636,657 @@ pub async fn probe_local_asr_endpoint(base_url: &str) -> EdgeResult<DiscoveredLo
     }
 }
 
+/// Health status of a local CLI/ACP harness agent (`ZC-23`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliHealthStatus {
+    Ready,
+    Outdated,
+    AuthMissing,
+    NotInstalled,
+}
+
+/// Auth provenance classification distinguishing BYOK API keys from OAuth/session auth (`ZC-23`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliAuthKind {
+    Builtin,
+    ByokApiKey,
+    OauthOrSession,
+    NotConfigured,
+}
+
+/// Static version floor and remediation command metadata for known local CLI agents (`ZC-23`).
+#[derive(Debug, Clone, Copy)]
+pub struct CliAgentRemediationMeta {
+    pub min_supported_version: Option<&'static str>,
+    pub install_cmd: &'static str,
+    pub upgrade_cmd: &'static str,
+    pub byok_env_hint: Option<&'static str>,
+}
+
+/// Structured diagnostic snapshot for a local CLI / ACP harness agent (`ZC-23`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliAgentDiagnostic {
+    pub id: String,
+    pub display_name: String,
+    pub binary: String,
+    pub protocol: String,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parsed_semver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_supported_version: Option<String>,
+    pub is_outdated: bool,
+    pub health_status: CliHealthStatus,
+    pub auth_ready: bool,
+    pub auth_kind: CliAuthKind,
+    pub byok_only_compliance: bool,
+    pub oauth_detected_but_blocked: bool,
+    pub diagnostic_summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation_command: Option<String>,
+    pub install_cmd: String,
+    pub upgrade_cmd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub byok_env_hint: Option<String>,
+}
+
+/// Extracts the first `(major, minor, patch)` semantic version tuple from noisy CLI `--version`
+/// strings (e.g. `"claude 1.0.24 (Claude Code)"`, `"v2.1.0-beta.3"`, `"codex-cli 0.44"`).
+pub fn parse_loose_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            // Skip version-like tokens embedded inside alphanumeric words unless preceded by 'v'/'V'
+            let valid_prefix = start == 0
+                || matches!(
+                    bytes[start - 1],
+                    b' ' | b'\t' | b'/' | b'-' | b'_' | b'(' | b'[' | b':'
+                )
+                || (matches!(bytes[start - 1], b'v' | b'V')
+                    && (start == 1 || !bytes[start - 2].is_ascii_alphanumeric()));
+            if valid_prefix {
+                let mut cur = start;
+                let mut nums: Vec<u64> = Vec::with_capacity(3);
+                while cur < bytes.len() && nums.len() < 3 {
+                    let num_start = cur;
+                    while cur < bytes.len() && bytes[cur].is_ascii_digit() {
+                        cur += 1;
+                    }
+                    if cur == num_start {
+                        break;
+                    }
+                    if let Ok(val) = raw[num_start..cur].parse::<u64>() {
+                        nums.push(val);
+                    } else {
+                        break;
+                    }
+                    if cur < bytes.len() && bytes[cur] == b'.' {
+                        cur += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if nums.len() >= 2 {
+                    let major = nums[0];
+                    let minor = nums[1];
+                    let patch = nums.get(2).copied().unwrap_or(0);
+                    return Some((major, minor, patch));
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Returns minimum supported version floor and copyable install/upgrade/BYOK commands for an agent.
+pub fn cli_agent_remediation_meta(id: &str) -> CliAgentRemediationMeta {
+    match id {
+        "claude" => CliAgentRemediationMeta {
+            min_supported_version: Some("1.0.20"),
+            install_cmd: "npm install -g @anthropic-ai/claude-code",
+            upgrade_cmd: "npm update -g @anthropic-ai/claude-code",
+            byok_env_hint: Some("export ANTHROPIC_API_KEY=\"sk-ant-...\""),
+        },
+        "claude-agent-acp" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.1.0"),
+            install_cmd: "npm install -g @zed-industries/claude-code-acp",
+            upgrade_cmd: "npm update -g @zed-industries/claude-code-acp",
+            byok_env_hint: Some("export ANTHROPIC_API_KEY=\"sk-ant-...\""),
+        },
+        "codex" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.40.0"),
+            install_cmd: "npm install -g @openai/codex",
+            upgrade_cmd: "npm update -g @openai/codex",
+            byok_env_hint: Some("export OPENAI_API_KEY=\"sk-...\" # or run `codex login`"),
+        },
+        "codex-acp" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.1.0"),
+            install_cmd: "npm install -g @zed-industries/codex-acp",
+            upgrade_cmd: "npm update -g @zed-industries/codex-acp",
+            byok_env_hint: Some("export OPENAI_API_KEY=\"sk-...\""),
+        },
+        "pi" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.5.0"),
+            install_cmd: "npm install -g @mariozechner/pi-coding-agent",
+            upgrade_cmd: "npm update -g @mariozechner/pi-coding-agent",
+            byok_env_hint: Some("export OPENAI_API_KEY=\"sk-...\" # or ANTHROPIC_API_KEY"),
+        },
+        "opencode" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.1.0"),
+            install_cmd: "brew install sst/tap/opencode",
+            upgrade_cmd: "brew upgrade sst/tap/opencode",
+            byok_env_hint: Some("export OPENAI_API_KEY=\"sk-...\""),
+        },
+        "gemini" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.1.0"),
+            install_cmd: "npm install -g @google/gemini-cli",
+            upgrade_cmd: "npm update -g @google/gemini-cli",
+            byok_env_hint: Some("export GEMINI_API_KEY=\"AIza...\""),
+        },
+        "qwen" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.1.0"),
+            install_cmd: "npm install -g @qwen-code/qwen-code",
+            upgrade_cmd: "npm update -g @qwen-code/qwen-code",
+            byok_env_hint: Some("export DASHSCOPE_API_KEY=\"sk-...\""),
+        },
+        "goose" => CliAgentRemediationMeta {
+            min_supported_version: Some("1.0.0"),
+            install_cmd: "brew install block-goose-cli",
+            upgrade_cmd: "brew upgrade block-goose-cli",
+            byok_env_hint: Some("export OPENAI_API_KEY=\"sk-...\""),
+        },
+        "cline" => CliAgentRemediationMeta {
+            min_supported_version: Some("0.1.0"),
+            install_cmd: "npm install -g cline",
+            upgrade_cmd: "npm update -g cline",
+            byok_env_hint: Some("export OPENAI_API_KEY=\"sk-...\""),
+        },
+        _ => CliAgentRemediationMeta {
+            min_supported_version: None,
+            install_cmd: "Check agent documentation for installation",
+            upgrade_cmd: "Upgrade via your package manager",
+            byok_env_hint: None,
+        },
+    }
+}
+
+/// Evaluates SemVer floor compliance, Claude BYOK vs OAuth distinction, and copyable remediation
+/// commands for a single [`DiscoveredCliAgent`] (never executes install/upgrade commands).
+pub fn diagnose_cli_agent(
+    agent: &DiscoveredCliAgent,
+    env: &HashMap<String, String>,
+    home_dir: Option<&Path>,
+) -> CliAgentDiagnostic {
+    let meta = cli_agent_remediation_meta(&agent.id);
+    let spec = get_cli_agent_spec(&agent.id);
+    let byok_only = spec.is_some_and(|s| s.byok_only_compliance);
+
+    let parsed_tuple = agent.version.as_deref().and_then(parse_loose_semver);
+    let parsed_semver = parsed_tuple.map(|(maj, min, pat)| format!("{maj}.{min}.{pat}"));
+    let min_tuple = meta.min_supported_version.and_then(parse_loose_semver);
+    let is_outdated = match (parsed_tuple, min_tuple) {
+        (Some(cur), Some(floor)) => cur < floor,
+        _ => false,
+    };
+
+    let has_byok_env = spec.is_some_and(|s| {
+        s.auth_env_presence_vars
+            .iter()
+            .any(|k| env.get(*k).is_some_and(|v| !v.trim().is_empty()))
+    });
+    let oauth_detected_but_blocked = byok_only
+        && !has_byok_env
+        && (std::env::var("CLAUDE_CODE_OAUTH_TOKEN")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+            || std::env::var("ANTHROPIC_OAUTH_TOKEN")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+            || home_dir.is_some_and(|h| h.join(".claude").exists()));
+
+    let auth_kind = if has_byok_env {
+        CliAuthKind::ByokApiKey
+    } else if agent.auth_ready {
+        CliAuthKind::OauthOrSession
+    } else {
+        CliAuthKind::NotConfigured
+    };
+
+    let (health_status, diagnostic_summary, remediation_command) = if !agent.available {
+        (
+            CliHealthStatus::NotInstalled,
+            format!(
+                "{} ('{}') is not installed on PATH.",
+                agent.display_name, agent.binary
+            ),
+            Some(meta.install_cmd.to_string()),
+        )
+    } else if is_outdated {
+        let cur_s = parsed_semver.as_deref().unwrap_or("unknown");
+        let min_s = meta.min_supported_version.unwrap_or("latest");
+        (
+            CliHealthStatus::Outdated,
+            format!(
+                "{} {cur_s} is below minimum supported version {min_s}.",
+                agent.display_name
+            ),
+            Some(meta.upgrade_cmd.to_string()),
+        )
+    } else if !agent.auth_ready {
+        let summary = if byok_only && oauth_detected_but_blocked {
+            format!(
+                "{} requires BYOK ANTHROPIC_API_KEY (OAuth session tokens are intentionally stripped by ADR-08 compliance).",
+                agent.display_name
+            )
+        } else if byok_only {
+            format!(
+                "{} requires ANTHROPIC_API_KEY (BYOK-only compliance; OAuth login is not reused).",
+                agent.display_name
+            )
+        } else {
+            format!(
+                "{} is installed but credentials are not configured.",
+                agent.display_name
+            )
+        };
+        (
+            CliHealthStatus::AuthMissing,
+            summary,
+            meta.byok_env_hint.map(ToString::to_string),
+        )
+    } else {
+        let ver_note = parsed_semver
+            .as_deref()
+            .map(|v| format!("v{v}"))
+            .unwrap_or_else(|| "detected".to_string());
+        let auth_note = match auth_kind {
+            CliAuthKind::ByokApiKey => "BYOK API key",
+            CliAuthKind::OauthOrSession => "local CLI session",
+            CliAuthKind::Builtin => "built-in",
+            CliAuthKind::NotConfigured => "unconfigured",
+        };
+        (
+            CliHealthStatus::Ready,
+            format!("{} ({ver_note}) ready via {auth_note}.", agent.display_name),
+            None,
+        )
+    };
+
+    CliAgentDiagnostic {
+        id: agent.id.clone(),
+        display_name: agent.display_name.clone(),
+        binary: agent.binary.clone(),
+        protocol: agent.protocol.clone(),
+        available: agent.available,
+        resolved_path: agent.resolved_path.clone(),
+        version: agent.version.clone(),
+        parsed_semver,
+        min_supported_version: meta.min_supported_version.map(ToString::to_string),
+        is_outdated,
+        health_status,
+        auth_ready: agent.auth_ready,
+        auth_kind,
+        byok_only_compliance: byok_only,
+        oauth_detected_but_blocked,
+        diagnostic_summary,
+        remediation_command,
+        install_cmd: meta.install_cmd.to_string(),
+        upgrade_cmd: meta.upgrade_cmd.to_string(),
+        byok_env_hint: meta.byok_env_hint.map(ToString::to_string),
+    }
+}
+
+/// Runs discovery (honoring cache unless `force_refresh == true`) and returns structured
+/// SemVer/auth/remediation diagnostics with built-in `zeroclaw` always pinned first (`ZC-23`).
+pub async fn discover_cli_diagnostics(force_refresh: bool) -> Vec<CliAgentDiagnostic> {
+    if force_refresh {
+        invalidate_discovery_cache().await;
+    }
+    let snapshot = discover_local_intelligence_with_options(force_refresh).await;
+    let env = build_sanitized_env(&[]);
+    let home = home_dir_fallback();
+
+    let mut out = Vec::with_capacity(1 + snapshot.cli_agents.len());
+    out.push(CliAgentDiagnostic {
+        id: "zeroclaw".to_string(),
+        display_name: "ZeroClaw (Built-in)".to_string(),
+        binary: "zeroclaw".to_string(),
+        protocol: "zeroclaw-builtin".to_string(),
+        available: true,
+        resolved_path: None,
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        parsed_semver: parse_loose_semver(env!("CARGO_PKG_VERSION"))
+            .map(|(a, b, c)| format!("{a}.{b}.{c}")),
+        min_supported_version: None,
+        is_outdated: false,
+        health_status: CliHealthStatus::Ready,
+        auth_ready: true,
+        auth_kind: CliAuthKind::Builtin,
+        byok_only_compliance: false,
+        oauth_detected_but_blocked: false,
+        diagnostic_summary: "Built-in pure-Rust ZeroClaw engine (zero external binary required)."
+            .to_string(),
+        remediation_command: None,
+        install_cmd: String::new(),
+        upgrade_cmd: String::new(),
+        byok_env_hint: None,
+    });
+    for agent in &snapshot.cli_agents {
+        out.push(diagnose_cli_agent(agent, &env, home.as_deref()));
+    }
+    out
+}
+
+/// Conflict classification for Dry-Run local provider/env import (`ZC-28`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportConflictStatus {
+    New,
+    Conflict,
+}
+
+/// Recommended or selected merge strategy for a Dry-Run import candidate (`ZC-28`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportMergeAction {
+    Create,
+    Skip,
+    Merge,
+    Overwrite,
+}
+
+/// Request payload for local Dry-Run provider/env import conflict probing (`ZC-28`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalImportDryRunRequest {
+    #[serde(default, alias = "existing_names")]
+    pub existing_names: Vec<String>,
+    #[serde(default, alias = "existing_base_urls")]
+    pub existing_base_urls: Vec<String>,
+    #[serde(default, alias = "force_refresh")]
+    pub force_refresh: bool,
+}
+
+/// Redacted local Ollama / LM Studio / environment variable import candidate (`ZC-28`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalImportCandidate {
+    pub id: String,
+    pub source_kind: String,
+    pub provider_name: String,
+    pub provider_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_var_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_preview: Option<String>,
+    #[serde(default)]
+    pub detected_models: Vec<String>,
+    pub conflict_status: ImportConflictStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict_reason: Option<String>,
+    pub recommended_action: ImportMergeAction,
+    pub allowed_actions: Vec<ImportMergeAction>,
+}
+
+/// Dry-Run conflict preview result for local Ollama / LM Studio / env var discovery (`ZC-28`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalImportDryRunResult {
+    pub probed_at: String,
+    pub candidates: Vec<LocalImportCandidate>,
+    pub new_count: usize,
+    pub conflict_count: usize,
+    pub default_conflict_action: ImportMergeAction,
+}
+
+/// Produces a strictly redacted preview of an API key or secret (never returns full plaintext).
+pub fn redact_secret_preview(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let len = chars.len();
+    if len == 0 {
+        return "[empty]".to_string();
+    }
+    if len <= 8 {
+        return format!("*** ({len} chars)");
+    }
+    let prefix: String = chars.iter().take(3).collect();
+    let suffix: String = chars[len - 4..].iter().collect();
+    format!("{prefix}...{suffix} ({len} chars)")
+}
+
+struct KnownEnvProviderTemplate {
+    id: &'static str,
+    env_key: &'static str,
+    base_url_env: Option<&'static str>,
+    default_base_url: &'static str,
+    provider_name: &'static str,
+    provider_kind: &'static str,
+}
+
+const KNOWN_IMPORT_ENV_PROVIDERS: &[KnownEnvProviderTemplate] = &[
+    KnownEnvProviderTemplate {
+        id: "env:openai",
+        env_key: "OPENAI_API_KEY",
+        base_url_env: Some("OPENAI_BASE_URL"),
+        default_base_url: "https://api.openai.com/v1",
+        provider_name: "OpenAI (Env)",
+        provider_kind: "openai_compatible",
+    },
+    KnownEnvProviderTemplate {
+        id: "env:anthropic",
+        env_key: "ANTHROPIC_API_KEY",
+        base_url_env: Some("ANTHROPIC_BASE_URL"),
+        default_base_url: "https://api.anthropic.com",
+        provider_name: "Anthropic (Env)",
+        provider_kind: "anthropic",
+    },
+    KnownEnvProviderTemplate {
+        id: "env:deepseek",
+        env_key: "DEEPSEEK_API_KEY",
+        base_url_env: Some("DEEPSEEK_BASE_URL"),
+        default_base_url: "https://api.deepseek.com/v1",
+        provider_name: "DeepSeek (Env)",
+        provider_kind: "openai_compatible",
+    },
+    KnownEnvProviderTemplate {
+        id: "env:openrouter",
+        env_key: "OPENROUTER_API_KEY",
+        base_url_env: None,
+        default_base_url: "https://openrouter.ai/api/v1",
+        provider_name: "OpenRouter (Env)",
+        provider_kind: "openai_compatible",
+    },
+    KnownEnvProviderTemplate {
+        id: "env:gemini",
+        env_key: "GEMINI_API_KEY",
+        base_url_env: None,
+        default_base_url: "https://generativelanguage.googleapis.com",
+        provider_name: "Google Gemini (Env)",
+        provider_kind: "gemini",
+    },
+    KnownEnvProviderTemplate {
+        id: "env:dashscope",
+        env_key: "DASHSCOPE_API_KEY",
+        base_url_env: None,
+        default_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        provider_name: "DashScope / Qwen (Env)",
+        provider_kind: "openai_compatible",
+    },
+];
+
+fn normalize_url_key(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Deterministic pure Dry-Run conflict probe over discovered local model servers and env vars.
+pub fn probe_local_import_candidates_with_env(
+    local_models: &[DiscoveredLocalModelServer],
+    env: &HashMap<String, String>,
+    req: &LocalImportDryRunRequest,
+) -> LocalImportDryRunResult {
+    let existing_names: HashSet<String> = req
+        .existing_names
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let existing_urls: HashSet<String> = req
+        .existing_base_urls
+        .iter()
+        .map(|s| normalize_url_key(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut candidates = Vec::new();
+
+    for srv in local_models {
+        if srv.status != "online" || srv.protocol == "local_asr" {
+            continue;
+        }
+        let display = get_local_model_server_spec(&srv.engine)
+            .map(|s| s.display_name)
+            .unwrap_or(srv.engine.as_str());
+        let name_conflict = existing_names.contains(&display.to_ascii_lowercase())
+            || existing_names.contains(&srv.engine.to_ascii_lowercase());
+        let url_conflict = existing_urls.contains(&normalize_url_key(&srv.base_url));
+        let (conflict_status, conflict_reason, recommended_action, allowed_actions) =
+            if name_conflict || url_conflict {
+                (
+                    ImportConflictStatus::Conflict,
+                    Some(if url_conflict {
+                        format!("existing provider already uses base URL {}", srv.base_url)
+                    } else {
+                        format!("existing provider already named '{display}'")
+                    }),
+                    ImportMergeAction::Skip,
+                    vec![
+                        ImportMergeAction::Skip,
+                        ImportMergeAction::Merge,
+                        ImportMergeAction::Overwrite,
+                    ],
+                )
+            } else {
+                (
+                    ImportConflictStatus::New,
+                    None,
+                    ImportMergeAction::Create,
+                    vec![ImportMergeAction::Create, ImportMergeAction::Skip],
+                )
+            };
+        candidates.push(LocalImportCandidate {
+            id: format!("local:{}", srv.engine),
+            source_kind: "local_server".to_string(),
+            provider_name: display.to_string(),
+            provider_kind: if srv.protocol == "ollama" {
+                "ollama".to_string()
+            } else {
+                "openai_compatible".to_string()
+            },
+            base_url: Some(srv.base_url.clone()),
+            env_var_name: None,
+            secret_preview: None,
+            detected_models: srv.models.clone(),
+            conflict_status,
+            conflict_reason,
+            recommended_action,
+            allowed_actions,
+        });
+    }
+
+    for tpl in KNOWN_IMPORT_ENV_PROVIDERS {
+        let Some(raw_secret) = env
+            .get(tpl.env_key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let base_url = tpl
+            .base_url_env
+            .and_then(|k| env.get(k))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| tpl.default_base_url.to_string());
+        let name_conflict = existing_names.contains(&tpl.provider_name.to_ascii_lowercase());
+        let url_conflict = existing_urls.contains(&normalize_url_key(&base_url));
+        let (conflict_status, conflict_reason, recommended_action, allowed_actions) =
+            if name_conflict || url_conflict {
+                (
+                    ImportConflictStatus::Conflict,
+                    Some(if url_conflict {
+                        format!("existing provider already configured for {base_url}")
+                    } else {
+                        format!("existing provider already named '{}'", tpl.provider_name)
+                    }),
+                    ImportMergeAction::Skip,
+                    vec![
+                        ImportMergeAction::Skip,
+                        ImportMergeAction::Merge,
+                        ImportMergeAction::Overwrite,
+                    ],
+                )
+            } else {
+                (
+                    ImportConflictStatus::New,
+                    None,
+                    ImportMergeAction::Create,
+                    vec![ImportMergeAction::Create, ImportMergeAction::Skip],
+                )
+            };
+        candidates.push(LocalImportCandidate {
+            id: tpl.id.to_string(),
+            source_kind: "env_var".to_string(),
+            provider_name: tpl.provider_name.to_string(),
+            provider_kind: tpl.provider_kind.to_string(),
+            base_url: Some(base_url),
+            env_var_name: Some(tpl.env_key.to_string()),
+            secret_preview: Some(redact_secret_preview(raw_secret)),
+            detected_models: Vec::new(),
+            conflict_status,
+            conflict_reason,
+            recommended_action,
+            allowed_actions,
+        });
+    }
+
+    let conflict_count = candidates
+        .iter()
+        .filter(|c| c.conflict_status == ImportConflictStatus::Conflict)
+        .count();
+    let new_count = candidates.len().saturating_sub(conflict_count);
+
+    LocalImportDryRunResult {
+        probed_at: Utc::now().to_rfc3339(),
+        candidates,
+        new_count,
+        conflict_count,
+        default_conflict_action: ImportMergeAction::Skip,
+    }
+}
+
+/// Probes local loopback Ollama/LM Studio servers and redacted environment variables for
+/// Dry-Run conflict detection without ever persisting or exposing full secrets (`ZC-28`).
+pub async fn probe_local_import_candidates(
+    req: &LocalImportDryRunRequest,
+) -> LocalImportDryRunResult {
+    let intel = discover_local_intelligence_with_options(req.force_refresh).await;
+    let env = build_sanitized_env(&[]);
+    probe_local_import_candidates_with_env(&intel.local_models, &env, req)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2191,5 +2583,112 @@ mod tests {
         }
         let unique_count: HashSet<&PathBuf> = dirs.iter().collect();
         assert_eq!(unique_count.len(), dirs.len());
+    }
+
+    #[test]
+    fn semver_parsing_cli_diagnostics_and_dry_run_import_probe_work() {
+        // 1. Loose SemVer parsing
+        assert_eq!(
+            parse_loose_semver("claude 1.0.24 (Claude Code)"),
+            Some((1, 0, 24))
+        );
+        assert_eq!(parse_loose_semver("v2.1.0-beta.1"), Some((2, 1, 0)));
+        assert_eq!(parse_loose_semver("codex-cli 0.44"), Some((0, 44, 0)));
+        assert_eq!(parse_loose_semver("no-version-here"), None);
+
+        // 2. Outdated CLI diagnostic
+        let outdated_codex = DiscoveredCliAgent {
+            id: "codex".into(),
+            display_name: "OpenAI Codex CLI".into(),
+            binary: "codex".into(),
+            resolved_path: Some("/usr/local/bin/codex".into()),
+            available: true,
+            version: Some("codex 0.10.0".into()),
+            protocol: "codex-app-server".into(),
+            auth_ready: true,
+            capabilities: vec![],
+        };
+        let diag_outdated = diagnose_cli_agent(&outdated_codex, &HashMap::new(), None);
+        assert_eq!(diag_outdated.health_status, CliHealthStatus::Outdated);
+        assert!(diag_outdated.is_outdated);
+        assert!(
+            diag_outdated
+                .remediation_command
+                .as_deref()
+                .is_some_and(|c| c.contains("npm update"))
+        );
+
+        // 3. Claude BYOK-only vs OAuth distinction
+        let claude_missing = DiscoveredCliAgent {
+            id: "claude".into(),
+            display_name: "Claude Code CLI".into(),
+            binary: "claude".into(),
+            resolved_path: Some("/usr/local/bin/claude".into()),
+            available: true,
+            version: Some("1.0.30 (Claude Code)".into()),
+            protocol: "cli".into(),
+            auth_ready: false,
+            capabilities: vec![],
+        };
+        let diag_claude = diagnose_cli_agent(&claude_missing, &HashMap::new(), None);
+        assert_eq!(diag_claude.health_status, CliHealthStatus::AuthMissing);
+        assert!(diag_claude.byok_only_compliance);
+        assert!(diag_claude.diagnostic_summary.contains("ANTHROPIC_API_KEY"));
+        assert!(
+            diag_claude
+                .remediation_command
+                .as_deref()
+                .is_some_and(|c| c.contains("ANTHROPIC_API_KEY"))
+        );
+
+        // 4. Dry-Run local import conflict probe with strictly redacted secret preview
+        let fake_models = vec![DiscoveredLocalModelServer {
+            engine: "ollama".into(),
+            base_url: "http://127.0.0.1:11434".into(),
+            probe_url: "http://127.0.0.1:11434/api/tags".into(),
+            protocol: "ollama".into(),
+            status: "online".into(),
+            latency_ms: Some(4),
+            models: vec!["qwen2.5-coder:7b".into()],
+            model_details: None,
+        }];
+        let mut fake_env = HashMap::new();
+        let secret_val = format!("{}-{}", "sk", "testsecret1234567890abcd");
+        fake_env.insert("OPENAI_API_KEY".into(), secret_val.clone());
+
+        let probe = probe_local_import_candidates_with_env(
+            &fake_models,
+            &fake_env,
+            &LocalImportDryRunRequest {
+                existing_names: vec!["Ollama".into()],
+                existing_base_urls: vec![],
+                force_refresh: false,
+            },
+        );
+        assert_eq!(probe.candidates.len(), 2);
+        assert_eq!(probe.conflict_count, 1);
+        assert_eq!(probe.new_count, 1);
+        assert_eq!(probe.default_conflict_action, ImportMergeAction::Skip);
+
+        let ollama_cand = probe
+            .candidates
+            .iter()
+            .find(|c| c.id == "local:ollama")
+            .unwrap();
+        assert_eq!(ollama_cand.conflict_status, ImportConflictStatus::Conflict);
+        assert_eq!(ollama_cand.recommended_action, ImportMergeAction::Skip);
+
+        let openai_cand = probe
+            .candidates
+            .iter()
+            .find(|c| c.id == "env:openai")
+            .unwrap();
+        assert_eq!(openai_cand.conflict_status, ImportConflictStatus::New);
+        let preview = openai_cand.secret_preview.as_deref().unwrap();
+        assert!(
+            !preview.contains(&secret_val),
+            "full secret must never leak"
+        );
+        assert!(preview.contains("abcd"));
     }
 }

@@ -678,7 +678,7 @@ impl AgentMemoryProvider for SpaceMemoryHubProvider {
 pub fn resolve_space_memory_provider(
     extra_env: &HashMap<String, String>,
 ) -> Arc<dyn AgentMemoryProvider> {
-    resolve_space_memory_provider_with_mcp(extra_env, None)
+    resolve_space_memory_provider_with_status_and_mcp(extra_env, None, false).0
 }
 
 /// Resolves the appropriate `AgentMemoryProvider` from `extra_env` or an optional
@@ -687,17 +687,84 @@ pub fn resolve_space_memory_provider_with_mcp(
     extra_env: &HashMap<String, String>,
     mcp_bridge: Option<&MemoryHubMcpBridgeConfig>,
 ) -> Arc<dyn AgentMemoryProvider> {
+    resolve_space_memory_provider_with_status_and_mcp(extra_env, mcp_bridge, false).0
+}
+
+/// Resolves the `AgentMemoryProvider` together with its [`MemoryHubBridgeState`] and optional
+/// fallback reason so callers can surface whether Space `MemoryHub` is active or degraded to
+/// `NoopMemoryProvider` (`ZC-11`).
+pub fn resolve_space_memory_provider_with_status(
+    extra_env: &HashMap<String, String>,
+    offline_mode: bool,
+) -> (
+    Arc<dyn AgentMemoryProvider>,
+    crate::harness::own_memory::MemoryHubBridgeState,
+    Option<String>,
+) {
+    resolve_space_memory_provider_with_status_and_mcp(extra_env, None, offline_mode)
+}
+
+/// Resolves the `AgentMemoryProvider` from `extra_env` or an optional `MemoryHubMcpBridgeConfig`,
+/// together with its [`MemoryHubBridgeState`] and optional fallback reason.
+pub fn resolve_space_memory_provider_with_status_and_mcp(
+    extra_env: &HashMap<String, String>,
+    mcp_bridge: Option<&MemoryHubMcpBridgeConfig>,
+    offline_mode: bool,
+) -> (
+    Arc<dyn AgentMemoryProvider>,
+    crate::harness::own_memory::MemoryHubBridgeState,
+    Option<String>,
+) {
+    use crate::harness::own_memory::MemoryHubBridgeState;
+
+    if offline_mode {
+        return (
+            Arc::new(NoopMemoryProvider),
+            MemoryHubBridgeState::DegradedNoop,
+            Some("offline_mode_noop_fallback".to_string()),
+        );
+    }
+    if extra_env
+        .get("FDBASE_MEMORY_HUB_DISABLED")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    {
+        return (
+            Arc::new(NoopMemoryProvider),
+            MemoryHubBridgeState::Disabled,
+            Some("memory_hub_bridge_disabled".to_string()),
+        );
+    }
     let Some(cfg) = SpaceMemoryConfig::resolve_with_mcp(extra_env, mcp_bridge) else {
-        return Arc::new(NoopMemoryProvider);
+        let had_space = extra_env
+            .get("FDBASE_SPACE_ID")
+            .is_some_and(|v| !v.trim().is_empty())
+            || mcp_bridge.is_some();
+        return (
+            Arc::new(NoopMemoryProvider),
+            if had_space {
+                MemoryHubBridgeState::DegradedNoop
+            } else {
+                MemoryHubBridgeState::Unbound
+            },
+            if had_space {
+                Some("missing_or_invalid_memory_hub_credentials".to_string())
+            } else {
+                None
+            },
+        );
     };
     match SpaceMemoryHubProvider::new(cfg) {
-        Ok(provider) => Arc::new(provider),
+        Ok(provider) => (Arc::new(provider), MemoryHubBridgeState::Active, None),
         Err(err) => {
             tracing::warn!(
                 error = %err,
                 "failed to initialize SpaceMemoryHubProvider HTTP client; degrading to noop"
             );
-            Arc::new(NoopMemoryProvider)
+            (
+                Arc::new(NoopMemoryProvider),
+                MemoryHubBridgeState::DegradedNoop,
+                Some(format!("http_client_init_failed: {err}")),
+            )
         }
     }
 }

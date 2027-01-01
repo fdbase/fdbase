@@ -17,7 +17,6 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{EdgeError, EdgeResult};
 use crate::harness::own_memory::{MemoryHubMcpBridgeConfig, OwnMemoryMode};
 use crate::harness::sandbox::{SandboxConfig, plan_confined_command};
-use crate::permission_rules::PermissionMode;
 use crate::task_executor::validate_path_in_allowed_roots;
 
 pub const DEFAULT_KILL_GRACE_MS: u64 = 300;
@@ -250,6 +249,196 @@ pub enum LocalHarnessBillingMode {
     Auto,
 }
 
+/// Execution permission policy governing local harness tool approval and write confinement (`ZC-12`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionPermissionMode {
+    /// Strict read-only mode: file edits, file writes, and shell execution are denied without
+    /// cancelling sibling read-only tools in the same turn.
+    Plan,
+    /// Prompts for HITL approval on every mutating or shell tool unless allowlisted.
+    Ask,
+    /// Default balanced mode: read-only tools auto-approved; mutating tools checked against
+    /// persisted workspace allowlist rules and `FolderTrustStore`, otherwise HITL prompted.
+    #[default]
+    Guarded,
+    /// Auto-approves mutating tools within `FolderTrustStore` (`Standard`/`FullAgent`) and OS
+    /// sandbox constraints (never overrides `plan_mode` or `ReadOnly` trust).
+    Auto,
+}
+
+impl ExecutionPermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plan => "plan",
+            Self::Ask => "ask",
+            Self::Guarded => "guarded",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "plan" | "read_only" | "readonly" => Some(Self::Plan),
+            "ask" | "prompt" => Some(Self::Ask),
+            "guarded" | "default" | "standard" => Some(Self::Guarded),
+            "auto" | "full" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
+/// Orthogonal execution policy combining explicit `plan_mode` toggle with `permission_mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveExecutionPolicy {
+    #[serde(default)]
+    pub plan_mode: bool,
+    #[serde(default)]
+    pub permission_mode: ExecutionPermissionMode,
+}
+
+impl EffectiveExecutionPolicy {
+    pub fn new(permission_mode: ExecutionPermissionMode, plan_mode: bool) -> Self {
+        Self {
+            plan_mode: plan_mode || permission_mode == ExecutionPermissionMode::Plan,
+            permission_mode,
+        }
+    }
+
+    /// Returns true when the session is restricted to read-only operations.
+    pub fn is_plan_only(self) -> bool {
+        self.plan_mode || self.permission_mode == ExecutionPermissionMode::Plan
+    }
+
+    /// Returns the effective permission mode (`Plan` always dominates when `plan_mode == true`).
+    pub fn effective_mode(self) -> ExecutionPermissionMode {
+        if self.is_plan_only() {
+            ExecutionPermissionMode::Plan
+        } else {
+            self.permission_mode
+        }
+    }
+
+    /// Returns true when mutating tools may bypass interactive HITL prompts (still gated by
+    /// `FolderTrustStore` and OS sandbox).
+    pub fn auto_approves_writes(self) -> bool {
+        !self.is_plan_only() && self.permission_mode == ExecutionPermissionMode::Auto
+    }
+}
+
+/// Validates and normalizes a `reasoning_effort` selector (`low`|`medium`|`high`|`xhigh`|`max`|`auto`).
+pub fn normalize_reasoning_effort(raw: &str) -> EdgeResult<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "low" | "medium" | "high" | "xhigh" | "max" | "auto" | "minimal" => Ok(normalized),
+        _ => Err(EdgeError::Harness {
+            code: "INVALID_REQUEST",
+            message: format!(
+                "unsupported reasoningEffort '{raw}' (expected low|medium|high|xhigh|max|auto)"
+            ),
+        }),
+    }
+}
+
+/// Three-tier hot-reload effect scope contract (`ZC-32`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigEffectScope {
+    /// Takes effect immediately on running sessions without interruption.
+    Immediate,
+    /// Takes effect on the next user turn / prompt submission.
+    NextTurn,
+    /// Requires reconnecting or respawning long-lived local harness processes.
+    ReconnectRequired,
+}
+
+/// Single sanitized environment entry surfaced by `harness.inspectEffectiveRuntime` (`ZC-32`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SanitizedEnvEntry {
+    pub key: String,
+    pub value_preview: String,
+    pub redacted: bool,
+    pub source: String,
+}
+
+/// Caller-supplied environment variable blocked by `FORBIDDEN_HARNESS_ENV_KEYS` or secret scrubbing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedEnvEntry {
+    pub key: String,
+    pub reason: String,
+}
+
+/// Summary of an MCP server mounted into a local harness run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveMcpServerSummary {
+    pub name: String,
+    pub transport: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_count: Option<usize>,
+    pub source: String,
+}
+
+/// Single-source-of-truth effective runtime snapshot returned by `harness.inspectEffectiveRuntime`
+/// and frozen onto `local_run_runtime_snapshot` events at run start (`ZC-32`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveRuntimeSnapshot {
+    pub engine: String,
+    pub protocol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    pub cwd: String,
+    pub allowed_roots: Vec<String>,
+    pub sandbox_backend: String,
+    pub permission_mode: ExecutionPermissionMode,
+    pub plan_mode: bool,
+    pub applied_env: Vec<SanitizedEnvEntry>,
+    pub blocked_env: Vec<BlockedEnvEntry>,
+    pub mcp_servers: Vec<EffectiveMcpServerSummary>,
+    pub total_mcp_tools: usize,
+    pub own_memory_mode: OwnMemoryMode,
+    pub memory_hub: crate::harness::own_memory::SharedMemoryBridgeStatus,
+    pub trusted_proxy_active: bool,
+    pub config_epoch: u64,
+    pub effect_scopes: std::collections::BTreeMap<String, ConfigEffectScope>,
+}
+
+/// Returns the canonical three-tier hot-reload scope mapping for local harness runtime settings.
+pub fn default_runtime_effect_scopes() -> std::collections::BTreeMap<String, ConfigEffectScope> {
+    let mut map = std::collections::BTreeMap::new();
+    map.insert("permissionMode".to_string(), ConfigEffectScope::Immediate);
+    map.insert("planMode".to_string(), ConfigEffectScope::Immediate);
+    map.insert("permissionRules".to_string(), ConfigEffectScope::Immediate);
+    map.insert("model".to_string(), ConfigEffectScope::NextTurn);
+    map.insert("reasoningEffort".to_string(), ConfigEffectScope::NextTurn);
+    map.insert("ownMemoryMode".to_string(), ConfigEffectScope::NextTurn);
+    map.insert("memoryHubMcp".to_string(), ConfigEffectScope::NextTurn);
+    map.insert("env".to_string(), ConfigEffectScope::ReconnectRequired);
+    map.insert(
+        "mcpServers".to_string(),
+        ConfigEffectScope::ReconnectRequired,
+    );
+    map.insert(
+        "networkProxy".to_string(),
+        ConfigEffectScope::ReconnectRequired,
+    );
+    map.insert(
+        "customCaPath".to_string(),
+        ConfigEffectScope::ReconnectRequired,
+    );
+    map.insert(
+        "allowedRoots".to_string(),
+        ConfigEffectScope::ReconnectRequired,
+    );
+    map
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalHarnessMcpServerConfig {
@@ -305,12 +494,6 @@ pub struct LocalHarnessRunRequest {
     pub strict_setting_sources: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_hub_mcp: Option<MemoryHubMcpBridgeConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    #[serde(default)]
-    pub plan_mode: bool,
-    #[serde(default)]
-    pub permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

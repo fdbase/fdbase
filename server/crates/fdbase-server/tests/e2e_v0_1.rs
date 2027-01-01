@@ -164,12 +164,8 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
             default_model: "mock-model".to_string(),
             models: Some(vec!["mock-model".to_string()]),
             api_key: None,
-            clone_secret_from_provider_id: None,
             is_default: Some(true),
             enabled: Some(true),
-            extra_headers: None,
-            model_configs: None,
-            sort_order: None,
         }),
         StatusCode::CREATED,
     )
@@ -242,12 +238,8 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
                 default_model: "m".to_string(),
                 models: None,
                 api_key: None,
-                clone_secret_from_provider_id: None,
                 is_default: None,
                 enabled: None,
-                extra_headers: None,
-                model_configs: None,
-                sort_order: None,
             }),
         )
         .await?;
@@ -307,7 +299,6 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
                 default_theme: None,
                 update_channel: None,
                 update_manifest_url: None,
-                model_roles: None,
             }),
         )
         .await?;
@@ -938,12 +929,8 @@ async fn cross_org_isolation_blocks_admin_from_other_org_resources()
             default_model: "org2-model".to_string(),
             models: None,
             api_key: None,
-            clone_secret_from_provider_id: None,
             is_default: Some(true),
             enabled: Some(true),
-            extra_headers: None,
-            model_configs: None,
-            sort_order: None,
         }),
         StatusCode::CREATED,
     )

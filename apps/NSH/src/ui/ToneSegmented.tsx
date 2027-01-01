@@ -5,7 +5,7 @@
  */
 import { type JSX, Text } from "nsh";
 import { Tab, Tabs } from "nsh/base";
-import { G2, MOTION } from "./motion";
+import { G2, MOTION, resolveMotionStyle } from "./motion";
 
 export interface ToneSegmentedItem<T extends string = string> {
   value: T;
@@ -54,7 +54,7 @@ export function ToneSegmented<T extends string = string>(
               onPress={() => {
                 if (!item().disabled) props.onChange(item().value);
               }}
-              style={MOTION.hover}
+              style={resolveMotionStyle(MOTION.hover)}
               class={`flex-row items-center justify-center rounded-sm select-none overflow-hidden ${tabPad()} focus-visible:outline-2 focus-visible:outline-ring`}
             >
               <Text

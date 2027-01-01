@@ -2,25 +2,19 @@
  * ZCodeComposer — Unified ZCode-grade single-box native composer (`rounded-[22px]`)
  * shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`).
  *
- * Implements ZC-06, ZC-07, ZC-12, ZC-14, ZC-15, ZC-16, and ZC-25:
- * - ZC-06: Per-conversation draft persistence (250ms throttle), 30-entry deduplicated prompt history
- *   (`↑`/`↓` from empty/first-line caret with `stashedDraft` restore), `InputRef` + `onSelectionChange`
- *   exact caret/selection restore 1 frame after popover/dialog close, 3-state auto-focus,
- *   `commitComposition()` before every submit (zero CJK character drop), single-box Steer (`⌘+Enter`)
- *   & Queue (`Enter`), snapshot rollback on send error, `EscapeDismissStack` layers 2 & 4.
- * - ZC-07: CJK-adjacent `@` trigger blocking emails (`foo@bar.com`), 3-group `@mention`
- *   (`bot` + `workspace` + `local_file` with Git-changed priority) + `Tab` completion,
- *   full `PasteEvent` router (max 10, `.ts` MIME fix, `tooLarge` Toast, HTML `<table>` text preference,
- *   `>=15KB` `clipboard-text` chip, per-chip retry, empty-text send with ready attachments, send-lock).
- * - ZC-12: Orthogonal `ModeSwitchPopover` (`Plan` + `ask`/`guarded`/`auto` with `ToneDialog` confirm)
- *   + `⇧Tab` / `Ctrl+Shift+M` mode cycling.
- * - ZC-15: Direction-aware native `<Popover placement="top">` `ModelSelectorPopover` (0px jump),
- *   Effort stepped slider, Pinned favorites, `usageLimits` hint, Space-scoped persistence.
- * - ZC-16: Leading non-composing `、` -> `/` normalization, 8 Slash commands + Space Skills group
- *   in anchored `<Popover placement="top">` + `Tab` completion, and `ContextUsagePopover` ring.
- * - ZC-25: `ComposerQueuePanel` (reorder/promote/steer/inline-edit/auto-pause confirm),
- *   `120ms` `Send ↔ Stop` morph inside fixed `28×28` circle, and 3-level narrow toolbar collapse
- *   (`<620`/`<520`/`<440px`) + `flex-wrap` for `{ en, 16px, 760px }` zero overflow.
+ * Capabilities (ZC-06, ZC-07, ZC-12, ZC-15, ZC-16, ZC-25 + 100x desktop chat):
+ * - Single-box Steer / Queue switching while streaming + fixed 28×28 Send ↔ Stop morph
+ * - Restrained streaming stage strip, quote reply banner, rich attachment chips
+ *   (`FileTypeIcon` + `tabular-nums` size + uploading/error/retry/remove) + ContextRefChips
+ * - Per-conversation draft persistence (controlled `draftValue`/`onDraftChange` OR 250ms
+ *   throttled `composerDraftStore`), 30-entry `↑/↓` history recall or empty-input `↑`
+ *   edit-last-message, failed-send snapshot rollback, reactive Chinese IME guards
+ * - 5-layer `EscapeDismissStack` integration (`POPOVER` -> `INLINE_EDIT` -> `STREAM_ABORT`)
+ *   with strict 0-leak `keymap.bind` cleanup
+ * - Popovers for Model, Mode, Slash (`/` + `、` + Space Skills or custom `slashCommands`),
+ *   grouped `@mention` (Bots + Workspace resources + `workspaceRefsProvider`), Context Usage,
+ *   and narrow-screen overflow menu
+ * - Rich paste routing (`files`/`uris`/`tooLarge`/HTML table plain-text/>=15 KiB chip) + native `onFileDrop`
  */
 import {
   cleanup,
@@ -31,121 +25,110 @@ import {
   keymap,
   linkedSignal,
   type PasteEvent,
-  type Placement,
-  reduceMotion,
   Scroll,
   signal,
   Text,
   untracked,
   View,
-  type ViewRef,
 } from "nsh";
-import { Button, Input, Popover } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
-import {
-  registerEscapeDismiss,
-  workbenchCommandEvent,
-} from "../../lib/shortcuts";
-import {
-  appearanceMode,
-  commandPaletteOpen,
-  notificationsOpen,
-  pushToast,
-  quickCaptureOpen,
-  quitConfirmOpen,
-  typographyPrefs,
-  windowActive,
-} from "../../lib/store";
+import { ESCAPE_PRIORITY, registerEscapeLayer } from "../../lib/shortcuts";
+import { pushToast, typographyPrefs } from "../../lib/store";
 import type {
+  ExecutionPermissionMode,
   GatewayModelItem,
   HarnessAgentInfo,
   ReasoningEffortLevel,
-  SkillSummary,
-  UsageLimitInfo,
 } from "../../lib/types";
 import {
-  directionalPopupClasses,
-  EngineIcon,
   FileTypeIcon,
-  G2,
   MOTION,
+  resolveFileIconKind,
   resolveMotionStyle,
   ToneIcon,
   type ToneIconName,
-  ToneScrollFade,
   ToneTooltip,
 } from "../../ui";
 import { insertAtMention } from "../bots/botsData";
-import { appendMentionToken, resolveAgentEngineIconId } from "./agentState";
+import { appendMentionToken } from "./agentState";
 import {
-  extractAtMentionMatch,
-  filterGroupedSlashCommands,
+  applyWorkspaceRefSelection,
+  bindComposerNormalKeys,
+  dispatchBuiltinSlashCommand,
+  extractMentionTriggerAtCaret,
+  extractSlashTrigger,
+  filterAndSortWorkspaceRefs,
+  filterSlashCommandsAndSkills,
+  getBuiltinSlashCommands,
+  groupWorkspaceRefs,
+  type MentionTriggerMatch,
   normalizeLeadingSlashAlias,
-  skillsToSlashCommands,
+  type SlashCommandItem,
+  type WorkspaceRefItem,
 } from "./chatWorkspaceRefs";
 import {
-  type ComposerAttachmentItem,
-  type ComposerAttachmentKind,
-  type ComposerAttachmentStatus,
-  DEFAULT_PASTE_MAX_SIZE_BYTES,
-  evaluateComposerSendReadiness,
-  formatAttachmentSize,
-  MAX_COMPOSER_ATTACHMENTS,
-  processComposerPasteEvent,
-  resolveAttachmentIconName,
-  resolveAttachmentStatus,
+  canSubmitComposerPayload,
+  classifyFileDropEvent,
+  classifyPasteEvent,
+  type ComposerAttachment,
+  createFileDragCounter,
+  type FileDropEventLike,
+  type LegacyAttachmentLike,
+  MAX_ATTACHMENT_FILE_BYTES,
+  mergeAttachments,
+  normalizeComposerAttachment,
 } from "./composerAttachments";
 import {
+  bindComposerEscapeLayers,
   clearComposerDraft,
-  type ComposerSelectionRange,
-  createPromptHistoryNavState,
-  flushComposerDrafts,
-  getPromptHistory,
-  hydrateComposerDraftStore,
-  type PromptHistoryNavState,
-  pushPromptHistory,
-  resolveComposerAutoFocus,
-  setComposerDraft,
-  shouldRecallHistoryOnArrow,
-  stepPromptHistory,
+  type ComposerQuoteRef,
+  getCachedComposerDraft,
+  getCachedPromptHistory,
+  isCaretOnFirstLine,
+  isCaretOnLastLine,
+  loadComposerDraft,
+  loadPromptHistory,
+  navigatePromptHistory,
+  recordSentPrompt,
+  saveComposerDraftNow,
+  scheduleSaveComposerDraft,
 } from "./composerDraftStore";
 import {
+  ComposerEffortButton,
+  type ComposerQueueItem,
   ComposerQueuePanel,
-  type QueuePauseReason,
+  ComposerSubmitCluster,
+  ComposerTopBanners,
+  QueuePausedConfirmDialog,
 } from "./ComposerQueuePanel";
-import { ContextUsagePopover } from "./ContextUsagePopover";
-import { ModelSelectorPopover } from "./ModelSelectorPopover";
+import { type ContextUsageBreakdown, ContextUsagePopover } from "./ContextUsagePopover";
+import { ModelSelectorPopover, ModelTriggerButton } from "./ModelSelectorPopover";
+import { cycleSafePermissionMode, ModeSwitchPopover } from "./ModeSwitchPopover";
+import { AGENT_MOTION, G2 } from "./motionPresets";
 import {
-  type ExecutionPermissionMode,
-  ModeSwitchPopover,
-  nextExecutionPermissionMode,
-} from "./ModeSwitchPopover";
-import {
+  ComposerChipsStrip,
+  ComposerOverflowMenu,
+  ComposerQuickVoiceCluster,
   type ComposerSlashCommand,
   SlashCommandPopover,
+  WorkspaceRefsPopover,
 } from "./SlashCommandPopover";
-import {
-  getEffortMeterProgress,
-  type QueuedMessageItem,
-} from "./zcodeChatModel";
 
-export type {
-  ComposerAttachmentItem,
-  ComposerAttachmentKind,
-  ComposerAttachmentStatus,
-  ComposerSlashCommand,
-  ExecutionPermissionMode,
-  QueuePauseReason,
-};
-export { formatAttachmentSize, resolveAttachmentIconName };
+export type { ComposerQuoteRef, ComposerSlashCommand };
 
-export interface ComposerQuoteRef {
+export type ComposerAttachmentKind = "image" | "pdf" | "code" | "file";
+
+export interface ComposerAttachmentItem {
   id: string;
-  senderLabel: string;
-  content: string;
+  name: string;
+  sizeBytes?: number;
+  kind?: ComposerAttachmentKind;
+  uploading?: boolean;
+  uri?: string;
 }
 
-export type ComposerMentionGroup = "bot" | "workspace" | "local_file";
+export type ComposerMentionGroup = "bot" | "workspace";
 export type ComposerMentionResourceKind = "page" | "table" | "file";
 
 export interface ComposerMentionOption {
@@ -156,8 +139,12 @@ export interface ComposerMentionOption {
   group?: ComposerMentionGroup;
   resourceKind?: ComposerMentionResourceKind;
   insertText?: string;
-  gitChanged?: boolean;
-  path?: string;
+}
+
+export interface ComposerSendPayloadMeta {
+  attachments: ComposerAttachment[];
+  contextRefs: WorkspaceRefItem[];
+  permissionMode?: ExecutionPermissionMode;
 }
 
 export interface ZCodeComposerProps {
@@ -173,56 +160,51 @@ export interface ZCodeComposerProps {
   models: GatewayModelItem[];
   selectedModelId: string | null;
   recentModelIds?: string[];
-  pinnedModelIds?: string[];
-  onTogglePinModel?: (modelId: string) => void;
   selectedModelLabel: string;
   selectedEngineId?: string;
-  spaceId?: string;
   harnesses?: HarnessAgentInfo[];
-  usageLimits?: readonly UsageLimitInfo[];
   showSpaceDefault?: boolean;
   supportedEffortLevels: ReasoningEffortLevel[];
   reasoningEffort: ReasoningEffortLevel;
   onSelectEffort?: (level: ReasoningEffortLevel) => void;
-  /** ZC-12 orthogonal Plan & Permission mode controls (rendered when handlers are supplied). */
-  planMode?: boolean;
   permissionMode?: ExecutionPermissionMode;
-  onChangePlanMode?: (enabled: boolean) => void;
-  onChangePermissionMode?: (mode: ExecutionPermissionMode) => void;
-  /** ZC-16 Context usage ring & `/compact` controls. */
+  onPermissionModeChange?: (mode: ExecutionPermissionMode) => void;
   contextUsedTokens?: number;
   contextWindow?: number;
-  contextInputTokens?: number;
-  contextOutputTokens?: number;
-  contextCacheReadTokens?: number;
-  contextCacheHitRatePct?: number | null;
-  compacting?: boolean;
-  onCompact?: () => void | Promise<void>;
-  /** ZC-25 Queue panel state & manipulation callbacks. */
-  queuedMessages?: QueuedMessageItem[];
+  contextBreakdown?: ContextUsageBreakdown;
+  cacheHitRatio?: number;
+  contextCompacting?: boolean;
+  onCompactContext?: () => void;
+  onClearConversation?: () => void;
+  onOpenProviderSettings?: () => void;
+  onOpenRuntimeInspector?: () => void;
+  usageHint?: string | null;
+  queuedMessages?: ComposerQueueItem[];
   queuePaused?: boolean;
-  queuePauseReason?: QueuePauseReason | null;
-  queuePromptClearConfirm?: boolean;
-  onMoveQueuedUp?: (id: string) => void;
-  onMoveQueuedDown?: (id: string) => void;
-  onPromoteQueued?: (id: string) => void;
-  onSteerQueued?: (id: string) => void;
-  onEditQueued?: (id: string, nextText: string) => void;
-  onPauseQueue?: () => void;
-  onResumeQueue?: () => void;
-  onClearQueued?: () => void;
-  onDismissQueueClearConfirm?: () => void;
+  onToggleQueuePaused?: () => void;
+  onQueueReorder?: (from: number, to: number) => void;
+  onQueueRemove?: (id: string) => void;
+  onQueueEdit?: (id: string, text: string) => void;
+  onQueuePromote?: (id: string) => void;
+  onQueueClearAll?: () => void;
   quotedMessage?: ComposerQuoteRef | null;
-  attachments?: ComposerAttachmentItem[];
-  maxAttachments?: number;
-  pasteMaxSizeBytes?: number;
-  onAddAttachments?: (items: ComposerAttachmentItem[]) => void;
+  editingMessage?: { id: string; text: string } | null;
+  onCancelEditMessage?: () => void;
+  onSubmitEditMessage?: (id: string, text: string) => void | Promise<void>;
+  attachments?: Array<ComposerAttachment | LegacyAttachmentLike | ComposerAttachmentItem>;
+  onAttachmentsChange?: (next: ComposerAttachment[]) => void;
+  onRemoveAttachment?: (id: string) => void;
   onRetryAttachment?: (id: string) => void;
+  contextRefs?: WorkspaceRefItem[];
+  onContextRefsChange?: (next: WorkspaceRefItem[]) => void;
+  workspaceRefsProvider?: (query: string) => Promise<WorkspaceRefItem[]> | WorkspaceRefItem[];
+  skills?: SlashCommandItem[];
+  onSelectSkill?: (skill: SlashCommandItem) => void;
+  repoRoot?: string | null;
   mentionOptions?: ComposerMentionOption[];
   quickMentions?: { slug: string; label: string; testID: string }[];
   autoMentionTrigger?: boolean;
   slashCommands?: readonly ComposerSlashCommand[];
-  spaceSkills?: readonly Pick<SkillSummary, "id" | "slug" | "name" | "description" | "enabled">[];
   onExecuteSlashCommand?: (
     command: ComposerSlashCommand,
     args: string,
@@ -232,36 +214,66 @@ export interface ZCodeComposerProps {
   onPickAttachment?: () => void;
   onEditLastUserMessage?: () => void;
   onRegisterTextAppender?: (appender: (snippet: string) => void) => () => void;
-  /** Optional registration hook allowing parent dialogs/settings to restore composer focus & selection on close. */
-  onRegisterFocusRestorer?: (restorer: () => void) => () => void;
-  /** Enables 3-state auto-focus on conversation switch (`focus-now | defer | skip`). */
-  autoFocusOnSwitch?: boolean;
   onSelectModel: (model: GatewayModelItem) => void;
   onSelectEngine?: (engineId: string) => void;
   onCycleEffort: () => void;
   onClearQuote?: () => void;
-  onRemoveAttachment?: (id: string) => void;
   onRemoveQueued?: (id: string) => void;
-  onSend: (text: string) => void | Promise<void>;
-  /** ZC-06 single-box Steer callback (`⌘+Enter` while streaming). */
-  onSteer?: (text: string) => void | Promise<void>;
+  onSend: (text: string, meta?: ComposerSendPayloadMeta) => void | Promise<void>;
   onEnqueue?: (text: string) => void;
+  onSteer?: (text: string) => void | Promise<void>;
   onStop?: () => void;
   modelTriggerTestID?: string;
   modelPickerTestID?: string;
   stopBtnTestID?: string;
 }
 
-/** Extracts active `/query` prefix (including leading `、` alias) when on a single line without whitespace or path slashes. */
-export function extractComposerSlashQuery(text: string): string | null {
-  const normalized = normalizeLeadingSlashAlias(text, false);
-  if (!normalized.startsWith("/")) return null;
-  if (/[\s\r\n]/.test(normalized)) return null;
-  if (normalized.slice(1).includes("/")) return null;
-  return normalized.slice(1);
+/* ── Exported Pure Helpers (shared & unit-tested) ─────────────────────── */
+
+/** Formats attachment byte size into crisp tabular-friendly text (e.g. `512 B`, `4.2 KB`, `1.8 MB`). */
+export function formatAttachmentSize(sizeBytes?: number): string {
+  if (sizeBytes === undefined || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
+    return "";
+  }
+  if (sizeBytes < 1024) {
+    return `${Math.round(sizeBytes)} B`;
+  }
+  if (sizeBytes < 1024 * 1024) {
+    const kb = sizeBytes / 1024;
+    return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  }
+  const mb = sizeBytes / (1024 * 1024);
+  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
 }
 
-/** Filters slash commands by command slug, id, alias, title, or description (case-insensitive). */
+/** Maps an attachment's name and optional `kind` to a filename recognized by `FileTypeIcon`. */
+export function resolveAttachmentIconName(
+  att: Pick<ComposerAttachmentItem, "id" | "name"> & { kind?: string },
+): string {
+  const name = (att.name || "").trim();
+  if (name && resolveFileIconKind(name) !== "file") {
+    return name;
+  }
+  switch (att.kind) {
+    case "image":
+      return "attachment.png";
+    case "pdf":
+      return "attachment.pdf";
+    case "code":
+      return "attachment.ts";
+    default:
+      return name || "attachment.bin";
+  }
+}
+
+/** Extracts active `/query` prefix when input starts with `/` on a single line without whitespace. */
+export function extractComposerSlashQuery(text: string): string | null {
+  if (!text.startsWith("/")) return null;
+  if (/[\s\r\n]/.test(text)) return null;
+  return text.slice(1);
+}
+
+/** Filters slash commands by command slug, id, title, or description (case-insensitive). */
 export function filterComposerSlashCommands(
   commands: readonly ComposerSlashCommand[],
   query: string,
@@ -270,23 +282,21 @@ export function filterComposerSlashCommands(
   if (!q) return [...commands];
   return commands.filter((item) => {
     const cmd = item.command.toLowerCase().replace(/^\/+/, "");
-    const aliasHit = (item.aliases ?? []).some((a) => a.toLowerCase().includes(q));
     return (
       cmd.includes(q) ||
       item.id.toLowerCase().includes(q) ||
-      aliasHit ||
       item.title.toLowerCase().includes(q) ||
       item.description.toLowerCase().includes(q)
     );
   });
 }
 
-/** Matches a submitted `/command [args]` (or leading `、command [args]`) line against configured slash commands. */
+/** Matches a submitted `/command [args]` line against configured slash commands. */
 export function matchSlashSubmission(
   text: string,
   commands: readonly ComposerSlashCommand[],
 ): { command: ComposerSlashCommand; args: string } | null {
-  const trimmed = normalizeLeadingSlashAlias(text.trim(), false);
+  const trimmed = text.trim();
   if (!trimmed.startsWith("/") || commands.length === 0) return null;
   const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
   if (!match) return null;
@@ -295,69 +305,42 @@ export function matchSlashSubmission(
   const hit = commands.find(
     (c) =>
       c.command.toLowerCase().replace(/^\/+/, "") === token ||
-      c.id.toLowerCase() === token ||
-      (c.skillSlug ?? "").toLowerCase() === token ||
-      (c.aliases ?? []).some((a) => a.toLowerCase() === token),
+      c.id.toLowerCase() === token,
   );
   return hit ? { command: hit, args } : null;
 }
 
-/**
- * Extracts active `@query` token ending at `cursorPos` (defaults to end of `text`).
- * Supports Chinese/CJK immediately preceding `@` (`请总结@周报`) while blocking emails (`foo@bar.com`).
- */
-export function extractComposerMentionQuery(
-  text: string,
-  cursorPos = text.length,
-): string | null {
-  const match = extractAtMentionMatch(text, cursorPos);
-  return match ? match.query : null;
+/** Extracts trailing `@query` token (ASCII or CJK/Unicode, no whitespace) at end of input. */
+export function extractComposerMentionQuery(text: string): string | null {
+  const match = /(?:^|\s)@([^\s@]*)$/.exec(text);
+  return match ? match[1] : null;
 }
 
-/** Inserts a mention option, preferring `option.insertText` over `@slug`, supporting CJK-adjacent `@`. */
+/** Inserts a mention option, preferring `option.insertText` over `@slug`. */
 export function insertMentionOption(
   text: string,
   option: ComposerMentionOption,
   autoMentionTrigger: boolean,
-  cursorPos = text.length,
 ): string {
   const custom = option.insertText?.trim();
-  const match = autoMentionTrigger ? extractAtMentionMatch(text, cursorPos) : null;
-
   if (custom) {
-    if (match) {
-      const before = text.slice(0, match.start);
-      const after = text.slice(match.end);
-      const trail = after.startsWith(" ") ? "" : " ";
-      return `${before}${custom}${trail}${after}`;
+    if (autoMentionTrigger && /(?:^|\s)@[^\s@]*$/.test(text)) {
+      return text.replace(/(^|\s)@[^\s@]*$/, (_, lead: string) => `${lead}${custom} `);
     }
     const sep = text.length === 0 || /\s$/.test(text) ? "" : " ";
     return `${text}${sep}${custom} `;
   }
-
-  const clean = option.slug.replace(/^@+/, "");
   if (autoMentionTrigger) {
-    if (match) {
-      const before = text.slice(0, match.start);
-      const after = text.slice(match.end);
-      const trail = after.startsWith(" ") ? "" : " ";
-      return `${before}@${clean}${trail}${after}`;
+    if (/(?:^|\s)@[^\s@]*$/.test(text)) {
+      const clean = option.slug.replace(/^@+/, "");
+      return text.replace(/(^|\s)@[^\s@]*$/, (_, lead: string) => `${lead}@${clean} `);
     }
     return insertAtMention(text, option.slug);
   }
   return appendMentionToken(text, option.slug);
 }
 
-/** Resolves 3-level narrow toolbar collapse tier (`0`: >=620, `1`: <620, `2`: <520, `3`: <440). */
-export function resolveComposerNarrowTier(widthPx: number): 0 | 1 | 2 | 3 {
-  if (!Number.isFinite(widthPx) || widthPx <= 0 || widthPx >= 620) return 0;
-  if (widthPx >= 520) return 1;
-  if (widthPx >= 440) return 2;
-  return 3;
-}
-
 function resolveMentionIconName(opt: ComposerMentionOption): ToneIconName {
-  if (opt.group === "local_file") return "file";
   if (opt.group === "workspace" || opt.resourceKind) {
     if (opt.resourceKind === "page") return "file-text";
     if (opt.resourceKind === "table") return "table-2";
@@ -366,65 +349,53 @@ function resolveMentionIconName(opt: ComposerMentionOption): ToneIconName {
   return opt.slug === "all" ? "users" : "sparkles";
 }
 
-function effortLabelText(level: ReasoningEffortLevel): string {
-  switch (level) {
-    case "off":
-      return t("agent.effort.off");
-    case "low":
-      return t("agent.effort.low");
-    case "medium":
-      return t("agent.effort.medium");
-    case "high":
-      return t("agent.effort.high");
-    case "auto":
-      return t("agent.effort.auto");
-  }
+function normalizeAnyAttachment(
+  item: ComposerAttachment | LegacyAttachmentLike | ComposerAttachmentItem,
+): ComposerAttachment & { rawKind?: string } {
+  const rawKind = item.kind;
+  const mappedKind: ComposerAttachment["kind"] =
+    rawKind === "image" ||
+    rawKind === "clipboard-text" ||
+    rawKind === "directory" ||
+    rawKind === "link"
+      ? rawKind
+      : "file";
+  const isUploading = "uploading" in item && Boolean(item.uploading);
+  const base = normalizeComposerAttachment({
+    ...item,
+    kind: mappedKind,
+    status: "status" in item && item.status ? item.status : isUploading ? "uploading" : "ready",
+  });
+  return { ...base, rawKind };
 }
 
-export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
-  void hydrateComposerDraftStore();
+const EFFORT_KEYS: Record<
+  ReasoningEffortLevel,
+  "agent.effort.off" | "agent.effort.low" | "agent.effort.medium" | "agent.effort.high" | "agent.effort.auto"
+> = {
+  off: "agent.effort.off",
+  low: "agent.effort.low",
+  medium: "agent.effort.medium",
+  high: "agent.effort.high",
+  auto: "agent.effort.auto",
+};
 
-  // Independent per-field signals per NSH v0.12; linkedSignal resets cleanly on `draftKey` change
+export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const composerText = linkedSignal<string>(() => {
     const key = props.draftKey;
-    if (key === undefined) {
-      return untracked(() => props.initialText ?? "");
+    if (props.draftValue !== undefined) {
+      void key;
+      return untracked(() => props.draftValue ?? "");
     }
-    return untracked(() => props.draftValue ?? props.initialText ?? "");
+    if (key) {
+      return untracked(() => getCachedComposerDraft(key) || props.initialText || "");
+    }
+    return untracked(() => props.initialText ?? "");
   });
   const composerFocused = signal(false);
   const composerComposing = signal(false);
-  const historyNav = linkedSignal<PromptHistoryNavState>(() => {
-    void props.draftKey;
-    return createPromptHistoryNavState();
-  });
-  const historySuppressedTriggers = linkedSignal<boolean>(() => {
-    void props.draftKey;
-    return false;
-  });
-
-  const mentionPickerForced = linkedSignal<boolean>(() => {
-    void props.draftKey;
-    return false;
-  });
-  const mentionDismissed = linkedSignal<boolean>(() => {
-    void props.draftKey;
-    return false;
-  });
-  const mentionActiveIdx = linkedSignal<number>(() => {
-    void props.draftKey;
-    return 0;
-  });
-  const mentionPlacement = signal<Placement>("top");
-
-  const slashDismissed = linkedSignal<boolean>(() => {
-    void props.draftKey;
-    return false;
-  });
-  const slashActiveIdx = linkedSignal<number>(() => {
-    void props.draftKey;
-    return 0;
-  });
+  const composerWidth = signal(720);
+  const dropZoneActive = signal(false);
   const modelPickerOpen = linkedSignal<boolean>(() => {
     void props.draftKey;
     return false;
@@ -433,301 +404,289 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     void props.draftKey;
     return false;
   });
-  const modeConfirmAutoOpen = signal(false);
-
-  // Fallback internal attachments list when parent does not manage pasted attachments
-  const localPastedAttachments = linkedSignal<ComposerAttachmentItem[]>(() => {
+  const mentionPickerForced = linkedSignal<boolean>(() => {
     void props.draftKey;
-    return [];
+    return false;
   });
+  const mentionDismissed = linkedSignal<boolean>(() => {
+    void props.draftKey;
+    return false;
+  });
+  const slashPickerForced = linkedSignal<boolean>(() => {
+    void props.draftKey;
+    return false;
+  });
+  const slashDismissed = linkedSignal<boolean>(() => {
+    void props.draftKey;
+    return false;
+  });
+  const contextPopoverOpen = signal(false);
+  const moreMenuOpen = signal(false);
+  const mentionActiveIdx = linkedSignal<number>(() => {
+    void props.draftKey;
+    return 0;
+  });
+  const slashActiveIdx = linkedSignal<number>(() => {
+    void props.draftKey;
+    return 0;
+  });
+  const mentionDismissedAt = signal<number | null>(null);
+  const slashDismissedText = signal<string | null>(null);
+  const suppressTriggersFromHistory = linkedSignal<boolean>(() => {
+    void props.draftKey;
+    return false;
+  });
+  const streamSubmitMode = signal<"queue" | "steer">("queue");
+  const pausedQueuePendingSend = signal<{ text: string; meta: ComposerSendPayloadMeta } | null>(null);
+  const internalAttachments = signal<ComposerAttachment[]>([]);
+  const internalContextRefs = signal<WorkspaceRefItem[]>([]);
+  const remoteWorkspaceRefs = signal<WorkspaceRefItem[]>([]);
+  const promptHistory = signal<string[]>(getCachedPromptHistory(props.testIDPrefix));
 
-  // Measured composer width for 3-level narrow collapse (`<620`/`<520`/`<440px`)
-  const composerWidth = signal<number>(780);
-  const composerBoxRef = signal<ViewRef | null>(null);
-
-  // ZC-06 InputRef + exact selection tracking & 1-frame restore
   let inputRef: InputRef | null = null;
-  let lastSelectionRef: ComposerSelectionRange = { start: 0, end: 0 };
-  let restoreFocusTimer: ReturnType<typeof setTimeout> | null = null;
-  let wasComposerFocusedBeforeModal = false;
+  let lastSelection = { start: untracked(() => composerText()).length, end: untracked(() => composerText()).length };
+  let historyCursor = -1;
+  let stashedDraft = "";
+  let stashedDraftBeforeEdit: string | null = null;
+  let activeEditId: string | null = null;
+  let pendingStripLargeText: string | null = null;
+  let lastDraftKey = props.draftKey ?? "";
+  let remoteFetchSeq = 0;
+  let remoteFetchTimer: ReturnType<typeof setTimeout> | null = null;
+  const dragCounter = createFileDragCounter();
 
   const isZh = () => resolvedLocale() === "zh-CN";
-  const resolvedAppearance = (): "light" | "dark" =>
-    appearanceMode() === "dark" ? "dark" : "light";
+  const hasCustomSlashCommands = () => Boolean(props.slashCommands && props.slashCommands.length > 0);
+  const usesWorkspaceRefsPopover = () => Boolean(props.workspaceRefsProvider);
 
-  const narrowTier = computed<0 | 1 | 2 | 3>(() =>
-    resolveComposerNarrowTier(composerWidth()),
-  );
-
-  const effectiveAttachments = computed<ComposerAttachmentItem[]>(() => {
-    const external = props.attachments ?? [];
-    const local = localPastedAttachments();
-    return local.length > 0 ? [...external, ...local] : external;
-  });
-
-  const hasBlockingShellModal = (): boolean =>
-    commandPaletteOpen() ||
-    quickCaptureOpen() ||
-    notificationsOpen() ||
-    quitConfirmOpen() ||
-    modeConfirmAutoOpen();
-
-  const restoreComposerFocusAndSelection = (attempt = 0) => {
-    if (restoreFocusTimer !== null) {
-      clearTimeout(restoreFocusTimer);
-      restoreFocusTimer = null;
-    }
-    const decision = resolveComposerAutoFocus({
-      hasBlockingModal: hasBlockingShellModal(),
-      hasActivePopover:
-        modelPickerOpen() ||
-        modePickerOpen() ||
-        showSlashPicker() ||
-        showMentionPicker(),
-      inputMounted: Boolean(inputRef),
-      windowFocused: windowActive(),
-    });
-    if (decision === "skip") return;
-    if (decision === "defer") {
-      if (attempt < 2) {
-        restoreFocusTimer = setTimeout(() => {
-          restoreFocusTimer = null;
-          restoreComposerFocusAndSelection(attempt + 1);
-        }, 32);
-      }
-      return;
-    }
-
-    const saved = { ...lastSelectionRef };
-    restoreFocusTimer = setTimeout(() => {
-      restoreFocusTimer = null;
-      if (!inputRef) return;
-      const len = composerText().length;
-      const start = Math.max(0, Math.min(saved.start, len));
-      const end = Math.max(start, Math.min(saved.end, len));
+  const restoreFocusAndSelection = () => {
+    queueMicrotask(() => {
       try {
-        inputRef.focus();
-        inputRef.setSelection(start, end);
+        inputRef?.focus();
+        const len = composerText().length;
+        const start = Math.max(0, Math.min(len, lastSelection.start));
+        const end = Math.max(start, Math.min(len, lastSelection.end));
+        inputRef?.setSelection(start, end);
       } catch {
-        // Ignore in headless test hosts without native selection support.
+        // Headless harnesses without native InputRef degrade safely.
       }
-    }, 16);
+    });
   };
 
-  if (props.onRegisterFocusRestorer) {
-    const unregister = props.onRegisterFocusRestorer(() =>
-      restoreComposerFocusAndSelection(),
-    );
-    cleanup(() => {
-      unregister();
-    });
-  }
-
-  // Auto-restore focus when shell modals close if composer held focus beforehand
-  effect(() => {
-    const modalOpen = hasBlockingShellModal();
-    if (modalOpen) {
-      if (composerFocused()) {
-        wasComposerFocusedBeforeModal = true;
-      }
-    } else if (wasComposerFocusedBeforeModal) {
-      wasComposerFocusedBeforeModal = false;
-      restoreComposerFocusAndSelection();
-    }
-  });
-
-  // 3-state auto-focus when switching conversations (when enabled)
-  effect(() => {
-    void props.draftKey;
-    if (!props.autoFocusOnSwitch) return;
-    const len = untracked(() => composerText().length);
-    lastSelectionRef = { start: len, end: len };
-    restoreComposerFocusAndSelection();
-  });
-
-  cleanup(() => {
-    if (restoreFocusTimer !== null) {
-      clearTimeout(restoreFocusTimer);
-      restoreFocusTimer = null;
-    }
-    void flushComposerDrafts();
-  });
-
-  const setComposerTextAndNotify = (
-    next: string,
-    opts?: { fromHistory?: boolean; immediatePersist?: boolean },
-  ) => {
+  const setTextAndNotify = (next: string, opts?: { resetDismissals?: boolean }) => {
     composerText.set(next);
-    if (opts?.fromHistory) {
-      historySuppressedTriggers.set(true);
-      slashDismissed.set(true);
-      mentionDismissed.set(true);
-    } else {
-      historySuppressedTriggers.set(false);
-      historyNav.set(createPromptHistoryNavState());
+    lastSelection = { start: next.length, end: next.length };
+    if (opts?.resetDismissals !== false) {
       slashDismissed.set(false);
+      slashDismissedText.set(null);
       slashActiveIdx.set(0);
       mentionDismissed.set(false);
+      mentionDismissedAt.set(null);
       mentionActiveIdx.set(0);
     }
-    if (props.draftKey) {
-      setComposerDraft(props.draftKey, next, {
-        immediate: opts?.immediatePersist,
-      });
-    }
     props.onDraftChange?.(next, props.draftKey);
+    if (props.draftKey && props.draftValue === undefined && activeEditId === null) {
+      scheduleSaveComposerDraft(props.draftKey, next);
+    }
   };
+
+  void loadPromptHistory(props.testIDPrefix).then((items) => {
+    if (items.length > 0) promptHistory.set(items);
+  });
+
+  // Persist previous storage-backed draft & hydrate async storage on `draftKey` change (0 sync signal writes)
+  effect(() => {
+    const key = props.draftKey ?? "";
+    if (key === lastDraftKey) return;
+    const prevKey = lastDraftKey;
+    const prevText = untracked(() => composerText());
+    if (prevKey && props.draftValue === undefined) {
+      void saveComposerDraftNow(prevKey, prevText);
+    }
+    lastDraftKey = key;
+    historyCursor = -1;
+    stashedDraft = "";
+    const curLen = untracked(() => composerText()).length;
+    lastSelection = { start: curLen, end: curLen };
+
+    if (props.draftValue !== undefined || !key) return;
+    const cached = getCachedComposerDraft(key);
+    void loadComposerDraft(key).then((loaded) => {
+      if (lastDraftKey === key && composerText() === cached && loaded !== cached) {
+        composerText.set(loaded);
+        lastSelection = { start: loaded.length, end: loaded.length };
+      }
+    });
+  });
+
+  effect(() => {
+    const editing = props.editingMessage;
+    if (editing && editing.id !== activeEditId) {
+      const targetText = editing.text;
+      if (activeEditId === null) stashedDraftBeforeEdit = composerText();
+      activeEditId = editing.id;
+      queueMicrotask(() => {
+        if (activeEditId !== editing.id) return;
+        composerText.set(targetText);
+        restoreFocusAndSelection();
+      });
+    } else if (!editing && activeEditId !== null) {
+      const restored = stashedDraftBeforeEdit;
+      activeEditId = null;
+      stashedDraftBeforeEdit = null;
+      if (restored !== null) {
+        queueMicrotask(() => composerText.set(restored));
+      }
+    }
+  });
 
   if (props.onRegisterTextAppender) {
     const unregister = props.onRegisterTextAppender((snippet) => {
       const cur = composerText();
       const next = cur.trim() ? `${cur.trimEnd()} ${snippet}` : snippet;
-      setComposerTextAndNotify(next);
+      setTextAndNotify(next);
     });
-    cleanup(() => {
-      unregister();
-    });
+    cleanup(() => unregister());
   }
 
-  /* ── Slash Commands + Space Skills Filtering & Trigger (ZC-16) ──── */
-
-  const mergedSlashCommands = computed<ComposerSlashCommand[]>(() => {
-    const base = props.slashCommands ?? [];
-    const skills = props.spaceSkills
-      ? skillsToSlashCommands(props.spaceSkills, resolvedLocale())
-      : [];
-    if (skills.length === 0) return [...base];
-    const seen = new Set(base.map((c) => c.id));
-    return [...base, ...skills.filter((s) => !seen.has(s.id))];
+  cleanup(() => {
+    if (remoteFetchTimer !== null) clearTimeout(remoteFetchTimer);
+    if (props.draftKey && props.draftValue === undefined && activeEditId === null) {
+      void saveComposerDraftNow(props.draftKey, composerText());
+    }
   });
 
-  const activeSlashQuery = computed<string | null>(() => {
-    if (composerComposing() || historySuppressedTriggers()) return null;
-    if (mergedSlashCommands().length === 0) return null;
+  /* ── Attachments & Context Refs ─────────────────────────────────────── */
+
+  const activeAttachments = computed<Array<ComposerAttachment & { rawKind?: string }>>(() =>
+    props.attachments !== undefined
+      ? props.attachments.map((item) => normalizeAnyAttachment(item))
+      : internalAttachments(),
+  );
+  const updateAttachments = (next: ComposerAttachment[]) =>
+    props.onAttachmentsChange ? props.onAttachmentsChange(next) : internalAttachments.set(next);
+
+  const activeContextRefs = computed<WorkspaceRefItem[]>(() =>
+    props.contextRefs !== undefined ? props.contextRefs : internalContextRefs(),
+  );
+  const updateContextRefs = (next: WorkspaceRefItem[]) =>
+    props.onContextRefsChange ? props.onContextRefsChange(next) : internalContextRefs.set(next);
+
+  /* ── Slash Commands (Custom `slashCommands` OR ZC-16 Built-in + Skills) */
+
+  const activeCustomSlashQuery = computed<string | null>(() => {
+    if (composerComposing() || !hasCustomSlashCommands()) return null;
     return extractComposerSlashQuery(composerText());
   });
 
-  const groupedSlashResult = computed(() => {
-    const q = activeSlashQuery();
-    if (q === null) {
-      return {
-        builtin: [] as ComposerSlashCommand[],
-        skills: [] as ComposerSlashCommand[],
-        ordered: [] as ComposerSlashCommand[],
-        bestMatchIndex: 0,
-      };
-    }
-    const base = mergedSlashCommands();
-    const hasGroups = base.some((c) => c.group === "skill");
-    if (!hasGroups) {
-      const filtered = filterComposerSlashCommands(base, q);
-      return {
-        builtin: filtered,
-        skills: [] as ComposerSlashCommand[],
-        ordered: filtered,
-        bestMatchIndex: 0,
-      };
-    }
-    const res = filterGroupedSlashCommands(
-      base as Parameters<typeof filterGroupedSlashCommands>[0],
-      q,
-    );
-    return {
-      builtin: res.builtin as ComposerSlashCommand[],
-      skills: res.skills as ComposerSlashCommand[],
-      ordered: res.ordered as ComposerSlashCommand[],
-      bestMatchIndex: res.bestMatchIndex,
-    };
+  const filteredCustomSlashCommands = computed<ComposerSlashCommand[]>(() => {
+    const q = activeCustomSlashQuery();
+    if (q === null) return [];
+    return filterComposerSlashCommands(props.slashCommands ?? [], q);
   });
 
-  const filteredSlashCommands = computed<ComposerSlashCommand[]>(
-    () => groupedSlashResult().ordered,
-  );
-
-  // Keep cross-group best match highlighted when query changes
-  effect(() => {
-    const q = activeSlashQuery();
-    if (q !== null && groupedSlashResult().ordered.length > 0) {
-      slashActiveIdx.set(groupedSlashResult().bestMatchIndex);
-    }
+  const activeBuiltinSlashTrigger = computed(() => {
+    if (composerComposing() || hasCustomSlashCommands() || suppressTriggersFromHistory()) return null;
+    const text = composerText();
+    return slashDismissedText() === text ? null : extractSlashTrigger(text, lastSelection.end);
   });
 
-  const showSlashPicker = computed<boolean>(
+  const showCustomSlashPicker = computed<boolean>(
     () =>
+      hasCustomSlashCommands() &&
       !composerComposing() &&
-      !historySuppressedTriggers() &&
       !slashDismissed() &&
-      activeSlashQuery() !== null &&
-      filteredSlashCommands().length > 0,
+      activeCustomSlashQuery() !== null &&
+      filteredCustomSlashCommands().length > 0,
   );
 
-  const handleSelectSlashCommand = async (cmd: ComposerSlashCommand, args = "") => {
-    setComposerTextAndNotify("", { immediatePersist: true });
-    if (props.draftKey) clearComposerDraft(props.draftKey, { immediate: true });
+  const showBuiltinSlashPicker = computed<boolean>(
+    () =>
+      !hasCustomSlashCommands() &&
+      !composerComposing() &&
+      (slashPickerForced() || activeBuiltinSlashTrigger() !== null),
+  );
+
+  const showAnySlashPicker = computed<boolean>(
+    () => showCustomSlashPicker() || showBuiltinSlashPicker(),
+  );
+
+  const builtinSlashCatalog = computed(() =>
+    filterSlashCommandsAndSkills(
+      getBuiltinSlashCommands(),
+      props.skills ?? [],
+      activeBuiltinSlashTrigger()?.query ?? "",
+    ),
+  );
+
+  const resolvedBuiltinSlashActiveIdx = computed<number>(() => {
+    const catalog = builtinSlashCatalog();
+    const userIdx = slashActiveIdx();
+    if (userIdx >= 0 && userIdx < catalog.flat.length) return userIdx;
+    return catalog.bestMatchIndex;
+  });
+
+  const handleSelectCustomSlashCommand = async (cmd: ComposerSlashCommand, args = "") => {
+    setTextAndNotify("");
     slashDismissed.set(false);
     slashActiveIdx.set(0);
     mentionPickerForced.set(false);
     modelPickerOpen.set(false);
     await Promise.resolve(props.onExecuteSlashCommand?.(cmd, args));
-    restoreComposerFocusAndSelection();
   };
 
-  const handleCompleteSlashWithTab = () => {
-    const list = filteredSlashCommands();
-    const idx = Math.min(slashActiveIdx(), Math.max(0, list.length - 1));
-    const cmd = list[idx];
-    if (!cmd) return;
-    const normalized = cmd.command.startsWith("/") ? cmd.command : `/${cmd.command}`;
-    const next = `${normalized} `;
-    setComposerTextAndNotify(next);
-    slashDismissed.set(true);
-    lastSelectionRef = { start: next.length, end: next.length };
-    restoreComposerFocusAndSelection();
+  const handlePickBuiltinSlashItem = (item: SlashCommandItem) => {
+    slashPickerForced.set(false);
+    slashDismissedText.set(null);
+    setTextAndNotify("");
+    if (props.draftKey && props.draftValue === undefined) void clearComposerDraft(props.draftKey);
+
+    if (item.group === "skill") {
+      if (props.onSelectSkill) props.onSelectSkill(item);
+      else setTextAndNotify(`${item.command} `);
+      restoreFocusAndSelection();
+      return;
+    }
+
+    const shouldRestoreFocus = dispatchBuiltinSlashCommand(item.command, {
+      onCompactContext: props.onCompactContext,
+      onClearConversation: props.onClearConversation,
+      onPermissionModeChange: props.onPermissionModeChange,
+      onOpenRuntimeInspector: props.onOpenRuntimeInspector,
+      onOpenModelPicker: () => modelPickerOpen.set(true),
+    });
+    if (shouldRestoreFocus) restoreFocusAndSelection();
   };
 
-  /* ── @mention Grouping & Filtering (Bots + Workspace + Local Files) ─ */
+  /* ── `@mention` / Multi-Source Workspace References ─────────────────── */
 
-  const activeMentionQuery = computed<string | null>(() => {
-    if (composerComposing() || historySuppressedTriggers()) return null;
-    if (!props.autoMentionTrigger) return null;
-    return extractComposerMentionQuery(composerText());
+  const hasMentionSources = computed<boolean>(
+    () => (props.mentionOptions?.length ?? 0) > 0 || Boolean(props.workspaceRefsProvider),
+  );
+
+  // Mode A: Grouped `mentionOptions` (Bots + Workspace resources with `insertText`)
+  const activeSimpleMentionQuery = computed<string | null>(() => {
+    if (composerComposing() || usesWorkspaceRefsPopover()) return null;
+    if (props.autoMentionTrigger === false) return null;
+    return props.autoMentionTrigger ? extractComposerMentionQuery(composerText()) : null;
   });
 
   const filteredMentionOptions = computed<ComposerMentionOption[]>(() => {
     const all = props.mentionOptions ?? [];
-    const q = activeMentionQuery();
-    if (!q) {
-      return [...all].sort((a, b) => {
-        if (a.group === "local_file" && b.group === "local_file") {
-          if (Boolean(a.gitChanged) !== Boolean(b.gitChanged)) {
-            return a.gitChanged ? -1 : 1;
-          }
-        }
-        return 0;
-      });
-    }
+    const q = activeSimpleMentionQuery();
+    if (!q) return all;
     const lower = q.toLowerCase();
-    return all
-      .filter((opt) => {
-        if (opt.slug === "all" && (opt.group ?? "bot") === "bot") {
-          return "all".includes(lower) || opt.label.toLowerCase().includes(lower);
-        }
-        return (
-          opt.slug.toLowerCase().includes(lower) ||
-          opt.label.toLowerCase().includes(lower) ||
-          (opt.path?.toLowerCase().includes(lower) ?? false) ||
-          (opt.subtitle?.toLowerCase().includes(lower) ?? false) ||
-          (opt.insertText?.toLowerCase().includes(lower) ?? false)
-        );
-      })
-      .sort((a, b) => {
-        if (a.group === "local_file" && b.group === "local_file") {
-          if (Boolean(a.gitChanged) !== Boolean(b.gitChanged)) {
-            return a.gitChanged ? -1 : 1;
-          }
-        }
-        return 0;
-      });
+    return all.filter((opt) => {
+      if (opt.slug === "all" && (opt.group ?? "bot") === "bot") {
+        return "all".includes(lower) || opt.label.toLowerCase().includes(lower);
+      }
+      return (
+        opt.slug.toLowerCase().includes(lower) ||
+        opt.label.toLowerCase().includes(lower) ||
+        (opt.subtitle?.toLowerCase().includes(lower) ?? false) ||
+        (opt.insertText?.toLowerCase().includes(lower) ?? false)
+      );
+    });
   });
 
   const botMentionOptions = computed<ComposerMentionOption[]>(() =>
@@ -738,178 +697,195 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     filteredMentionOptions().filter((opt) => opt.group === "workspace"),
   );
 
-  const localFileMentionOptions = computed<ComposerMentionOption[]>(() =>
-    filteredMentionOptions().filter((opt) => opt.group === "local_file"),
-  );
-
   const orderedMentionOptions = computed<ComposerMentionOption[]>(() => [
     ...botMentionOptions(),
     ...workspaceMentionOptions(),
-    ...localFileMentionOptions(),
   ]);
 
   const showMentionGroupHeaders = computed<boolean>(
     () =>
       workspaceMentionOptions().length > 0 ||
-      localFileMentionOptions().length > 0 ||
       orderedMentionOptions().some((opt) => opt.group !== undefined),
   );
 
-  const showMentionPicker = computed<boolean>(
+  const showGroupedMentionPicker = computed<boolean>(
     () =>
-      !showSlashPicker() &&
+      !usesWorkspaceRefsPopover() &&
+      !showAnySlashPicker() &&
       orderedMentionOptions().length > 0 &&
       (mentionPickerForced() ||
-        (!composerComposing() &&
-          !historySuppressedTriggers() &&
-          !mentionDismissed() &&
-          activeMentionQuery() !== null)),
+        (!composerComposing() && !mentionDismissed() && activeSimpleMentionQuery() !== null)),
+  );
+
+  // Mode B: Multi-source `workspaceRefsProvider` (ZC-07 CJK no-space trigger + Git-dirty local files)
+  const activeWorkspaceRefTrigger = computed<MentionTriggerMatch | null>(() => {
+    if (!usesWorkspaceRefsPopover() || composerComposing() || props.autoMentionTrigger === false || suppressTriggersFromHistory()) {
+      return null;
+    }
+    const trigger = extractMentionTriggerAtCaret(composerText(), lastSelection.end);
+    return !trigger || mentionDismissedAt() === trigger.start ? null : trigger;
+  });
+
+  const showWorkspaceRefsPicker = computed<boolean>(
+    () =>
+      usesWorkspaceRefsPopover() &&
+      !showAnySlashPicker() &&
+      hasMentionSources() &&
+      (mentionPickerForced() || activeWorkspaceRefTrigger() !== null),
+  );
+
+  effect(() => {
+    if (!showWorkspaceRefsPicker() || !props.workspaceRefsProvider) return;
+    const query = activeWorkspaceRefTrigger()?.query ?? "";
+    const provider = props.workspaceRefsProvider;
+    const reqId = (remoteFetchSeq += 1);
+    const runFetch = () => {
+      try {
+        const res = provider(query);
+        if (Array.isArray(res)) {
+          queueMicrotask(() => {
+            if (reqId === remoteFetchSeq) remoteWorkspaceRefs.set(res);
+          });
+        } else {
+          void res
+            .then((items) => reqId === remoteFetchSeq && remoteWorkspaceRefs.set(items ?? []))
+            .catch(() => undefined);
+        }
+      } catch {
+        // Ignore provider error gracefully.
+      }
+    };
+    if (remoteFetchTimer !== null) clearTimeout(remoteFetchTimer);
+    if (!query) runFetch();
+    else remoteFetchTimer = setTimeout(runFetch, 150);
+  });
+
+  const groupedWorkspaceRefSections = computed(() => {
+    const botItems: WorkspaceRefItem[] = (props.mentionOptions ?? []).map((opt) => ({
+      id: `bot:${opt.slug}`,
+      group: opt.group === "workspace" ? (opt.resourceKind ?? "file") : "bot",
+      label: opt.label,
+      subtitle: opt.subtitle ?? `@${opt.slug}`,
+      uri: opt.insertText?.trim() || `bot:${opt.slug}`,
+      slug: opt.group === "workspace" ? undefined : opt.slug,
+      testID: opt.testID,
+    }));
+    const query = activeWorkspaceRefTrigger()?.query ?? "";
+    return groupWorkspaceRefs(
+      filterAndSortWorkspaceRefs([...remoteWorkspaceRefs(), ...botItems], query),
+    );
+  });
+
+  const flatWorkspaceRefs = computed<WorkspaceRefItem[]>(() =>
+    groupedWorkspaceRefSections().flatMap((s) => s.items),
   );
 
   const handlePickMentionOption = (opt: ComposerMentionOption) => {
-    const next = insertMentionOption(
-      composerText(),
-      opt,
-      Boolean(props.autoMentionTrigger),
-    );
-    setComposerTextAndNotify(next);
+    const next = insertMentionOption(composerText(), opt, Boolean(props.autoMentionTrigger));
+    setTextAndNotify(next);
     mentionPickerForced.set(false);
     mentionActiveIdx.set(0);
-    lastSelectionRef = { start: next.length, end: next.length };
-    restoreComposerFocusAndSelection();
+    mentionDismissed.set(false);
+    if (props.draftValue === undefined) restoreFocusAndSelection();
   };
 
-  /* ── PasteEvent Router (ZC-07) ──────────────────────────────────── */
-
-  const handlePasteEvent = (event: PasteEvent) => {
-    const maxAtts = props.maxAttachments ?? MAX_COMPOSER_ATTACHMENTS;
-    const result = processComposerPasteEvent(event, {
-      existingCount: effectiveAttachments().length,
-      maxAttachments: maxAtts,
+  const handlePickWorkspaceRef = (item: WorkspaceRefItem) => {
+    const res = applyWorkspaceRefSelection({
+      text: composerText(),
+      trigger: activeWorkspaceRefTrigger(),
+      item,
+      existingRefs: activeContextRefs(),
+      appendBotToken: appendMentionToken,
     });
-
-    if (result.tooLargeFiles.length > 0) {
-      const names = result.tooLargeFiles
-        .map((f) => `${f.name} (${formatAttachmentSize(f.size)})`)
-        .join(", ");
-      pushToast({
-        title: isZh() ? "文件超过粘贴大小上限" : "Pasted file exceeds size limit",
-        description: names,
-        severity: "warning",
-      });
+    composerText.set(res.nextText);
+    lastSelection = { start: res.nextCaret, end: res.nextCaret };
+    props.onDraftChange?.(res.nextText, props.draftKey);
+    if (res.nextRefs.length !== activeContextRefs().length) updateContextRefs(res.nextRefs);
+    if (props.draftKey && props.draftValue === undefined && activeEditId === null) {
+      scheduleSaveComposerDraft(props.draftKey, res.nextText);
     }
-
-    if (result.droppedByCapCount > 0) {
-      pushToast({
-        title: isZh()
-          ? `最多可添加 ${maxAtts} 个附件`
-          : `Maximum ${maxAtts} attachments allowed`,
-        description: isZh()
-          ? `已忽略超出上限的 ${result.droppedByCapCount} 个项目`
-          : `Ignored ${result.droppedByCapCount} item(s) over the limit`,
-        severity: "warning",
-      });
-    }
-
-    if (result.attachments.length > 0) {
-      if (props.onAddAttachments) {
-        props.onAddAttachments(result.attachments);
-      } else {
-        localPastedAttachments.update((prev) =>
-          [...prev, ...result.attachments].slice(0, maxAtts),
-        );
-      }
-      if (result.convertedLargeText) {
-        pushToast({
-          title: isZh()
-            ? "长文本已转为剪贴板附件"
-            : "Large paste converted to clipboard attachment",
-          severity: "neutral",
-        });
-      }
-    }
-
-    if (result.insertPlainText !== null) {
-      if (inputRef && typeof inputRef.insertText === "function") {
-        try {
-          inputRef.insertText(result.insertPlainText);
-          return;
-        } catch {
-          // Fall through to controlled state splice in headless environments.
-        }
-      }
-      const cur = composerText();
-      const start = Math.max(0, Math.min(lastSelectionRef.start, cur.length));
-      const end = Math.max(start, Math.min(lastSelectionRef.end, cur.length));
-      const next = `${cur.slice(0, start)}${result.insertPlainText}${cur.slice(end)}`;
-      const nextCaret = start + result.insertPlainText.length;
-      lastSelectionRef = { start: nextCaret, end: nextCaret };
-      setComposerTextAndNotify(next);
-    }
-  };
-
-  /* ── Submit / Enqueue / Steer with CommitComposition & Rollback ─── */
-
-  const sendReadiness = computed(() =>
-    evaluateComposerSendReadiness(composerText(), effectiveAttachments()),
-  );
-
-  const commitActiveImeBeforeAction = () => {
-    try {
-      inputRef?.commitComposition();
-    } catch {
-      // Headless hosts without native IME commit degrade safely.
-    }
-  };
-
-  const handleSteerSubmit = async () => {
-    commitActiveImeBeforeAction();
-    if (composerComposing()) return;
-    if (!props.streaming || !props.onSteer) return;
-
-    const prevText = composerText();
-    const prevSel = { ...lastSelectionRef };
-    const raw = prevText.trim();
-    if (!raw) return;
-
-    setComposerTextAndNotify("", { immediatePersist: true });
-    if (props.draftKey) clearComposerDraft(props.draftKey, { immediate: true });
     mentionPickerForced.set(false);
+    mentionActiveIdx.set(0);
+    mentionDismissedAt.set(null);
+    restoreFocusAndSelection();
+  };
+
+  /* ── Submit / Enqueue / Steer ───────────────────────────────────────── */
+
+  const executeSendPayload = async (
+    raw: string,
+    meta: ComposerSendPayloadMeta,
+    isFromButton = false,
+  ) => {
+    const snapshotText = composerText();
+    const snapshotAttachments = [...meta.attachments];
+    const snapshotRefs = [...meta.contextRefs];
+
+    if (props.editingMessage && props.onSubmitEditMessage) {
+      try {
+        await Promise.resolve(props.onSubmitEditMessage(props.editingMessage.id, raw));
+        activeEditId = null;
+        composerText.set(stashedDraftBeforeEdit ?? "");
+        stashedDraftBeforeEdit = null;
+      } catch {
+        composerText.set(snapshotText);
+      }
+      return;
+    }
+
+    setTextAndNotify("");
+    mentionPickerForced.set(false);
+    slashPickerForced.set(false);
     modelPickerOpen.set(false);
     modePickerOpen.set(false);
+    historyCursor = -1;
+    stashedDraft = "";
+    suppressTriggersFromHistory.set(false);
+    if (props.onAttachmentsChange || props.attachments === undefined) {
+      updateAttachments([]);
+    }
+    updateContextRefs([]);
+    if (props.draftKey && props.draftValue === undefined) void clearComposerDraft(props.draftKey);
 
     try {
-      await Promise.resolve(props.onSteer(raw));
-      pushPromptHistory(raw);
-    } catch (err) {
-      // Snapshot rollback on steer error (ZC-06)
-      setComposerTextAndNotify(prevText, { immediatePersist: true });
-      lastSelectionRef = prevSel;
-      restoreComposerFocusAndSelection();
-      pushToast({
-        title: t("agent.err.steerFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
+      await Promise.resolve(props.onSend(raw, meta));
+      if (raw.trim()) promptHistory.set(await recordSentPrompt(raw, props.testIDPrefix));
+    } catch {
+      composerText.set(snapshotText);
+      lastSelection = { start: snapshotText.length, end: snapshotText.length };
+      if (props.onAttachmentsChange || props.attachments === undefined) {
+        updateAttachments(snapshotAttachments);
+      }
+      updateContextRefs(snapshotRefs);
+      if (props.draftKey && props.draftValue === undefined) {
+        void saveComposerDraftNow(props.draftKey, snapshotText);
+      }
+      if (isFromButton) restoreFocusAndSelection();
     }
   };
 
-  const handleSubmitOrEnqueue = async () => {
-    // Always commit active CJK IME composition before reading/submitting (ZC-06)
-    commitActiveImeBeforeAction();
-    if (composerComposing()) return;
+  const handleSubmit = async (opts?: { forceMode?: "queue" | "steer"; fromButton?: boolean }) => {
+    if (opts?.fromButton) {
+      try {
+        inputRef?.commitComposition();
+      } catch {
+        // Ignore in headless harnesses without native IME ref.
+      }
+    } else if (composerComposing()) {
+      return;
+    }
 
-    if (showSlashPicker()) {
-      const list = filteredSlashCommands();
+    if (showCustomSlashPicker() && !opts?.fromButton) {
+      const list = filteredCustomSlashCommands();
       const idx = Math.min(slashActiveIdx(), Math.max(0, list.length - 1));
       const picked = list[idx];
       if (picked) {
-        await handleSelectSlashCommand(picked, "");
+        await handleSelectCustomSlashCommand(picked, "");
         return;
       }
     }
 
-    if (showMentionPicker()) {
+    if (showGroupedMentionPicker() && !opts?.fromButton) {
       const list = orderedMentionOptions();
       const idx = Math.min(mentionActiveIdx(), Math.max(0, list.length - 1));
       const picked = list[idx];
@@ -919,366 +895,482 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       }
     }
 
-    const readiness = sendReadiness();
-    if (!readiness.allowed) {
-      if (readiness.reason === "uploading") {
-        pushToast({
-          title: isZh() ? "附件上传中，请稍候发送" : "Attachments are still uploading",
-          severity: "neutral",
-        });
-      } else if (readiness.reason === "failed") {
-        pushToast({
-          title: isZh()
-            ? "存在上传失败的附件，请重试或移除后再发送"
-            : "Retry or remove failed attachments before sending",
-          severity: "warning",
-        });
+    const raw = composerText().trim();
+
+    if (props.slashCommands && props.slashCommands.length > 0 && props.onExecuteSlashCommand) {
+      const matched = matchSlashSubmission(raw, props.slashCommands);
+      if (matched) {
+        await handleSelectCustomSlashCommand(matched.command, matched.args);
+        return;
       }
-      return;
     }
 
-    const prevText = composerText();
-    const prevSel = { ...lastSelectionRef };
-    const raw = prevText.trim();
+    const atts = activeAttachments();
+    const refs = activeContextRefs();
+    if (!canSubmitComposerPayload(raw, atts, refs.length)) return;
 
-    if (
-      raw &&
-      mergedSlashCommands().length > 0 &&
-      props.onExecuteSlashCommand
-    ) {
-      const matched = matchSlashSubmission(raw, mergedSlashCommands());
-      if (matched) {
-        await handleSelectSlashCommand(matched.command, matched.args);
+    if (activeBuiltinSlashTrigger() && builtinSlashCatalog().flat.length > 0 && !opts?.fromButton) {
+      const picked =
+        builtinSlashCatalog().flat[resolvedBuiltinSlashActiveIdx()] ?? builtinSlashCatalog().flat[0];
+      if (picked) {
+        handlePickBuiltinSlashItem(picked);
         return;
       }
     }
 
     if (props.streaming) {
+      const chosenMode =
+        opts?.forceMode ??
+        (props.onEnqueue && props.onSteer ? streamSubmitMode() : props.onSteer ? "steer" : "queue");
+      if (chosenMode === "steer" && props.onSteer) {
+        const snapshot = composerText();
+        setTextAndNotify("");
+        if (props.draftKey && props.draftValue === undefined) void clearComposerDraft(props.draftKey);
+        try {
+          await Promise.resolve(props.onSteer(raw));
+        } catch {
+          composerText.set(snapshot);
+          if (props.draftKey && props.draftValue === undefined) {
+            void saveComposerDraftNow(props.draftKey, snapshot);
+          }
+        }
+        return;
+      }
       if (props.onEnqueue && raw) {
-        setComposerTextAndNotify("", { immediatePersist: true });
-        if (props.draftKey) clearComposerDraft(props.draftKey, { immediate: true });
+        setTextAndNotify("");
         mentionPickerForced.set(false);
+        slashPickerForced.set(false);
         modelPickerOpen.set(false);
-        modePickerOpen.set(false);
-        pushPromptHistory(raw);
+        if (props.draftKey && props.draftValue === undefined) void clearComposerDraft(props.draftKey);
         props.onEnqueue(raw);
       }
       return;
     }
 
-    setComposerTextAndNotify("", { immediatePersist: true });
-    if (props.draftKey) clearComposerDraft(props.draftKey, { immediate: true });
-    mentionPickerForced.set(false);
-    mentionActiveIdx.set(0);
-    modelPickerOpen.set(false);
-    modePickerOpen.set(false);
-
-    try {
-      await Promise.resolve(props.onSend(raw));
-      if (raw) pushPromptHistory(raw);
-      localPastedAttachments.set([]);
-    } catch (err) {
-      // Snapshot rollback on send error (ZC-06)
-      setComposerTextAndNotify(prevText, { immediatePersist: true });
-      lastSelectionRef = prevSel;
-      restoreComposerFocusAndSelection();
-      pushToast({
-        title: isZh() ? "发送失败，已恢复输入内容" : "Send failed; draft restored",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
-  };
-
-  /* ── Mode Cycle Helper (⇧Tab / Ctrl+Shift+M) ────────────────────── */
-
-  const handleCyclePermissionMode = () => {
-    if (!props.onChangePermissionMode) return;
-    const current: ExecutionPermissionMode = props.permissionMode ?? "ask";
-    const next = nextExecutionPermissionMode(current);
-    if (next === "auto") {
-      modePickerOpen.set(false);
-      modeConfirmAutoOpen.set(true);
+    const meta: ComposerSendPayloadMeta = {
+      attachments: atts,
+      contextRefs: refs,
+      permissionMode: props.permissionMode,
+    };
+    if (props.queuePaused && (props.queuedMessages?.length ?? 0) > 0) {
+      pausedQueuePendingSend.set({ text: raw, meta });
       return;
     }
-    props.onChangePermissionMode(next);
+    await executeSendPayload(raw, meta, opts?.fromButton);
   };
 
-  /* ── Workbench Command Bus Subscription (⌘M / ⌃⇧M) ──────────────── */
+  /* ── Rich Paste & File Drop ─────────────────────────────────────────── */
 
-  let lastHandledCmdSeq = untracked(() => workbenchCommandEvent()?.seq ?? 0);
-  effect(() => {
-    const ev = workbenchCommandEvent();
-    if (!ev || ev.seq <= lastHandledCmdSeq) return;
-    lastHandledCmdSeq = ev.seq;
-    if (ev.id === "cycleModel") {
-      if (props.onChangePermissionMode) {
-        handleCyclePermissionMode();
-      } else {
-        modelPickerOpen.update((v) => !v);
-      }
+  const handlePaste = (ev: PasteEvent) => {
+    const res = classifyPasteEvent(ev, activeAttachments().length);
+    for (const warning of res.warnings) pushToast({ title: warning, severity: "warning" });
+    if (res.convertedLargeText && res.strippedText) pendingStripLargeText = res.strippedText;
+    if (res.attachments.length > 0) {
+      updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
     }
-  });
+  };
 
-  /* ── EscapeDismissStack Registration (Layer 2 Popovers & Layer 4 Stop) */
+  const handleFileDrop = (ev: FileDropEventLike) => {
+    dropZoneActive.set(dragCounter.reset());
+    const res = classifyFileDropEvent(ev, activeAttachments().length, { repoRoot: props.repoRoot });
+    for (const warning of res.warnings) pushToast({ title: warning, severity: "warning" });
+    if (res.attachments.length > 0) {
+      updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+    }
+  };
 
-  const unregisterEscPopovers = registerEscapeDismiss(
-    2,
-    () => {
-      if (showSlashPicker()) {
-        slashDismissed.set(true);
-        slashActiveIdx.set(0);
-        restoreComposerFocusAndSelection();
-        return true;
-      }
-      if (showMentionPicker()) {
-        mentionPickerForced.set(false);
-        mentionDismissed.set(true);
-        restoreComposerFocusAndSelection();
-        return true;
-      }
-      if (modelPickerOpen()) {
-        modelPickerOpen.set(false);
-        restoreComposerFocusAndSelection();
-        return true;
-      }
-      if (modePickerOpen()) {
-        modePickerOpen.set(false);
-        restoreComposerFocusAndSelection();
+  const handleTextChange = (rawValue: string) => {
+    let nextValue = rawValue;
+    if (pendingStripLargeText && nextValue.includes(pendingStripLargeText)) {
+      nextValue = nextValue.replace(pendingStripLargeText, "");
+      pendingStripLargeText = null;
+    }
+    nextValue = normalizeLeadingSlashAlias(nextValue, composerComposing());
+    historyCursor = -1;
+    stashedDraft = "";
+    suppressTriggersFromHistory.set(false);
+    composerFocused.set(true);
+    slashDismissed.set(false);
+    slashDismissedText.set(null);
+    slashActiveIdx.set(hasCustomSlashCommands() ? 0 : -1);
+    mentionDismissed.set(false);
+    mentionDismissedAt.set(null);
+    mentionActiveIdx.set(0);
+    composerText.set(nextValue);
+    lastSelection = { start: nextValue.length, end: nextValue.length };
+    props.onDraftChange?.(nextValue, props.draftKey);
+    if (props.draftKey && props.draftValue === undefined && activeEditId === null) {
+      scheduleSaveComposerDraft(props.draftKey, nextValue);
+    }
+  };
+
+  /* ── 5-Layer EscapeDismissStack Registration ────────────────────────── */
+
+  const unregEscapes = bindComposerEscapeLayers({
+    register: registerEscapeLayer,
+    priorities: ESCAPE_PRIORITY,
+    closePopovers: () => {
+      const closers: Array<[boolean, () => void]> = [
+        [modelPickerOpen(), () => modelPickerOpen.set(false)],
+        [modePickerOpen(), () => modePickerOpen.set(false)],
+        [contextPopoverOpen(), () => contextPopoverOpen.set(false)],
+        [moreMenuOpen(), () => moreMenuOpen.set(false)],
+        [
+          showAnySlashPicker(),
+          () => {
+            slashPickerForced.set(false);
+            slashDismissed.set(true);
+            slashDismissedText.set(composerText());
+            slashActiveIdx.set(0);
+          },
+        ],
+        [
+          showGroupedMentionPicker() || showWorkspaceRefsPicker(),
+          () => {
+            mentionPickerForced.set(false);
+            mentionDismissed.set(true);
+            const tr = activeWorkspaceRefTrigger();
+            if (tr) mentionDismissedAt.set(tr.start);
+          },
+        ],
+      ];
+      for (const [isOpen, closeFn] of closers) {
+        if (!isOpen) continue;
+        closeFn();
+        if (props.draftValue === undefined) restoreFocusAndSelection();
         return true;
       }
       return false;
     },
-    `${props.testIDPrefix}-composer-popovers`,
-  );
-
-  const unregisterEscStream = registerEscapeDismiss(
-    4,
-    () => {
+    cancelInlineEdit: () => {
+      if (props.editingMessage && props.onCancelEditMessage) {
+        props.onCancelEditMessage();
+        restoreFocusAndSelection();
+        return true;
+      }
+      if (props.quotedMessage && props.onClearQuote) {
+        props.onClearQuote();
+        restoreFocusAndSelection();
+        return true;
+      }
+      return false;
+    },
+    abortStream: () => {
       if (props.streaming && props.onStop) {
         props.onStop();
         return true;
       }
       return false;
     },
-    `${props.testIDPrefix}-composer-stream-abort`,
-  );
-
-  cleanup(() => {
-    unregisterEscPopovers();
-    unregisterEscStream();
   });
+  cleanup(() => unregEscapes());
 
-  /* ── Keyboard Navigation with Strict 0-Leak Cleanup ─────────────── */
+  /* ── Keyboard Navigation with Strict 0-Leak Cleanup ─────────────────── */
 
   effect(() => {
-    const unbinds: (() => void)[] = [];
-    const safeBind = (
-      spec: string | Record<string, () => void>,
-      fn?: () => void,
-    ) => {
+    const unbinds: Array<() => void> = [];
+    const bindKey = (combo: string, fn: () => void) => {
       try {
-        if (typeof spec === "string" && fn) {
-          unbinds.push(keymap.bind(spec, fn, { when: "always" }));
-        } else if (typeof spec === "object") {
-          unbinds.push(keymap.bind(spec, { when: "always" }));
-        }
+        unbinds.push(keymap.bind(combo, fn, { when: "always" }));
       } catch {
-        // Ignore platform-reserved combos cleanly.
+        // Skip OS-reserved shortcuts safely (e.g. macOS Cmd+M minimize).
       }
     };
 
-    if (showSlashPicker()) {
-      safeBind("down", () => {
-        const len = filteredSlashCommands().length;
+    if (showCustomSlashPicker()) {
+      bindKey("down", () => {
+        const len = filteredCustomSlashCommands().length;
         if (len > 0) slashActiveIdx.update((i) => (i + 1) % len);
       });
-      safeBind("up", () => {
-        const len = filteredSlashCommands().length;
+      bindKey("up", () => {
+        const len = filteredCustomSlashCommands().length;
         if (len > 0) slashActiveIdx.update((i) => (i - 1 + len) % len);
       });
-      safeBind({
-        enter: () => {
-          if (composerComposing()) return;
-          const list = filteredSlashCommands();
-          const idx = Math.min(slashActiveIdx(), Math.max(0, list.length - 1));
-          const cmd = list[idx];
-          if (cmd) void handleSelectSlashCommand(cmd, "");
-        },
-        tab: () => {
-          if (composerComposing()) return;
-          handleCompleteSlashWithTab();
-        },
+      bindKey("enter", () => {
+        if (composerComposing()) return;
+        const list = filteredCustomSlashCommands();
+        const idx = Math.min(slashActiveIdx(), Math.max(0, list.length - 1));
+        const cmd = list[idx];
+        if (cmd) void handleSelectCustomSlashCommand(cmd, "");
       });
-      safeBind("escape", () => {
+      bindKey("escape", () => {
         slashDismissed.set(true);
         slashActiveIdx.set(0);
-        restoreComposerFocusAndSelection();
       });
-    } else if (showMentionPicker()) {
-      safeBind("down", () => {
+    } else if (showBuiltinSlashPicker()) {
+      bindKey("down", () => {
+        const len = builtinSlashCatalog().flat.length;
+        if (len > 0) slashActiveIdx.set((resolvedBuiltinSlashActiveIdx() + 1) % len);
+      });
+      bindKey("up", () => {
+        const len = builtinSlashCatalog().flat.length;
+        if (len > 0) slashActiveIdx.set((resolvedBuiltinSlashActiveIdx() - 1 + len) % len);
+      });
+      bindKey("enter", () => {
+        if (composerComposing()) return;
+        const p = builtinSlashCatalog().flat[resolvedBuiltinSlashActiveIdx()];
+        if (p) handlePickBuiltinSlashItem(p);
+      });
+      bindKey("escape", () => {
+        slashPickerForced.set(false);
+        slashDismissedText.set(composerText());
+        restoreFocusAndSelection();
+      });
+    } else if (showGroupedMentionPicker()) {
+      bindKey("down", () => {
         const len = orderedMentionOptions().length;
         if (len > 0) mentionActiveIdx.update((i) => (i + 1) % len);
       });
-      safeBind("up", () => {
+      bindKey("up", () => {
         const len = orderedMentionOptions().length;
         if (len > 0) mentionActiveIdx.update((i) => (i - 1 + len) % len);
       });
-      safeBind({
-        enter: () => {
-          if (composerComposing()) return;
-          const list = orderedMentionOptions();
-          const idx = Math.min(mentionActiveIdx(), Math.max(0, list.length - 1));
-          const opt = list[idx];
-          if (opt) handlePickMentionOption(opt);
-        },
-        tab: () => {
-          if (composerComposing()) return;
-          const list = orderedMentionOptions();
-          const idx = Math.min(mentionActiveIdx(), Math.max(0, list.length - 1));
-          const opt = list[idx];
-          if (opt) handlePickMentionOption(opt);
-        },
+      bindKey("enter", () => {
+        if (composerComposing()) return;
+        const list = orderedMentionOptions();
+        const idx = Math.min(mentionActiveIdx(), Math.max(0, list.length - 1));
+        const opt = list[idx];
+        if (opt) handlePickMentionOption(opt);
       });
-      safeBind("escape", () => {
+      bindKey("escape", () => {
         mentionPickerForced.set(false);
         mentionDismissed.set(true);
-        restoreComposerFocusAndSelection();
       });
-    } else if (composerFocused() && !composerComposing()) {
-      const text = composerText();
-      const history = getPromptHistory();
-      const nav = historyNav();
-      const canRecallUp = shouldRecallHistoryOnArrow(
-        "up",
-        text,
-        lastSelectionRef,
-        nav,
-        history.length,
-      );
-      const canRecallDown = shouldRecallHistoryOnArrow(
-        "down",
-        text,
-        lastSelectionRef,
-        nav,
-        history.length,
-      );
-
-      if (text.length === 0 && Boolean(props.onEditLastUserMessage) && !canRecallUp) {
-        safeBind("up", () => {
-          if (composerComposing() || composerText().length > 0) return;
-          props.onEditLastUserMessage?.();
-        });
-      } else if (canRecallUp || canRecallDown) {
-        const historyBindings: Record<string, () => void> = {};
-        if (canRecallUp) {
-          historyBindings.up = () => {
-            if (composerComposing()) return;
-            const cur = composerText();
-            const h = getPromptHistory();
-            if (!shouldRecallHistoryOnArrow("up", cur, lastSelectionRef, historyNav(), h.length)) {
-              return;
-            }
-            const res = stepPromptHistory("up", cur, h, historyNav());
-            if (res.changed) {
-              historyNav.set(res.nextNav);
-              setComposerTextAndNotify(res.nextText, { fromHistory: true });
-              lastSelectionRef = { start: res.nextText.length, end: res.nextText.length };
-            }
-          };
-        }
-        if (canRecallDown) {
-          historyBindings.down = () => {
-            if (composerComposing()) return;
-            const cur = composerText();
-            const h = getPromptHistory();
-            if (!shouldRecallHistoryOnArrow("down", cur, lastSelectionRef, historyNav(), h.length)) {
-              return;
-            }
-            const res = stepPromptHistory("down", cur, h, historyNav());
-            if (res.changed) {
-              historyNav.set(res.nextNav);
-              setComposerTextAndNotify(res.nextText, { fromHistory: true });
-              lastSelectionRef = { start: res.nextText.length, end: res.nextText.length };
-            }
-          };
-        }
-        safeBind(historyBindings);
-      }
-
-      // Single-box Steer shortcut (`⌘+Enter` while streaming)
-      if (props.streaming && Boolean(props.onSteer)) {
-        safeBind("mod+enter", () => {
-          void handleSteerSubmit();
-        });
-      }
-
-      // Mode cycle (`⇧Tab` / `Ctrl+Shift+M`) when permission controls are enabled
-      if (Boolean(props.onChangePermissionMode || props.onChangePlanMode)) {
-        safeBind({
-          "shift+tab": () => handleCyclePermissionMode(),
-          "ctrl+shift+m": () => handleCyclePermissionMode(),
-        });
-      }
+    } else if (showWorkspaceRefsPicker()) {
+      bindKey("down", () => {
+        const len = flatWorkspaceRefs().length;
+        if (len > 0) mentionActiveIdx.update((i) => (i + 1) % len);
+      });
+      bindKey("up", () => {
+        const len = flatWorkspaceRefs().length;
+        if (len > 0) mentionActiveIdx.update((i) => (i - 1 + len) % len);
+      });
+      bindKey("enter", () => {
+        if (composerComposing()) return;
+        const p = flatWorkspaceRefs()[mentionActiveIdx()];
+        if (p) handlePickWorkspaceRef(p);
+      });
+      bindKey("escape", () => {
+        mentionPickerForced.set(false);
+        const tr = activeWorkspaceRefTrigger();
+        if (tr) mentionDismissedAt.set(tr.start);
+        restoreFocusAndSelection();
+      });
+    } else if (modelPickerOpen()) {
+      bindKey("escape", () => {
+        modelPickerOpen.set(false);
+      });
+    } else if (
+      Boolean(props.onEditLastUserMessage) &&
+      composerFocused() &&
+      !composerComposing() &&
+      composerText().length === 0
+    ) {
+      bindKey("up", () => {
+        if (composerComposing() || composerText().length > 0) return;
+        props.onEditLastUserMessage?.();
+      });
+    } else if (
+      props.draftValue === undefined &&
+      composerFocused() &&
+      !modelPickerOpen() &&
+      !modePickerOpen()
+    ) {
+      bindComposerNormalKeys({
+        bind: bindKey,
+        stepHistory: (dir) => {
+          if (composerComposing()) return;
+          const cur = composerText();
+          if (dir === "up" && cur.length > 0 && !isCaretOnFirstLine(cur, lastSelection.start, lastSelection.end)) return;
+          if (dir === "down" && (historyCursor === -1 || (cur.length > 0 && !isCaretOnLastLine(cur, lastSelection.start, lastSelection.end)))) return;
+          const res = navigatePromptHistory(
+            { history: promptHistory(), cursor: historyCursor, stashedDraft, currentText: cur },
+            dir,
+          );
+          if (!res.changed) return;
+          historyCursor = res.cursor;
+          stashedDraft = res.stashedDraft;
+          suppressTriggersFromHistory.set(res.cursor !== -1);
+          composerText.set(res.nextText);
+          lastSelection = { start: res.nextText.length, end: res.nextText.length };
+        },
+        onModEnter: () =>
+          props.streaming && props.onSteer
+            ? void handleSubmit({ forceMode: "steer" })
+            : void handleSubmit(),
+        onToggleModelPicker: () => modelPickerOpen.update((v) => !v),
+        onCycleEffort: () => {
+          if (props.supportedEffortLevels.length > 0) props.onCycleEffort();
+        },
+        onCycleMode: () =>
+          props.permissionMode &&
+          props.onPermissionModeChange?.(cycleSafePermissionMode(props.permissionMode)),
+      });
     }
 
     return () => {
-      for (const unbind of unbinds) {
-        unbind();
-      }
+      for (const unbind of unbinds) unbind();
     };
   });
 
-  const effortMeter = computed(() =>
-    getEffortMeterProgress(props.supportedEffortLevels, props.reasoningEffort),
+  const canSubmit = computed<boolean>(() =>
+    canSubmitComposerPayload(composerText(), activeAttachments(), activeContextRefs().length),
   );
-
-  const hasText = () => composerText().trim().length > 0;
-  const canSendNow = () => sendReadiness().allowed;
-
-  const hasModeControls = () =>
-    Boolean(props.onChangePlanMode || props.onChangePermissionMode);
-
-  const mentionDirClasses = () => directionalPopupClasses(mentionPlacement());
-
-  const morphBtnStyle = () =>
-    resolveMotionStyle({
-      borderCurve: "continuous",
-      transitionProperty: "background-color, transform, opacity",
-      transitionDuration: reduceMotion() ? 0 : 120,
-      transitionTimingFunction: "cubic-bezier(0.23, 1, 0.32, 1)",
-    });
-
-  const handleRemoveAttachmentItem = (id: string) => {
-    const isLocal = localPastedAttachments().some((item) => item.id === id);
-    if (isLocal) {
-      localPastedAttachments.update((list) => list.filter((item) => item.id !== id));
-    } else {
-      props.onRemoveAttachment?.(id);
-    }
-  };
+  const isNarrow620 = () => composerWidth() < 620;
+  const isCompact520 = () => composerWidth() < 520;
+  const isTight440 = () => composerWidth() < 440;
 
   return (
-    <View class="w-full shrink-0">
+    <View
+      class="w-full shrink-0 relative"
+      onFileDragEnter={() => dropZoneActive.set(dragCounter.enter())}
+      onFileDragLeave={() => dropZoneActive.set(dragCounter.leave())}
+      onFileDrop={(ev) => handleFileDrop(ev)}
+    >
+      {/* Floating Custom `/` Slash Command Popover (when `slashCommands` is supplied) */}
+      <If when={showCustomSlashPicker()}>
+        <View class="items-center px-5 pb-1.5">
+          <SlashCommandPopover
+            commands={filteredCustomSlashCommands()}
+            activeIndex={slashActiveIdx()}
+            query={activeCustomSlashQuery() ?? ""}
+            testIDPrefix={props.testIDPrefix}
+            onSelect={(cmd) => void handleSelectCustomSlashCommand(cmd, "")}
+          />
+        </View>
+      </If>
+
+      {/* Floating Grouped `@mention` Picker (Bots + Workspace Resources) */}
+      <If when={showGroupedMentionPicker()}>
+        <View class="items-center px-5 pb-1.5">
+          <View
+            testID={`${props.testIDPrefix}-mention-picker`}
+            style={AGENT_MOTION.popover}
+            class="w-full max-w-[780px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
+          >
+            <Scroll class="max-h-[260px]" contentClass="gap-0.5">
+              <If when={botMentionOptions().length > 0}>
+                <View class="gap-0.5">
+                  <If when={showMentionGroupHeaders()}>
+                    <View class="px-2.5 pt-1 pb-0.5">
+                      <Text
+                        testID={`${props.testIDPrefix}-mention-group-bot`}
+                        class="text-xs font-medium text-ink-tertiary"
+                      >
+                        {isZh() ? "AI 同事" : "Bots"}
+                      </Text>
+                    </View>
+                  </If>
+                  <Each of={botMentionOptions()} key={(m) => `bot:${m.slug}:${m.testID}`}>
+                    {(opt, idx) => (
+                      <Button
+                        testID={opt().testID}
+                        style={AGENT_MOTION.hover}
+                        selected={mentionActiveIdx() === idx()}
+                        onPress={() => handlePickMentionOption(opt())}
+                        class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
+                          mentionActiveIdx() === idx()
+                            ? "bg-tint-strong"
+                            : "bg-transparent hover:bg-tint-field"
+                        }`}
+                      >
+                        <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                          <If when={showMentionGroupHeaders()}>
+                            <ToneIcon
+                              name={resolveMentionIconName(opt())}
+                              size={13}
+                              class="tint-ink-secondary shrink-0"
+                            />
+                          </If>
+                          <Text class="text-sm font-medium text-foreground truncate">
+                            {opt().label}
+                          </Text>
+                        </View>
+                        <Text class="text-xs text-ink-tertiary shrink-0">
+                          {opt().subtitle ?? `@${opt().slug}`}
+                        </Text>
+                      </Button>
+                    )}
+                  </Each>
+                </View>
+              </If>
+
+              <If when={workspaceMentionOptions().length > 0}>
+                <View
+                  class={
+                    botMentionOptions().length > 0
+                      ? "pt-1 mt-0.5 border-t border-border gap-0.5"
+                      : "gap-0.5"
+                  }
+                >
+                  <View class="px-2.5 pt-1 pb-0.5">
+                    <Text
+                      testID={`${props.testIDPrefix}-mention-group-workspace`}
+                      class="text-xs font-medium text-ink-tertiary"
+                    >
+                      {isZh() ? "工作区资源" : "Workspace"}
+                    </Text>
+                  </View>
+                  <Each
+                    of={workspaceMentionOptions()}
+                    key={(m) => `ws:${m.slug}:${m.testID}`}
+                  >
+                    {(opt, idx) => {
+                      const globalIdx = () => botMentionOptions().length + idx();
+                      return (
+                        <Button
+                          testID={opt().testID}
+                          style={AGENT_MOTION.hover}
+                          selected={mentionActiveIdx() === globalIdx()}
+                          onPress={() => handlePickMentionOption(opt())}
+                          class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
+                            mentionActiveIdx() === globalIdx()
+                              ? "bg-tint-strong"
+                              : "bg-transparent hover:bg-tint-field"
+                          }`}
+                        >
+                          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                            <ToneIcon
+                              name={resolveMentionIconName(opt())}
+                              size={13}
+                              class="tint-ink-secondary shrink-0"
+                            />
+                            <Text class="text-sm font-medium text-foreground truncate">
+                              {opt().label}
+                            </Text>
+                          </View>
+                          <Text class="text-xs text-ink-tertiary shrink-0 truncate max-w-[200px]">
+                            {opt().subtitle ?? opt().insertText ?? `@${opt().slug}`}
+                          </Text>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
+            </Scroll>
+          </View>
+        </View>
+      </If>
+
       {/* Unified Single-Box Floating Composer (22px outer / 10px pad -> 12px concentric inner) */}
       <View class="items-center px-5 pb-4 pt-1">
         <View
-          ref={(node) => {
-            composerBoxRef.set(node);
-          }}
-          onLayout={({ bounds }) => {
-            const nextWidth = bounds.size.width;
-            if (nextWidth > 0 && Math.abs(nextWidth - composerWidth()) >= 2) {
-              composerWidth.set(nextWidth);
-            }
-          }}
           testID={`${props.testIDPrefix}-composer-box`}
           style={resolveMotionStyle(MOTION.hover)}
-          class={`w-full max-w-[780px] rounded-[22px] bg-composer border shadow-tone-s p-2.5 gap-2 ${
-            composerFocused() ? "border-ring" : "border-border hover:border-outline"
+          onLayout={({ bounds }) => {
+            const w = bounds.size.width;
+            if (w > 0 && Math.abs(w - composerWidth()) > 4) composerWidth.set(w);
+          }}
+          class={`w-full max-w-[780px] rounded-[22px] bg-composer border shadow-tone-s p-2.5 gap-2 relative ${
+            dropZoneActive()
+              ? "border-cobalt"
+              : composerFocused()
+                ? "border-ring"
+                : "border-border hover:border-outline"
           }`}
         >
-          {/* Optional Restrained Streaming Stage Strip (single line, zero pulsing dots) */}
+          {/* Optional Restrained Streaming Stage Strip */}
           <If when={Boolean(props.streamingStageLabel?.trim())}>
             <View
               testID={`${props.testIDPrefix}-streaming-stage`}
@@ -1290,47 +1382,56 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             </View>
           </If>
 
-          {/* Top Bar: Quote Reply Banner (bilingual, zero hardcoded Chinese) */}
-          <If when={Boolean(props.quotedMessage)}>
-            <View
-              testID={`${props.testIDPrefix}-quote-banner`}
-              style={G2}
-              class="rounded-[12px] bg-tint-field px-3 py-1.5 flex-row items-center justify-between gap-2"
-            >
-              <Text class="text-xs text-ink-secondary truncate flex-1">
-                {isZh()
-                  ? `引用 ${props.quotedMessage?.senderLabel ?? ""}：${(props.quotedMessage?.content ?? "").replace(/```tool_trace[\s\S]*?```/g, "").replace(/\s+/g, " ").trim()}`
-                  : `Quote ${props.quotedMessage?.senderLabel ?? ""}: ${(props.quotedMessage?.content ?? "").replace(/```tool_trace[\s\S]*?```/g, "").replace(/\s+/g, " ").trim()}`}
-              </Text>
-              <Button
-                testID={`${props.testIDPrefix}-quote-clear`}
-                accessibilityLabel={t("common.close")}
-                style={resolveMotionStyle(MOTION.press)}
-                onPress={() => props.onClearQuote?.()}
-                class="w-5 h-5 rounded-full items-center justify-center hover:bg-tint-strong shrink-0"
-              >
-                <ToneIcon name="x" size={11} class="tint-ink-secondary" />
-              </Button>
-            </View>
-          </If>
+          <ComposerTopBanners
+            testIDPrefix={props.testIDPrefix}
+            dropZoneActive={dropZoneActive()}
+            editingMessage={props.editingMessage}
+            quotedMessage={props.quotedMessage}
+            onCancelEdit={props.onCancelEditMessage}
+            onClearQuote={props.onClearQuote}
+          />
 
-          {/* Top Bar: Attachments Strip (`FileTypeIcon` + `tabular-nums` size + uploading/retry/remove) */}
-          <If when={effectiveAttachments().length > 0}>
+          {/* Context Reference Chips (ZC-07) */}
+          <ComposerChipsStrip
+            testIDPrefix={props.testIDPrefix}
+            contextRefs={activeContextRefs()}
+            attachments={[]}
+            onRemoveRef={(uri) => updateContextRefs(activeContextRefs().filter((r) => r.uri !== uri))}
+            onRemoveAttachment={() => undefined}
+          />
+
+          {/* Attachments Strip (`FileTypeIcon` + `tabular-nums` size + uploading/error/retry/remove) */}
+          <If when={activeAttachments().length > 0}>
             <View
               testID={`${props.testIDPrefix}-attachments-strip`}
               class="flex-row flex-wrap items-center gap-1.5"
             >
-              <Each of={effectiveAttachments()} key={(a) => a.id}>
+              <Each of={activeAttachments()} key={(a) => a.id}>
                 {(att) => {
                   const sizeText = () => formatAttachmentSize(att().sizeBytes);
-                  const status = () => resolveAttachmentStatus(att());
+                  const isErr = () => att().status === "error";
+                  const isUploading = () => att().status === "uploading";
                   return (
                     <View
                       testID={`${props.testIDPrefix}-attachment-${att().id}`}
                       style={G2}
-                      class="px-2.5 py-1 rounded-[10px] bg-tint-field flex-row items-center gap-1.5 max-w-full"
+                      class={`px-2.5 py-1 rounded-[10px] flex-row items-center gap-1.5 ${
+                        isErr() ? "bg-tint-strong" : "bg-tint-field"
+                      }`}
                     >
-                      <FileTypeIcon name={resolveAttachmentIconName(att())} size={14} />
+                      <If
+                        when={!isErr()}
+                        else={<ToneIcon name="alert-circle" size={13} class="tint-destructive shrink-0" />}
+                      >
+                        <FileTypeIcon
+                          name={resolveAttachmentIconName({
+                            id: att().id,
+                            name: att().name,
+                            kind: att().rawKind ?? att().kind,
+                          })}
+                          size={14}
+                        />
+                      </If>
                       <Text class="text-xs text-foreground truncate max-w-[160px]">
                         {att().name}
                       </Text>
@@ -1339,47 +1440,35 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                           {sizeText()}
                         </Text>
                       </If>
-                      <If when={status() === "uploading"}>
+                      <If when={isUploading()}>
                         <Text class="text-xs text-ink-secondary shrink-0">
                           {isZh() ? "上传中…" : "Uploading…"}
                         </Text>
                       </If>
-                      <If when={status() === "failed"}>
-                        <View class="flex-row items-center gap-1 shrink-0">
-                          <Text class="text-xs text-destructive shrink-0">
-                            {isZh() ? "失败" : "Failed"}
-                          </Text>
-                          <If when={Boolean(props.onRetryAttachment)}>
-                            <Button
-                              testID={`${props.testIDPrefix}-attachment-retry-${att().id}`}
-                              accessibilityLabel={t("common.retry")}
-                              style={resolveMotionStyle(MOTION.press)}
-                              onPress={() => props.onRetryAttachment?.(att().id)}
-                              class="px-1.5 py-0.5 rounded-[6px] bg-tint-strong hover:bg-tint-strong items-center justify-center shrink-0"
-                            >
-                              <Text class="text-xs font-medium text-foreground">
-                                {t("common.retry")}
-                              </Text>
-                            </Button>
-                          </If>
-                        </View>
-                      </If>
-                      <If
-                        when={
-                          Boolean(props.onRemoveAttachment) ||
-                          localPastedAttachments().some((x) => x.id === att().id)
-                        }
-                      >
+                      <If when={isErr() && Boolean(props.onRetryAttachment)}>
                         <Button
-                          testID={`${props.testIDPrefix}-attachment-remove-${att().id}`}
-                          accessibilityLabel={t("common.remove")}
+                          testID={`${props.testIDPrefix}-att-retry-${att().id}`}
+                          accessibilityLabel={t("common.retry")}
                           style={resolveMotionStyle(MOTION.press)}
-                          onPress={() => handleRemoveAttachmentItem(att().id)}
+                          onPress={() => props.onRetryAttachment?.(att().id)}
                           class="w-4 h-4 rounded-full items-center justify-center hover:bg-tint-strong shrink-0"
                         >
-                          <ToneIcon name="x" size={10} class="tint-ink-secondary" />
+                          <ToneIcon name="refresh-cw" size={10} class="tint-cobalt" />
                         </Button>
                       </If>
+                      <Button
+                        testID={`${props.testIDPrefix}-attachment-remove-${att().id}`}
+                        accessibilityLabel={t("common.remove")}
+                        style={resolveMotionStyle(MOTION.press)}
+                        onPress={() =>
+                          props.onRemoveAttachment
+                            ? props.onRemoveAttachment(att().id)
+                            : updateAttachments(activeAttachments().filter((a) => a.id !== att().id))
+                        }
+                        class="w-4 h-4 rounded-full items-center justify-center hover:bg-tint-strong shrink-0"
+                      >
+                        <ToneIcon name="x" size={10} class="tint-ink-secondary" />
+                      </Button>
                     </View>
                   );
                 }}
@@ -1387,665 +1476,282 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             </View>
           </If>
 
-          {/* Top Bar: Full Queue Manipulation Panel (ZC-25) */}
           <ComposerQueuePanel
+            testIDPrefix={props.testIDPrefix}
             items={props.queuedMessages ?? []}
             paused={props.queuePaused}
-            pauseReason={props.queuePauseReason}
-            streaming={props.streaming}
-            promptClearConfirm={props.queuePromptClearConfirm}
-            testIDPrefix={props.testIDPrefix}
-            onMoveUp={props.onMoveQueuedUp}
-            onMoveDown={props.onMoveQueuedDown}
-            onPromote={props.onPromoteQueued}
-            onSteerNow={props.onSteerQueued}
-            onEdit={props.onEditQueued}
-            onRemove={props.onRemoveQueued}
-            onPause={props.onPauseQueue}
-            onResume={props.onResumeQueue}
-            onClearAll={props.onClearQueued}
-            onDismissClearConfirm={props.onDismissQueueClearConfirm}
+            onReorder={props.onQueueReorder}
+            onPromote={props.onQueuePromote}
+            onEdit={props.onQueueEdit}
+            onRemove={props.onQueueRemove ?? props.onRemoveQueued}
+            onTogglePaused={props.onToggleQueuePaused}
+            onClearAll={props.onQueueClearAll}
           />
 
-          {/* Auto-growing Multi-line Input (zero nested box, InputRef + onSelectionChange + PasteEvent) */}
           <Input
-            ref={(node) => {
-              inputRef = node;
-            }}
+            ref={(el) => { inputRef = el; }}
             value={composerText()}
             placeholder={props.placeholder}
             multiline={true}
             autoCorrect={false}
             spellCheck={false}
             submitBehavior="submit"
-            pasteBehavior="report"
-            pasteMaxSize={props.pasteMaxSizeBytes ?? DEFAULT_PASTE_MAX_SIZE_BYTES}
+            pasteBehavior="insert"
+            pasteMaxSize={MAX_ATTACHMENT_FILE_BYTES}
             accessibilityLabel={props.accessibilityLabel}
             testID={`${props.testIDPrefix}-composer-input`}
             style={{ fontWeight: typographyPrefs().uiFontWeight }}
             class="w-full min-h-[40px] max-h-[160px] px-1.5 pt-0.5 text-base text-foreground placeholder:text-ink-tertiary bg-transparent"
             onFocus={() => composerFocused.set(true)}
             onBlur={() => composerFocused.set(false)}
-            onSelectionChange={({ start, end }) => {
-              lastSelectionRef = { start, end };
-            }}
+            onSelectionChange={({ start, end }) => { lastSelection = { start, end }; }}
             onCompositionChange={({ composing }) => {
               composerComposing.set(composing);
               composerFocused.set(true);
             }}
-            onPaste={handlePasteEvent}
-            onChange={({ value }) => {
-              composerFocused.set(true);
-              const normalized = composerComposing()
-                ? value
-                : normalizeLeadingSlashAlias(value, false);
-              setComposerTextAndNotify(normalized);
-            }}
-            onSubmit={() => {
-              if (!composerComposing()) void handleSubmitOrEnqueue();
-            }}
+            onPaste={(ev) => handlePaste(ev)}
+            onChange={({ value }) => handleTextChange(value)}
+            onSubmit={() => { if (!composerComposing()) void handleSubmit(); }}
           />
 
-          {/* Bottom Toolbar (3-level narrow collapse `<620`/`<520`/`<440px` + `flex-wrap`) */}
-          <View class="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-            {/* Left Controls: Model Popover + Effort + Mode Switch + @mention + Attach + Quick Mentions + Voice */}
-            <View class="flex-row flex-wrap items-center gap-1.5 flex-1 min-w-0">
-              {/* Native Direction-Aware Model / Engine Selector Popover (NO onPress on trigger!) */}
+          <View class="flex-row items-center justify-between gap-1.5">
+            <View class="flex-row items-center gap-1 flex-1 min-w-0">
               <ModelSelectorPopover
                 open={modelPickerOpen()}
-                onOpenChange={(next) => {
-                  if (next) {
-                    mentionPickerForced.set(false);
-                    slashDismissed.set(true);
-                    modePickerOpen.set(false);
-                  }
-                  modelPickerOpen.set(next);
+                onOpenChange={(open) => {
+                  modelPickerOpen.set(open);
+                  if (!open && props.draftValue === undefined) restoreFocusAndSelection();
                 }}
                 models={props.models}
                 selectedModelId={props.selectedModelId}
                 recentModelIds={props.recentModelIds}
-                pinnedModelIds={props.pinnedModelIds}
-                onTogglePinModel={props.onTogglePinModel}
                 harnesses={props.harnesses}
                 selectedEngineId={props.selectedEngineId}
-                spaceId={props.spaceId}
+                showSpaceDefault={props.showSpaceDefault}
                 supportedEffortLevels={props.supportedEffortLevels}
                 reasoningEffort={props.reasoningEffort}
-                onSelectEffort={props.onSelectEffort}
-                onCycleEffort={props.onCycleEffort}
-                usageLimits={props.usageLimits}
-                showSpaceDefault={props.showSpaceDefault}
-                testID={props.modelPickerTestID ?? `${props.testIDPrefix}-model-picker`}
-                testIDPrefix={props.testIDPrefix}
+                onSelectEffort={(level) =>
+                  props.onSelectEffort
+                    ? props.onSelectEffort(level)
+                    : level !== props.reasoningEffort && props.onCycleEffort()
+                }
                 onSelectModel={(model) => props.onSelectModel(model)}
                 onSelectEngine={(engineId) => props.onSelectEngine?.(engineId)}
-                onClose={() => modelPickerOpen.set(false)}
-                onCloseRestoreFocus={() => restoreComposerFocusAndSelection()}
+                onOpenProviderSettings={props.onOpenProviderSettings}
+                usageHint={props.usageHint}
+                testID={props.modelPickerTestID ?? `${props.testIDPrefix}-model-picker`}
+                testIDPrefix={props.testIDPrefix}
+                onClose={() => {
+                  modelPickerOpen.set(false);
+                  if (props.draftValue === undefined) restoreFocusAndSelection();
+                }}
                 trigger={
-                  <Button
+                  <ModelTriggerButton
                     testID={props.modelTriggerTestID ?? `${props.testIDPrefix}-model-trigger`}
-                    selected={modelPickerOpen()}
-                    accessibilityLabel={t("agent.selectEngineA11y")}
-                    style={resolveMotionStyle(MOTION.press)}
-                    class="h-7 px-2.5 rounded-[12px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0 focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    <EngineIcon
-                      engineId={resolveAgentEngineIconId(props.selectedEngineId)}
-                      size={14}
-                    />
-                    <Text
-                      testID={`${props.testIDPrefix}-model-label`}
-                      class={`text-xs font-medium text-foreground truncate ${
-                        narrowTier() >= 2
-                          ? "max-w-[92px]"
-                          : narrowTier() === 1
-                            ? "max-w-[116px]"
-                            : "max-w-[144px]"
-                      }`}
-                    >
-                      {props.selectedModelLabel}
-                    </Text>
-                    <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary shrink-0" />
-                  </Button>
+                    labelTestID={`${props.testIDPrefix}-model-label`}
+                    engineId={props.selectedEngineId}
+                    label={props.selectedModelLabel}
+                    tight={isTight440()}
+                  />
                 }
               />
 
-              {/* Thought Level Cycle Control (collapses progressively at narrow tiers) */}
-              <If when={props.supportedEffortLevels.length > 0}>
-                <Button
-                  testID={`${props.testIDPrefix}-effort-cycle`}
-                  accessibilityLabel={t("agent.effort.tooltip")}
-                  tooltip={
-                    <ToneTooltip
-                      label={t("agent.effort.tooltip")}
-                      shortcut="⌃T"
-                      placement="top"
-                    />
-                  }
-                  style={resolveMotionStyle(MOTION.press)}
-                  onPress={() => props.onCycleEffort()}
-                  class={`h-7 rounded-[12px] active:scale-[0.98] flex-row items-center gap-1.5 shrink-0 focus-visible:outline-2 focus-visible:outline-ring ${
-                    narrowTier() >= 2 ? "px-2" : "px-2.5"
-                  } ${
-                    props.reasoningEffort === "off"
-                      ? "bg-transparent hover:bg-tint-field"
-                      : "bg-tint-field hover:bg-tint-strong"
-                  }`}
-                >
-                  <ToneIcon
-                    name="brain"
-                    size={13}
-                    class={
-                      props.reasoningEffort === "off"
-                        ? "tint-ink-tertiary shrink-0"
-                        : "tint-foreground shrink-0"
-                    }
+              <If when={!isCompact520()}>
+                <If when={Boolean(props.permissionMode && props.onPermissionModeChange)}>
+                  <ModeSwitchPopover
+                    mode={props.permissionMode ?? "guarded"}
+                    onChange={(nextMode) => props.onPermissionModeChange?.(nextMode)}
+                    open={modePickerOpen()}
+                    onOpenChange={(open) => {
+                      modePickerOpen.set(open);
+                      if (!open) restoreFocusAndSelection();
+                    }}
+                    compact={isNarrow620()}
+                    testIDPrefix={props.testIDPrefix}
                   />
-                  <If when={narrowTier() < 2}>
-                    <Text
-                      testID={`${props.testIDPrefix}-effort-label`}
-                      class={`text-xs font-medium shrink-0 ${
-                        props.reasoningEffort === "off" ? "text-ink-tertiary" : "text-foreground"
-                      }`}
-                    >
-                      {effortLabelText(props.reasoningEffort)}
-                    </Text>
-                  </If>
-                  <If when={narrowTier() === 0}>
-                    <View class="flex-row items-center gap-0.5 shrink-0">
-                      <Each
-                        of={Array.from({ length: effortMeter().totalSteps }, (_, i) => i)}
-                        key={(i) => String(i)}
-                      >
-                        {(stepIdx) => (
-                          <View
-                            class={`w-1 h-1 rounded-full ${
-                              stepIdx() < effortMeter().activeSteps ? "bg-foreground" : "bg-outline"
-                            }`}
-                          />
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-                </Button>
-              </If>
-
-              {/* Orthogonal Plan / Permission Mode Switch Popover (ZC-12) */}
-              <If when={hasModeControls()}>
-                <ModeSwitchPopover
-                  planMode={Boolean(props.planMode)}
-                  permissionMode={props.permissionMode ?? "ask"}
-                  compact={narrowTier() >= 2}
-                  open={modePickerOpen()}
-                  onOpenChange={(next) => {
-                    if (next) {
-                      modelPickerOpen.set(false);
-                      mentionPickerForced.set(false);
-                      slashDismissed.set(true);
-                    }
-                    modePickerOpen.set(next);
-                  }}
-                  confirmAutoOpen={modeConfirmAutoOpen()}
-                  onDismissConfirmAuto={() => modeConfirmAutoOpen.set(false)}
-                  onChangePlanMode={(enabled) => props.onChangePlanMode?.(enabled)}
-                  onChangePermissionMode={(mode) => props.onChangePermissionMode?.(mode)}
-                  onCloseRestoreFocus={() => restoreComposerFocusAndSelection()}
+                </If>
+                <ComposerEffortButton
                   testIDPrefix={props.testIDPrefix}
+                  supportedEffortLevels={props.supportedEffortLevels}
+                  reasoningEffort={props.reasoningEffort}
+                  label={t(EFFORT_KEYS[props.reasoningEffort])}
+                  onCycle={() => props.onCycleEffort()}
+                />
+                <If when={hasMentionSources()}>
+                  <If
+                    when={usesWorkspaceRefsPopover()}
+                    else={
+                      <Button
+                        testID={`${props.testIDPrefix}-mention-trigger`}
+                        accessibilityLabel={t("agent.mentionBotA11y")}
+                        selected={showGroupedMentionPicker()}
+                        tooltip={<ToneTooltip label={t("agent.mentionTooltip")} placement="top" />}
+                        style={resolveMotionStyle(MOTION.press)}
+                        onPress={() => {
+                          modelPickerOpen.set(false);
+                          slashDismissed.set(true);
+                          mentionDismissed.set(false);
+                          mentionActiveIdx.set(0);
+                          mentionPickerForced.update((v) => !v);
+                        }}
+                        class={`h-7 px-2 rounded-md items-center justify-center active:scale-[0.98] shrink-0 ${
+                          showGroupedMentionPicker()
+                            ? "bg-tint-strong"
+                            : "bg-transparent hover:bg-tint-field"
+                        }`}
+                      >
+                        <Text class="text-xs font-medium text-ink-secondary">@</Text>
+                      </Button>
+                    }
+                  >
+                    <WorkspaceRefsPopover
+                      open={showWorkspaceRefsPicker()}
+                      onOpenChange={(open) => {
+                        mentionPickerForced.set(open);
+                        if (!open) {
+                          const tr = activeWorkspaceRefTrigger();
+                          if (tr) mentionDismissedAt.set(tr.start);
+                          restoreFocusAndSelection();
+                        } else mentionActiveIdx.set(0);
+                      }}
+                      sections={groupedWorkspaceRefSections()}
+                      activeItemId={flatWorkspaceRefs()[mentionActiveIdx()]?.id ?? null}
+                      onSelect={(item) => handlePickWorkspaceRef(item)}
+                      testIDPrefix={props.testIDPrefix}
+                    />
+                  </If>
+                </If>
+
+                <If when={!hasCustomSlashCommands()}>
+                  <SlashCommandPopover
+                    open={showBuiltinSlashPicker()}
+                    onOpenChange={(open) => {
+                      slashPickerForced.set(open);
+                      if (!open) {
+                        slashDismissedText.set(composerText());
+                        restoreFocusAndSelection();
+                      }
+                    }}
+                    commands={builtinSlashCatalog().commands}
+                    skills={builtinSlashCatalog().skills}
+                    activeIndex={resolvedBuiltinSlashActiveIdx()}
+                    onSelect={(item) => handlePickBuiltinSlashItem(item)}
+                    testIDPrefix={props.testIDPrefix}
+                  />
+                </If>
+
+                <If when={Boolean(props.onPickAttachment)}>
+                  <Button
+                    testID={`${props.testIDPrefix}-attach-btn`}
+                    accessibilityLabel={isZh() ? "添加附件" : "Add attachment"}
+                    tooltip={
+                      <ToneTooltip
+                        label={isZh() ? "添加附件" : "Add attachment"}
+                        placement="top"
+                      />
+                    }
+                    style={resolveMotionStyle(MOTION.press)}
+                    onPress={() => props.onPickAttachment?.()}
+                    class="w-7 h-7 rounded-full items-center justify-center bg-transparent hover:bg-tint-field active:scale-[0.96] shrink-0"
+                  >
+                    <ToneIcon name="paperclip" size={14} class="tint-ink-secondary" />
+                  </Button>
+                </If>
+
+                <ComposerQuickVoiceCluster
+                  testIDPrefix={props.testIDPrefix}
+                  hideQuickMentions={isNarrow620()}
+                  quickMentions={props.quickMentions}
+                  onPickQuickMention={(slug) => {
+                    const next = appendMentionToken(composerText(), slug);
+                    setTextAndNotify(next);
+                    if (props.draftValue === undefined) restoreFocusAndSelection();
+                  }}
+                  voiceDictationActive={props.voiceDictationActive}
+                  onToggleVoice={props.onToggleVoice}
                 />
               </If>
 
-              {/* @mention Direction-Aware Native Popover (NO onPress on trigger — avoids double-toggle & backdrop cover) */}
-              <If when={(props.mentionOptions?.length ?? 0) > 0}>
-                <Popover
-                  open={showMentionPicker()}
-                  placement="top"
-                  align="start"
-                  offset={8}
-                  closeOnEscape={true}
-                  closeOnPressOutside={true}
-                  popupStyle={resolveMotionStyle(MOTION.popover)}
-                  popupStartingClass={mentionDirClasses().startingClass}
-                  popupEndingClass={mentionDirClasses().endingClass}
-                  popupClass="w-[460px] max-w-[780px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5"
-                  onPosition={({ placement }) => mentionPlacement.set(placement)}
-                  onCancel={() => {
-                    mentionPickerForced.set(false);
-                    mentionDismissed.set(true);
-                    restoreComposerFocusAndSelection();
+              <If when={isCompact520()}>
+                <ComposerOverflowMenu
+                  testIDPrefix={props.testIDPrefix}
+                  open={moreMenuOpen()}
+                  onOpenChange={(open) => {
+                    moreMenuOpen.set(open);
+                    if (!open) restoreFocusAndSelection();
                   }}
-                  onOpenChange={({ open }) => {
-                    if (open) {
-                      modelPickerOpen.set(false);
-                      modePickerOpen.set(false);
-                      slashDismissed.set(true);
-                      mentionDismissed.set(false);
-                      mentionActiveIdx.set(0);
-                      mentionPickerForced.set(true);
-                    } else {
-                      mentionPickerForced.set(false);
-                      mentionDismissed.set(true);
-                      restoreComposerFocusAndSelection();
-                    }
-                  }}
-                  trigger={
-                    <Button
-                      testID={`${props.testIDPrefix}-mention-trigger`}
-                      accessibilityLabel={t("agent.mentionBotA11y")}
-                      selected={showMentionPicker()}
-                      tooltip={<ToneTooltip label={t("agent.mentionTooltip")} placement="top" />}
-                      style={resolveMotionStyle(MOTION.press)}
-                      class={`h-7 px-2.5 rounded-[12px] items-center justify-center active:scale-[0.98] shrink-0 focus-visible:outline-2 focus-visible:outline-ring ${
-                        showMentionPicker() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-                      }`}
-                    >
-                      <Text class="text-xs font-medium text-ink-secondary">@</Text>
-                    </Button>
-                  }
-                >
-                  <If when={showMentionPicker()}>
-                    <View
-                      testID={`${props.testIDPrefix}-mention-picker`}
-                      class="w-full gap-0.5"
-                    >
-                      <View class="relative">
-                        <Scroll class="max-h-[264px]" contentClass="gap-0.5">
-                          {/* Bots Group */}
-                          <If when={botMentionOptions().length > 0}>
-                            <View class="gap-0.5">
-                              <If when={showMentionGroupHeaders()}>
-                                <View class="px-2.5 pt-1 pb-0.5">
-                                  <Text
-                                    testID={`${props.testIDPrefix}-mention-group-bot`}
-                                    class="text-xs font-medium text-ink-tertiary"
-                                  >
-                                    {isZh() ? "AI 同事" : "Bots"}
-                                  </Text>
-                                </View>
-                              </If>
-                              <Each of={botMentionOptions()} key={(m) => `bot:${m.slug}:${m.testID}`}>
-                                {(opt, idx) => (
-                                  <Button
-                                    testID={opt().testID}
-                                    style={resolveMotionStyle(MOTION.hover)}
-                                    selected={mentionActiveIdx() === idx()}
-                                    onPress={() => handlePickMentionOption(opt())}
-                                    class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-                                      mentionActiveIdx() === idx()
-                                        ? "bg-tint-strong"
-                                        : "bg-transparent hover:bg-tint-field"
-                                    }`}
-                                  >
-                                    <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                                      <If when={showMentionGroupHeaders()}>
-                                        <ToneIcon
-                                          name={resolveMentionIconName(opt())}
-                                          size={13}
-                                          class="tint-ink-secondary shrink-0"
-                                        />
-                                      </If>
-                                      <Text class="text-sm font-medium text-foreground truncate">
-                                        {opt().label}
-                                      </Text>
-                                    </View>
-                                    <Text class="text-xs text-ink-tertiary shrink-0">
-                                      {opt().subtitle ?? `@${opt().slug}`}
-                                    </Text>
-                                  </Button>
-                                )}
-                              </Each>
-                            </View>
-                          </If>
-
-                          {/* Workspace Resources Group */}
-                          <If when={workspaceMentionOptions().length > 0}>
-                            <View
-                              class={
-                                botMentionOptions().length > 0
-                                  ? "pt-1 mt-0.5 border-t border-border gap-0.5"
-                                  : "gap-0.5"
-                              }
-                            >
-                              <View class="px-2.5 pt-1 pb-0.5">
-                                <Text
-                                  testID={`${props.testIDPrefix}-mention-group-workspace`}
-                                  class="text-xs font-medium text-ink-tertiary"
-                                >
-                                  {isZh() ? "工作区资源" : "Workspace"}
-                                </Text>
-                              </View>
-                              <Each
-                                of={workspaceMentionOptions()}
-                                key={(m) => `ws:${m.slug}:${m.testID}`}
-                              >
-                                {(opt, idx) => {
-                                  const globalIdx = () => botMentionOptions().length + idx();
-                                  return (
-                                    <Button
-                                      testID={opt().testID}
-                                      style={resolveMotionStyle(MOTION.hover)}
-                                      selected={mentionActiveIdx() === globalIdx()}
-                                      onPress={() => handlePickMentionOption(opt())}
-                                      class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-                                        mentionActiveIdx() === globalIdx()
-                                          ? "bg-tint-strong"
-                                          : "bg-transparent hover:bg-tint-field"
-                                      }`}
-                                    >
-                                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                                        <ToneIcon
-                                          name={resolveMentionIconName(opt())}
-                                          size={13}
-                                          class="tint-ink-secondary shrink-0"
-                                        />
-                                        <Text class="text-sm font-medium text-foreground truncate">
-                                          {opt().label}
-                                        </Text>
-                                      </View>
-                                      <Text class="text-xs text-ink-tertiary shrink-0 truncate max-w-[200px]">
-                                        {opt().subtitle ?? opt().insertText ?? `@${opt().slug}`}
-                                      </Text>
-                                    </Button>
-                                  );
-                                }}
-                              </Each>
-                            </View>
-                          </If>
-
-                          {/* Local Files Group (Git-changed files prioritized) */}
-                          <If when={localFileMentionOptions().length > 0}>
-                            <View
-                              class={
-                                botMentionOptions().length > 0 || workspaceMentionOptions().length > 0
-                                  ? "pt-1 mt-0.5 border-t border-border gap-0.5"
-                                  : "gap-0.5"
-                              }
-                            >
-                              <View class="px-2.5 pt-1 pb-0.5">
-                                <Text
-                                  testID={`${props.testIDPrefix}-mention-group-local`}
-                                  class="text-xs font-medium text-ink-tertiary"
-                                >
-                                  {isZh() ? "本地文件" : "Local Files"}
-                                </Text>
-                              </View>
-                              <Each
-                                of={localFileMentionOptions()}
-                                key={(m) => `local:${m.slug}:${m.testID}`}
-                              >
-                                {(opt, idx) => {
-                                  const globalIdx = () =>
-                                    botMentionOptions().length +
-                                    workspaceMentionOptions().length +
-                                    idx();
-                                  return (
-                                    <Button
-                                      testID={opt().testID}
-                                      style={resolveMotionStyle(MOTION.hover)}
-                                      selected={mentionActiveIdx() === globalIdx()}
-                                      onPress={() => handlePickMentionOption(opt())}
-                                      class={`px-3 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-                                        mentionActiveIdx() === globalIdx()
-                                          ? "bg-tint-strong"
-                                          : "bg-transparent hover:bg-tint-field"
-                                      }`}
-                                    >
-                                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                                        <FileTypeIcon name={opt().label} size={14} />
-                                        <Text class="text-sm font-medium text-foreground truncate">
-                                          {opt().label}
-                                        </Text>
-                                        <If when={Boolean(opt().gitChanged)}>
-                                          <View
-                                            style={G2}
-                                            class="px-1.5 py-0.5 rounded-[5px] bg-tint-field shrink-0"
-                                          >
-                                            <Text class="text-xs font-mono text-attention">M</Text>
-                                          </View>
-                                        </If>
-                                      </View>
-                                      <Text class="text-xs text-ink-tertiary shrink-0 truncate max-w-[200px]">
-                                        {opt().path ?? opt().subtitle ?? opt().insertText ?? ""}
-                                      </Text>
-                                    </Button>
-                                  );
-                                }}
-                              </Each>
-                            </View>
-                          </If>
-                        </Scroll>
-
-                        <If when={orderedMentionOptions().length > 6}>
-                          <ToneScrollFade
-                            showTop={false}
-                            showBottom={true}
-                            height={18}
-                            surface="popover"
-                            appearance={resolvedAppearance()}
-                          />
-                        </If>
-                      </View>
-                    </View>
-                  </If>
-                </Popover>
-              </If>
-
-              {/* Restrained Attachment Picker Icon Button */}
-              <If when={Boolean(props.onPickAttachment)}>
-                <Button
-                  testID={`${props.testIDPrefix}-attach-btn`}
-                  accessibilityLabel={isZh() ? "添加附件" : "Add attachment"}
-                  tooltip={
-                    <ToneTooltip
-                      label={isZh() ? "添加附件" : "Add attachment"}
-                      placement="top"
-                    />
-                  }
-                  style={resolveMotionStyle(MOTION.press)}
-                  onPress={() => props.onPickAttachment?.()}
-                  class="w-7 h-7 rounded-full items-center justify-center bg-transparent hover:bg-tint-field active:scale-[0.96] shrink-0 focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <ToneIcon name="paperclip" size={14} class="tint-ink-secondary" />
-                </Button>
-              </If>
-
-              {/* Quick Mentions (Bots — hidden on narrow tiers to prevent overflow) */}
-              <If
-                when={
-                  narrowTier() === 0 &&
-                  Boolean(props.quickMentions && props.quickMentions.length > 0)
-                }
-              >
-                <View class="flex-row items-center gap-1 overflow-hidden">
-                  <Each of={props.quickMentions ?? []} key={(q) => q.slug}>
-                    {(qm) => (
-                      <Button
-                        testID={qm().testID}
-                        style={resolveMotionStyle(MOTION.press)}
-                        onPress={() =>
-                          handlePickMentionOption({
-                            slug: qm().slug,
-                            label: qm().label,
-                            testID: qm().testID,
-                          })
-                        }
-                        class="h-7 px-2 rounded-[12px] bg-transparent hover:bg-tint-field active:scale-[0.98] items-center justify-center shrink-0"
-                      >
-                        <Text class="text-xs text-ink-secondary">{qm().label}</Text>
-                      </Button>
-                    )}
-                  </Each>
-                </View>
-              </If>
-
-              {/* Voice Dictation Toggle (Chat) */}
-              <If when={Boolean(props.onToggleVoice)}>
-                <Button
-                  testID={`${props.testIDPrefix}-voice-toggle`}
-                  accessibilityLabel={
-                    props.voiceDictationActive
-                      ? t("agent.voiceStopA11y")
-                      : t("agent.voiceStartA11y")
-                  }
-                  selected={Boolean(props.voiceDictationActive)}
-                  tooltip={
-                    <ToneTooltip
-                      label={
-                        props.voiceDictationActive
-                          ? t("agent.voiceStopTooltip")
-                          : t("agent.voiceStartTooltip")
-                      }
-                      placement="top"
-                    />
-                  }
-                  style={resolveMotionStyle(MOTION.press)}
-                  onPress={() => props.onToggleVoice?.()}
-                  class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.96] shrink-0 focus-visible:outline-2 focus-visible:outline-ring ${
-                    props.voiceDictationActive
-                      ? "bg-destructive"
-                      : "bg-transparent hover:bg-tint-field"
-                  }`}
-                >
-                  <ToneIcon
-                    name="mic"
-                    size={14}
-                    class={
-                      props.voiceDictationActive
-                        ? "tint-destructive-foreground"
-                        : "tint-ink-secondary"
-                    }
-                  />
-                </Button>
+                  supportedEffortLevels={props.supportedEffortLevels}
+                  effortLabel={t(EFFORT_KEYS[props.reasoningEffort])}
+                  onCycleEffort={props.onCycleEffort}
+                  permissionMode={props.permissionMode}
+                  onPermissionModeChange={props.onPermissionModeChange}
+                  onToggleVoice={props.onToggleVoice}
+                  onOpenRuntimeInspector={props.onOpenRuntimeInspector}
+                />
               </If>
             </View>
 
-            {/* Right Controls: Context Ring Popover + Steer/Queue + Fixed 28x28 Send ↔ Stop Morph */}
-            <View class="flex-row flex-wrap items-center justify-end gap-1.5 shrink-0">
-              {/* Circular Context Usage Ring Popover (ZC-16) */}
+            <View class="flex-row items-center gap-1.5 shrink-0">
               <ContextUsagePopover
                 usedTokens={props.contextUsedTokens ?? 0}
                 contextWindow={props.contextWindow ?? 0}
-                inputTokens={props.contextInputTokens}
-                outputTokens={props.contextOutputTokens}
-                cacheReadTokens={props.contextCacheReadTokens}
-                cacheHitRatePct={props.contextCacheHitRatePct}
-                compacting={props.compacting}
-                compact={narrowTier() >= 2}
-                onCompact={props.onCompact}
-                onCloseRestoreFocus={() => restoreComposerFocusAndSelection()}
+                breakdown={props.contextBreakdown}
+                cacheHitRatio={props.cacheHitRatio}
+                compacting={props.contextCompacting}
+                onCompactContext={props.onCompactContext}
+                onOpenRuntimeInspector={props.onOpenRuntimeInspector}
+                open={contextPopoverOpen()}
+                onOpenChange={(open) => {
+                  contextPopoverOpen.set(open);
+                  if (!open) restoreFocusAndSelection();
+                }}
+                compact={isTight440()}
                 testIDPrefix={props.testIDPrefix}
               />
-
-              {/* Single-box Steer button while streaming (⌘+Enter) */}
-              <If when={props.streaming && Boolean(props.onSteer) && hasText()}>
-                <Button
-                  testID={`${props.testIDPrefix}-steer-btn`}
-                  accessibilityLabel={isZh() ? "插话调整" : "Steer"}
-                  tooltip={
-                    <ToneTooltip
-                      label={isZh() ? "立即插话调整" : "Steer active run"}
-                      shortcut="⌘⏎"
-                      placement="top"
-                    />
-                  }
-                  style={resolveMotionStyle(MOTION.press)}
-                  onPress={() => void handleSteerSubmit()}
-                  class="h-7 px-2.5 rounded-full bg-tint-strong hover:bg-tint-strong active:scale-[0.97] items-center justify-center shrink-0"
-                >
-                  <Text class="text-xs font-medium text-foreground">
-                    {isZh() ? "插话" : "Steer"}
-                  </Text>
-                </Button>
-              </If>
-
-              {/* Queue follow-up button while streaming (Enter) */}
-              <If when={props.streaming && Boolean(props.onEnqueue) && hasText()}>
-                <Button
-                  testID={`${props.testIDPrefix}-enqueue-btn`}
-                  style={resolveMotionStyle(MOTION.press)}
-                  onPress={() => void handleSubmitOrEnqueue()}
-                  class="h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong active:scale-[0.97] items-center justify-center shrink-0"
-                >
-                  <Text class="text-xs font-medium text-foreground">
-                    {t("agent.queue.enqueue")}
-                  </Text>
-                </Button>
-              </If>
-
-              {/* Fixed 28×28 Circular Send ↔ Stop Morph Slot (120ms, zero layout shift) */}
-              <View class="w-7 h-7 shrink-0 items-center justify-center">
-                <If
-                  when={props.streaming}
-                  else={
-                    <Button
-                      testID={`${props.testIDPrefix}-send-btn`}
-                      accessibilityLabel={t("agent.send")}
-                      disabled={!canSendNow()}
-                      tooltip={
-                        <ToneTooltip
-                          label={
-                            sendReadiness().reason === "uploading"
-                              ? isZh()
-                                ? "附件上传中…"
-                                : "Uploading attachments…"
-                              : sendReadiness().reason === "failed"
-                                ? isZh()
-                                  ? "存在失败附件"
-                                  : "Failed attachment blocks send"
-                                : t("agent.send")
-                          }
-                          shortcut="⏎"
-                          placement="top"
-                        />
-                      }
-                      style={morphBtnStyle()}
-                      onPress={() => void handleSubmitOrEnqueue()}
-                      class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring ${
-                        canSendNow() ? "bg-primary" : "bg-tint-field"
-                      }`}
-                    >
-                      <ToneIcon
-                        name="arrow-up"
-                        size={14}
-                        class={
-                          canSendNow()
-                            ? "tint-primary-foreground"
-                            : "tint-ink-tertiary"
-                        }
-                      />
-                    </Button>
-                  }
-                >
-                  <Button
-                    testID={props.stopBtnTestID ?? `${props.testIDPrefix}-cancel-btn`}
-                    accessibilityLabel={t("agent.stop")}
-                    tooltip={<ToneTooltip label={t("agent.stop")} shortcut="Esc" placement="top" />}
-                    style={morphBtnStyle()}
-                    onPress={() => props.onStop?.()}
-                    class="w-7 h-7 rounded-full bg-primary items-center justify-center active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    <View class="w-2.5 h-2.5 rounded-[2px] bg-primary-foreground" />
-                  </Button>
-                </If>
-              </View>
+              <ComposerSubmitCluster
+                testIDPrefix={props.testIDPrefix}
+                stopBtnTestID={props.stopBtnTestID}
+                streaming={props.streaming}
+                canSubmit={canSubmit()}
+                streamSubmitMode={streamSubmitMode()}
+                hasSteer={Boolean(props.onSteer)}
+                hasEnqueue={Boolean(props.onEnqueue)}
+                onSteerPress={() => {
+                  streamSubmitMode.set("steer");
+                  void handleSubmit({ forceMode: "steer", fromButton: true });
+                }}
+                onEnqueuePress={() => {
+                  streamSubmitMode.set("queue");
+                  void handleSubmit({ forceMode: "queue", fromButton: true });
+                }}
+                onSendPress={() => void handleSubmit({ fromButton: true })}
+                onStopPress={props.onStop}
+              />
             </View>
           </View>
         </View>
       </View>
 
-      {/* Direction-Aware Native Popover for `/` Slash Commands + Space Skills (rendered after anchor) */}
-      <SlashCommandPopover
-        open={showSlashPicker()}
-        anchor={composerBoxRef()}
-        commands={filteredSlashCommands()}
-        activeIndex={slashActiveIdx()}
-        query={activeSlashQuery() ?? ""}
+      <QueuePausedConfirmDialog
+        open={Boolean(pausedQueuePendingSend())}
+        queueCount={props.queuedMessages?.length ?? 0}
         testIDPrefix={props.testIDPrefix}
-        onDismiss={() => {
-          slashDismissed.set(true);
-          slashActiveIdx.set(0);
-          restoreComposerFocusAndSelection();
+        onClose={() => pausedQueuePendingSend.set(null)}
+        onClearAndSend={() => {
+          const pending = pausedQueuePendingSend();
+          pausedQueuePendingSend.set(null);
+          if (props.onQueueClearAll) props.onQueueClearAll();
+          else {
+            const rm = props.onQueueRemove ?? props.onRemoveQueued;
+            for (const q of [...(props.queuedMessages ?? [])]) rm?.(q.id);
+          }
+          if (pending) void executeSendPayload(pending.text, pending.meta, true);
         }}
-        onSelect={(cmd) => void handleSelectSlashCommand(cmd, "")}
+        onKeepAndSend={() => {
+          const pending = pausedQueuePendingSend();
+          pausedQueuePendingSend.set(null);
+          if (pending) void executeSendPayload(pending.text, pending.meta, true);
+        }}
       />
     </View>
   );
