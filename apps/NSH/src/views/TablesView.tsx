@@ -7,11 +7,9 @@
  */
 import {
   cleanup,
-  Clipboard,
   computed,
   effect,
   type JSX,
-  type KeyEvent,
   signal,
   Storage,
   View,
@@ -38,7 +36,6 @@ import {
   dataRefreshTick,
   newItemRequest,
   pushToast,
-  toastUndo,
 } from "../lib/store";
 import type {
   TableCellValue,
@@ -56,7 +53,6 @@ import {
 } from "./workspace/chrome/WorkspacePageChrome";
 import {
   applyAdvancedTableQuery,
-  getRecordTitle,
   getTableStarterPresets,
   slugifyFieldKey,
   type TableFilterGroup,
@@ -76,7 +72,6 @@ import {
   extractExtendedFieldMetaFromOptions,
   extractSelectOptions,
   formatStrongCellValue,
-  isReadOnlyFieldKind,
   normalizeSavedView,
   resolveExtendedFieldKind,
   type RollupAggregateOp,
@@ -93,22 +88,14 @@ import {
   type TableDerivedBatchResult,
 } from "./tables/tableFormulaEngine";
 import { TableGalleryView } from "./tables/TableGalleryView";
-import {
-  computeTsvPastePatches,
-  type GridCellRange,
-  parseTsvClipboard,
-  serializeCellsToTsv,
-} from "./tables/TableGridCellEditor";
+import type { GridCellRange } from "./tables/TableGridCellEditor";
 import {
   applyFrozenColumnOrder,
   buildInlineNewRowCells,
-  clampCellCoord,
   frozenColumnsStorageKey,
   getVisibleFields,
   type GridCellCoord,
   hiddenColumnsStorageKey,
-  isPrintableDirectTypeKey,
-  moveGridCellFocus,
   normalizeRowPageMode,
   parseInlineCellInput,
   propertyOrderStorageKey,
@@ -117,15 +104,16 @@ import {
   type RowPageOpenMode,
   rowPageModeStorageKey,
   sanitizeHiddenColumnKeys,
-  shouldIgnoreKeyForIme,
   toggleColumnVisibility,
   toggleFrozenColumn,
 } from "./tables/tableGridHelpers";
+import { createTableGridInteraction } from "./tables/tableGridInteraction";
 import { TableGridView } from "./tables/TableGridView";
 import { TableHeaderBar } from "./tables/TableHeaderBar";
 import { TableKanbanView } from "./tables/TableKanbanView";
 import { TableModals } from "./tables/TableModals";
 import { createRelationLinkOpener } from "./tables/tableRelationLink";
+import { createTableRowDrawerActions } from "./tables/tableRowDrawerActions";
 import { createTableSavedViewActions } from "./tables/tableSavedViewActions";
 import { TablesSidebar } from "./tables/TablesSidebar";
 
@@ -308,29 +296,13 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
   const rowEditorSession = createRowBodySession("");
   let dataTableRef: DataTableRef | null = null;
-  let liveSyncTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingLiveSync: {
-    tableId: string;
-    recordId: string;
-    cells: TableRecord["cells"];
-    expectedVersion?: number;
-  } | null = null;
-  let drawerInitialCells: TableRecord["cells"] = {};
-  let drawerInitialBody = "";
   let tableLoadSeq = 0;
   let spaceLoadSeq = 0;
   const recordPatchSeq = new Map<string, number>();
-  const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const resizeDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const relatedLoadingIds = new Set<string>();
 
   cleanup(() => {
-    if (liveSyncTimer) {
-      clearTimeout(liveSyncTimer);
-      liveSyncTimer = null;
-    }
-    for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
-    pendingDeleteTimers.clear();
     for (const timer of resizeDebounceTimers.values()) clearTimeout(timer);
     resizeDebounceTimers.clear();
     rowEditorSession.dispose();
@@ -1207,513 +1179,66 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
 
   /* ── Row-as-Page Drawer Lifecycle (Zero Data Loss on Close/Escape) ─── */
 
-  const openRowDrawer = (record: TableRecord) => {
-    editingCell.set(null);
-    editSeedText.set(null);
-    pendingLiveSync = null;
-    if (liveSyncTimer) {
-      clearTimeout(liveSyncTimer);
-      liveSyncTimer = null;
-    }
-    drawerRecord.set(record);
-    drawerDraftCells.set({ ...record.cells });
-    drawerInitialCells = { ...record.cells };
-    drawerInitialBody = record.body_markdown ?? "";
-    rowEditorSession.setContent(drawerInitialBody, "markdown");
-  };
-
-  const flushPendingDrawerChanges = () => {
-    const tbl = activeTable();
-    const rec = drawerRecord();
-    if (liveSyncTimer) {
-      clearTimeout(liveSyncTimer);
-      liveSyncTimer = null;
-    }
-    const pending = pendingLiveSync;
-    pendingLiveSync = null;
-
-    if (!tbl || !rec) return;
-    const currentBody = rowEditorSession.getMarkdown();
-    const bodyDirty = currentBody !== drawerInitialBody;
-    const dirtyCells = pending
-      ? pending.cells
-      : sanitizePartialRecordPatch(drawerDraftCells(), tbl.fields, fieldMetaByKey(), drawerInitialCells);
-    if (Object.keys(dirtyCells).length === 0 && !bodyDirty) return;
-
-    const targetTableId = pending?.tableId ?? tbl.id;
-    const targetRecId = pending?.recordId ?? rec.id;
-    const expectedVersion = pending?.expectedVersion ?? rec.version;
-
-    // Optimistically reflect body_markdown locally too
-    if (bodyDirty && activeTableId() === targetTableId) {
-      const optimisticCells = { ...drawerDraftCells() };
-      records.update((list) =>
-        list.map((r) => (r.id === targetRecId ? { ...r, cells: optimisticCells, body_markdown: currentBody } : r)),
-      );
-    }
-
-    drawerLiveSyncing.set(true);
-    void patchRecordSafely(
-      targetTableId,
-      targetRecId,
-      {
-        cells: dirtyCells,
-        ...(bodyDirty ? { body_markdown: currentBody } : {}),
-        ...(typeof expectedVersion === "number" ? { expected_version: expectedVersion } : {}),
-      },
-      rec,
-    ).finally(() => {
-      drawerLiveSyncing.set(false);
-    });
-  };
-
-  const closeRowDrawer = () => {
-    flushPendingDrawerChanges();
-    drawerRecord.set(null);
-  };
-
-  const handleDrawerLiveCellChange = (fieldKey: string, val: TableCellValue) => {
-    const tbl = activeTable();
-    const rec = drawerRecord();
-    if (!tbl || !rec) return;
-
-    const prevSnapshot = { ...rec, cells: { ...rec.cells } };
-    const nextCells: TableRecord["cells"] = {
-      ...drawerDraftCells(),
-      [fieldKey]: val as TableRecord["cells"][string],
-    };
-    drawerDraftCells.set(nextCells);
-    records.update((list) =>
-      list.map((r) => (r.id === rec.id ? { ...r, cells: nextCells } : r)),
-    );
-    drawerRecord.set({ ...rec, cells: nextCells });
-
-    if (liveSyncTimer) clearTimeout(liveSyncTimer);
-    drawerLiveSyncing.set(true);
-    const prevPendingForRec =
-      pendingLiveSync && pendingLiveSync.tableId === tbl.id && pendingLiveSync.recordId === rec.id
-        ? pendingLiveSync.cells
-        : {};
-    pendingLiveSync = {
-      tableId: tbl.id,
-      recordId: rec.id,
-      cells: {
-        ...prevPendingForRec,
-        [fieldKey]: val as TableRecord["cells"][string],
-      },
-      expectedVersion: rec.version,
-    };
-
-    liveSyncTimer = setTimeout(() => {
-      liveSyncTimer = null;
-      const job = pendingLiveSync;
-      pendingLiveSync = null;
-      if (!job) {
-        drawerLiveSyncing.set(false);
-        return;
-      }
-      void patchRecordSafely(
-        job.tableId,
-        job.recordId,
-        {
-          cells: job.cells,
-          ...(typeof job.expectedVersion === "number"
-            ? { expected_version: job.expectedVersion }
-            : {}),
-        },
-        prevSnapshot,
-      )
-        .then((updated) => {
-          if (updated && drawerRecord()?.id === updated.id) {
-            drawerInitialCells = { ...updated.cells };
-          }
-        })
-        .finally(() => {
-          drawerLiveSyncing.set(false);
-        });
-    }, 320);
-  };
-
-  const handleSaveRowDrawer = async () => {
-    const tbl = activeTable();
-    const rec = drawerRecord();
-    if (!tbl || !rec || drawerComposing()) return;
-    if (liveSyncTimer) {
-      clearTimeout(liveSyncTimer);
-      liveSyncTimer = null;
-    }
-    const pending = pendingLiveSync;
-    pendingLiveSync = null;
-    drawerSaving.set(true);
-    const dirtyCells = sanitizePartialRecordPatch(
-      { ...(pending?.cells ?? {}), ...drawerDraftCells() },
-      tbl.fields,
-      fieldMetaByKey(),
-      drawerInitialCells,
-    );
-    const nextBody = rowEditorSession.getMarkdown();
-
-    try {
-      const updated = await patchRecordSafely(
-        tbl.id,
-        rec.id,
-        {
-          cells: dirtyCells,
-          body_markdown: nextBody,
-          ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
-        },
-        rec,
-      );
-      if (updated) {
-        drawerInitialCells = { ...updated.cells };
-        drawerInitialBody = updated.body_markdown ?? nextBody;
-        drawerRecord.set(null);
-      }
-    } finally {
-      drawerSaving.set(false);
-    }
-  };
-
-  const handleDeleteDrawerRecord = () => {
-    const tbl = activeTable();
-    const rec = drawerRecord();
-    if (!tbl || !rec) return;
-    if (liveSyncTimer) {
-      clearTimeout(liveSyncTimer);
-      liveSyncTimer = null;
-    }
-    pendingLiveSync = null;
-
-    const deletedTableId = tbl.id;
-    const deletedTableName = tbl.name;
-    const snapshot = { ...rec };
-    const prevIdx = records().findIndex((r) => r.id === rec.id);
-    animateLayout(160);
-    records.update((list) => list.filter((r) => r.id !== rec.id));
-    recordsTotal.update((n) => Math.max(0, n - 1));
-    drawerRecord.set(null);
-    tableSelection.set(null);
-    selectedRowIndex.set(null);
-
-    const timer = setTimeout(() => {
-      pendingDeleteTimers.delete(snapshot.id);
-      void apiClient.deleteTableRecord(deletedTableId, snapshot.id).catch((err) => {
-        pushToast({
-          title: err instanceof Error ? err.message : zh() ? "删除失败" : "Delete failed",
-          severity: "danger",
-        });
-        if (activeTableId() === deletedTableId) {
-          records.update((list) => {
-            if (list.some((r) => r.id === snapshot.id)) return list;
-            const next = [...list];
-            const idx = prevIdx >= 0 && prevIdx <= next.length ? prevIdx : 0;
-            next.splice(idx, 0, snapshot);
-            return next;
-          });
-          recordsTotal.update((n) => n + 1);
-        }
-      });
-    }, 6200);
-    pendingDeleteTimers.set(snapshot.id, timer);
-
-    toastUndo(t("tables.deletedToast", { title: getRecordTitle(snapshot, tbl.fields) }), () => {
-      const pending = pendingDeleteTimers.get(snapshot.id);
-      if (pending) {
-        clearTimeout(pending);
-        pendingDeleteTimers.delete(snapshot.id);
-      }
-      // Strictly bound to deletedTableId so undo NEVER inserts into another table
-      if (activeTableId() === deletedTableId) {
-        animateLayout(160);
-        records.update((list) => {
-          if (list.some((r) => r.id === snapshot.id)) return list;
-          const next = [...list];
-          const idx = prevIdx >= 0 && prevIdx <= next.length ? prevIdx : 0;
-          next.splice(idx, 0, snapshot);
-          return next;
-        });
-        recordsTotal.update((n) => n + 1);
-      } else {
-        pushToast({
-          title: zh()
-            ? `已恢复「${deletedTableName}」中的记录`
-            : `Restored record in "${deletedTableName}"`,
-          severity: "neutral",
-        });
-      }
-    });
-  };
+  const rowDrawerActions = createTableRowDrawerActions({
+    activeTable,
+    activeTableId,
+    fieldMetaByKey,
+    records,
+    recordsTotal,
+    editingCell,
+    editSeedText,
+    tableSelection,
+    selectedRowIndex,
+    drawerRecord,
+    drawerDraftCells,
+    drawerSaving,
+    drawerLiveSyncing,
+    drawerComposing,
+    rowEditorSession,
+    patchRecordSafely,
+  });
+  cleanup(() => rowDrawerActions.dispose());
+  const {
+    openRowDrawer,
+    closeRowDrawer,
+    handleDrawerLiveCellChange,
+    handleSaveRowDrawer,
+    handleDeleteDrawerRecord,
+  } = rowDrawerActions;
 
   /* ── Grid Cell Focus, Keyboard Traversal & TSV Copy/Paste ──────────── */
 
-  const syncInlineEditor = (rec: TableRecord, field: TableField | null) => {
-    if (!field) return;
-    inlineFieldKey.set(field.key);
-    const raw = rec.cells[field.key];
-    inlineEditValue.set(rawCellToEditableText(raw));
-    inlineBoolValue.set(Boolean(raw));
-  };
-
-  const selectGridRowForEdit = (rowIndex: number, preferredFieldKey?: string, openBar = false) => {
-    const target = visibleRecords()[rowIndex];
-    const tbl = activeTable();
-    if (!target || !tbl) return;
-    selectedRowIndex.set(rowIndex);
-    if (openBar) {
-      if (!inlineBarOpen()) animateLayout(150);
-      inlineBarOpen.set(true);
-    }
-    const field =
-      (preferredFieldKey ? tbl.fields.find((f) => f.key === preferredFieldKey) : null) ??
-      activeInlineField() ??
-      tbl.fields[0] ??
-      null;
-    syncInlineEditor(target, field);
-  };
-
-  const focusGridCell = (row: number, col: number, extendRange = false) => {
-    const rows = visibleRecords();
-    const fields = visibleFields();
-    const clamped = clampCellCoord({ row, col }, rows.length, fields.length);
-    if (!clamped) return;
-    if (extendRange) {
-      const anchor = selectionRange()?.start ?? focusedCell() ?? clamped;
-      selectionRange.set({ start: anchor, end: clamped });
-    } else {
-      selectionRange.set({ start: clamped, end: clamped });
-    }
-    focusedCell.set(clamped);
-    tableSelection.set({ row: clamped.row, column: clamped.col });
-    const field = fields[clamped.col];
-    selectGridRowForEdit(clamped.row, field?.key, false);
-  };
-
-  const handleGridSaveCell = async (
-    rec: TableRecord,
-    field: TableField,
-    nextVal: TableCellValue,
-  ) => {
-    const tbl = activeTable();
-    if (!tbl) return;
-    const prevSnapshot = { ...rec, cells: { ...rec.cells } };
-    const nextCells: TableRecord["cells"] = {
-      ...rec.cells,
-      [field.key]: nextVal as TableRecord["cells"][string],
-    };
-    records.update((list) =>
-      list.map((r) => (r.id === rec.id ? { ...r, cells: nextCells } : r)),
-    );
-    if (selectedGridRecord()?.id === rec.id && activeInlineField()?.key === field.key) {
-      inlineEditValue.set(rawCellToEditableText(nextVal));
-      inlineBoolValue.set(Boolean(nextVal));
-    }
-    await patchRecordSafely(
-      tbl.id,
-      rec.id,
-      {
-        cells: { [field.key]: nextVal as TableRecord["cells"][string] },
-        ...(typeof rec.version === "number" ? { expected_version: rec.version } : {}),
-      },
-      prevSnapshot,
-    );
-  };
-
-  const startInlineCellEdit = (row: number, col: number, seedText: string | null = null) => {
-    const rows = visibleRecords();
-    const fields = visibleFields();
-    const clamped = clampCellCoord({ row, col }, rows.length, fields.length);
-    if (!clamped) return;
-    const rec = rows[clamped.row];
-    const field = fields[clamped.col];
-    if (!rec || !field) return;
-    focusGridCell(clamped.row, clamped.col);
-    const kind = resolveExtendedFieldKind(field, fieldMetaByKey()[field.key]);
-    if (isReadOnlyFieldKind(kind)) return;
-    if (kind === "boolean") {
-      void handleGridSaveCell(rec, field, !Boolean(rec.cells[field.key]));
-      return;
-    }
-    editSeedText.set(seedText);
-    editingCell.set(clamped);
-  };
-
-  const handleCommitInlineCell = (
-    rec: TableRecord,
-    field: TableField,
-    nextVal: TableCellValue,
-    navAfter: "commitDown" | "next" | "prev" | "stay" = "stay",
-  ) => {
-    const cur = editingCell() ?? focusedCell();
-    const kind = resolveExtendedFieldKind(field, fieldMetaByKey()[field.key]);
-    // Keep multi-pick popovers open on selection? For select/date/text close cleanly.
-    const keepPopoverOpen =
-      kind === "multi_select" ||
-      kind === "relation" ||
-      (kind === "member" && Boolean(fieldMetaByKey()[field.key]?.allowMultipleMembers));
-    if (!keepPopoverOpen) {
-      editingCell.set(null);
-      editSeedText.set(null);
-    }
-
-    const prevJson = JSON.stringify(rec.cells[field.key] ?? null);
-    const nextJson = JSON.stringify(nextVal ?? null);
-    if (prevJson !== nextJson) {
-      void handleGridSaveCell(rec, field, nextVal);
-    }
-    if (!keepPopoverOpen && navAfter !== "stay" && cur) {
-      const nextCoord = moveGridCellFocus(
-        cur,
-        navAfter,
-        visibleRecords().length,
-        visibleFields().length,
-      );
-      if (nextCoord) {
-        focusGridCell(nextCoord.row, nextCoord.col);
-        dataTableRef?.select({ row: nextCoord.row, column: nextCoord.col });
-      }
-      dataTableRef?.focus();
-    }
-  };
-
-  const handleCancelInlineCell = (row: number, col: number) => {
-    editingCell.set(null);
-    editSeedText.set(null);
-    focusGridCell(row, col);
-    dataTableRef?.focus();
-  };
-
-  const handleCopyTsvSelection = async () => {
-    const cur = focusedCell();
-    if (!cur) return;
-    const range = selectionRange() ?? { start: cur, end: cur };
-    const tsv = serializeCellsToTsv(visibleRecords(), visibleFields(), range);
-    if (!tsv) return;
-    try {
-      await Clipboard.writeText(tsv);
-      pushToast({
-        title: zh() ? "已复制单元格区域" : "Copied cells",
-        severity: "neutral",
-        timeout: 1600,
-      });
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : zh() ? "复制失败" : "Copy failed",
-        severity: "danger",
-      });
-    }
-  };
-
-  const handlePasteTsvSelection = async () => {
-    const tbl = activeTable();
-    const cur = focusedCell();
-    if (!tbl || !cur) return;
-    try {
-      const text = await Clipboard.readText();
-      if (!text) return;
-      const matrix = parseTsvClipboard(text);
-      const patches = computeTsvPastePatches(
-        visibleRecords(),
-        visibleFields(),
-        cur,
-        matrix,
-        fieldMetaByKey(),
-      );
-      if (patches.length === 0) return;
-
-      const prevById = new Map(records().map((r) => [r.id, { ...r, cells: { ...r.cells } }]));
-      const patchMap = new Map(patches.map((p) => [p.recordId, p.cells]));
-      records.update((list) =>
-        list.map((r) => {
-          const nextCells = patchMap.get(r.id);
-          return nextCells ? { ...r, cells: nextCells } : r;
-        }),
-      );
-      await Promise.all(
-        patches.map((patch) =>
-          patchRecordSafely(
-            tbl.id,
-            patch.recordId,
-            {
-              cells: patch.deltaCells,
-              ...(typeof prevById.get(patch.recordId)?.version === "number"
-                ? { expected_version: prevById.get(patch.recordId)!.version }
-                : {}),
-            },
-            prevById.get(patch.recordId),
-          ),
-        ),
-      );
-    } catch (err) {
-      pushToast({
-        title: err instanceof Error ? err.message : t("common.updateFailed"),
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleGridKeyDown = (e: KeyEvent) => {
-    if (shouldIgnoreKeyForIme(e, gridImeComposing())) return;
-    if (editingCell()) return;
-    const rowCount = visibleRecords().length;
-    const colCount = visibleFields().length;
-    if (rowCount === 0 || colCount === 0) return;
-
-    const cur = focusedCell();
-    if ((e.modifiers.platform || e.modifiers.control) && !e.modifiers.alt) {
-      const k = e.key.toLowerCase();
-      if (k === "c") {
-        void handleCopyTsvSelection();
-        return;
-      }
-      if (k === "v") {
-        void handlePasteTsvSelection();
-        return;
-      }
-    }
-
-    if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      const dir =
-        e.key === "ArrowUp"
-          ? "up"
-          : e.key === "ArrowDown"
-            ? "down"
-            : e.key === "ArrowLeft"
-              ? "left"
-              : "right";
-      const next = moveGridCellFocus(cur, dir, rowCount, colCount);
-      if (next) {
-        focusGridCell(next.row, next.col, Boolean(e.modifiers.shift));
-        dataTableRef?.select({ row: next.row, column: next.col });
-      }
-      return;
-    }
-
-    if (e.key === "Tab") {
-      const next = moveGridCellFocus(cur, e.modifiers.shift ? "prev" : "next", rowCount, colCount);
-      if (next) {
-        focusGridCell(next.row, next.col, false);
-        dataTableRef?.select({ row: next.row, column: next.col });
-      }
-      return;
-    }
-
-    if (e.key === "Escape") {
-      focusedCell.set(null);
-      selectionRange.set(null);
-      tableSelection.set(null);
-      return;
-    }
-
-    if (e.key === "Enter" || e.key === "F2") {
-      const target = cur ?? { row: 0, col: 0 };
-      startInlineCellEdit(target.row, target.col, null);
-      return;
-    }
-
-    if (cur && isPrintableDirectTypeKey(e)) {
-      startInlineCellEdit(cur.row, cur.col, e.key);
-    }
-  };
+  const {
+    syncInlineEditor,
+    selectGridRowForEdit,
+    focusGridCell,
+    handleGridSaveCell,
+    startInlineCellEdit,
+    handleCommitInlineCell,
+    handleCancelInlineCell,
+    handleGridKeyDown,
+  } = createTableGridInteraction({
+    activeTable,
+    visibleRecords,
+    visibleFields,
+    selectedGridRecord,
+    activeInlineField,
+    fieldMetaByKey,
+    records,
+    selectedRowIndex,
+    inlineBarOpen,
+    inlineFieldKey,
+    inlineEditValue,
+    inlineBoolValue,
+    focusedCell,
+    selectionRange,
+    editingCell,
+    editSeedText,
+    tableSelection,
+    gridImeComposing,
+    getDataTableRef: () => dataTableRef,
+    patchRecordSafely,
+  });
 
   /* ── Debounced Column Resize Persistence ───────────────────────────── */
 
