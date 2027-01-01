@@ -19,6 +19,8 @@ pub mod search;
 mod spa;
 pub mod state;
 pub mod tools;
+pub mod workflow_executor;
+pub mod workflow_scheduler;
 mod zeroclaw_bot_adapters;
 mod zeroclaw_bot_sink;
 pub mod zeroclaw_bridge;
@@ -52,6 +54,11 @@ pub use bot_trigger_scheduler::{
 pub use error::{ApiError, ApiResult};
 pub use openapi::{ApiDoc, openapi_spec};
 pub use state::{AppState, CoreChatBridge, GatewayBotReplyExecutor, RuntimeServices, ServerState};
+pub use workflow_executor::ServerWorkflowStepExecutor;
+pub use workflow_scheduler::{
+    WorkflowSchedulerConfig, fire_workflow_event_triggers_async, run_single_workflow_schedule_tick,
+    spawn_workflow_scheduler,
+};
 
 /// Builds the complete Axum 0.8 application router wired to `AppState`.
 pub fn build_router(state: AppState) -> Router {
@@ -523,6 +530,14 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::workflows::resume_run),
         )
         .route(
+            "/api/v1/workflows/runs/{run_id}/cancel",
+            post(routes::workflows::cancel_run),
+        )
+        .route(
+            "/api/v1/workflows/runs/{run_id}/retry",
+            post(routes::workflows::retry_run),
+        )
+        .route(
             "/api/v1/workflows/{id}",
             get(routes::workflows::get_workflow)
                 .patch(routes::workflows::update_workflow)
@@ -650,6 +665,20 @@ pub async fn serve_with_listener(state: AppState, listener: TcpListener) -> Resu
             shutdown.clone(),
         )
     });
+
+    if let Some(services) = state.services.as_ref() {
+        let sched_services = std::sync::Arc::clone(services);
+        let sched_shutdown = shutdown.child_token();
+        let sched_config = workflow_scheduler::WorkflowSchedulerConfig::from_env();
+        state.tracker.spawn(async move {
+            workflow_scheduler::run_workflow_scheduler_loop(
+                sched_services,
+                sched_config,
+                sched_shutdown,
+            )
+            .await;
+        });
+    }
 
     let shutdown_for_srv = shutdown.clone();
     let state_for_shutdown = state.clone();

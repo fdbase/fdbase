@@ -139,6 +139,7 @@ const VALID_ROUTES = new Set<WorkbenchRoute>([
   "bots",
   "calendar",
   "meetings",
+  "workflows",
   "approvals",
   "plugins",
   "settings",
@@ -733,6 +734,7 @@ const CORE_PLUGIN_MODULES = new Set([
   "tables",
   "bots",
   "meetings",
+  "workflows",
   "calendar",
 ]);
 
@@ -746,6 +748,15 @@ function canonicalPluginId(pluginId: string): string {
   if (!trimmed) return "";
   if (trimmed.includes(".")) return trimmed;
   return CORE_PLUGIN_MODULES.has(trimmed) ? `core.${trimmed}` : trimmed;
+}
+
+/** Returns whether `pluginId` (e.g. `"core.workflows"` or `"workflows"`) is enabled in the active space. */
+export function isSpacePluginEnabled(pluginId: string): boolean {
+  const space = activeSpace();
+  const enabled = space?.enabled_plugins;
+  if (!Array.isArray(enabled)) return true;
+  const targetModule = normalizePluginModuleId(pluginId);
+  return enabled.some((id) => normalizePluginModuleId(id) === targetModule);
 }
 
 export function syncSpacePluginEnabled(spaceId: string, pluginId: string, enabled: boolean): void {
@@ -1918,6 +1929,20 @@ function applyResourceDeepLink(
   }
   if (res?.provider === "memory" || res?.kind === "memory" || cleanRoute.includes("/memory")) {
     navigate("memory", anchor ? { anchor } : {});
+    return;
+  }
+  const workflowsMatch = /\/workflows(?:\/runs)?\/([^/?#]+)/.exec(cleanRoute);
+  if (
+    res?.provider === "workflows" ||
+    res?.kind === "workflow" ||
+    res?.kind === "workflow_run" ||
+    cleanRoute.includes("/workflows")
+  ) {
+    const runId = res?.id ?? (workflowsMatch ? decodeURIComponent(workflowsMatch[1]) : undefined);
+    navigate("workflows", {
+      ...(runId ? { runId } : {}),
+      ...(anchor ? { anchor } : {}),
+    });
     return;
   }
 

@@ -36,6 +36,7 @@ use crate::search::build_default_search_hub;
 use crate::tools::{
     build_default_tool_registry, register_canvas_tools, register_node_dispatch_tools,
 };
+use crate::workflow_executor::ServerWorkflowStepExecutor;
 
 /// Active runtime services attached when running with PostgreSQL 17 and storage configured.
 pub struct RuntimeServices {
@@ -157,6 +158,17 @@ impl AppState {
         let bots = Arc::new(bots.with_executor_override(
             Arc::clone(&bot_executor) as Arc<dyn fdbase_mod_bots::BotReplyExecutor>
         ));
+        let workflow_executor = Arc::new(ServerWorkflowStepExecutor::new(
+            Arc::clone(&core),
+            Arc::clone(&chat),
+            Arc::clone(&kb),
+        ));
+        let workflows = Arc::new(
+            workflows
+                .with_executor_override(Arc::clone(&workflow_executor)
+                    as Arc<dyn fdbase_mod_workflows::WorkflowStepExecutor>)
+                .with_cancel_token(shutdown.clone()),
+        );
         let tools = match build_default_tool_registry(
             Arc::clone(&core),
             Arc::clone(&kb),
@@ -174,6 +186,7 @@ impl AppState {
             }
         };
         bot_executor.attach_tool_registry(Arc::clone(&tools));
+        workflow_executor.attach_tool_registry(Arc::clone(&tools));
         let search = match build_default_search_hub(
             Arc::clone(&core),
             Arc::clone(&chat),

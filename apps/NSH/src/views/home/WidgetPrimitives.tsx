@@ -147,8 +147,13 @@ export function dispatchWidgetAction(
     case "bots":
       navigate("bots", id ? { botId: id } : {});
       break;
-    case "plugins":
     case "workflows":
+    case "workflow": {
+      const runId = parts[1] === "runs" ? parts[2] : parts[1];
+      navigate("workflows", runId ? { runId } : {});
+      break;
+    }
+    case "plugins":
       navigate("plugins");
       break;
     case "settings":

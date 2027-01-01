@@ -944,7 +944,7 @@ export function normalizeServerResolvedWidget(
   };
 }
 
-export type PluginFallbackSection = "calendar" | "meetings" | "workflows" | "projects";
+export type PluginFallbackSection = "calendar" | "meetings" | "projects";
 
 export interface ResolvedDeepLink {
   route: WorkbenchRoute;
@@ -1096,12 +1096,11 @@ export function resolveWidgetDeepLink(
       return { route: "pages", params, pluginSection: "meetings", targetId: meetingId };
     }
 
-    case "workflows": {
+    case "workflows":
+    case "workflow": {
       const runId = extractId(["runs"]) ?? query.runId;
-      const params: RouteParams = {
-        anchor: runId ? `workflows/${runId}` : "workflows",
-      };
-      return { route: "plugins", params, pluginSection: "workflows", targetId: runId };
+      const params: RouteParams = { ...(runId ? { runId } : {}), ...(query.workflowId ? { workflowId: query.workflowId } : {}), ...(hashAnchor ? { anchor: hashAnchor } : {}) };
+      return { route: "workflows", params, targetId: runId ?? query.workflowId };
     }
 
     case "projects": {

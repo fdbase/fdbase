@@ -27,6 +27,7 @@ use crate::auth::AuthPrincipal;
 use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
 use crate::state::{AppState, RuntimeServices};
+use crate::workflow_scheduler::fire_table_row_workflow_event;
 
 /// Query parameters for `GET /api/v1/tables`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -58,6 +59,31 @@ pub struct QueryRecordsParams {
     pub limit: Option<i64>,
     /// Pagination offset (default 0).
     pub offset: Option<i64>,
+}
+
+async fn audit_table_op(
+    services: &RuntimeServices,
+    principal: &Principal,
+    space_id: SpaceId,
+    action: &str,
+    resource_type: &str,
+    target_id: &str,
+    meta: serde_json::Value,
+) {
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(space_id),
+            Some(principal.user_id),
+            action,
+            resource_type,
+            Some(target_id),
+            meta,
+            None,
+        )
+        .await;
 }
 
 pub(super) async fn authorize_table_access(
@@ -170,24 +196,16 @@ pub async fn create_table(
     let detail = services.tables.create_table(&principal, req).await?;
 
     let target_id = detail.table.id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(detail.table.space_id),
-            Some(principal.user_id),
-            "tables.table.create",
-            "data_table",
-            Some(&target_id),
-            json!({
-                "name": detail.table.name,
-                "slug": detail.table.slug,
-                "field_count": detail.fields.len(),
-            }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        detail.table.space_id,
+        "tables.table.create",
+        "data_table",
+        &target_id,
+        json!({ "name": detail.table.name, "slug": detail.table.slug, "field_count": detail.fields.len() }),
+    )
+    .await;
 
     Ok((StatusCode::CREATED, Json(detail)))
 }
@@ -280,20 +298,16 @@ pub async fn update_table(
     let updated = services.tables.update_table(&principal, id, req).await?;
 
     let target_id = updated.id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(updated.space_id),
-            Some(principal.user_id),
-            "tables.table.update",
-            "data_table",
-            Some(&target_id),
-            json!({ "name": updated.name }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        updated.space_id,
+        "tables.table.update",
+        "data_table",
+        &target_id,
+        json!({ "name": updated.name }),
+    )
+    .await;
 
     Ok(Json(updated))
 }
@@ -347,20 +361,16 @@ pub async fn delete_table(
     });
 
     let target_id = id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.table.delete",
-            "data_table",
-            Some(&target_id),
-            json!({ "name": existing.name, "slug": existing.slug }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        existing.space_id,
+        "tables.table.delete",
+        "data_table",
+        &target_id,
+        json!({ "name": existing.name, "slug": existing.slug }),
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -412,25 +422,16 @@ pub async fn create_field(
     let field = services.tables.create_field(&principal, id, req).await?;
 
     let target_id = field.id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.field.create",
-            "table_field",
-            Some(&target_id),
-            json!({
-                "table_id": id,
-                "key": field.key,
-                "name": field.name,
-                "field_type": field.field_type,
-            }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        existing.space_id,
+        "tables.field.create",
+        "table_field",
+        &target_id,
+        json!({ "table_id": id, "key": field.key, "name": field.name, "field_type": field.field_type }),
+    )
+    .await;
 
     Ok((StatusCode::CREATED, Json(field)))
 }
@@ -487,24 +488,16 @@ pub async fn update_field(
         .await?;
 
     let target_id = updated.id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.field.update",
-            "table_field",
-            Some(&target_id),
-            json!({
-                "table_id": id,
-                "key": updated.key,
-                "name": updated.name,
-            }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        existing.space_id,
+        "tables.field.update",
+        "table_field",
+        &target_id,
+        json!({ "table_id": id, "key": updated.key, "name": updated.name }),
+    )
+    .await;
 
     Ok(Json(updated))
 }
@@ -558,20 +551,16 @@ pub async fn delete_field(
         .await?;
 
     let target_id = field_id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.field.delete",
-            "table_field",
-            Some(&target_id),
-            json!({ "table_id": id }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        existing.space_id,
+        "tables.field.delete",
+        "table_field",
+        &target_id,
+        json!({ "table_id": id }),
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -673,30 +662,32 @@ pub async fn create_record(
     let record = services.tables.create_record(&principal, id, req).await?;
 
     let target_id = record.id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.record.create",
-            "table_record",
-            Some(&target_id),
-            json!({ "table_id": id }),
-            None,
-        )
-        .await;
-
+    audit_table_op(
+        services,
+        &principal,
+        existing.space_id,
+        "tables.record.create",
+        "table_record",
+        &target_id,
+        json!({ "table_id": id }),
+    )
+    .await;
     fire_bot_event_triggers_async(
         Arc::clone(services),
-        principal,
+        principal.clone(),
         existing.space_id,
         "table.row_created",
         format!(
             "Table '{}' ({}) row created: {}",
             existing.name, id, record.id
         ),
+    );
+    fire_table_row_workflow_event(
+        Arc::clone(services),
+        principal,
+        &existing,
+        "tables.row.created",
+        &record,
     );
 
     Ok((StatusCode::CREATED, Json(record)))
@@ -735,20 +726,23 @@ pub async fn update_record(
         .await?;
 
     let target_id = updated.id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.record.update",
-            "table_record",
-            Some(&target_id),
-            json!({ "table_id": id }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        existing.space_id,
+        "tables.record.update",
+        "table_record",
+        &target_id,
+        json!({ "table_id": id }),
+    )
+    .await;
+    fire_table_row_workflow_event(
+        Arc::clone(services),
+        principal,
+        &existing,
+        "tables.row.updated",
+        &updated,
+    );
 
     Ok(Json(updated))
 }
@@ -783,20 +777,16 @@ pub async fn delete_record(
         .await?;
 
     let target_id = record_id.to_string();
-    let _ = services
-        .core
-        .audit
-        .record(
-            principal.org_id,
-            Some(existing.space_id),
-            Some(principal.user_id),
-            "tables.record.delete",
-            "table_record",
-            Some(&target_id),
-            json!({ "table_id": id }),
-            None,
-        )
-        .await;
+    audit_table_op(
+        services,
+        &principal,
+        existing.space_id,
+        "tables.record.delete",
+        "table_record",
+        &target_id,
+        json!({ "table_id": id }),
+    )
+    .await;
 
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1164,10 +1164,15 @@ describe("T7 Deep-Link Resolution & Exact Parameter Forwarding", () => {
     });
 
     expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/workflows/run-2`)).toEqual({
-      route: "plugins",
-      params: { anchor: "workflows/run-2" },
-      pluginSection: "workflows",
+      route: "workflows",
+      params: { runId: "run-2" },
       targetId: "run-2",
+    });
+
+    expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/workflows/runs/run-9?workflowId=wf-3`)).toEqual({
+      route: "workflows",
+      params: { runId: "run-9", workflowId: "wf-3" },
+      targetId: "run-9",
     });
 
     expect(resolveWidgetDeepLink(`/spaces/${SPACE_ID}/projects/p-1`)).toEqual({
@@ -1202,7 +1207,11 @@ describe("T7 Deep-Link Resolution & Exact Parameter Forwarding", () => {
     expect(activeRoute()).toBe("bots");
 
     dispatchWidgetAction(`/spaces/${SPACE_ID}/workflows`);
-    expect(activeRoute()).toBe("plugins");
+    expect(activeRoute()).toBe("workflows");
+
+    dispatchWidgetAction(`/spaces/${SPACE_ID}/workflows/run-77`);
+    expect(activeRoute()).toBe("workflows");
+    expect(activeRouteParams().runId).toBe("run-77");
 
     dispatchWidgetAction(`/spaces/${SPACE_ID}/memory`);
     expect(activeRoute()).toBe("memory");

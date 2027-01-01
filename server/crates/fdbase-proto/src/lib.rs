@@ -311,6 +311,10 @@ define_str_enum! {
         Condition => "condition",
         WriteAction => "write_action",
         Notify => "notify",
+        ToolCall => "tool_call",
+        AiPrompt => "ai_prompt",
+        HttpRequest => "http_request",
+        Delay => "delay",
     }
 }
 
@@ -625,6 +629,22 @@ mod tests {
         assert_eq!(
             "notify".parse::<WorkflowStepKind>()?,
             WorkflowStepKind::Notify
+        );
+        assert_eq!(
+            "tool_call".parse::<WorkflowStepKind>()?,
+            WorkflowStepKind::ToolCall
+        );
+        assert_eq!(
+            "ai_prompt".parse::<WorkflowStepKind>()?,
+            WorkflowStepKind::AiPrompt
+        );
+        assert_eq!(
+            "http_request".parse::<WorkflowStepKind>()?,
+            WorkflowStepKind::HttpRequest
+        );
+        assert_eq!(
+            "delay".parse::<WorkflowStepKind>()?,
+            WorkflowStepKind::Delay
         );
         assert_eq!(WorkflowRunStatus::Pending.as_str(), "pending");
         assert_eq!(

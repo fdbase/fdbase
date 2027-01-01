@@ -24,6 +24,7 @@ import {
   commandPaletteOpen,
   extensionSlotContributions,
   handleExtensionSlotAction,
+  isSpacePluginEnabled,
   navigate,
   quickCaptureOpen,
   requestNewItem,
@@ -204,6 +205,17 @@ function buildNavItems(): CommandItem[] {
       checked: cur === "meetings",
       keywords: ["meetings", "audio", "record", "minutes", "会议", "录音", "纪要"],
     },
+    ...(isSpacePluginEnabled("core.workflows")
+      ? [
+          {
+            id: "nav:workflows",
+            label: t("cmd.nav.workflows"),
+            group: t("cmd.group.nav"),
+            checked: cur === "workflows",
+            keywords: ["workflows", "dag", "automation", "runs", "工作流", "自动化", "编排"],
+          },
+        ]
+      : []),
     {
       id: "nav:approvals",
       label: t("cmd.nav.approvals"),
@@ -517,6 +529,9 @@ function CommandPaletteInner(): JSX.Element {
         break;
       case "nav:meetings":
         navigate("meetings");
+        break;
+      case "nav:workflows":
+        navigate("workflows");
         break;
       case "nav:approvals":
         navigate("settings", { settingsSection: "approvals" });

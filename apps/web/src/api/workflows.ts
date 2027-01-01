@@ -11,7 +11,11 @@ export type WorkflowStepKind =
   | 'compute'
   | 'condition'
   | 'write_action'
-  | 'notify';
+  | 'notify'
+  | 'tool_call'
+  | 'ai_prompt'
+  | 'http_request'
+  | 'delay';
 
 export type WorkflowRunStatus =
   | 'pending'
@@ -36,6 +40,10 @@ export interface WorkflowStepSpec {
   depends_on: string[];
   requires_approval: boolean;
   config_json: unknown;
+  when?: unknown;
+  timeout_secs?: number | null;
+  max_retries?: number | null;
+  continue_on_error?: boolean;
 }
 
 export interface WorkflowDefinitionSummary {
@@ -50,6 +58,8 @@ export interface WorkflowDefinitionSummary {
   enabled: boolean;
   has_webhook_secret: boolean;
   version: number;
+  next_run_at?: string | null;
+  last_run_at?: string | null;
   created_by: UserId | null;
   created_at: string;
   updated_at: string;
@@ -82,6 +92,7 @@ export interface WorkflowStepRunSummary {
   step_key: string;
   step_name: string;
   kind: WorkflowStepKind;
+  step_order?: number;
   status: WorkflowStepStatus;
   attempt_count: number;
   input_json: unknown;
@@ -99,8 +110,11 @@ export interface WorkflowRunSummary {
   space_id: SpaceId;
   trigger_kind: WorkflowTriggerKind;
   status: WorkflowRunStatus;
+  workflow_version?: number;
+  idempotency_key?: string | null;
   input_json: unknown;
   output_json: unknown;
+  checkpoint_json?: unknown;
   current_step_key: string | null;
   waiting_approval_id: ApprovalId | null;
   error_message: string | null;
@@ -116,12 +130,21 @@ export interface WorkflowRunDetail {
 
 export interface TriggerWorkflowRequest {
   input_json?: unknown;
+  idempotency_key?: string | null;
 }
 
 export interface ResumeWorkflowRequest {
   step_run_id?: WorkflowStepRunId | null;
   approved?: boolean | null;
   note?: string | null;
+}
+
+export interface CancelWorkflowRunRequest {
+  reason?: string | null;
+}
+
+export interface RetryWorkflowRunRequest {
+  from_scratch?: boolean;
 }
 
 function buildQuery(
@@ -200,16 +223,22 @@ export function deleteWorkflow(
 export function triggerWorkflow(
   id: WorkflowId,
   inputJson?: unknown,
-  signal?: AbortSignal,
+  options?: { idempotencyKey?: string | null; signal?: AbortSignal },
 ): Promise<WorkflowRunDetail> {
-  const payload: TriggerWorkflowRequest =
-    inputJson !== undefined ? { input_json: inputJson } : {};
+  const payload: TriggerWorkflowRequest = {};
+  if (inputJson !== undefined) {
+    payload.input_json = inputJson;
+  }
+  const trimmedKey = options?.idempotencyKey?.trim();
+  if (trimmedKey) {
+    payload.idempotency_key = trimmedKey;
+  }
   return apiFetch<WorkflowRunDetail>(
     `/api/v1/workflows/${encodeURIComponent(id)}/trigger`,
     {
       method: 'POST',
       body: JSON.stringify(payload),
-      signal,
+      signal: options?.signal,
     },
   );
 }
@@ -252,6 +281,36 @@ export function resumeWorkflowRun(
     {
       method: 'POST',
       body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function cancelWorkflowRun(
+  runId: WorkflowRunId,
+  req?: CancelWorkflowRunRequest,
+  signal?: AbortSignal,
+): Promise<WorkflowRunDetail> {
+  return apiFetch<WorkflowRunDetail>(
+    `/api/v1/workflows/runs/${encodeURIComponent(runId)}/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req ?? {}),
+      signal,
+    },
+  );
+}
+
+export function retryWorkflowRun(
+  runId: WorkflowRunId,
+  req?: RetryWorkflowRunRequest,
+  signal?: AbortSignal,
+): Promise<WorkflowRunDetail> {
+  return apiFetch<WorkflowRunDetail>(
+    `/api/v1/workflows/runs/${encodeURIComponent(runId)}/retry`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req ?? { from_scratch: false }),
       signal,
     },
   );

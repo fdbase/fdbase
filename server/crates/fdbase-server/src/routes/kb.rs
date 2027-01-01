@@ -25,6 +25,7 @@ use crate::auth::AuthPrincipal;
 use crate::bot_trigger_scheduler::fire_bot_event_triggers_async;
 use crate::error::ApiResult;
 use crate::state::{AppState, RuntimeServices};
+use crate::workflow_scheduler::fire_workflow_event_triggers_async;
 
 const DEFAULT_SEARCH_LIMIT: i64 = 20;
 
@@ -429,13 +430,24 @@ pub async fn update_document(
     let updated = services.kb.update_document(&principal, id, req).await?;
     fire_bot_event_triggers_async(
         Arc::clone(services),
-        principal,
+        principal.clone(),
         updated.space_id,
         "page.updated",
         format!(
             "Knowledge Base page updated: {} (v{})",
             updated.title, updated.version
         ),
+    );
+    fire_workflow_event_triggers_async(
+        Arc::clone(services),
+        principal,
+        updated.space_id,
+        "workspace.doc.updated",
+        json!({
+            "document_id": updated.id,
+            "title": updated.title,
+            "version": updated.version,
+        }),
     );
     Ok(Json(updated))
 }

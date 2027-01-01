@@ -64,7 +64,8 @@ use fdbase_proto::dto::tables::{
     UpdateTableViewsResponse,
 };
 use fdbase_proto::dto::workflows::{
-    CreateWorkflowRequest, ResumeWorkflowRequest, TriggerWorkflowRequest, UpdateWorkflowRequest,
+    CancelWorkflowRunRequest, CreateWorkflowRequest, ResumeWorkflowRequest,
+    RetryWorkflowRunRequest, TriggerWorkflowRequest, UpdateWorkflowRequest,
     WorkflowDefinitionSummary, WorkflowRunDetail, WorkflowRunSummary, WorkflowStepRunSummary,
     WorkflowStepSpec,
 };
@@ -357,6 +358,8 @@ impl Modify for BearerSecurityAddon {
         workflows::list_runs,
         workflows::get_run_detail,
         workflows::resume_run,
+        workflows::cancel_run,
+        workflows::retry_run,
         fitout::list_installs,
         fitout::get_install,
         fitout::list_revisions,
@@ -619,6 +622,8 @@ impl Modify for BearerSecurityAddon {
         WorkflowStepRunSummary,
         WorkflowRunDetail,
         ResumeWorkflowRequest,
+        CancelWorkflowRunRequest,
+        RetryWorkflowRunRequest,
     ))
 )]
 pub struct ApiDoc;

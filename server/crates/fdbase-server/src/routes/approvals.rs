@@ -551,7 +551,7 @@ pub async fn decide_approval(
             .get("step_run_id")
             .and_then(serde_json::Value::as_str)
             .and_then(|raw| raw.parse::<WorkflowStepRunId>().ok());
-        let exec = services
+        match services
             .workflows
             .resume_after_approval(
                 &principal,
@@ -560,9 +560,33 @@ pub async fn decide_approval(
                 approval.status == ApprovalStatus::Approved,
                 approval.decision_note.as_deref(),
             )
-            .await?;
-        crate::routes::workflows::handle_workflow_pending_approval(services, &principal, exec)
-            .await?;
+            .await
+        {
+            Ok(exec) => {
+                let detail = crate::routes::workflows::handle_workflow_pending_approval(
+                    services, &principal, exec,
+                )
+                .await?;
+                crate::routes::workflows::publish_workflow_run_event(services, &detail);
+            }
+            Err(AppError::Conflict(reason)) => {
+                tracing::info!(
+                    approval_id = %approval.id,
+                    %run_id,
+                    %reason,
+                    "workflow run was already resumed or terminal; keeping approval decision idempotent"
+                );
+            }
+            Err(AppError::NotFound(reason)) => {
+                tracing::warn!(
+                    approval_id = %approval.id,
+                    %run_id,
+                    %reason,
+                    "workflow run not found while resuming after approval decision"
+                );
+            }
+            Err(err) => return Err(err.into()),
+        }
     } else if existing.action_kind == fdbase_core::approvals::APPROVAL_ACTION_MEMORY_DREAM_BATCH
         && matches!(
             approval.status,

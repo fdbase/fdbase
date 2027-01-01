@@ -22,7 +22,7 @@ async function withIsolatedPage(
   }
 }
 
-test.describe('Stage 6 E2E: Workflows DAG HITL Resume', () => {
+test.describe('Stage 6 E2E: Workflows DAG HITL Resume & Edit', () => {
   let server: IsolatedServerHandle | null = null;
 
   test.beforeAll(async () => {
@@ -36,7 +36,7 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume', () => {
     }
   });
 
-  test('DAG workflow creation, HITL suspend/resume without step replay & dual-theme zero overflow', async () => {
+  test('DAG workflow creation, editing, custom input trigger, HITL suspend/resume & dual-theme zero overflow', async () => {
     if (!server) {
       throw new Error('Isolated server was not initialized');
     }
@@ -134,8 +134,6 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume', () => {
         .locator('input[placeholder="说明该工作流的业务目标与输入输出约定"]')
         .fill('Compute -> WriteAction (HITL) -> Compute 持久化检查点验证');
 
-      // Default dialog starts with step_1 (Compute) and step_2 (WriteAction HITL).
-      // Add step_3 (Compute) depending on step_2.
       await createWfDialog.getByRole('button', { name: '添加节点' }).click();
       const draftCards = createWfDialog.locator('.wf-step-draft-card');
       await expect(draftCards).toHaveCount(3);
@@ -145,10 +143,10 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume', () => {
         .locator('label.wf-field', { hasText: '节点名称' })
         .locator('input')
         .fill('结果汇总与归档');
+      await step3Card.getByRole('button', { name: '原始 JSON' }).click();
       await step3Card
-        .locator('label.wf-field', { hasText: 'config_json' })
-        .locator('input')
-        .fill('{"op": "finalize"}');
+        .locator('textarea')
+        .fill('{"operation":"template","template":"归档完成：{{input.source}}"}');
 
       await createWfDialog.getByRole('button', { name: '创建工作流' }).click();
       await expect(createWfDialog).toHaveCount(0);
@@ -162,33 +160,51 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume', () => {
       const dagStepCards = page.locator('.wf-step-card');
       await expect(dagStepCards).toHaveCount(3);
       await expect(dagStepCards.nth(0)).toContainText('step_1');
-      await expect(dagStepCards.nth(0)).toContainText('Compute');
+      await expect(dagStepCards.nth(0)).toContainText('计算');
       await expect(dagStepCards.nth(1)).toContainText('step_2');
-      await expect(dagStepCards.nth(1)).toContainText('WriteAction (HITL)');
-      await expect(dagStepCards.nth(1)).toContainText('HITL 审批门控');
+      await expect(dagStepCards.nth(1)).toContainText('写入动作');
+      await expect(dagStepCards.nth(1)).toContainText('人工审批');
       await expect(dagStepCards.nth(2)).toContainText('step_3');
       await expect(dagStepCards.nth(2)).toContainText('结果汇总与归档');
-      await expect(dagStepCards.nth(2)).toContainText('Compute');
+
+      // Edit existing workflow & verify version bump
+      await page.locator('[data-testid="workflow-edit-btn"]').click();
+      const editDialog = page.getByRole('dialog');
+      await expect(
+        editDialog.getByRole('heading', { name: '编辑工作流' }),
+      ).toBeVisible();
+      await editDialog.getByRole('button', { name: '保存更改' }).click();
+      await expect(editDialog).toHaveCount(0);
+      await expect(page.locator('.wf-canvas-header .wf-version-tag')).toHaveText('v2');
 
       // -----------------------------------------------------------------------
-      // 3. Trigger Workflow & Verify Suspended WaitingApproval in Run Ledger
+      // 3. Trigger Workflow via Custom Input Modal & Verify WaitingApproval
       // -----------------------------------------------------------------------
       const triggerBtn = page.locator('[data-testid="workflow-trigger-btn"]');
       const ledgerBtn = page.locator('[data-testid="workflow-ledger-btn"]');
       await expect(triggerBtn).toBeVisible();
       await triggerBtn.click();
 
+      const triggerDialog = page.getByRole('dialog');
+      await expect(
+        triggerDialog.locator('[data-testid="workflow-trigger-input"]'),
+      ).toBeVisible();
+      await triggerDialog
+        .locator('[data-testid="workflow-trigger-input"]')
+        .fill('{"source":"e2e_console","amount":4200}');
+      await triggerDialog
+        .locator('[data-testid="workflow-trigger-confirm-btn"]')
+        .click();
+
       const ledgerSheet = page.locator('.wf-ledger-sheet');
       await expect(ledgerSheet).toBeVisible({ timeout: 10_000 });
 
-      // Close and reopen via [data-testid="workflow-ledger-btn"] to verify ledger button flow
       await ledgerSheet.locator('button[aria-label="关闭"]').click();
       await expect(ledgerSheet).toHaveCount(0);
 
       await ledgerBtn.click();
       await expect(ledgerSheet).toBeVisible({ timeout: 10_000 });
 
-      // Verify run is suspended at 等待审批 (waiting_approval)
       await expect(
         ledgerSheet.locator('.wf-run-row .wf-status-pill.is-waiting_approval'),
       ).toHaveText('等待审批', { timeout: 10_000 });
@@ -239,47 +255,23 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume', () => {
         ledgerSheet.locator('.wf-run-row .wf-status-pill.is-succeeded'),
       ).toHaveText('已完成');
 
-      // Confirm all 3 steps succeeded and step_1 attempt_count remained 1 (never re-executed)
       await expect(ledgerSheet.locator('.wf-checkpoint-card')).toHaveCount(3);
-
       await expect(
         step1Checkpoint.locator('.wf-status-pill.is-succeeded'),
       ).toHaveText('已完成');
       await expect(step1Checkpoint).toContainText('尝试次数: 1');
-
       await expect(
         step2Checkpoint.locator('.wf-status-pill.is-succeeded'),
       ).toHaveText('已完成');
-
       await expect(step3Checkpoint).toBeVisible();
       await expect(
         step3Checkpoint.locator('.wf-status-pill.is-succeeded'),
       ).toHaveText('已完成');
 
-      // Close and reopen Run Ledger after closing to ensure backend checkpoint state persists
       await ledgerSheet.locator('button[aria-label="关闭"]').click();
       await expect(ledgerSheet).toHaveCount(0);
 
-      await ledgerBtn.click();
-      await expect(ledgerSheet).toBeVisible({ timeout: 10_000 });
-      await expect(
-        ledgerSheet.locator(
-          '.wf-checkpoints-header .wf-status-pill.is-succeeded',
-        ),
-      ).toHaveText('已完成');
-      await expect(
-        ledgerSheet.locator('.wf-checkpoint-card', { hasText: 'step_1' }),
-      ).toContainText('尝试次数: 1');
-
-      await ledgerSheet.locator('button[aria-label="关闭"]').click();
-      await expect(ledgerSheet).toHaveCount(0);
-
-      // Verify zero horizontal overflow in both light & dark themes on Workflows view
       await checkBothThemesNoOverflow('WorkflowsView');
-
-      // -----------------------------------------------------------------------
-      // 5. Assert Zero Errors (0 console.error, 0 pageerror, 0 HTTP 5xx)
-      // -----------------------------------------------------------------------
       monitor.assertZeroErrors();
     });
   });

@@ -43,7 +43,9 @@ use self::calendar::{
 use self::calendar_meetings::{MeetingsCreateActionItemTool, MeetingsSearchTool};
 use self::meetings_extra::{MeetingsCreateTool, MeetingsGenerateMinutesTool, MeetingsGetTool};
 use self::memory::{MemoryForgetTool, MemoryIngestTool, MemoryRecallTool};
-use self::workflows::WorkflowTriggerTool;
+use self::workflows::{
+    WorkflowGetTool, WorkflowListTool, WorkflowRunStatusTool, WorkflowTriggerTool,
+};
 
 pub(super) const DEFAULT_TOOL_LIMIT: i64 = 20;
 
@@ -98,12 +100,24 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(MeetingsGetTool::new(Arc::clone(&meetings))))?;
     registry.register(Arc::new(MeetingsCreateTool::new(Arc::clone(&meetings))))?;
     registry.register(Arc::new(MeetingsGenerateMinutesTool::new(
-        core,
+        Arc::clone(&core),
         Arc::clone(&meetings),
         Arc::clone(&memory),
     )))?;
     registry.register(Arc::new(MeetingsCreateActionItemTool::new(meetings)))?;
-    registry.register(Arc::new(WorkflowTriggerTool::new(workflows)))?;
+    registry.register(Arc::new(WorkflowTriggerTool::new(
+        Arc::clone(&core),
+        Arc::clone(&workflows),
+    )))?;
+    registry.register(Arc::new(WorkflowListTool::new(
+        Arc::clone(&core),
+        Arc::clone(&workflows),
+    )))?;
+    registry.register(Arc::new(WorkflowGetTool::new(
+        Arc::clone(&core),
+        Arc::clone(&workflows),
+    )))?;
+    registry.register(Arc::new(WorkflowRunStatusTool::new(core, workflows)))?;
     registry.register(Arc::new(TeamListBotsTool::new(Arc::clone(&bots))))?;
     registry.register(Arc::new(TeamDelegateTaskTool::new(Arc::clone(&bots))))?;
     registry.register(Arc::new(TeamListTasksTool::new(bots)))?;

@@ -168,12 +168,14 @@ export function dispatchHomeWidgetUri(uri: string): void {
       });
       return;
     case "workflows":
-      navigate("plugins");
-      pushToast({
-        title: isZhLocale() ? "工作流在插件中心查看与管理" : "View and manage workflows in Plugin Center",
-        severity: "neutral",
-      });
+    case "workflow": {
+      const runId =
+        parts[1]?.toLowerCase() === "runs"
+          ? parts[2]
+          : parts[1];
+      navigate("workflows", runId ? { runId } : {});
       return;
+    }
     default:
       pushToast({
         title: isZhLocale()
@@ -1236,14 +1238,10 @@ export function useHomeCanvasController(options: UseHomeCanvasControllerOptions)
       navigate("bots", { openCreateBot: true });
     } else if (route === "memory") {
       navigate("memory");
+    } else if (route === "workflows") {
+      navigate("workflows");
     } else if (route === "plugins") {
       navigate("plugins");
-      pushToast({
-        title: isZhLocale()
-          ? "工作流在插件中心查看与管理"
-          : "View and manage workflows in Plugin Center",
-        severity: "neutral",
-      });
     } else if (route === "pages") {
       navigate("pages");
       pushToast({

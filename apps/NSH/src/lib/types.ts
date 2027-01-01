@@ -14,6 +14,7 @@ export type WorkbenchRoute =
   | "bots"
   | "calendar"
   | "meetings"
+  | "workflows"
   | "approvals"
   | "plugins"
   | "settings";
@@ -30,6 +31,8 @@ export interface RouteParams {
   botId?: string;
   threadId?: string;
   eventId?: string;
+  workflowId?: string;
+  runId?: string;
   openCreateBot?: boolean;
   initialPrompt?: string;
   settingsSection?: SettingsSection;

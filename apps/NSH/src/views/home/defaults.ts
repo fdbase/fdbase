@@ -82,7 +82,7 @@ export type WidgetQuickAddRoute =
   | "tables"
   | "bots"
   | "memory"
-  | "plugins"
+  | "workflows" | "plugins"
   | "pages";
 
 /**
@@ -178,8 +178,8 @@ export function getCorePluginWidgetSources(
       default_size: "1x1",
       supported_sizes: ["1x1", "2x1"],
       default_appearance: { surface: "default" },
-      uri: "fdb://space/plugins",
-      open_route: "plugins",
+      uri: "fdb://space/workflows",
+      open_route: "workflows",
       enabled: isEnabled("core.workflows"),
     },
     {
@@ -718,7 +718,7 @@ export function resolveWidgetsLocally(
         status: "ok",
         title: w.title || t("widget.plugin.workflowRuns"),
         icon: w.icon || "git-branch",
-        uri: "fdb://space/plugins",
+        uri: "fdb://space/workflows",
         spec: {
           kind: "list",
           empty_text: t("widget.plugin.emptyWorkflows"),
