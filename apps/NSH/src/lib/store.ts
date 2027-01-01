@@ -24,6 +24,7 @@ import {
   saveUserProfileOverride,
   userProfileOverrides,
 } from "./profile";
+import { resolveResourceDeepLink } from "./resourceDeepLink";
 import {
   applyTypographyTheme,
   DEFAULT_TYPOGRAPHY,
@@ -1848,110 +1849,18 @@ export function dispatchEdgeEvent(ev: EdgeEventEnvelope): void {
 function applyResourceDeepLink(
   verdict: ReturnType<typeof nativeBridge.validateDeepLink>,
 ): void {
-  const res = verdict.parsed?.kind === "resource" ? verdict.parsed.resource : null;
-  const route = verdict.route ?? res?.routePath ?? "";
-  const anchor = res?.anchor ?? (route.includes("#") ? route.split("#")[1] : undefined);
-  const cleanRoute = route.split("#")[0];
-
-  if (res?.space) {
+  const target = resolveResourceDeepLink(verdict);
+  if (target.spaceRef) {
     const matchedSpace = spaces().find(
-      (sp) => sp.slug === res.space || sp.id === res.space,
+      (sp) => sp.slug === target.spaceRef || sp.id === target.spaceRef,
     );
     if (matchedSpace && matchedSpace.id !== activeSpaceId()) {
       selectSpace(matchedSpace.id);
     }
   }
-
-  const tablesMatch = /\/tables\/([^/?#]+)/.exec(cleanRoute);
-  const convMatch = /\/conversations\/([^/?#]+)/.exec(cleanRoute);
-  const pagesMatch = /\/pages\/([^/?#]+)/.exec(cleanRoute);
-  const filesMatch = /\/files\/([^/?#]+)/.exec(cleanRoute);
-  const calendarEventMatch = /\/calendar\/(?:events?\/)?([^/?#]+)/.exec(cleanRoute);
-  const calendarRootMatch = /\/calendar(?:[/?#]|$)/.test(cleanRoute);
-
-  if (
-    res?.provider === "calendar" ||
-    res?.kind === "calendar" ||
-    res?.kind === "event" ||
-    calendarEventMatch ||
-    calendarRootMatch
-  ) {
-    const eventId =
-      res?.id ??
-      (calendarEventMatch ? decodeURIComponent(calendarEventMatch[1]) : undefined);
-    navigate("calendar", {
-      ...(eventId ? { eventId } : {}),
-      ...(anchor ? { anchor } : {}),
-    });
-    if (eventId) {
-      setPendingHighlightTarget({ kind: "resource", id: eventId, route: "calendar", anchor });
-    }
-    return;
-  }
-
-  if (res?.provider === "tables" || res?.kind === "table" || tablesMatch) {
-    const tableId = res?.id ?? (tablesMatch ? decodeURIComponent(tablesMatch[1]) : undefined);
-    navigate("tables", { ...(tableId ? { tableId } : {}), ...(anchor ? { anchor } : {}) });
-    if (tableId) {
-      setPendingHighlightTarget({ kind: "resource", id: tableId, route: "workspace", anchor });
-    }
-    return;
-  }
-  if (
-    res?.provider === "conversations" ||
-    res?.provider === "chat" ||
-    res?.kind === "conversation" ||
-    convMatch
-  ) {
-    const conversationId = res?.id ?? (convMatch ? decodeURIComponent(convMatch[1]) : undefined);
-    navigate("agent", {
-      ...(conversationId ? { conversationId } : {}),
-      ...(anchor ? { anchor } : {}),
-    });
-    if (conversationId) {
-      setPendingHighlightTarget({
-        kind: "conversation",
-        id: conversationId,
-        route: "agent",
-        conversationId,
-        anchor,
-      });
-    }
-    return;
-  }
-  if (res?.provider === "files" || res?.kind === "file" || filesMatch) {
-    const fileId = res?.id ?? (filesMatch ? decodeURIComponent(filesMatch[1]) : undefined);
-    navigate("files", { ...(fileId ? { fileId } : {}), ...(anchor ? { anchor } : {}) });
-    if (fileId) {
-      setPendingHighlightTarget({ kind: "resource", id: fileId, route: "workspace", anchor });
-    }
-    return;
-  }
-  if (res?.provider === "memory" || res?.kind === "memory" || cleanRoute.includes("/memory")) {
-    navigate("memory", anchor ? { anchor } : {});
-    return;
-  }
-  const workflowsMatch = /\/workflows(?:\/runs)?\/([^/?#]+)/.exec(cleanRoute);
-  if (
-    res?.provider === "workflows" ||
-    res?.kind === "workflow" ||
-    res?.kind === "workflow_run" ||
-    cleanRoute.includes("/workflows")
-  ) {
-    const runId = res?.id ?? (workflowsMatch ? decodeURIComponent(workflowsMatch[1]) : undefined);
-    navigate("workflows", {
-      ...(runId ? { runId } : {}),
-      ...(anchor ? { anchor } : {}),
-    });
-    return;
-  }
-
-  const pageId =
-    res?.id ??
-    (pagesMatch ? decodeURIComponent(pagesMatch[1]) : undefined);
-  navigate("pages", { ...(pageId ? { pageId } : {}), ...(anchor ? { anchor } : {}) });
-  if (pageId) {
-    setPendingHighlightTarget({ kind: "resource", id: pageId, route: "workspace", anchor });
+  navigate(target.route, target.params);
+  if (target.highlight) {
+    setPendingHighlightTarget(target.highlight);
   }
 }
 

@@ -1,10 +1,10 @@
 /**
- * CalendarMonthWeekViews — Native Month Grid, Week View, Agenda + Conflict Inspector +
- * Recommended Free Slots panels, and the reusable Conflict Drawer ToneSheet.
+ * CalendarAgendaAndConflicts — Chronological Agenda list, Conflict Inspector panel,
+ * Recommended Free Slots booking panel, and the reusable Conflict Drawer ToneSheet.
  */
 import { type JSX, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { resolvedLocale, t } from "../../lib/i18n";
+import { t } from "../../lib/i18n";
 import type {
   CalendarConflict,
   CalendarEventOccurrence,
@@ -22,17 +22,12 @@ import {
   ToneSheet,
 } from "../../ui";
 import {
-  buildMonthGridCells,
-  buildWeekDays,
   formatDateTimeBadge,
   formatOccurrenceTimeRange,
   formatSlotWindow,
   groupOccurrencesByDate,
   occurrenceConflictKey,
-  occurrenceTouchesDate,
   resolveCalendarDotClass,
-  WEEKDAY_LABELS_EN,
-  WEEKDAY_LABELS_ZH,
 } from "./calendarModel";
 
 function findCalendarColor(
@@ -41,282 +36,6 @@ function findCalendarColor(
 ): string | undefined {
   return calendars.find((c) => c.id === calendarId)?.color;
 }
-
-/* ── Month Grid View ─────────────────────────────────────────────────── */
-
-export interface CalendarMonthGridProps {
-  anchorDate: () => Date;
-  calendars: () => CalendarSummary[];
-  occurrences: () => CalendarEventOccurrence[];
-  conflictKeys: () => Set<string>;
-  onSelectOccurrence: (occ: CalendarEventOccurrence) => void;
-  onCreateOnDate: (dateKey: string) => void;
-  onOpenDayAgenda: (dateKey: string) => void;
-}
-
-export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
-  const isZh = () => resolvedLocale() === "zh-CN";
-  const weekdays = () => (isZh() ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN);
-  const rows = () => {
-    const cells = buildMonthGridCells(props.anchorDate());
-    return [0, 1, 2, 3, 4, 5].map((r) => cells.slice(r * 7, r * 7 + 7));
-  };
-
-  return (
-    <Scroll testID="cal-month-grid" class="flex-1" contentClass="gap-2 pb-6">
-      {/* Weekday Header */}
-      <View class="flex-row gap-1.5">
-        <Each of={weekdays()} key={(label) => label}>
-          {(label) => (
-            <View class="flex-1 px-2 py-1">
-              <Text class="text-xs font-medium text-ink-tertiary">{label()}</Text>
-            </View>
-          )}
-        </Each>
-      </View>
-
-      {/* 6 x 7 Month Matrix */}
-      <Each of={rows()} key={(_row, idx) => `week-row-${idx}`}>
-        {(row) => (
-          <View class="flex-row gap-1.5">
-            <Each of={row()} key={(cell) => cell.dateKey}>
-              {(cell) => {
-                const dayOccs = () =>
-                  props
-                    .occurrences()
-                    .filter((occ) => occurrenceTouchesDate(occ, cell().dateKey))
-                    .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-                const visible = () => dayOccs().slice(0, 3);
-                const overflowCount = () => Math.max(0, dayOccs().length - 3);
-
-                return (
-                  <View
-                    testID={`cal-day-${cell().dateKey}`}
-                    style={G2}
-                    class={`flex-1 min-h-[108px] rounded-[10px] border p-1.5 gap-1 ${
-                      cell().isToday
-                        ? "bg-accent/50 border-cobalt/40"
-                        : cell().inCurrentMonth
-                          ? "bg-panel border-border"
-                          : "bg-surface/60 border-border/60"
-                    }`}
-                  >
-                    <View class="flex-row items-center justify-between px-0.5">
-                      <Text
-                        class={`text-xs tabular-nums ${
-                          cell().isToday
-                            ? "font-semibold text-cobalt"
-                            : cell().inCurrentMonth
-                              ? "font-medium text-foreground"
-                              : "text-ink-tertiary"
-                        }`}
-                      >
-                        {String(cell().dayNumber)}
-                      </Text>
-                      <Button
-                        testID={`cal-day-add-${cell().dateKey}`}
-                        accessibilityLabel={t("calendar.newEvent")}
-                        onPress={() => props.onCreateOnDate(cell().dateKey)}
-                        class="h-5 w-5 rounded-xs items-center justify-center hover:bg-tint-field"
-                      >
-                        <ToneIcon name="plus" size={11} class="tint-ink-tertiary" />
-                      </Button>
-                    </View>
-
-                    <View class="gap-1">
-                      <Each
-                        of={visible()}
-                        key={(occ) => occurrenceConflictKey(occ.event_id, occ.starts_at)}
-                      >
-                        {(occ) => {
-                          const hasConflict = () =>
-                            props
-                              .conflictKeys()
-                              .has(occurrenceConflictKey(occ().event_id, occ().starts_at));
-                          const dotClass = () =>
-                            resolveCalendarDotClass(
-                              findCalendarColor(props.calendars(), occ().calendar_id),
-                            );
-                          const isCancelled = () => occ().status === "cancelled";
-
-                          return (
-                            <Button
-                              testID={`cal-occ-${occ().event_id}`}
-                              style={MOTION.press}
-                              onPress={() => props.onSelectOccurrence(occ())}
-                              class={`w-full rounded-xs px-1.5 py-1 flex-row items-center gap-1 ${
-                                hasConflict()
-                                  ? "bg-warning/15 hover:bg-warning/25 border border-warning/40"
-                                  : "bg-tint-field hover:bg-tint-strong"
-                              }`}
-                            >
-                              <View class={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass()}`} />
-                              <Text
-                                style={{ numberOfLines: 1 }}
-                                class={`flex-1 text-xs truncate ${
-                                  isCancelled()
-                                    ? "line-through text-ink-tertiary"
-                                    : "text-foreground font-medium"
-                                }`}
-                              >
-                                {occ().title}
-                              </Text>
-                              <If when={occ().is_recurring}>
-                                <ToneIcon name="refresh-cw" size={10} class="tint-ink-tertiary shrink-0" />
-                              </If>
-                              <If when={hasConflict()}>
-                                <View
-                                  testID={`cal-conflict-dot-${occ().event_id}`}
-                                  class="h-1.5 w-1.5 rounded-full bg-warning shrink-0"
-                                />
-                              </If>
-                            </Button>
-                          );
-                        }}
-                      </Each>
-
-                      <If when={overflowCount() > 0}>
-                        <Button
-                          testID={`cal-day-more-${cell().dateKey}`}
-                          onPress={() => props.onOpenDayAgenda(cell().dateKey)}
-                          class="px-1.5 py-0.5 rounded-xs hover:bg-tint-field self-start"
-                        >
-                          <Text class="text-xs font-medium text-cobalt tabular-nums">
-                            {t("calendar.moreCount", { count: overflowCount() })}
-                          </Text>
-                        </Button>
-                      </If>
-                    </View>
-                  </View>
-                );
-              }}
-            </Each>
-          </View>
-        )}
-      </Each>
-    </Scroll>
-  );
-}
-
-/* ── Week View ───────────────────────────────────────────────────────── */
-
-export interface CalendarWeekViewProps {
-  anchorDate: () => Date;
-  calendars: () => CalendarSummary[];
-  occurrences: () => CalendarEventOccurrence[];
-  conflictKeys: () => Set<string>;
-  onSelectOccurrence: (occ: CalendarEventOccurrence) => void;
-  onCreateOnDate: (dateKey: string) => void;
-}
-
-export function CalendarWeekView(props: CalendarWeekViewProps): JSX.Element {
-  const isZh = () => resolvedLocale() === "zh-CN";
-  const weekdays = () => (isZh() ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN);
-  const days = () => buildWeekDays(props.anchorDate());
-
-  return (
-    <Scroll testID="cal-week-view" class="flex-1" contentClass="pb-6">
-      <View class="flex-row items-stretch gap-2">
-        <Each of={days()} key={(day) => day.dateKey}>
-          {(day) => {
-            const dayOccs = () =>
-              props
-                .occurrences()
-                .filter((occ) => occurrenceTouchesDate(occ, day().dateKey))
-                .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
-
-            return (
-              <View
-                testID={`cal-week-day-${day().dateKey}`}
-                style={G2}
-                class={`flex-1 min-h-[380px] rounded-[12px] border p-2.5 gap-2 ${
-                  day().isToday
-                    ? "bg-accent/40 border-cobalt/40"
-                    : "bg-panel border-border"
-                }`}
-              >
-                <View class="flex-row items-center justify-between pb-2 border-b border-border">
-                  <View class="gap-0.5">
-                    <Text class="text-xs text-ink-tertiary">
-                      {weekdays()[day().weekdayIndex]}
-                    </Text>
-                    <Text
-                      class={`text-sm font-semibold tabular-nums ${
-                        day().isToday ? "text-cobalt" : "text-foreground"
-                      }`}
-                    >
-                      {day().dateKey.slice(5)}
-                    </Text>
-                  </View>
-                  <ToneButton
-                    testID={`cal-week-add-${day().dateKey}`}
-                    variant="ghost"
-                    size="icon"
-                    accessibilityLabel={t("calendar.newEvent")}
-                    onPress={() => props.onCreateOnDate(day().dateKey)}
-                  >
-                    <ToneIcon name="plus" size={13} class="tint-ink-secondary" />
-                  </ToneButton>
-                </View>
-
-                <View class="gap-1.5 flex-1">
-                  <Each
-                    of={dayOccs()}
-                    key={(occ) => occurrenceConflictKey(occ.event_id, occ.starts_at)}
-                  >
-                    {(occ) => {
-                      const hasConflict = () =>
-                        props
-                          .conflictKeys()
-                          .has(occurrenceConflictKey(occ().event_id, occ().starts_at));
-                      const dotClass = () =>
-                        resolveCalendarDotClass(
-                          findCalendarColor(props.calendars(), occ().calendar_id),
-                        );
-
-                      return (
-                        <Button
-                          testID={`cal-week-occ-${occ().event_id}`}
-                          style={{ ...G2, ...MOTION.press }}
-                          onPress={() => props.onSelectOccurrence(occ())}
-                          class={`w-full rounded-md p-2 gap-1 border ${
-                            hasConflict()
-                              ? "bg-warning/15 border-warning/40 hover:bg-warning/25"
-                              : "bg-surface border-border hover:bg-tint-field"
-                          }`}
-                        >
-                          <View class="flex-row items-center gap-1.5">
-                            <View class={`h-2 w-2 rounded-full shrink-0 ${dotClass()}`} />
-                            <Text class="text-xs font-medium text-foreground flex-1 truncate">
-                              {occ().title}
-                            </Text>
-                          </View>
-                          <Text class="text-xs text-ink-tertiary tabular-nums">
-                            {formatOccurrenceTimeRange(occ(), t("calendar.allDay"))}
-                          </Text>
-                          <View class="flex-row items-center gap-1 flex-wrap">
-                            <If when={occ().is_recurring}>
-                              <ToneBadge label={t("calendar.recurring")} tone="neutral" />
-                            </If>
-                            <If when={hasConflict()}>
-                              <ToneBadge label={t("calendar.conflictBadge")} tone="warning" />
-                            </If>
-                          </View>
-                        </Button>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </View>
-            );
-          }}
-        </Each>
-      </View>
-    </Scroll>
-  );
-}
-
-/* ── Agenda + Conflict Inspector + Recommended Free Slots ────────────── */
 
 export interface CalendarAgendaViewProps {
   calendars: () => CalendarSummary[];
@@ -343,12 +62,8 @@ export function CalendarAgendaView(props: CalendarAgendaViewProps): JSX.Element 
   return (
     <Scroll testID="cal-agenda-view" class="flex-1" contentClass="pb-6">
       <View class="flex-row items-start gap-5">
-        {/* Left: Chronological Agenda */}
         <View testID="cal-agenda-list" class="flex-1 min-w-0 gap-3">
-          <If
-            when={groups().length > 0}
-            else={<ToneEmpty title={t("calendar.noEvents")} />}
-          >
+          <If when={groups().length > 0} else={<ToneEmpty title={t("calendar.noEvents")} />}>
             <Each of={groups()} key={(g) => g.dateKey}>
               {(group) => (
                 <View style={G2} class="rounded-[12px] bg-panel border border-border p-3.5 gap-2">
@@ -427,9 +142,7 @@ export function CalendarAgendaView(props: CalendarAgendaViewProps): JSX.Element 
           </If>
         </View>
 
-        {/* Right Column: Conflict Inspector + Recommended Free Slots */}
         <View class="w-[340px] shrink-0 gap-4">
-          {/* Conflict Inspector Card */}
           <View
             testID="cal-conflicts-panel"
             style={G2}
@@ -450,9 +163,7 @@ export function CalendarAgendaView(props: CalendarAgendaViewProps): JSX.Element 
 
             <If
               when={props.conflicts().length > 0}
-              else={
-                <Text class="text-xs text-ink-tertiary">{t("calendar.conflictsEmpty")}</Text>
-              }
+              else={<Text class="text-xs text-ink-tertiary">{t("calendar.conflictsEmpty")}</Text>}
             >
               <View class="gap-2">
                 <Each
@@ -494,7 +205,6 @@ export function CalendarAgendaView(props: CalendarAgendaViewProps): JSX.Element 
             </If>
           </View>
 
-          {/* Recommended Free Slots Card */}
           <View
             testID="cal-free-slots-panel"
             style={G2}
@@ -527,9 +237,7 @@ export function CalendarAgendaView(props: CalendarAgendaViewProps): JSX.Element 
 
             <If
               when={props.freeSlots().length > 0}
-              else={
-                <Text class="text-xs text-ink-tertiary">{t("calendar.freeSlotsEmpty")}</Text>
-              }
+              else={<Text class="text-xs text-ink-tertiary">{t("calendar.freeSlotsEmpty")}</Text>}
             >
               <View class="gap-1.5">
                 <Each of={props.freeSlots()} key={(slot, idx) => `${idx}-${slot.starts_at}`}>
@@ -560,8 +268,6 @@ export function CalendarAgendaView(props: CalendarAgendaViewProps): JSX.Element 
     </Scroll>
   );
 }
-
-/* ── Conflicts Inspector Drawer (accessible from Month/Week views) ──── */
 
 export interface CalendarConflictsSheetProps {
   open: boolean;
