@@ -10,6 +10,8 @@ import {
   setExtensionSlotContributions,
   spaces,
   syncSpacePluginEnabled,
+  toggleInspector,
+  toggleInspectorFullView,
 } from "../../lib/store";
 import {
   activeSidePaneTab,
@@ -25,8 +27,11 @@ import {
   isSidePaneSuspended,
   isSidePaneTabKindEnabled,
   keepAliveSidePaneTabs,
+  openCalendarEventInSidePane,
+  openMeetingInSidePane,
   openNewTab,
   openSidePaneTab,
+  openWorkflowRunInSidePane,
   recentClosedTabs,
   reopenClosedTab,
   resetSidePaneForTest,
@@ -179,6 +184,10 @@ describe("SidePane store lifecycle & scope contracts", () => {
     setActiveSessionScope("conv-2");
     expect(visibleSidePaneTabs().map((t) => t.id)).toEqual([wsDoc.id]);
 
+    // Session tabs bound to conv-1 must NOT leak when activeSessionScopeId is null
+    setActiveSessionScope(null);
+    expect(visibleSidePaneTabs().map((t) => t.id)).toEqual([wsDoc.id]);
+
     // Switching back restores conv-1's diff
     setActiveSessionScope("conv-1");
     expect(visibleSidePaneTabs().map((t) => t.id)).toEqual([wsDoc.id, diffConv1.id]);
@@ -207,12 +216,46 @@ describe("SidePane store lifecycle & scope contracts", () => {
       sessionId: "conv-1",
     });
     expect(effectiveSidePaneVisible()).toBe(true);
+    // toggleInspector / toggleInspectorFullView delegate to SidePane (suspended on settings; 1st ⌘J opens new_tab)
     navigate("home");
     expect(visibleSidePaneTabs().length).toBe(0);
     expect(effectiveSidePaneVisible()).toBe(false);
-    toggleSidePane();
+    toggleInspector();
     expect(effectiveSidePaneVisible()).toBe(true);
     expect(activeSidePaneTab()?.kind).toBe("new_tab");
+
+    navigate("settings");
+    toggleInspector();
+    toggleInspectorFullView();
+    expect(sidePaneOpen()).toBe(true);
+    expect(sidePaneFullscreen()).toBe(false);
+    navigate("home");
+
+    // Cross-module typed openers create deduplicated workspace tabs
+    openMeetingInSidePane("mtg-1", "Weekly Sync");
+    openWorkflowRunInSidePane({ runId: "run-1", workflowId: "wf-1", workflowName: "Nightly CI" });
+    openCalendarEventInSidePane({
+      id: "ev-1",
+      org_id: "org-1",
+      calendar_id: "cal-1",
+      space_id: "default",
+      title: "Architecture Review",
+      description: "",
+      location: "",
+      starts_at: "2027-01-03T10:00:00Z",
+      ends_at: "2027-01-03T11:00:00Z",
+      all_day: false,
+      timezone: "UTC",
+      status: "confirmed",
+      transparency: "opaque",
+      attendees: [],
+      linked_uris: [],
+      created_at: "2027-01-01T00:00:00Z",
+      updated_at: "2027-01-01T00:00:00Z",
+    });
+    expect(visibleSidePaneTabs().map((t) => t.kind)).toContain("meeting");
+    expect(visibleSidePaneTabs().map((t) => t.kind)).toContain("workflow_run");
+    expect(visibleSidePaneTabs().map((t) => t.kind)).toContain("calendar_event");
   });
 
   test("auto-suspends on settings/plugins without destroying tabs or keep-alive PTY state", () => {

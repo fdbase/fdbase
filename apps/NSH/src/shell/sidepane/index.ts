@@ -77,3 +77,12 @@ export { SidePaneHost, type SidePaneHostProps, renderSidePaneResizeHandle } from
 export { SidePaneNewTabLauncher, type SidePaneNewTabLauncherProps } from "./SidePaneNewTabLauncher";
 export { SidePaneQuickChatPane, type SidePaneQuickChatPaneProps } from "./SidePaneQuickChatPane";
 export { SidePaneTabOverview } from "./SidePaneTabOverview";
+export {
+  openCalendarEventInSidePane,
+  openCompanionChatInSidePane,
+  openMeetingInSidePane,
+  openMemoryEntryInSidePane,
+  openWorkflowRunInSidePane,
+  openWorkspaceNodeInSidePane,
+  renderDefaultCrossModuleTab,
+} from "./sidePaneDefaultRenderers";

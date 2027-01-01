@@ -8,7 +8,7 @@
  * - `core.agent.harness` additionally requires local desktop capability.
  * - ZERO un-installed plugin ads or marketplace promotions.
  */
-import { signal } from "nsh";
+import { type Signal, signal } from "nsh";
 import { t } from "../../lib/i18n";
 import { isSamePluginId, resolvePluginParentId } from "../../lib/pluginHierarchy";
 import {
@@ -37,12 +37,21 @@ const LEGACY_SEVEN_PLUGINS = new Set([
   "core.calendar",
 ]);
 
-const rendererMap = new Map<SidePaneTabKind, SidePaneTabRenderer>();
+const rendererSignals = new Map<SidePaneTabKind, Signal<SidePaneTabRenderer | null>>();
 const launcherMap = new Map<string, SidePaneLauncherItem>();
 const recommendationProviders = new Map<string, SidePaneRecommendationProvider>();
 
-/** Reactive revision signal bumped on any registry mutation so views re-render live. */
+/** Reactive revision signal bumped on launcher/recommendation mutations (never remounts keep-alive panes). */
 export const sidePaneRegistryVersion = signal<number>(0);
+
+function getKindRendererSignal(kind: SidePaneTabKind): Signal<SidePaneTabRenderer | null> {
+  let sig = rendererSignals.get(kind);
+  if (!sig) {
+    sig = signal<SidePaneTabRenderer | null>(null);
+    rendererSignals.set(kind, sig);
+  }
+  return sig;
+}
 
 function bumpRegistryVersion(): void {
   sidePaneRegistryVersion.update((v) => v + 1);
@@ -106,23 +115,16 @@ export function isSidePaneTabKindEnabled(kind: SidePaneTabKind): boolean {
 
 /* ── Renderer Registry ──────────────────────────────────────────────────── */
 
-export function registerSidePaneRenderer(
-  kind: SidePaneTabKind,
-  renderer: SidePaneTabRenderer,
-): () => void {
-  rendererMap.set(kind, renderer);
-  bumpRegistryVersion();
+export function registerSidePaneRenderer(kind: SidePaneTabKind, renderer: SidePaneTabRenderer): () => void {
+  const sig = getKindRendererSignal(kind);
+  sig.set(renderer);
   return () => {
-    if (rendererMap.get(kind) === renderer) {
-      rendererMap.delete(kind);
-      bumpRegistryVersion();
-    }
+    if (sig() === renderer) sig.set(null);
   };
 }
 
 export function getSidePaneRenderer(kind: SidePaneTabKind): SidePaneTabRenderer | null {
-  void sidePaneRegistryVersion();
-  return rendererMap.get(kind) ?? null;
+  return getKindRendererSignal(kind)();
 }
 
 /* ── Launcher Registry ──────────────────────────────────────────────────── */
@@ -388,7 +390,7 @@ export function ensureDefaultLauncherItems(): void {
 }
 
 export function resetSidePaneRegistryForTest(): void {
-  rendererMap.clear();
+  for (const sig of rendererSignals.values()) sig.set(null);
   launcherMap.clear();
   recommendationProviders.clear();
   defaultsSeeded = false;

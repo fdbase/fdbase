@@ -42,7 +42,7 @@ export function createAgentSidePaneBridge(deps: AgentSidePaneBridgeDeps) {
         title: ref.id,
         uri: ref.uri,
         scope: "workspace",
-        meta: { ref },
+        meta: { nodeId: ref.id, targetId: ref.id, nodeKind: ref.kind, fromAgentAsset: true },
       });
       await deps.openFdbAssetPreview(ref);
     },

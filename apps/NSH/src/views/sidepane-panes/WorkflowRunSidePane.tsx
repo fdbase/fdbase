@@ -3,7 +3,7 @@
  * Displays workflow name, status badge, trigger metadata, expandable step timeline with
  * per-step duration & JSON output/error viewer, run output logs, and "在工作流中打开" action.
  */
-import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import {
   getWorkflow,
@@ -65,6 +65,9 @@ export function WorkflowRunSidePane(props: WorkflowRunSidePaneProps): JSX.Elemen
   const expandedStepKeys = signal<Record<string, boolean>>({});
   const refreshTick = signal(0);
   let reqSeq = 0;
+  cleanup(() => {
+    reqSeq += 1;
+  });
 
   const isEn = () => resolvedLocale() === "en";
   const baseId = () => props.testID ?? "sidepane-workflow-run";

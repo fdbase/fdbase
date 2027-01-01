@@ -113,6 +113,7 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
   const resolveStatsForFile = (file: DiffFileEntry): { added: number; deleted: number } => {
     const cached = filePatchCache()[diffFileKey(file)];
     if (cached !== undefined) return countPatchLineStats(cached);
+    if (file.kind === "staged") return { added: 0, deleted: 0 };
     const slice = parsedPatchMap().get(file.path);
     return slice ? { added: slice.added, deleted: slice.deleted } : { added: 0, deleted: 0 };
   };

@@ -248,7 +248,21 @@ export function requestThreadSwitch(direction: "prev" | "next"): void {
   threadSwitchRequest.update((prev) => ({ direction, seq: prev.seq + 1 }));
 }
 
+interface InspectorToggleDelegate {
+  toggle: () => void;
+  toggleFullView: () => void;
+}
+let inspectorToggleDelegate: InspectorToggleDelegate | null = null;
+
+export function registerInspectorToggleDelegate(delegate: InspectorToggleDelegate | null): void {
+  inspectorToggleDelegate = delegate;
+}
+
 export function toggleInspector(): void {
+  if (inspectorToggleDelegate) {
+    inspectorToggleDelegate.toggle();
+    return;
+  }
   animateLayout(200);
   inspectorOpen.update((v) => {
     const next = !v;
@@ -258,6 +272,10 @@ export function toggleInspector(): void {
 }
 
 export function toggleInspectorFullView(): void {
+  if (inspectorToggleDelegate) {
+    inspectorToggleDelegate.toggleFullView();
+    return;
+  }
   animateLayout(180);
   if (!inspectorOpen()) {
     inspectorOpen.set(true);

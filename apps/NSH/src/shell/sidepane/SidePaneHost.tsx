@@ -18,6 +18,7 @@ import {
   navigate,
 } from "../../lib/store";
 import { ExtensionSlotHost, G2, ToneButton, ToneIcon } from "../../ui";
+import { renderDefaultCrossModuleTab } from "./sidePaneDefaultRenderers";
 import { SidePaneNewTabLauncher } from "./SidePaneNewTabLauncher";
 import { SidePaneQuickChatPane } from "./SidePaneQuickChatPane";
 import { getSidePaneRenderer } from "./sidePaneRegistry";
@@ -97,6 +98,9 @@ export function SidePaneHost(props: SidePaneHostProps): JSX.Element {
 
     const customRenderer = getSidePaneRenderer(tab.kind);
     if (customRenderer) return customRenderer(ctx);
+
+    const defaultCrossModule = renderDefaultCrossModuleTab(ctx);
+    if (defaultCrossModule) return defaultCrossModule;
 
     if (tab.kind === "agent_chat") {
       return (

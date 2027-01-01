@@ -3,7 +3,7 @@
  * (Page / File / Memory projection) and `workspace_table` (Table data preview + inline row filter).
  * Reuses `fetchFdbPreviewAsset` and `AssetPreviewPane` with "在工作区中打开" navigation.
  */
-import { computed, effect, type JSX, signal, View } from "nsh";
+import { cleanup, computed, effect, type JSX, signal, View } from "nsh";
 import { apiClient } from "../../lib/api";
 import { resolvedLocale } from "../../lib/i18n";
 import { activeSpaceId, navigate } from "../../lib/store";
@@ -77,6 +77,9 @@ export function WorkspaceNodeSidePane(props: WorkspaceNodeSidePaneProps): JSX.El
   const tableFilter = signal("");
   const refreshTick = signal(0);
   let reqSeq = 0;
+  cleanup(() => {
+    reqSeq += 1;
+  });
 
   const isEn = () => resolvedLocale() === "en";
   const baseId = () => props.testID ?? "sidepane-workspace-node";

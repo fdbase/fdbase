@@ -11,7 +11,7 @@
  */
 import { batch, computed, signal } from "nsh";
 import { t } from "../../lib/i18n";
-import { activeRoute, activeSpaceId, inspectorFullView, inspectorOpen } from "../../lib/store";
+import { activeRoute, activeSpaceId, inspectorFullView, inspectorOpen, registerInspectorToggleDelegate } from "../../lib/store";
 import { animateLayout } from "../../ui/motion";
 import {
   clampSidePaneWidth,
@@ -50,7 +50,8 @@ const spaceKeyOf = (spaceId?: string | null): string =>
 function isTabVisible(tab: SidePaneTab, route: string, sessionId: string | null): boolean {
   if (tab.pinned || tab.scope === "workspace") return true;
   if (route !== "agent") return false;
-  return !tab.sessionId || !sessionId || tab.sessionId === sessionId;
+  if (!tab.sessionId) return true;
+  return tab.sessionId === sessionId;
 }
 
 function persistSpace(spaceKey: string): void {
@@ -378,6 +379,8 @@ export async function hydrateSidePaneForSpace(spaceId?: string | null): Promise<
     }
   });
 }
+
+registerInspectorToggleDelegate({ toggle: toggleSidePane, toggleFullView: toggleFullscreen });
 
 export function resetSidePaneForTest(): void {
   hydratedSpaces.clear();

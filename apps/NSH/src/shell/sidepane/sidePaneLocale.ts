@@ -4,6 +4,7 @@
  * within the file-size ratchet.
  */
 export const sidePaneZhCN = {
+  "sidepane.openInSidePane": "在副屏打开",
   "sidepane.toggleOpen": "打开副屏",
   "sidepane.toggleClose": "收起副屏",
   "sidepane.toggleA11y": "切换右侧副屏",
@@ -58,6 +59,7 @@ export const sidePaneZhCN = {
 } as const;
 
 export const sidePaneEn: Record<keyof typeof sidePaneZhCN, string> = {
+  "sidepane.openInSidePane": "Open in Side Pane",
   "sidepane.toggleOpen": "Open Side Pane",
   "sidepane.toggleClose": "Collapse Side Pane",
   "sidepane.toggleA11y": "Toggle right side pane",

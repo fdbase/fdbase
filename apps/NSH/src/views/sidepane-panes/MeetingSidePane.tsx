@@ -3,7 +3,7 @@
  * Displays meeting title, time, duration, structured minutes Markdown (`<TextView>`),
  * action items checklist, collapsible transcript segments, and "在会议中打开" action.
  */
-import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { apiClient } from "../../lib/api";
 import { resolvedLocale } from "../../lib/i18n";
@@ -81,6 +81,9 @@ export function MeetingSidePane(props: MeetingSidePaneProps): JSX.Element {
   const transcriptExpanded = signal(false);
   const refreshTick = signal(0);
   let reqSeq = 0;
+  cleanup(() => {
+    reqSeq += 1;
+  });
 
   const isEn = () => resolvedLocale() === "en";
   const baseId = () => props.testID ?? "sidepane-meeting";

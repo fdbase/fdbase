@@ -191,7 +191,34 @@ export async function loadSidePaneSearchCatalog(
 
   if (harnessEnabled && trusted.length > 0) {
     const root = trusted[0].path;
-    const entries = await nativeBridge.workspaceListDir(root, "").catch(() => []);
+    const [entries, gitSt] = await Promise.all([
+      nativeBridge.workspaceListDir(root, "").catch(() => []),
+      nativeBridge.gitStatus(root).catch(() => null),
+    ]);
+    if (gitSt) {
+      const dirtyCount =
+        (gitSt.unstaged?.length ?? 0) +
+        (gitSt.staged?.length ?? 0) +
+        (gitSt.untracked?.length ?? 0);
+      if (dirtyCount > 0) {
+        recommendations.push({
+          id: `rec-git-diff:${root}`,
+          kind: "git_diff",
+          title: t("sidepane.recommend.dirtyDiff"),
+          subtitle: gitSt.branch ? `${gitSt.branch} · ${dirtyCount} files` : `${dirtyCount} files`,
+          badge: `${dirtyCount}`,
+          icon: "git-branch",
+          priority: 12,
+          descriptor: {
+            key: "git_diff:session",
+            kind: "git_diff",
+            title: t("sidepane.launcher.changes"),
+            icon: "git-branch",
+            scope: "session",
+          },
+        });
+      }
+    }
     for (const entry of entries.slice(0, 16)) {
       if (entry.isDir) continue;
       const relPath = entry.path || entry.name;

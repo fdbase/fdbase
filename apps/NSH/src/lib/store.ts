@@ -72,6 +72,7 @@ export {
   quickCaptureDraft,
   quickCaptureOpen,
   quitConfirmOpen,
+  registerInspectorToggleDelegate,
   requestNewItem,
   requestThreadSwitch,
   resolveCanonicalRoute,

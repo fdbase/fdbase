@@ -3,7 +3,7 @@
  * Displays event title, status, date/time range, recurrence, location, attendees,
  * Markdown notes (`<TextView>`), linked workspace assets, and "在日历中打开" action.
  */
-import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { apiClient } from "../../lib/api";
 import { resolvedLocale } from "../../lib/i18n";
@@ -66,6 +66,9 @@ export function CalendarEventSidePane(props: CalendarEventSidePaneProps): JSX.El
   const error = signal<string | null>(null);
   const refreshTick = signal(0);
   let reqSeq = 0;
+  cleanup(() => {
+    reqSeq += 1;
+  });
 
   const isEn = () => resolvedLocale() === "en";
   const baseId = () => props.testID ?? "sidepane-calendar-event";

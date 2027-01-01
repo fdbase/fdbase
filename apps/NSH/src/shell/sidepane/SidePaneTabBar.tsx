@@ -3,10 +3,14 @@
  * Left: `⌄` overview + adaptive shrinking tabs (156px -> 60px) with hover/active close & context menu + `+`.
  * Right: `[⛶ Fullscreen]` and `[◫ Collapse]` window controls.
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { cleanup, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import { t } from "../../lib/i18n";
-import { getWorkbenchShortcutLabel } from "../../lib/shortcuts";
+import {
+  ESCAPE_PRIORITY,
+  getWorkbenchShortcutLabel,
+  registerEscapeLayer,
+} from "../../lib/shortcuts";
 import { MOTION, ToneIcon, ToneTooltip } from "../../ui";
 import {
   activateSidePaneTab,
@@ -27,18 +31,27 @@ import { SidePaneTabOverview } from "./SidePaneTabOverview";
 export function SidePaneTabBar(): JSX.Element {
   const openCtxTabId = signal<string | null>(null);
 
+  const unregisterEsc = registerEscapeLayer(ESCAPE_PRIORITY.POPOVER, () => {
+    if (!openCtxTabId()) return false;
+    openCtxTabId.set(null);
+    return true;
+  });
+  cleanup(unregisterEsc);
+
   return (
     <View
       testID="sidepane-tab-bar"
       class="h-[48px] px-2 border-b border-border flex-row items-center justify-between gap-1 shrink-0 select-none"
     >
-      {/* Left: Overview `⌄` + Adaptive Shrinking Tabs (156px -> 60px) + `+` New Tab */}
+      {/* Left: Overview `⌄` + Horizontally Scrollable Adaptive Tabs (156px -> 60px) + `+` New Tab */}
       <View class="flex-1 min-w-0 flex-row items-center gap-1">
         <SidePaneTabOverview />
 
-        <View
+        <Scroll
+          horizontal={true}
           testID="sidepane-tab-strip"
-          class="flex-1 min-w-0 flex-row items-center gap-0.5 overflow-hidden"
+          class="flex-1 min-w-0"
+          contentClass="flex-row items-center gap-0.5"
         >
           <Each of={visibleSidePaneTabs()} key={(tab) => tab.id}>
             {(tab) => {
@@ -46,10 +59,12 @@ export function SidePaneTabBar(): JSX.Element {
               return (
                 <ContextMenu
                   open={openCtxTabId() === tab().id}
-                  closeOnPressOutside={false}
                   onOpenChange={({ open }) => {
                     if (open) openCtxTabId.set(tab().id);
                     else if (openCtxTabId() === tab().id) openCtxTabId.set(null);
+                  }}
+                  onCancel={() => {
+                    if (openCtxTabId() === tab().id) openCtxTabId.set(null);
                   }}
                   trigger={
                     <View
@@ -148,7 +163,7 @@ export function SidePaneTabBar(): JSX.Element {
               );
             }}
           </Each>
-        </View>
+        </Scroll>
 
         <Button
           testID="sidepane-new-tab-btn"

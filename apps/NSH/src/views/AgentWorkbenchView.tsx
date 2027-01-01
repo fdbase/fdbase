@@ -256,8 +256,6 @@ export function AgentWorkbenchView(): JSX.Element {
       }
       return renderAssetPreview();
     }),
-    registerSidePaneRenderer("workspace_doc", () => renderAssetPreview()),
-    registerSidePaneRenderer("workspace_table", () => renderAssetPreview()),
     registerSidePaneRenderer("git_diff", () => {
       if (store.repoRoot() && store.diffFiles().length === 0 && !store.loadingDiff()) {
         queueMicrotask(() => void store.loadDiff());
