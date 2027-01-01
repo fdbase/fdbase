@@ -27,7 +27,6 @@ import {
 } from "nsh";
 import {
   Button,
-  DiffView,
   type MarkdownExtension,
   TextView,
   type TextViewCodeBlock,
@@ -36,7 +35,7 @@ import {
 } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { typographyPrefs, windowActive } from "../../lib/store";
-import { resolveDiffLineHeight, resolveMonoFontFamily } from "../../lib/typography";
+import { resolveMonoFontFamily } from "../../lib/typography";
 import type { ApprovalItem } from "../../lib/types";
 import {
   buildToneMarkdownStyles,
@@ -65,16 +64,27 @@ import {
   formatSettledOutcomeLabel,
   toolTraceStepsToUnifiedSteps,
 } from "../agent/zcodeChatModel";
+import {
+  countDiffPatchStats,
+  DIFF_PATCH_LANGS,
+  DiffPatchCollapsible,
+  HarnessStatusBanner,
+  type NodeDiffPatchItem,
+  parseDiffPatchBlock,
+} from "./BotHarnessRichBlocks";
 import { ChatInlineChartCard, parseChatChartSpec } from "./ChatInlineChartCard";
 import {
+  dedupeEchoedHarnessStatusMarkdown,
   extractApprovalIdsFromContent,
   type FileLineLinkRef,
   formatQuotedMessage,
+  type HarnessStatusBlockData,
   isShellLanguage,
   linkifyFileLineRefs,
   type MessageMarkdownSection,
   normalizeToolStepStatus,
   parseFileLineLink,
+  parseHarnessStatusBlock,
   parseMessageSegments as parseBaseMessageSegments,
   parseToolTraceBlock,
   type SaveCodeAsPagePayload,
@@ -83,33 +93,32 @@ import {
 } from "./messageRichParser";
 
 export {
+  countDiffPatchStats,
+  DiffPatchCollapsible,
   extractApprovalIdsFromContent,
   type FileLineLinkRef,
   formatQuotedMessage,
+  HarnessStatusBanner,
+  type HarnessStatusBlockData,
   isShellLanguage,
   linkifyFileLineRefs,
   type MessageMarkdownSection,
+  type NodeDiffPatchItem,
   normalizeToolStepStatus,
+  parseDiffPatchBlock,
   parseFileLineLink,
+  parseHarnessStatusBlock,
   parseToolTraceBlock,
   type SaveCodeAsPagePayload,
   splitToolTraceSections,
   type ToolTraceStep,
 };
 
-export interface NodeDiffPatchItem {
-  path: string;
-  diff: string;
-  language?: string | null;
-  worktreeId?: string | null;
-  added: number;
-  deleted: number;
-}
-
 export type MessageContentSegment =
   | { kind: "text"; content: string }
   | { kind: "code"; language: string; code: string }
   | { kind: "tool_trace"; steps: ToolTraceStep[] }
+  | { kind: "harness_status"; status: HarnessStatusBlockData }
   | {
       kind: "diff_patch";
       patches: NodeDiffPatchItem[];
@@ -121,6 +130,7 @@ export type MessageContentSegment =
 type RichBodySection =
   | { kind: "markdown"; content: string }
   | { kind: "tool_trace"; steps: ToolTraceStep[] }
+  | { kind: "harness_status"; status: HarnessStatusBlockData }
   | {
       kind: "diff_patch";
       patches: NodeDiffPatchItem[];
@@ -164,120 +174,6 @@ async function copyTextSafe(value: string): Promise<void> {
   }
 }
 
-const DIFF_PATCH_LANGS = new Set(["diff_patch", "node_run_task", "diff", "patch"]);
-
-export function countDiffPatchStats(diff: string): { added: number; deleted: number } {
-  let added = 0;
-  let deleted = 0;
-  for (const line of diff.split(/\r?\n/)) {
-    if (line.startsWith("+++") || line.startsWith("---")) continue;
-    if (line.startsWith("+")) added += 1;
-    else if (line.startsWith("-")) deleted += 1;
-  }
-  return { added, deleted };
-}
-
-export function parseDiffPatchBlock(
-  raw: string,
-  lang = "diff",
-): {
-  patches: NodeDiffPatchItem[];
-  nodeSlug?: string | null;
-  harness?: string | null;
-  summary?: string | null;
-} | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  if (
-    trimmed.startsWith("{") ||
-    trimmed.startsWith("[") ||
-    lang === "diff_patch" ||
-    lang === "node_run_task"
-  ) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (parsed && typeof parsed === "object") {
-        const rec = Array.isArray(parsed) ? null : (parsed as Record<string, unknown>);
-        const rawList = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray(rec?.diff_patches)
-            ? (rec.diff_patches as unknown[])
-            : Array.isArray(rec?.patches)
-              ? (rec.patches as unknown[])
-              : rec && typeof rec.diff === "string"
-                ? [rec]
-                : [];
-        const patches: NodeDiffPatchItem[] = [];
-        for (const item of rawList) {
-          if (!item || typeof item !== "object") continue;
-          const obj = item as Record<string, unknown>;
-          const diff = typeof obj.diff === "string" ? obj.diff : "";
-          if (!diff.trim()) continue;
-          const path =
-            typeof obj.path === "string" && obj.path.trim()
-              ? obj.path.trim()
-              : "patch.diff";
-          const stats = countDiffPatchStats(diff);
-          patches.push({
-            path,
-            diff,
-            language: typeof obj.language === "string" ? obj.language : null,
-            worktreeId: typeof obj.worktree_id === "string" ? obj.worktree_id : null,
-            added: stats.added,
-            deleted: stats.deleted,
-          });
-        }
-        if (patches.length > 0) {
-          return {
-            patches,
-            nodeSlug: typeof rec?.node_slug === "string" ? rec.node_slug : null,
-            harness: typeof rec?.harness === "string" ? rec.harness : null,
-            summary: typeof rec?.summary === "string" ? rec.summary : null,
-          };
-        }
-      }
-    } catch {
-      // fall through to unified diff parser
-    }
-  }
-
-  const lines = trimmed.split(/\r?\n/);
-  const hasDiffMarkers = lines.some(
-    (l) =>
-      l.startsWith("diff --git ") ||
-      l.startsWith("@@ ") ||
-      l.startsWith("+++ ") ||
-      l.startsWith("--- "),
-  );
-  if (!hasDiffMarkers) return null;
-
-  let path = "workspace.patch";
-  for (const line of lines) {
-    const gitMatch = /^diff --git a\/.+ b\/(.+)$/.exec(line);
-    if (gitMatch?.[1]) {
-      path = gitMatch[1].trim();
-      break;
-    }
-    const plusMatch = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
-    if (plusMatch?.[1] && plusMatch[1].trim() !== "/dev/null") {
-      path = plusMatch[1].trim();
-      break;
-    }
-  }
-  const stats = countDiffPatchStats(trimmed);
-  return {
-    patches: [
-      {
-        path,
-        diff: trimmed,
-        added: stats.added,
-        deleted: stats.deleted,
-      },
-    ],
-  };
-}
-
 /**
  * Splits a Markdown message into `text`, `code`, `tool_trace`, and `diff_patch` segments.
  * Extends the shared base segmenter with local compute-node `diff_patch` detection.
@@ -306,7 +202,7 @@ function splitRichSections(content: string): RichBodySection[] {
   const base = splitToolTraceSections(content);
   const out: RichBodySection[] = [];
   for (const sec of base) {
-    if (sec.kind === "tool_trace") {
+    if (sec.kind === "tool_trace" || sec.kind === "harness_status") {
       out.push(sec);
       continue;
     }
@@ -1254,172 +1150,11 @@ export function InlineApprovalCard(props: {
   );
 }
 
-function normalizePatchForDiffView(path: string, rawDiff: string): string {
-  const trimmed = rawDiff.trim();
-  if (!trimmed) return "";
-  if (
-    /^---\s+/m.test(trimmed) &&
-    /^\+\+\+\s+/m.test(trimmed)
-  ) {
-    return trimmed;
-  }
-  const cleanPath = path.replace(/^\/+/, "") || "file.txt";
-  return `--- a/${cleanPath}\n+++ b/${cleanPath}\n${trimmed}`;
-}
-
-export function DiffPatchCollapsible(props: {
-  patches: NodeDiffPatchItem[];
-  nodeSlug?: string | null;
-  harness?: string | null;
-  summary?: string | null;
-  testID?: string;
-}): JSX.Element {
-  const expanded = signal(false);
-  const layoutMode = signal<"unified" | "split">("unified");
-  const copiedPath = signal<string | null>(null);
-
-  const totalAdded = () => props.patches.reduce((sum, p) => sum + p.added, 0);
-  const totalDeleted = () => props.patches.reduce((sum, p) => sum + p.deleted, 0);
-
-  const headline = () => {
-    const target = [props.nodeSlug, props.harness].filter(Boolean).join(" · ");
-    const prefix = target
-      ? isEnLocale()
-        ? `Workspace diff (${target})`
-        : `工作区变更 (${target})`
-      : isEnLocale()
-        ? "Code Diff"
-        : "代码变更 Diff";
-    return isEnLocale()
-      ? `${prefix} · ${props.patches.length} ${props.patches.length === 1 ? "file" : "files"}`
-      : `${prefix} · ${props.patches.length} 个文件`;
-  };
-
-  const handleCopyDiff = async (patch: NodeDiffPatchItem) => {
-    await copyTextSafe(patch.diff);
-    copiedPath.set(patch.path);
-    setTimeout(() => {
-      if (copiedPath() === patch.path) copiedPath.set(null);
-    }, 1800);
-  };
-
-  return (
-    <View testID={props.testID} class="gap-1.5 w-full">
-      <Button
-        testID={props.testID ? `${props.testID}-toggle` : undefined}
-        style={resolveMotionStyle(AGENT_MOTION.hover)}
-        onPress={() => expanded.update((v) => !v)}
-        class="w-full px-3 py-1.5 rounded-[10px] bg-tint-field hover:bg-tint-strong flex-row items-center justify-between gap-2"
-      >
-        <View class="flex-row items-center gap-2 min-w-0 flex-1">
-          <ToneIcon name="git-branch" size={13} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs font-medium text-foreground truncate">{headline()}</Text>
-        </View>
-        <View class="flex-row items-center gap-2 shrink-0">
-          <Text class="text-xs font-mono text-added tabular-nums">{`+${totalAdded()}`}</Text>
-          <Text class="text-xs font-mono text-destructive tabular-nums">{`-${totalDeleted()}`}</Text>
-          <ToneIcon
-            name={expanded() ? "chevron-down" : "chevron-right"}
-            size={12}
-            class="tint-ink-tertiary"
-          />
-        </View>
-      </Button>
-
-      <If when={expanded()}>
-        <View
-          testID={props.testID ? `${props.testID}-body` : undefined}
-          style={G2}
-          class="rounded-[10px] border border-border bg-code-bg overflow-hidden gap-2 p-2.5"
-        >
-          <View class="flex-row items-center justify-between gap-2 px-0.5">
-            <If when={Boolean(props.summary)} else={<View />}>
-              <Text class="text-xs text-ink-secondary flex-1 truncate">{props.summary ?? ""}</Text>
-            </If>
-            <Button
-              style={resolveMotionStyle(AGENT_MOTION.press)}
-              onPress={() => layoutMode.update((m) => (m === "unified" ? "split" : "unified"))}
-              class="h-6 px-2 rounded-sm bg-surface hover:bg-tint-field shrink-0 items-center justify-center"
-            >
-              <Text class="text-xs text-ink-secondary">
-                {layoutMode() === "unified"
-                  ? isEnLocale()
-                    ? "Split"
-                    : "分栏"
-                  : isEnLocale()
-                    ? "Unified"
-                    : "合并"}
-              </Text>
-            </Button>
-          </View>
-          <Each of={props.patches} key={(p, idx) => `${p.path}:${idx}`}>
-            {(patch) => {
-              const lineCount = () => Math.max(4, patch().diff.split(/\r?\n/).length);
-              const diffHeight = () => Math.min(340, Math.max(100, lineCount() * 21 + 24));
-              return (
-                <View class="rounded-[8px] border border-border bg-background overflow-hidden">
-                  <View class="px-2.5 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-mono font-medium text-foreground truncate flex-1">
-                      {patch().path}
-                    </Text>
-                    <View class="flex-row items-center gap-2 shrink-0">
-                      <Text class="text-xs font-mono text-added tabular-nums">
-                        {`+${patch().added}`}
-                      </Text>
-                      <Text class="text-xs font-mono text-destructive tabular-nums">
-                        {`-${patch().deleted}`}
-                      </Text>
-                      <Button
-                        style={resolveMotionStyle(AGENT_MOTION.press)}
-                        onPress={() => void handleCopyDiff(patch())}
-                        class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-field"
-                      >
-                        <Text
-                          class={`text-xs ${
-                            copiedPath() === patch().path
-                              ? "text-added font-medium"
-                              : "text-ink-tertiary"
-                          }`}
-                        >
-                          {copiedPath() === patch().path
-                            ? isEnLocale()
-                              ? "Copied"
-                              : "已复制"
-                            : isEnLocale()
-                              ? "Copy"
-                              : "复制"}
-                        </Text>
-                      </Button>
-                    </View>
-                  </View>
-                  <View style={{ height: diffHeight() }} class="w-full">
-                    <DiffView
-                      patch={normalizePatchForDiffView(patch().path, patch().diff)}
-                      language={patch().language ?? patch().path}
-                      layout={layoutMode()}
-                      highlighting={true}
-                      lineNumbers={true}
-                      softWrap={true}
-                      fontSize={typographyPrefs().codeFontSize}
-                      fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
-                      lineHeight={resolveDiffLineHeight(typographyPrefs())}
-                      class="w-full h-full"
-                    />
-                  </View>
-                </View>
-              );
-            }}
-          </Each>
-        </View>
-      </If>
-    </View>
-  );
-}
-
 /* ── Unified MessageRichBody Powered by Native Incremental `<TextView>` ── */
 
 const CHAT_TEXT_VIEW_EXTENSIONS: MarkdownExtension[] = [
   { name: "tool_trace", language: "tool_trace" },
+  { name: "harness_status", language: "harness_status" },
   { name: "diff_patch", language: "diff_patch" },
   { name: "node_run_task", language: "node_run_task" },
   { name: "diff", language: "diff" },
@@ -1488,6 +1223,33 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
               props.testIDPrefix ? `${props.testIDPrefix}-trace-${currentIdx}` : undefined
             }
           />
+        );
+      }
+      return <View />;
+    }
+
+    if (node.name === "harness_status") {
+      const parsedStatus = parseHarnessStatusBlock(body);
+      if (parsedStatus) {
+        return (
+          <HarnessStatusBanner
+            status={parsedStatus}
+            testID={
+              props.testIDPrefix
+                ? `${props.testIDPrefix}-harness-status-${currentIdx}`
+                : undefined
+            }
+          />
+        );
+      }
+      if (props.streaming) {
+        return (
+          <View class="rounded-lg border border-border bg-tint-group px-3 py-2 flex-row items-center gap-2">
+            <ToneIcon name="cpu" size={13} class="tint-ink-tertiary shrink-0" />
+            <Text class="text-xs text-ink-secondary">
+              {isEnLocale() ? "Syncing compute-node status…" : "正在同步本机算力状态…"}
+            </Text>
+          </View>
         );
       }
       return <View />;
@@ -1586,7 +1348,11 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
             }
           >
             <TextView
-              markdown={props.isUser ? props.content : linkifyFileLineRefs(props.content)}
+              markdown={
+                props.isUser
+                  ? props.content
+                  : linkifyFileLineRefs(dedupeEchoedHarnessStatusMarkdown(props.content))
+              }
               options={getToneMarkdownOptions(Boolean(props.streaming && !props.isUser))}
               extensions={props.isUser ? undefined : CHAT_TEXT_VIEW_EXTENSIONS}
               renderCustom={props.isUser ? undefined : renderCustomNode}

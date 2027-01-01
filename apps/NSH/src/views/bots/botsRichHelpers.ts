@@ -239,6 +239,12 @@ function extractMentionsFromText(text: string): string[] {
   return mentions;
 }
 
+/** Strips fenced ```harness_status``` blocks when producing clean copy/preview/mention text. */
+export function stripHarnessStatusFences(text: string): string {
+  if (!text) return "";
+  return text.replace(/```harness_status[\s\S]*?```/gi, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 /**
  * Parses a bot message into structured thinking, rich segments (`text`, `code` with
  * optional fence metadata, `tool_trace` supporting both `tool_trace` and `trace` fences),
@@ -331,7 +337,7 @@ export function parseBotMessageContent(raw: string): ParsedBotMessage {
   }
 
   const cleanText = cleanParts.join("\n\n").trim();
-  const mentions = extractMentionsFromText(cleanText);
+  const mentions = extractMentionsFromText(stripHarnessStatusFences(cleanText));
 
   return {
     thinking,

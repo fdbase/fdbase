@@ -103,11 +103,13 @@ import {
   BotsPartialInterruptedBanner,
   BotsSseReconnectBanner,
 } from "./BotsRecoveryBanner";
+import { BotsSystemMessageCard } from "./BotsSystemMessageCard";
 import {
   extractUserQuoteBlocks,
   insertDateDividers,
   isBotSummaryMessage,
   parseBotMessageContent,
+  stripHarnessStatusFences,
   type UnifiedToolStep as RichUnifiedToolStep,
 } from "./botsRichHelpers";
 import {
@@ -718,11 +720,9 @@ function BotMessageRow(props: {
     isUser() ? extractUserQuoteBlocks(props.message.content) : { quotes: [], body: "" },
   );
 
-  const copyPayload = () => {
-    if (isUser()) return props.message.content;
-    const p = parsed();
-    return p ? p.cleanText : props.message.content;
-  };
+  const renderPayload = () =>
+    isUser() ? props.message.content : (parsed()?.cleanText ?? props.message.content);
+  const copyPayload = () => (isUser() ? renderPayload() : stripHarnessStatusFences(renderPayload()));
 
   return (
     <If
@@ -822,10 +822,10 @@ function BotMessageRow(props: {
                     </View>
                   </If>
 
-                  {/* Clean body via MessageRichBody (upgraded CodeBlockCard + DiffPatchCollapsible + file:line + fdb://) */}
-                  <If when={Boolean(copyPayload().trim())}>
+                  {/* Clean body via MessageRichBody (upgraded CodeBlockCard + HarnessStatusBanner + DiffPatchCollapsible + file:line + fdb://) */}
+                  <If when={Boolean(renderPayload().trim())}>
                     <MessageRichBody
-                      content={copyPayload()}
+                      content={renderPayload()}
                       isUser={false}
                       onSaveAsPage={props.onSaveCodeAsPage}
                       onOpenFileLink={props.onOpenFileLink}
@@ -925,15 +925,14 @@ function BotMessageRow(props: {
         </View>
       }
     >
-      <View testID={`bots-msg-${props.message.id}`} class="w-full items-center py-2">
-        <View class="flex-row items-center gap-2 w-full">
-          <View class="flex-1 h-[1px] bg-border" />
-          <View class="rounded-full bg-tint-field px-3 py-1 shrink-0">
-            <Text class="text-xs text-ink-secondary">{props.message.content}</Text>
-          </View>
-          <View class="flex-1 h-[1px] bg-border" />
-        </View>
-      </View>
+      <BotsSystemMessageCard
+        messageId={props.message.id}
+        content={props.message.content}
+        timestamp={formatShortTime(props.message.created_at)}
+        onSaveCodeAsPage={props.onSaveCodeAsPage}
+        onOpenFileLink={props.onOpenFileLink}
+        onOpenFdbUri={props.onOpenFdbUri}
+      />
     </If>
   );
 }

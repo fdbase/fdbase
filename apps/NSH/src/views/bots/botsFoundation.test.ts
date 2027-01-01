@@ -8,8 +8,14 @@
  *   user quote extraction, and local calendar-day date dividers
  */
 import { describe, expect, test } from "nsh/test";
+import { ApiError, apiClient } from "../../lib/api";
 import { localePreference, setLocalePreference } from "../../lib/i18n";
 import type { BotPluginBinding, BotThreadMessage } from "../../lib/types";
+import {
+  cancelBotThreadRun,
+  postBotThreadMessageClean,
+  serializeComposerAttachmentsForBot,
+} from "./botsApiExt";
 import {
   accessLevelToCapabilities,
   BOT_ROLE_PRESETS,
@@ -20,13 +26,24 @@ import {
   formatHarnessEngineLabel,
   HARNESS_ENGINES,
   humanizeCronExpr,
+  mergeComputeNodeOptions,
+  normalizeAvailableComputeNodes,
   normalizeHarnessEngine,
+  normalizeLocalHarnessBinding,
   parseSopGraph,
+  serializeLocalHarnessBinding,
   serializeSopGraph,
   type SopGraphDoc,
   validateSopGraphClient,
 } from "./botsData";
 import { bt, btForLocale } from "./botsI18n";
+import {
+  dedupeEchoedHarnessStatusMarkdown,
+  formatQuotedMessage,
+  parseHarnessStatusBlock,
+  parseMessageSegments,
+  splitToolTraceSections,
+} from "./messageRichParser";
 import {
   clearThreadQueuedMessages,
   createRequestGuard,
@@ -535,5 +552,232 @@ describe("botsRichHelpers message parsing, quotes & date dividers", () => {
     expect(isBotSummaryMessage({ ...summaryMsg, is_summary: false })).toBe(
       false,
     );
+  });
+});
+
+describe("unified LocalHarnessBinding, available_nodes, harness_status & attachments", () => {
+  test("serializes and normalizes unified LocalHarnessBinding with worktree_mode and max_concurrent_tasks", () => {
+    const serialized = serializeLocalHarnessBinding({
+      enabled: true,
+      harness: "claude",
+      computeNodeId: " desktop-mac-studio ",
+      workspaceDir: " /Users/dev/fdbase ",
+      fallbackToCloud: false,
+      worktreeMode: "always",
+      maxConcurrentTasks: 24,
+    });
+    expect(serialized).toEqual({
+      harness: "claude",
+      compute_node_id: "desktop-mac-studio",
+      workspace_dir: "/Users/dev/fdbase",
+      fallback_to_cloud: false,
+      worktree_mode: "always",
+      max_concurrent_tasks: 16,
+    });
+
+    const autoMatch = serializeLocalHarnessBinding({
+      enabled: true,
+      harness: "zeroclaw",
+      computeNodeId: "   ",
+      workspaceDir: "",
+      fallbackToCloud: true,
+      worktreeMode: "side_by_side",
+      maxConcurrentTasks: 0,
+    });
+    expect(autoMatch).toEqual({
+      harness: "zeroclaw",
+      fallback_to_cloud: true,
+      worktree_mode: "side_by_side",
+      max_concurrent_tasks: 1,
+    });
+
+    const normalized = normalizeLocalHarnessBinding({
+      harness: "codex",
+      compute_node_id: "mac-mini",
+      workspace_dir: "apps/NSH",
+      fallback_to_cloud: true,
+      worktree_mode: "off",
+      max_concurrent_tasks: 5,
+    });
+    expect(normalized).toEqual({
+      harness: "codex",
+      compute_node_id: "mac-mini",
+      workspace_dir: "apps/NSH",
+      fallback_to_cloud: true,
+      worktree_mode: "off",
+      max_concurrent_tasks: 5,
+    });
+  });
+
+  test("normalizes and sorts available_nodes online-first and merges fallbacks cleanly", () => {
+    const nodes = normalizeAvailableComputeNodes([
+      {
+        slug: "linux-box",
+        name: "Linux Build Box",
+        online: false,
+        allowed_roots: ["/srv/work"],
+        installed_harnesses: ["zeroclaw"],
+      },
+      {
+        slug: "desktop-mac-studio",
+        name: "Mac Studio",
+        online: true,
+        capabilities: ["exec", "git"],
+        allowed_roots: ["/Users/dev/fdbase", "/Users/dev/fdbase", "services/api"],
+        installed_harnesses: ["zeroclaw", "claude"],
+        last_seen_at: "2026-04-02T10:00:00Z",
+      },
+    ]);
+    expect(nodes.map((n) => n.slug)).toEqual(["desktop-mac-studio", "linux-box"]);
+    expect(nodes[0].allowed_roots).toEqual(["/Users/dev/fdbase", "services/api"]);
+    expect(nodes[0].installed_harnesses).toEqual(["zeroclaw", "claude"]);
+
+    const merged = mergeComputeNodeOptions(nodes, ["desktop-mac-studio", "extra-node"]);
+    expect(merged.map((n) => n.slug)).toContain("extra-node");
+    expect(merged.find((n) => n.slug === "desktop-mac-studio")?.name).toBe("Mac Studio");
+  });
+
+  test("parses harness_status fences without leaking raw JSON and dedupes echoed notice lines", () => {
+    const noticeMsg =
+      "本地算力节点「desktop-mac-studio」(zeroclaw) 当前离线，已自动降级为云端执行。";
+    const payload = JSON.stringify({
+      routing_mode: "fallback_to_cloud",
+      harness: "zeroclaw",
+      compute_node_id: "desktop-mac-studio",
+      node_online: false,
+      fallback_to_cloud: true,
+      message: noticeMsg,
+    });
+    const md = `\`\`\`harness_status\n${payload}\n\`\`\`\n\n> ${noticeMsg}\n\n已完成云端分析。`;
+
+    const parsed = parseHarnessStatusBlock(payload);
+    expect(parsed).toEqual({
+      routingMode: "fallback_to_cloud",
+      harness: "zeroclaw",
+      computeNodeId: "desktop-mac-studio",
+      nodeOnline: false,
+      fallbackToCloud: true,
+      message: noticeMsg,
+    });
+    // Truncated streaming JSON must not leak raw JSON
+    expect(parseHarnessStatusBlock('{"routing_mode":"fallback')).toBeNull();
+
+    const segments = parseMessageSegments(md);
+    expect(segments[0].kind).toBe("harness_status");
+    expect(segments.some((s) => s.kind === "code")).toBe(false);
+
+    const sections = splitToolTraceSections(md);
+    expect(sections[0].kind).toBe("harness_status");
+
+    const deduped = dedupeEchoedHarnessStatusMarkdown(md);
+    expect(deduped).not.toContain(`> ${noticeMsg}`);
+    expect(deduped).toContain("已完成云端分析。");
+
+    const quoted = formatQuotedMessage("研发搭子", md);
+    expect(quoted).not.toContain("routing_mode");
+    expect(quoted).toContain("已完成云端分析。");
+  });
+
+  test("serializes ComposerAttachment items for PostBotThreadMessageRequest.attachments", () => {
+    const serialized = serializeComposerAttachmentsForBot([
+      {
+        name: "schema.sql",
+        mimeType: "application/sql",
+        sizeBytes: 128,
+        textContent: "CREATE TABLE items (id UUID PRIMARY KEY);",
+        status: "ready",
+      },
+      {
+        name: "broken.bin",
+        mimeType: "application/octet-stream",
+        sizeBytes: 999,
+        status: "error",
+      },
+      {
+        name: "notes.md",
+        mimeType: "text/markdown",
+        textContent: "你好世界",
+        status: "ready",
+      },
+    ]);
+    expect(serialized).toEqual([
+      {
+        name: "schema.sql",
+        mime_type: "application/sql",
+        size_bytes: 128,
+        excerpt: "CREATE TABLE items (id UUID PRIMARY KEY);",
+      },
+      {
+        name: "notes.md",
+        mime_type: "text/markdown",
+        size_bytes: 12,
+        excerpt: "你好世界",
+      },
+    ]);
+  });
+
+  test("postBotThreadMessageClean forwards model override & attachments, and cancelBotThreadRun calls /cancel with 404 fallback", async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const origPost = apiClient.post.bind(apiClient);
+    let nextMode: "ok" | "cancel_ok" | "cancel_404" = "ok";
+    (apiClient as unknown as { post: typeof apiClient.post }).post = (async <T,>(
+      path: string,
+      body?: unknown,
+    ): Promise<T> => {
+      calls.push({ path, body });
+      if (nextMode === "cancel_404") {
+        throw new ApiError(404, "Not Found");
+      }
+      if (nextMode === "cancel_ok") {
+        return { cancelled: true, thread_id: "th-1" } as unknown as T;
+      }
+      return {
+        user_message: { id: "m1" },
+        dispatched_bot_replies: [],
+        summary_message: null,
+        rev: 1,
+      } as unknown as T;
+    }) as typeof apiClient.post;
+
+    try {
+      await postBotThreadMessageClean("space-1", "th-1", {
+        content: "检查 schema",
+        reasoning_effort: "high",
+        model: "gpt-5",
+        attachments: [
+          {
+            name: "schema.sql",
+            mime_type: "application/sql",
+            size_bytes: 42,
+            excerpt: "SELECT 1;",
+          },
+        ],
+      });
+      expect(calls[0].path).toBe("/api/v1/spaces/space-1/bots/threads/th-1/messages");
+      expect(calls[0].body).toEqual({
+        content: "检查 schema",
+        reasoning_effort: "high",
+        model: "gpt-5",
+        attachments: [
+          {
+            name: "schema.sql",
+            mime_type: "application/sql",
+            size_bytes: 42,
+            excerpt: "SELECT 1;",
+          },
+        ],
+      });
+
+      nextMode = "cancel_ok";
+      const okRes = await cancelBotThreadRun("space-1", "th-1");
+      expect(calls[1].path).toBe("/api/v1/spaces/space-1/bots/threads/th-1/cancel");
+      expect(okRes).toEqual({ cancelled: true, thread_id: "th-1" });
+
+      nextMode = "cancel_404";
+      const notFoundRes = await cancelBotThreadRun("space-1", "th-1");
+      expect(notFoundRes).toEqual({ cancelled: false });
+    } finally {
+      (apiClient as unknown as { post: typeof apiClient.post }).post = origPost;
+    }
   });
 });
