@@ -120,20 +120,37 @@ pub(crate) async fn run_zeroclaw_loop(
     params: ReactParams<'_>,
     options: &ZeroClawChatOptions,
 ) -> Result<ReactOutcome, AppError> {
-    let history = params
+    let (history, history_compaction) = params
         .repo
-        .load_history_for_llm(
+        .load_history_for_llm_with_compaction(
             params.principal.org_id,
             params.conv.id,
             Some(params.assistant_msg_id),
         )
         .await?;
+    let mut compactions = Vec::new();
+    if let Some(rec) = history_compaction {
+        if let Some(c_tx) = params.compaction_tx {
+            let _ = c_tx.send(rec.clone()).await;
+        }
+        compactions.push(rec);
+    }
 
-    let mut initial_messages: Vec<AgentMessage> = Vec::with_capacity(history.len() + 1);
+    let mut initial_messages: Vec<AgentMessage> = Vec::with_capacity(history.len() + 3);
     if !params.citations.is_empty() {
         initial_messages.push(AgentMessage::system(build_citation_system_context(
             params.citations,
         )));
+    }
+    if !params.rich_context.workspace_refs.is_empty() {
+        initial_messages.push(AgentMessage::system(
+            crate::p02::build_workspace_refs_system_context(&params.rich_context.workspace_refs),
+        ));
+    }
+    if !params.rich_context.attachments.is_empty() {
+        initial_messages.push(AgentMessage::system(
+            crate::p02::build_attachments_system_context(&params.rich_context.attachments),
+        ));
     }
     initial_messages.extend(
         history
@@ -163,7 +180,10 @@ pub(crate) async fn run_zeroclaw_loop(
         params.conv.space_id,
         available_descriptors.clone(),
     ));
-    let event_sink = Arc::new(ChatStreamEventSink::new(params.stream_tx.clone()));
+    let event_sink = Arc::new(
+        ChatStreamEventSink::new(params.stream_tx.clone())
+            .with_compaction_tx(params.compaction_tx.cloned()),
+    );
 
     let engine = FdbZeroClawEngine::new(
         Arc::clone(&model_provider) as Arc<dyn AgentModelProvider>,
@@ -229,6 +249,7 @@ pub(crate) async fn run_zeroclaw_loop(
         .await;
 
     let tool_outputs = tool_registry.take_outputs();
+    compactions.extend(event_sink.take_compactions());
 
     match outcome {
         Ok(AgentTurnOutcome::Completed {
@@ -248,6 +269,7 @@ pub(crate) async fn run_zeroclaw_loop(
                 },
                 tool_outputs,
                 mapped_trace,
+                compactions,
             ))
         }
         Ok(AgentTurnOutcome::SuspendedForApproval(susp)) => {
@@ -299,6 +321,7 @@ pub(crate) async fn run_zeroclaw_loop(
                 StreamDriveOutcome::Cancelled { partial_content },
                 tool_outputs,
                 map_tool_trace(&tool_trace),
+                compactions,
             ))
         }
         Err(AgentError::Cancelled) => Ok(ReactOutcome::Stream(
@@ -307,6 +330,7 @@ pub(crate) async fn run_zeroclaw_loop(
             },
             tool_outputs,
             Vec::new(),
+            compactions,
         )),
         Err(err) => {
             let app_err = model_provider
@@ -319,6 +343,7 @@ pub(crate) async fn run_zeroclaw_loop(
                 },
                 tool_outputs,
                 Vec::new(),
+                compactions,
             ))
         }
     }

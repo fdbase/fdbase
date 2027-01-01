@@ -6,6 +6,7 @@
 pub mod bridge;
 mod domain;
 pub mod guard;
+pub mod p02;
 mod react;
 mod repo;
 pub mod service;
@@ -22,9 +23,19 @@ pub use fdbase_proto::dto::chat::{
     SendMessageRequest, TokenUsage, UpdateConversationRequest,
 };
 pub use guard::{GuardDecision, MAX_REACT_STEPS, RepeatToolGuard, canonical_json};
+pub use p02::{
+    ATTACHMENTS_CONTEXT_HEADER, ChatAttachment, ChatAttachmentKind, ChatMessageSearchHit,
+    CompactionRecord, MAX_WORKSPACE_REFS_PER_MESSAGE, ParsedWorkspaceRef, RichMessageContext,
+    SearchMessagesResult, WORKSPACE_REFS_CONTEXT_HEADER, WorkspaceRefContext, WorkspaceRefKind,
+    attach_compaction_metadata, attachments_metadata_json, build_attachments_system_context,
+    build_search_snippet, build_workspace_refs_system_context, escape_like_pattern,
+    extract_compaction_record, parse_workspace_ref_uri, should_auto_title,
+    suggest_conversation_title, truncate_utf8, validate_and_normalize_attachments,
+    workspace_refs_metadata_json,
+};
 pub use service::{
-    ApprovalTrigger, ChatService, ToolTraceStep, detect_approval_trigger, detect_tool_command,
-    make_preview,
+    ApprovalTrigger, ChatService, ToolTraceStep, compact_history_for_llm,
+    compact_history_with_report, detect_approval_trigger, detect_tool_command, make_preview,
 };
 pub use zeroclaw::{ChatEngine, ENV_CHAT_ENGINE, ZeroClawChatOptions};
 

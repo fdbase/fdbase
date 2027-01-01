@@ -26,6 +26,10 @@ use crate::domain::{
     make_preview,
 };
 use crate::guard::{GuardDecision, MAX_REACT_STEPS, RepeatToolGuard};
+use crate::p02::{
+    CompactionRecord, RichMessageContext, build_attachments_system_context,
+    build_workspace_refs_system_context,
+};
 use crate::repo::ChatRepo;
 
 /// Outcome of driving an LLM stream alongside a `CancellationToken`.
@@ -63,6 +67,7 @@ pub(crate) enum ReactOutcome {
         StreamDriveOutcome,
         Vec<ToolExecutionOutput>,
         Vec<ToolTraceStep>,
+        Vec<CompactionRecord>,
     ),
     SuspendForApproval(Box<ApprovalSuspension>),
 }
@@ -74,6 +79,8 @@ pub(crate) struct ReactParams<'a> {
     pub(crate) conv: &'a ConversationSummary,
     pub(crate) assistant_msg_id: MessageId,
     pub(crate) citations: &'a [ChatCitationContext],
+    pub(crate) rich_context: &'a RichMessageContext,
+    pub(crate) compaction_tx: Option<&'a mpsc::Sender<CompactionRecord>>,
     pub(crate) provider_id: Option<ProviderId>,
     pub(crate) model_override: Option<&'a str>,
     pub(crate) reasoning_effort: Option<&'a str>,
@@ -338,14 +345,21 @@ pub(crate) async fn run_explicit_tool_command(
     )];
     let tool_outputs = vec![output];
 
-    let mut history = params
+    let (mut history, history_compaction) = params
         .repo
-        .load_history_for_llm(
+        .load_history_for_llm_with_compaction(
             params.principal.org_id,
             params.conv.id,
             Some(params.assistant_msg_id),
         )
         .await?;
+    let mut compactions = Vec::new();
+    if let Some(rec) = history_compaction {
+        if let Some(c_tx) = params.compaction_tx {
+            let _ = c_tx.send(rec.clone()).await;
+        }
+        compactions.push(rec);
+    }
     history.insert(
         0,
         ChatHistoryMessage {
@@ -353,6 +367,24 @@ pub(crate) async fn run_explicit_tool_command(
             content: build_tool_system_context(&tool_outputs),
         },
     );
+    if !params.rich_context.attachments.is_empty() {
+        history.insert(
+            0,
+            ChatHistoryMessage {
+                role: MessageRole::System,
+                content: build_attachments_system_context(&params.rich_context.attachments),
+            },
+        );
+    }
+    if !params.rich_context.workspace_refs.is_empty() {
+        history.insert(
+            0,
+            ChatHistoryMessage {
+                role: MessageRole::System,
+                content: build_workspace_refs_system_context(&params.rich_context.workspace_refs),
+            },
+        );
+    }
     if !params.citations.is_empty() {
         history.insert(
             0,
@@ -375,25 +407,49 @@ pub(crate) async fn run_explicit_tool_command(
     )
     .await;
 
-    Ok(ReactOutcome::Stream(outcome, tool_outputs, tool_trace))
+    Ok(ReactOutcome::Stream(
+        outcome,
+        tool_outputs,
+        tool_trace,
+        compactions,
+    ))
 }
 
 /// Runs the multi-step ReAct loop with `RepeatToolGuard` and HITL write-tool suspension.
 pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutcome, AppError> {
-    let history = params
+    let (history, history_compaction) = params
         .repo
-        .load_history_for_llm(
+        .load_history_for_llm_with_compaction(
             params.principal.org_id,
             params.conv.id,
             Some(params.assistant_msg_id),
         )
         .await?;
+    let mut compactions = Vec::new();
+    if let Some(rec) = history_compaction {
+        if let Some(c_tx) = params.compaction_tx {
+            let _ = c_tx.send(rec.clone()).await;
+        }
+        compactions.push(rec);
+    }
 
-    let mut messages: Vec<LlmTurnMessage> = Vec::with_capacity(history.len() + 2);
+    let mut messages: Vec<LlmTurnMessage> = Vec::with_capacity(history.len() + 4);
     if !params.citations.is_empty() {
         messages.push(LlmTurnMessage::text(
             MessageRole::System,
             build_citation_system_context(params.citations),
+        ));
+    }
+    if !params.rich_context.workspace_refs.is_empty() {
+        messages.push(LlmTurnMessage::text(
+            MessageRole::System,
+            build_workspace_refs_system_context(&params.rich_context.workspace_refs),
+        ));
+    }
+    if !params.rich_context.attachments.is_empty() {
+        messages.push(LlmTurnMessage::text(
+            MessageRole::System,
+            build_attachments_system_context(&params.rich_context.attachments),
         ));
     }
     messages.extend(
@@ -466,6 +522,7 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
                         StreamDriveOutcome::Cancelled { partial_content },
                         tool_outputs,
                         tool_trace,
+                        compactions,
                     ));
                 }
                 PumpOutcome::Failed {
@@ -479,6 +536,7 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
                         },
                         tool_outputs,
                         tool_trace,
+                        compactions,
                     ));
                 }
             };
@@ -590,6 +648,7 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
         },
         tool_outputs,
         tool_trace,
+        compactions,
     ))
 }
 
