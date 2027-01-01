@@ -31,6 +31,7 @@ use crate::bot_tools::{
     WritePolicyDecision, binding_allows_read, build_bot_tool_descriptors_for_bot,
     evaluate_write_policy,
 };
+use crate::compat_state::CompatRuntimeState;
 use crate::zeroclaw_bot_adapters::{
     BotHitlApprovalHandler, BotScopedToolRegistry, BotStreamEventSink, GatewayBotModelProvider,
 };
@@ -600,14 +601,17 @@ async fn handle_sop_step_failure(
 /// Returns `None` when the first inference step fails with zero progress (triggering
 /// `SyntheticBotReplyExecutor` graceful fallback).
 #[allow(clippy::too_many_arguments)]
-// reason: connects core services, bot tools, optional space ToolRegistry, principal, context, skills, and prompt messages
+// reason: connects core services, bot tools, optional space ToolRegistry/compat, principal, context, model/cancel overrides, and prompt messages
 pub async fn run_bot_zeroclaw_completion(
     core: &Arc<CoreServices>,
     tool_services: &BotToolServices,
     tool_registry: Option<Arc<ToolRegistry>>,
+    compat: Option<Arc<CompatRuntimeState>>,
     principal: &Principal,
     ctx: &BotReplyContext,
     provider_id: ProviderId,
+    model_override: Option<String>,
+    cancel: CancellationToken,
     initial_messages: Vec<AgentMessage>,
     skills_prompt: Option<String>,
 ) -> Option<String> {
@@ -617,35 +621,49 @@ pub async fn run_bot_zeroclaw_completion(
         tool_registry.as_deref(),
     );
 
+    let effective_model = model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| ctx.bot.model.clone());
+
     let model_provider = Arc::new(GatewayBotModelProvider::new(
         Arc::clone(core),
         principal.clone(),
         ctx.space_id,
         provider_id,
-        ctx.bot.model.clone(),
+        effective_model,
+        ctx.reasoning_effort.clone(),
         &descriptors,
     ));
-    let scoped_tools = Arc::new(BotScopedToolRegistry::new(
-        Arc::clone(core),
-        tool_services.clone(),
-        tool_registry,
-        principal.clone(),
-        ctx.space_id,
-        ctx.thread_id,
-        ctx.bot.clone(),
-        ctx.allowed_plugins.clone(),
-        descriptors.clone(),
-    ));
-    let approval_handler = Arc::new(BotHitlApprovalHandler::new(
-        Arc::clone(core),
-        tool_services.clone(),
-        principal.clone(),
-        ctx.space_id,
-        ctx.thread_id,
-        ctx.bot.clone(),
-        ctx.allowed_plugins.clone(),
-        &descriptors,
-    ));
+    let scoped_tools = Arc::new(
+        BotScopedToolRegistry::new(
+            Arc::clone(core),
+            tool_services.clone(),
+            tool_registry,
+            principal.clone(),
+            ctx.space_id,
+            ctx.thread_id,
+            ctx.bot.clone(),
+            ctx.allowed_plugins.clone(),
+            descriptors.clone(),
+        )
+        .with_compat(compat.clone()),
+    );
+    let approval_handler = Arc::new(
+        BotHitlApprovalHandler::new(
+            Arc::clone(core),
+            tool_services.clone(),
+            principal.clone(),
+            ctx.space_id,
+            ctx.thread_id,
+            ctx.bot.clone(),
+            ctx.allowed_plugins.clone(),
+            &descriptors,
+        )
+        .with_compat(compat),
+    );
     let event_sink = Arc::new(BotStreamEventSink::new(Arc::clone(core), ctx.clone()));
 
     let engine =
@@ -705,7 +723,7 @@ pub async fn run_bot_zeroclaw_completion(
             &sop_graph,
             run_config,
             auditing_sink,
-            CancellationToken::new(),
+            cancel.clone(),
         )
         .await
         {
@@ -745,7 +763,7 @@ pub async fn run_bot_zeroclaw_completion(
             None,
             run_config,
             Arc::clone(&event_sink) as Arc<dyn AgentEventSink>,
-            CancellationToken::new(),
+            cancel,
         )
         .await;
 
@@ -991,6 +1009,8 @@ mod tests {
             compute_node_id: Some("mac-mini".to_string()),
             workspace_dir: Some("repo".to_string()),
             fallback_to_cloud: true,
+            worktree_mode: None,
+            max_concurrent_tasks: None,
         };
 
         let unbound = assemble_bot_tool_descriptors_for_bot(&[], None, None);

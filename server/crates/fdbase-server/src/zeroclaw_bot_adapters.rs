@@ -12,7 +12,7 @@ use fdbase_agent_zeroclaw::{
     ModelTurnRequest, ModelTurnResponse,
 };
 use fdbase_core::CoreServices;
-use fdbase_core::gateway::{GatewayChatMessage, ToolCallRequest};
+use fdbase_core::gateway::{GatewayChatMessage, StreamDelta, ToolCallRequest};
 use fdbase_ext::{ToolAccessLevel, ToolRegistry, ToolScopeCeiling};
 use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::bots::{BotPluginBindingDto, BotSummary};
@@ -30,6 +30,8 @@ use crate::bot_tools::{
     TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS, WritePolicyDecision,
     binding_allows_read, evaluate_write_policy, execute_bot_tool,
 };
+use crate::bot_tools_node::apply_local_harness_defaults_with_compat;
+use crate::compat_state::CompatRuntimeState;
 use crate::zeroclaw_bridge::{is_forbidden_server_tool, plugin_id_for_bot_tool};
 
 /// Canonical bot tool names implemented natively by [`crate::bot_tools`].
@@ -59,18 +61,22 @@ pub(crate) struct GatewayBotModelProvider {
     space_id: SpaceId,
     provider_id: ProviderId,
     model_override: Option<String>,
+    reasoning_effort: Option<String>,
     summary_model_override: Option<String>,
     summary_timeout: Duration,
     descriptors: HashMap<String, ToolDescriptor>,
 }
 
 impl GatewayBotModelProvider {
+    #[allow(clippy::too_many_arguments)]
+    // reason: wires gateway services, identity, model/reasoning overrides, and authorized tool descriptors
     pub(crate) fn new(
         core: Arc<CoreServices>,
         principal: Principal,
         space_id: SpaceId,
         provider_id: ProviderId,
         model_override: Option<String>,
+        reasoning_effort: Option<String>,
         descriptors: &[ToolDescriptor],
     ) -> Self {
         let map = descriptors
@@ -88,6 +94,7 @@ impl GatewayBotModelProvider {
             space_id,
             provider_id,
             model_override,
+            reasoning_effort,
             summary_model_override,
             summary_timeout: DEFAULT_SUMMARY_TIMEOUT,
             descriptors: map,
@@ -107,6 +114,7 @@ impl AgentModelProvider for GatewayBotModelProvider {
         let space_id = self.space_id;
         let provider_id = self.provider_id;
         let model_override = self.model_override.clone();
+        let reasoning_effort = self.reasoning_effort.clone();
 
         let messages: Vec<GatewayChatMessage> = request
             .messages
@@ -121,19 +129,28 @@ impl AgentModelProvider for GatewayBotModelProvider {
             .collect();
 
         Box::pin(async move {
-            let (delta_tx, mut delta_rx) = mpsc::channel::<String>(128);
+            let (delta_tx, mut delta_rx) = mpsc::channel::<StreamDelta>(128);
             let cancel_fwd = cancel.clone();
             let forwarder = tokio::spawn(async move {
                 let mut streamed = String::new();
+                let mut streamed_thinking = String::new();
                 loop {
                     tokio::select! {
                         biased;
                         () = cancel_fwd.cancelled() => break,
                         maybe_chunk = delta_rx.recv() => match maybe_chunk {
-                            Some(chunk) => {
+                            Some(StreamDelta::Text(chunk)) => {
                                 if !chunk.is_empty() {
                                     streamed.push_str(&chunk);
                                     if chunk_tx.send(ModelStreamChunk::TextDelta(chunk)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Some(StreamDelta::Thinking(chunk)) => {
+                                if !chunk.is_empty() {
+                                    streamed_thinking.push_str(&chunk);
+                                    if chunk_tx.send(ModelStreamChunk::ThinkingDelta(chunk)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -142,16 +159,17 @@ impl AgentModelProvider for GatewayBotModelProvider {
                         }
                     }
                 }
-                streamed
+                (streamed, streamed_thinking)
             });
 
             let turn_res = core
                 .gateway
-                .stream_chat_with_tools(
+                .stream_chat_with_events(
                     &principal,
                     Some(space_id),
                     Some(provider_id),
                     model_override.as_deref(),
+                    reasoning_effort.as_deref(),
                     &messages,
                     &tools,
                     cancel.clone(),
@@ -159,7 +177,7 @@ impl AgentModelProvider for GatewayBotModelProvider {
                 )
                 .await;
 
-            let streamed = forwarder.await.unwrap_or_default();
+            let (streamed, streamed_thinking) = forwarder.await.unwrap_or_default();
 
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
@@ -171,13 +189,20 @@ impl AgentModelProvider for GatewayBotModelProvider {
             } else {
                 streamed
             };
+            let thinking = if !turn.thinking.is_empty() {
+                Some(turn.thinking)
+            } else if !streamed_thinking.is_empty() {
+                Some(streamed_thinking)
+            } else {
+                None
+            };
             let prompt_tokens = u64::try_from(turn.usage.prompt_tokens.max(0)).unwrap_or(0);
             let completion_tokens = u64::try_from(turn.usage.completion_tokens.max(0)).unwrap_or(0);
             let latency_ms = u64::try_from(turn.usage.latency_ms.max(0)).unwrap_or(0);
 
             Ok(ModelTurnResponse {
                 text,
-                thinking: None,
+                thinking,
                 tool_calls: turn
                     .tool_calls
                     .into_iter()
@@ -291,6 +316,7 @@ pub(crate) struct BotScopedToolRegistry {
     core: Arc<CoreServices>,
     tool_services: BotToolServices,
     tool_registry: Option<Arc<ToolRegistry>>,
+    compat: Option<Arc<CompatRuntimeState>>,
     principal: Principal,
     space_id: SpaceId,
     thread_id: Uuid,
@@ -317,6 +343,7 @@ impl BotScopedToolRegistry {
             core,
             tool_services,
             tool_registry,
+            compat: None,
             principal,
             space_id,
             thread_id,
@@ -324,6 +351,11 @@ impl BotScopedToolRegistry {
             allowed_plugins,
             descriptors,
         }
+    }
+
+    pub(crate) fn with_compat(mut self, compat: Option<Arc<CompatRuntimeState>>) -> Self {
+        self.compat = compat;
+        self
     }
 }
 
@@ -358,6 +390,7 @@ impl AgentToolRegistry for BotScopedToolRegistry {
         let core = Arc::clone(&self.core);
         let tool_services = self.tool_services.clone();
         let tool_registry = self.tool_registry.clone();
+        let compat = self.compat.clone();
         let principal = self.principal.clone();
         let space_id = self.space_id;
         let thread_id = self.thread_id;
@@ -375,6 +408,17 @@ impl AgentToolRegistry for BotScopedToolRegistry {
             }
 
             if CANONICAL_BOT_TOOLS.contains(&call.name.as_str()) {
+                let effective_args = if call.name == TOOL_NODE_RUN_TASK {
+                    apply_local_harness_defaults_with_compat(
+                        &call.arguments,
+                        bot.local_harness_binding.as_ref(),
+                        compat.as_deref(),
+                        principal.org_id,
+                    )
+                    .await
+                } else {
+                    call.arguments.clone()
+                };
                 let outcome = execute_bot_tool(
                     &core,
                     &tool_services,
@@ -384,7 +428,7 @@ impl AgentToolRegistry for BotScopedToolRegistry {
                     &bot,
                     &allowed_plugins,
                     &call.name,
-                    &call.arguments,
+                    &effective_args,
                 )
                 .await;
                 let payload = serde_json::to_string(&outcome.result_json)
@@ -513,6 +557,7 @@ impl AgentToolRegistry for BotScopedToolRegistry {
 pub(crate) struct BotHitlApprovalHandler {
     core: Arc<CoreServices>,
     tool_services: BotToolServices,
+    compat: Option<Arc<CompatRuntimeState>>,
     principal: Principal,
     space_id: SpaceId,
     thread_id: Uuid,
@@ -542,6 +587,7 @@ impl BotHitlApprovalHandler {
         Self {
             core,
             tool_services,
+            compat: None,
             principal,
             space_id,
             thread_id,
@@ -549,6 +595,11 @@ impl BotHitlApprovalHandler {
             allowed_plugins,
             descriptors: map,
         }
+    }
+
+    pub(crate) fn with_compat(mut self, compat: Option<Arc<CompatRuntimeState>>) -> Self {
+        self.compat = compat;
+        self
     }
 }
 
@@ -560,6 +611,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
     ) -> AgentBoxFuture<'a, AgentResult<ApprovalDecision>> {
         let core = Arc::clone(&self.core);
         let tool_services = self.tool_services.clone();
+        let compat = self.compat.clone();
         let principal = self.principal.clone();
         let space_id = self.space_id;
         let thread_id = self.thread_id;
@@ -594,6 +646,13 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                         ),
                     });
                 }
+                let effective_args = apply_local_harness_defaults_with_compat(
+                    &request.arguments,
+                    bot.local_harness_binding.as_ref(),
+                    compat.as_deref(),
+                    principal.org_id,
+                )
+                .await;
                 let outcome = execute_bot_tool(
                     &core,
                     &tool_services,
@@ -603,7 +662,7 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                     &bot,
                     &allowed_plugins,
                     &request.tool_name,
-                    &request.arguments,
+                    &effective_args,
                 )
                 .await;
                 if outcome.status == "pending_approval" {

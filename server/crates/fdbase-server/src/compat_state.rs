@@ -76,16 +76,73 @@ enum ComputeNodeSpaceScope {
     Explicit(Vec<SpaceId>),
 }
 
+/// Read-only snapshot of an organization's compute node presence and advertised metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgComputeNodeSnapshot {
+    pub slug: String,
+    pub name: String,
+    pub online: bool,
+    pub protocol_version: String,
+    pub capabilities: Vec<String>,
+    pub allowed_roots: Vec<String>,
+    pub installed_harnesses: Vec<String>,
+    pub last_seen_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone)]
 struct ComputeNodeState {
+    name: Option<String>,
     protocol_version: String,
     capabilities: Vec<String>,
+    allowed_roots: Vec<String>,
+    installed_harnesses: Vec<String>,
     connected_ws: bool,
     session_id: Option<u64>,
     owner_user_id: Option<UserId>,
     space_scope: ComputeNodeSpaceScope,
     outbound_tx: Option<mpsc::Sender<String>>,
     last_seen_at: DateTime<Utc>,
+}
+
+fn extract_harnesses_from_capabilities(capabilities: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in capabilities {
+        let lower = raw.trim().to_ascii_lowercase();
+        let candidate = lower
+            .strip_prefix("harness:")
+            .or_else(|| lower.strip_prefix("agent:"))
+            .or_else(|| lower.strip_prefix("cli:"))
+            .unwrap_or(lower.as_str());
+        let canonical = match candidate {
+            "zeroclaw" | "claude" | "codex" | "pi" | "acp" => Some(candidate.to_string()),
+            _ => None,
+        };
+        if let Some(h) = canonical
+            && !out.contains(&h)
+        {
+            out.push(h);
+        }
+    }
+    out
+}
+
+fn extract_roots_from_capabilities(capabilities: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in capabilities {
+        let trimmed = raw.trim();
+        let maybe_root = trimmed
+            .strip_prefix("root:")
+            .or_else(|| trimmed.strip_prefix("allowed_root:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(root) = maybe_root {
+            let root_owned = root.to_string();
+            if !out.contains(&root_owned) {
+                out.push(root_owned);
+            }
+        }
+    }
+    out
 }
 
 type PendingRpcMap = HashMap<(OrgId, String, String), (u64, oneshot::Sender<NodeRpcResponse>)>;
@@ -255,11 +312,39 @@ impl CompatRuntimeState {
             .as_ref()
             .and_then(|node| node.owner_user_id)
             .or(Some(principal.user_id));
+        let name = req
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| existing.as_ref().and_then(|node| node.name.clone()));
+        let parsed_harnesses = extract_harnesses_from_capabilities(&req.capabilities);
+        let installed_harnesses = if !parsed_harnesses.is_empty() {
+            parsed_harnesses
+        } else {
+            existing
+                .as_ref()
+                .map(|node| node.installed_harnesses.clone())
+                .unwrap_or_default()
+        };
+        let parsed_roots = extract_roots_from_capabilities(&req.capabilities);
+        let allowed_roots = if !parsed_roots.is_empty() {
+            parsed_roots
+        } else {
+            existing
+                .as_ref()
+                .map(|node| node.allowed_roots.clone())
+                .unwrap_or_default()
+        };
         guard.insert(
             (principal.org_id, slug),
             ComputeNodeState {
+                name,
                 protocol_version: protocol_version.clone(),
                 capabilities: req.capabilities.clone(),
+                allowed_roots,
+                installed_harnesses,
                 connected_ws: existing.as_ref().is_some_and(|node| node.connected_ws),
                 session_id: existing.as_ref().and_then(|node| node.session_id),
                 owner_user_id,
@@ -281,8 +366,11 @@ impl CompatRuntimeState {
         let entry = guard
             .entry((org_id, slug.to_string()))
             .or_insert_with(|| ComputeNodeState {
+                name: None,
                 protocol_version: COMPUTE_NODE_PROTOCOL_VERSION.to_string(),
                 capabilities: Vec::new(),
+                allowed_roots: Vec::new(),
+                installed_harnesses: Vec::new(),
                 connected_ws: connected,
                 session_id: None,
                 owner_user_id: None,
@@ -329,15 +417,23 @@ impl CompatRuntimeState {
         Self::check_owner_access(guard.get(&key), principal, slug, true)?;
         let session_id = self.next_ws_session_id.fetch_add(1, Ordering::Relaxed) + 1;
         let prev = guard.get(&key);
+        let name = prev.and_then(|n| n.name.clone());
         let protocol_version = prev
             .map(|n| n.protocol_version.clone())
             .unwrap_or_else(|| COMPUTE_NODE_PROTOCOL_VERSION.to_string());
         let capabilities = prev.map(|n| n.capabilities.clone()).unwrap_or_default();
+        let allowed_roots = prev.map(|n| n.allowed_roots.clone()).unwrap_or_default();
+        let installed_harnesses = prev
+            .map(|n| n.installed_harnesses.clone())
+            .unwrap_or_default();
         guard.insert(
             key,
             ComputeNodeState {
+                name,
                 protocol_version,
                 capabilities,
+                allowed_roots,
+                installed_harnesses,
                 connected_ws: true,
                 session_id: Some(session_id),
                 owner_user_id: Some(principal.user_id),
@@ -512,6 +608,70 @@ impl CompatRuntimeState {
         })
     }
 
+    /// Returns a read-only snapshot of all compute nodes registered for `org_id`,
+    /// ordered online-first, then most recently seen, then by slug ascending.
+    pub async fn list_org_nodes(&self, org_id: OrgId) -> Vec<OrgComputeNodeSnapshot> {
+        let guard = self.compute_nodes.read().await;
+        let mut nodes: Vec<OrgComputeNodeSnapshot> = guard
+            .iter()
+            .filter(|((entry_org, _), _)| *entry_org == org_id)
+            .map(|((_, slug), state)| OrgComputeNodeSnapshot {
+                slug: slug.clone(),
+                name: state.name.clone().unwrap_or_else(|| slug.clone()),
+                online: state.connected_ws,
+                protocol_version: state.protocol_version.clone(),
+                capabilities: state.capabilities.clone(),
+                allowed_roots: state.allowed_roots.clone(),
+                installed_harnesses: state.installed_harnesses.clone(),
+                last_seen_at: state.last_seen_at,
+            })
+            .collect();
+        nodes.sort_by(|a, b| {
+            b.online
+                .cmp(&a.online)
+                .then_with(|| b.last_seen_at.cmp(&a.last_seen_at))
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
+        nodes
+    }
+
+    /// Resolves the first online compute node slug in `org_id` (most recently seen, then slug asc).
+    pub async fn resolve_first_online_node_slug(&self, org_id: OrgId) -> Option<String> {
+        self.list_org_nodes(org_id)
+            .await
+            .into_iter()
+            .find(|node| node.online)
+            .map(|node| node.slug)
+    }
+
+    /// Updates optional display name, allowed roots, and installed harness metadata for a node.
+    pub async fn update_node_metadata(
+        &self,
+        org_id: OrgId,
+        slug: &str,
+        name: Option<String>,
+        allowed_roots: Option<Vec<String>>,
+        installed_harnesses: Option<Vec<String>>,
+    ) {
+        let mut guard = self.compute_nodes.write().await;
+        if let Some(entry) = guard.get_mut(&(org_id, slug.to_string())) {
+            if let Some(n) = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+            {
+                entry.name = Some(n);
+            }
+            if let Some(roots) = allowed_roots {
+                entry.allowed_roots = roots;
+            }
+            if let Some(harnesses) = installed_harnesses {
+                entry.installed_harnesses = harnesses;
+            }
+        }
+    }
+
     /// Touches `last_seen_at` and optionally updates capability tags for a connected node.
     pub async fn touch_ws_node(
         &self,
@@ -527,6 +687,14 @@ impl CompatRuntimeState {
         {
             entry.last_seen_at = now;
             if let Some(caps) = capabilities {
+                let harnesses = extract_harnesses_from_capabilities(&caps);
+                if !harnesses.is_empty() {
+                    entry.installed_harnesses = harnesses;
+                }
+                let roots = extract_roots_from_capabilities(&caps);
+                if !roots.is_empty() {
+                    entry.allowed_roots = roots;
+                }
                 entry.capabilities = caps;
             }
         }
@@ -820,6 +988,111 @@ mod tests {
                 "should reject {bad}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_org_nodes_and_resolve_first_online_node_slug_respects_org_and_online_status()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = CompatRuntimeState::new();
+        let org_a = OrgId::new();
+        let org_b = OrgId::new();
+        let owner_a = Principal {
+            user_id: UserId::new(),
+            org_id: org_a,
+            role: Role::Owner,
+            email: "a@example.com".to_string(),
+            display_name: "Owner A".to_string(),
+            session_id: fdbase_proto::SessionId::new(),
+        };
+        let owner_b = Principal {
+            user_id: UserId::new(),
+            org_id: org_b,
+            role: Role::Owner,
+            email: "b@example.com".to_string(),
+            display_name: "Owner B".to_string(),
+            session_id: fdbase_proto::SessionId::new(),
+        };
+
+        // Offline heartbeat-only node in org_a
+        state
+            .record_heartbeat(
+                &owner_a,
+                "offline-box".to_string(),
+                &ComputeNodeHeartbeatRequest {
+                    slug: "offline-box".to_string(),
+                    name: Some("Offline Box".to_string()),
+                    kind: None,
+                    protocol_version: Some("1.0".to_string()),
+                    max_slots: 2,
+                    active_slots: 0,
+                    capabilities: vec![
+                        "local_files".to_string(),
+                        "harness:claude".to_string(),
+                        "root:/Users/dev/repo".to_string(),
+                    ],
+                },
+                Utc::now(),
+            )
+            .await?;
+
+        assert_eq!(state.resolve_first_online_node_slug(org_a).await, None);
+
+        // Online node in org_b must not leak into org_a
+        let (tx_b, _rx_b) = mpsc::channel(4);
+        state
+            .register_ws_session(&owner_b, "other-org-node", Vec::new(), tx_b)
+            .await?;
+        assert_eq!(state.resolve_first_online_node_slug(org_a).await, None);
+        assert_eq!(
+            state.resolve_first_online_node_slug(org_b).await.as_deref(),
+            Some("other-org-node")
+        );
+
+        // Online node in org_a with heartbeat metadata
+        state
+            .record_heartbeat(
+                &owner_a,
+                "mac-studio".to_string(),
+                &ComputeNodeHeartbeatRequest {
+                    slug: "mac-studio".to_string(),
+                    name: Some("Mac Studio".to_string()),
+                    kind: None,
+                    protocol_version: Some("1.0".to_string()),
+                    max_slots: 4,
+                    active_slots: 1,
+                    capabilities: vec![
+                        "local_cli_agents".to_string(),
+                        "codex".to_string(),
+                        "claude".to_string(),
+                        "allowed_root:/workspace/app".to_string(),
+                    ],
+                },
+                Utc::now(),
+            )
+            .await?;
+        let (tx_a, _rx_a) = mpsc::channel(4);
+        state
+            .register_ws_session(&owner_a, "mac-studio", Vec::new(), tx_a)
+            .await?;
+
+        assert_eq!(
+            state.resolve_first_online_node_slug(org_a).await.as_deref(),
+            Some("mac-studio")
+        );
+
+        let nodes_a = state.list_org_nodes(org_a).await;
+        assert_eq!(nodes_a.len(), 2);
+        assert_eq!(nodes_a[0].slug, "mac-studio");
+        assert_eq!(nodes_a[0].name, "Mac Studio");
+        assert!(nodes_a[0].online);
+        assert_eq!(nodes_a[0].installed_harnesses, vec!["codex", "claude"]);
+        assert_eq!(nodes_a[0].allowed_roots, vec!["/workspace/app"]);
+        assert_eq!(nodes_a[1].slug, "offline-box");
+        assert!(!nodes_a[1].online);
+        assert_eq!(nodes_a[1].installed_harnesses, vec!["claude"]);
+        assert_eq!(nodes_a[1].allowed_roots, vec!["/Users/dev/repo"]);
+
         Ok(())
     }
 }
