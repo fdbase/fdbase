@@ -415,7 +415,7 @@ impl ToolHandler for MeetingsCreateActionItemTool {
                     "title": { "type": "string", "description": "Action item title" },
                     "assignee_name": { "type": "string", "description": "Optional assignee display name" },
                     "due_at": { "type": "string", "format": "date-time", "description": "Optional due timestamp (RFC 3339)" },
-                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+                    "priority": { "type": "string", "enum": ["low", "medium", "high"] },
                     "linked_uri": { "type": "string", "description": "Optional fdb:// URI link" }
                 }
             }),

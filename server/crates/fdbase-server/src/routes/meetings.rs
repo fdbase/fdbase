@@ -18,6 +18,9 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::auth::AuthPrincipal;
 use crate::error::ApiResult;
+use crate::routes::meetings_v2::{
+    build_content_disposition, parse_byte_range, sync_meeting_to_memory,
+};
 use crate::state::AppState;
 
 /// Query parameters for `GET /api/v1/meetings`.
@@ -33,9 +36,10 @@ pub struct ListMeetingsQuery {
 
 /// Multipart form contract for `POST /api/v1/meetings/{id}/audio`.
 #[derive(Debug, ToSchema)]
+// reason: schema-only multipart contract struct referenced by utoipa OpenAPI macro
 #[allow(dead_code)]
 pub struct UploadMeetingAudioRequest {
-    /// Audio or transcript file payload (max 50 MiB).
+    /// Audio or transcript file payload (max 250 MiB).
     #[schema(value_type = String, format = Binary)]
     pub file: Vec<u8>,
 }
@@ -231,6 +235,44 @@ pub async fn update_meeting(
         .meetings
         .update_meeting(&principal, id, req)
         .await?;
+
+    let target_id = id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(updated.meeting.space_id),
+            Some(principal.user_id),
+            "meetings.update",
+            "meeting",
+            Some(&target_id),
+            json!({
+                "title": updated.meeting.title,
+                "status": updated.meeting.status,
+                "transcription_status": updated.meeting.transcription_status,
+                "summary_status": updated.meeting.summary_status,
+            }),
+            None,
+        )
+        .await;
+
+    // Best-effort async MemoryHub sync when transitioning into `completed` for the first time
+    if existing.meeting.status != MeetingStatus::Completed
+        && updated.meeting.status == MeetingStatus::Completed
+    {
+        let memory = std::sync::Arc::clone(&services.memory);
+        let bg_principal = principal.clone();
+        let bg_detail = updated.clone();
+        let cancel = state.shutdown.child_token();
+        state.tracker.spawn(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => {}
+                _ = sync_meeting_to_memory(&memory, &bg_principal, &bg_detail, &[]) => {}
+            }
+        });
+    }
+
     Ok(Json(updated))
 }
 
@@ -392,7 +434,7 @@ pub async fn upload_audio(
     Ok(Json(detail))
 }
 
-/// Downloads a meeting's attached audio or transcript binary payload.
+/// Downloads a meeting's attached audio or transcript binary payload with HTTP Range support.
 #[utoipa::path(
     get,
     path = "/api/v1/meetings/{id}/audio",
@@ -401,14 +443,17 @@ pub async fn upload_audio(
     params(("id" = MeetingId, Path, description = "Meeting ID")),
     responses(
         (status = 200, description = "Raw meeting audio or transcript bytes", content_type = "application/octet-stream"),
+        (status = 206, description = "Partial audio/transcript byte range", content_type = "application/octet-stream"),
         (status = 403, description = "Forbidden", body = ErrorBody),
-        (status = 404, description = "Meeting or audio not found, or plugin disabled", body = ErrorBody)
+        (status = 404, description = "Meeting or audio not found, or plugin disabled", body = ErrorBody),
+        (status = 416, description = "Requested byte range not satisfiable")
     )
 )]
 pub async fn download_audio(
     State(state): State<AppState>,
     AuthPrincipal(principal): AuthPrincipal,
     Path(id): Path<MeetingId>,
+    request_headers: HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
     let services = state.require_services()?;
     services
@@ -436,28 +481,45 @@ pub async fn download_audio(
         .meetings
         .download_audio_blob(&principal, id)
         .await?;
+    let total_len = bytes.len();
 
     let mut headers = HeaderMap::new();
     let content_type = HeaderValue::from_str(&mime_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     headers.insert(header::CONTENT_TYPE, content_type);
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
-    let safe_ascii_name: String = filename
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let disposition_str = format!("attachment; filename=\"{safe_ascii_name}\"");
+    let disposition_str = build_content_disposition(&filename);
     if let Ok(val) = HeaderValue::from_str(&disposition_str) {
         headers.insert(header::CONTENT_DISPOSITION, val);
     }
 
-    Ok((headers, bytes))
+    if let Some(range_header) = request_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+    {
+        let Some((start, end_inclusive)) = parse_byte_range(range_header, total_len) else {
+            if let Ok(val) = HeaderValue::from_str(&format!("bytes */{total_len}")) {
+                headers.insert(header::CONTENT_RANGE, val);
+            }
+            return Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers, Vec::new()));
+        };
+        let slice = bytes[start..=end_inclusive].to_vec();
+        if let Ok(val) =
+            HeaderValue::from_str(&format!("bytes {start}-{end_inclusive}/{total_len}"))
+        {
+            headers.insert(header::CONTENT_RANGE, val);
+        }
+        if let Ok(val) = HeaderValue::from_str(&slice.len().to_string()) {
+            headers.insert(header::CONTENT_LENGTH, val);
+        }
+        return Ok((StatusCode::PARTIAL_CONTENT, headers, slice));
+    }
+
+    if let Ok(val) = HeaderValue::from_str(&total_len.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, val);
+    }
+    Ok((StatusCode::OK, headers, bytes))
 }
 
 /// Creates a new action item attached to a meeting.
@@ -579,6 +641,28 @@ pub async fn update_action_item(
         .meetings
         .update_action_item(&principal, id, item_id, req)
         .await?;
+
+    let target_id = item.id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(item.space_id),
+            Some(principal.user_id),
+            "meetings.action_item.update",
+            "meeting_action_item",
+            Some(&target_id),
+            json!({
+                "meeting_id": item.meeting_id,
+                "title": item.title,
+                "status": item.status,
+                "priority": item.priority,
+            }),
+            None,
+        )
+        .await;
+
     Ok(Json(item))
 }
 

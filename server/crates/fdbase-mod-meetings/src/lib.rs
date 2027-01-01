@@ -6,16 +6,21 @@
 
 pub mod domain;
 mod repo;
+mod repo_segments;
 pub mod service;
 
 pub use domain::{
     DEFAULT_SEARCH_LIMIT, MAX_LINKED_URIS, MAX_MEETING_AUDIO_BYTES, MAX_PARTICIPANTS,
-    MAX_SEARCH_LIMIT, MAX_TITLE_CHARS, extract_action_candidates,
-    normalize_and_validate_audio_mime, sanitize_audio_filename, validate_uri,
+    MAX_SEARCH_LIMIT, MAX_SEGMENTS_PER_UPSERT, MAX_TITLE_CHARS, escape_ilike,
+    extract_action_candidates, normalize_and_validate_audio_mime, render_segments_to_transcript_md,
+    sanitize_audio_filename, validate_uri,
 };
 pub use fdbase_proto::dto::meetings::{
-    CreateMeetingActionItemRequest, CreateMeetingRequest, MeetingActionItemSummary, MeetingDetail,
-    MeetingSummary, UpdateMeetingActionItemRequest, UpdateMeetingRequest,
+    CreateMeetingActionItemRequest, CreateMeetingRequest, ExtractMeetingActionsRequest,
+    ExtractMeetingActionsResponse, GenerateMeetingMinutesRequest, GenerateMeetingMinutesResponse,
+    MeetingActionItemSummary, MeetingDetail, MeetingSummary, MeetingTranscriptSegment,
+    PromoteMeetingRequest, RenameMeetingSpeakerRequest, UpdateMeetingActionItemRequest,
+    UpdateMeetingRequest, UpsertMeetingSegmentsRequest, UpsertTranscriptSegmentItem,
 };
 pub use service::MeetingsService;
 
@@ -201,6 +206,11 @@ mod tests {
                         "fdb://calendar/event/123".to_string(),
                         "fdb://kb/doc/456".to_string(),
                     ]),
+                    audio_duration_ms: Some(3_600_000),
+                    consent_mode: Some("announced_notice".to_string()),
+                    transcription_status: Some("completed".to_string()),
+                    summary_status: Some("idle".to_string()),
+                    calendar_event_id: None,
                 },
             )
             .await?;
@@ -215,6 +225,9 @@ mod tests {
         assert!(!created.meeting.has_audio_blob);
         assert_eq!(created.meeting.action_item_count, 0);
         assert_eq!(created.meeting.open_action_count, 0);
+        assert_eq!(created.meeting.audio_duration_ms, 3_600_000);
+        assert_eq!(created.meeting.consent_mode, "announced_notice");
+        assert_eq!(created.meeting.transcription_status, "completed");
 
         // Unsafe URI rejected on create
         let bad_uri = service
@@ -232,6 +245,11 @@ mod tests {
                     transcript_md: None,
                     notes_md: None,
                     linked_uris: Some(vec!["javascript:alert(1)".to_string()]),
+                    audio_duration_ms: None,
+                    consent_mode: None,
+                    transcription_status: None,
+                    summary_status: None,
+                    calendar_event_id: None,
                 },
             )
             .await;
@@ -245,14 +263,8 @@ mod tests {
                 UpdateMeetingRequest {
                     title: Some("Q4 Architecture Review (Final)".to_string()),
                     status: Some(MeetingStatus::Completed),
-                    started_at: None,
-                    ended_at: None,
-                    location: None,
-                    participants: None,
                     summary_md: Some("Finalized L3 meetings isolation and 中文纪要.".to_string()),
-                    transcript_md: None,
-                    notes_md: None,
-                    linked_uris: None,
+                    ..Default::default()
                 },
             )
             .await?;
@@ -443,6 +455,11 @@ mod tests {
                     transcript_md: None,
                     notes_md: None,
                     linked_uris: None,
+                    audio_duration_ms: None,
+                    consent_mode: None,
+                    transcription_status: None,
+                    summary_status: None,
+                    calendar_event_id: None,
                 },
             )
             .await?;
@@ -484,12 +501,105 @@ mod tests {
                         transcript_md: None,
                         notes_md: None,
                         linked_uris: None,
+                        audio_duration_ms: None,
+                        consent_mode: None,
+                        transcription_status: None,
+                        summary_status: None,
+                        calendar_event_id: None,
                     },
                 )
                 .await,
             Err(AppError::NotFound(_))
         ));
         let _ = other_space;
+
+        // 6b. Structured segments upsert -> transcript sync -> speaker rename -> promote
+        let segs = service
+            .upsert_segments(
+                &owner,
+                created.meeting.id,
+                UpsertMeetingSegmentsRequest {
+                    segments: vec![
+                        UpsertTranscriptSegmentItem {
+                            seq: 0,
+                            start_ms: 0,
+                            end_ms: 4_000,
+                            channel: "mic".to_string(),
+                            speaker_label: "Alice".to_string(),
+                            text: "100% committed to shipping v2".to_string(),
+                            confidence: Some(0.96),
+                        },
+                        UpsertTranscriptSegmentItem {
+                            seq: 1,
+                            start_ms: 4_000,
+                            end_ms: 9_000,
+                            channel: "system".to_string(),
+                            speaker_label: "Bob".to_string(),
+                            text: "Let's keep speaker rename scoped".to_string(),
+                            confidence: Some(0.91),
+                        },
+                    ],
+                    replace: true,
+                },
+            )
+            .await?;
+        assert_eq!(segs.len(), 2);
+
+        // ILIKE escaping check: literal "100%" matches only the meeting containing "100%"
+        let pct_hits = service
+            .search_meetings(&owner, Some(space_a), "100%", 10)
+            .await?;
+        assert_eq!(pct_hits.len(), 1);
+        assert_eq!(pct_hits[0].id, created.meeting.id);
+        let non_matching_wildcard = service
+            .search_meetings(&owner, Some(space_a), "___NO_SUCH___%", 10)
+            .await?;
+        assert!(non_matching_wildcard.is_empty());
+
+        let renamed = service
+            .rename_speaker(
+                &owner,
+                created.meeting.id,
+                RenameMeetingSpeakerRequest {
+                    from_label: "Alice".to_string(),
+                    to_label: "Alice Zhang".to_string(),
+                },
+            )
+            .await?;
+        assert_eq!(renamed.segments[0].speaker_label, "Alice Zhang");
+        assert!(renamed.transcript_md.contains("[00:00] Alice Zhang:"));
+        assert!(
+            renamed
+                .meeting
+                .participants
+                .contains(&"Alice Zhang".to_string())
+        );
+        assert_eq!(renamed.meeting.segment_count, 2);
+
+        // Cross-space promote with speaker redaction & audio stripping
+        let promoted = service
+            .promote_meeting(
+                &owner,
+                created.meeting.id,
+                PromoteMeetingRequest {
+                    target_space_id: space_b,
+                    strip_raw_audio: Some(true),
+                    redact_speakers: Some(true),
+                    note: Some("Shared with leadership".to_string()),
+                },
+            )
+            .await?;
+        assert_eq!(promoted.meeting.space_id, space_b);
+        assert!(!promoted.meeting.has_audio_blob);
+        assert_eq!(promoted.segments.len(), 2);
+        assert_eq!(promoted.segments[0].speaker_label, "参会人 A");
+        assert_eq!(promoted.segments[1].speaker_label, "参会人 B");
+        assert!(
+            promoted
+                .notes_md
+                .contains("晋升说明：Shared with leadership")
+        );
+        assert_eq!(promoted.action_items.len(), 1);
 
         // 7. Delete meeting cleans up blob and returns SpaceId
         let deleted_space = service.delete_meeting(&owner, created.meeting.id).await?;

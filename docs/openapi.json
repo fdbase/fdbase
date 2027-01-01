@@ -6530,7 +6530,7 @@
         "tags": [
           "Meetings"
         ],
-        "summary": "Downloads a meeting's attached audio or transcript binary payload.",
+        "summary": "Downloads a meeting's attached audio or transcript binary payload with HTTP Range support.",
         "operationId": "download_audio",
         "parameters": [
           {
@@ -6546,6 +6546,12 @@
         "responses": {
           "200": {
             "description": "Raw meeting audio or transcript bytes",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "206": {
+            "description": "Partial audio/transcript byte range",
             "content": {
               "application/octet-stream": {}
             }
@@ -6569,6 +6575,9 @@
                 }
               }
             }
+          },
+          "416": {
+            "description": "Requested byte range not satisfiable"
           }
         },
         "security": [
@@ -6617,6 +6626,442 @@
           },
           "400": {
             "description": "Invalid multipart payload, MIME type, or file too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Meeting not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/extract-actions": {
+      "post": {
+        "tags": [
+          "Meetings"
+        ],
+        "summary": "Extracts action item candidates from meeting notes/transcript and optionally persists them.",
+        "operationId": "extract_actions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Meeting ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MeetingId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractMeetingActionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Extracted action item candidates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractMeetingActionsResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Meeting not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/generate-minutes": {
+      "post": {
+        "tags": [
+          "Meetings"
+        ],
+        "summary": "Generates structured meeting minutes (via configured LLM gateway with deterministic fallback),\noptionally deduplicates/creates action items, and syncs extracted facts/decisions to MemoryHub.",
+        "operationId": "generate_minutes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Meeting ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MeetingId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateMeetingMinutesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Generated minutes and sync receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateMeetingMinutesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid template or input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Meeting not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/promote": {
+      "post": {
+        "tags": [
+          "Meetings"
+        ],
+        "summary": "Promotes a meeting record to another space as an independent copy.",
+        "operationId": "promote_meeting",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Source Meeting ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MeetingId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteMeetingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Promoted meeting copy created in target space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Meeting or target space not found, or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/segments": {
+      "get": {
+        "tags": [
+          "Meetings"
+        ],
+        "summary": "Lists ordered structured transcript segments for a meeting.",
+        "operationId": "list_segments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Meeting ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MeetingId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ordered transcript segments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MeetingTranscriptSegment"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Meeting not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Meetings"
+        ],
+        "summary": "Upserts (or replaces) structured transcript segments and synchronizes `transcript_md`.",
+        "operationId": "upsert_segments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Meeting ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MeetingId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertMeetingSegmentsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated ordered transcript segments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MeetingTranscriptSegment"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid segment payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Meeting not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meetings/{id}/speakers": {
+      "patch": {
+        "tags": [
+          "Meetings"
+        ],
+        "summary": "Renames a speaker label strictly within a single meeting (PIPL-compliant).",
+        "operationId": "rename_speaker",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Meeting ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MeetingId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameMeetingSpeakerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Meeting updated with renamed speaker",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid speaker labels",
             "content": {
               "application/json": {
                 "schema": {
@@ -19050,6 +19495,26 @@
           "title"
         ],
         "properties": {
+          "audio_duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "calendar_event_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "consent_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ended_at": {
             "type": [
               "string",
@@ -19113,10 +19578,22 @@
               "null"
             ]
           },
+          "summary_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
           },
           "transcript_md": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transcription_status": {
             "type": [
               "string",
               "null"
@@ -20221,6 +20698,41 @@
           }
         }
       },
+      "ExtractMeetingActionsRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/meetings/{id}/extract-actions`.",
+        "properties": {
+          "create": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "When `true`, deduplicates and persists extracted candidates as action items."
+          }
+        }
+      },
+      "ExtractMeetingActionsResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/meetings/{id}/extract-actions`.",
+        "required": [
+          "candidates",
+          "created"
+        ],
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeetingActionItemSummary"
+            }
+          }
+        }
+      },
       "FieldId": {
         "type": "string",
         "format": "uuid",
@@ -20568,6 +21080,69 @@
             "items": {
               "$ref": "#/components/schemas/GatewayModelEntry"
             }
+          }
+        }
+      },
+      "GenerateMeetingMinutesRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/meetings/{id}/generate-minutes`.",
+        "properties": {
+          "create_action_items": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to deduplicate and create extracted action items (defaults to `true`)."
+          },
+          "sync_memory": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether to sync extracted decisions/facts to MemoryHub (defaults to `true`)."
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Template key: `general` | `standup` | `review` | `interview` | `one_on_one`."
+          }
+        }
+      },
+      "GenerateMeetingMinutesResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/meetings/{id}/generate-minutes`.",
+        "required": [
+          "detail",
+          "generation_mode",
+          "decisions",
+          "created_action_items",
+          "synced_memory_count"
+        ],
+        "properties": {
+          "created_action_items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeetingActionItemSummary"
+            }
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detail": {
+            "$ref": "#/components/schemas/MeetingDetail"
+          },
+          "generation_mode": {
+            "type": "string",
+            "description": "`\"llm\"` when generated via configured LLM gateway, or `\"heuristic_fallback\"`."
+          },
+          "synced_memory_count": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -21634,7 +22209,7 @@
       },
       "MeetingDetail": {
         "type": "object",
-        "description": "Full meeting payload including transcript, notes, and action items.",
+        "description": "Full meeting payload including transcript, notes, structured segments, and action items.",
         "required": [
           "meeting",
           "transcript_md",
@@ -21653,6 +22228,12 @@
           },
           "notes_md": {
             "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeetingTranscriptSegment"
+            }
           },
           "transcript_md": {
             "type": "string"
@@ -21699,6 +22280,10 @@
             "type": "integer",
             "format": "int64"
           },
+          "audio_duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
           "audio_filename": {
             "type": [
               "string",
@@ -21714,6 +22299,16 @@
           "audio_size_bytes": {
             "type": "integer",
             "format": "int64"
+          },
+          "calendar_event_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "consent_mode": {
+            "type": "string"
           },
           "created_at": {
             "type": "string",
@@ -21764,6 +22359,10 @@
               "type": "string"
             }
           },
+          "segment_count": {
+            "type": "integer",
+            "format": "int64"
+          },
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
           },
@@ -21780,7 +22379,74 @@
           "summary_md": {
             "type": "string"
           },
+          "summary_status": {
+            "type": "string"
+          },
           "title": {
+            "type": "string"
+          },
+          "transcription_status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MeetingTranscriptSegment": {
+        "type": "object",
+        "description": "A single structured transcript segment with millisecond timestamps, audio channel,\nand per-meeting speaker label.",
+        "required": [
+          "id",
+          "meeting_id",
+          "seq",
+          "start_ms",
+          "end_ms",
+          "channel",
+          "speaker_label",
+          "text",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "meeting_id": {
+            "$ref": "#/components/schemas/MeetingId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "speaker_label": {
+            "type": "string"
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "text": {
             "type": "string"
           },
           "updated_at": {
@@ -24324,6 +24990,39 @@
           }
         }
       },
+      "PromoteMeetingRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/meetings/{id}/promote`.",
+        "required": [
+          "target_space_id"
+        ],
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional provenance note prepended to promoted notes."
+          },
+          "redact_speakers": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Anonymize speaker labels to `参会人 A/B/...` in the promoted copy (defaults to `false`)."
+          },
+          "strip_raw_audio": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Strip raw audio blob during promotion (defaults to `true`; set `false` to copy blob)."
+          },
+          "target_space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          }
+        }
+      },
       "ProviderId": {
         "type": "string",
         "format": "uuid",
@@ -24934,6 +25633,22 @@
           "synced_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "RenameMeetingSpeakerRequest": {
+        "type": "object",
+        "description": "Request payload for `PATCH /api/v1/meetings/{id}/speakers` (single-meeting PIPL scope).",
+        "required": [
+          "from_label",
+          "to_label"
+        ],
+        "properties": {
+          "from_label": {
+            "type": "string"
+          },
+          "to_label": {
+            "type": "string"
           }
         }
       },
@@ -28012,6 +28727,26 @@
         "type": "object",
         "description": "Request payload to partially update a meeting record.",
         "properties": {
+          "audio_duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "calendar_event_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "consent_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "ended_at": {
             "type": [
               "string",
@@ -28072,6 +28807,12 @@
               "null"
             ]
           },
+          "summary_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": [
               "string",
@@ -28079,6 +28820,12 @@
             ]
           },
           "transcript_md": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transcription_status": {
             "type": [
               "string",
               "null"
@@ -28795,7 +29542,25 @@
           "file": {
             "type": "string",
             "format": "binary",
-            "description": "Audio or transcript file payload (max 50 MiB)."
+            "description": "Audio or transcript file payload (max 250 MiB)."
+          }
+        }
+      },
+      "UpsertMeetingSegmentsRequest": {
+        "type": "object",
+        "description": "Request payload for `PUT /api/v1/meetings/{id}/segments`.",
+        "required": [
+          "segments"
+        ],
+        "properties": {
+          "replace": {
+            "type": "boolean"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpsertTranscriptSegmentItem"
+            }
           }
         }
       },
@@ -28812,6 +29577,43 @@
           },
           "user_id": {
             "$ref": "#/components/schemas/UserId"
+          }
+        }
+      },
+      "UpsertTranscriptSegmentItem": {
+        "type": "object",
+        "description": "Input item for upserting a structured transcript segment.",
+        "required": [
+          "seq"
+        ],
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "speaker_label": {
+            "type": "string"
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "text": {
+            "type": "string"
           }
         }
       },

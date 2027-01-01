@@ -8,6 +8,7 @@ pub mod bots;
 pub mod bots_c12;
 mod calendar_meetings;
 mod canvas;
+mod meetings_extra;
 mod memory;
 pub mod node_dispatch;
 mod workflows;
@@ -15,6 +16,7 @@ mod workflows;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use fdbase_core::CoreServices;
 use fdbase_ext::{BoxFuture, FdbUri, MemoryHub, ToolHandler, ToolRegistry};
 use fdbase_mod_bots::BotsService;
 use fdbase_mod_calendar::CalendarService;
@@ -36,6 +38,7 @@ use self::calendar_meetings::{
     CalendarCreateEventTool, CalendarListEventsTool, MeetingsCreateActionItemTool,
     MeetingsSearchTool,
 };
+use self::meetings_extra::{MeetingsCreateTool, MeetingsGenerateMinutesTool, MeetingsGetTool};
 use self::memory::{MemoryForgetTool, MemoryIngestTool, MemoryRecallTool};
 use self::workflows::WorkflowTriggerTool;
 
@@ -46,6 +49,7 @@ pub(super) const DEFAULT_TOOL_LIMIT: i64 = 20;
 // reason: wires all L3 module services into the single server tool registry
 #[allow(clippy::too_many_arguments)]
 pub fn build_default_tool_registry(
+    core: Arc<CoreServices>,
     kb: Arc<KbService>,
     tables: Arc<TablesService>,
     calendar: Arc<CalendarService>,
@@ -73,6 +77,13 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(CalendarListEventsTool::new(Arc::clone(&calendar))))?;
     registry.register(Arc::new(CalendarCreateEventTool::new(calendar)))?;
     registry.register(Arc::new(MeetingsSearchTool::new(Arc::clone(&meetings))))?;
+    registry.register(Arc::new(MeetingsGetTool::new(Arc::clone(&meetings))))?;
+    registry.register(Arc::new(MeetingsCreateTool::new(Arc::clone(&meetings))))?;
+    registry.register(Arc::new(MeetingsGenerateMinutesTool::new(
+        core,
+        Arc::clone(&meetings),
+        Arc::clone(&memory),
+    )))?;
     registry.register(Arc::new(MeetingsCreateActionItemTool::new(meetings)))?;
     registry.register(Arc::new(WorkflowTriggerTool::new(workflows)))?;
     registry.register(Arc::new(TeamListBotsTool::new(Arc::clone(&bots))))?;
