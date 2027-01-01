@@ -31,7 +31,7 @@ import type {
   PluginGrade,
   UnifiedExtensionEntry,
 } from '../../plugins/types';
-import { useAppState } from '../../state/app-store';
+import { useAppSession, useAppWorkspace } from '../../state/app-store';
 import {
   buildMatrixExtractorCardSpec,
   FALLBACK_UNIFIED_CATALOG,
@@ -57,7 +57,8 @@ export interface UnifiedCatalogTabProps {
 export function UnifiedCatalogTab({
   onOpenApprovals,
 }: UnifiedCatalogTabProps) {
-  const { spaces, activeSpaceId, user, resolvedTheme } = useAppState();
+  const { user, resolvedTheme } = useAppSession();
+  const { spaces, activeSpaceId } = useAppWorkspace();
   const [selectedSpaceId, setSelectedSpaceId] = useState<SpaceId>(
     activeSpaceId ?? spaces[0]?.id ?? '',
   );

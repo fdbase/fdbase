@@ -45,7 +45,7 @@ import type {
   TableSummary,
   TableViewKind,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import { useAppRealtime } from '../state/app-store';
 
 /* ==========================================================================
    Constants & Starter Presets
@@ -480,7 +480,7 @@ export function useTables({
   selectedTableId,
   onSelectTable,
 }: UseTablesOptions) {
-  const { resyncEpoch } = useAppState();
+  const { resyncEpoch } = useAppRealtime();
   const defaultSpaceId = useMemo<SpaceId>(() => {
     const found = spaces.find((s) => s.is_default) ?? spaces[0];
     return found?.id ?? '';

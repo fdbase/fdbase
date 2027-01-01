@@ -43,7 +43,7 @@ import {
   Select,
   Sheet,
 } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppActions, useAppWorkspace } from '../state/app-store';
 import './workflows.css';
 
 export interface WorkflowsViewProps {
@@ -284,7 +284,8 @@ function formatPropertyCell(value: unknown): string {
 }
 
 export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
-  const { spaces, activeSpaceId, setActiveSpaceId } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
+  const { setActiveSpaceId } = useAppActions();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('workflows');
   const [modal, setModal] = useState<WorkflowsModalState>({ kind: 'none' });
   const [ledgerDrawer, setLedgerDrawer] = useState<LedgerDrawerState>({

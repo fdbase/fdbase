@@ -3,7 +3,7 @@ import { Bell, Check, X } from 'lucide-react';
 import { decideApproval } from '../api/endpoints';
 import type { ApprovalId, ApprovalSummary, ConversationId } from '../api/types';
 import { ActionTooltip, Popover } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppActions, useAppApprovals } from '../state/app-store';
 
 export interface ApprovalInboxPopoverProps {
   onOpenApprovalLog: () => void;
@@ -24,8 +24,8 @@ export function ApprovalInboxPopover({
   onOpenApprovalLog,
   onJumpToConversation,
 }: ApprovalInboxPopoverProps) {
-  const { approvals, pendingApprovalCount, refreshApprovals, refreshConversations } =
-    useAppState();
+  const { approvals, pendingApprovalCount } = useAppApprovals();
+  const { refreshApprovals, refreshConversations } = useAppActions();
   const [open, setOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<ApprovalId | null>(null);
   const [busyId, setBusyId] = useState<ApprovalId | null>(null);

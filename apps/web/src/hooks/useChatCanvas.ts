@@ -42,7 +42,11 @@ import type {
   ToolDescriptor,
   ToolRiskLevel,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import {
+  useAppActions,
+  useAppApprovals,
+  useAppSession,
+} from '../state/app-store';
 import type { ToolTraceStep } from '../views/chat/ThinkingRow';
 import type { MentionResourceItem } from '../views/chat/types';
 import {
@@ -297,13 +301,13 @@ export function useChatCanvas(
   conversation: ConversationSummary | null,
   options?: UseChatCanvasOptions,
 ) {
+  const { user } = useAppSession();
+  const { approvals } = useAppApprovals();
   const {
-    user,
-    approvals,
     refreshApprovals,
     refreshConversations,
     clearConversationPendingApproval,
-  } = useAppState();
+  } = useAppActions();
 
   const optionsRef = useRef(options);
   optionsRef.current = options;

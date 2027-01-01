@@ -27,7 +27,7 @@ import type {
   UpdateCalendarEventRequest,
   UpdateCalendarRequest,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import { useAppRealtime } from '../state/app-store';
 
 export type CalendarViewMode = 'month' | 'week';
 export type CalendarPhase =
@@ -86,7 +86,7 @@ export function computeCalendarRange(
 }
 
 export function useCalendar(spaceId: SpaceId | null) {
-  const { resyncEpoch } = useAppState();
+  const { resyncEpoch } = useAppRealtime();
   const [viewMode, setViewMode] = useState<CalendarViewMode>('month');
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
   const [selectedCalendarId, setSelectedCalendarId] =

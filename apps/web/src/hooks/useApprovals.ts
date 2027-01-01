@@ -13,7 +13,11 @@ import type {
   ApprovalSummary,
   SpaceId,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import {
+  useAppActions,
+  useAppApprovals,
+  useAppWorkspace,
+} from '../state/app-store';
 
 export type ApprovalFilter = 'pending' | 'decided' | 'all';
 
@@ -63,8 +67,9 @@ export function useApprovals({
   onSelectApproval,
   spaceId,
 }: UseApprovalsOptions) {
-  const { approvals, spaces, refreshApprovals, refreshConversations } =
-    useAppState();
+  const { approvals } = useAppApprovals();
+  const { spaces } = useAppWorkspace();
+  const { refreshApprovals, refreshConversations } = useAppActions();
 
   const [filter, setFilter] = useState<ApprovalFilter>('pending');
   const [internalSelectedId, setInternalSelectedId] =

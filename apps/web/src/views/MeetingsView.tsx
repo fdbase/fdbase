@@ -38,7 +38,7 @@ import {
   Select,
   Sheet,
 } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppActions, useAppWorkspace } from '../state/app-store';
 import './meetings.css';
 
 const STATUS_FILTER_TABS: Array<{
@@ -162,7 +162,8 @@ function statusPillClass(status: MeetingStatus): string {
 }
 
 export function MeetingsView() {
-  const { spaces, activeSpaceId, setActiveSpaceId } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
+  const { setActiveSpaceId } = useAppActions();
   const {
     statusFilter,
     setStatusFilter,

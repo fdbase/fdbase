@@ -8,7 +8,7 @@ import type {
 } from '../api/types';
 import { useChatCanvas } from '../hooks/useChatCanvas';
 import type { NavSection } from '../shell/NavRail';
-import { useAppState } from '../state/app-store';
+import { useAppConversations, useAppWorkspace } from '../state/app-store';
 import { ChatArtifactSplitPane } from './chat/ChatArtifactSplitPane';
 import { ChatDropOverlay } from './chat/ChatAttachmentStrip';
 import { ChatComposerPanel } from './chat/ChatComposerPanel';
@@ -41,7 +41,8 @@ export function LiveChatCanvas({
   onNavigateSection,
   onNavigateFdbUri,
 }: LiveChatCanvasProps) {
-  const { activeSpaceId, spaces, conversations, isPluginEnabled } = useAppState();
+  const { activeSpaceId, spaces, isPluginEnabled } = useAppWorkspace();
+  const { conversations } = useAppConversations();
   const attachmentsCtrl = useChatAttachments(conversation?.id ?? null);
 
   const chat = useChatCanvas(conversation, {

@@ -59,7 +59,7 @@ import { LocalHarnessSection } from '../components/extensions/LocalHarnessSectio
 import { UnifiedCatalogTab } from '../components/extensions/UnifiedCatalogTab';
 import { guardFormImeEnter } from '../lib/ime';
 import { BaseSwitch, Select } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppWorkspace } from '../state/app-store';
 import './extensions-view.css';
 
 /* ==========================================================================
@@ -553,7 +553,7 @@ function McpConnectorsTab({
   prefillDraft: McpPrefillDraft | null;
   onConsumePrefill: () => void;
 }) {
-  const { spaces } = useAppState();
+  const { spaces } = useAppWorkspace();
   const [servers, setServers] = useState<McpServerSummary[]>([]);
   const [status, setStatus] = useState<AsyncStatus>({ kind: 'loading' });
   const [modal, setModal] = useState<McpModalMode>({ kind: 'closed' });
@@ -1102,7 +1102,7 @@ type ScanState =
   | { kind: 'error'; message: string };
 
 function SpaceSkillsTab() {
-  const { spaces, activeSpaceId } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
   const [selectedSpaceId, setSelectedSpaceId] = useState<SpaceId>(
     activeSpaceId ?? spaces[0]?.id ?? '',
   );
@@ -1585,7 +1585,7 @@ function WirePluginsTab({
   approvedManifestIds: Record<string, string>;
   onPrefillMcpConnector: (draft: McpPrefillDraft) => void;
 }) {
-  const { activeSpaceId } = useAppState();
+  const { activeSpaceId } = useAppWorkspace();
   const [plugins, setPlugins] = useState<WirePluginInfo[]>([]);
   const [channelBindings, setChannelBindings] = useState<
     ChannelBindingSummary[]

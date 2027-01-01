@@ -64,7 +64,7 @@ const TABLE_VIEW_TABS: Array<{ kind: TableViewKind; label: string }> = [
   { kind: 'calendar', label: '日历' },
   { kind: 'gallery', label: '画廊' },
 ];
-import { useAppState } from '../state/app-store';
+import { useAppWorkspace } from '../state/app-store';
 import './tables-view.css';
 
 /* ==========================================================================
@@ -231,7 +231,7 @@ export function TablesView({
   onSelectTable,
   rosterCollapsed = false,
 }: TablesViewProps) {
-  const { spaces } = useAppState();
+  const { spaces } = useAppWorkspace();
   const state = useTables({ spaces, selectedTableId, onSelectTable });
   const [andOrOpen, setAndOrOpen] = useState(false);
   const [andOrGroup, setAndOrGroup] = useState<WebFilterGroup>({

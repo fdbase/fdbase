@@ -55,7 +55,9 @@ import type {
   UserSummary,
 } from '../api/types';
 import {
-  useAppState,
+  useAppActions,
+  useAppSession,
+  useAppWorkspace,
   type PluginScope,
   type ThemePreference,
 } from '../state/app-store';
@@ -265,7 +267,8 @@ export function useSettings({
   onSectionChange,
   onOpenWhatsNew,
 }: UseSettingsOptions = {}) {
-  const { user, updateCheck, refreshUpdates } = useAppState();
+  const { user, updateCheck } = useAppSession();
+  const { refreshUpdates } = useAppActions();
   const [internalSection, setInternalSection] =
     useState<LiveSettingsSection>(initialSection);
   const [whatsNewState, setWhatsNewState] = useState<'closed' | 'open'>(
@@ -334,7 +337,7 @@ const EMPTY_SPACE_MEMBERS: SpaceMembersDialogState = {
 };
 
 export function useSettingsSpaces() {
-  const { refreshSpaces } = useAppState();
+  const { refreshSpaces } = useAppActions();
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [orgMembers, setOrgMembers] = useState<UserSummary[]>([]);
   const [phase, setPhase] = useState<SettingsAsyncState>({ status: 'loading' });
@@ -1360,8 +1363,8 @@ export interface GeneralFormState {
 }
 
 export function useSettingsGeneral(isAdmin: boolean) {
-  const { theme, setTheme, versionInfo, updateCheck, refreshUpdates } =
-    useAppState();
+  const { theme, versionInfo, updateCheck } = useAppSession();
+  const { setTheme, refreshUpdates } = useAppActions();
   const [settings, setSettings] = useState<SystemSettingsView | null>(null);
   const [form, setForm] = useState<GeneralFormState>({
     siteName: '',
@@ -1494,7 +1497,8 @@ export function useSettingsPlugins(
   isAdmin: boolean,
   currentUserId: string | null,
 ) {
-  const { spaces, activeSpaceId, setPluginEnabled } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
+  const { setPluginEnabled } = useAppActions();
   const [scope, setScope] = useState<PluginScope>('space');
   const [selectedSpaceId, setSelectedSpaceId] = useState<SpaceId | null>(
     activeSpaceId,
@@ -1671,7 +1675,7 @@ const EMPTY_OIDC_FORM: OidcFormState = {
 };
 
 export function useSettingsSecurity(isAdmin: boolean) {
-  const { spaces, activeSpaceId } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [tokens, setTokens] = useState<ApiTokenSummary[]>([]);
   const [shares, setShares] = useState<ShareLinkSummary[]>([]);

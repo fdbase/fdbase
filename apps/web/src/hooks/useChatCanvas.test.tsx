@@ -12,21 +12,33 @@ const mockState = vi.hoisted(() => ({
   clearConversationPendingApproval: vi.fn(),
 }));
 
-vi.mock('../state/app-store', () => ({
-  useAppState: () => ({
-    user: {
-      id: 'user-1',
-      display_name: 'Alice',
-      email: 'alice@example.com',
-      role: 'owner',
-    },
-    approvals: [],
-    refreshApprovals: mockState.refreshApprovals,
-    refreshConversations: mockState.refreshConversations,
-    clearConversationPendingApproval:
-      mockState.clearConversationPendingApproval,
-  }),
-}));
+vi.mock('../state/app-store', () => {
+  const user = {
+    id: 'user-1',
+    display_name: 'Alice',
+    email: 'alice@example.com',
+    role: 'owner',
+  };
+  const approvals: unknown[] = [];
+  return {
+    useAppSession: () => ({ user }),
+    useAppApprovals: () => ({ approvals, pendingApprovalCount: 0 }),
+    useAppActions: () => ({
+      refreshApprovals: mockState.refreshApprovals,
+      refreshConversations: mockState.refreshConversations,
+      clearConversationPendingApproval:
+        mockState.clearConversationPendingApproval,
+    }),
+    useAppState: () => ({
+      user,
+      approvals,
+      refreshApprovals: mockState.refreshApprovals,
+      refreshConversations: mockState.refreshConversations,
+      clearConversationPendingApproval:
+        mockState.clearConversationPendingApproval,
+    }),
+  };
+});
 
 vi.mock('./useGatewayModels', () => ({
   useGatewayModels: () => ({

@@ -37,7 +37,7 @@ import {
   Select,
   Sheet,
 } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppActions, useAppWorkspace } from '../state/app-store';
 import './projects.css';
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
@@ -190,7 +190,8 @@ function buildDrawerDraft(task: TaskSummary): TaskDrawerDraft {
 }
 
 export function ProjectsView() {
-  const { spaces, activeSpaceId, setActiveSpaceId } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
+  const { setActiveSpaceId } = useAppActions();
   const {
     projects,
     selectedProjectId,

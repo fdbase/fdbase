@@ -26,7 +26,7 @@ import {
   PageFrame,
   Select,
 } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppActions, useAppWorkspace } from '../state/app-store';
 import './calendar.css';
 
 const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -131,7 +131,8 @@ function isImeComposing(event: KeyboardEvent): boolean {
 }
 
 export function CalendarView() {
-  const { spaces, activeSpaceId, setActiveSpaceId } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
+  const { setActiveSpaceId } = useAppActions();
   const {
     viewMode,
     setViewMode,

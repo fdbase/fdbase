@@ -16,7 +16,7 @@ import type {
   CollabThreadSummary,
   SpaceId,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import { useAppRealtime } from '../state/app-store';
 
 export type CollabStatusFilter = 'all' | CollabThreadStatus;
 
@@ -44,7 +44,7 @@ export function useCollab({
   targetUri,
   cursorLabel,
 }: UseCollabOptions) {
-  const { collabEventSeq, lastCollabEvent } = useAppState();
+  const { collabEventSeq, lastCollabEvent } = useAppRealtime();
 
   const [threads, setThreads] = useState<CollabThreadSummary[]>([]);
   const [presence, setPresence] = useState<CollabPresenceMember[]>([]);

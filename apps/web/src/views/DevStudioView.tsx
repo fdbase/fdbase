@@ -33,7 +33,7 @@ import {
   PageFrame,
   Select,
 } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppActions, useAppWorkspace } from '../state/app-store';
 import './devstudio.css';
 
 export interface DevStudioViewProps {
@@ -192,7 +192,8 @@ function parseJsonSafe(raw: string, fallback: unknown): unknown {
 }
 
 export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
-  const { spaces, activeSpaceId, setActiveSpaceId } = useAppState();
+  const { spaces, activeSpaceId } = useAppWorkspace();
+  const { setActiveSpaceId } = useAppActions();
   const [activeTab, setActiveTab] = useState<DevStudioTab>('connectors');
   const [modal, setModal] = useState<DevStudioModalState>({ kind: 'none' });
 

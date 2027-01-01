@@ -25,7 +25,7 @@ import type {
   UpdateMeetingActionItemRequest,
   UpdateMeetingRequest,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import { useAppRealtime } from '../state/app-store';
 
 export type MeetingStatusFilter = 'all' | MeetingStatus;
 export type MeetingsPhase =
@@ -36,7 +36,7 @@ export type MeetingsPhase =
   | 'uploading';
 
 export function useMeetings(spaceId: SpaceId | null) {
-  const { resyncEpoch } = useAppState();
+  const { resyncEpoch } = useAppRealtime();
   const [statusFilter, setStatusFilter] = useState<MeetingStatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');

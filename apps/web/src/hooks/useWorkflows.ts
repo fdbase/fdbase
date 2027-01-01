@@ -19,7 +19,7 @@ import {
   type WorkflowRunId,
   type WorkflowRunSummary,
 } from '../api/workflows';
-import { useAppState } from '../state/app-store';
+import { useAppRealtime } from '../state/app-store';
 
 export type WorkflowsPhase =
   | 'idle'
@@ -30,7 +30,7 @@ export type WorkflowsPhase =
   | 'deleting';
 
 export function useWorkflows(spaceId: SpaceId | null) {
-  const { resyncEpoch } = useAppState();
+  const { resyncEpoch } = useAppRealtime();
   const [workflows, setWorkflows] = useState<WorkflowDefinitionSummary[]>([]);
   const [selectedWorkflowId, setSelectedWorkflowId] =
     useState<WorkflowId | null>(null);

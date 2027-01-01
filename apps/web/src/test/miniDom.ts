@@ -19,6 +19,7 @@ export interface MiniNode {
   nodeValue: string | null;
   textContent: string;
   style: Record<string, string>;
+  dataset: Record<string, string>;
   attributes: Map<string, string>;
   appendChild: (child: MiniNode) => MiniNode;
   insertBefore: (child: MiniNode, before: MiniNode | null) => MiniNode;
@@ -77,6 +78,7 @@ function createMiniNode(
     nodeValue,
     textContent: nodeValue ?? '',
     style: {},
+    dataset: {},
     attributes: new Map<string, string>(),
     appendChild(child: MiniNode) {
       if (child.parentNode) child.parentNode.removeChild(child);

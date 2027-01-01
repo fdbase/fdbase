@@ -32,7 +32,7 @@ import type {
   KbSearchHit,
   SpaceId,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import { useAppRealtime, useAppWorkspace } from '../state/app-store';
 
 /* ==========================================================================
    Types
@@ -151,7 +151,8 @@ function getDownloadFilename(doc: DocumentDetail | DocumentSummary): string {
    ========================================================================== */
 
 export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
-  const { spaces, resyncEpoch } = useAppState();
+  const { spaces } = useAppWorkspace();
+  const { resyncEpoch } = useAppRealtime();
 
   const defaultSpaceId = useMemo<SpaceId>(() => {
     const found = spaces.find((s) => s.is_default) ?? spaces[0];

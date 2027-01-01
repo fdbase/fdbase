@@ -39,7 +39,7 @@ import { BlockWorkspaceEditor } from '../components/workspace/BlockWorkspaceEdit
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
 import { guardFormImeEnter } from '../lib/ime';
 import { Dialog, Popover, Select } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppWorkspace } from '../state/app-store';
 import './kb-view.css';
 
 /* ==========================================================================
@@ -59,7 +59,7 @@ export function KbView({
   onSelectTable,
   rosterCollapsed = false,
 }: KbViewProps) {
-  const { isPluginEnabled } = useAppState();
+  const { isPluginEnabled } = useAppWorkspace();
   const kb = useKb({ selectedDocumentId, onSelectDocument });
   const [activeDrawer, setActiveDrawer] = useState<
     'none' | 'collab' | 'source' | 'gitkb'

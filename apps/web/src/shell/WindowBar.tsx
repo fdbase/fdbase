@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { ConversationId } from '../api/types';
 import { ActionTooltip, Popover } from '../primitives';
-import { useAppState } from '../state/app-store';
+import { useAppActions, useAppSession } from '../state/app-store';
 import { ApprovalInboxPopover } from './ApprovalInboxPopover';
 import { DotMatrixAvatar } from './DotMatrixAvatar';
 import './window-bar.css';
@@ -55,15 +55,10 @@ export function WindowBar({
   rosterCollapsed = false,
   onToggleRoster,
 }: WindowBarProps) {
-  const {
-    isEmbeddedDesktop,
-    activeWorkspaceId,
-    workspaces,
-    org,
-    refreshWorkspaces,
-    switchToWorkspace,
-    openTeamServerLauncher,
-  } = useAppState();
+  const { isEmbeddedDesktop, activeWorkspaceId, workspaces, org } =
+    useAppSession();
+  const { refreshWorkspaces, switchToWorkspace, openTeamServerLauncher } =
+    useAppActions();
 
   const [menuOpen, setMenuOpen] = useState(false);
 

@@ -10,13 +10,20 @@ const { readFileSync } = (await import(NODE_FS_SPECIFIER)) as {
   readFileSync(path: URL, encoding: 'utf8'): string;
 };
 
-vi.mock('../state/app-store', () => ({
-  useAppState: () => ({
-    user: { id: 'u-1', role: 'owner', display_name: 'Admin', email: 'a@b.c' },
-    updateCheck: null,
-    refreshUpdates: vi.fn(async () => {}),
-  }),
-}));
+vi.mock('../state/app-store', () => {
+  const refreshUpdates = vi.fn(async () => {});
+  const user = {
+    id: 'u-1',
+    role: 'owner',
+    display_name: 'Admin',
+    email: 'a@b.c',
+  };
+  return {
+    useAppSession: () => ({ user, updateCheck: null }),
+    useAppActions: () => ({ refreshUpdates }),
+    useAppState: () => ({ user, updateCheck: null, refreshUpdates }),
+  };
+});
 
 import { useSettings } from '../hooks/useSettings';
 

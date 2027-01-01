@@ -12,7 +12,7 @@ import {
 import { humanizeApiError } from '../api/client';
 import { isDesktopRuntime } from '../api/desktopBridge';
 import type { ReasoningEffort } from '../api/types';
-import { useAppState } from '../state/app-store';
+import { useAppWorkspace } from '../state/app-store';
 import {
   loadEnabledLocalHarnesses, subscribeLocalHarnessPrefsChanged, type EnabledLocalHarness,
 } from '../views/chat-local-harness';
@@ -60,7 +60,7 @@ function appendUniqueMessages(
 }
 
 export function useBotsWorkbench() {
-  const { activeSpaceId, spaces } = useAppState();
+  const { activeSpaceId, spaces } = useAppWorkspace();
   const desktop = isDesktopRuntime();
   const activeSpaceName = useMemo(
     () => spaces.find((s) => s.id === activeSpaceId)?.name ?? '当前空间',

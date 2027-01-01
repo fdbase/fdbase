@@ -16,7 +16,13 @@ import { NavRail, type NavDotKind, type NavSection } from './shell/NavRail';
 import { SplitCard } from './shell/SplitCard';
 import { WhatsNewSheet } from './shell/WhatsNewSheet';
 import { WindowBar } from './shell/WindowBar';
-import { useAppState } from './state/app-store';
+import {
+  useAppActions,
+  useAppApprovals,
+  useAppConversations,
+  useAppSession,
+  useAppWorkspace,
+} from './state/app-store';
 import { ChatCanvas } from './views/ChatCanvas';
 import { LoginView } from './views/LoginView';
 import { SetupView } from './views/SetupView';
@@ -301,16 +307,15 @@ function WorkspaceApp() {
     versionInfo,
     user,
     org,
-    spaces,
-    activeSpaceId,
-    setActiveSpaceId,
-    enabledPlugins,
-    isPluginEnabled,
-    conversations,
-    attentionDots,
     updateCheck,
     resolvedTheme,
-    pendingApprovalCount,
+  } = useAppSession();
+  const { spaces, activeSpaceId, enabledPlugins, isPluginEnabled } =
+    useAppWorkspace();
+  const { conversations, attentionDots } = useAppConversations();
+  const { pendingApprovalCount } = useAppApprovals();
+  const {
+    setActiveSpaceId,
     toggleTheme,
     refreshConversations,
     refreshUpdates,
@@ -319,7 +324,7 @@ function WorkspaceApp() {
     completeSetup,
     completeLogin,
     signOut,
-  } = useAppState();
+  } = useAppActions();
 
   const [activeSection, setActiveSection] = useState<NavSection>('chat');
   const [activeSettingsSection, setActiveSettingsSection] =

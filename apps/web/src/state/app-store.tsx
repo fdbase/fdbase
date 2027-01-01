@@ -1,7 +1,5 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -10,16 +8,11 @@ import {
 } from 'react';
 import {
   apiClient,
-  ApiRequestError,
   clearStoredToken,
   closeAllActiveEventStreams,
-  ensureDesktopApiReady,
   getStoredToken,
-  humanizeApiError,
-  onUnauthorized,
   refreshDesktopApiBaseUrl,
   setStoredToken,
-  subscribeSystemEvents,
 } from '../api/client';
 import {
   desktopBridge,
@@ -28,9 +21,6 @@ import {
 } from '../api/desktopBridge';
 import {
   checkUpdates,
-  fetchMe,
-  fetchSetupStatus,
-  fetchVersion,
   listApprovals,
   listConversations,
   listSpaces,
@@ -49,50 +39,57 @@ import type {
   SetupStatusResponse,
   SpaceId,
   SpaceSummary,
-  SystemEvent,
   ToolDescriptor,
   UpdateCheckResponse,
   UserSummary,
   VersionInfo,
 } from '../api/types';
+import {
+  AppActionsContext,
+  AppApprovalsContext,
+  AppConversationsContext,
+  AppRealtimeContext,
+  AppSessionContext,
+  AppWorkspaceContext,
+  type AppActionsContextValue,
+  type AppApprovalsContextValue,
+  type AppConversationsContextValue,
+  type AppRealtimeContextValue,
+  type AppSessionContextValue,
+  type AppWorkspaceContextValue,
+  type BootState,
+  type PluginScope,
+} from './app-store-contexts';
+import { useAppBootstrap } from './useAppBootstrap';
+import {
+  sortConversationsByUpdated,
+  useAppSystemEvents,
+} from './useAppSystemEvents';
+import { useAppTheme } from './useAppTheme';
 
-export type BootState =
-  | 'loading'
-  | 'local_starting'
-  | 'local_failed'
-  | 'setup'
-  | 'unauthenticated'
-  | 'ready';
-export type ThemePreference = 'system' | 'light' | 'dark';
-export type PluginScope = 'org' | 'space';
+/* eslint-disable react-refresh/only-export-components -- Store module exports provider + domain hooks. */
+export {
+  useAppActions,
+  useAppApprovals,
+  useAppConversations,
+  useAppRealtime,
+  useAppSession,
+  useAppState,
+  useAppStore,
+  useAppWorkspace,
+  type AppActionsContextValue,
+  type AppApprovalsContextValue,
+  type AppConversationsContextValue,
+  type AppRealtimeContextValue,
+  type AppSessionContextValue,
+  type AppStateContextValue,
+  type AppWorkspaceContextValue,
+  type BootState,
+  type PluginScope,
+  type ThemePreference,
+} from './app-store-contexts';
+/* eslint-enable react-refresh/only-export-components */
 
-const LOCAL_POLL_INTERVAL_MS = 600;
-const LOCAL_POLL_MAX_ATTEMPTS = 60;
-
-function isLocalReadyState(state: string): boolean {
-  return state === 'ready' || state === 'running';
-}
-
-function isLocalFailedState(state: string): boolean {
-  return state === 'error' || state === 'failed';
-}
-
-function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      window.clearTimeout(timer);
-      resolve();
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-const THEME_STORAGE_KEY = 'fdbase_theme';
 const DEFAULT_ENABLED_CORE_PLUGINS = new Set<string>([
   'core.chat',
   'core.kb',
@@ -109,106 +106,6 @@ const DEFAULT_ENABLED_CORE_PLUGINS = new Set<string>([
   'core.channels',
   'core.devstudio',
 ]);
-
-function readStoredTheme(): ThemePreference {
-  try {
-    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (raw === 'light' || raw === 'dark' || raw === 'system') {
-      return raw;
-    }
-  } catch {
-    // Ignore storage errors.
-  }
-  return 'system';
-}
-
-function writeStoredTheme(theme: ThemePreference): void {
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function getSystemPrefersDark(): boolean {
-  if (typeof window === 'undefined' || !window.matchMedia) return false;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
-
-function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
-  const idx = list.findIndex((existing) => existing.id === item.id);
-  if (idx === -1) {
-    return [item, ...list];
-  }
-  const next = list.slice();
-  next[idx] = item;
-  return next;
-}
-
-function sortConversationsByUpdated(
-  list: ConversationSummary[],
-): ConversationSummary[] {
-  return list.slice().sort((a, b) => {
-    const aTime = Date.parse(a.last_message_at ?? a.updated_at);
-    const bTime = Date.parse(b.last_message_at ?? b.updated_at);
-    return bTime - aTime;
-  });
-}
-
-export interface AppStateContextValue {
-  bootState: BootState;
-  bootError: string | null;
-  sessionExpired: boolean;
-  isEmbeddedDesktop: boolean;
-  activeWorkspaceId: string | null;
-  workspaces: readonly WorkspaceServerEntry[];
-  setupStatus: SetupStatusResponse | null;
-  versionInfo: VersionInfo | null;
-  user: UserSummary | null;
-  org: OrgSummary | null;
-  token: string | null;
-  spaces: SpaceSummary[];
-  activeSpaceId: SpaceId | null;
-  setActiveSpaceId: (spaceId: SpaceId | null) => void;
-  plugins: PluginSummary[];
-  enabledPlugins: Record<string, boolean>;
-  tools: ToolDescriptor[];
-  isPluginEnabled: (pluginId: string) => boolean;
-  refreshPlugins: (spaceId?: SpaceId | null) => Promise<void>;
-  setPluginEnabled: (
-    pluginId: string,
-    enabled: boolean | null,
-    scope: PluginScope,
-    spaceId?: SpaceId | null,
-  ) => Promise<PluginSummary>;
-  conversations: ConversationSummary[];
-  approvals: ApprovalSummary[];
-  attentionDots: Record<string, AttentionDot>;
-  collabEventSeq: number;
-  lastCollabEvent: CollabActivityEvent | null;
-  resyncEpoch: number;
-  updateCheck: UpdateCheckResponse | null;
-  theme: ThemePreference;
-  resolvedTheme: 'light' | 'dark';
-  pendingApprovalCount: number;
-  setTheme: (theme: ThemePreference) => void;
-  toggleTheme: () => void;
-  refreshAll: () => Promise<void>;
-  refreshSpaces: () => Promise<void>;
-  refreshConversations: (spaceId?: SpaceId, q?: string) => Promise<void>;
-  refreshApprovals: () => Promise<void>;
-  clearConversationPendingApproval: (conversationId: string) => void;
-  refreshUpdates: () => Promise<void>;
-  refreshWorkspaces: () => Promise<void>;
-  retryLocalWorkspace: () => Promise<void>;
-  switchToWorkspace: (serverId: string) => Promise<boolean>;
-  openTeamServerLauncher: () => Promise<boolean>;
-  completeSetup: (res: SetupInitResponse) => void;
-  completeLogin: (res: AuthResponse) => void;
-  signOut: () => Promise<void>;
-}
-
-const AppStateContext = createContext<AppStateContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const isEmbeddedDesktop = isEmbeddedDesktopMode();
@@ -250,10 +147,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const lastEventRevRef = useRef<number>(0);
   const activeSpaceIdRef = useRef<SpaceId | null>(null);
+  const pluginsRef = useRef<PluginSummary[]>([]);
   const isLocalWorkspaceRef = useRef<boolean>(isEmbeddedDesktop);
 
-  const [theme, setThemeState] = useState<ThemePreference>(readStoredTheme);
-  const [systemDark, setSystemDark] = useState<boolean>(getSystemPrefersDark);
+  const { theme, resolvedTheme, setTheme, toggleTheme } = useAppTheme();
 
   const activeSpaceId = useMemo<SpaceId | null>(() => {
     if (selectedSpaceId && spaces.some((s) => s.id === selectedSpaceId)) {
@@ -266,62 +163,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     activeSpaceIdRef.current = activeSpaceId;
   }, [activeSpaceId]);
 
+  useEffect(() => {
+    pluginsRef.current = plugins;
+  }, [plugins]);
+
   const setActiveSpaceId = useCallback((spaceId: SpaceId | null) => {
     setSelectedSpaceId(spaceId);
   }, []);
 
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = (event: MediaQueryListEvent) => {
-      setSystemDark(event.matches);
-    };
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'system') {
-      delete root.dataset.theme;
-    } else {
-      root.dataset.theme = theme;
-    }
-    writeStoredTheme(theme);
-  }, [theme]);
-
-  const resolvedTheme: 'light' | 'dark' =
-    theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
-
-  const setTheme = useCallback((next: ThemePreference) => {
-    setThemeState(next);
-  }, []);
-
-  const toggleTheme = useCallback(() => {
-    setThemeState(resolvedTheme === 'dark' ? 'light' : 'dark');
-  }, [resolvedTheme]);
-
   const refreshSpaces = useCallback(async () => {
-    const next = await listSpaces();
-    setSpaces(next);
+    setSpaces(await listSpaces());
   }, []);
 
-  const refreshPlugins = useCallback(
-    async (spaceId?: SpaceId | null) => {
-      const targetSpaceId = spaceId === undefined ? activeSpaceId : spaceId;
-      try {
-        const res = await apiClient.listPlugins(targetSpaceId ?? undefined);
-        setPlugins(res.plugins);
-      } catch {
-        // Keep existing plugin state on transient network failure.
-      }
-    },
-    [activeSpaceId],
-  );
+  const refreshPlugins = useCallback(async (spaceId?: SpaceId | null) => {
+    const targetSpaceId =
+      spaceId === undefined ? activeSpaceIdRef.current : spaceId;
+    try {
+      const res = await apiClient.listPlugins(targetSpaceId ?? undefined);
+      setPlugins(res.plugins);
+    } catch {
+      // Keep existing plugin state on transient network failure.
+    }
+  }, []);
 
   const refreshTools = useCallback(async () => {
     try {
-      const next = await listTools();
-      setTools(next);
+      setTools(await listTools());
     } catch {
       // Tool list refresh is non-critical.
     }
@@ -334,33 +201,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
       scope: PluginScope,
       spaceId?: SpaceId | null,
     ): Promise<PluginSummary> => {
+      const currentSpaceId = activeSpaceIdRef.current;
       const targetSpaceId =
-        scope === 'space' ? (spaceId ?? activeSpaceId ?? null) : null;
-
-      // Optimistic local state update when mutating org or active space.
+        scope === 'space' ? (spaceId ?? currentSpaceId ?? null) : null;
       const affectsCurrent =
-        scope === 'org' || targetSpaceId === activeSpaceId;
-      const previousPlugins = plugins;
+        scope === 'org' || targetSpaceId === currentSpaceId;
+      const previousPlugins = pluginsRef.current;
+
       if (affectsCurrent && previousPlugins.length > 0) {
         setPlugins((prev) =>
           prev.map((item) => {
             if (item.id !== pluginId) return item;
             if (scope === 'org' && typeof enabled === 'boolean') {
-              const nextOrgEnabled = enabled;
-              const nextEnabled =
-                nextOrgEnabled && (item.space_override ?? true);
               return {
                 ...item,
-                org_enabled: nextOrgEnabled,
-                enabled: nextEnabled,
+                org_enabled: enabled,
+                enabled: enabled && (item.space_override ?? true),
               };
             }
-            const nextOverride = enabled;
-            const nextEnabled = item.org_enabled && (nextOverride ?? true);
             return {
               ...item,
-              space_override: nextOverride,
-              enabled: nextEnabled,
+              space_override: enabled,
+              enabled: item.org_enabled && (enabled ?? true),
             };
           }),
         );
@@ -372,16 +234,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
           space_id: targetSpaceId,
           enabled,
         });
-        await Promise.all([refreshPlugins(activeSpaceId), refreshTools()]);
+        await Promise.all([
+          refreshPlugins(activeSpaceIdRef.current),
+          refreshTools(),
+        ]);
         return updated;
       } catch (err) {
-        if (affectsCurrent) {
-          setPlugins(previousPlugins);
-        }
+        if (affectsCurrent) setPlugins(previousPlugins);
         throw err;
       }
     },
-    [activeSpaceId, plugins, refreshPlugins, refreshTools],
+    [refreshPlugins, refreshTools],
   );
 
   const refreshConversations = useCallback(
@@ -393,8 +256,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshApprovals = useCallback(async () => {
-    const next = await listApprovals();
-    setApprovals(next);
+    setApprovals(await listApprovals());
   }, []);
 
   const clearConversationPendingApproval = useCallback(
@@ -402,11 +264,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setConversations((prev) =>
         prev.map((item) =>
           item.id === conversationId
-            ? {
-                ...item,
-                pending_approval_count: 0,
-                pending_approval_title: null,
-              }
+            ? { ...item, pending_approval_count: 0, pending_approval_title: null }
             : item,
         ),
       );
@@ -422,8 +280,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refreshUpdates = useCallback(async () => {
     try {
-      const next = await checkUpdates();
-      setUpdateCheck(next);
+      setUpdateCheck(await checkUpdates());
     } catch {
       // Updater check is non-critical; preserve existing state on transient errors.
     }
@@ -445,23 +302,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     refreshUpdates,
   ]);
 
-  // Automatically fetch plugins whenever authenticated session or active space changes.
   useEffect(() => {
     if (bootState !== 'ready' || !token) return;
     const controller = new AbortController();
     let cancelled = false;
-
     apiClient
       .listPlugins(activeSpaceId ?? undefined, controller.signal)
       .then((res) => {
-        if (!cancelled) {
-          setPlugins(res.plugins);
-        }
+        if (!cancelled) setPlugins(res.plugins);
       })
-      .catch(() => {
-        // Keep current/default enabled state on transient errors.
-      });
-
+      .catch(() => {});
     return () => {
       cancelled = true;
       controller.abort();
@@ -526,323 +376,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [refreshWorkspaces, resetSessionData],
   );
 
-  const openTeamServerLauncher = useCallback(async (): Promise<boolean> => {
-    return desktopBridge.openWorkspaceLauncher();
-  }, []);
+  const openTeamServerLauncher = useCallback(
+    () => desktopBridge.openWorkspaceLauncher(),
+    [],
+  );
 
-  // Listen to global 401 unauthorized events from apiFetch / streamChatMessage.
-  useEffect(() => {
-    return onUnauthorized(() => {
-      clearStoredToken();
-      resetSessionData();
-      if (isEmbeddedDesktop && isLocalWorkspaceRef.current) {
-        setSessionExpired(false);
-        setBootState('local_starting');
-        setBootEpoch((prev) => prev + 1);
-        return;
-      }
-      setSessionExpired(true);
-      setBootState((prev) => (prev === 'setup' ? 'setup' : 'unauthenticated'));
-    });
-  }, [isEmbeddedDesktop, resetSessionData]);
+  useAppBootstrap({
+    isEmbeddedDesktop,
+    bootEpoch,
+    isLocalWorkspaceRef,
+    setBootState,
+    setBootError,
+    setSessionExpired,
+    setBootEpoch,
+    setActiveWorkspaceId,
+    setWorkspaces,
+    setSetupStatus,
+    setVersionInfo,
+    setToken,
+    setUser,
+    setOrg,
+    resetSessionData,
+    refreshAll,
+  });
 
-  // Initial boot sequence: desktop ready -> local zero-login OR standard setup/auth hydration.
-  useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-
-    const bootstrap = async () => {
-      setBootError(null);
-      await ensureDesktopApiReady();
-      if (cancelled) return;
-
-      if (isEmbeddedDesktop) {
-        const [wbCtx, listed] = await Promise.all([
-          desktopBridge.getWorkbenchContext(),
-          desktopBridge.listWorkspaces(),
-        ]);
-        if (cancelled) return;
-
-        const resolvedActiveId =
-          wbCtx?.activeServerId ?? listed?.activeServerId ?? 'local';
-        setActiveWorkspaceId(resolvedActiveId);
-        if (listed) {
-          setWorkspaces(listed.servers);
-        }
-        const isLocalInstance =
-          !resolvedActiveId || resolvedActiveId === 'local';
-        isLocalWorkspaceRef.current = isLocalInstance;
-
-        if (isLocalInstance) {
-          let localStatus = await desktopBridge.getLocalInstanceStatus();
-          if (cancelled) return;
-
-          if (
-            localStatus &&
-            (localStatus.state === 'idle' || localStatus.state === 'stopped')
-          ) {
-            setBootState('local_starting');
-            localStatus = (await desktopBridge.startLocalInstance()) ?? localStatus;
-            if (cancelled) return;
-          }
-
-          if (localStatus && isLocalFailedState(localStatus.state)) {
-            setBootState('local_failed');
-            return;
-          }
-
-          if (localStatus && !isLocalReadyState(localStatus.state)) {
-            setBootState('local_starting');
-            let ready = false;
-            for (let attempt = 0; attempt < LOCAL_POLL_MAX_ATTEMPTS; attempt += 1) {
-              await sleepWithSignal(LOCAL_POLL_INTERVAL_MS, controller.signal);
-              if (cancelled) return;
-              const polled = await desktopBridge.getLocalInstanceStatus();
-              if (cancelled) return;
-              if (!polled) {
-                ready = true;
-                break;
-              }
-              if (isLocalReadyState(polled.state)) {
-                ready = true;
-                break;
-              }
-              if (isLocalFailedState(polled.state)) {
-                setBootState('local_failed');
-                return;
-              }
-            }
-            if (!ready) {
-              setBootState('local_failed');
-              return;
-            }
-          }
-
-          await refreshDesktopApiBaseUrl();
-          if (cancelled) return;
-
-          void fetchVersion(controller.signal)
-            .then((v) => {
-              if (!cancelled && v) setVersionInfo(v);
-            })
-            .catch(() => {});
-
-          const hydrateLocalWithExchange = async (): Promise<boolean> => {
-            const session = await desktopBridge.exchangeLocalSession();
-            if (cancelled || !session?.token) return false;
-            setStoredToken(session.token);
-            const me = await fetchMe(controller.signal);
-            if (cancelled) return false;
-            setToken(session.token);
-            setUser(me.user);
-            setOrg(me.org);
-            setSetupStatus({ initialized: true, site_name: me.org.name });
-            setSessionExpired(false);
-            setBootState('ready');
-            void refreshAll();
-            return true;
-          };
-
-          try {
-            const stored = getStoredToken();
-            if (stored) {
-              try {
-                const me = await fetchMe(controller.signal);
-                if (cancelled) return;
-                setToken(stored);
-                setUser(me.user);
-                setOrg(me.org);
-                setSetupStatus({ initialized: true, site_name: me.org.name });
-                setSessionExpired(false);
-                setBootState('ready');
-                void refreshAll();
-                return;
-              } catch (meErr) {
-                if (cancelled) return;
-                if (meErr instanceof ApiRequestError && meErr.status === 401) {
-                  clearStoredToken();
-                } else {
-                  throw meErr;
-                }
-              }
-            }
-
-            const ok = await hydrateLocalWithExchange();
-            if (!cancelled && !ok) {
-              setBootState('local_failed');
-            }
-          } catch {
-            if (!cancelled) {
-              setBootState('local_failed');
-            }
-          }
-          return;
-        }
-      }
-
-      try {
-        const [statusRes, versionRes] = await Promise.all([
-          fetchSetupStatus(controller.signal),
-          fetchVersion(controller.signal).catch(() => null),
-        ]);
-
-        if (cancelled) return;
-        setSetupStatus(statusRes);
-        if (versionRes) {
-          setVersionInfo(versionRes);
-        }
-
-        if (!statusRes.initialized) {
-          setBootState('setup');
-          return;
-        }
-
-        const stored = getStoredToken();
-        if (!stored) {
-          setToken(null);
-          setBootState('unauthenticated');
-          return;
-        }
-
-        try {
-          const me = await fetchMe(controller.signal);
-          if (cancelled) return;
-          setToken(stored);
-          setUser(me.user);
-          setOrg(me.org);
-          setSessionExpired(false);
-          setBootState('ready');
-          void refreshAll();
-        } catch (meErr) {
-          if (cancelled) return;
-          if (meErr instanceof ApiRequestError && meErr.status === 401) {
-            clearStoredToken();
-            setToken(null);
-            setSessionExpired(true);
-            setBootState('unauthenticated');
-          } else {
-            setBootError(humanizeApiError(meErr));
-            setBootState('unauthenticated');
-          }
-        }
-      } catch (err) {
-        if (cancelled) return;
-        setBootError(humanizeApiError(err));
-        setBootState('unauthenticated');
-      }
-    };
-
-    void bootstrap();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [bootEpoch, isEmbeddedDesktop, refreshAll]);
-
-  // Subscribe to realtime SSE system events while authenticated.
-  useEffect(() => {
-    if (bootState !== 'ready' || !token) return;
-
-    const updateAttentionDot = (
-      resourceId: string,
-      dot?: AttentionDot,
-    ): void => {
-      if (dot === undefined) return;
-      setAttentionDots((prev) => {
-        if (dot === 'none') {
-          if (!(resourceId in prev)) return prev;
-          const next = { ...prev };
-          delete next[resourceId];
-          return next;
-        }
-        if (prev[resourceId] === dot) return prev;
-        return { ...prev, [resourceId]: dot };
-      });
-    };
-
-    const clearAttentionDot = (resourceId: string): void => {
-      setAttentionDots((prev) => {
-        if (!(resourceId in prev)) return prev;
-        const next = { ...prev };
-        delete next[resourceId];
-        return next;
-      });
-    };
-
-    const handleSystemEvent = (ev: SystemEvent) => {
-      switch (ev.type) {
-        case 'approval_created':
-        case 'approval_decided':
-          setApprovals((prev) => upsertById(prev, ev.approval));
-          updateAttentionDot(ev.approval.id, ev.attention_dot);
-          break;
-        case 'conversation_updated':
-          setConversations((prev) =>
-            sortConversationsByUpdated(upsertById(prev, ev.conversation)),
-          );
-          updateAttentionDot(ev.conversation.id, ev.attention_dot);
-          break;
-        case 'collab_activity':
-          setLastCollabEvent(ev);
-          setCollabEventSeq((prev) => prev + 1);
-          break;
-        case 'removed':
-          clearAttentionDot(ev.resource_id);
-          if (ev.resource_kind === 'conversation') {
-            setConversations((prev) =>
-              prev.filter((item) => item.id !== ev.resource_id),
-            );
-          } else if (ev.resource_kind === 'approval') {
-            setApprovals((prev) =>
-              prev.filter((item) => item.id !== ev.resource_id),
-            );
-          } else if (ev.resource_kind === 'space') {
-            void refreshSpaces();
-          }
-          break;
-        case 'resync_required':
-          lastEventRevRef.current = Math.max(
-            lastEventRevRef.current,
-            ev.current_rev,
-          );
-          setResyncEpoch((prev) => prev + 1);
-          void Promise.all([
-            refreshAll(),
-            apiClient
-              .listPlugins(activeSpaceIdRef.current ?? undefined)
-              .then((res) => {
-                setPlugins(res.plugins);
-              })
-              .catch(() => {
-                // Keep existing plugin state on transient network failure.
-              }),
-          ]);
-          break;
-        case 'update_available':
-          setUpdateCheck((prev) => ({
-            current_version:
-              prev?.current_version ?? versionInfo?.version ?? '0.1.0',
-            latest_version: ev.version,
-            update_available: true,
-            notes_md: prev?.notes_md ?? '',
-            channel: prev?.channel ?? 'stable',
-            published_at: prev?.published_at ?? null,
-          }));
-          void refreshUpdates();
-          break;
-        case 'heartbeat':
-          break;
-      }
-    };
-
-    return subscribeSystemEvents(token, handleSystemEvent, {
-      initialRev: lastEventRevRef.current,
-      onRev: (rev) => {
-        lastEventRevRef.current = Math.max(lastEventRevRef.current, rev);
-      },
-    });
-  }, [bootState, refreshAll, refreshSpaces, refreshUpdates, token, versionInfo?.version]);
+  useAppSystemEvents({
+    bootState,
+    token,
+    versionLabel: versionInfo?.version,
+    lastEventRevRef,
+    activeSpaceIdRef,
+    setApprovals,
+    setConversations,
+    setAttentionDots,
+    setLastCollabEvent,
+    setCollabEventSeq,
+    setResyncEpoch,
+    setPlugins,
+    setUpdateCheck,
+    refreshAll,
+    refreshSpaces,
+    refreshUpdates,
+  });
 
   const completeSetup = useCallback(
     (res: SetupInitResponse) => {
@@ -876,65 +451,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
-    lastEventRevRef.current = 0;
-    closeAllActiveEventStreams();
     try {
       await logout();
     } catch {
       // Always clear local session even if server revocation fails.
     }
     clearStoredToken();
-    setToken(null);
-    setUser(null);
-    setOrg(null);
-    setSpaces([]);
-    setSelectedSpaceId(null);
-    setPlugins([]);
-    setTools([]);
-    setConversations([]);
-    setApprovals([]);
-    setAttentionDots({});
-    setCollabEventSeq(0);
-    setLastCollabEvent(null);
-    setResyncEpoch(0);
-    setUpdateCheck(null);
+    resetSessionData();
     setSessionExpired(false);
     setBootState('unauthenticated');
-  }, []);
+  }, [resetSessionData]);
 
   const enabledPlugins = useMemo<Record<string, boolean>>(() => {
-    const map: Record<string, boolean> = {
-      'core.chat': true,
-      'core.kb': true,
-      'core.tables': true,
-      'core.calendar': true,
-      'core.meetings': true,
-      'core.projects': true,
-      'core.collab': true,
-      'core.refinery': true,
-      'core.gitkb': true,
-      'core.workflows': true,
-      'core.ontology': true,
-      'core.connectors': true,
-      'core.channels': true,
-      'core.devstudio': true,
-    };
-    for (const plugin of plugins) {
-      map[plugin.id] = plugin.enabled;
-    }
+    const map: Record<string, boolean> = {};
+    for (const id of DEFAULT_ENABLED_CORE_PLUGINS) map[id] = true;
+    for (const plugin of plugins) map[plugin.id] = plugin.enabled;
     return map;
   }, [plugins]);
 
   const isPluginEnabled = useCallback(
     (pluginId: string): boolean => {
-      if (plugins.length === 0) {
-        return DEFAULT_ENABLED_CORE_PLUGINS.has(pluginId);
-      }
+      if (plugins.length === 0) return DEFAULT_ENABLED_CORE_PLUGINS.has(pluginId);
       const match = plugins.find((item) => item.id === pluginId);
-      if (!match) {
-        return DEFAULT_ENABLED_CORE_PLUGINS.has(pluginId);
-      }
-      return match.enabled;
+      return match ? match.enabled : DEFAULT_ENABLED_CORE_PLUGINS.has(pluginId);
     },
     [plugins],
   );
@@ -944,7 +483,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [approvals],
   );
 
-  const value = useMemo<AppStateContextValue>(
+  const sessionValue = useMemo<AppSessionContextValue>(
     () => ({
       bootState,
       bootError,
@@ -957,27 +496,62 @@ export function AppProvider({ children }: { children: ReactNode }) {
       user,
       org,
       token,
+      theme,
+      resolvedTheme,
+      updateCheck,
+    }),
+    [
+      activeWorkspaceId,
+      bootError,
+      bootState,
+      isEmbeddedDesktop,
+      org,
+      resolvedTheme,
+      sessionExpired,
+      setupStatus,
+      theme,
+      token,
+      updateCheck,
+      user,
+      versionInfo,
+      workspaces,
+    ],
+  );
+
+  const workspaceValue = useMemo<AppWorkspaceContextValue>(
+    () => ({
       spaces,
       activeSpaceId,
-      setActiveSpaceId,
       plugins,
       enabledPlugins,
       tools,
       isPluginEnabled,
-      refreshPlugins,
-      setPluginEnabled,
-      conversations,
-      approvals,
-      attentionDots,
-      collabEventSeq,
-      lastCollabEvent,
-      resyncEpoch,
-      updateCheck,
-      theme,
-      resolvedTheme,
-      pendingApprovalCount,
+    }),
+    [activeSpaceId, enabledPlugins, isPluginEnabled, plugins, spaces, tools],
+  );
+
+  const conversationsValue = useMemo<AppConversationsContextValue>(
+    () => ({ conversations, attentionDots }),
+    [attentionDots, conversations],
+  );
+
+  const approvalsValue = useMemo<AppApprovalsContextValue>(
+    () => ({ approvals, pendingApprovalCount }),
+    [approvals, pendingApprovalCount],
+  );
+
+  const realtimeValue = useMemo<AppRealtimeContextValue>(
+    () => ({ collabEventSeq, lastCollabEvent, resyncEpoch }),
+    [collabEventSeq, lastCollabEvent, resyncEpoch],
+  );
+
+  const actionsValue = useMemo<AppActionsContextValue>(
+    () => ({
+      setActiveSpaceId,
       setTheme,
       toggleTheme,
+      refreshPlugins,
+      setPluginEnabled,
       refreshAll,
       refreshSpaces,
       refreshConversations,
@@ -993,25 +567,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       signOut,
     }),
     [
-      activeSpaceId,
-      activeWorkspaceId,
-      approvals,
-      attentionDots,
-      bootError,
-      bootState,
       clearConversationPendingApproval,
-      collabEventSeq,
       completeLogin,
       completeSetup,
-      conversations,
-      enabledPlugins,
-      isEmbeddedDesktop,
-      isPluginEnabled,
-      lastCollabEvent,
       openTeamServerLauncher,
-      org,
-      pendingApprovalCount,
-      plugins,
       refreshAll,
       refreshApprovals,
       refreshConversations,
@@ -1019,40 +578,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshSpaces,
       refreshUpdates,
       refreshWorkspaces,
-      resolvedTheme,
-      resyncEpoch,
       retryLocalWorkspace,
-      sessionExpired,
       setActiveSpaceId,
       setPluginEnabled,
       setTheme,
-      setupStatus,
       signOut,
-      spaces,
       switchToWorkspace,
-      theme,
       toggleTheme,
-      token,
-      tools,
-      updateCheck,
-      user,
-      versionInfo,
-      workspaces,
     ],
   );
 
   return (
-    <AppStateContext.Provider value={value}>
-      {children}
-    </AppStateContext.Provider>
+    <AppActionsContext.Provider value={actionsValue}>
+      <AppSessionContext.Provider value={sessionValue}>
+        <AppWorkspaceContext.Provider value={workspaceValue}>
+          <AppConversationsContext.Provider value={conversationsValue}>
+            <AppApprovalsContext.Provider value={approvalsValue}>
+              <AppRealtimeContext.Provider value={realtimeValue}>
+                {children}
+              </AppRealtimeContext.Provider>
+            </AppApprovalsContext.Provider>
+          </AppConversationsContext.Provider>
+        </AppWorkspaceContext.Provider>
+      </AppSessionContext.Provider>
+    </AppActionsContext.Provider>
   );
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export function useAppState(): AppStateContextValue {
-  const ctx = useContext(AppStateContext);
-  if (!ctx) {
-    throw new Error('useAppState must be used within an AppProvider');
-  }
-  return ctx;
 }

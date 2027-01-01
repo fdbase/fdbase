@@ -40,7 +40,7 @@ import type {
   DeclarativeCardSpec,
 } from '../../plugins/types';
 import type { NavSection } from '../../shell/NavRail';
-import { useAppState } from '../../state/app-store';
+import { useAppActions, useAppWorkspace } from '../../state/app-store';
 import {
   applyLocalRunEventToTurn,
   cancelLocalHarnessRun,
@@ -135,7 +135,8 @@ export function useChatSessionController({
   onOpenDocument,
   onNavigateSection,
 }: UseChatSessionControllerOptions) {
-  const { activeSpaceId, spaces, refreshConversations } = useAppState();
+  const { activeSpaceId, spaces } = useAppWorkspace();
+  const { refreshConversations } = useAppActions();
   const desktop = isDesktopRuntime();
 
   const [startingStarterId, setStartingStarterId] = useState<string | null>(null);

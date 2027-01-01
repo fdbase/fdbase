@@ -50,7 +50,13 @@ import {
   resolvePluginPaletteTarget,
   useCommandPalettePlugins,
 } from '../plugins/useCommandPalettePlugins';
-import { useAppState } from '../state/app-store';
+import {
+  useAppActions,
+  useAppApprovals,
+  useAppConversations,
+  useAppSession,
+  useAppWorkspace,
+} from '../state/app-store';
 import type { NavSection } from './NavRail';
 import './command-palette.css';
 
@@ -125,19 +131,12 @@ export function CommandPalette({
   onOpenDesktopInspector,
   botsEnabled = false,
 }: CommandPaletteProps) {
-  const {
-    conversations,
-    spaces,
-    activeSpaceId,
-    user,
-    pendingApprovalCount,
-    resolvedTheme,
-    toggleTheme,
-    isPluginEnabled,
-    isEmbeddedDesktop,
-    switchToWorkspace,
-    openTeamServerLauncher,
-  } = useAppState();
+  const { user, resolvedTheme, isEmbeddedDesktop } = useAppSession();
+  const { spaces, activeSpaceId, isPluginEnabled } = useAppWorkspace();
+  const { conversations } = useAppConversations();
+  const { pendingApprovalCount } = useAppApprovals();
+  const { toggleTheme, switchToWorkspace, openTeamServerLauncher } =
+    useAppActions();
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const isOpen = controlledOpen ?? uncontrolledOpen;

@@ -36,7 +36,7 @@ import type {
   UpdateProjectRequest,
   UpdateTaskRequest,
 } from '../api/types';
-import { useAppState } from '../state/app-store';
+import { useAppRealtime } from '../state/app-store';
 
 export type ProjectsViewMode = 'list' | 'board';
 export type ProjectsSortKey = 'position' | 'priority' | 'due_at' | 'updated_at';
@@ -101,7 +101,7 @@ function sortTasks(
 }
 
 export function useProjects(spaceId: SpaceId | null) {
-  const { resyncEpoch } = useAppState();
+  const { resyncEpoch } = useAppRealtime();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [selectedProjectId, setSelectedProjectId] =
     useState<ProjectId | null>(null);
