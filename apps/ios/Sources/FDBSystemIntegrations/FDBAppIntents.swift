@@ -84,6 +84,22 @@ public enum FDBSystemRoute: Sendable, Equatable, Hashable {
                     return "fdb://ontology/\(spaceSlug)"
                 }
                 return "fdb://ontology"
+            case let .bots(spaceID, threadID, botID):
+                var base = "fdb://bots"
+                if let threadID, !threadID.isEmpty {
+                    base += "/\(threadID)"
+                }
+                var queryParts: [String] = []
+                if let spaceID, !spaceID.isEmpty {
+                    queryParts.append("space=\(spaceID)")
+                }
+                if let botID, !botID.isEmpty {
+                    queryParts.append("bot=\(botID)")
+                }
+                if !queryParts.isEmpty {
+                    base += "?\(queryParts.joined(separator: "&"))"
+                }
+                return base
             case .pair, .authCallback:
                 return FDBSystemDeepLinkBridge.hubURI
             }

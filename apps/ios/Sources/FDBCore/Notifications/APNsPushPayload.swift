@@ -6,6 +6,7 @@ public enum APNsEventType: String, Sendable, Codable, Equatable, Hashable, CaseI
     case chatMessage = "chat.message"
     case spaceUpdated = "space.updated"
     case syncRequested = "sync.requested"
+    case botDuty = "bot.duty"
 
     public static func fromWire(_ raw: String) -> APNsEventType? {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -18,6 +19,8 @@ public enum APNsEventType: String, Sendable, Codable, Equatable, Hashable, CaseI
             return .spaceUpdated
         case "sync.requested", "sync_requested", "badge.refresh", "badge_refresh", "sync":
             return .syncRequested
+        case "bot.duty", "bot_duty", "bot.message", "bot_message", "bot.alert", "bot_alert", "bots":
+            return .botDuty
         default:
             return nil
         }
@@ -27,7 +30,7 @@ public enum APNsEventType: String, Sendable, Codable, Equatable, Hashable, CaseI
         switch self {
         case .approvalCreated, .chatMessage, .spaceUpdated:
             return true
-        case .syncRequested:
+        case .syncRequested, .botDuty:
             return false
         }
     }
@@ -99,6 +102,8 @@ public struct APNsMinimalPayload: Sendable, Codable, Equatable, Hashable, Custom
             return .spaces
         case .syncRequested:
             return .hub
+        case .botDuty:
+            return .bots(spaceID: nil, threadID: resourceID, botID: nil)
         }
     }
 
@@ -122,6 +127,11 @@ public struct APNsMinimalPayload: Sendable, Codable, Equatable, Hashable, Custom
             return "fdb://spaces"
         case .syncRequested:
             return "fdb://hub"
+        case .botDuty:
+            if let resourceID, !resourceID.isEmpty {
+                return "fdb://bots/\(resourceID)"
+            }
+            return "fdb://bots"
         }
     }
 
@@ -144,6 +154,10 @@ public struct APNsMinimalPayload: Sendable, Codable, Equatable, Hashable, Custom
             return "工作区同步"
         case (.syncRequested, .en):
             return "Workspace Sync"
+        case (.botDuty, .zh):
+            return "智能体值班汇报"
+        case (.botDuty, .en):
+            return "Bot Duty Update"
         }
     }
 
@@ -166,6 +180,10 @@ public struct APNsMinimalPayload: Sendable, Codable, Equatable, Hashable, Custom
             return "工作区状态已更新。"
         case (.syncRequested, .en):
             return "Workspace status has been updated."
+        case (.botDuty, .zh):
+            return "值班智能体发布了新的频道动态，请打开应用查看。"
+        case (.botDuty, .en):
+            return "A duty bot posted a new channel update. Open the app to view."
         }
     }
 }

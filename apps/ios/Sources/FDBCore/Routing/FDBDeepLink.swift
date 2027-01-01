@@ -19,6 +19,7 @@ public enum FDBDeepLink: Sendable, Codable, Equatable, Hashable, CustomStringCon
     case tables(spaceSlug: String? = nil, tableID: String? = nil)
     case calendar(eventID: String? = nil)
     case ontology(spaceSlug: String? = nil, namespace: String? = nil, objectType: String? = nil, objectID: String? = nil)
+    case bots(spaceID: String? = nil, threadID: String? = nil, botID: String? = nil)
     case settings
 
     public var description: String {
@@ -58,6 +59,8 @@ public enum FDBDeepLink: Sendable, Codable, Equatable, Hashable, CustomStringCon
             return "FDBDeepLink.calendar(eventID=\(eventID ?? "nil"))"
         case let .ontology(spaceSlug, namespace, objectType, objectID):
             return "FDBDeepLink.ontology(spaceSlug=\(spaceSlug ?? "nil"), namespace=\(namespace ?? "nil"), objectType=\(objectType ?? "nil"), objectID=\(objectID ?? "nil"))"
+        case let .bots(spaceID, threadID, botID):
+            return "FDBDeepLink.bots(spaceID=\(spaceID ?? "nil"), threadID=\(threadID ?? "nil"), botID=\(botID ?? "nil"))"
         case .settings:
             return "FDBDeepLink.settings"
         }
@@ -191,6 +194,12 @@ public enum FDBDeepLinkParser: Sendable {
             let objectID = (segments.count >= 4 ? segments[3] : nil) ?? ResilientDecode.nonBlank(query["object_id"])
             return .ontology(spaceSlug: spaceSlug, namespace: namespace, objectType: objectType, objectID: objectID)
 
+        case "bots":
+            let spaceID = ResilientDecode.nonBlank(query["space"] ?? query["space_id"])
+            let threadID = segments.first ?? ResilientDecode.nonBlank(query["thread"] ?? query["thread_id"])
+            let botID = ResilientDecode.nonBlank(query["bot"] ?? query["bot_id"])
+            return .bots(spaceID: spaceID, threadID: threadID, botID: botID)
+
         case "settings":
             return segments.isEmpty ? .settings : nil
 
@@ -201,7 +210,7 @@ public enum FDBDeepLinkParser: Sendable {
 
     private static func isCanonicalSpaceResourceRoot(_ segment: String) -> Bool {
         switch segment.lowercased() {
-        case "vfs", "kb", "tables", "ontology", "approvals", "chat":
+        case "vfs", "kb", "tables", "ontology", "approvals", "chat", "bots":
             return true
         default:
             return false
@@ -273,6 +282,13 @@ public enum FDBDeepLinkParser: Sendable {
             if spaceSlug != "chat" {
                 guard segments.count <= 2 else { return nil }
                 return .chat(conversationID: segments.count == 2 ? segments[1] : nil)
+            }
+            return nil
+
+        case "bots":
+            if spaceSlug != "bots" {
+                guard segments.count <= 2 else { return nil }
+                return .bots(spaceID: spaceSlug, threadID: segments.count == 2 ? segments[1] : nil, botID: nil)
             }
             return nil
 

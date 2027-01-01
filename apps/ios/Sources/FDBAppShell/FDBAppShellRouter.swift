@@ -72,6 +72,7 @@ public enum FDBWorkspaceModuleDestination: Sendable, Equatable, Hashable, Identi
     case tables(spaceSlug: String? = nil, tableID: String? = nil)
     case calendar(eventID: String? = nil)
     case ontology(spaceSlug: String? = nil, namespace: String? = nil, objectType: String? = nil, objectID: String? = nil)
+    case bots(spaceID: String? = nil, threadID: String? = nil, botID: String? = nil)
 
     public var id: String {
         switch self {
@@ -83,6 +84,8 @@ public enum FDBWorkspaceModuleDestination: Sendable, Equatable, Hashable, Identi
             return "calendar::\(eventID ?? "")"
         case let .ontology(spaceSlug, namespace, objectType, objectID):
             return "ontology::\(spaceSlug ?? "")::\(namespace ?? "")::\(objectType ?? "")::\(objectID ?? "")"
+        case let .bots(spaceID, threadID, botID):
+            return "bots::\(spaceID ?? "")::\(threadID ?? "")::\(botID ?? "")"
         }
     }
 }
@@ -771,6 +774,20 @@ public final class FDBAppShellRouter {
                 namespace: namespace,
                 objectType: objectType,
                 objectID: objectID
+            )
+
+        case let .bots(spaceID, threadID, botID):
+            guard activeServer != nil else {
+                pendingDeepLink = link
+                return
+            }
+            isAddingServer = false
+            activeChatConversationID = nil
+            selectedTab = .hub
+            activeWorkspaceModule = .bots(
+                spaceID: spaceID,
+                threadID: threadID,
+                botID: botID
             )
 
         case .settings:
