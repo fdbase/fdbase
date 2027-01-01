@@ -25,8 +25,10 @@ export function useChatSpaceContext(spaceId: string | null | undefined) {
       .then((list) => {
         if (!controller.signal.aborted) setAvailableTools(list);
       })
-      .catch(() => {
-        // Non-blocking: slash picker still shows /approve.
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.warn('[useChatSpaceContext] Failed to load registered tools:', err);
+        }
       });
     return () => controller.abort();
   }, []);
@@ -44,30 +46,34 @@ export function useChatSpaceContext(spaceId: string | null | undefined) {
       .then((docs) => {
         if (!controller.signal.aborted) setSpaceDocs(docs);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setSpaceDocs([]);
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.warn('[useChatSpaceContext] Failed to load space KB documents:', err);
+          setSpaceDocs([]);
+        }
       });
     listTables(spaceId, controller.signal)
       .then((tables) => {
         if (!controller.signal.aborted) setSpaceTables(tables);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setSpaceTables([]);
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.warn('[useChatSpaceContext] Failed to load space tables:', err);
+          setSpaceTables([]);
+        }
       });
     listSkills(spaceId, controller.signal)
       .then((skills) => {
         if (!controller.signal.aborted) setSpaceSkills(skills.filter((s) => s.enabled));
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setSpaceSkills([]);
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.warn('[useChatSpaceContext] Failed to load space skills:', err);
+          setSpaceSkills([]);
+        }
       });
     return () => controller.abort();
   }, [spaceId]);
-
-  const removeCitedDoc = useCallback((docId: string) => {
-    setCitedDocs((prev) => prev.filter((item) => item.id !== docId));
-    setCitedResources((prev) => prev.filter((item) => item.id !== docId));
-  }, []);
 
   const removeCitedResource = useCallback((resourceId: string) => {
     setCitedResources((prev) => prev.filter((item) => item.id !== resourceId));
@@ -83,7 +89,7 @@ export function useChatSpaceContext(spaceId: string | null | undefined) {
   return {
     spaceDocs, spaceTables, spaceSkills, availableTools,
     citedDocs, setCitedDocs, citedResources, setCitedResources,
-    activeSkill, setActiveSkill, removeCitedDoc, removeCitedResource,
+    activeSkill, setActiveSkill, removeCitedResource,
     resetSpaceSelection,
   };
 }

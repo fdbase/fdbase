@@ -1,4 +1,4 @@
-import { act, useEffect, type ChangeEvent } from 'react';
+import { act, useEffect, type ChangeEvent, type CompositionEvent, type KeyboardEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -858,5 +858,62 @@ describe('useChatCanvas P1-W1 regression: conversation object-identity refresh d
     expect(sentBodies[2].content).toBe('第二条纯文本排队消息');
     expect(maxConcurrent).toBe(1);
     expect(latestHook!.queuedMessages).toHaveLength(0);
+  });
+
+  it('blocks Safari compositionend trailing Enter from sending and focuses textarea when opening @ picker', async () => {
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      latestHook = hook;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness conv={makeConversation()} />);
+    });
+
+    await act(async () => {
+      latestHook!.handleComposerCompositionStart();
+      latestHook!.handleComposerChange({
+        target: { value: '你好', selectionStart: 2 },
+      } as unknown as ChangeEvent<HTMLTextAreaElement>);
+      latestHook!.handleComposerCompositionEnd({
+        currentTarget: { value: '你好', selectionStart: 2 },
+      } as unknown as CompositionEvent<HTMLTextAreaElement>);
+    });
+
+    // Immediate Enter right after compositionend (Safari WebKit behavior) must NOT send
+    const preventDefault = vi.fn();
+    await act(async () => {
+      latestHook!.handleComposerKeyDown({
+        key: 'Enter',
+        keyCode: 13,
+        shiftKey: false,
+        altKey: false,
+        nativeEvent: { isComposing: false, keyCode: 13 },
+        preventDefault,
+      } as unknown as KeyboardEvent<HTMLTextAreaElement>);
+    });
+    expect(mockState.streamChatMessage).not.toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
+
+    // Opening @ picker via + menu inserts '@' with spacing and focuses textarea
+    const focusSpy = vi.fn();
+    const setSelectionRangeSpy = vi.fn();
+    latestHook!.textareaRef.current = {
+      selectionStart: 2,
+      focus: focusSpy,
+      setSelectionRange: setSelectionRangeSpy,
+    } as unknown as HTMLTextAreaElement;
+
+    await act(async () => {
+      latestHook!.toggleMentionPicker();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(latestHook!.mentionOpen).toBe(true);
+    expect(latestHook!.draft).toBe('你好 @');
+    expect(focusSpy).toHaveBeenCalled();
+    expect(setSelectionRangeSpy).toHaveBeenCalledWith(4, 4);
   });
 });

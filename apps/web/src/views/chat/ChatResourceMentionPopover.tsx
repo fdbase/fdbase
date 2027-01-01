@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { File, FileText, Table2, X } from 'lucide-react';
 import { MAX_MENTION_RESULTS } from '../../hooks/chatCanvasHelpers';
 import type { MentionResourceItem, MentionResourceKind } from './types';
@@ -8,6 +8,7 @@ interface ChatResourceMentionPopoverProps {
   readonly items: readonly MentionResourceItem[];
   readonly totalResourceCount: number;
   readonly activeIndex: number;
+  readonly anchorRef?: RefObject<HTMLElement | null>;
   readonly onHoverIndex: (idx: number) => void;
   readonly onSelect: (item: MentionResourceItem) => void;
   readonly onClose: () => void;
@@ -40,10 +41,12 @@ export function ChatResourceMentionPopover({
   items,
   totalResourceCount,
   activeIndex,
+  anchorRef,
   onHoverIndex,
   onSelect,
   onClose,
 }: ChatResourceMentionPopoverProps) {
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -54,12 +57,30 @@ export function ChatResourceMentionPopover({
     }
   }, [activeIndex, open]);
 
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    const handleOutside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (anchorRef?.current?.contains(target)) return;
+      onClose();
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    document.addEventListener('mousedown', handleOutside);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('mousedown', handleOutside);
+    };
+  }, [anchorRef, onClose, open]);
+
   if (!open) return null;
 
   const visibleItems = items.slice(0, MAX_MENTION_RESULTS);
 
   return (
     <div
+      ref={popoverRef}
       className="composer-mention-popover"
       role="listbox"
       aria-label="引用当前空间的页面、数据表或文件"

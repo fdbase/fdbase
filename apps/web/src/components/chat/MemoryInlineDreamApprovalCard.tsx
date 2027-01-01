@@ -108,7 +108,8 @@ export function MemoryInlineDreamApprovalCard({
       } else {
         setPhase({ kind: 'error', message: '审批提交失败，请重试。' });
       }
-    } catch {
+    } catch (err) {
+      console.warn('[MemoryInlineDreamApprovalCard] Failed to submit decision:', err);
       setPhase({ kind: 'error', message: '审批提交失败，请检查网络连接。' });
     }
   };

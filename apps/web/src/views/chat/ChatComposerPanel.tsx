@@ -105,16 +105,10 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         : '离线语音听写已就绪'
       : '离线语音听写未启用';
 
-  const canSubmit =
-    !props.isSubmitting &&
-    (props.draft.trim().length > 0 || props.attachments.length > 0);
+  const canSubmit = !props.isSubmitting && (props.draft.trim().length > 0 || props.attachments.length > 0);
   const hasOpenOverlay =
-    props.slashOpen ||
-    props.skillPickerOpen ||
-    props.mentionOpen ||
-    props.composerMenu !== 'none' ||
-    props.sessionSearchOpen ||
-    Boolean(props.hasSplitPane);
+    props.slashOpen || props.skillPickerOpen || props.mentionOpen ||
+    props.composerMenu !== 'none' || props.sessionSearchOpen || Boolean(props.hasSplitPane);
 
   return (
     <>
@@ -179,6 +173,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
               spaceSkills={props.spaceSkills}
               clampedSkillIdx={props.clampedSkillIdx}
               draftIsBareSlash={props.draft.trim() === '/'}
+              anchorRef={props.textareaRef}
               onHoverIndex={props.onHoverPopoverIdx}
               onSelectSlash={props.onSelectSlashOption}
               onSelectSkill={props.onSelectSkill}
@@ -189,6 +184,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
               items={props.filteredMentionResources}
               totalResourceCount={props.totalResourceCount}
               activeIndex={props.clampedMentionIdx}
+              anchorRef={props.textareaRef}
               onHoverIndex={props.onHoverPopoverIdx}
               onSelect={props.onSelectMentionResource}
               onClose={props.onClosePopover}
@@ -334,6 +330,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
                       onClick={() => {
                         props.onComposerMenuChange('none');
                         props.onToggleMentionPicker();
+                        requestAnimationFrame(() => props.textareaRef.current?.focus());
                       }}
                     >
                       <AtSign size={14} strokeWidth={1.75} />

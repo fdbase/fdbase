@@ -13,6 +13,7 @@ import {
   DOUBLE_ESC_WINDOW_MS,
   sharedComposerDraftStore,
 } from './approvalCopy';
+import type { ImeCompositionGuard } from '../../lib/ime';
 
 export const MAX_TEXTAREA_HEIGHT_PX = 180;
 
@@ -57,12 +58,12 @@ export function useComposerDoubleEscStop({
   isStreaming,
   hasOpenOverlay,
   onStop,
-  isComposingRef,
+  imeGuardRef,
 }: {
   readonly isStreaming: boolean;
   readonly hasOpenOverlay: boolean;
   readonly onStop?: () => void;
-  readonly isComposingRef: RefObject<boolean>;
+  readonly imeGuardRef: RefObject<ImeCompositionGuard>;
 }): { readonly escArmedHint: boolean; readonly resetDoubleEsc: () => void } {
   const doubleEscRef = useRef(createDoubleEscController(DOUBLE_ESC_WINDOW_MS));
   const escHintTimerRef = useRef<number | null>(null);
@@ -100,7 +101,7 @@ export function useComposerDoubleEscStop({
         isStreaming,
         hasBlockingOverlay: hasOpenOverlay || hasDomBlockingOverlay(),
         repeat: event.repeat,
-        isComposing: isComposingRef.current || event.isComposing || event.keyCode === 229,
+        isComposing: imeGuardRef.current.shouldBlockKeyEvent(event),
         defaultPrevented: event.defaultPrevented,
       });
       if (action === 'armed') {
@@ -120,7 +121,7 @@ export function useComposerDoubleEscStop({
     };
     window.addEventListener('keydown', handleWindowKeyDown);
     return () => window.removeEventListener('keydown', handleWindowKeyDown);
-  }, [hasOpenOverlay, isComposingRef, isStreaming, onStop]);
+  }, [hasOpenOverlay, imeGuardRef, isStreaming, onStop]);
 
   return { escArmedHint, resetDoubleEsc };
 }

@@ -144,7 +144,8 @@ export function MemoryInlineSavePopover({
       } else {
         setPhase({ kind: 'error', message: '写入记忆失败，请稍后重试。' });
       }
-    } catch {
+    } catch (err) {
+      console.warn('[MemoryInlineSavePopover] Failed to save memory:', err);
       setPhase({ kind: 'error', message: '写入记忆失败，请检查网络连接。' });
     }
   };

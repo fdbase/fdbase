@@ -42,6 +42,64 @@ export function shouldIgnoreDialogEscape(
 }
 
 /**
+ * macOS Safari/WebKit fires `compositionend` immediately BEFORE the trailing
+ * `keydown` (Enter/Escape, keyCode 13/27, isComposing=false) used to confirm
+ * a Chinese/CJK IME candidate. Guarding keydown for a short window after
+ * `compositionend` prevents accidental message sends or dialog dismissals.
+ */
+export const SAFARI_COMPOSITION_END_GUARD_MS = 50;
+
+export function isWithinCompositionEndGuard(
+  lastCompositionEndAt: number,
+  nowMs: number = Date.now(),
+  windowMs: number = SAFARI_COMPOSITION_END_GUARD_MS,
+): boolean {
+  if (lastCompositionEndAt <= 0) return false;
+  const elapsed = nowMs - lastCompositionEndAt;
+  return elapsed >= 0 && elapsed <= windowMs;
+}
+
+export interface ImeCompositionGuard {
+  readonly isComposing: () => boolean;
+  readonly onCompositionStart: () => void;
+  readonly onCompositionEnd: (nowMs?: number) => void;
+  readonly reset: () => void;
+  readonly shouldBlockKeyEvent: (
+    event: ImeKeyEventLike | null | undefined,
+    nowMs?: number,
+  ) => boolean;
+}
+
+export function createImeCompositionGuard(
+  windowMs: number = SAFARI_COMPOSITION_END_GUARD_MS,
+): ImeCompositionGuard {
+  let composing = false;
+  let lastEndedAt = 0;
+
+  return {
+    isComposing: () => composing,
+    onCompositionStart: () => {
+      composing = true;
+    },
+    onCompositionEnd: (nowMs: number = Date.now()) => {
+      composing = false;
+      lastEndedAt = nowMs;
+    },
+    reset: () => {
+      composing = false;
+      lastEndedAt = 0;
+    },
+    shouldBlockKeyEvent: (
+      event: ImeKeyEventLike | null | undefined,
+      nowMs: number = Date.now(),
+    ) => {
+      if (composing || isImeComposingKeyEvent(event)) return true;
+      return isWithinCompositionEndGuard(lastEndedAt, nowMs, windowMs);
+    },
+  };
+}
+
+/**
  * Shared `<form onKeyDown={guardFormImeEnter}>` handler that blocks Enter from
  * implicitly submitting a form while a CJK IME composition is active.
  */

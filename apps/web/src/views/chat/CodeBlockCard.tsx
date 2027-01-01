@@ -74,8 +74,8 @@ export const CodeBlockCard = memo(function CodeBlockCard({
         setCopied(false);
         timerRef.current = null;
       }, 1500);
-    } catch {
-      // Ignore clipboard permission errors silently.
+    } catch (err) {
+      console.warn('[CodeBlockCard] Failed to copy code block:', err);
     }
   }, [code]);
 

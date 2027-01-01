@@ -1,5 +1,6 @@
-import { memo, useCallback, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, CornerUpLeft, FileText, MessageSquareQuote, Pencil, RotateCcw, X } from 'lucide-react';
+import { createImeCompositionGuard } from '../../lib/ime';
 import type {
   ApprovalId, ApprovalSummary, ConversationSummary, DocumentCitation, DocumentId, MessageId, MessageView,
 } from '../../api/types';
@@ -89,6 +90,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   onNavigateSection,
 }: ChatMessageItemProps) {
   const [editDraft, setEditDraft] = useState<string | null>(null);
+  const editImeGuardRef = useRef(createImeCompositionGuard());
 
   const isUser = msg.role === 'user';
   const msgCitations = extractCitations(msg.metadata_json);
@@ -140,7 +142,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   );
 
   const handleEditKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (editImeGuardRef.current.shouldBlockKeyEvent(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       setEditDraft(null);
@@ -308,6 +310,8 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                 value={editDraft}
                 aria-label="编辑消息并重发"
                 onChange={(e) => setEditDraft(e.target.value)}
+                onCompositionStart={() => editImeGuardRef.current.onCompositionStart()}
+                onCompositionEnd={() => editImeGuardRef.current.onCompositionEnd()}
                 onKeyDown={handleEditKeyDown}
                 autoFocus
               />

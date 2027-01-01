@@ -448,6 +448,7 @@
 }
 
 .chat-row:hover .chat-quote-btn,
+.chat-row:focus-within .chat-quote-btn,
 .chat-quote-btn:focus-visible {
   opacity: 1;
 }
@@ -455,6 +456,14 @@
 .chat-quote-btn:hover {
   background-color: var(--field);
   color: var(--text);
+}
+
+/* Always show message actions on touch/coarse-pointer devices where :hover is unavailable */
+@media (hover: none), (pointer: coarse) {
+  .chat-meta.is-user-meta,
+  .chat-quote-btn {
+    opacity: 1;
+  }
 }
 
 .chat-bubble {
@@ -506,29 +515,6 @@
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.chat-inline-code {
-  display: inline-block;
-  align-self: flex-start;
-  padding: var(--space-2) var(--space-6);
-  border-radius: var(--radius-xs);
-  background-color: var(--code-background);
-  font-family: var(--mono);
-  font-size: var(--text-caption);
-  color: var(--text);
-}
-
-.chat-code-block {
-  margin: 0;
-  padding: var(--space-10) var(--space-12);
-  border-radius: var(--radius-s);
-  background-color: var(--code-background);
-  font-family: var(--mono);
-  font-size: var(--text-caption);
-  line-height: 1.5;
-  overflow-x: auto;
-  color: var(--text);
 }
 
 /* Streaming indicator */
@@ -910,33 +896,8 @@
 }
 
 /* ==========================================================================
-   Bottom Composer Capsule — Codync 22px Floating Layer
+   Bottom Composer Controls — Codync 22px Floating Layer
    ========================================================================== */
-
-.composer-region {
-  flex-shrink: 0;
-  padding: var(--space-4) var(--space-24) var(--space-16);
-  background-color: var(--background);
-}
-
-.composer-shell {
-  position: relative;
-  width: 100%;
-  max-width: 740px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-10);
-  padding: var(--space-14) var(--space-14) var(--space-10) var(--space-16);
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--outline);
-  background-color: var(--composer-fill);
-  transition: border-color var(--hover);
-}
-
-.composer-shell:focus-within {
-  border-color: var(--focus);
-}
 
 .composer-error-bar {
   display: flex;
@@ -987,42 +948,6 @@
 .composer-reply-close:hover {
   background-color: var(--field);
   color: var(--text);
-}
-
-.composer-textarea {
-  width: 100%;
-  min-height: 24px;
-  max-height: 180px;
-  resize: none;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--text-body);
-  line-height: var(--leading-body);
-}
-
-.composer-textarea:focus-visible {
-  outline: none;
-}
-
-.composer-textarea::placeholder {
-  color: var(--tertiary);
-}
-
-.composer-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
-}
-
-.composer-toolbar-left,
-.composer-toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
 }
 
 /* Codync circular + attach trigger */
@@ -1085,18 +1010,6 @@
 
 .composer-attach-menu-item:hover {
   background-color: var(--field);
-}
-
-.composer-model-pill {
-  height: 28px;
-  padding: 0 var(--space-10);
-  border-radius: var(--radius-pill);
-  background-color: var(--field);
-  color: var(--secondary);
-  font-family: var(--mono);
-  font-size: var(--badge-text);
-  display: inline-flex;
-  align-items: center;
 }
 
 .composer-select {
@@ -1221,7 +1134,7 @@
   margin: var(--space-2) var(--space-6);
 }
 
-/* Local Harness inline thinking, fallback notice & permission preview */
+/* Local Harness fallback notice & permission preview */
 .chat-local-fallback-notice {
   display: inline-flex;
   align-items: center;
@@ -1231,40 +1144,6 @@
   background-color: var(--group);
   color: var(--attention);
   font-size: var(--text-caption);
-}
-
-.chat-local-thinking {
-  border-radius: var(--radius-m);
-  background-color: var(--group);
-  overflow: hidden;
-}
-
-.chat-local-thinking-trigger {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  padding: var(--space-6) var(--space-10);
-  font-size: var(--text-caption);
-  color: var(--secondary);
-  text-align: left;
-  transition: background-color var(--hover), color var(--hover);
-}
-
-.chat-local-thinking-trigger:hover {
-  background-color: var(--field);
-  color: var(--text);
-}
-
-.chat-local-thinking-body {
-  margin: 0;
-  padding: var(--space-8) var(--space-12) var(--space-10);
-  border-top: 1px solid var(--border);
-  font-size: var(--text-caption);
-  line-height: var(--leading-body);
-  color: var(--secondary);
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .chat-local-perm-pre {
@@ -1598,47 +1477,7 @@
   color: var(--attention);
 }
 
-/* ThinkingRow — Compact Single-Line Collapsible Tool Execution Trace */
-.thinking-row {
-  border-radius: var(--radius-m);
-  background-color: var(--group);
-  overflow: hidden;
-  font-variant-numeric: tabular-nums;
-}
-
-.thinking-row-trigger {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  padding: var(--space-6) var(--space-10);
-  text-align: left;
-  color: var(--secondary);
-  font-size: var(--text-caption);
-  transition: background-color var(--hover), color var(--hover);
-}
-
-.thinking-row-trigger:hover {
-  background-color: var(--field);
-  color: var(--text);
-}
-
-.thinking-row-status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--secondary);
-}
-
-.thinking-row.is-completed .thinking-row-status {
-  color: var(--text);
-}
-
-.thinking-row.is-failed .thinking-row-status {
-  color: var(--danger);
-}
-
+/* Shared ToolGroupBlock status glyphs */
 .thinking-row-amber-dot {
   width: 7px;
   height: 7px;
@@ -1661,128 +1500,9 @@
   }
 }
 
-.thinking-row-label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  min-width: 0;
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text);
-}
-
-.thinking-row-tool-code {
-  font-family: var(--mono);
-  font-size: var(--text-caption);
-  color: var(--secondary);
-}
-
-.thinking-row-duration {
-  font-size: var(--text-caption);
-  color: var(--tertiary);
-  flex-shrink: 0;
-}
-
 .thinking-row-chevron {
   display: inline-flex;
   align-items: center;
   color: var(--tertiary);
   flex-shrink: 0;
-}
-
-.thinking-row-details {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-8) var(--space-10) var(--space-10);
-  border-top: 1px solid var(--border);
-}
-
-.thinking-step {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-}
-
-.thinking-step-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  min-width: 0;
-}
-
-.thinking-step-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--secondary);
-}
-
-.thinking-step.is-completed .thinking-step-icon {
-  color: var(--text);
-}
-
-.thinking-step.is-failed .thinking-step-icon {
-  color: var(--danger);
-}
-
-.thinking-step-name {
-  font-family: var(--mono);
-  font-size: var(--text-caption);
-  font-weight: 500;
-  color: var(--text);
-  flex-shrink: 0;
-}
-
-.thinking-step-summary {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-caption);
-  color: var(--secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.thinking-step-duration {
-  font-size: var(--badge-text);
-  color: var(--tertiary);
-  flex-shrink: 0;
-}
-
-.thinking-step-payloads {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  padding-left: var(--space-16);
-}
-
-.thinking-step-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.thinking-step-block-label {
-  font-size: var(--badge-text);
-  font-weight: 500;
-  color: var(--tertiary);
-}
-
-.thinking-step-json {
-  margin: 0;
-  padding: var(--space-6) var(--space-8);
-  border-radius: var(--radius-xs);
-  background-color: var(--field);
-  font-family: var(--mono);
-  font-size: var(--badge-text);
-  line-height: 1.5;
-  color: var(--text);
-  max-height: 180px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
 }

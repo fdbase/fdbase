@@ -21,7 +21,7 @@ import { useChatSpaceContext } from './chat/useChatSpaceContext';
 export { extractCitations, extractPersistedThinking, extractPersistedToolSteps, type MentionTrigger };
 export type {
   ChatHistoryPhase, ChatStreamPhase, ComposerPopoverState, LiveToolTraceStep, LocalSlashAction,
-  MessageThinkingState, ModelSelectOption, OlderHistoryPhase, QueuedChatPayload, QuoteTarget,
+  MessageThinkingState, OlderHistoryPhase, QueuedChatPayload, QuoteTarget,
   SendMessageExtras, SlashCommandOption, UseChatCanvasOptions,
 } from './chat/chatCanvasTypes';
 
@@ -49,7 +49,7 @@ export function useChatCanvas(
   const [streamedThinking, setStreamedThinking] = useState<Record<MessageId, MessageThinkingState>>({});
 
   const {
-    gatewayModels, recentModelKeys, modelOptions,
+    gatewayModels, recentModelKeys,
     selectedProviderId, selectedModel, currentModelSelectValue, handleModelSelectChange,
     effortSync, setReasoningEffort, usedTokens, contextWindow,
   } = useChatModels(conversation, lastUsage);
@@ -58,7 +58,7 @@ export function useChatCanvas(
   const {
     spaceDocs, spaceTables, spaceSkills, availableTools,
     citedDocs, setCitedDocs, citedResources, setCitedResources,
-    activeSkill, setActiveSkill, removeCitedDoc, removeCitedResource, resetSpaceSelection,
+    activeSkill, setActiveSkill, removeCitedResource, resetSpaceSelection,
   } = useChatSpaceContext(conversation?.space_id);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -86,7 +86,7 @@ export function useChatCanvas(
 
   const popovers = useChatPopovers({
     draft, setDraft, textareaRef, spaceDocs, spaceTables, spaceSkills, availableTools,
-    citedDocs, setCitedDocs, citedResources, setCitedResources, setActiveSkill,
+    setCitedDocs, citedResources, setCitedResources, setActiveSkill,
     onLocalSlashCommandRef, onSubmitRef,
   });
   const { closePopover } = popovers;
@@ -136,19 +136,23 @@ export function useChatCanvas(
     });
     try {
       await stopConversationStream(conversation.id);
-    } catch {
-      // Ignore stop endpoint errors if stream already finished.
+    } catch (err) {
+      console.warn('[useChatCanvas] Failed to stop conversation stream on server:', err);
     }
   }, [conversation]);
 
   const isStreaming = streamPhase.kind === 'streaming';
 
-  const clearComposerState = useCallback(() => {
-    setDraft('');
+  const clearComposerContext = useCallback(() => {
     setReplyTo(null);
     resetSpaceSelection();
     closePopover();
   }, [closePopover, resetSpaceSelection]);
+
+  const clearComposerState = useCallback(() => {
+    setDraft('');
+    clearComposerContext();
+  }, [clearComposerContext]);
 
   const sendMessageText = useCallback(
     async (
@@ -316,7 +320,7 @@ export function useChatCanvas(
     draft, replyTo, setReplyTo, handleQuoteMessage, isStreaming,
     streamError: streamPhase.kind === 'error' ? streamPhase.message : null,
     clearStreamError, reportStreamError,
-    spaceDocs, citedDocs, citedResources, removeCitedDoc, removeCitedResource,
+    spaceDocs, citedDocs, citedResources, removeCitedResource, clearComposerContext,
     spaceSkills, activeSkill, setActiveSkill,
     ...popovers,
     streamedToolTraces, streamedThinking, messageById, approvalById, unattachedApprovals,
@@ -324,7 +328,7 @@ export function useChatCanvas(
     handleStopStream, handleSend, editAndResendMessage, regenerateAssistantMessage, clearLocalView,
     queuedMessages, handleQueueDraft, handleRemoveQueued, handleClearQueued,
     showScrollBottom, scrollToBottom, scrollToBottomIfPinned, handleStreamScroll,
-    gatewayModels, recentModelKeys, modelOptions, currentModelSelectValue, handleModelSelectChange,
+    gatewayModels, recentModelKeys, currentModelSelectValue, handleModelSelectChange,
     reasoningEffort: effortSync.effectiveEffort,
     supportedEffortLevels: effortSync.supportedLevels,
     setReasoningEffort, usedTokens, contextWindow,

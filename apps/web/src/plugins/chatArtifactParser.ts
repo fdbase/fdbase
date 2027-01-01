@@ -190,9 +190,39 @@ function tryParseCardSpec(
   };
 }
 
+interface ParsedFenceOpen {
+  readonly char: '`' | '~';
+  readonly len: number;
+  readonly info: string;
+}
+
+function matchArtifactOpenFence(line: string): ParsedFenceOpen | null {
+  const match = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+  if (!match) return null;
+  const char = match[1][0] as '`' | '~';
+  const info = match[2] ?? '';
+  // CommonMark: backtick fence info strings cannot contain backticks.
+  if (char === '`' && info.includes('`')) return null;
+  return { char, len: match[1].length, info: info.trim() };
+}
+
+function isArtifactClosingFence(
+  line: string,
+  char: '`' | '~',
+  minLen: number,
+): boolean {
+  const match = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+  if (!match) return false;
+  return match[1][0] === char && match[1].length >= minLen;
+}
+
 /**
  * Splits a Markdown string into alternating regular Markdown segments and
  * typed `fdbase.ui.card/v1` declarative artifact card segments.
+ *
+ * Tracks CommonMark 3+/4+ backtick and `~~~` tilde fences atomically so
+ * nested teaching examples (e.g. ````markdown containing ```fdbase-card)
+ * are preserved verbatim as Markdown code instead of being rendered as cards.
  */
 export function parseChatArtifacts(raw: string): ChatArtifactSegment[] {
   const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -212,20 +242,19 @@ export function parseChatArtifacts(raw: string): ChatArtifactSegment[] {
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
-    const fenceMatch = line.match(/^```([A-Za-z0-9_.+-]*)\s*$/);
-    if (!fenceMatch) {
+    const openFence = matchArtifactOpenFence(line);
+    if (!openFence) {
       markdownBuffer.push(line);
       i += 1;
       continue;
     }
 
-    const language = fenceMatch[1] ?? '';
     const blockStart = i;
     const codeLines: string[] = [];
     i += 1;
     let closed = false;
     while (i < lines.length) {
-      if (lines[i].match(/^```\s*$/)) {
+      if (isArtifactClosingFence(lines[i], openFence.char, openFence.len)) {
         closed = true;
         i += 1;
         break;
@@ -234,8 +263,18 @@ export function parseChatArtifacts(raw: string): ChatArtifactSegment[] {
       i += 1;
     }
 
-    if (closed) {
-      const spec = tryParseCardSpec(codeLines.join('\n'), language, cardCount);
+    const isTopLevelCardFence =
+      closed &&
+      openFence.char === '`' &&
+      openFence.len === 3 &&
+      /^[A-Za-z0-9_.+-]*$/.test(openFence.info);
+
+    if (isTopLevelCardFence) {
+      const spec = tryParseCardSpec(
+        codeLines.join('\n'),
+        openFence.info,
+        cardCount,
+      );
       if (spec) {
         flushMarkdown();
         segments.push({ type: 'card', spec });
@@ -244,7 +283,7 @@ export function parseChatArtifacts(raw: string): ChatArtifactSegment[] {
       }
     }
 
-    // Not a valid closed card block: preserve verbatim in Markdown.
+    // Not a valid closed card block (or an outer 4+ backtick / ~~~ wrapper): preserve verbatim in Markdown.
     for (let j = blockStart; j < i; j += 1) {
       markdownBuffer.push(lines[j]);
     }

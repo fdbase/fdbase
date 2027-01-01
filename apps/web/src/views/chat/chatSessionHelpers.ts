@@ -1,11 +1,170 @@
-import type { CompactionRecord, ConversationId, MessageView } from '../../api/types';
+import type {
+  CompactionRecord,
+  ConversationId,
+  MessageView,
+  SkillSummary,
+} from '../../api/types';
+import type { QuoteTarget } from '../../hooks/useChatCanvas';
 import type { NavSection } from '../../shell/NavRail';
 import {
   applyLocalRunEventToTurn,
   type LocalRunTurn,
   type RawLocalRunEvent,
 } from '../chat-local-harness';
-import type { CompactionDividerEntry } from './types';
+import {
+  formatFileSize,
+  type ChatAttachment,
+  type CompactionDividerEntry,
+  type MentionResourceItem,
+} from './types';
+
+export type ChatTimelineEntry =
+  | {
+      readonly kind: 'message';
+      readonly message: MessageView;
+      readonly createdAt: string;
+      readonly timestampMs: number;
+      readonly order: number;
+    }
+  | {
+      readonly kind: 'local_turn';
+      readonly turn: LocalRunTurn;
+      readonly createdAt: string;
+      readonly timestampMs: number;
+      readonly order: number;
+    };
+
+function parseTimelineMs(iso: string): number {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/**
+ * Merges cloud messages and local harness turns into a single chronologically
+ * ordered timeline by `created_at` / `createdAt` with stable tie-breaking.
+ */
+export function buildMergedChatTimeline(
+  messages: readonly MessageView[],
+  localTurns: readonly LocalRunTurn[],
+): ChatTimelineEntry[] {
+  const entries: ChatTimelineEntry[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    entries.push({
+      kind: 'message',
+      message,
+      createdAt: message.created_at,
+      timestampMs: parseTimelineMs(message.created_at),
+      order: i,
+    });
+  }
+  const offset = messages.length;
+  for (let i = 0; i < localTurns.length; i += 1) {
+    const turn = localTurns[i];
+    entries.push({
+      kind: 'local_turn',
+      turn,
+      createdAt: turn.createdAt,
+      timestampMs: parseTimelineMs(turn.createdAt),
+      order: offset + i,
+    });
+  }
+  if (localTurns.length === 0 || messages.length === 0) {
+    return entries;
+  }
+  entries.sort((a, b) =>
+    a.timestampMs !== b.timestampMs
+      ? a.timestampMs - b.timestampMs
+      : a.order - b.order,
+  );
+  return entries;
+}
+
+export interface LocalRunContextExtras {
+  readonly attachments?: readonly ChatAttachment[];
+  readonly citedResources?: readonly MentionResourceItem[];
+  readonly activeSkill?: SkillSummary | null;
+  readonly replyTo?: QuoteTarget | null;
+  readonly onClearContext?: () => void;
+}
+
+export interface LocalRunPromptPayload {
+  readonly displayPrompt: string;
+  readonly runPrompt: string;
+}
+
+function resourceKindLabel(kind: MentionResourceItem['kind']): string {
+  switch (kind) {
+    case 'page':
+      return '页面';
+    case 'table':
+      return '数据表';
+    case 'file':
+      return '文件';
+  }
+}
+
+/**
+ * Builds the display prompt and enriched local-harness prompt that preserves
+ * composer attachments, `@` resource citations, active skill, and quote context.
+ */
+export function buildLocalRunPromptPayload(
+  rawDraft: string,
+  extras?: LocalRunContextExtras,
+): LocalRunPromptPayload | null {
+  const trimmed = rawDraft.trim();
+  const attachments = extras?.attachments ?? [];
+  const citedResources = extras?.citedResources ?? [];
+  const activeSkill = extras?.activeSkill ?? null;
+  const replyTo = extras?.replyTo ?? null;
+
+  if (!trimmed && attachments.length === 0 && citedResources.length === 0) {
+    return null;
+  }
+
+  const displayPrompt = trimmed || '请分析已附加的文件与引用上下文。';
+  const sections: string[] = [];
+
+  if (activeSkill) {
+    sections.push(
+      `[Active Skill: /${activeSkill.slug} - ${activeSkill.name}]\n${activeSkill.content_md}`,
+    );
+  }
+
+  if (replyTo) {
+    sections.push(`[引用回复 ${replyTo.author}]\n> ${replyTo.excerpt}`);
+  }
+
+  if (citedResources.length > 0) {
+    const refLines = citedResources.map((res) => {
+      const subtitle = res.subtitle?.trim() ? ` — ${res.subtitle.trim()}` : '';
+      return `- [${resourceKindLabel(res.kind)}] ${res.title} (${res.uri})${subtitle}`;
+    });
+    sections.push(`[引用工作区资源]\n${refLines.join('\n')}`);
+  }
+
+  if (attachments.length > 0) {
+    const attBlocks = attachments.map((att) => {
+      const localPath = (att.file as File & { path?: string }).path;
+      const pathPart =
+        typeof localPath === 'string' && localPath.trim()
+          ? ` · path: ${localPath.trim()}`
+          : '';
+      const meta = `[附件: ${att.name} · ${formatFileSize(att.sizeBytes)}${pathPart}]`;
+      if (att.textSnippet) {
+        return `${meta}\n\`\`\`\n${att.textSnippet}\n\`\`\``;
+      }
+      return meta;
+    });
+    sections.push(attBlocks.join('\n\n'));
+  }
+
+  sections.push(displayPrompt);
+  return {
+    displayPrompt,
+    runPrompt: sections.join('\n\n'),
+  };
+}
 
 export const VALID_NAV_SECTIONS: ReadonlySet<NavSection> = new Set([
   'chat',
@@ -75,6 +234,20 @@ export function appendDedupServerCompaction(
         (item.createdAt === entry.createdAt && item.summary === entry.summary)),
   );
   return duplicate ? existing : [...existing, entry];
+}
+
+export function buildServerCompactionEntries(
+  convId: ConversationId,
+  records: readonly CompactionRecord[],
+): CompactionDividerEntry[] {
+  return records.map((rec, idx) => ({
+    id: `server-compact-${convId}-${rec.created_at}-${idx}`,
+    afterMessageId: rec.anchor_message_id ?? null,
+    createdAt: rec.created_at,
+    compactedCount: rec.compacted_count,
+    summary: rec.summary,
+    source: 'server',
+  }));
 }
 
 export function buildLocalCompactionEntry(

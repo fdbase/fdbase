@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --dir apps/web exec vitest run --dir src --exclude "**/*.test.ts" --exclude "**/*.test.mjs" --exclude "**/*.spec.ts"
-          node --test apps/web/src/components/artifactViewer.test.ts apps/web/src/lib/c13MicroUx.test.ts apps/web/src/views/chat/c4Interactions.test.mjs
+          node --test apps/web/src/lib/c13MicroUx.test.ts apps/web/src/views/chat/c4Interactions.test.mjs
 
       - name: Web build
         run: pnpm --dir apps/web build

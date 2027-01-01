@@ -258,7 +258,9 @@ export async function runChatMessageStream(p: RunChatStreamParams): Promise<void
                 prev.map((m) => (m.id === unresolvedLocalId ? { ...m, id: realUserId } : m)),
               );
             })
-            .catch(() => {});
+            .catch((err) => {
+              console.warn('[chatStreamRunner] Failed to reconcile server user message ID:', err);
+            });
         }
         break;
       }

@@ -116,7 +116,7 @@ describe('useChatCanvas Slice 1 extracted sub-hooks', () => {
     expect(latest!.selectedModel).toBe('claude-sonnet-4');
     expect(latest!.usedTokens).toBe(150);
     expect(latest!.contextWindow).toBe(200000);
-    expect(latest!.modelOptions).toHaveLength(1);
+    expect(latest!.gatewayModels).toHaveLength(1);
 
     await act(async () => {
       latest!.handleModelSelectChange('prov-1::claude-sonnet-4');
@@ -186,7 +186,7 @@ describe('useChatCanvas Slice 1 extracted sub-hooks', () => {
     let currentDraft = '';
     function Harness() {
       const [draft, setDraft] = useState('');
-      const [citedDocs, setCitedDocs] = useState<DocumentSummary[]>([]);
+      const [, setCitedDocs] = useState<DocumentSummary[]>([]);
       const [citedResources, setCitedResources] = useState<MentionResourceItem[]>([]);
       const [, setActiveSkill] = useState<SkillSummary | null>(null);
       const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -203,7 +203,6 @@ describe('useChatCanvas Slice 1 extracted sub-hooks', () => {
         spaceTables: [],
         spaceSkills: skills,
         availableTools: [],
-        citedDocs,
         setCitedDocs,
         citedResources,
         setCitedResources,

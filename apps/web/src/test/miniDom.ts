@@ -27,6 +27,7 @@ export interface MiniNode {
   setAttribute: (k: string, v: string) => void;
   removeAttribute: (k: string) => void;
   getAttribute: (k: string) => string | null;
+  contains: (target: MiniNode | null) => boolean;
   addEventListener: () => void;
   removeEventListener: () => void;
   dispatchEvent: () => boolean;
@@ -118,6 +119,14 @@ function createMiniNode(
     },
     getAttribute(k: string) {
       return node.attributes.get(k) ?? null;
+    },
+    contains(target: MiniNode | null) {
+      let cur: MiniNode | null = target;
+      while (cur) {
+        if (cur === node) return true;
+        cur = cur.parentNode;
+      }
+      return false;
     },
     addEventListener() {},
     removeEventListener() {},

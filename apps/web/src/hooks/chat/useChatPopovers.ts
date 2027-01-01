@@ -4,10 +4,10 @@ import {
   type KeyboardEvent, type MutableRefObject, type SetStateAction,
 } from 'react';
 import type { DocumentSummary, SkillSummary, TableSummary, ToolDescriptor } from '../../api/types';
+import { createImeCompositionGuard } from '../../lib/ime';
 import type { MentionResourceItem } from '../../views/chat/types';
-import { buildCanonicalWorkspaceRef } from '../../views/chat/useChatAttachments';
 import {
-  buildSlashCommandOptions, buildSpaceMentionResources,
+  buildSlashCommandOptions, buildSpaceMentionResources, computeMentionInsertion,
   detectMentionTrigger, detectSlashFilter, MAX_MENTION_RESULTS,
 } from '../chatCanvasHelpers';
 import type { ComposerPopoverState, LocalSlashAction, SlashCommandOption } from './chatCanvasTypes';
@@ -20,7 +20,6 @@ export interface UseChatPopoversParams {
   readonly spaceTables: readonly TableSummary[];
   readonly spaceSkills: readonly SkillSummary[];
   readonly availableTools: readonly ToolDescriptor[];
-  readonly citedDocs: readonly DocumentSummary[];
   readonly setCitedDocs: Dispatch<SetStateAction<DocumentSummary[]>>;
   readonly citedResources: readonly MentionResourceItem[];
   readonly setCitedResources: Dispatch<SetStateAction<MentionResourceItem[]>>;
@@ -35,11 +34,11 @@ function stepCircularIdx(current: number, delta: number, length: number): number
 
 export function useChatPopovers({
   draft, setDraft, textareaRef, spaceDocs, spaceTables, spaceSkills, availableTools,
-  citedDocs, setCitedDocs, citedResources, setCitedResources, setActiveSkill,
+  setCitedDocs, citedResources, setCitedResources, setActiveSkill,
   onLocalSlashCommandRef, onSubmitRef,
 }: UseChatPopoversParams) {
   const [popover, setPopover] = useState<ComposerPopoverState>({ kind: 'none' });
-  const isComposingRef = useRef(false);
+  const imeGuardRef = useRef(createImeCompositionGuard());
 
   const slashOptions = useMemo<SlashCommandOption[]>(
     () => buildSlashCommandOptions(spaceSkills, availableTools),
@@ -94,16 +93,6 @@ export function useChatPopovers({
       })
       .slice(0, MAX_MENTION_RESULTS);
   }, [citedResources, mentionQuery, spaceResources]);
-
-  const filteredMentionDocs = useMemo(() => {
-    const citedSet = new Set(citedDocs.map((d) => d.id));
-    const q = mentionQuery.trim().toLowerCase();
-    return spaceDocs.filter((doc) => {
-      if (citedSet.has(doc.id)) return false;
-      if (!q) return true;
-      return doc.title.toLowerCase().includes(q) || doc.excerpt.toLowerCase().includes(q);
-    });
-  }, [citedDocs, mentionQuery, spaceDocs]);
 
   const clampedMentionIdx =
     filteredMentionResources.length === 0 || popover.kind !== 'kb_mentions'
@@ -179,22 +168,6 @@ export function useChatPopovers({
     [draft, popover, setCitedDocs, setCitedResources, setDraft, textareaRef],
   );
 
-  const handleSelectMentionDoc = useCallback(
-    (doc: DocumentSummary) => {
-      const refKind = doc.kind === 'file' ? 'file' : 'page';
-      handleSelectMentionResource({
-        id: doc.id,
-        kind: refKind,
-        title: doc.title,
-        subtitle: doc.excerpt || (refKind === 'file' ? '空间文件' : '知识库页面'),
-        spaceId: doc.space_id,
-        uri: buildCanonicalWorkspaceRef(doc.space_id, doc.id, refKind),
-        doc,
-      });
-    },
-    [handleSelectMentionResource],
-  );
-
   const syncPopoverFromText = useCallback((value: string, caret: number) => {
     setPopover((prev) => {
       const trigger = detectMentionTrigger(value, caret);
@@ -212,7 +185,7 @@ export function useChatPopovers({
     (e: ChangeEvent<HTMLTextAreaElement>) => {
       const val = e.target.value;
       setDraft(val);
-      if (!isComposingRef.current) {
+      if (!imeGuardRef.current.isComposing()) {
         syncPopoverFromText(val, e.target.selectionStart ?? val.length);
       }
     },
@@ -220,12 +193,12 @@ export function useChatPopovers({
   );
 
   const handleComposerCompositionStart = useCallback(() => {
-    isComposingRef.current = true;
+    imeGuardRef.current.onCompositionStart();
   }, []);
 
   const handleComposerCompositionEnd = useCallback(
     (e: CompositionEvent<HTMLTextAreaElement>) => {
-      isComposingRef.current = false;
+      imeGuardRef.current.onCompositionEnd();
       const val = e.currentTarget.value;
       syncPopoverFromText(val, e.currentTarget.selectionStart ?? val.length);
     },
@@ -234,7 +207,7 @@ export function useChatPopovers({
 
   const handleComposerKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+      if (imeGuardRef.current.shouldBlockKeyEvent(e)) return;
 
       const activeKind = skillPickerOpen
         ? 'skills'
@@ -327,19 +300,34 @@ export function useChatPopovers({
   }, []);
 
   const toggleMentionPicker = useCallback(() => {
-    setPopover((prev) =>
-      prev.kind === 'kb_mentions'
-        ? { kind: 'none' }
-        : { kind: 'kb_mentions', query: '', trigger: null, activeIdx: 0 },
-    );
-  }, []);
+    if (popover.kind === 'kb_mentions') {
+      setPopover({ kind: 'none' });
+      return;
+    }
+    const caret = textareaRef.current?.selectionStart ?? draft.length;
+    const { nextDraft, trigger } = computeMentionInsertion(draft, caret);
+    if (nextDraft !== draft) {
+      setDraft(nextDraft);
+    }
+    setPopover({ kind: 'kb_mentions', query: trigger.query, trigger, activeIdx: 0 });
+    const focusTextarea = () => {
+      const target = textareaRef.current;
+      if (!target) return;
+      target.focus();
+      target.setSelectionRange(trigger.end, trigger.end);
+    };
+    requestAnimationFrame(() => {
+      focusTextarea();
+      window.setTimeout(focusTextarea, 0);
+    });
+  }, [draft, popover.kind, setDraft, textareaRef]);
 
   return {
     spaceResources, slashOpen, skillPickerOpen, mentionOpen,
     filteredSlashOptions, clampedSlashIdx, clampedSkillIdx,
-    filteredMentionDocs, filteredMentionResources, clampedMentionIdx,
+    filteredMentionResources, clampedMentionIdx,
     closePopover, setPopoverActiveIdx, toggleSlashPopover, toggleSkillPicker, toggleMentionPicker,
-    handleSelectSkill, handleSelectSlashOption, handleSelectMentionDoc, handleSelectMentionResource,
+    handleSelectSkill, handleSelectSlashOption, handleSelectMentionResource,
     handleComposerChange, handleComposerCompositionStart, handleComposerCompositionEnd,
     handleComposerKeyDown,
   };

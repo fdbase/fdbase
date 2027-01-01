@@ -1,7 +1,6 @@
 import type { KeyboardEvent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_SANDBOX_ATTR } from '../components/ArtifactViewerDrawer';
 import type { LocalRunTurn } from '../views/chat-local-harness';
 import { MarkdownText } from '../views/chat/MarkdownText';
 import { applyLocalRunEventToTurns } from '../views/chat/useChatSessionController';
@@ -79,14 +78,6 @@ describe('Wave 1 Web Security: PublicShareView Markdown XSS & Artifact sandbox',
     expect(src).toContain('allowArtifacts={false}');
     expect(src).not.toContain('parseShareMarkdownBlocks');
     expect(src).not.toContain('renderShareInline');
-  });
-
-  it('ArtifactViewerDrawer iframe sandbox omits allow-downloads, allow-same-origin, and allow-top-navigation', () => {
-    expect(ARTIFACT_SANDBOX_ATTR).toContain('allow-scripts');
-    expect(ARTIFACT_SANDBOX_ATTR).toContain('allow-forms');
-    expect(ARTIFACT_SANDBOX_ATTR).not.toContain('allow-downloads');
-    expect(ARTIFACT_SANDBOX_ATTR).not.toContain('allow-same-origin');
-    expect(ARTIFACT_SANDBOX_ATTR).not.toContain('allow-top-navigation');
   });
 });
 

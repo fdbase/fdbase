@@ -128,7 +128,6 @@
     "apps/web/src/api/endpoints.ts": 1239,
     "apps/web/src/api/types.ts": 1956,
     "apps/web/src/App.tsx": 1209,
-    "apps/web/src/components/ArtifactViewerDrawer.tsx": 420,
     "apps/web/src/components/DesktopInspectorDrawer.tsx": 1337,
     "apps/web/src/components/extensions/LocalHarnessSection.tsx": 734,
     "apps/web/src/components/extensions/UnifiedCatalogTab.tsx": 435,

@@ -4,6 +4,15 @@
    multi-backtick inline code, and safe URL/image validation during streaming.
    ========================================================================== */
 
+import {
+  isClosingFence,
+  matchOpenFence,
+  splitMarkdownMemoBlocks,
+  type FenceToken,
+} from './markdownBlocks';
+
+export { splitMarkdownMemoBlocks };
+
 export function sanitizeHref(raw: string): string {
   const withoutEncodedZeroWidth = raw.replace(
     /%(?:e2%80%8[bcd]|ef%bb%bf)/gi,
@@ -134,35 +143,6 @@ function looksLikeTableRow(line: string): boolean {
   const trimmed = line.trim();
   if (!trimmed.includes('|')) return false;
   return splitTableRow(trimmed).length >= 2;
-}
-
-interface FenceToken {
-  readonly char: '`' | '~';
-  readonly len: number;
-}
-
-function matchOpenFence(trimmedLine: string): FenceToken | null {
-  const match = trimmedLine.match(/^(`{3,}|~{3,})(.*)$/);
-  if (!match) return null;
-  const char = match[1][0] as '`' | '~';
-  const info = match[2] ?? '';
-  // CommonMark: backtick fence info strings cannot contain backticks.
-  if (char === '`' && info.includes('`')) return null;
-  return { char, len: match[1].length };
-}
-
-function isClosingFence(
-  trimmedLine: string,
-  char: '`' | '~',
-  minLen: number,
-): boolean {
-  const re = char === '`' ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
-  if (!re.test(trimmedLine)) return false;
-  let count = 0;
-  while (count < trimmedLine.length && trimmedLine[count] === char) {
-    count += 1;
-  }
-  return count >= minLen;
 }
 
 function scanInlineCodeSpans(line: string): {
@@ -329,82 +309,4 @@ export function remendStreamingMarkdown(raw: string, isStreaming: boolean): stri
   }
 
   return base;
-}
-
-/**
- * Splits a Markdown document into atomic top-level blocks (keeping nested/4+
- * code fences, math blocks, tables, lists, and blockquotes intact) so completed
- * blocks can be memoized independently while the trailing block streams.
- */
-export function splitMarkdownMemoBlocks(raw: string): string[] {
-  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  if (!normalized.trim()) return [];
-
-  const lines = normalized.split('\n');
-  const blocks: string[] = [];
-  let buf: string[] = [];
-  let activeFence: FenceToken | null = null;
-  let fenceStartedTopLevel = false;
-  let inMath = false;
-
-  const flush = () => {
-    const joined = buf.join('\n').trim();
-    if (joined) blocks.push(joined);
-    buf = [];
-  };
-
-  for (const line of lines) {
-    const trimmed = line.trimStart();
-    const leadingSpaces = line.length - trimmed.length;
-
-    if (activeFence) {
-      buf.push(line);
-      if (isClosingFence(trimmed, activeFence.char, activeFence.len)) {
-        activeFence = null;
-        if (fenceStartedTopLevel) {
-          flush();
-          fenceStartedTopLevel = false;
-        }
-      }
-      continue;
-    }
-
-    if (inMath) {
-      buf.push(line);
-      if (/^\$\$\s*$/.test(trimmed)) {
-        inMath = false;
-        flush();
-      }
-      continue;
-    }
-
-    const opened = matchOpenFence(trimmed);
-    if (opened) {
-      const isTopLevelFence = leadingSpaces < 2;
-      if (isTopLevelFence && buf.length > 0) {
-        flush();
-      }
-      activeFence = opened;
-      fenceStartedTopLevel = isTopLevelFence;
-      buf.push(line);
-      continue;
-    }
-
-    if (/^\$\$\s*$/.test(trimmed)) {
-      if (buf.length > 0) flush();
-      inMath = true;
-      buf.push(line);
-      continue;
-    }
-
-    if (line.trim() === '') {
-      flush();
-      continue;
-    }
-
-    buf.push(line);
-  }
-
-  flush();
-  return blocks;
 }

@@ -1,3 +1,4 @@
+import { useEffect, useRef, type RefObject } from 'react';
 import { ShieldCheck, Sparkles, Terminal, Wrench, X } from 'lucide-react';
 import type { SkillSummary } from '../../api/types';
 import type { SlashCommandOption } from '../../hooks/useChatCanvas';
@@ -10,6 +11,7 @@ interface ChatSlashPopoverProps {
   readonly spaceSkills: readonly SkillSummary[];
   readonly clampedSkillIdx: number;
   readonly draftIsBareSlash: boolean;
+  readonly anchorRef?: RefObject<HTMLElement | null>;
   readonly onHoverIndex: (idx: number) => void;
   readonly onSelectSlash: (opt: SlashCommandOption) => void;
   readonly onSelectSkill: (skill: SkillSummary, clearSlash: boolean) => void;
@@ -24,16 +26,38 @@ export function ChatSlashPopover({
   spaceSkills,
   clampedSkillIdx,
   draftIsBareSlash,
+  anchorRef,
   onHoverIndex,
   onSelectSlash,
   onSelectSkill,
   onClose,
 }: ChatSlashPopoverProps) {
-  if (!slashOpen && !skillPickerOpen) return null;
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const isOpen = slashOpen || skillPickerOpen;
+
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    const handleOutside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (anchorRef?.current?.contains(target)) return;
+      onClose();
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    document.addEventListener('mousedown', handleOutside);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('mousedown', handleOutside);
+    };
+  }, [anchorRef, isOpen, onClose]);
+
+  if (!isOpen) return null;
 
   if (slashOpen) {
     return (
       <div
+        ref={popoverRef}
         className="composer-mention-popover"
         role="listbox"
         aria-label="选择斜杠命令或助手工具"
@@ -105,6 +129,7 @@ export function ChatSlashPopover({
 
   return (
     <div
+      ref={popoverRef}
       className="composer-mention-popover"
       role="listbox"
       aria-label="选择当前空间技能"

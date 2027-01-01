@@ -25,10 +25,12 @@ import { formatApprovalCopy } from './approvalCopy';
 import { ChatCompactionDivider } from './ChatCompactionDivider';
 import { ChatThreadWelcome } from './ChatEmptyState';
 import { ChatMessageItem } from './ChatMessageItem';
+import { buildMergedChatTimeline } from './chatSessionHelpers';
 import { InlineApprovalCard } from './InlineApprovalCard';
 import { LocalRunTurnView } from './LocalRunTurnView';
 import {
   extractCompactionFromMetadata,
+  formatTimeDivider,
   shouldShowTimeDivider,
   type CompactionDividerEntry,
   type DiffDecisionStatus,
@@ -165,6 +167,7 @@ export function ChatMessageList({
     return true;
   });
 
+  const timeline = buildMergedChatTimeline(messages, localTurns);
   let seenPrecedingUser = false;
 
   return (
@@ -250,23 +253,43 @@ export function ChatMessageList({
             />
           ) : null}
 
-          {messages.map((msg, index) => {
+          {timeline.map((entry, index) => {
+            const prevCreatedAt = index > 0 ? timeline[index - 1]?.createdAt : undefined;
+            const showDivider = shouldShowTimeDivider(prevCreatedAt, entry.createdAt);
+
+            if (entry.kind === 'local_turn') {
+              const turn = entry.turn;
+              return (
+                <Fragment key={turn.runId}>
+                  {showDivider ? (
+                    <div className="chat-time-divider tabular-nums">
+                      {formatTimeDivider(turn.createdAt)}
+                    </div>
+                  ) : null}
+                  <LocalRunTurnView
+                    turn={turn}
+                    diffDecisions={diffDecisions}
+                    onRespondPermission={onRespondLocalPermission}
+                    onArtifactAction={onArtifactAction}
+                    onOpenFdbUri={onOpenFdbUri}
+                    onOpenSplitPane={onOpenSplitPane}
+                  />
+                </Fragment>
+              );
+            }
+
+            const msg = entry.message;
             const serverCompaction = serverCompactionsByMsgId.get(msg.id) ?? null;
             const serverDividerFromList = serverCompaction
               ? null
               : (compactionDividers.find(
-                  (entry) =>
-                    entry.source === 'server' && entry.afterMessageId === msg.id,
+                  (div) =>
+                    div.source === 'server' && div.afterMessageId === msg.id,
                 ) ?? null);
             const dividerAbove = serverCompaction ?? serverDividerFromList;
             const localDividersBelow = compactionDividers.filter(
-              (entry) =>
-                entry.source === 'local' && entry.afterMessageId === msg.id,
-            );
-            const prevMsg = index > 0 ? messages[index - 1] : undefined;
-            const showDivider = shouldShowTimeDivider(
-              prevMsg?.created_at,
-              msg.created_at,
+              (div) =>
+                div.source === 'local' && div.afterMessageId === msg.id,
             );
             const hasPrecedingUser = seenPrecedingUser;
             if (msg.role === 'user' && msg.content.trim().length > 0) {
@@ -326,18 +349,6 @@ export function ChatMessageList({
 
           {trailingDividers.map((div) => (
             <ChatCompactionDivider key={div.id} entry={div} />
-          ))}
-
-          {localTurns.map((turn) => (
-            <LocalRunTurnView
-              key={turn.runId}
-              turn={turn}
-              diffDecisions={diffDecisions}
-              onRespondPermission={onRespondLocalPermission}
-              onArtifactAction={onArtifactAction}
-              onOpenFdbUri={onOpenFdbUri}
-              onOpenSplitPane={onOpenSplitPane}
-            />
           ))}
 
           {unattachedApprovals.map((item) => (

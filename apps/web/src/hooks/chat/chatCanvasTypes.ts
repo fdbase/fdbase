@@ -1,6 +1,6 @@
 import type {
   ChatAttachmentInput, CompactionRecord, DocumentSummary,
-  MessageId, ProviderId, SkillSummary, ToolRiskLevel,
+  MessageId, SkillSummary, ToolRiskLevel,
 } from '../../api/types';
 import type { ToolTraceStep } from '../../views/chat/ThinkingRow';
 import type { ChatAttachment, MentionResourceItem } from '../../views/chat/types';
@@ -83,10 +83,3 @@ export type ComposerPopoverState =
   | { kind: 'slash'; activeIdx: number }
   | { kind: 'skills'; activeIdx: number }
   | { kind: 'kb_mentions'; query: string; trigger: MentionTrigger | null; activeIdx: number };
-
-export interface ModelSelectOption {
-  value: string;
-  providerId: ProviderId;
-  model: string;
-  label: string;
-}

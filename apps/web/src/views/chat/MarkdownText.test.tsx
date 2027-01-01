@@ -2,6 +2,8 @@ import { createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConversationSummary, MessageView } from '../../api/types';
+import { parseChatArtifacts } from '../../plugins/chatArtifactParser';
+import type { LocalRunTurn } from '../chat-local-harness';
 import { ChatMessageItem } from './ChatMessageItem';
 import { ChatMessageList } from './ChatMessageList';
 import { CodeBlockCard } from './CodeBlockCard';
@@ -237,5 +239,196 @@ describe('Streaming Markdown & Syntax Highlighting', () => {
     );
     expect(html).toContain('md-code-card');
     expect(html).toContain('2 行');
+  });
+
+  it('resolves reference-style links across memo-split blocks without mutating unrelated blocks', () => {
+    const md = [
+      '请先阅读 [FDBase 官网][1] 与 [开发指南][docs]。',
+      '',
+      '这是一个不含引用链接的独立段落。',
+      '',
+      '```md',
+      '[1]: https://inside-code-block.invalid',
+      '```',
+      '',
+      '[1]: https://fdbase.dev "FDBase"',
+      '[docs]: https://docs.fdbase.dev',
+    ].join('\n');
+
+    const blocks = splitMarkdownMemoBlocks(md);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0]).toContain('[1]: https://fdbase.dev "FDBase"');
+    expect(blocks[0]).toContain('[docs]: https://docs.fdbase.dev');
+    // Unrelated paragraph and fenced code block stay untouched for React.memo stability
+    expect(blocks[1]).toBe('这是一个不含引用链接的独立段落。');
+    expect(blocks[2]).toBe('```md\n[1]: https://inside-code-block.invalid\n```');
+
+    const html = renderToStaticMarkup(<MarkdownText content={md} />);
+    expect(html).toContain('href="https://fdbase.dev"');
+    expect(html).toContain('href="https://docs.fdbase.dev"');
+    expect(html).not.toContain('[FDBase 官网][1]');
+  });
+
+  it('keeps GFM footnotes intact across blank lines and renders clickable footnote anchors', () => {
+    const md = [
+      '架构采用单一数据引擎[^1]，前端遵守零依赖基线[^2]。',
+      '',
+      '中间还有一段普通正文。',
+      '',
+      '[^1]: PostgreSQL 17 作为唯一真源数据库。',
+      '[^2]: 所有设计 token 来自 theme.css。',
+    ].join('\n');
+
+    const blocks = splitMarkdownMemoBlocks(md);
+    expect(blocks).toHaveLength(1);
+
+    const html = renderToStaticMarkup(<MarkdownText content={md} />);
+    expect(html).toContain('data-footnotes');
+    expect(html).toContain('PostgreSQL 17 作为唯一真源数据库。');
+    expect(html).toContain('所有设计 token 来自 theme.css。');
+    expect(html).toContain('href="#user-content-fn-1"');
+    expect(html).not.toContain('md-unsafe-link');
+  });
+
+  it('does not parse fdbase-card teaching examples nested inside 4-backtick or ~~~ fences', () => {
+    const teachingWithFourTicks = [
+      '示例如下：',
+      '````markdown',
+      '```fdbase-card',
+      '{"schema":"fdbase.ui.card/v1","title":"示例卡片"}',
+      '```',
+      '````',
+    ].join('\n');
+
+    const fourTickSegments = parseChatArtifacts(teachingWithFourTicks);
+    expect(fourTickSegments).toHaveLength(1);
+    expect(fourTickSegments[0].type).toBe('markdown');
+    if (fourTickSegments[0].type === 'markdown') {
+      expect(fourTickSegments[0].content).toContain('```fdbase-card');
+    }
+
+    const teachingWithTildes = [
+      '~~~markdown',
+      '```json',
+      '{"schema":"fdbase.ui.card/v1","title":"波浪线示例"}',
+      '```',
+      '~~~',
+    ].join('\n');
+
+    const tildeSegments = parseChatArtifacts(teachingWithTildes);
+    expect(tildeSegments).toHaveLength(1);
+    expect(tildeSegments[0].type).toBe('markdown');
+
+    const realCard = [
+      '真实卡片：',
+      '```fdbase-card',
+      '{"schema":"fdbase.ui.card/v1","title":"实时审批统计","metrics":[{"label":"待处理","value":2}]}',
+      '```',
+    ].join('\n');
+    const cardSegments = parseChatArtifacts(realCard);
+    expect(cardSegments).toHaveLength(2);
+    expect(cardSegments[1].type).toBe('card');
+    if (cardSegments[1].type === 'card') {
+      expect(cardSegments[1].spec.title).toBe('实时审批统计');
+    }
+  });
+
+  it('interleaves cloud messages and local harness turns chronologically by created_at', () => {
+    const conv: ConversationSummary = {
+      id: 'conv-mix',
+      org_id: 'org-1',
+      space_id: 'space-1',
+      title: 'Mix',
+      agent_name: 'Agent',
+      agent_color: 'neutral',
+      last_message_preview: '',
+      pending_approval_count: 0,
+      created_at: '2026-01-01T10:00:00Z',
+      updated_at: '2026-01-01T10:10:00Z',
+    };
+    const messages: MessageView[] = [
+      {
+        id: 'cloud-1',
+        conversation_id: 'conv-mix',
+        org_id: 'org-1',
+        space_id: 'space-1',
+        role: 'user',
+        author_name: '我',
+        content: '第一条云端消息',
+        status: 'completed',
+        metadata_json: null,
+        created_at: '2026-01-01T10:00:00Z',
+      },
+      {
+        id: 'cloud-2',
+        conversation_id: 'conv-mix',
+        org_id: 'org-1',
+        space_id: 'space-1',
+        role: 'user',
+        author_name: '我',
+        content: '第三条云端消息',
+        status: 'completed',
+        metadata_json: null,
+        created_at: '2026-01-01T10:10:00Z',
+      },
+    ];
+    const localTurns: LocalRunTurn[] = [
+      {
+        runId: 'local-mid',
+        conversationId: 'conv-mix',
+        engineId: 'claude',
+        engineLabel: 'Claude Code',
+        prompt: '第二条本机任务',
+        createdAt: '2026-01-01T10:05:00Z',
+        status: 'completed',
+        content: '本机执行完成',
+        thinking: '',
+        toolSteps: [],
+        diffPatches: [],
+        permissions: [],
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      <ChatMessageList
+        streamContainerRef={createRef<HTMLDivElement>()}
+        conversation={conv}
+        messages={messages}
+        loadingMessages={false}
+        loadError={null}
+        compactionDividers={[]}
+        localTurns={localTurns}
+        unattachedApprovals={[]}
+        messageById={new Map(messages.map((m) => [m.id, m]))}
+        approvalById={new Map()}
+        streamedToolTraces={{}}
+        streamedThinking={{}}
+        decidingId={null}
+        decideErrors={{}}
+        diffDecisions={{}}
+        isAnyStreaming={false}
+        showScrollBottom={false}
+        onStreamScroll={vi.fn()}
+        onScrollToBottom={vi.fn()}
+        onRetryLoad={vi.fn()}
+        onPickStarter={vi.fn()}
+        onQuote={vi.fn()}
+        onEditAndResend={vi.fn()}
+        onRegenerate={vi.fn()}
+        onDecideApproval={vi.fn()}
+        onRespondLocalPermission={vi.fn()}
+        onArtifactAction={vi.fn()}
+        onOpenFdbUri={vi.fn()}
+        onOpenCitation={vi.fn()}
+        onOpenSplitPane={vi.fn()}
+      />,
+    );
+
+    const idxFirst = html.indexOf('第一条云端消息');
+    const idxMid = html.indexOf('第二条本机任务');
+    const idxThird = html.indexOf('第三条云端消息');
+    expect(idxFirst).toBeGreaterThan(-1);
+    expect(idxMid).toBeGreaterThan(idxFirst);
+    expect(idxThird).toBeGreaterThan(idxMid);
   });
 });

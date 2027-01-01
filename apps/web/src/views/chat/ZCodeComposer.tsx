@@ -11,6 +11,7 @@ import {
 import { ArrowUp, CornerDownLeft, ListPlus, Square, X } from 'lucide-react';
 import type { GatewayModelEntry, ReasoningEffort } from '../../api/types';
 import type { QueuedComposerMessage } from '../../hooks/streamCoalescer';
+import { createImeCompositionGuard } from '../../lib/ime';
 import { computeContextUsage } from './modelCatalog';
 import { ThoughtLevelControl } from './ThoughtLevelControl';
 import {
@@ -112,17 +113,17 @@ export function ZCodeComposer({
 }: ZCodeComposerProps) {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
-  const isComposingRef = useRef(false);
+  const imeGuardRef = useRef(createImeCompositionGuard());
 
   const { escArmedHint, resetDoubleEsc } = useComposerDoubleEscStop({
     isStreaming,
     hasOpenOverlay,
     onStop,
-    isComposingRef,
+    imeGuardRef,
   });
 
   const handleDraftKeyReset = useCallback(() => {
-    isComposingRef.current = false;
+    imeGuardRef.current.reset();
     resetDoubleEsc();
   }, [resetDoubleEsc]);
 
@@ -145,12 +146,12 @@ export function ZCodeComposer({
   );
 
   const handleCompositionStart = (e: CompositionEvent<HTMLTextAreaElement>) => {
-    isComposingRef.current = true;
+    imeGuardRef.current.onCompositionStart();
     onCompositionStart?.(e);
   };
 
   const handleCompositionEnd = (e: CompositionEvent<HTMLTextAreaElement>) => {
-    isComposingRef.current = false;
+    imeGuardRef.current.onCompositionEnd();
     onCompositionEnd?.(e);
   };
 
@@ -167,7 +168,7 @@ export function ZCodeComposer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+    if (imeGuardRef.current.shouldBlockKeyEvent(e)) {
       return;
     }
     if (e.repeat && (e.key === 'Enter' || e.key === 'Escape')) {

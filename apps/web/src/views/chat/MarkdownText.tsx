@@ -171,20 +171,22 @@ const MarkdownBlockView = memo(function MarkdownBlockView({
           <table className="md-table">{children}</table>
         </div>
       ),
-      a: ({ href, children }) => {
+      a: ({ href, children, id, 'aria-describedby': ariaDescribedBy }) => {
         const rawHref = typeof href === 'string' ? href : '';
         const cleaned = sanitizeHref(rawHref);
         const label = extractPlainText(children);
         if (cleaned.startsWith('fdb://') && onOpenFdbUri) {
           return (
-            <button
-              type="button"
-              className="md-fdb-link"
-              title={cleaned}
-              onClick={() => onOpenFdbUri(cleaned, label)}
-            >
+            <button type="button" className="md-fdb-link" title={cleaned} onClick={() => onOpenFdbUri(cleaned, label)}>
               {children}
             </button>
+          );
+        }
+        if (/^#[A-Za-z0-9_.:-]+$/.test(cleaned)) {
+          return (
+            <a href={cleaned} id={id} aria-describedby={ariaDescribedBy} className="md-link">
+              {children}
+            </a>
           );
         }
         if (isWebLink(rawHref)) {

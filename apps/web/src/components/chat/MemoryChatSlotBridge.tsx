@@ -68,7 +68,9 @@ export function MemoryCitationsSlot({
         onNavigateSection?.('meetings');
         return;
       }
-      void navigator.clipboard?.writeText(trimmed).catch(() => {});
+      void navigator.clipboard?.writeText(trimmed).catch((err) => {
+        console.warn('[MemoryCitationsSlot] Failed to copy fdb URI:', err);
+      });
     },
     [onNavigateFdbUri, onNavigateSection, onOpenDocument],
   );
@@ -109,7 +111,8 @@ export function MemoryMessageSaveSlot({
       try {
         await ingestSpaceMemory(spaceId, req);
         return true;
-      } catch {
+      } catch (err) {
+        console.warn('[MemoryMessageSaveSlot] Failed to ingest space memory:', err);
         return false;
       }
     },
@@ -165,26 +168,43 @@ export function MemoryDreamStreamSlot({
   runs: runsOverride,
   onDecideRun,
 }: MemoryDreamStreamSlotProps) {
-  const [fetchedRuns, setFetchedRuns] = useState<MemoryDreamRunView[]>([]);
+  const [fetchedState, setFetchedState] = useState<{
+    readonly spaceId: SpaceId | null;
+    readonly runs: MemoryDreamRunView[];
+  }>({ spaceId: null, runs: [] });
 
   useEffect(() => {
-    if (runsOverride !== undefined || !spaceId) return;
+    if (runsOverride !== undefined || !spaceId) {
+      setFetchedState({ spaceId: null, runs: [] });
+      return;
+    }
+    setFetchedState({ spaceId, runs: [] });
     const controller = new AbortController();
     void listMemoryDreamRuns(spaceId, 10, controller.signal)
       .then((list) => {
         if (!controller.signal.aborted) {
-          setFetchedRuns(list);
+          setFetchedState({ spaceId, runs: list });
         }
       })
-      .catch(() => {
-        // Non-blocking: dream runs are optional background proposals.
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.warn('[MemoryDreamStreamSlot] Failed to load memory dream runs:', err);
+        }
       });
     return () => {
       controller.abort();
     };
   }, [runsOverride, spaceId]);
 
-  const activeRuns = runsOverride ?? fetchedRuns;
+  const activeRuns = useMemo(
+    () =>
+      runsOverride !== undefined
+        ? runsOverride
+        : fetchedState.spaceId === spaceId
+          ? fetchedState.runs
+          : [],
+    [fetchedState, runsOverride, spaceId],
+  );
 
   const pendingRuns = useMemo(
     () =>
@@ -202,17 +222,28 @@ export function MemoryDreamStreamSlot({
       runId: string,
       req: MemoryDreamBatchDecisionRequest,
     ): Promise<boolean> => {
+      let ok = false;
       if (onDecideRun) {
-        return onDecideRun(runId, req);
+        ok = await onDecideRun(runId, req);
+      } else {
+        try {
+          await decideMemoryDreamProposals(spaceId, runId, req);
+          ok = true;
+        } catch (err) {
+          console.warn('[MemoryDreamStreamSlot] Failed to submit dream decision:', err);
+          return false;
+        }
       }
-      try {
-        await decideMemoryDreamProposals(spaceId, runId, req);
-        return true;
-      } catch {
-        return false;
+      if (ok && runsOverride === undefined) {
+        setFetchedState((prev) =>
+          prev.spaceId === spaceId
+            ? { spaceId, runs: prev.runs.filter((item) => item.id !== runId) }
+            : prev,
+        );
       }
+      return ok;
     },
-    [onDecideRun, spaceId],
+    [onDecideRun, runsOverride, spaceId],
   );
 
   if (pendingRuns.length === 0) {

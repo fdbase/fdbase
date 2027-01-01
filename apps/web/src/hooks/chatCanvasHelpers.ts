@@ -328,6 +328,26 @@ export function buildSpaceMentionResources(
   return items;
 }
 
+export function computeMentionInsertion(
+  draft: string,
+  caret: number,
+): { readonly nextDraft: string; readonly trigger: MentionTrigger } {
+  const existing = detectMentionTrigger(draft, caret);
+  if (existing) {
+    return { nextDraft: draft, trigger: existing };
+  }
+  const before = draft.slice(0, caret);
+  const after = draft.slice(caret);
+  const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+  const inserted = needsLeadingSpace ? ' @' : '@';
+  const atIndex = before.length + (needsLeadingSpace ? 1 : 0);
+  const nextCaret = atIndex + 1;
+  return {
+    nextDraft: `${before}${inserted}${after}`,
+    trigger: { start: atIndex, end: nextCaret, query: '' },
+  };
+}
+
 export function findMatchingServerUserMessageId(
   recent: readonly MessageView[],
   assistantServerId: MessageId,

@@ -58,9 +58,12 @@ import {
   appendDedupServerCompaction,
   applyLocalRunEventToTurns,
   buildLocalCompactionEntry,
+  buildLocalRunPromptPayload,
+  buildServerCompactionEntries,
   DEFAULT_TITLES,
   deriveAutoTitle,
   VALID_NAV_SECTIONS,
+  type LocalRunContextExtras,
 } from './chatSessionHelpers';
 import {
   parseFdbResourceUri,
@@ -130,6 +133,9 @@ export function useChatSessionController({
   // Right split-pane preview & DiffPatch decisions
   const [splitPaneArtifact, setSplitPaneArtifact] = useState<SplitPaneArtifact | null>(null);
   const [diffDecisions, setDiffDecisions] = useState<Record<string, DiffDecisionStatus>>({});
+  const diffAuditByIdRef = useRef<Map<string, { approvalId?: ApprovalId; pending: boolean }>>(
+    new Map(),
+  );
 
   // Context compaction dividers per conversation
   const [compactionsByConv, setCompactionsByConv] = useState<
@@ -159,21 +165,16 @@ export function useChatSessionController({
     listConversationCompactions(convId, controller.signal)
       .then((records) => {
         if (controller.signal.aborted || records.length === 0) return;
-        const serverEntries: CompactionDividerEntry[] = records.map((rec, idx) => ({
-          id: `server-compact-${convId}-${rec.created_at}-${idx}`,
-          afterMessageId: rec.anchor_message_id ?? null,
-          createdAt: rec.created_at,
-          compactedCount: rec.compacted_count,
-          summary: rec.summary,
-          source: 'server',
-        }));
+        const serverEntries = buildServerCompactionEntries(convId, records);
         setCompactionsByConv((prev) => {
           const localOnly = (prev[convId] ?? []).filter((e) => e.source === 'local');
           return { ...prev, [convId]: [...serverEntries, ...localOnly] };
         });
       })
-      .catch(() => {
-        // Non-blocking when compaction history is unavailable.
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.warn('[useChatSessionController] Failed to load compaction history:', err);
+        }
       });
     return () => controller.abort();
   }, [conversation?.id]);
@@ -204,8 +205,8 @@ export function useChatSessionController({
         }
         return prev;
       });
-    } catch {
-      // Non-blocking fallback to built-in assistant.
+    } catch (err) {
+      console.warn('[useChatSessionController] Failed to load local harnesses:', err);
     }
   }, [desktop]);
 
@@ -215,8 +216,8 @@ export function useChatSessionController({
       const folders = await listTrustedFolders();
       setTrustedFolders(folders);
       setSelectedCwd((prev) => prev || folders[0]?.path || '');
-    } catch {
-      // Non-blocking.
+    } catch (err) {
+      console.warn('[useChatSessionController] Failed to load trusted folders:', err);
     }
   }, [desktop]);
 
@@ -227,7 +228,11 @@ export function useChatSessionController({
       .then((res) => {
         if (!cancelled) setVoiceStatus(res);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) {
+          console.warn('[useChatSessionController] Failed to query voice dictation status:', err);
+        }
+      });
     void refreshLocalHarnesses();
     void refreshFolders();
     const unsubPrefs = subscribeLocalHarnessPrefsChanged(() => {
@@ -343,7 +348,8 @@ export function useChatSessionController({
         pendingStarterPrompts.set(created.id, starter.prompt);
         await refreshConversations();
         onSelectConversation?.(created.id);
-      } catch {
+      } catch (err) {
+        console.warn('[useChatSessionController] Failed to create starter conversation:', err);
         onCreateConversation?.();
       } finally {
         setStartingStarterId(null);
@@ -366,12 +372,15 @@ export function useChatSessionController({
       if (!DEFAULT_TITLES.has(currentTitle)) return;
       void autoTitleConversation(conversation.id, { force: false })
         .then(() => refreshConversations())
-        .catch(() => {
+        .catch((err) => {
+          console.warn('[useChatSessionController] Auto-title failed, falling back to local title:', err);
           const nextTitle = deriveAutoTitle(rawPrompt);
           if (!nextTitle) return;
           void updateConversation(conversation.id, { title: nextTitle })
             .then(() => refreshConversations())
-            .catch(() => {});
+            .catch((updateErr) => {
+              console.warn('[useChatSessionController] Failed to apply fallback conversation title:', updateErr);
+            });
         });
     },
     [conversation, refreshConversations],
@@ -405,7 +414,9 @@ export function useChatSessionController({
         onNavigateFdbUri(parsed.raw);
         return;
       }
-      void navigator.clipboard?.writeText(parsed.raw).catch(() => {});
+      void navigator.clipboard?.writeText(parsed.raw).catch((err) => {
+        console.warn('[useChatSessionController] Failed to copy fdb URI:', err);
+      });
     },
     [conversation?.space_id, onNavigateFdbUri],
   );
@@ -461,34 +472,45 @@ export function useChatSessionController({
 
   const handleDecideDiff = useCallback(
     (diffId: string, decision: 'accepted' | 'rejected') => {
-      setDiffDecisions((prev) => ({ ...prev, [diffId]: decision }));
+      setDiffDecisions((prev) => (prev[diffId] === decision ? prev : { ...prev, [diffId]: decision }));
+      if (!conversation?.space_id) return;
+      const auditKey = `${conversation.id}:${diffId}`;
+      const existingAudit = diffAuditByIdRef.current.get(auditKey);
+      // Reuse existing audit record state and never create duplicate approvals when toggling.
+      if (existingAudit && (existingAudit.pending || existingAudit.approvalId)) {
+        return;
+      }
       const activeDiff =
         splitPaneArtifact?.kind === 'diff' && splitPaneArtifact.id === diffId
           ? splitPaneArtifact
           : null;
-      if (!conversation?.space_id) return;
+      diffAuditByIdRef.current.set(auditKey, { pending: true });
+      const actionLabel = decision === 'accepted' ? '接受' : '拒绝';
       void createApproval({
         space_id: conversation.space_id,
         conversation_id: conversation.id,
         action_kind: 'chat.diff_patch',
-        title: activeDiff ? `代码变更审批：${activeDiff.path}` : `代码变更审批：${diffId}`,
-        summary: decision === 'accepted' ? '用户在分屏预览中接受代码变更' : '用户在分屏预览中拒绝代码变更',
+        title: activeDiff ? `代码变更审计记录：${activeDiff.path}` : `代码变更审计记录：${diffId}`,
+        summary: `审计记录：用户在分屏预览中标记${actionLabel}代码变更`,
         payload_json: {
           diff_id: diffId,
           path: activeDiff?.path ?? null,
           worktree_id: activeDiff?.worktreeId ?? null,
           decision,
+          audit_only: true,
         },
         risk_level: 'medium',
       })
-        .then((approval) =>
-          decideApproval(approval.id, {
+        .then((approval) => {
+          diffAuditByIdRef.current.set(auditKey, { approvalId: approval.id, pending: false });
+          return decideApproval(approval.id, {
             decision: decision === 'accepted' ? 'approve' : 'reject',
-            note: decision === 'accepted' ? '接受分屏代码变更' : '拒绝分屏代码变更',
-          }),
-        )
-        .catch(() => {
-          // Keep local decision visible if approval audit endpoint is unavailable.
+            note: `审计记录：分屏代码变更标记为${actionLabel}`,
+          });
+        })
+        .catch((err) => {
+          diffAuditByIdRef.current.delete(auditKey);
+          console.warn('[useChatSessionController] Failed to persist diff audit approval:', err);
         });
     },
     [conversation?.id, conversation?.space_id, splitPaneArtifact],
@@ -524,15 +546,15 @@ export function useChatSessionController({
     try {
       await grantFolderTrust({ path: picked, trustLevel: 'standard' });
       await refreshFolders();
-    } catch {
-      // Directory remains selected locally.
+    } catch (err) {
+      console.warn('[useChatSessionController] Failed to grant folder trust:', err);
     }
   }, [refreshFolders]);
 
-  const handleSendLocalRun = useCallback(async () => {
+  const handleSendLocalRun = useCallback(async (extras?: LocalRunContextExtras) => {
     if (!conversation || activeLocalRunId) return;
-    const trimmed = draft.trim();
-    if (!trimmed) return;
+    const payload = buildLocalRunPromptPayload(draft, extras);
+    if (!payload) return;
 
     const runId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const engineLabel = activeHarness?.label ?? selectedEngine;
@@ -544,7 +566,7 @@ export function useChatSessionController({
       engineId: selectedEngine,
       engineLabel,
       cwd: targetCwd,
-      prompt: trimmed,
+      prompt: payload.displayPrompt,
       createdAt: new Date().toISOString(),
       status: 'streaming',
       content: '',
@@ -558,7 +580,8 @@ export function useChatSessionController({
     setLocalRunError(null);
     setActiveLocalRunByConv((prev) => ({ ...prev, [convId]: runId }));
     setLocalTurns((prev) => [...prev, newTurn]);
-    maybeAutoTitleConversation(trimmed);
+    maybeAutoTitleConversation(payload.displayPrompt);
+    extras?.onClearContext?.();
     handleComposerChange({
       target: { value: '', selectionStart: 0 },
     } as ChangeEvent<HTMLTextAreaElement>);
@@ -569,7 +592,7 @@ export function useChatSessionController({
         runId,
         conversationId: convId,
         engine: selectedEngine,
-        prompt: trimmed,
+        prompt: payload.runPrompt,
         cwd: targetCwd,
         allowPersonalCliOptIn: true,
       });
@@ -632,60 +655,35 @@ export function useChatSessionController({
       permission: LocalRunPermissionItem,
       decision: 'allow_once' | 'deny',
     ) => {
+    const updatePermission = (
+      patch: Partial<LocalRunPermissionItem>,
+    ) => {
       setLocalTurns((prev) =>
         prev.map((turn) =>
           turn.runId === runId
             ? {
                 ...turn,
                 permissions: turn.permissions.map((p) =>
-                  p.requestId === permission.requestId
-                    ? { ...p, status: 'submitting', error: undefined }
-                    : p,
+                  p.requestId === permission.requestId ? { ...p, ...patch } : p,
                 ),
               }
             : turn,
         ),
       );
-
-      try {
-        await respondLocalHarnessPermission({
-          runId,
-          requestId: permission.requestId,
-          decision,
-          nonce: permission.nonce,
-        });
-        const finalStatus = decision === 'deny' ? 'denied' : 'allowed';
-        setLocalTurns((prev) =>
-          prev.map((turn) =>
-            turn.runId === runId
-              ? {
-                  ...turn,
-                  permissions: turn.permissions.map((p) =>
-                    p.requestId === permission.requestId
-                      ? { ...p, status: finalStatus }
-                      : p,
-                  ),
-                }
-              : turn,
-          ),
-        );
-      } catch (err) {
-        const msg = err instanceof Error && err.message ? err.message : '提交确认失败';
-        setLocalTurns((prev) =>
-          prev.map((turn) =>
-            turn.runId === runId
-              ? {
-                  ...turn,
-                  permissions: turn.permissions.map((p) =>
-                    p.requestId === permission.requestId
-                      ? { ...p, status: 'pending', error: msg }
-                      : p,
-                  ),
-                }
-              : turn,
-          ),
-        );
-      }
+    };
+    updatePermission({ status: 'submitting', error: undefined });
+    try {
+      await respondLocalHarnessPermission({
+        runId,
+        requestId: permission.requestId,
+        decision,
+        nonce: permission.nonce,
+      });
+      updatePermission({ status: decision === 'deny' ? 'denied' : 'allowed' });
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : '提交确认失败';
+      updatePermission({ status: 'pending', error: msg });
+    }
     },
     [],
   );

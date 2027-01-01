@@ -80,12 +80,10 @@ export function ChatArtifactSplitPane({
             setFetchState({ kind: 'doc_ready', doc });
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (!controller.signal.aborted) {
-            setFetchState({
-              kind: 'error',
-              message: '暂无法拉取远程全文，已展示本地摘要内容。',
-            });
+            console.warn('[ChatArtifactSplitPane] Failed to load KB document:', err);
+            setFetchState({ kind: 'error', message: '暂无法拉取远程全文，已展示本地摘要内容。' });
           }
         });
       return () => controller.abort();
@@ -107,12 +105,10 @@ export function ChatArtifactSplitPane({
             });
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (!controller.signal.aborted) {
-            setFetchState({
-              kind: 'error',
-              message: '暂无法拉取数据表实时记录，请点击右上角前往数据表视图查看。',
-            });
+            console.warn('[ChatArtifactSplitPane] Failed to load table records:', err);
+            setFetchState({ kind: 'error', message: '暂无法拉取数据表实时记录，请点击右上角前往数据表视图查看。' });
           }
         });
       return () => controller.abort();
@@ -174,8 +170,8 @@ export function ChatArtifactSplitPane({
       await navigator.clipboard.writeText(text);
       setCopyStatus('copied');
       window.setTimeout(() => setCopyStatus('idle'), 1500);
-    } catch {
-      // Ignore clipboard permission errors.
+    } catch (err) {
+      console.warn('[ChatArtifactSplitPane] Failed to copy preview content:', err);
     }
   };
 
@@ -374,12 +370,13 @@ export function ChatArtifactSplitPane({
             >
               <span>
                 {diffStatus === 'accepted'
-                  ? '已接受此代码变更'
-                  : '已拒绝此代码变更'}
+                  ? '已记录审计：接受变更'
+                  : '已记录审计：拒绝变更'}
               </span>
               <button
                 type="button"
                 className="chat-approval-link"
+                title="仅更新当前分屏审阅标记，不会重复创建审批审计单"
                 onClick={() =>
                   onDecideDiff(
                     artifact.id,

@@ -64,8 +64,9 @@ export function ChatSessionSidebar({
             });
           }
         })
-        .catch(() => {
+        .catch((err) => {
           if (!controller.signal.aborted) {
+            console.warn('[ChatSessionSidebar] Failed to search chat messages:', err);
             setSearchState({
               kind: 'error',
               message: '服务端全文检索暂不可用，已切换本地会话筛选。',

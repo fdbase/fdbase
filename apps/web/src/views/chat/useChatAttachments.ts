@@ -63,7 +63,8 @@ async function readOptionalTextSnippet(file: File, kind: ChatAttachmentKind): Pr
     return trimmed.length > MAX_SNIPPET_CHARS
       ? `${trimmed.slice(0, MAX_SNIPPET_CHARS)}\n…（内容已截断）`
       : trimmed;
-  } catch {
+  } catch (err) {
+    console.warn('[useChatAttachments] Failed to read text snippet:', err);
     return undefined;
   }
 }

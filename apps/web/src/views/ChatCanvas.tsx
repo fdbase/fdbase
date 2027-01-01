@@ -102,7 +102,16 @@ export function LiveChatCanvas({
   const handleSubmitMessage = useCallback(async () => {
     if (submittingRef.current) return;
     if (session.isLocalEngineSelected) {
-      await session.handleSendLocalRun();
+      await session.handleSendLocalRun({
+        attachments: attachmentsCtrl.attachments,
+        citedResources: chat.citedResources,
+        activeSkill: chat.activeSkill,
+        replyTo: chat.replyTo,
+        onClearContext: () => {
+          attachmentsCtrl.clearAttachments();
+          chat.clearComposerContext();
+        },
+      });
       return;
     }
     if (chat.isStreaming) {
@@ -138,19 +147,6 @@ export function LiveChatCanvas({
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (
-      session.isLocalEngineSelected &&
-      !chat.slashOpen &&
-      !chat.skillPickerOpen &&
-      !chat.mentionOpen &&
-      e.key === 'Enter' &&
-      !e.shiftKey &&
-      !e.altKey
-    ) {
-      e.preventDefault();
-      void session.handleSendLocalRun();
-      return;
-    }
     if (
       !chat.slashOpen &&
       !chat.skillPickerOpen &&
