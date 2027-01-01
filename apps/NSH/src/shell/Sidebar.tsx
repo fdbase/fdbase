@@ -4,13 +4,13 @@
  * - `rail` (60px): 40x40 monochrome icon rail with right-side shortcut tooltips
  * - `hidden` (0px): unmounted by `WorkbenchShell` for distraction-free canvas or narrow window (<920px)
  *
- * Domain-isolated notification dots (ZC-08):
- * - `agent` consumes `agentNotificationDot()` (approvals & agent activity ONLY; excludes `meeting_detected`)
- * - `bots` consumes `botsNotificationDot()` (aggregates `botAttentionDots()`)
- * - `settings` consumes `settingsNotificationDot()` (`meeting_detected` & watch folders)
+ * Magnetic drag-and-drop reorder (zero chrome):
+ * - Direct vertical drag (>=6px dead zone) lifts the row and magnetically glides siblings aside.
+ * - `⌘1`–`⌘7` shortcuts follow the active visual order; right-click reveals "Reset sidebar order"
+ *   only when the user has customized the order.
  */
-import { type JSX, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, type JSX, signal, Text, View } from "nsh";
+import { Button, ContextMenu, MenuItem } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
 import { getRouteShortcutLabel, getWorkbenchShortcutLabel } from "../lib/shortcuts";
 import {
@@ -20,12 +20,22 @@ import {
   effectiveSidebarMode,
   extensionSlotContributions,
   handleExtensionSlotAction,
+  isCustomNavOrder,
   isSpacePluginEnabled,
   navigate,
+  primaryNavOrder,
+  resetPrimaryNavOrder,
   settingsNotificationDot,
 } from "../lib/store";
 import type { NotificationDot, WorkbenchRoute } from "../lib/types";
 import { ExtensionSlotHost, MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
+import {
+  createSidebarDragController,
+  NAV_ROW_GAP,
+  NAV_ROW_HEIGHT_EXPANDED,
+  NAV_ROW_HEIGHT_RAIL,
+  triggerNavReflow,
+} from "./sidebarDrag";
 import { UserAccountPopover } from "./UserAccountPopover";
 
 interface NavItemSpec {
@@ -35,15 +45,15 @@ interface NavItemSpec {
   pluginId?: string;
 }
 
-const PRIMARY_ITEMS: NavItemSpec[] = [
-  { route: "agent", labelKey: "nav.agent", icon: "message-square", pluginId: "core.chat" },
-  { route: "home", labelKey: "nav.home", icon: "home" },
-  { route: "workspace", labelKey: "nav.workspace", icon: "book-open" },
-  { route: "memory", labelKey: "nav.memory", icon: "brain" },
-  { route: "calendar", labelKey: "nav.calendar", icon: "calendar", pluginId: "core.calendar" },
-  { route: "meetings", labelKey: "nav.meetings", icon: "mic" },
-  { route: "plugins", labelKey: "nav.plugins", icon: "blocks" },
-];
+const PRIMARY_ITEM_BY_ROUTE: Partial<Record<WorkbenchRoute, NavItemSpec>> = {
+  agent: { route: "agent", labelKey: "nav.agent", icon: "message-square", pluginId: "core.chat" },
+  home: { route: "home", labelKey: "nav.home", icon: "home" },
+  workspace: { route: "workspace", labelKey: "nav.workspace", icon: "book-open" },
+  memory: { route: "memory", labelKey: "nav.memory", icon: "brain" },
+  calendar: { route: "calendar", labelKey: "nav.calendar", icon: "calendar", pluginId: "core.calendar" },
+  meetings: { route: "meetings", labelKey: "nav.meetings", icon: "mic" },
+  plugins: { route: "plugins", labelKey: "nav.plugins", icon: "blocks" },
+};
 
 function isNavItemEnabled(item: NavItemSpec): boolean {
   return !item.pluginId || isSpacePluginEnabled(item.pluginId);
@@ -87,8 +97,45 @@ export function Sidebar(): JSX.Element {
   const isExpanded = () => effectiveSidebarMode() === "expanded";
   const settingsShortcut = () => getWorkbenchShortcutLabel("nav.preferences");
   const settingsDot = () => resolveRouteDot("settings");
+  const openMenuRoute = signal<WorkbenchRoute | null>(null);
 
-  const visiblePrimaryItems = () => PRIMARY_ITEMS.filter(isNavItemEnabled);
+  const visiblePrimaryItems = (): NavItemSpec[] => {
+    const items: NavItemSpec[] = [];
+    for (const route of primaryNavOrder()) {
+      const spec = PRIMARY_ITEM_BY_ROUTE[route];
+      if (spec && isNavItemEnabled(spec)) items.push(spec);
+    }
+    return items;
+  };
+
+  const dragCtrl = createSidebarDragController({
+    getVisibleRoutes: () => visiblePrimaryItems().map((item) => item.route),
+    isExpanded,
+  });
+  cleanup(() => dragCtrl.cleanup());
+
+  // Paint the actively dragged item last so it always floats crisply above siblings.
+  const renderOrderedItems = (): NavItemSpec[] => {
+    const items = visiblePrimaryItems();
+    const draggingRoute = dragCtrl.drag()?.route;
+    if (!draggingRoute) return items;
+    const dragged = items.find((i) => i.route === draggingRoute);
+    if (!dragged) return items;
+    return [...items.filter((i) => i.route !== draggingRoute), dragged];
+  };
+
+  const rowHeight = () => (isExpanded() ? NAV_ROW_HEIGHT_EXPANDED : NAV_ROW_HEIGHT_RAIL);
+  const rowStep = () => rowHeight() + NAV_ROW_GAP;
+  const listHeight = () => {
+    const count = visiblePrimaryItems().length;
+    return count > 0 ? count * rowStep() - NAV_ROW_GAP : 0;
+  };
+
+  const handleResetOrder = () => {
+    openMenuRoute.set(null);
+    triggerNavReflow(180);
+    resetPrimaryNavOrder();
+  };
 
   return (
     <View
@@ -98,85 +145,189 @@ export function Sidebar(): JSX.Element {
       }`}
     >
       <View class={isExpanded() ? "gap-1" : "items-center gap-1"}>
-        <Each of={visiblePrimaryItems()} key={(item) => item.route}>
-          {(item) => {
-            const isSelected = () => isRouteSelected(item().route, activeRoute());
-            const shortcut = () => getRouteShortcutLabel(item().route);
-            const dot = () => resolveRouteDot(item().route);
-            const showDot = () => dot() !== "none";
+        <View
+          testID="nav-primary-list"
+          class={isExpanded() ? "relative w-full" : "relative w-10"}
+          style={{ height: listHeight() }}
+        >
+          {/* Soft recessed slot cue beneath the active drag target — never a harsh line */}
+          <If when={Boolean(dragCtrl.drag() && !dragCtrl.drag()?.cancelled)}>
+            {() => {
+              const d = dragCtrl.drag()!;
+              return (
+                <View
+                  testID="nav-drag-slot"
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    top: d.targetIdx * rowStep(),
+                    height: rowHeight(),
+                    zIndex: 0,
+                  }}
+                  class="rounded-[10px] bg-tint-field/60"
+                />
+              );
+            }}
+          </If>
 
-            return (
-              <Button
-                selected={isSelected()}
-                accessibilityLabel={
-                  shortcut() ? `${t(item().labelKey)} (${shortcut()})` : t(item().labelKey)
+          <Each of={renderOrderedItems()} key={(item) => item.route}>
+            {(item) => {
+              const route = () => item().route;
+              const isSelected = () => isRouteSelected(route(), activeRoute());
+              const shortcut = () => getRouteShortcutLabel(route());
+              const dot = () => resolveRouteDot(route());
+              const showDot = () => dot() !== "none";
+              const isDragging = () => dragCtrl.drag()?.route === route();
+              const isCancelledDrag = () =>
+                Boolean(isDragging() && dragCtrl.drag()?.cancelled);
+
+              const slotStyle = () => {
+                const step = rowStep();
+                const h = rowHeight();
+                const d = dragCtrl.drag();
+                if (d && d.route === route()) {
+                  const maxTop = Math.max(0, (visiblePrimaryItems().length - 1) * step);
+                  const rawTop = d.originIdx * step + d.dy;
+                  const top = Math.max(-8, Math.min(rawTop, maxTop + 8));
+                  const dampedX = Math.max(-18, Math.min(18, Math.round(d.dx * 0.14)));
+                  return {
+                    position: "absolute" as const,
+                    left: dampedX,
+                    right: -dampedX,
+                    top,
+                    height: h,
+                    zIndex: 50,
+                    opacity: d.cancelled ? 0.62 : 0.98,
+                  };
                 }
-                tooltip={
-                  isExpanded() ? undefined : (
-                    <ToneTooltip
-                      label={t(item().labelKey)}
-                      shortcut={shortcut()}
-                      placement="right"
-                      offset={8}
-                    />
-                  )
-                }
-                testID={`nav-${item().route}`}
-                onPress={() => navigate(item().route)}
-                style={MOTION.press}
-                class={
-                  isExpanded()
-                    ? `w-full h-9 px-2.5 flex-row items-center justify-between rounded-[10px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
-                        isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-                      }`
-                    : `relative h-10 w-10 items-center justify-center rounded-[10px] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
-                        isSelected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-                      }`
-                }
-              >
-                <If
-                  when={isExpanded()}
-                  else={
-                    <>
-                      <ToneIcon
-                        name={item().icon}
-                        size={17}
-                        class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
+                const preview = dragCtrl.previewRoutes();
+                const idx = Math.max(0, preview.indexOf(route()));
+                return {
+                  position: "absolute" as const,
+                  left: 0,
+                  right: 0,
+                  top: idx * step,
+                  height: h,
+                  zIndex: 1,
+                };
+              };
+
+              const navButton = (
+                <Button
+                  selected={isSelected()}
+                  accessibilityLabel={
+                    shortcut() ? `${t(item().labelKey)} (${shortcut()})` : t(item().labelKey)
+                  }
+                  tooltip={
+                    isExpanded() || Boolean(dragCtrl.drag()) ? undefined : (
+                      <ToneTooltip
+                        label={t(item().labelKey)}
+                        shortcut={shortcut()}
+                        placement="right"
+                        offset={8}
                       />
-                      <If when={showDot()}>
-                        <View
-                          testID={`nav-dot-${item().route}`}
-                          class={`absolute top-[5px] right-[5px] h-2 w-2 rounded-full ${dotColorClass(dot())}`}
-                        />
-                      </If>
-                    </>
+                    )
+                  }
+                  testID={`nav-${route()}`}
+                  onPress={() => {
+                    if (dragCtrl.shouldSuppressPress()) return;
+                    navigate(route());
+                  }}
+                  style={isDragging() ? { ...MOTION.springPanel, transform: "scale(1.02)" } : MOTION.press}
+                  class={
+                    isExpanded()
+                      ? `w-full h-9 px-2.5 flex-row items-center justify-between rounded-[10px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
+                          isDragging()
+                            ? isCancelledDrag()
+                              ? "bg-tint-field shadow-sm"
+                              : "bg-surface shadow-md"
+                            : isSelected()
+                              ? "bg-tint-strong"
+                              : "bg-transparent hover:bg-tint-field"
+                        }`
+                      : `relative h-10 w-10 items-center justify-center rounded-[10px] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+                          isDragging()
+                            ? isCancelledDrag()
+                              ? "bg-tint-field shadow-sm"
+                              : "bg-surface shadow-md"
+                            : isSelected()
+                              ? "bg-tint-strong"
+                              : "bg-transparent hover:bg-tint-field"
+                        }`
                   }
                 >
-                  <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
-                    <ToneIcon
-                      name={item().icon}
-                      size={16}
-                      class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
-                    />
-                    <Text
-                      class={`text-sm truncate ${
-                        isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
-                      }`}
-                    >
-                      {t(item().labelKey)}
-                    </Text>
-                  </View>
-                  <If when={showDot()}>
-                    <View
-                      testID={`nav-dot-${item().route}`}
-                      class={`h-2 w-2 rounded-full shrink-0 ${dotColorClass(dot())}`}
-                    />
+                  <If
+                    when={isExpanded()}
+                    else={
+                      <>
+                        <ToneIcon
+                          name={item().icon}
+                          size={17}
+                          class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
+                        />
+                        <If when={showDot()}>
+                          <View
+                            testID={`nav-dot-${route()}`}
+                            class={`absolute top-[5px] right-[5px] h-2 w-2 rounded-full ${dotColorClass(dot())}`}
+                          />
+                        </If>
+                      </>
+                    }
+                  >
+                    <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+                      <ToneIcon
+                        name={item().icon}
+                        size={16}
+                        class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
+                      />
+                      <Text
+                        class={`text-sm truncate ${
+                          isSelected() ? "font-medium text-foreground" : "text-ink-secondary"
+                        }`}
+                      >
+                        {t(item().labelKey)}
+                      </Text>
+                    </View>
+                    <If when={showDot()}>
+                      <View
+                        testID={`nav-dot-${route()}`}
+                        class={`h-2 w-2 rounded-full shrink-0 ${dotColorClass(dot())}`}
+                      />
+                    </If>
                   </If>
-                </If>
-              </Button>
-            );
-          }}
-        </Each>
+                </Button>
+              );
+
+              return (
+                <View
+                  testID={`nav-slot-${route()}`}
+                  style={slotStyle()}
+                  {...dragCtrl.createPanHandlers(route())}
+                >
+                  <If when={isCustomNavOrder()} else={navButton}>
+                    <ContextMenu
+                      closeOnPressOutside={false}
+                      open={openMenuRoute() === route()}
+                      onOpenChange={(nextOpen) => {
+                        if (nextOpen) openMenuRoute.set(route());
+                        else if (openMenuRoute() === route()) openMenuRoute.set(null);
+                      }}
+                    >
+                      {navButton}
+                      <MenuItem
+                        testID={`nav-reset-order-${route()}`}
+                        onSelect={handleResetOrder}
+                      >
+                        {t("nav.resetOrder")}
+                      </MenuItem>
+                    </ContextMenu>
+                  </If>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
         <If when={isExpanded()}>
           <ExtensionSlotHost
             slot="sidebar_panel"

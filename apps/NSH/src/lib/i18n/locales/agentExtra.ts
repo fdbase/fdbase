@@ -9,6 +9,7 @@ export const agentExtraZhCN = {
   "agent.context.localSummaryToast": "已生成本地摘要分隔（{count} 条消息），Token 计数将在下轮回复同步",
   "agent.threads.clearFilter": "清除过滤",
   "agent.threads.filterActive": "当前仅显示运行中对话",
+  "nav.resetOrder": "恢复默认顺序",
 } as const;
 
 export const agentExtraEn: Record<keyof typeof agentExtraZhCN, string> = {
@@ -18,4 +19,5 @@ export const agentExtraEn: Record<keyof typeof agentExtraZhCN, string> = {
   "agent.context.localSummaryToast": "Created local summary divider ({count} messages); token count syncs on next turn",
   "agent.threads.clearFilter": "Clear filter",
   "agent.threads.filterActive": "Showing running threads only",
+  "nav.resetOrder": "Reset sidebar order",
 };

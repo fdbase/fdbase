@@ -1,19 +1,16 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import {
   Blocks,
-  BookOpen,
   Brain,
   CalendarDays,
   Check,
   LayoutGrid,
   LogOut,
-  MessageSquare,
   Mic,
   Moon,
   RefreshCw,
   Settings,
   Sun,
-  Table2,
 } from 'lucide-react';
 import type {
   OrgSummary,
@@ -22,6 +19,8 @@ import type {
   UserSummary,
 } from '../api/types';
 import { ActionTooltip, Popover } from '../primitives';
+import { NavPrimaryItems } from './NavPrimaryItems';
+import type { PrimaryWebNavKey } from './navOrder';
 import { UpdateButton } from './UpdateButton';
 import './nav-rail.css';
 
@@ -103,12 +102,24 @@ export function NavRail({
   onSignOut,
 }: NavRailProps) {
   const [openPopover, setOpenPopover] = useState<NavPopoverKind>('none');
+  const [contextResetPos, setContextResetPos] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
 
   const initials = getInitials(user?.display_name);
   const roleLabel = user ? ROLE_LABELS[user.role] : '';
   const isEnabled = (pluginId: string): boolean =>
     enabledPlugins?.[pluginId] ?? true;
   const agentHubEnabled = isEnabled('core.agent') || isEnabled('core.chat');
+
+  const availablePrimaryKeys = useMemo<PrimaryWebNavKey[]>(() => {
+    const keys: PrimaryWebNavKey[] = [];
+    if (agentHubEnabled) keys.push('chat');
+    if (isEnabled('core.workspace')) keys.push('kb');
+    if (isEnabled('core.tables')) keys.push('tables');
+    return keys;
+  }, [agentHubEnabled, enabledPlugins]); // eslint-disable-line react-hooks/exhaustive-deps -- isEnabled reads enabledPlugins
 
   const secondaryItems = useMemo<SecondaryNavItem[]>(() => {
     const items: SecondaryNavItem[] = [];
@@ -142,54 +153,23 @@ export function NavRail({
     SECONDARY_SECTIONS.has(activeSection) || openPopover === 'more';
 
   return (
-    <nav className="nav-rail" aria-label="主导航">
+    <nav
+      className="nav-rail"
+      aria-label="主导航"
+      onClick={() => {
+        if (contextResetPos) setContextResetPos(null);
+      }}
+    >
       <div className="nav-rail-group">
-        {agentHubEnabled ? (
-          <ActionTooltip label="AI 中枢">
-            <button
-              type="button"
-              className={`nav-rail-btn${isAgentHubActive ? ' is-active' : ''}`}
-              onClick={() => onSelectSection('chat')}
-              aria-label="AI 中枢"
-              aria-current={isAgentHubActive ? 'page' : undefined}
-            >
-              <MessageSquare size={19} strokeWidth={1.75} />
-              {chatDot ? (
-                <span className="nav-rail-dot" aria-hidden="true">
-                  <span className={`notification-dot ${chatDot}`} />
-                </span>
-              ) : null}
-            </button>
-          </ActionTooltip>
-        ) : null}
-
-        {isEnabled('core.workspace') ? (
-          <ActionTooltip label="知识工作区">
-            <button
-              type="button"
-              className={`nav-rail-btn${activeSection === 'kb' ? ' is-active' : ''}`}
-              onClick={() => onSelectSection('kb')}
-              aria-label="知识工作区"
-              aria-current={activeSection === 'kb' ? 'page' : undefined}
-            >
-              <BookOpen size={19} strokeWidth={1.75} />
-            </button>
-          </ActionTooltip>
-        ) : null}
-
-        {isEnabled('core.tables') ? (
-          <ActionTooltip label="多维表格">
-            <button
-              type="button"
-              className={`nav-rail-btn${activeSection === 'tables' ? ' is-active' : ''}`}
-              onClick={() => onSelectSection('tables')}
-              aria-label="多维表格"
-              aria-current={activeSection === 'tables' ? 'page' : undefined}
-            >
-              <Table2 size={19} strokeWidth={1.75} />
-            </button>
-          </ActionTooltip>
-        ) : null}
+        <NavPrimaryItems
+          activeSection={activeSection}
+          isAgentHubActive={isAgentHubActive}
+          availablePrimaryKeys={availablePrimaryKeys}
+          chatDot={chatDot}
+          contextResetPos={contextResetPos}
+          onSetContextResetPos={setContextResetPos}
+          onSelectSection={onSelectSection}
+        />
 
         <Popover.Root
           open={openPopover === 'more'}

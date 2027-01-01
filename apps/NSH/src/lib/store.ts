@@ -92,6 +92,18 @@ export {
   windowWidth,
   zenMode,
 } from "./store/navigation";
+export {
+  DEFAULT_PRIMARY_NAV_ORDER,
+  isCustomNavOrder,
+  movePrimaryNavRoute,
+  primaryNavOrder,
+  reorderNavList,
+  reorderVisibleWithinFullOrder,
+  resetPrimaryNavOrder,
+  restorePrimaryNavOrder,
+  sanitizePrimaryNavOrder,
+  setPrimaryNavOrder,
+} from "./store/navOrder";
 export * from "./store/notification";
 export * from "./store/theme";
 export {
@@ -105,6 +117,7 @@ export {
 export {
   DEEP_LINK_QUEUE_TTL_MS,
   NARROW_WINDOW_BREAKPOINT,
+  PREF_NAV_ORDER,
   type ConnectionStatus,
   type ConversationActivityInput,
   type HighlightTarget,
