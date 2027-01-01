@@ -69,6 +69,7 @@ public protocol FDBAPIClientProtocol:
     HubChatClientProtocol,
     ApprovalsClientProtocol,
     SpacesClientProtocol,
+    WorkspaceCreateClientProtocol,
     KBClientProtocol,
     PluginsToneIRClientProtocol,
     TablesClientProtocol,

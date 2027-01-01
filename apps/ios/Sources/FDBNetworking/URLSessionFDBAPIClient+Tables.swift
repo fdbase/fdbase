@@ -4,6 +4,8 @@ import Foundation
 // MARK: - Multi-Dimensional Tables (/api/v1/tables/*)
 
 extension URLSessionFDBAPIClient {
+    public var supportsTableCreation: Bool { true }
+
     public func listTables(
         endpoint: ServerEndpoint,
         spaceSlug: String?,
@@ -27,6 +29,25 @@ extension URLSessionFDBAPIClient {
             queryItems: items
         ) { data, _ in
             try Self.decodeListEnvelope(TableSummary.self, from: data, envelopeKeys: ["tables", "items"])
+        }
+    }
+
+    public func createTable(
+        endpoint: ServerEndpoint,
+        request: CreateTableRequest
+    ) async throws -> TableSummary {
+        let bodyData = try Self.codecPool.encode(request)
+        return try await executeAuthenticated(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "tables"],
+            method: "POST",
+            bodyData: bodyData
+        ) { data, _ in
+            if let wrapped = try? Self.codecPool.decode(TableWithSchema.self, from: data),
+               !wrapped.table.id.isEmpty {
+                return wrapped.table
+            }
+            return try Self.codecPool.decode(TableSummary.self, from: data)
         }
     }
 

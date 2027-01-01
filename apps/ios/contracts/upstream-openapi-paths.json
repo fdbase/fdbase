@@ -521,6 +521,9 @@
     "/api/v1/spaces/{space_id}/tables": [
       "GET"
     ],
+    "/api/v1/spaces/{space_id}/workspace/create-options": [
+      "GET"
+    ],
     "/api/v1/spaces/{space_id}/workspace/knowledge-flow": [
       "POST"
     ],

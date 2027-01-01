@@ -2,7 +2,9 @@ import Foundation
 
 /// Multi-dimensional tables schema, query, record CRUD, button/AI actions, and BI aggregate contract (`/api/v1/tables/*`).
 public protocol TablesClientProtocol: Sendable {
+    var supportsTableCreation: Bool { get }
     func listTables(endpoint: ServerEndpoint, spaceSlug: String?, limit: Int?, offset: Int?) async throws -> [TableSummary]
+    func createTable(endpoint: ServerEndpoint, request: CreateTableRequest) async throws -> TableSummary
     func fetchTableSchema(endpoint: ServerEndpoint, tableID: String) async throws -> TableWithSchema
     func createTableField(endpoint: ServerEndpoint, tableID: String, request: CreateTableFieldRequest) async throws -> TableField
     func queryTableRecords(endpoint: ServerEndpoint, tableID: String, request: TableQueryRequest) async throws -> TableQueryResult
@@ -36,6 +38,8 @@ public protocol TablesClientProtocol: Sendable {
 }
 
 public extension TablesClientProtocol {
+    var supportsTableCreation: Bool { false }
+
     func listTables(
         endpoint: ServerEndpoint,
         spaceSlug: String?,
@@ -44,6 +48,14 @@ public extension TablesClientProtocol {
     ) async throws -> [TableSummary] {
         _ = (endpoint, spaceSlug, limit, offset)
         return []
+    }
+
+    func createTable(
+        endpoint: ServerEndpoint,
+        request: CreateTableRequest
+    ) async throws -> TableSummary {
+        _ = (endpoint, request)
+        throw FDBAppError.unexpected(typeName: "UnimplementedTablesAPI", detail: "createTable")
     }
 
     func fetchTableSchema(endpoint: ServerEndpoint, tableID: String) async throws -> TableWithSchema {

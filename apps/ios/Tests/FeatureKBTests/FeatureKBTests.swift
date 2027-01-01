@@ -3,26 +3,80 @@ import FeatureKB
 import Foundation
 import Testing
 
-private actor MockKBAPIClient: FDBAPIClientProtocol {
+actor MockKBAPIClient: FDBAPIClientProtocol {
+    nonisolated let supportsTableCreation: Bool
     var spacesResult: Result<[SpaceSummary], any Error> = .success([])
     var treeByPath: [String: [FileTreeNode]] = [:]
     var fileByPath: [String: FileContent] = [:]
     var governanceByPath: [String: KBFileGovernance] = [:]
     var searchHits: [SearchHit] = []
     var requestedFilePaths: [String] = []
+    var createOptionsResult: Result<WorkspaceCreateOptionsResponse, any Error> = .success(.defaultFallback())
+    var createdDocuments: [CreateKBDocumentRequest] = []
+    var updatedDocuments: [(documentID: String, request: UpdateKBDocumentRequest)] = []
+    var createdWorkspaceNodes: [(spaceId: String, request: CreateWorkspaceNodeRequest)] = []
+    var createdTables: [CreateTableRequest] = []
+
+    init(supportsTableCreation: Bool = true) {
+        self.supportsTableCreation = supportsTableCreation
+    }
 
     func configure(
         spaces: [SpaceSummary],
         treeByPath: [String: [FileTreeNode]] = [:],
         fileByPath: [String: FileContent] = [:],
         governanceByPath: [String: KBFileGovernance] = [:],
-        searchHits: [SearchHit] = []
+        searchHits: [SearchHit] = [],
+        createOptionsResult: Result<WorkspaceCreateOptionsResponse, any Error> = .success(.defaultFallback())
     ) {
         self.spacesResult = .success(spaces)
         self.treeByPath = treeByPath
         self.fileByPath = fileByPath
         self.governanceByPath = governanceByPath
         self.searchHits = searchHits
+        self.createOptionsResult = createOptionsResult
+    }
+
+    func takeCreatedDocuments() -> [CreateKBDocumentRequest] { createdDocuments }
+    func takeUpdatedDocuments() -> [(documentID: String, request: UpdateKBDocumentRequest)] { updatedDocuments }
+    func takeCreatedWorkspaceNodes() -> [(spaceId: String, request: CreateWorkspaceNodeRequest)] { createdWorkspaceNodes }
+    func takeCreatedTables() -> [CreateTableRequest] { createdTables }
+
+    func listWorkspaceCreateOptions(endpoint: ServerEndpoint, spaceId: String) async throws -> WorkspaceCreateOptionsResponse {
+        try createOptionsResult.get()
+    }
+
+    func createWorkspaceNode(endpoint: ServerEndpoint, spaceId: String, request: CreateWorkspaceNodeRequest) async throws -> WorkspaceNodeRecord {
+        createdWorkspaceNodes.append((spaceId: spaceId, request: request))
+        return WorkspaceNodeRecord(
+            id: "node-created-\(createdWorkspaceNodes.count)", spaceID: spaceId, parentID: request.parentID,
+            position: Double(createdWorkspaceNodes.count * 100), providerPlugin: request.providerPlugin,
+            nodeKind: request.nodeKind, targetURI: request.targetURI, titleCache: request.titleCache ?? ""
+        )
+    }
+
+    func createKBDocument(endpoint: ServerEndpoint, request: CreateKBDocumentRequest) async throws -> KBDocumentDetail {
+        createdDocuments.append(request)
+        let body = request.contentMD ?? ""
+        return KBDocumentDetail(
+            id: "doc-new-\(createdDocuments.count)", spaceID: request.spaceID, folderID: request.folderID,
+            title: request.title, kind: "markdown", mimeType: "text/markdown",
+            sizeBytes: Int64(body.utf8.count), contentMD: body
+        )
+    }
+
+    func updateKBDocument(endpoint: ServerEndpoint, documentID: String, request: UpdateKBDocumentRequest) async throws -> KBDocumentDetail {
+        updatedDocuments.append((documentID: documentID, request: request))
+        let body = request.contentMD ?? ""
+        return KBDocumentDetail(
+            id: documentID, title: request.title ?? "", kind: "markdown", mimeType: "text/markdown",
+            sizeBytes: Int64(body.utf8.count), contentMD: body
+        )
+    }
+
+    func createTable(endpoint: ServerEndpoint, request: CreateTableRequest) async throws -> TableSummary {
+        createdTables.append(request)
+        return TableSummary(id: "tbl-new-\(createdTables.count)", spaceID: request.spaceID, slug: "table-\(createdTables.count)", name: request.name)
     }
 
     func setSpacesFailure(_ error: any Error) {
@@ -86,7 +140,7 @@ private actor MockKBAPIClient: FDBAPIClientProtocol {
     func fetchUIManifest(endpoint: ServerEndpoint) async throws -> UIManifest { UIManifest() }
 }
 
-private actor MockKBCache: OfflineCacheStoreProtocol {
+actor MockKBCache: OfflineCacheStoreProtocol {
     var spaces: [SpaceSummary] = []
 
     func clearServerCache(serverID: String) async throws {}

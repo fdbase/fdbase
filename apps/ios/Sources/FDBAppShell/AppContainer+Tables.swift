@@ -2,8 +2,16 @@ import FDBCore
 import Foundation
 
 extension ShellBootstrapDeduplicatingAPIClient {
+    var supportsTableCreation: Bool {
+        underlying.supportsTableCreation
+    }
+
     func listTables(endpoint: ServerEndpoint, spaceSlug: String?, limit: Int?, offset: Int?) async throws -> [TableSummary] {
         try await underlying.listTables(endpoint: endpoint, spaceSlug: spaceSlug, limit: limit, offset: offset)
+    }
+
+    func createTable(endpoint: ServerEndpoint, request: CreateTableRequest) async throws -> TableSummary {
+        try await underlying.createTable(endpoint: endpoint, request: request)
     }
 
     func fetchTableSchema(endpoint: ServerEndpoint, tableID: String) async throws -> TableWithSchema {

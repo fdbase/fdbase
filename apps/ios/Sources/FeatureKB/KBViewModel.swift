@@ -30,11 +30,20 @@ public final class KBViewModel {
     public var error: HumanError?
     public var nodeNotice: String?
 
-    private let endpoint: ServerEndpoint
-    private let apiClient: any FDBAPIClientProtocol
+    public var createOptions: WorkspaceCreateOptionsResponse = .defaultFallback()
+    public var isCreatingNode: Bool = false
+    public var isSavingDocument: Bool = false
+    public var isEditingDocument: Bool = false
+    public var openedDocumentID: String?
+    public var openedDocumentNodeKind: WorkspaceNodeKind?
+    public var documentDraftTitle: String = ""
+    public var documentDraftContent: String = ""
+
+    let endpoint: ServerEndpoint
+    let apiClient: any FDBAPIClientProtocol
     private let offlineCacheStore: any OfflineCacheStoreProtocol
-    private let onSessionExpired: (@MainActor () -> Void)?
-    private let onOpenDeepLink: (@MainActor (String) -> Void)?
+    let onSessionExpired: (@MainActor () -> Void)?
+    let onOpenDeepLink: (@MainActor (String) -> Void)?
 
     @ObservationIgnored
     private var directoryNodeStack: [FileTreeNode?] = []
@@ -82,6 +91,7 @@ public final class KBViewModel {
 
             if let space = resolvedSpace {
                 selectedSpace = space
+                await loadCreateOptions(for: space)
                 if let filePath = ResilientDecode.nonBlank(initialPath) {
                     await openFile(spaceSlug: space.slug, path: filePath)
                 } else {
@@ -111,12 +121,10 @@ public final class KBViewModel {
 
     public func selectSpace(_ space: SpaceSummary) async {
         selectedSpace = space
-        openedDocument = nil
-        openedMarkdownBlocks = []
-        openedGovernance = nil
+        resetOpenedDocumentState()
         nodeNotice = nil
-        inlineMediaCache.removeAll(keepingCapacity: true)
         searchHits = []
+        await loadCreateOptions(for: space)
         await loadTree(space: space, path: "", nextStack: [], directoryNode: nil, nextDirectoryStack: [])
     }
 
@@ -145,7 +153,7 @@ public final class KBViewModel {
         switch nodeKind {
         case .page, .file:
             if let docID = node.resolvedKBDocumentID {
-                await openFile(spaceSlug: space.slug, path: docID)
+                await openFile(spaceSlug: space.slug, path: docID, nodeKind: nodeKind)
             } else {
                 nodeNotice = "「\(node.name)」尚未关联可阅读的文档内容。"
             }
@@ -188,7 +196,7 @@ public final class KBViewModel {
         guard let space = selectedSpace else { return }
         nodeNotice = nil
         if let docID = node.resolvedKBDocumentID {
-            await openFile(spaceSlug: space.slug, path: docID)
+            await openFile(spaceSlug: space.slug, path: docID, nodeKind: node.workspaceNodeKind ?? .page)
         } else if let onOpenDeepLink,
                   let deepLink = WorkspaceTargetURI.canonicalDeepLink(for: node, spaceSlug: space.slug) {
             onOpenDeepLink(deepLink)
@@ -203,12 +211,15 @@ public final class KBViewModel {
         await openNodeDocument(directoryNode)
     }
 
-    public func openFile(spaceSlug: String, path: String) async {
+    public func openFile(
+        spaceSlug: String,
+        path: String,
+        nodeKind: WorkspaceNodeKind? = nil
+    ) async {
         pane = .document
-        openedDocument = nil
-        openedMarkdownBlocks = []
-        openedGovernance = nil
-        inlineMediaCache.removeAll(keepingCapacity: true)
+        resetOpenedDocumentState()
+        openedDocumentID = path
+        openedDocumentNodeKind = nodeKind
         isLoading = true
         error = nil
 
@@ -230,15 +241,7 @@ public final class KBViewModel {
 
         switch fileResult {
         case let .success(file):
-            openedDocument = file
-            let resolvedPath = file.path.isEmpty ? path : file.path
-            if SpaceMediaSafetyPolicy.classify(path: resolvedPath, mimeType: file.mimeType) == .markdown,
-               !file.content.isEmpty {
-                openedMarkdownBlocks = ToneMarkdownParser.parseIdentified(file.content)
-            } else {
-                openedMarkdownBlocks = []
-            }
-            openedGovernance = governance
+            applyOpenedDocument(file, documentID: path, nodeKind: nodeKind, governance: governance)
             isLoading = false
             isOffline = false
             error = nil
@@ -296,10 +299,7 @@ public final class KBViewModel {
         switch pane {
         case .document:
             pane = .tree
-            openedDocument = nil
-            openedMarkdownBlocks = []
-            openedGovernance = nil
-            inlineMediaCache.removeAll(keepingCapacity: true)
+            resetOpenedDocumentState()
             error = nil
             if nodes.isEmpty, let space = selectedSpace {
                 await loadTree(space: space, path: currentPath, nextStack: pathStack)
@@ -447,9 +447,46 @@ public final class KBViewModel {
         }
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Internal Helpers
 
-    private func loadTree(
+    func resetOpenedDocumentState() {
+        openedDocument = nil
+        openedMarkdownBlocks = []
+        openedGovernance = nil
+        openedDocumentID = nil
+        openedDocumentNodeKind = nil
+        documentDraftTitle = ""
+        documentDraftContent = ""
+        isEditingDocument = false
+        inlineMediaCache.removeAll(keepingCapacity: true)
+    }
+
+    func applyOpenedDocument(
+        _ file: FileContent,
+        documentID: String,
+        nodeKind: WorkspaceNodeKind?,
+        governance: KBFileGovernance?
+    ) {
+        openedDocument = file
+        openedDocumentID = documentID
+        openedDocumentNodeKind = nodeKind
+        openedGovernance = governance
+        documentDraftTitle = file.name ?? ""
+        documentDraftContent = file.content
+        let resolvedPath = file.path.isEmpty ? documentID : file.path
+        if SpaceMediaSafetyPolicy.classify(path: resolvedPath, mimeType: file.mimeType) == .markdown,
+           !file.content.isEmpty {
+            openedMarkdownBlocks = ToneMarkdownParser.parseIdentified(file.content)
+        } else {
+            openedMarkdownBlocks = []
+        }
+        if isOpenedDocumentEditablePage
+            && file.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            isEditingDocument = true
+        }
+    }
+
+    func loadTree(
         space: SpaceSummary,
         path: String,
         nextStack: [String],

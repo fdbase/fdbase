@@ -33,6 +33,55 @@ extension URLSessionFDBAPIClient {
         }
     }
 
+    /// Fetches available workspace node creation options and starter page templates via
+    /// `GET /api/v1/spaces/{space_id}/workspace/create-options`, gracefully falling back
+    /// to built-in options + 4 starter templates when older servers return 404.
+    public func listWorkspaceCreateOptions(
+        endpoint: ServerEndpoint,
+        spaceId: String
+    ) async throws -> WorkspaceCreateOptionsResponse {
+        let safeSpaceID = try Self.validateSinglePathSegment(spaceId, fieldName: "space_id")
+        do {
+            let decoded: WorkspaceCreateOptionsResponse = try await executeAuthenticated(
+                endpoint: endpoint,
+                pathSegments: ["api", "v1", "spaces", safeSpaceID, "workspace", "create-options"],
+                method: "GET"
+            ) { data, _ in
+                try Self.codecPool.decode(WorkspaceCreateOptionsResponse.self, from: data)
+            }
+            if decoded.nodeTypes.isEmpty && decoded.pageTemplates.isEmpty {
+                return WorkspaceCreateOptionsResponse.defaultFallback()
+            }
+            return decoded
+        } catch let appError as FDBAppError {
+            if case let .httpStatus(status, _) = appError, status == 404 {
+                return WorkspaceCreateOptionsResponse.defaultFallback()
+            }
+            if case let .problem(problem) = appError, problem.status == 404 {
+                return WorkspaceCreateOptionsResponse.defaultFallback()
+            }
+            throw appError
+        }
+    }
+
+    /// Registers a workspace tree node under a space via `POST /api/v1/spaces/{space_id}/workspace/nodes`.
+    public func createWorkspaceNode(
+        endpoint: ServerEndpoint,
+        spaceId: String,
+        request: CreateWorkspaceNodeRequest
+    ) async throws -> WorkspaceNodeRecord {
+        let safeSpaceID = try Self.validateSinglePathSegment(spaceId, fieldName: "space_id")
+        let bodyData = try Self.codecPool.encode(request)
+        return try await executeAuthenticated(
+            endpoint: endpoint,
+            pathSegments: ["api", "v1", "spaces", safeSpaceID, "workspace", "nodes"],
+            method: "POST",
+            bodyData: bodyData
+        ) { data, _ in
+            try Self.codecPool.decode(WorkspaceNodeRecord.self, from: data)
+        }
+    }
+
     /// Reads a document via live `GET /api/v1/kb/documents/{id}` (adapting `KBDocumentDetail`
     /// or plain-text responses into `FileContent`).
     public func fetchSpaceFile(

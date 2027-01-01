@@ -80,16 +80,37 @@ private struct KBContentView: View {
                     .accessibilityIdentifier("kb_back_btn")
                 },
                 trailing: {
-                    ToneIconButton(
-                        systemImage: "arrow.clockwise",
-                        accessibilityLabel: "刷新资料库",
-                        isDisabled: viewModel.isLoading
-                    ) {
-                        Task {
-                            await viewModel.refreshCurrentPane()
+                    HStack(spacing: ToneTokens.Spacing.space1) {
+                        if viewModel.selectedSpace != nil && viewModel.pane != .search {
+                            KBCreateMenuView(
+                                createOptions: viewModel.createOptions,
+                                parentContextLabel: viewModel.creationParentContextLabel,
+                                canCreatePage: viewModel.canCreatePage,
+                                canCreateTable: viewModel.canCreateTable,
+                                isDisabled: viewModel.isLoading || viewModel.isCreatingNode,
+                                onCreateBlankPage: {
+                                    Task { await viewModel.createBlankPage() }
+                                },
+                                onCreateFromTemplate: { template in
+                                    Task { await viewModel.createPageFromTemplate(template) }
+                                },
+                                onCreateTable: {
+                                    Task { await viewModel.createTable() }
+                                }
+                            )
                         }
+
+                        ToneIconButton(
+                            systemImage: "arrow.clockwise",
+                            accessibilityLabel: "刷新资料库",
+                            isDisabled: viewModel.isLoading
+                        ) {
+                            Task {
+                                await viewModel.refreshCurrentPane()
+                            }
+                        }
+                        .accessibilityIdentifier("kb_refresh_btn")
                     }
-                    .accessibilityIdentifier("kb_refresh_btn")
                 }
             )
 
@@ -405,7 +426,38 @@ private struct KBContentView: View {
                             )
                         }
                         Spacer()
-                        if doc.sizeBytes > 0 {
+                        if viewModel.isOpenedDocumentEditablePage {
+                            if viewModel.isEditingDocument || viewModel.shouldShowEmptyPageStarter {
+                                HStack(spacing: ToneTokens.Spacing.space2) {
+                                    if !doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        ToneButton(
+                                            "取消",
+                                            variant: .ghost,
+                                            isDisabled: viewModel.isSavingDocument,
+                                            accessibilityIdentifier: "kb_doc_cancel_edit_btn"
+                                        ) {
+                                            viewModel.cancelEditingOpenedDocument()
+                                        }
+                                    }
+                                    ToneButton(
+                                        "保存",
+                                        variant: .primary,
+                                        isLoading: viewModel.isSavingDocument,
+                                        accessibilityIdentifier: "kb_doc_save_btn"
+                                    ) {
+                                        Task { await viewModel.saveOpenedDocument() }
+                                    }
+                                }
+                            } else {
+                                ToneButton(
+                                    "编辑",
+                                    variant: .secondary,
+                                    accessibilityIdentifier: "kb_doc_edit_btn"
+                                ) {
+                                    viewModel.beginEditingOpenedDocument()
+                                }
+                            }
+                        } else if doc.sizeBytes > 0 {
                             Text(HumanFormat.byteSize(doc.sizeBytes))
                                 .toneFont(.xs, weight: .regular, monospacedDigits: true)
                                 .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
@@ -424,7 +476,24 @@ private struct KBContentView: View {
 
                     ToneDivider(subtle: true)
 
-                    if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if viewModel.isOpenedDocumentEditablePage
+                        && (viewModel.isEditingDocument || viewModel.shouldShowEmptyPageStarter) {
+                        KBEditablePageBodyView(
+                            title: $viewModel.documentDraftTitle,
+                            content: $viewModel.documentDraftContent,
+                            templates: viewModel.createOptions.pageTemplates,
+                            showEmptyPageStarter: viewModel.shouldShowEmptyPageStarter,
+                            isApplyingTemplate: viewModel.isSavingDocument,
+                            onApplyTemplate: { template in
+                                Task { await viewModel.applyEmptyPageTemplate(template) }
+                            },
+                            onBeginTyping: {
+                                if !viewModel.isEditingDocument {
+                                    viewModel.isEditingDocument = true
+                                }
+                            }
+                        )
+                    } else if doc.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text("此文件为二进制或空附件，请在桌面端查看完整预览。")
                             .toneFont(.sm, weight: .regular)
                             .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
