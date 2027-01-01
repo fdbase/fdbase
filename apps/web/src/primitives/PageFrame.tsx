@@ -7,6 +7,7 @@ export interface PageFrameProps {
   actions?: ReactNode;
   sidebar?: ReactNode;
   footer?: ReactNode;
+  scrollEdges?: boolean;
   className?: string;
   children: ReactNode;
 }
@@ -17,6 +18,7 @@ export function PageFrame({
   actions,
   sidebar,
   footer,
+  scrollEdges = true,
   className,
   children,
 }: PageFrameProps) {
@@ -24,6 +26,12 @@ export function PageFrame({
     ? `tone-page-frame ${className}`
     : 'tone-page-frame';
   const showHeader = Boolean(title || subtitle || actions);
+  const sidebarClass = scrollEdges
+    ? 'tone-page-frame-sidebar scroll-edges'
+    : 'tone-page-frame-sidebar';
+  const bodyClass = scrollEdges
+    ? 'tone-page-frame-body scroll-edges'
+    : 'tone-page-frame-body';
 
   return (
     <div className={frameClass}>
@@ -43,9 +51,25 @@ export function PageFrame({
 
       <div className="tone-page-frame-content">
         {sidebar ? (
-          <aside className="tone-page-frame-sidebar">{sidebar}</aside>
+          <aside className={sidebarClass}>
+            {scrollEdges ? (
+              <div className="scroll-edge scroll-edge--top" aria-hidden="true" />
+            ) : null}
+            {sidebar}
+            {scrollEdges ? (
+              <div className="scroll-edge scroll-edge--bottom" aria-hidden="true" />
+            ) : null}
+          </aside>
         ) : null}
-        <div className="tone-page-frame-body">{children}</div>
+        <div className={bodyClass}>
+          {scrollEdges ? (
+            <div className="scroll-edge scroll-edge--top" aria-hidden="true" />
+          ) : null}
+          {children}
+          {scrollEdges ? (
+            <div className="scroll-edge scroll-edge--bottom" aria-hidden="true" />
+          ) : null}
+        </div>
       </div>
 
       {footer ? (

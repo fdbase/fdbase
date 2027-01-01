@@ -57,9 +57,7 @@ export function ToneButton(props: ToneButtonProps): JSX.Element {
   const size = () => props.size ?? "md";
   const selectedHighlight = () => {
     if (!props.selected || variant() === "primary" || variant() === "danger") return "";
-    return variant() === "secondary"
-      ? "bg-tint-strong border border-outline"
-      : "bg-tint-strong";
+    return "bg-tint-strong";
   };
 
   return (
