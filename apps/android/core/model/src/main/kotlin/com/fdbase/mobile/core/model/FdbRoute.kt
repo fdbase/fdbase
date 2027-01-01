@@ -62,6 +62,11 @@ sealed interface FdbRoute {
     ) : FdbRoute
 
     @Serializable
+    data class Memory(
+        val spaceSlug: String,
+    ) : FdbRoute
+
+    @Serializable
     data class PairConfirm(val origin: String, val code: String) : FdbRoute {
         override fun toString(): String = "PairConfirm(origin=$origin, code=[REDACTED])"
     }
@@ -159,6 +164,10 @@ object FdbDeepLinkParser {
             "ontology" -> {
                 if (segments.isEmpty() || segments.size > 2) return null
                 FdbRoute.Ontology(spaceSlug = segments[0], namespace = segments.getOrNull(1))
+            }
+            "memory" -> {
+                if (segments.size != 1) return null
+                FdbRoute.Memory(spaceSlug = segments[0])
             }
             else -> null
         }

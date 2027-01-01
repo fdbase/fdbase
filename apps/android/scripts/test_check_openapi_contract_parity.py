@@ -137,6 +137,35 @@ class CheckOpenApiContractParityTest(unittest.TestCase):
             MOD.check_kotlin_dtos(root, (contract,), live_schemas, errors)
             self.assertTrue(any("new_upstream_field" in e for e in errors))
 
+    def test_memory_placeholder_dtos_match_openapi_wire_keys(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        kt_path = (
+            repo_root
+            / "feature/memory/src/main/kotlin/com/fdbase/mobile/feature/memory/MemoryContracts.kt"
+        )
+        source = kt_path.read_text(encoding="utf-8")
+
+        entry_keys = MOD.extract_kotlin_data_class_keys(source, "MemoryEntryDto")
+        self.assertEqual(
+            entry_keys,
+            {
+                "id",
+                "tier",
+                "topic_path",
+                "summary_line",
+                "content",
+                "source_uri",
+                "author_kind",
+                "version_rev",
+                "stale",
+                "updated_at",
+            },
+        )
+        list_keys = MOD.extract_kotlin_data_class_keys(source, "MemoryListResponseDto")
+        self.assertEqual(list_keys, {"entries", "memory_rev", "has_more"})
+        forget_keys = MOD.extract_kotlin_data_class_keys(source, "MemoryForgetResponseDto")
+        self.assertEqual(forget_keys, {"forgotten", "entry_id", "provider_id"})
+
     def test_standalone_gate_passes_on_repository(self) -> None:
         rc = MOD.main([])
         self.assertEqual(rc, 0)

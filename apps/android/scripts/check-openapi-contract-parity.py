@@ -214,6 +214,15 @@ EMBEDDED_REQUEST_CONTRACTS: tuple[SchemaContract, ...] = (
         allowed_keys=frozenset({"mime_type", "path", "size_bytes", "total_size"}),
         required_keys=frozenset({"path"}),
     ),
+    SchemaContract(
+        endpoint="/api/v1/spaces/{space_id}/memory/recall",
+        method="POST",
+        schema_name="MemoryRecallRequest",
+        kotlin_file="feature/memory/src/main/kotlin/com/fdbase/mobile/feature/memory/MemoryContracts.kt",
+        kotlin_class="MemoryRecallRequestDto",
+        allowed_keys=frozenset({"query", "kind", "limit", "include_external_mcp"}),
+        required_keys=frozenset({"query"}),
+    ),
 )
 
 # Authoritative response schemas verified when --openapi is supplied.
@@ -242,6 +251,16 @@ EMBEDDED_RESPONSE_SCHEMAS: dict[str, frozenset[str]] = {
     }),
     "FileContent": frozenset({
         "rel_path", "name", "size_bytes", "mime_type", "content", "updated_at",
+    }),
+    "MemoryEntryView": frozenset({
+        "id", "tier", "topic_path", "summary_line", "content", "source_uri",
+        "author_kind", "version_rev", "updated_at",
+    }),
+    "MemoryForgetResponse": frozenset({
+        "forgotten", "entry_id", "provider_id",
+    }),
+    "MemoryRecallResponse": frozenset({
+        "hits", "active_driver", "external_fallback_notice",
     }),
 }
 

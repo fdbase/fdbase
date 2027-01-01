@@ -107,6 +107,7 @@ import com.fdbase.mobile.feature.kb.KbRoute
 import com.fdbase.mobile.feature.kb.KbViewModel
 import com.fdbase.mobile.feature.onboarding.OnboardingRoute
 import com.fdbase.mobile.feature.onboarding.OnboardingViewModel
+import com.fdbase.mobile.feature.memory.MemoryRoute
 import com.fdbase.mobile.feature.ontology.OntologyRoute
 import com.fdbase.mobile.feature.ontology.OntologyViewModel
 import com.fdbase.mobile.feature.settings.SettingsRoute
@@ -704,7 +705,8 @@ private fun AuthenticatedShell(
         currentKey !is FdbNavKey.KnowledgeBase &&
         currentKey !is FdbNavKey.Tables &&
         currentKey !is FdbNavKey.Calendar &&
-        currentKey !is FdbNavKey.Ontology
+        currentKey !is FdbNavKey.Ontology &&
+        currentKey !is FdbNavKey.Memory
 
     val visibleTabs = remember(orgMode, pendingApprovalsCount) {
         ShellNavigationPolicy.visibleTabs(
@@ -1110,6 +1112,13 @@ private fun AuthenticatedShell(
                                 backStack.add(FdbNavKey.ApprovalDetail(approvalId = approvalId))
                             },
                             onOpenDeepLink = { latestOnOpenDeepLink(it) },
+                        )
+                    }
+
+                    entry<FdbNavKey.Memory> { memKey ->
+                        MemoryRoute(
+                            spaceSlug = memKey.spaceSlug,
+                            onBack = { latestPopBack() },
                         )
                     }
                 },
