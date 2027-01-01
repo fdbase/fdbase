@@ -225,18 +225,32 @@ export function shouldIgnoreEdgeEventForRun(
   return false;
 }
 
-/** Encodes a server compaction event/record as a persisted system compaction marker message. */
+/** Encodes a server compaction event/record as a deterministic persisted system compaction marker message. */
 export function encodeServerCompactionMessage(
   conversationId: string,
-  entry: { id?: string; summary: string; compacted_count: number; created_at?: string },
-  fallbackIdx = 0,
+  entry: {
+    id?: string;
+    anchor_message_id?: string | null;
+    summary: string;
+    compacted_count: number;
+    created_at?: string;
+  },
+  _fallbackIdx = 0,
 ): ChatMessage {
+  const explicitId = entry.id?.trim() || "";
+  const anchorId = entry.anchor_message_id?.trim() || "";
+  const summaryTrimmed = entry.summary.trim();
+  const id = explicitId
+    ? `compaction-${explicitId}`
+    : anchorId
+      ? `compaction-anchor-${anchorId}`
+      : `compaction-det-${entry.created_at ?? ""}:${entry.compacted_count}:${summaryTrimmed.slice(0, 48)}`;
   const meta = JSON.stringify({
-    afterMessageId: "",
+    afterMessageId: anchorId,
     compactedCount: entry.compacted_count,
   });
   return {
-    id: entry.id ? `compaction-${entry.id}` : `compaction-srv-${fallbackIdx}-${Date.now()}`,
+    id,
     conversation_id: conversationId,
     role: "system",
     content: `<!-- fdb:compaction ${meta} -->\n${entry.summary}`,

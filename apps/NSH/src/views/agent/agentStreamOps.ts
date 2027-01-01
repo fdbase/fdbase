@@ -204,10 +204,39 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
       selectedEngineLabel: ctx.selectedEngineLabel,
       convIsolation: ctx.convIsolation,
       markConvRunning: ctx.markConvRunning,
+      rollbackSnapshot: params.rollbackSnapshot,
+      toastOnError: params.toastOnError,
     });
+    const settleAssistantMessage = (curId: string) => {
+      updateConvMessages(convId, (list) =>
+        list.map((m) =>
+          m.id === curId
+            ? {
+                ...m,
+                thinking_done: m.thinking ? true : m.thinking_done,
+                streaming: false,
+                tool_calls: (m.tool_calls ?? []).map((tc) =>
+                  tc.status === "running" ? { ...tc, status: "failed" as const } : tc,
+                ),
+              }
+            : m,
+        ),
+      );
+    };
     try {
       await params.execute(handler.onEvent, abort.signal);
       flushAndDisposeCoalescer(convId);
+      if (!handler.hasReceivedTerminal()) {
+        const curId = handler.getCurrentAssistantId();
+        const curMsg = readConvMessages(convId).find((m) => m.id === curId);
+        const hasPartial =
+          Boolean(curMsg?.content && curMsg.content.trim().length > 0) || handler.hasReceivedOutput();
+        if (params.rollbackSnapshot && !hasPartial) {
+          updateConvMessages(convId, () => params.rollbackSnapshot!);
+        } else {
+          settleAssistantMessage(curId);
+        }
+      }
       if (isActiveConv(convId)) ctx.streaming.set(false);
       ctx.markConvRunning(convId, false);
       if (params.drainQueueOnFinish && isActiveConv(convId)) ctx.drainNextQueuedMessage();
@@ -236,13 +265,7 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
         if (params.rollbackSnapshot && !hasPartial) {
           updateConvMessages(convId, () => params.rollbackSnapshot!);
         } else {
-          updateConvMessages(convId, (list) =>
-            list.map((m) =>
-              m.id === curId
-                ? { ...m, thinking_done: m.thinking ? true : m.thinking_done, streaming: false }
-                : m,
-            ),
-          );
+          settleAssistantMessage(curId);
         }
         setConvStreamError(convId, errInfo, Boolean(params.pauseQueueOnError));
         if (isActiveConv(convId)) ctx.streaming.set(false);

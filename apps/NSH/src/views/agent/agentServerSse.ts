@@ -5,7 +5,8 @@
  */
 import { type Accessor, batch, type Signal } from "nsh";
 import { normalizeServerApproval } from "../../lib/chatApiHelpers";
-import { pushNotification, recordConversationActivity } from "../../lib/store";
+import { t } from "../../lib/i18n";
+import { pushNotification, pushToast, recordConversationActivity } from "../../lib/store";
 import type {
   ChatMessage,
   ChatStreamEvent,
@@ -45,6 +46,8 @@ export interface ServerSseHandlerDeps {
   selectedEngineLabel: Accessor<string>;
   convIsolation: ConvIsolationRegistry;
   markConvRunning: (convId: string, running: boolean) => void;
+  rollbackSnapshot?: ChatMessage[];
+  toastOnError?: boolean;
 }
 
 export function createServerSseHandler(deps: ServerSseHandlerDeps) {
@@ -53,6 +56,7 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
   let currentUserId = deps.initialUserId;
   let thinkingStartedAt: number | null = null;
   let receivedOutput = false;
+  let receivedTerminal = false;
 
   deps.flushAndDisposeCoalescer(convId);
   const coalescer = createDeltaCoalescer(
@@ -247,6 +251,7 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
       coalescer.flush();
       const compactionMsg = encodeServerCompactionMessage(convId, {
         id: ev.id,
+        anchor_message_id: ev.anchor_message_id,
         summary: ev.summary ?? "",
         compacted_count: ev.compacted_count,
         created_at: ev.created_at,
@@ -259,6 +264,7 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
           : [...list, compactionMsg];
       });
     } else if (ev.type === "cancelled") {
+      receivedTerminal = true;
       deps.flushAndDisposeCoalescer(convId);
       batch(() => {
         updateConvMessages(convId, (list) =>
@@ -269,6 +275,9 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
                   content: ev.partial_content ?? m.content,
                   thinking_done: m.thinking ? true : m.thinking_done,
                   streaming: false,
+                  tool_calls: (m.tool_calls ?? []).map((tc) =>
+                    tc.status === "running" ? { ...tc, status: "failed" as const } : tc,
+                  ),
                 }
               : m,
           ),
@@ -277,6 +286,7 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
       });
       deps.markConvRunning(convId, false);
     } else if (ev.type === "completed") {
+      receivedTerminal = true;
       deps.flushAndDisposeCoalescer(convId);
       const elapsedMs =
         thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
@@ -356,9 +366,11 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
         severity: "unread",
       });
     } else if (ev.type === "error") {
+      receivedTerminal = true;
       deps.flushAndDisposeCoalescer(convId);
       const curMsg = readConvMessages(convId).find((m) => m.id === currentAssistantId);
-      const hasPartial = Boolean(curMsg?.content && curMsg.content.trim().length > 0);
+      const hasPartial =
+        Boolean(curMsg?.content && curMsg.content.trim().length > 0) || receivedOutput;
       const errInfo = classifyStreamError({
         message: ev.message,
         code: ev.code,
@@ -368,17 +380,35 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
         messageId: currentAssistantId,
       });
       batch(() => {
-        updateConvMessages(convId, (list) =>
-          list.map((m) =>
-            m.id === currentAssistantId
-              ? { ...m, thinking_done: m.thinking ? true : m.thinking_done, streaming: false }
-              : m,
-          ),
-        );
+        if (deps.rollbackSnapshot && !hasPartial) {
+          updateConvMessages(convId, () => deps.rollbackSnapshot!);
+        } else {
+          updateConvMessages(convId, (list) =>
+            list.map((m) =>
+              m.id === currentAssistantId
+                ? {
+                    ...m,
+                    thinking_done: m.thinking ? true : m.thinking_done,
+                    streaming: false,
+                    tool_calls: (m.tool_calls ?? []).map((tc) =>
+                      tc.status === "running" ? { ...tc, status: "failed" as const } : tc,
+                    ),
+                  }
+                : m,
+            ),
+          );
+        }
         deps.setConvStreamError(convId, errInfo, true);
         if (isActiveConv(convId)) deps.streaming.set(false);
       });
       deps.markConvRunning(convId, false);
+      if (deps.toastOnError) {
+        pushToast({
+          title: t("agent.err.execFailed"),
+          description: ev.message,
+          severity: "danger",
+        });
+      }
     }
   };
 
@@ -386,5 +416,6 @@ export function createServerSseHandler(deps: ServerSseHandlerDeps) {
     onEvent,
     getCurrentAssistantId: () => currentAssistantId,
     hasReceivedOutput: () => receivedOutput,
+    hasReceivedTerminal: () => receivedTerminal,
   };
 }

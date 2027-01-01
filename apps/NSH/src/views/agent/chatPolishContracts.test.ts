@@ -21,6 +21,7 @@ import type { ChatMessage } from "../../lib/types";
 import { linkifyFileLineRefs, parseFileLineLink } from "../bots/messageRichParser";
 import {
   buildCloudTurnPayload,
+  encodeServerCompactionMessage,
   shouldIgnoreEdgeEventForRun,
 } from "./agentConvIsolation";
 import * as agentEdgeReducer from "./agentEdgeReducer";
@@ -314,6 +315,141 @@ describe("P0-3: Edit/Regenerate SSE, rollback on failure & message_started UUID 
       store.dispose();
       apiClient.editMessageAndResend = origEdit;
       apiClient.regenerateMessage = origRegen;
+    }
+  });
+
+  test("rolls back edit/regenerate on HTTP 200 SSE error frame and settles bubble/tools cleanly on early EOF without terminal event", async () => {
+    const origEdit = apiClient.editMessageAndResend;
+    const origRegen = apiClient.regenerateMessage;
+    const origStreamChat = apiClient.streamChat;
+
+    apiClient.editMessageAndResend = async (_convId, _msgId, _body, onEvent) => {
+      onEvent?.({ type: "error", message: "provider rejected prompt", code: "BAD_REQUEST" });
+    };
+    apiClient.regenerateMessage = async (_convId, _msgId, _body, onEvent) => {
+      // Simulates early EOF without sending completed/cancelled/error
+      onEvent?.({ type: "message_started", message_id: "regen-eof-1" });
+    };
+    apiClient.streamChat = async (_convId, _payload, onEvent) => {
+      onEvent({ type: "message_started", user_message_id: "u-eof", message_id: "a-eof" });
+      onEvent({ type: "delta", text: "部分正文" });
+      onEvent({ type: "tool_started", call_id: "tc-eof", tool_name: "kb_search" });
+      // Stream drops cleanly at EOF without completed/error/cancelled
+    };
+
+    const store = createAgentWorkbenchStore();
+    try {
+      store.activeConversationId.set("conv-sse-edge");
+      store.selectedEngineId.set("space:default");
+      store.messages.set([
+        makeMessage({ id: "u-orig", conversation_id: "conv-sse-edge", role: "user", content: "原问题" }),
+        makeMessage({ id: "a-orig", conversation_id: "conv-sse-edge", role: "assistant", content: "原回答" }),
+      ]);
+
+      // 1. SSE error frame before any output rolls back truncated history
+      await store.editMessageAndResend("u-orig", "改写问题");
+      expect(store.messages().map((m) => `${m.id}:${m.content}`)).toEqual([
+        "u-orig:原问题",
+        "a-orig:原回答",
+      ]);
+      expect(store.streaming()).toBe(false);
+
+      // 2. Early EOF without output on regenerate also rolls back instead of leaving empty bubble
+      await store.regenerateLastReply("a-orig");
+      expect(store.messages().map((m) => `${m.id}:${m.content}`)).toEqual([
+        "u-orig:原问题",
+        "a-orig:原回答",
+      ]);
+      expect(store.streaming()).toBe(false);
+
+      // 3. Early EOF after partial output settles assistant streaming=false and running tools=failed
+      await store.sendPrompt("触发早断流");
+      const tail = store.messages().find((m) => m.id === "a-eof");
+      expect(tail?.content).toBe("部分正文");
+      expect(tail?.streaming).toBe(false);
+      expect(tail?.tool_calls?.[0].status).toBe("failed");
+      expect(store.streaming()).toBe(false);
+    } finally {
+      store.dispose();
+      apiClient.editMessageAndResend = origEdit;
+      apiClient.regenerateMessage = origRegen;
+      apiClient.streamChat = origStreamChat;
+    }
+  });
+
+  test("generates deterministic compaction IDs from anchor_message_id so live SSE + listCompactions reload never duplicate dividers", async () => {
+    const m1 = encodeServerCompactionMessage("conv-cmp", {
+      anchor_message_id: "msg-anchor-42",
+      summary: "压缩前 12 条消息",
+      compacted_count: 12,
+      created_at: "2026-04-12T10:05:00Z",
+    });
+    const m2 = encodeServerCompactionMessage("conv-cmp", {
+      anchor_message_id: "msg-anchor-42",
+      summary: "压缩前 12 条消息",
+      compacted_count: 12,
+      created_at: "2026-04-12T10:05:00Z",
+    });
+    expect(m1.id).toBe("compaction-anchor-msg-anchor-42");
+    expect(m2.id).toBe(m1.id);
+    expect(m1.content).toContain('"afterMessageId":"msg-anchor-42"');
+
+    // Without id or anchor_message_id, fallback ID is still deterministic (no Date.now() drift)
+    const f1 = encodeServerCompactionMessage("conv-cmp", {
+      summary: "无锚点摘要",
+      compacted_count: 4,
+      created_at: "2026-04-12T10:06:00Z",
+    });
+    const f2 = encodeServerCompactionMessage("conv-cmp", {
+      summary: "无锚点摘要",
+      compacted_count: 4,
+      created_at: "2026-04-12T10:06:00Z",
+    });
+    expect(f1.id).toBe(f2.id);
+
+    // Live SSE event: compaction followed by selectConversation + listCompactions keeps exactly 1 divider
+    const origStreamChat = apiClient.streamChat;
+    const origListMessages = apiClient.listMessages;
+    const origListCompactions = apiClient.listCompactions;
+    const compactionRecord = {
+      anchor_message_id: "msg-anchor-99",
+      summary: "实时上下文压缩摘要",
+      compacted_count: 8,
+      created_at: "2026-04-12T10:10:00Z",
+    };
+    apiClient.streamChat = async (_convId, _payload, onEvent) => {
+      onEvent({ type: "message_started", user_message_id: "u-99", message_id: "msg-anchor-99" });
+      onEvent({ type: "compaction", ...compactionRecord });
+      onEvent({ type: "delta", text: "压缩后的回答" });
+      onEvent({
+        type: "completed",
+        message: makeMessage({ id: "msg-anchor-99", conversation_id: "conv-cmp", role: "assistant", content: "压缩后的回答" }),
+      });
+    };
+    apiClient.listMessages = async () => ({
+      messages: [
+        makeMessage({ id: "u-99", conversation_id: "conv-cmp", role: "user", content: "问题" }),
+        makeMessage({ id: "msg-anchor-99", conversation_id: "conv-cmp", role: "assistant", content: "压缩后的回答" }),
+      ],
+    });
+    apiClient.listCompactions = async () => ({ compactions: [compactionRecord] });
+
+    const store = createAgentWorkbenchStore();
+    try {
+      store.activeConversationId.set("conv-cmp");
+      store.selectedEngineId.set("space:default");
+      await store.sendPrompt("问题");
+      expect(store.compactions().length).toBe(1);
+
+      await store.selectConversation("conv-cmp");
+      await store.selectConversation("conv-cmp");
+      expect(store.compactions().length).toBe(1);
+      expect(store.compactions()[0].afterMessageId).toBe("msg-anchor-99");
+    } finally {
+      store.dispose();
+      apiClient.streamChat = origStreamChat;
+      apiClient.listMessages = origListMessages;
+      apiClient.listCompactions = origListCompactions;
     }
   });
 });

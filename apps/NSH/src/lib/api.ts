@@ -1872,6 +1872,7 @@ export const apiClient = {
   ): Promise<{
     compactions: {
       id?: string;
+      anchor_message_id?: string | null;
       summary: string;
       compacted_count: number;
       created_at: string;
@@ -1883,6 +1884,7 @@ export const apiClient = {
       |
         {
           id?: string;
+          anchor_message_id?: string | null;
           summary: string;
           compacted_count: number;
           created_at: string;
@@ -1892,6 +1894,7 @@ export const apiClient = {
       | {
           compactions?: {
             id?: string;
+            anchor_message_id?: string | null;
             summary: string;
             compacted_count: number;
             created_at: string;

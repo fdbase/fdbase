@@ -1042,7 +1042,7 @@ export type ChatStreamEvent =
   | { type: "tool_started"; tool?: ChatToolCall; tool_name?: string; arguments?: unknown; call_id?: string }
   | { type: "tool_completed"; tool?: ChatToolCall; output?: ChatToolExecutionOutputWire; call_id?: string }
   | { type: "approval_required"; approval: ApprovalItem | Record<string, unknown> }
-  | { type: "compaction"; id?: string; summary?: string; compacted_count: number; created_at?: string; tokens_before?: number | null; tokens_after?: number | null }
+  | { type: "compaction"; id?: string; anchor_message_id?: string | null; summary?: string; compacted_count: number; created_at?: string; tokens_before?: number | null; tokens_after?: number | null }
   | { type: "completed"; message?: ChatMessage & { metadata_json?: Record<string, unknown> }; usage?: ChatTokenUsage }
   | { type: "cancelled"; message_id?: string; partial_content?: string }
   | { type: "error"; message: string; code?: string; retry_after_secs?: number };
