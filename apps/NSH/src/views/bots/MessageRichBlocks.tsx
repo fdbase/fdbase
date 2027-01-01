@@ -1191,21 +1191,22 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
   const userHasMarkdown = () => Boolean(props.isUser && /```/.test(props.content));
 
   const handleLinkPress = (ev: { url: string }) => {
-    if (props.onLinkPress) {
-      props.onLinkPress(ev.url);
-    }
+    props.onLinkPress?.(ev.url);
     const fdb = parseFdbUri(ev.url);
-    if (fdb) {
-      props.onOpenFdbUri?.(fdb);
-      return;
-    }
+    if (fdb) { props.onOpenFdbUri?.(fdb); return; }
     const parsed = parseFileLineLink(ev.url);
-    if (parsed) {
-      props.onOpenFileLink?.(parsed);
-    }
+    if (parsed) props.onOpenFileLink?.(parsed);
   };
 
   let customBlockIdx = props.content.trimStart().startsWith("```") ? 0 : 1;
+  let settledCodeIdx = 0;
+  const renderedMarkdown = () => {
+    customBlockIdx = props.content.trimStart().startsWith("```") ? 0 : 1;
+    settledCodeIdx = 0;
+    return props.isUser
+      ? props.content
+      : linkifyFileLineRefs(dedupeEchoedHarnessStatusMarkdown(props.content));
+  };
 
   const renderCustomNode = (node: TextViewCustomNode): JSX.Element => {
     const body = node.text ?? "";
@@ -1264,6 +1265,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
             nodeSlug={parsed.nodeSlug}
             harness={parsed.harness}
             summary={parsed.summary}
+            defaultExpanded={Boolean(props.streaming)}
             testID={props.testIDPrefix ? `${props.testIDPrefix}-diff-${currentIdx}` : undefined}
           />
         );
@@ -1314,8 +1316,6 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
     );
   };
 
-  let settledCodeIdx = 0;
-
   return (
     <View class="gap-2 w-full">
       <If when={Boolean(props.liveToolSteps && props.liveToolSteps.length > 0)}>
@@ -1348,11 +1348,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
             }
           >
             <TextView
-              markdown={
-                props.isUser
-                  ? props.content
-                  : linkifyFileLineRefs(dedupeEchoedHarnessStatusMarkdown(props.content))
-              }
+              markdown={renderedMarkdown()}
               options={getToneMarkdownOptions(Boolean(props.streaming && !props.isUser))}
               extensions={props.isUser ? undefined : CHAT_TEXT_VIEW_EXTENSIONS}
               renderCustom={props.isUser ? undefined : renderCustomNode}

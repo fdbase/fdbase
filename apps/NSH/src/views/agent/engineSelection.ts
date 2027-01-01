@@ -70,6 +70,10 @@ export function resolveAgentEngineIconId(engineId: string | null | undefined): s
   return trimmed;
 }
 
+/**
+ * ZC-11: Always pins built-in `zeroclaw` at the top of L1 local engines unless the user
+ * explicitly chose a preferred external CLI engine (which then surfaces first for quick switching).
+ */
 export function sortAvailableHarnesses(
   list: HarnessAgentInfo[],
   preferredEngineId?: string | null,
@@ -84,7 +88,6 @@ export function sortAvailableHarnesses(
       ...h,
       name: formatHarnessAgentName(h),
     }));
-  const hasExternal = ready.some((h) => !isBuiltinZeroClawHarness(h));
 
   return [...ready].sort((a, b) => {
     const aId = a.id.toLowerCase();
@@ -93,11 +96,10 @@ export function sortAvailableHarnesses(
     const bPref = preferredAgentId !== null && bId === preferredAgentId;
     if (aPref !== bPref) return aPref ? -1 : 1;
 
-    if (!hasExternal) {
-      const aBuiltin = isBuiltinZeroClawHarness(a);
-      const bBuiltin = isBuiltinZeroClawHarness(b);
-      if (aBuiltin !== bBuiltin) return aBuiltin ? -1 : 1;
-    }
+    // Built-in ZeroClaw always pinned at top of default local engine ordering (ZC-11)
+    const aBuiltin = isBuiltinZeroClawHarness(a);
+    const bBuiltin = isBuiltinZeroClawHarness(b);
+    if (aBuiltin !== bBuiltin) return aBuiltin ? -1 : 1;
 
     const aFlagship = FLAGSHIP_HARNESS_IDS.has(aId) || a.tier === "L1";
     const bFlagship = FLAGSHIP_HARNESS_IDS.has(bId) || b.tier === "L1";
@@ -116,7 +118,6 @@ export function resolveDefaultEngineSelection(params: {
 }): string {
   const available = params.harnesses.filter((h) => h.available);
   const hasBuiltin = available.some((h) => isBuiltinZeroClawHarness(h));
-  const hasExternal = available.some((h) => !isBuiltinZeroClawHarness(h));
   const isSelectable = (engineId: string): boolean => {
     if (!engineId || engineId === "space:default") return true;
     if (engineId.startsWith("harness:")) {
@@ -132,11 +133,12 @@ export function resolveDefaultEngineSelection(params: {
   if (params.preferredEngineId && isSelectable(params.preferredEngineId)) {
     return params.preferredEngineId;
   }
-  if (params.hasLocalWorkspace && !hasExternal && hasBuiltin) {
+  // ZC-11: Pin built-in ZeroClaw as default local engine whenever a local workspace & ZeroClaw are available
+  if (params.hasLocalWorkspace && hasBuiltin) {
     return BUILTIN_ZEROCLAW_ENGINE_ID;
   }
   if (params.currentEngineId.startsWith("harness:") && !isSelectable(params.currentEngineId)) {
-    return params.hasLocalWorkspace && !hasExternal && hasBuiltin
+    return params.hasLocalWorkspace && hasBuiltin
       ? BUILTIN_ZEROCLAW_ENGINE_ID
       : "space:default";
   }

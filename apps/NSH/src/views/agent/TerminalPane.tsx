@@ -81,6 +81,8 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   let termRef: TerminalRef | null = null;
   let lastSpawnedCwd = "";
   let lastInsertedSeq = 0;
+  let disposed = false;
+  let spawnSeq = 0;
 
   const stopOutputSub = subscribeEdgeEvent("pty.output", (ev) => {
     const sid = String(ev.payload.sessionId ?? ev.payload.session_id ?? "");
@@ -99,15 +101,19 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   });
 
   const spawnSession = async (explicitCwd?: string) => {
+    if (disposed) return;
+    const seq = ++spawnSeq;
     const prev = sessionId();
     if (prev) {
       await nativeBridge.ptyClose(prev).catch(() => undefined);
       sessionId.set(null);
     }
+    if (disposed || seq !== spawnSeq) return;
 
     let cwd = (explicitCwd ?? props.store.terminalCwd() ?? props.store.repoRoot()).trim();
     if (!cwd || cwd === ".") {
       const trusted = await nativeBridge.trustList().catch(() => []);
+      if (disposed || seq !== spawnSeq) return;
       if (trusted.length > 0) {
         cwd = trusted[0].path;
         props.store.repoRoot.set(cwd);
@@ -125,6 +131,10 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
         cols: cols(),
         rows: rows(),
       });
+      if (disposed || seq !== spawnSeq) {
+        void nativeBridge.ptyClose(res.sessionId).catch(() => undefined);
+        return;
+      }
       lastSpawnedCwd = cwd;
       activeCwd.set(cwd);
       needsTrustFolder.set(false);
@@ -194,6 +204,8 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
     }
   });
   cleanup(() => {
+    disposed = true;
+    spawnSeq += 1;
     stopOutputSub();
     stopExitSub();
     const sid = sessionId();

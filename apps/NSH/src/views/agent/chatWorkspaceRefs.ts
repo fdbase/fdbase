@@ -512,7 +512,7 @@ export function applyWorkspaceRefSelection(params: {
 /* ── 4. `fdb://` Resource Refs, Mention Candidates, Chat Slash, Titles, Time & Markdown ── */
 
 export type FdbResourceKind = "page" | "table" | "file";
-export interface FdbResourceRef { uri: string; kind: FdbResourceKind; id: string; }
+export interface FdbResourceRef { uri: string; kind: FdbResourceKind; id: string; spaceId?: string; }
 
 export type MentionCandidateGroup = "bot" | "workspace";
 export interface MentionCandidate {
@@ -550,26 +550,22 @@ export interface ConversationTimeGroup {
   conversations: ConversationItem[];
 }
 
-const FDB_RESOURCE_URI_RE = /(^|[^A-Za-z0-9_-])fdb:\/\/(page|table|file)\/([A-Za-z0-9._~/%-]+)/gi;
+const FDB_RESOURCE_URI_RE = /(^|[^A-Za-z0-9_-])fdb:\/\/(?:([A-Za-z0-9._-]+)\/)?(page|pages|table|tables|file|files)\/([A-Za-z0-9._~/%-]+)/gi;
 
-/** Extracts unique `fdb://page|table|file/<id>` references without swallowing trailing punctuation. */
+/** Extracts unique 3-segment `fdb://<space>/(page|table|file)/<id>` or 2-segment `fdb://(page|table|file)/<id>` refs. */
 export function extractFdbResourceRefs(content: string): FdbResourceRef[] {
   if (!content) return [];
   const refs: FdbResourceRef[] = [];
   const seen = new Set<string>();
   FDB_RESOURCE_URI_RE.lastIndex = 0;
-  let match = FDB_RESOURCE_URI_RE.exec(content);
-  while (match !== null) {
-    const kind = match[2].toLowerCase() as FdbResourceKind;
-    const rawId = match[3].replace(/[.,;:!?/]+$/, "");
-    if (rawId) {
-      const uri = `fdb://${kind}/${rawId}`;
-      if (!seen.has(uri)) {
-        seen.add(uri);
-        refs.push({ uri, kind, id: rawId });
-      }
-    }
-    match = FDB_RESOURCE_URI_RE.exec(content);
+  for (let m = FDB_RESOURCE_URI_RE.exec(content); m !== null; m = FDB_RESOURCE_URI_RE.exec(content)) {
+    const spaceId = m[2]?.trim() || undefined;
+    const rawKind = m[3].toLowerCase();
+    const kind = (rawKind === "pages" ? "page" : rawKind === "tables" ? "table" : rawKind === "files" ? "file" : rawKind) as FdbResourceKind;
+    const rawId = m[4].replace(/[.,;:!?/]+$/, "");
+    if (!rawId) continue;
+    const uri = spaceId ? `fdb://${spaceId}/${kind}/${rawId}` : `fdb://${kind}/${rawId}`;
+    if (!seen.has(uri)) { seen.add(uri); refs.push(spaceId ? { uri, kind, id: rawId, spaceId } : { uri, kind, id: rawId }); }
   }
   return refs;
 }

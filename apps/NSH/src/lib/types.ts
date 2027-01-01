@@ -957,11 +957,24 @@ export interface ChatToolCall {
   started_at?: number;
 }
 
+export interface ChatAttachmentInput {
+  kind: "image" | "pdf" | "code" | "document";
+  name: string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  blob_key?: string | null;
+  extracted_text?: string | null;
+}
+
 export interface ChatMessageAttachment {
   id: string;
   name: string;
   size_bytes?: number;
   uri?: string;
+  kind?: "image" | "pdf" | "code" | "document" | "file";
+  mime_type?: string | null;
+  blob_key?: string | null;
+  extracted_text?: string | null;
 }
 
 export interface ChatMessage {
@@ -1023,30 +1036,15 @@ export interface ChatToolExecutionOutputWire {
 }
 
 export type ChatStreamEvent =
-  | { type: "message_started"; message_id: string; conversation_id?: string }
+  | { type: "message_started"; message_id: string; user_message_id?: string; conversation_id?: string }
   | { type: "delta"; text: string; thinking?: string }
   | { type: "thinking_delta"; delta?: string; text?: string; elapsed_ms?: number }
-  | {
-      type: "tool_started";
-      tool?: ChatToolCall;
-      tool_name?: string;
-      arguments?: unknown;
-      call_id?: string;
-    }
-  | {
-      type: "tool_completed";
-      tool?: ChatToolCall;
-      output?: ChatToolExecutionOutputWire;
-      call_id?: string;
-    }
-  | { type: "approval_required"; approval: ApprovalItem }
-  | { type: "compaction"; summary?: string; compacted_count: number; created_at?: string }
-  | {
-      type: "completed";
-      message?: ChatMessage & { metadata_json?: Record<string, unknown> };
-      usage?: ChatTokenUsage;
-    }
-  | { type: "cancelled" }
+  | { type: "tool_started"; tool?: ChatToolCall; tool_name?: string; arguments?: unknown; call_id?: string }
+  | { type: "tool_completed"; tool?: ChatToolCall; output?: ChatToolExecutionOutputWire; call_id?: string }
+  | { type: "approval_required"; approval: ApprovalItem | Record<string, unknown> }
+  | { type: "compaction"; id?: string; summary?: string; compacted_count: number; created_at?: string; tokens_before?: number | null; tokens_after?: number | null }
+  | { type: "completed"; message?: ChatMessage & { metadata_json?: Record<string, unknown> }; usage?: ChatTokenUsage }
+  | { type: "cancelled"; message_id?: string; partial_content?: string }
   | { type: "error"; message: string; code?: string; retry_after_secs?: number };
 
 export type BotAttentionDot = "none" | "unread" | "pending_approval" | "failed";

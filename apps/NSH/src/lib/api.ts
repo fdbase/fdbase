@@ -8,6 +8,14 @@ import {
   normalizeServerResolvedWidget,
   toServerCanvasLayout,
 } from "./canvasWireAdapter";
+import {
+  consumeSseStream,
+  executeChatSsePost,
+  type InputApprovalDecision,
+  normalizeApprovalDecisionWire,
+  normalizeServerApproval,
+  normalizeServerChatMessage,
+} from "./chatApiHelpers";
 import { nativeBridge } from "./native";
 import { t } from "./i18n";
 import { bytesToBase64, createMeetingsApi } from "./meetingsApi";
@@ -28,6 +36,7 @@ import type {
   CanvasRecord,
   CanvasResolveResponse,
   CanvasSourcesResponse,
+  ChatAttachmentInput,
   ChatMessage,
   ChatMessageAttachment,
   ChatStreamEvent,
@@ -764,55 +773,7 @@ function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
 
 /* ── SSE Stream Parser ────────────────────────────────────────────────── */
 
-async function consumeSse(
-  response: Response,
-  onData: (eventType: string, data: string, id?: string) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let currentEvent = "message";
-  let currentId: string | undefined;
-  let dataLines: string[] = [];
-
-  const flush = () => {
-    if (dataLines.length > 0) {
-      onData(currentEvent, dataLines.join("\n"), currentId);
-      dataLines = [];
-      currentEvent = "message";
-    }
-  };
-
-  try {
-    while (!signal?.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line === "") {
-          flush();
-        } else if (line.startsWith("event:")) {
-          currentEvent = line.slice(6).trim();
-        } else if (line.startsWith("id:")) {
-          currentId = line.slice(3).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trimStart());
-        }
-      }
-    }
-    flush();
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // ignore
-    }
-  }
-}
+const consumeSse = consumeSseStream;
 
 export const apiClient = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>("GET", path, undefined, { signal }),
@@ -1753,21 +1714,51 @@ export const apiClient = {
       },
     ),
 
-  decideDreamBatchApproval: (
+  decideDreamBatchApproval: async (
     approvalId: string,
-    decision: "approved" | "rejected",
+    decision: InputApprovalDecision,
     selectedProposalIds: string[],
-    note?: string,
-  ): Promise<ApprovalItem> =>
-    request<ApprovalItem>(
+    opts?: string | { note?: string; spaceId?: string; runId?: string; totalProposalCount?: number },
+  ): Promise<ApprovalItem> => {
+    const wireDecision = normalizeApprovalDecisionWire(decision);
+    const parsed = typeof opts === "string" ? { note: opts } : (opts ?? {});
+    const { note, spaceId, runId, totalProposalCount } = parsed;
+    if (spaceId && runId) {
+      const selectAll =
+        wireDecision === "approve" &&
+        typeof totalProposalCount === "number" &&
+        totalProposalCount > 0 &&
+        selectedProposalIds.length >= totalProposalCount;
+      const res = await request<Record<string, unknown>>(
+        "POST",
+        `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/dream-runs/${encodeURIComponent(runId)}/proposals/decide`,
+        {
+          approved_proposal_ids: wireDecision === "approve" ? selectedProposalIds : [],
+          select_all: selectAll,
+          ...(note ? { decision_note: note } : {}),
+        },
+      );
+      return normalizeServerApproval({
+        ...res,
+        id: String(res.approval_id ?? approvalId),
+        run_id: String(res.run_id ?? runId),
+        status: wireDecision === "reject" ? "rejected" : "approved",
+      });
+    }
+    const raw = await request<Record<string, unknown>>(
       "POST",
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
       {
-        decision,
-        selected_proposal_ids: selectedProposalIds,
+        decision: wireDecision,
         ...(note ? { note } : {}),
       },
-    ),
+    );
+    return normalizeServerApproval({
+      ...raw,
+      id: String(raw.id ?? approvalId),
+      status: raw.status ?? (wireDecision === "reject" ? "rejected" : "approved"),
+    });
+  },
 
   /* ── Conversations, Bots, Approvals & Plugins ─────────────────────── */
   listConversations: async (spaceId: string): Promise<{ conversations: ConversationItem[] }> => {
@@ -1799,80 +1790,21 @@ export const apiClient = {
   deleteConversation: (conversationId: string) =>
     request<void>("DELETE", `/api/v1/conversations/${encodeURIComponent(conversationId)}`),
 
-  listMessages: async (conversationId: string): Promise<{ messages: ChatMessage[] }> => {
-    const raw = await request<Record<string, unknown>[] | { messages: ChatMessage[] }>(
+  listMessages: async (
+    conversationId: string,
+    opts?: { limit?: number; before?: string },
+  ): Promise<{ messages: ChatMessage[] }> => {
+    const qs = new URLSearchParams();
+    if (opts?.limit && Number.isFinite(opts.limit)) qs.set("limit", String(Math.max(1, Math.floor(opts.limit))));
+    if (opts?.before) qs.set("before", opts.before);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = await request<Record<string, unknown>[] | { messages: Record<string, unknown>[] }>(
       "GET",
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages${suffix}`,
     );
-    if (!Array.isArray(raw)) return { messages: raw.messages ?? [] };
+    const list = Array.isArray(raw) ? raw : (raw.messages ?? []);
     return {
-      messages: raw.map((m) => {
-        const meta =
-          m.metadata_json && typeof m.metadata_json === "object"
-            ? (m.metadata_json as Record<string, unknown>)
-            : m.metadata && typeof m.metadata === "object"
-              ? (m.metadata as Record<string, unknown>)
-              : undefined;
-        const thinkingText =
-          typeof meta?.thinking === "string" && meta.thinking.trim().length > 0
-            ? meta.thinking
-            : undefined;
-        const thinkingElapsed =
-          typeof meta?.thinking_elapsed_ms === "number" && Number.isFinite(meta.thinking_elapsed_ms)
-            ? meta.thinking_elapsed_ms
-            : undefined;
-        const rawTrace = Array.isArray(meta?.tool_trace) ? meta.tool_trace : [];
-        const toolCalls =
-          rawTrace.length > 0
-            ? rawTrace.map((entry, idx) => {
-                const rec = (entry && typeof entry === "object"
-                  ? entry
-                  : {}) as Record<string, unknown>;
-                const ok = typeof rec.ok === "boolean" ? rec.ok : rec.status !== "failed";
-                return {
-                  id: typeof rec.id === "string" && rec.id ? rec.id : `${String(m.id ?? "msg")}-tool-${idx}`,
-                  name: String(rec.tool_name ?? rec.name ?? "tool"),
-                  status: (ok ? "completed" : "failed") as "completed" | "failed",
-                  summary: typeof rec.summary === "string" ? rec.summary : undefined,
-                  args:
-                    typeof rec.arguments === "string" ||
-                    (rec.arguments !== null &&
-                      typeof rec.arguments === "object" &&
-                      !Array.isArray(rec.arguments))
-                      ? (rec.arguments as string | Record<string, unknown>)
-                      : undefined,
-                  output: typeof rec.summary === "string" ? rec.summary : undefined,
-                  duration_ms:
-                    typeof rec.duration_ms === "number" && Number.isFinite(rec.duration_ms)
-                      ? rec.duration_ms
-                      : undefined,
-                };
-              })
-            : undefined;
-        return {
-          id: String(m.id ?? ""),
-          conversation_id: String(m.conversation_id ?? conversationId),
-          role: (m.role as ChatMessage["role"]) ?? "assistant",
-          content: String(m.content ?? ""),
-          bot_name: m.author_name ? String(m.author_name) : undefined,
-          thinking: thinkingText,
-          thinking_elapsed_ms: thinkingElapsed,
-          thinking_done: thinkingText ? true : undefined,
-          tool_calls: toolCalls,
-          metadata: meta,
-          attachments: Array.isArray(m.attachments)
-            ? (m.attachments as ChatMessageAttachment[])
-            : Array.isArray(meta?.attachments)
-              ? (meta.attachments as ChatMessageAttachment[])
-              : undefined,
-          workspace_refs: Array.isArray(m.workspace_refs)
-            ? (m.workspace_refs as string[])
-            : Array.isArray(meta?.workspace_refs)
-              ? (meta.workspace_refs as string[])
-              : undefined,
-          created_at: String(m.created_at ?? ""),
-        };
-      }),
+      messages: list.map((m) => normalizeServerChatMessage(m, conversationId)),
     };
   },
 
@@ -1889,19 +1821,22 @@ export const apiClient = {
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
       referenced_doc_ids?: string[];
-      attachments?: unknown[];
+      attachments?: ChatAttachmentInput[];
+      workspace_refs?: string[];
     },
-  ) =>
-    request<{
-      conversation_id?: string;
-      user_message?: ChatMessage;
-      assistant_message?: ChatMessage;
-      truncated_count?: number;
-    }>(
-      "POST",
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/edit`,
+    onEvent?: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> =>
+    executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/edit`,
+      token: clientConfig.getToken(),
       body,
-    ),
+      onEvent,
+      signal,
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Edit and resend failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
+    }),
 
   regenerateMessage: (
     conversationId: string,
@@ -1911,15 +1846,19 @@ export const apiClient = {
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
     },
-  ) =>
-    request<{
-      conversation_id?: string;
-      assistant_message?: ChatMessage;
-    }>(
-      "POST",
-      `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
-      body ?? {},
-    ),
+    onEvent?: (ev: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> =>
+    executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+      token: clientConfig.getToken(),
+      body: body ?? {},
+      onEvent,
+      signal,
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Regenerate failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
+    }),
 
   autoTitleConversation: (conversationId: string, force = false) =>
     request<{ conversation_id?: string; title?: string; generated?: boolean }>(
@@ -2126,33 +2065,31 @@ export const apiClient = {
   },
 
   listApprovals: async (spaceId: string): Promise<{ approvals: ApprovalItem[] }> => {
-    const raw = await request<Record<string, unknown>[] | { approvals: ApprovalItem[] }>(
+    const raw = await request<Record<string, unknown>[] | { approvals: Record<string, unknown>[] }>(
       "GET",
       `/api/v1/approvals?space_id=${encodeURIComponent(spaceId)}`,
     );
-    if (!Array.isArray(raw)) return { approvals: raw.approvals ?? [] };
-    return {
-      approvals: raw.map((a) => ({
-        id: String(a.id ?? ""),
-        conversation_id: a.conversation_id ? String(a.conversation_id) : undefined,
-        title: String(a.title ?? a.action_kind ?? t("common.actionApproval")),
-        tool_name: String(a.action_kind ?? a.tool_name ?? ""),
-        payload_preview:
-          typeof a.summary === "string" && a.summary
-            ? a.summary
-            : JSON.stringify(a.payload_json ?? {}),
-        risk_level: (a.risk_level as ApprovalItem["risk_level"]) ?? "medium",
-        status: (a.status as ApprovalItem["status"]) ?? "pending",
-        created_at: String(a.created_at ?? ""),
-      })),
-    };
+    const list = Array.isArray(raw) ? raw : (raw.approvals ?? []);
+    return { approvals: list.map((a) => normalizeServerApproval(a)) };
   },
 
-  decideApproval: (approvalId: string, decision: "approved" | "rejected", note?: string) =>
-    request<ApprovalItem>("POST", `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
-      decision,
-      note,
-    }),
+  decideApproval: async (
+    approvalId: string,
+    decision: InputApprovalDecision,
+    note?: string,
+  ): Promise<ApprovalItem> => {
+    const wireDecision = normalizeApprovalDecisionWire(decision);
+    const raw = await request<Record<string, unknown>>(
+      "POST",
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
+      { decision: wireDecision, ...(note ? { note } : {}) },
+    );
+    return normalizeServerApproval({
+      ...raw,
+      id: String(raw?.id ?? approvalId),
+      status: raw?.status ?? (wireDecision === "reject" ? "rejected" : "approved"),
+    });
+  },
 
   listPlugins: async (spaceId?: string): Promise<{ plugins: PluginItem[] }> => {
     const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
@@ -2205,7 +2142,7 @@ export const apiClient = {
     request<FitoutInstallSummary>("POST", "/api/v1/fitout/import", payload),
 
   /* ── Streaming Chat Turn SSE ──────────────────────────────────────── */
-  async streamChat(
+  streamChat(
     conversationId: string,
     payload: {
       content: string;
@@ -2214,129 +2151,70 @@ export const apiClient = {
       provider_id?: string | null;
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
-      attachments?: ChatMessageAttachment[];
+      attachments?: (ChatAttachmentInput | ChatMessageAttachment)[];
       workspace_refs?: string[];
     },
     onEvent: (ev: ChatStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const origin = getApiOrigin();
-    const token = clientConfig.getToken();
-    const res = await fetch(`${origin}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`, {
-      method: "POST",
-      headers: {
-        Accept: "text/event-stream",
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(payload),
+    return executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`,
+      token: clientConfig.getToken(),
+      body: payload,
+      onEvent,
       signal,
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Stream failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
     });
-    if (res.status === 401) {
-      clientConfig.onUnauthorized?.();
-      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
-    }
-    if (!res.ok) {
-      let msg = `Stream failed (HTTP ${res.status})`;
-      let code: string | undefined;
-      let errData: Record<string, unknown> = {};
-      try {
-        const errJson = (await res.json()) as Record<string, unknown>;
-        errData = errJson;
-        if (typeof errJson.message === "string") msg = errJson.message;
-        else if (typeof errJson.error === "string") msg = errJson.error;
-        if (typeof errJson.code === "string") code = errJson.code;
-      } catch {
-        // keep status text
-      }
-      const retryAfterHeader = res.headers.get("retry-after");
-      if (retryAfterHeader) {
-        const parsedRetry = Number(retryAfterHeader);
-        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
-          errData = { ...errData, retry_after_secs: parsedRetry };
-        }
-      }
-      throw new ApiError(res.status, msg, code, errData);
-    }
-    await consumeSse(
-      res,
-      (eventType, data) => {
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(data) as Record<string, unknown>;
-        } catch {
-          // ignore malformed keepalive frame
-          return;
-        }
-        onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
-      },
-      signal,
-    );
   },
 
-  /** Regenerates the latest assistant reply or edits-and-resends a user prompt over SSE. */
-  async regenerateChatMessage(
+  /** Compatibility SSE helper delegating to `/messages/{id}/edit` or `/messages/{id}/regenerate`. */
+  regenerateChatMessage(
     conversationId: string,
     req: RegenerateMessageRequest = {},
     onEvent?: (ev: ChatStreamEvent) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const origin = getApiOrigin();
-    const token = clientConfig.getToken();
-    const res = await fetch(
-      `${origin}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/regenerate`,
-      {
-        method: "POST",
-        headers: {
-          Accept: "text/event-stream",
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    const messageId = req.message_id?.trim() ?? "";
+    const effort = (req.reasoning_effort ?? null) as ReasoningEffortLevel | null;
+    if (messageId && req.content && req.content.trim()) {
+      return apiClient.editMessageAndResend(
+        conversationId,
+        messageId,
+        {
+          content: req.content.trim(),
+          provider_id: req.provider_id ?? null,
+          model_override: req.model_override ?? null,
+          reasoning_effort: effort,
         },
-        body: JSON.stringify(req),
+        onEvent,
         signal,
-      },
-    );
-    if (res.status === 401) {
-      clientConfig.onUnauthorized?.();
-      throw new ApiError(401, t("common.sessionExpired"), "UNAUTHORIZED");
+      );
     }
-    if (!res.ok) {
-      let msg = `Regenerate failed (HTTP ${res.status})`;
-      let code: string | undefined;
-      let errData: Record<string, unknown> = {};
-      try {
-        const errJson = (await res.json()) as Record<string, unknown>;
-        errData = errJson;
-        if (typeof errJson.message === "string") msg = errJson.message;
-        else if (typeof errJson.error === "string") msg = errJson.error;
-        if (typeof errJson.code === "string") code = errJson.code;
-      } catch {
-        // keep status text
-      }
-      const retryAfterHeader = res.headers.get("retry-after");
-      if (retryAfterHeader) {
-        const parsedRetry = Number(retryAfterHeader);
-        if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
-          errData = { ...errData, retry_after_secs: parsedRetry };
-        }
-      }
-      throw new ApiError(res.status, msg, code, errData);
+    if (messageId) {
+      return apiClient.regenerateMessage(
+        conversationId,
+        messageId,
+        {
+          provider_id: req.provider_id ?? null,
+          model_override: req.model_override ?? null,
+          reasoning_effort: effort,
+        },
+        onEvent,
+        signal,
+      );
     }
-    await consumeSse(
-      res,
-      (eventType, data) => {
-        if (!onEvent) return;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(data) as Record<string, unknown>;
-        } catch {
-          // ignore malformed keepalive frame
-          return;
-        }
-        onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
-      },
+    return executeChatSsePost({
+      url: `${getApiOrigin()}/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/regenerate`,
+      token: clientConfig.getToken(),
+      body: req,
+      onEvent,
       signal,
-    );
+      onUnauthorized: clientConfig.onUnauthorized,
+      errorLabel: "Regenerate failed",
+      makeApiError: (status, msg, code, data) => new ApiError(status, msg, code, data),
+    });
   },
 
   /* ── System Event Stream SSE (backoff 1s→2s→5s→10s + dropGrace 5s) ── */

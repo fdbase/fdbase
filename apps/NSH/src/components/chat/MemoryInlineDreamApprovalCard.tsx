@@ -14,6 +14,8 @@ export interface MemoryInlineDreamApprovalCardProps {
     approvalId: string,
     decision: "approved" | "rejected",
     selectedProposalIds: string[],
+    runId?: string,
+    totalProposalCount?: number,
   ) => void | Promise<void>;
 }
 
@@ -60,7 +62,15 @@ export function MemoryInlineDreamApprovalCard(
     submitting.set(true);
     try {
       const ids = decision === "approved" ? Array.from(selectedIds()) : [];
-      await Promise.resolve(props.onDecide(props.batch.approval_id, decision, ids));
+      await Promise.resolve(
+        props.onDecide(
+          props.batch.approval_id,
+          decision,
+          ids,
+          props.batch.run_id,
+          props.batch.proposals.length,
+        ),
+      );
     } finally {
       submitting.set(false);
     }
@@ -116,12 +126,12 @@ export function MemoryInlineDreamApprovalCard(
               }`}
             >
               <If when={allSelected()}>
-                <Text class="text-[9px] font-bold text-primary-foreground">✓</Text>
+                <Text class="text-xs font-bold text-primary-foreground">✓</Text>
               </If>
             </View>
             <Text class="text-xs text-ink-secondary">{t("memory.inline.dreamSelectAll")}</Text>
           </Button>
-          <Text class="text-[11px] text-ink-tertiary tabular-nums">
+          <Text class="text-xs text-ink-tertiary tabular-nums">
             {`已选 ${selectedIds().size}/${props.batch.proposals.length}`}
           </Text>
         </View>
@@ -156,7 +166,7 @@ export function MemoryInlineDreamApprovalCard(
                         }`}
                       >
                         <If when={checked()}>
-                          <Text class="text-[9px] font-bold text-primary-foreground">✓</Text>
+                          <Text class="text-xs font-bold text-primary-foreground">✓</Text>
                         </If>
                       </View>
                     </If>
@@ -169,7 +179,7 @@ export function MemoryInlineDreamApprovalCard(
                       }
                       tone={prop().tier === "hot_index" ? "accent" : "neutral"}
                     />
-                    <Text class="text-[11px] font-mono text-ink-tertiary truncate">
+                    <Text class="text-xs font-mono text-ink-tertiary truncate">
                       {prop().topic_path}
                     </Text>
                   </Button>
@@ -178,7 +188,7 @@ export function MemoryInlineDreamApprovalCard(
                 <Text class="text-xs text-foreground leading-snug pl-5">{prop().content}</Text>
 
                 <If when={Boolean(prop().verbatim_quote)}>
-                  <Text class="text-[11px] text-ink-tertiary truncate pl-5">
+                  <Text class="text-xs text-ink-tertiary truncate pl-5">
                     {`${t("memory.inline.dreamQuoteLabel")}：「${prop().verbatim_quote}」`}
                   </Text>
                 </If>

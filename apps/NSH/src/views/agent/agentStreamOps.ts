@@ -1,7 +1,7 @@
 /**
- * Streaming SSE (`streamChat` / `regenerateChatMessage`), scroll-aware delta coalescing,
- * edit/resend, retry/continue, local harness `runStart`/`runSteer`/`runCancel`, and
- * HITL / AskUserQuestion response controller extracted from `agentState.ts`.
+ * Streaming SSE (`streamChat` / `editMessageAndResend` / `regenerateMessage`),
+ * per-conversation stream isolation, local harness `runStart`/`runSteer`/`runCancel`,
+ * and HITL / AskUserQuestion controller.
  */
 import { type Accessor, batch, type Signal } from "nsh";
 import { apiClient, ApiError } from "../../lib/api";
@@ -10,24 +10,25 @@ import { nativeBridge } from "../../lib/native";
 import {
   activeServerId,
   activeSpaceId,
-  pushNotification,
   pushToast,
-  recordConversationActivity,
   registerActiveLocalRun,
   unregisterActiveLocalRun,
 } from "../../lib/store";
 import type {
   ApprovalItem,
+  ChatAttachmentInput,
   ChatMessage,
+  ChatMessageAttachment,
   ChatStreamEvent,
-  ChatToolCall,
   ConversationItem,
   ExecutionPermissionMode,
   GatewayModelItem,
   MemoryHubMcpBridgeConfig,
   ReasoningEffortLevel,
 } from "../../lib/types";
+import type { ConvIsolationRegistry } from "./agentConvIsolation";
 import { extractMentions } from "./agentEdgeReducer";
+import { createServerSseHandler } from "./agentServerSse";
 import type {
   PendingPermissionRequest,
   PermissionDecision,
@@ -35,13 +36,19 @@ import type {
   TurnCheckpointEntry,
 } from "./agentTypes";
 import type { AskUserQuestionRequest } from "./AskUserQuestionCard";
+import { prepareMessagesForRegenerate, truncateMessagesForEdit } from "./edgeEventReducer";
 import type { TurnDiagnosticMetric } from "./SessionDiagnosticsPane";
 import {
   classifyStreamError,
-  createDeltaCoalescer,
   type DeltaCoalescer,
   type StreamRecoveryErrorInfo,
 } from "./zcodeChatModel";
+
+export interface SendPromptOptions {
+  attachments?: ChatAttachmentInput[];
+  workspaceRefs?: string[];
+  displayAttachments?: ChatMessageAttachment[];
+}
 
 export interface AgentStreamOpsContext {
   activeConversationId: Signal<string>;
@@ -71,10 +78,12 @@ export interface AgentStreamOpsContext {
   supportedEffortLevels: Accessor<ReasoningEffortLevel[]>;
   selectedEngineLabel: Accessor<string>;
   localTranscripts: Map<string, ChatMessage[]>;
+  convIsolation: ConvIsolationRegistry;
   createNewThread: (title?: string) => Promise<ConversationItem | null>;
   selectGatewayModel: (model: GatewayModelItem) => void;
   markConvRunning: (convId: string, running: boolean) => void;
   persistLocalMessages: (convId: string, list: ChatMessage[]) => void;
+  reloadConversationMessages: (convId: string) => Promise<void>;
   buildMemoryHubBridge: () => MemoryHubMcpBridgeConfig | null;
   drainNextQueuedMessage: () => void;
   consumePendingModelChangeLabel: () => string | null;
@@ -83,277 +92,171 @@ export interface AgentStreamOpsContext {
 }
 
 export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
-  let streamAbort: AbortController | null = null;
-  let activeDeltaCoalescer: DeltaCoalescer | null = null;
+  const streamAborts = new Map<string, AbortController>();
+  const deltaCoalescers = new Map<string, DeltaCoalescer>();
   let streamAwayFromBottom = false;
   let lastUserPrompt = "";
 
-  const flushAndDisposeCoalescer = () => {
-    if (activeDeltaCoalescer) {
-      activeDeltaCoalescer.flush();
-      activeDeltaCoalescer.dispose();
-      activeDeltaCoalescer = null;
+  const flushAndDisposeCoalescer = (convId?: string) => {
+    if (convId) {
+      const c = deltaCoalescers.get(convId);
+      if (c) {
+        c.flush();
+        c.dispose();
+        deltaCoalescers.delete(convId);
+      }
+      return;
     }
+    for (const c of deltaCoalescers.values()) {
+      c.flush();
+      c.dispose();
+    }
+    deltaCoalescers.clear();
   };
 
   const setStreamAwayFromBottom = (away: boolean) => {
     streamAwayFromBottom = Boolean(away);
-    activeDeltaCoalescer?.setAwayFromBottom(streamAwayFromBottom);
+    deltaCoalescers.get(ctx.activeConversationId())?.setAwayFromBottom(streamAwayFromBottom);
   };
 
-  const handleServerStreamEvents = (convId: string, assistantId: string, turnStartedAt: number) => {
-    let thinkingStartedAt: number | null = null;
-    flushAndDisposeCoalescer();
-    const coalescer = createDeltaCoalescer(
-      (chunk) => {
-        if (!chunk.text && !chunk.thinking) return;
-        const elapsedMs =
-          thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
-        ctx.messages.update((list) =>
-          list.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  content: chunk.text ? `${m.content}${chunk.text}` : m.content,
-                  thinking: chunk.thinking ? `${m.thinking ?? ""}${chunk.thinking}` : m.thinking,
-                  thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms,
-                  thinking_done:
-                    chunk.text && (m.thinking || chunk.thinking) ? true : m.thinking_done,
-                }
-              : m,
-          ),
-        );
-      },
-      { windowMs: 16, awayWindowMs: 80 },
-    );
-    coalescer.setAwayFromBottom(streamAwayFromBottom);
-    activeDeltaCoalescer = coalescer;
+  const isActiveConv = (convId: string) => ctx.activeConversationId() === convId;
+  const readConvMessages = (convId: string): ChatMessage[] =>
+    isActiveConv(convId) ? ctx.messages() : (ctx.localTranscripts.get(convId) ?? []);
+  const updateConvMessages = (
+    convId: string,
+    updater: (list: ChatMessage[]) => ChatMessage[],
+  ): ChatMessage[] => {
+    const next = updater(readConvMessages(convId));
+    ctx.localTranscripts.set(convId, next);
+    if (isActiveConv(convId)) ctx.messages.set(next);
+    return next;
+  };
+  const setConvStreamError = (
+    convId: string,
+    errInfo: StreamRecoveryErrorInfo | null,
+    pauseQueue = false,
+  ) => {
+    if (isActiveConv(convId)) {
+      ctx.streamError.set(errInfo);
+      if (pauseQueue) ctx.queuePaused.set(true);
+    } else {
+      ctx.convIsolation.update(convId, (prev) => ({
+        ...prev,
+        streamError: errInfo,
+        queuePaused: pauseQueue ? true : prev.queuePaused,
+      }));
+    }
+  };
 
-    return (ev: ChatStreamEvent) => {
-      if (ev.type === "thinking_delta") {
-        const chunk = ev.delta ?? ev.text ?? "";
-        if (thinkingStartedAt === null) thinkingStartedAt = Date.now() - (ev.elapsed_ms ?? 0);
-        coalescer.pushThinking(chunk);
-        if (typeof ev.elapsed_ms === "number" && ev.elapsed_ms > 0) {
-          coalescer.flush();
-          ctx.messages.update((list) =>
-            list.map((m) =>
-              m.id === assistantId
-                ? { ...m, thinking_elapsed_ms: ev.elapsed_ms, thinking_done: false }
-                : m,
-            ),
-          );
-        }
-      } else if (ev.type === "delta") {
-        if (ev.thinking && thinkingStartedAt === null) thinkingStartedAt = Date.now();
-        if (ev.thinking) coalescer.pushThinking(ev.thinking);
-        if (ev.text) coalescer.pushText(ev.text);
-      } else if (ev.type === "tool_started") {
-        coalescer.flush();
-        const startedTool: ChatToolCall = ev.tool
-          ? {
-              ...ev.tool,
-              started_at: ev.tool.started_at ?? Date.now(),
-            }
-          : {
-              id: ev.call_id ?? `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              name: ev.tool_name || "tool",
-              status: "running",
-              args:
-                typeof ev.arguments === "string" ||
-                (ev.arguments !== null && typeof ev.arguments === "object" && !Array.isArray(ev.arguments))
-                  ? (ev.arguments as string | Record<string, unknown>)
-                  : ev.arguments !== undefined
-                    ? JSON.stringify(ev.arguments)
-                    : undefined,
-              started_at: Date.now(),
-            };
-        ctx.messages.update((list) =>
-          list.map((m) =>
-            m.id === assistantId ? { ...m, tool_calls: [...(m.tool_calls ?? []), startedTool] } : m,
-          ),
-        );
-      } else if (ev.type === "tool_completed") {
-        coalescer.flush();
-        ctx.messages.update((list) =>
-          list.map((m) => {
-            if (m.id !== assistantId) return m;
-            const prevCalls = m.tool_calls ?? [];
-            if (ev.tool) {
-              const found = prevCalls.some((tc) => tc.id === ev.tool?.id);
-              const nextCalls = found
-                ? prevCalls.map((tc) => {
-                    if (tc.id !== ev.tool?.id) return tc;
-                    const durationMs =
-                      ev.tool.duration_ms ??
-                      (tc.started_at ? Math.max(1, Date.now() - tc.started_at) : tc.duration_ms);
-                    return { ...tc, ...ev.tool, duration_ms: durationMs };
-                  })
-                : [...prevCalls, ev.tool];
-              return { ...m, tool_calls: nextCalls };
-            }
-            const out = ev.output;
-            if (!out) return m;
-            const targetName = out.tool_name || "tool";
-            const matchIdx = (() => {
-              for (let i = prevCalls.length - 1; i >= 0; i -= 1) {
-                const candidate = prevCalls[i];
-                if (
-                  candidate.status === "running" &&
-                  (candidate.name === targetName || (ev.call_id && candidate.id === ev.call_id))
-                ) {
-                  return i;
-                }
-              }
-              return -1;
-            })();
-            const resolvedStatus: ChatToolCall["status"] = out.ok ? "completed" : "failed";
-            const payloadMeta = out.result_json ?? out.data;
-            const dataDuration =
-              payloadMeta &&
-              typeof payloadMeta === "object" &&
-              typeof (payloadMeta as Record<string, unknown>).duration_ms === "number"
-                ? ((payloadMeta as Record<string, unknown>).duration_ms as number)
-                : undefined;
-            if (matchIdx >= 0) {
-              const nextCalls = prevCalls.map((tc, idx) => {
-                if (idx !== matchIdx) return tc;
-                const durationMs =
-                  dataDuration ??
-                  (tc.started_at ? Math.max(1, Date.now() - tc.started_at) : tc.duration_ms);
-                return {
-                  ...tc,
-                  status: resolvedStatus,
-                  summary: out.summary || tc.summary,
-                  output: out.summary || tc.output,
-                  duration_ms: durationMs,
-                };
-              });
-              return { ...m, tool_calls: nextCalls };
-            }
-            return {
-              ...m,
-              tool_calls: [
-                ...prevCalls,
-                {
-                  id: ev.call_id ?? `tool-${Date.now()}-${prevCalls.length}`,
-                  name: targetName,
-                  status: resolvedStatus,
-                  summary: out.summary,
-                  output: out.summary,
-                  duration_ms: dataDuration,
-                },
-              ],
-            };
-          }),
-        );
-      } else if (ev.type === "approval_required") {
-        coalescer.flush();
-        ctx.messages.update((list) =>
-          list.map((m) => (m.id === assistantId ? { ...m, approval: ev.approval } : m)),
-        );
-        pushNotification({
-          title: ev.approval.title,
-          body: ev.approval.tool_name,
-          severity: "needs-you",
-          category: "approvals",
-          route: "agent",
-          params: { conversationId: convId },
-        });
-      } else if (ev.type === "completed") {
-        flushAndDisposeCoalescer();
-        const elapsedMs =
-          thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
-        const metaJson =
-          ev.message?.metadata_json && typeof ev.message.metadata_json === "object"
-            ? ev.message.metadata_json
-            : undefined;
-        const persistedThinking =
-          typeof metaJson?.thinking === "string" && metaJson.thinking.trim().length > 0
-            ? metaJson.thinking
-            : undefined;
-        const persistedThinkingMs =
-          typeof metaJson?.thinking_elapsed_ms === "number" &&
-          Number.isFinite(metaJson.thinking_elapsed_ms)
-            ? metaJson.thinking_elapsed_ms
-            : undefined;
-        const promptTokens = ev.usage?.prompt_tokens ?? ev.usage?.input_tokens ?? 0;
-        const completionTokens = ev.usage?.completion_tokens ?? ev.usage?.output_tokens ?? 0;
-        const totalUsed = ev.usage?.total_tokens ?? (promptTokens + completionTokens || undefined);
-        const cachedTokens = typeof ev.usage?.cached_tokens === "number" ? ev.usage.cached_tokens : 0;
-        batch(() => {
-          ctx.messages.update((list) =>
-            list.map((m) =>
-              m.id === assistantId
-                ? {
-                    ...m,
-                    content: ev.message?.content ?? m.content,
-                    thinking: m.thinking || persistedThinking,
-                    thinking_elapsed_ms:
-                      persistedThinkingMs ?? elapsedMs ?? m.thinking_elapsed_ms,
-                    thinking_done:
-                      m.thinking || persistedThinking ? true : m.thinking_done,
-                    streaming: false,
-                  }
-                : m,
-            ),
-          );
-          if (typeof totalUsed === "number" && Number.isFinite(totalUsed) && totalUsed > 0) {
-            ctx.contextUsedTokens.set(totalUsed);
-          }
-          const completedMsg = ctx.messages().find((m) => m.id === assistantId);
-          ctx.turnMetrics.update((prev) => [
-            ...prev,
-            {
-              turnId: assistantId,
-              turnIndex: prev.length,
-              model: ctx.selectedEngineLabel(),
-              promptTokens,
-              completionTokens,
-              cachedTokens,
-              latencyMs: Math.max(1, Date.now() - turnStartedAt),
-              toolCallCount: completedMsg?.tool_calls?.length ?? 0,
-              createdAt: new Date().toISOString(),
-            },
-          ]);
-          ctx.streaming.set(false);
-        });
+  const buildModelParams = () => {
+    const supportedEfforts = ctx.supportedEffortLevels();
+    const activeModel = ctx.selectedModel();
+    return {
+      provider_id: activeModel?.provider_id ?? undefined,
+      model_override: activeModel?.id ?? ctx.selectedModelId() ?? undefined,
+      reasoning_effort: supportedEfforts.length > 0 ? ctx.reasoningEffort() : undefined,
+    };
+  };
+
+  const makePlaceholder = (id: string, convId: string, createdAt = new Date().toISOString()): ChatMessage => ({
+    id,
+    conversation_id: convId,
+    role: "assistant",
+    bot_name: ctx.selectedEngineLabel(),
+    content: "",
+    streaming: true,
+    tool_calls: [],
+    created_at: createdAt,
+  });
+
+  const runServerSseTurn = async (params: {
+    convId: string;
+    assistantId: string;
+    userId?: string;
+    turnStartedAt: number;
+    rollbackSnapshot?: ChatMessage[];
+    pauseQueueOnError?: boolean;
+    toastOnError?: boolean;
+    drainQueueOnFinish?: boolean;
+    execute: (onEvent: (ev: ChatStreamEvent) => void, signal: AbortSignal) => Promise<void>;
+  }) => {
+    const { convId } = params;
+    streamAborts.get(convId)?.abort();
+    const abort = new AbortController();
+    streamAborts.set(convId, abort);
+    const handler = createServerSseHandler({
+      convId,
+      initialAssistantId: params.assistantId,
+      initialUserId: params.userId,
+      turnStartedAt: params.turnStartedAt,
+      isActiveConv,
+      readConvMessages,
+      updateConvMessages,
+      setConvStreamError,
+      flushAndDisposeCoalescer,
+      deltaCoalescers,
+      getStreamAwayFromBottom: () => streamAwayFromBottom,
+      streaming: ctx.streaming,
+      contextUsedTokens: ctx.contextUsedTokens,
+      turnMetrics: ctx.turnMetrics,
+      activeConversation: ctx.activeConversation,
+      selectedModel: ctx.selectedModel,
+      selectedEngineLabel: ctx.selectedEngineLabel,
+      convIsolation: ctx.convIsolation,
+      markConvRunning: ctx.markConvRunning,
+    });
+    try {
+      await params.execute(handler.onEvent, abort.signal);
+      flushAndDisposeCoalescer(convId);
+      if (isActiveConv(convId)) ctx.streaming.set(false);
+      ctx.markConvRunning(convId, false);
+      if (params.drainQueueOnFinish && isActiveConv(convId)) ctx.drainNextQueuedMessage();
+    } catch (err) {
+      flushAndDisposeCoalescer(convId);
+      if (abort.signal.aborted) {
+        if (isActiveConv(convId)) ctx.streaming.set(false);
         ctx.markConvRunning(convId, false);
-        recordConversationActivity({
-          conversationId: convId,
-          title: ctx.activeConversation()?.title,
-          severity: "unread",
-        });
-      } else if (ev.type === "error") {
-        flushAndDisposeCoalescer();
-        const curMsg = ctx.messages().find((m) => m.id === assistantId);
-        const hasPartial = Boolean(curMsg?.content && curMsg.content.trim().length > 0);
-        const errInfo = classifyStreamError({
-          message: ev.message,
-          code: ev.code,
-          retryAfterSecs: ev.retry_after_secs,
-          providerId: ctx.selectedModel()?.provider_id,
-          partialPreserved: hasPartial,
-          messageId: assistantId,
-        });
-        batch(() => {
-          ctx.messages.update((list) =>
+        return;
+      }
+      const curId = handler.getCurrentAssistantId();
+      const curMsg = readConvMessages(convId).find((m) => m.id === curId);
+      const hasPartial = Boolean(curMsg?.content && curMsg.content.trim().length > 0) || handler.hasReceivedOutput();
+      const apiErr = err instanceof ApiError ? err : null;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const errInfo = classifyStreamError({
+        message: errMsg,
+        code: apiErr?.code,
+        status: apiErr?.status,
+        data: apiErr?.data,
+        providerId: ctx.selectedModel()?.provider_id,
+        partialPreserved: hasPartial,
+        messageId: curId,
+      });
+      batch(() => {
+        if (params.rollbackSnapshot && !hasPartial) {
+          updateConvMessages(convId, () => params.rollbackSnapshot!);
+        } else {
+          updateConvMessages(convId, (list) =>
             list.map((m) =>
-              m.id === assistantId
+              m.id === curId
                 ? { ...m, thinking_done: m.thinking ? true : m.thinking_done, streaming: false }
                 : m,
             ),
           );
-          ctx.streamError.set(errInfo);
-          ctx.streaming.set(false);
-          ctx.queuePaused.set(true);
-        });
-        ctx.markConvRunning(convId, false);
+        }
+        setConvStreamError(convId, errInfo, Boolean(params.pauseQueueOnError));
+        if (isActiveConv(convId)) ctx.streaming.set(false);
+      });
+      ctx.markConvRunning(convId, false);
+      if (params.toastOnError) {
+        pushToast({ title: t("agent.err.execFailed"), description: errMsg, severity: "danger" });
       }
-    };
+    } finally {
+      if (streamAborts.get(convId) === abort) streamAborts.delete(convId);
+    }
   };
 
-  const sendPrompt = async (promptText: string) => {
+  const sendPrompt = async (promptText: string, opts?: SendPromptOptions) => {
     const trimmed = promptText.trim();
     if (!trimmed) return;
     lastUserPrompt = trimmed;
@@ -389,44 +292,40 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
       conversation_id: convId,
       role: "user",
       content: trimmed,
+      attachments: opts?.displayAttachments?.length ? opts.displayAttachments : undefined,
+      workspace_refs: opts?.workspaceRefs?.length ? opts.workspaceRefs : undefined,
       created_at: nowIso,
     };
     const assistantId = `asst-${Date.now() + 1}`;
     const engine = ctx.selectedEngineId();
     const isLocalHarness = engine.startsWith("harness:");
     const agentId = isLocalHarness ? engine.slice("harness:".length) : engine;
-    const placeholderAssistant: ChatMessage = {
-      id: assistantId,
-      conversation_id: convId,
-      role: "assistant",
-      bot_name: ctx.selectedEngineLabel(),
-      content: "",
-      streaming: true,
-      tool_calls: [],
-      created_at: nowIso,
-    };
 
     batch(() => {
-      ctx.messages.update((list) => [...list, userMsg, placeholderAssistant]);
-      ctx.streaming.set(true);
+      updateConvMessages(convId, (list) => [...list, userMsg, makePlaceholder(assistantId, convId, nowIso)]);
+      if (isActiveConv(convId)) ctx.streaming.set(true);
     });
     ctx.markConvRunning(convId, true);
 
     if (isLocalHarness) {
       ctx.setActiveRunConversationId(convId);
-      ctx.persistLocalMessages(convId, ctx.messages());
+      ctx.persistLocalMessages(convId, readConvMessages(convId));
       const root = ctx.repoRoot().trim();
       if (root) {
         void nativeBridge
           .gitCheckpointCreate(root, { label: `turn-${assistantId}` })
           .then((ckpt) => {
-            if (ckpt?.checkpointId) {
-              ctx.turnCheckpoints.update((prev) => ({
+            if (!ckpt?.checkpointId) return;
+            const entry: TurnCheckpointEntry = {
+              checkpointId: ckpt.checkpointId,
+              files: (ckpt.files ?? []).map((f) => ({ path: f.path, added: 0, deleted: 0 })),
+            };
+            if (isActiveConv(convId)) {
+              ctx.turnCheckpoints.update((prev) => ({ ...prev, [assistantId]: entry }));
+            } else {
+              ctx.convIsolation.update(convId, (prev) => ({
                 ...prev,
-                [assistantId]: {
-                  checkpointId: ckpt.checkpointId,
-                  files: (ckpt.files ?? []).map((f) => ({ path: f.path, added: 0, deleted: 0 })),
-                },
+                turnCheckpoints: { ...prev.turnCheckpoints, [assistantId]: entry },
               }));
             }
           })
@@ -455,11 +354,12 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const errInfo = classifyStreamError({ message: msg, partialPreserved: false, messageId: assistantId });
-        const settled = ctx.messages().map((m) => (m.id === assistantId ? { ...m, streaming: false } : m));
+        const settled = updateConvMessages(convId, (list) =>
+          list.map((m) => (m.id === assistantId ? { ...m, streaming: false } : m)),
+        );
         batch(() => {
-          ctx.messages.set(settled);
-          ctx.streamError.set(errInfo);
-          ctx.streaming.set(false);
+          setConvStreamError(convId, errInfo, false);
+          if (isActiveConv(convId)) ctx.streaming.set(false);
           ctx.activeRunId.set(null);
         });
         ctx.markConvRunning(convId, false);
@@ -470,177 +370,148 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
       return;
     }
 
-    streamAbort?.abort();
-    streamAbort = new AbortController();
-    const onStreamEvent = handleServerStreamEvents(convId, assistantId, turnStartedAt);
-    try {
-      const supportedEfforts = ctx.supportedEffortLevels();
-      const activeModel = ctx.selectedModel();
-      await apiClient.streamChat(
-        convId,
-        {
-          content: trimmed,
-          bot_id: engine === "space:default" ? null : agentId,
-          mentions,
-          provider_id: activeModel?.provider_id ?? undefined,
-          model_override: activeModel?.id ?? ctx.selectedModelId() ?? undefined,
-          reasoning_effort: supportedEfforts.length > 0 ? ctx.reasoningEffort() : undefined,
-        },
-        onStreamEvent,
-        streamAbort.signal,
-      );
-      flushAndDisposeCoalescer();
-      ctx.streaming.set(false);
-      ctx.markConvRunning(convId, false);
-      ctx.drainNextQueuedMessage();
-    } catch (err) {
-      flushAndDisposeCoalescer();
-      if (streamAbort?.signal.aborted) {
-        ctx.streaming.set(false);
-        ctx.markConvRunning(convId, false);
-        return;
-      }
-      const curMsg = ctx.messages().find((m) => m.id === assistantId);
-      const hasPartial = Boolean(curMsg?.content && curMsg.content.trim().length > 0);
-      const apiErr = err instanceof ApiError ? err : null;
-      const errInfo = classifyStreamError({
-        message: err instanceof Error ? err.message : String(err),
-        code: apiErr?.code,
-        status: apiErr?.status,
-        data: apiErr?.data,
-        providerId: ctx.selectedModel()?.provider_id,
-        partialPreserved: hasPartial,
-        messageId: assistantId,
-      });
-      batch(() => {
-        ctx.messages.update((list) =>
-          list.map((m) =>
-            m.id === assistantId
-              ? { ...m, thinking_done: m.thinking ? true : m.thinking_done, streaming: false }
-              : m,
-          ),
-        );
-        ctx.streamError.set(errInfo);
-        ctx.streaming.set(false);
-        ctx.queuePaused.set(true);
-      });
-      ctx.markConvRunning(convId, false);
-    }
+    await runServerSseTurn({
+      convId,
+      assistantId,
+      userId: userMsg.id,
+      turnStartedAt,
+      pauseQueueOnError: true,
+      drainQueueOnFinish: true,
+      execute: (onEvent, signal) =>
+        apiClient.streamChat(
+          convId,
+          {
+            content: trimmed,
+            bot_id: engine === "space:default" ? null : agentId,
+            mentions,
+            ...buildModelParams(),
+            ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
+            ...(opts?.workspaceRefs?.length ? { workspace_refs: opts.workspaceRefs } : {}),
+          },
+          onEvent,
+          signal,
+        ),
+    });
   };
 
-  const cancelActiveRun = async () => {
+  const cancelActiveRun = async (targetConvId?: string) => {
+    const convId = targetConvId ?? ctx.activeConversationId();
     const runId = ctx.activeRunId();
-    flushAndDisposeCoalescer();
-    streamAbort?.abort();
-    streamAbort = null;
+    flushAndDisposeCoalescer(convId);
+    const abort = convId ? streamAborts.get(convId) : undefined;
+    if (abort) {
+      abort.abort();
+      streamAborts.delete(convId);
+    }
     try {
-      if (runId) {
+      if (runId && (!targetConvId || ctx.getActiveRunConversationId() === targetConvId)) {
         await nativeBridge.runCancel(runId, "user_cancelled");
-      } else if (ctx.activeConversationId()) {
-        await apiClient.stopConversation(ctx.activeConversationId()).catch(() => undefined);
+      } else if (convId) {
+        await apiClient.stopConversation(convId).catch(() => undefined);
       }
     } finally {
-      if (runId) unregisterActiveLocalRun(runId);
-      const finishedConv = ctx.getActiveRunConversationId() ?? ctx.activeConversationId();
-      ctx.setActiveRunConversationId(null);
-      const settled = ctx.messages().map((m) => (m.streaming ? { ...m, streaming: false } : m));
-      batch(() => {
-        ctx.streaming.set(false);
+      if (runId && (!targetConvId || ctx.getActiveRunConversationId() === targetConvId)) {
+        unregisterActiveLocalRun(runId);
         ctx.activeRunId.set(null);
-        ctx.messages.set(settled);
-      });
-      if (finishedConv) {
-        ctx.markConvRunning(finishedConv, false);
-        if (finishedConv === ctx.activeConversationId()) {
-          ctx.persistLocalMessages(finishedConv, settled);
-        }
+        ctx.setActiveRunConversationId(null);
+      }
+      const settled = convId
+        ? updateConvMessages(convId, (list) => list.map((m) => (m.streaming ? { ...m, streaming: false } : m)))
+        : ctx.messages().map((m) => (m.streaming ? { ...m, streaming: false } : m));
+      if (!convId || isActiveConv(convId)) ctx.streaming.set(false);
+      if (convId) {
+        ctx.markConvRunning(convId, false);
+        ctx.persistLocalMessages(convId, settled);
       }
     }
   };
 
-  const regenerateMessage = async (messageId?: string, editedContent?: string) => {
+  const editMessageAndResend = async (
+    messageId: string,
+    nextContent: string,
+    opts?: { attachments?: ChatAttachmentInput[]; workspaceRefs?: string[] },
+  ) => {
     const convId = ctx.activeConversationId();
     if (!convId) return;
-    if (ctx.streaming()) await cancelActiveRun();
+    const snapshot = [...ctx.messages()];
+    const res = truncateMessagesForEdit(snapshot, messageId, nextContent);
+    if (!res.found || !res.editedMessage) return;
+    if (ctx.streaming()) await cancelActiveRun(convId);
+    if (ctx.selectedEngineId().startsWith("harness:")) {
+      ctx.messages.set(res.prefixMessages);
+      ctx.persistLocalMessages(convId, res.prefixMessages);
+      await sendPrompt(res.editedMessage.content);
+      return;
+    }
     ctx.streamError.set(null);
-
-    const list = ctx.messages();
-    const targetIdx = messageId ? list.findIndex((m) => m.id === messageId) : list.length - 1;
-    const prefix = targetIdx >= 0 ? list.slice(0, targetIdx) : list;
-    const assistantId = `regen-${Date.now()}`;
-    const turnStartedAt = Date.now();
-    const placeholder: ChatMessage = {
-      id: assistantId,
-      conversation_id: convId,
-      role: "assistant",
-      bot_name: ctx.selectedEngineLabel(),
-      content: "",
-      streaming: true,
-      tool_calls: [],
-      created_at: new Date().toISOString(),
-    };
-    const nextPrefix = editedContent
-      ? [
-          ...prefix,
-          {
-            id: messageId ?? `user-${Date.now()}`,
-            conversation_id: convId,
-            role: "user" as const,
-            content: editedContent,
-            created_at: new Date().toISOString(),
-          },
-        ]
-      : prefix;
-
+    const assistantId = `edit-asst-${Date.now()}`;
     batch(() => {
-      ctx.messages.set([...nextPrefix, placeholder]);
+      updateConvMessages(convId, () => [...res.prefixMessages, res.editedMessage!, makePlaceholder(assistantId, convId)]);
       ctx.streaming.set(true);
       ctx.editingMessage.set(null);
     });
     ctx.markConvRunning(convId, true);
+    await runServerSseTurn({
+      convId,
+      assistantId,
+      userId: messageId,
+      turnStartedAt: Date.now(),
+      rollbackSnapshot: snapshot,
+      toastOnError: true,
+      execute: (onEvent, signal) =>
+        apiClient.editMessageAndResend(
+          convId,
+          messageId,
+          {
+            content: res.editedMessage!.content,
+            ...buildModelParams(),
+            ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
+            ...(opts?.workspaceRefs?.length ? { workspace_refs: opts.workspaceRefs } : {}),
+          },
+          onEvent,
+          signal,
+        ),
+    });
+  };
 
-    streamAbort?.abort();
-    streamAbort = new AbortController();
-    const onStreamEvent = handleServerStreamEvents(convId, assistantId, turnStartedAt);
-    try {
-      const supportedEfforts = ctx.supportedEffortLevels();
-      const activeModel = ctx.selectedModel();
-      await apiClient.regenerateChatMessage(
-        convId,
-        {
-          message_id: messageId ?? null,
-          content: editedContent ?? null,
-          provider_id: activeModel?.provider_id ?? null,
-          model_override: activeModel?.id ?? ctx.selectedModelId() ?? null,
-          reasoning_effort: supportedEfforts.length > 0 ? ctx.reasoningEffort() : null,
-        },
-        onStreamEvent,
-        streamAbort.signal,
-      );
-      flushAndDisposeCoalescer();
-      ctx.streaming.set(false);
-      ctx.markConvRunning(convId, false);
-    } catch (err) {
-      flushAndDisposeCoalescer();
-      const apiErr = err instanceof ApiError ? err : null;
-      batch(() => {
-        ctx.messages.update((items) =>
-          items.map((m) => (m.id === assistantId ? { ...m, streaming: false } : m)),
-        );
-        ctx.streamError.set(
-          classifyStreamError({
-            message: err instanceof Error ? err.message : String(err),
-            code: apiErr?.code,
-            status: apiErr?.status,
-            data: apiErr?.data,
-            providerId: ctx.selectedModel()?.provider_id,
-            partialPreserved: false,
-            messageId: assistantId,
-          }),
-        );
-        ctx.streaming.set(false);
-      });
-      ctx.markConvRunning(convId, false);
+  const regenerateLastReply = async (assistantMessageId?: string) => {
+    const convId = ctx.activeConversationId();
+    if (!convId) return;
+    const snapshot = [...ctx.messages()];
+    const res = prepareMessagesForRegenerate(snapshot, assistantMessageId);
+    if (!res.ok || !res.prompt || !res.targetAssistantMessage) return;
+    if (ctx.streaming()) await cancelActiveRun(convId);
+    if (ctx.selectedEngineId().startsWith("harness:")) {
+      ctx.messages.set(res.prefixMessages);
+      ctx.persistLocalMessages(convId, res.prefixMessages);
+      await sendPrompt(res.prompt);
+      return;
+    }
+    ctx.streamError.set(null);
+    const targetAssistantId = res.targetAssistantMessage.id;
+    const assistantId = `regen-${Date.now()}`;
+    batch(() => {
+      updateConvMessages(convId, () => [...res.messages, makePlaceholder(assistantId, convId)]);
+      ctx.streaming.set(true);
+      ctx.editingMessage.set(null);
+    });
+    ctx.markConvRunning(convId, true);
+    await runServerSseTurn({
+      convId,
+      assistantId,
+      turnStartedAt: Date.now(),
+      rollbackSnapshot: snapshot,
+      toastOnError: true,
+      execute: (onEvent, signal) =>
+        apiClient.regenerateMessage(convId, targetAssistantId, buildModelParams(), onEvent, signal),
+    });
+  };
+
+  const regenerateMessage = async (messageId?: string, editedContent?: string) => {
+    if (messageId && editedContent && editedContent.trim()) {
+      await editMessageAndResend(messageId, editedContent);
+    } else {
+      await regenerateLastReply(messageId);
     }
   };
 
@@ -650,18 +521,13 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
     const clean = newContent.trim();
     const target = ctx.editingMessage();
     if (!clean || !target) return;
-    if (ctx.selectedEngineId().startsWith("harness:")) {
-      ctx.editingMessage.set(null);
-      await sendPrompt(clean);
-      return;
-    }
-    await regenerateMessage(target.id, clean);
+    await editMessageAndResend(target.id, clean);
   };
 
   const retryLastTurn = async () => {
     const lastAssistant = [...ctx.messages()].reverse().find((m) => m.role === "assistant");
     if (lastAssistant && !ctx.selectedEngineId().startsWith("harness:")) {
-      await regenerateMessage(lastAssistant.id);
+      await regenerateLastReply(lastAssistant.id);
       return;
     }
     if (lastUserPrompt) await sendPrompt(lastUserPrompt);
@@ -694,13 +560,8 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
         content: trimmed,
         created_at: new Date().toISOString(),
       };
-      if (convId === ctx.activeConversationId()) {
-        const nextList = [...ctx.messages(), steerMsg];
-        ctx.messages.set(nextList);
-        ctx.persistLocalMessages(convId, nextList);
-      } else if (convId) {
-        ctx.persistLocalMessages(convId, [...(ctx.localTranscripts.get(convId) ?? []), steerMsg]);
-      }
+      const nextList = updateConvMessages(convId, (list) => [...list, steerMsg]);
+      if (convId) ctx.persistLocalMessages(convId, nextList);
     } catch (err) {
       pushToast({
         title: t("agent.err.steerFailed"),
@@ -739,15 +600,26 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
     }
   };
 
-  const decideServerApproval = async (approval: ApprovalItem, decision: "approved" | "rejected") => {
+  const decideServerApproval = async (
+    approval: ApprovalItem,
+    decision: "approve" | "reject" | "approved" | "rejected",
+  ) => {
+    const convId = approval.conversation_id || ctx.activeConversationId();
     try {
       const updated = await apiClient.decideApproval(approval.id, decision);
       batch(() => {
-        ctx.messages.update((list) =>
-          list.map((m) => (m.approval?.id === approval.id ? { ...m, approval: updated } : m)),
-        );
+        if (convId) {
+          updateConvMessages(convId, (list) =>
+            list.map((m) => (m.approval?.id === approval.id ? { ...m, approval: updated } : m)),
+          );
+        } else {
+          ctx.messages.update((list) =>
+            list.map((m) => (m.approval?.id === approval.id ? { ...m, approval: updated } : m)),
+          );
+        }
         ctx.serverApprovals.update((list) => list.filter((a) => a.id !== approval.id));
       });
+      if (convId) await ctx.reloadConversationMessages(convId);
     } catch (err) {
       pushToast({
         title: t("agent.err.approvalFailed"),
@@ -772,8 +644,8 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
 
   const dispose = () => {
     flushAndDisposeCoalescer();
-    streamAbort?.abort();
-    streamAbort = null;
+    for (const abort of streamAborts.values()) abort.abort();
+    streamAborts.clear();
   };
 
   return {
@@ -781,6 +653,8 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
     setStreamAwayFromBottom,
     sendPrompt,
     cancelActiveRun,
+    editMessageAndResend,
+    regenerateLastReply,
     regenerateMessage,
     startEditMessage,
     cancelEditMessage,

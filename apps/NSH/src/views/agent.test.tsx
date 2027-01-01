@@ -1648,6 +1648,19 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
           updated_at: nowIso,
         }),
         "POST */api/v1/conversations/*/messages/stream": streamHandler,
+        "POST */api/v1/conversations/*/messages/*/edit": streamHandler,
+        "POST */api/v1/conversations/*/messages/*/regenerate": () =>
+          sseResp([
+            { event: "message_started", data: { type: "message_started", message_id: "srv-regen-a2" } },
+            { event: "delta", data: { type: "delta", text: "第二版深度性能优化建议（已重新生成）。" } },
+            {
+              event: "completed",
+              data: {
+                type: "completed",
+                message: { id: "srv-regen-a2", content: "第二版深度性能优化建议（已重新生成）。" },
+              },
+            },
+          ]),
         "GET */api/v1/spaces/default/bots": jsonResp([]),
         "GET */api/v1/approvals*": jsonResp([]),
         "GET */api/v1/kb/folders*": jsonResp([]),

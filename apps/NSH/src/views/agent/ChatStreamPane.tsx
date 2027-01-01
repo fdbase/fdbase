@@ -62,6 +62,7 @@ import {
   MessageRichBody,
   SettledApprovalGroupRow,
 } from "../bots/MessageRichBlocks";
+import { formatChatMessageTime, parseDiffLineStatsByFile } from "./agentConvIsolation";
 import {
   type AgentWorkbenchStore,
   type CompactionRecord,
@@ -74,6 +75,7 @@ import {
   extractFdbResourceRefs,
   getChatSlashCommands,
 } from "./chatWorkspaceRefs";
+import { clearComposerDraft } from "./composerDraftStore";
 import { CompactionDivider } from "./CompactionDivider";
 import {
   createConversationFindIndex,
@@ -173,26 +175,13 @@ function StreamWaitingRow(): JSX.Element {
   );
 }
 
-function formatMessageTime(iso?: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(11, 16) || "";
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
-}
+const formatMessageTime = formatChatMessageTime;
 
 function resolveCompactionMetadata(
   msg: ChatMessage,
   record: CompactionRecord | undefined,
 ): { compactedCount: number; summary: string; createdAt: string } {
-  if (record) {
-    return {
-      compactedCount: record.compactedCount,
-      summary: record.summary,
-      createdAt: record.createdAt,
-    };
-  }
+  if (record) return { compactedCount: record.compactedCount, summary: record.summary, createdAt: record.createdAt };
   const meta = msg.metadata;
   const rawCount = Number(meta?.compactedCount ?? meta?.compacted_count ?? 0);
   const compactedCount = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0;
@@ -201,11 +190,7 @@ function resolveCompactionMetadata(
       ? meta.summary
       : msg.content.replace(/<!--\s*fdb:compaction[\s\S]*?-->/g, "").trim();
   const createdAt =
-    typeof meta?.createdAt === "string"
-      ? meta.createdAt
-      : typeof meta?.created_at === "string"
-        ? meta.created_at
-        : msg.created_at;
+    typeof meta?.createdAt === "string" ? meta.createdAt : typeof meta?.created_at === "string" ? meta.created_at : msg.created_at;
   return { compactedCount, summary, createdAt };
 }
 
@@ -236,6 +221,8 @@ function MessageRow(props: {
     approvalId: string,
     decision: "approved" | "rejected",
     selectedProposalIds: string[],
+    runId?: string,
+    totalProposalCount?: number,
   ) => void | Promise<void>;
   onOpenFile: (relPath: string, line?: number | null, endLine?: number | null) => void;
   onOpenBackgroundTask: (taskId: string) => void;
@@ -520,18 +507,15 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const findQuery = signal("");
   const findCursor = signal(-1);
   const activeTurnNavId = signal<string | null>(null);
+  const draftClearNonce = signal(0);
 
-  // Track user-typed drafts per conversation so external hydration/switches always re-sync composer
-  const localTypedDrafts = new Map<string, string>();
   const motionGate = createSeenMotionGate();
-  let lastConvId: string | null = null;
   let exitTimer: ReturnType<typeof setTimeout> | null = null;
   let listRef: ListRef | null = null;
   let findAnchor: { messageId: string; matchIdx: number } | null = null;
   let scrollMeasureTimer: ReturnType<typeof setTimeout> | null = null;
   let lastConvForScroll = "";
   const findIndex = createConversationFindIndex();
-  const seenMessageIds = new Set<string>();
   let lastSeenMessageCount = 0;
 
   // Bind ⌘F in-chat find cleanly (cleaned up on unmount)
@@ -553,29 +537,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     findIndex.clear();
   });
 
-  const diffLineStatsByFile = computed<Map<string, { added: number; deleted: number }>>(() => {
-    const patch = props.store.diffPatch();
-    const map = new Map<string, { added: number; deleted: number }>();
-    if (!patch) return map;
-    let currentFile: string | null = null;
-    for (const line of patch.split("\n")) {
-      if (line.startsWith("diff --git ")) {
-        const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-        currentFile = match ? match[2].trim() : null;
-        if (currentFile && !map.has(currentFile)) {
-          map.set(currentFile, { added: 0, deleted: 0 });
-        }
-        continue;
-      }
-      if (!currentFile) continue;
-      if (line.startsWith("+++") || line.startsWith("---")) continue;
-      const stats = map.get(currentFile);
-      if (!stats) continue;
-      if (line.startsWith("+")) stats.added += 1;
-      else if (line.startsWith("-")) stats.deleted += 1;
-    }
-    return map;
-  });
+  const diffLineStatsByFile = computed(() => parseDiffLineStatsByFile(props.store.diffPatch()));
 
   const resolveChangedFilesForMessage = (msgId: string) => {
     const ckpt = props.store.turnCheckpoints()[msgId];
@@ -589,18 +551,13 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     });
   };
 
-  // Track conversation switches: seed motion gate / seen IDs and restore scroll position
+  // Track conversation switches: seed motion gate and restore scroll position
   effect(() => {
     const convId = props.store.activeConversationId();
     if (convId === lastConvForScroll) return;
     lastConvForScroll = convId;
-    lastConvId = convId || null;
-    seenMessageIds.clear();
     motionGate.clear();
     const msgs = props.store.messages();
-    for (const m of msgs) {
-      seenMessageIds.add(m.id);
-    }
     motionGate.seed(msgs.map((m) => m.id));
     lastSeenMessageCount = msgs.length;
     props.store.setStreamAwayFromBottom(false);
@@ -707,6 +664,16 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     if (hit) scrollToMessageId(hit.messageId);
   };
 
+  effect(() => {
+    if (!findOpen() || !findQuery().trim()) return;
+    const matches = findSnapshot().matches;
+    const idx = effectiveFindCursor();
+    const hit = idx >= 0 ? matches[idx] : matches[0];
+    if (hit) {
+      queueMicrotask(() => scrollToMessageId(hit.messageId));
+    }
+  });
+
   const turnNavEntries = computed<TurnNavigatorEntry[]>(() => {
     const entries: TurnNavigatorEntry[] = [];
     for (const msg of props.store.messages()) {
@@ -796,27 +763,37 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     getChatSlashCommands(resolvedLocale()),
   );
 
-  const effectiveDraftValue = computed<string>(() => {
-    const storeDraft = props.store.activeDraft();
-    if (storeDraft) return storeDraft;
-    return props.store.messages().length === 0 ? (activeRouteParams().initialPrompt ?? "") : "";
-  });
-
   const composerDraftKey = computed<string>(() => {
     const convId = props.store.activeConversationId() || "new";
-    const draft = effectiveDraftValue();
-    const typed = localTypedDrafts.get(convId);
-    if (typed !== undefined && typed === draft) {
-      return `${convId}:local`;
-    }
-    return `${convId}:sync:${draft}`;
+    const nonce = draftClearNonce();
+    return nonce > 0 ? `${convId}:clr:${nonce}` : convId;
   });
 
+  const inlineApprovalIds = computed<Set<string>>(() => {
+    const ids = new Set<string>();
+    for (const m of props.store.messages()) {
+      if (m.approval?.id) ids.add(m.approval.id);
+      if (m.dream_batch_approval?.approval_id) ids.add(m.dream_batch_approval.approval_id);
+    }
+    return ids;
+  });
   const pendingPermissionsOnly = computed(() =>
     props.store.pendingPermissions().filter((p) => p.status === "pending" || p.status === "submitting"),
   );
-  const pendingServerApprovalsOnly = computed(() =>
-    props.store.serverApprovals().filter((a) => a.status === "pending"),
+  const pendingServerApprovalsOnly = computed(() => {
+    const activeConv = props.store.activeConversationId();
+    const inlineIds = inlineApprovalIds();
+    return props.store
+      .serverApprovals()
+      .filter(
+        (a) =>
+          a.status === "pending" &&
+          (!a.conversation_id || !activeConv || a.conversation_id === activeConv) &&
+          !inlineIds.has(a.id),
+      );
+  });
+  const pendingQuestionsOnly = computed(() =>
+    props.store.pendingQuestions().filter((q) => q.status === "pending"),
   );
   const totalPendingApprovals = computed(
     () => pendingPermissionsOnly().length + pendingServerApprovalsOnly().length,
@@ -940,9 +917,10 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       }
       case "clear": {
         const convId = props.store.activeConversationId() || "new";
-        localTypedDrafts.delete(convId);
+        void clearComposerDraft(convId);
         props.store.setActiveDraft("");
         props.store.clearAttachments();
+        draftClearNonce.update((n) => n + 1);
         return;
       }
       default:
@@ -954,12 +932,15 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     approvalId: string,
     decision: "approved" | "rejected",
     selectedProposalIds: string[],
+    runId?: string,
+    totalProposalCount?: number,
   ) => {
     try {
       const updated = await apiClient.decideDreamBatchApproval(
         approvalId,
         decision,
         selectedProposalIds,
+        { spaceId: activeSpaceId(), runId, totalProposalCount },
       );
       props.store.messages.update((list) =>
         list.map((m) => {
@@ -1110,6 +1091,8 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           onClose={() => {
             findOpen.set(false);
             findQuery.set("");
+            findCursor.set(-1);
+            findAnchor = null;
           }}
         />
       </View>
@@ -1131,6 +1114,26 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
             }
           >
             <View class="flex-1 min-h-0 w-full max-w-[780px] px-5">
+              <If when={Boolean(props.store.hasMoreMessages?.())}>
+                <View class="items-center pt-1 pb-0.5 shrink-0">
+                  <Button
+                    testID="agent-load-older-messages"
+                    disabled={Boolean(props.store.loadingOlderMessages?.())}
+                    onPress={() => void props.store.loadOlderMessages?.()}
+                    class="px-3 py-1 rounded-full bg-tint-field hover:bg-tint-strong"
+                  >
+                    <Text class="text-xs text-ink-secondary">
+                      {props.store.loadingOlderMessages?.()
+                        ? resolvedLocale() === "en"
+                          ? "Loading…"
+                          : "加载中…"
+                        : resolvedLocale() === "en"
+                          ? "Load earlier messages"
+                          : "加载更早消息"}
+                    </Text>
+                  </Button>
+                </View>
+              </If>
               <List
                 ref={(node) => {
                   listRef = node;
@@ -1172,12 +1175,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                 }}
               >
                 {(item) => {
-                  const isLive = () => {
-                    const id = item().id;
-                    const live = Boolean(item().streaming) && !seenMessageIds.has(id);
-                    seenMessageIds.add(id);
-                    return live;
-                  };
+                  const isLive = () => Boolean(item().streaming);
                   const msgMarkers = () =>
                     props.store.timelineMarkers().filter((mk) => mk.afterMessageId === item().id);
                   const ckpt = () => props.store.turnCheckpoints()[item().id];
@@ -1322,7 +1320,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
             </If>
             <Scroll
               class={
-                totalPendingApprovals() > 1 || props.store.pendingQuestions().length > 0
+                totalPendingApprovals() > 1 || pendingQuestionsOnly().length > 0
                   ? "max-h-[188px]"
                   : ""
               }
@@ -1336,7 +1334,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
               </Each>
 
               <Each of={pendingPermissionsOnly()} key={(p) => p.requestId}>
-                {(perm) => {
+                {(perm, idx) => {
                   const pres = () =>
                     formatApprovalPresentation({
                       title: perm().title,
@@ -1370,6 +1368,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                       submitting={perm().status === "submitting"}
                       error={perm().error}
                       settledLabel={settledLabel()}
+                      enableShortcuts={idx() === 0}
                       isLive={perm().isLive}
                       onDecision={(decision, note) => {
                         const mapped =
@@ -1386,7 +1385,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
               </Each>
 
               <Each of={pendingServerApprovalsOnly()} key={(a) => a.id}>
-                {(approval) => {
+                {(approval, idx) => {
                   const dreamBatch = () => extractDreamBatchFromApproval(approval());
                   const pres = () =>
                     formatApprovalPresentation({
@@ -1410,7 +1409,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                           riskLevel={approval().risk_level ?? "medium"}
                           status={approval().status}
                           showAllowWorkspace={false}
-                          enableShortcuts={false}
+                          enableShortcuts={pendingPermissionsOnly().length === 0 && idx() === 0}
                           isLive={true}
                           onDecision={(decision) => {
                             void props.store.decideServerApproval(
@@ -1435,11 +1434,11 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       </If>
 
       {/* AskUserQuestion Cards in dedicated bounded scroll container */}
-      <If when={props.store.pendingQuestions().length > 0}>
+      <If when={pendingQuestionsOnly().length > 0}>
         <View class="items-center px-5 pb-2 shrink-0">
           <View class="w-full max-w-[780px]">
             <Scroll class="max-h-[260px]" contentClass="gap-2">
-              <Each of={props.store.pendingQuestions()} key={(q) => q.requestId}>
+              <Each of={pendingQuestionsOnly()} key={(q) => q.requestId}>
                 {(req) => (
                   <AskUserQuestionCard
                     request={req()}
@@ -1481,12 +1480,11 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         stopBtnTestID="agent-cancel-btn"
         placeholder={t("agent.composerPlaceholder")}
         accessibilityLabel={t("agent.composerA11y")}
-        initialText={activeRouteParams().initialPrompt ?? ""}
+        initialText={
+          props.store.messages().length === 0 ? (activeRouteParams().initialPrompt ?? "") : ""
+        }
         draftKey={composerDraftKey()}
-        draftValue={effectiveDraftValue()}
         onDraftChange={(text) => {
-          const convId = props.store.activeConversationId() || "new";
-          localTypedDrafts.set(convId, text);
           props.store.setActiveDraft(text);
         }}
         streaming={props.store.streaming()}

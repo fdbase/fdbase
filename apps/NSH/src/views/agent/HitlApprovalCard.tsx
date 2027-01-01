@@ -40,13 +40,13 @@ export interface HitlApprovalCardProps {
 export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
   const denyNoteOpen = signal(false);
   const denyNote = signal("");
-  const localSubmitting = signal(false);
+  const submittingDecision = signal<"approve" | "allow_workspace" | "reject" | null>(null);
 
   const motion = createMessageEnterMotion(Boolean(props.isLive));
 
   const status = () => props.status ?? "pending";
   const isPending = () => status() === "pending";
-  const isSubmitting = () => Boolean(props.submitting) || localSubmitting();
+  const isSubmitting = () => Boolean(props.submitting) || submittingDecision() !== null;
   const showWorkspaceBtn = () => props.showAllowWorkspace !== false;
 
   const dispatchDecision = async (
@@ -54,14 +54,14 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
     note?: string,
   ) => {
     if (!isPending() || isSubmitting()) return;
-    localSubmitting.set(true);
+    submittingDecision.set(decision);
     try {
       const cleanNote = note?.trim() ? note.trim() : undefined;
       await Promise.resolve(props.onDecision(decision, cleanNote));
       denyNoteOpen.set(false);
       denyNote.set("");
     } finally {
-      localSubmitting.set(false);
+      submittingDecision.set(null);
     }
   };
 
@@ -184,6 +184,7 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
                   variant="danger"
                   size="sm"
                   label={t("agent.perm.denyWithReason")}
+                  busy={submittingDecision() === "reject"}
                   disabled={isSubmitting()}
                   class="shrink-0"
                   testID={props.rejectTestID ?? `hitl-deny-${props.approvalId}`}
@@ -195,6 +196,7 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
                 variant="ghost"
                 size="sm"
                 label={t("agent.perm.deny")}
+                busy={submittingDecision() === "reject"}
                 disabled={isSubmitting()}
                 class="shrink-0"
                 testID={props.rejectTestID ?? `hitl-deny-${props.approvalId}`}
@@ -216,6 +218,7 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
                 variant="secondary"
                 size="sm"
                 label={t("agent.perm.allowWorkspace")}
+                busy={submittingDecision() === "allow_workspace"}
                 disabled={isSubmitting()}
                 class="shrink-0"
                 testID={props.allowWorkspaceTestID ?? `hitl-workspace-${props.approvalId}`}
@@ -227,7 +230,11 @@ export function HitlApprovalCard(props: HitlApprovalCardProps): JSX.Element {
               variant="primary"
               size="sm"
               label={t("agent.perm.allowOnce")}
-              busy={isSubmitting()}
+              busy={
+                submittingDecision() === "approve" ||
+                (Boolean(props.submitting) && submittingDecision() === null)
+              }
+              disabled={isSubmitting()}
               class="shrink-0"
               testID={props.approveTestID ?? `hitl-once-${props.approvalId}`}
               onPress={() => void dispatchDecision("approve")}

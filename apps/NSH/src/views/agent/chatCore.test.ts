@@ -117,8 +117,8 @@ describe("engineSelection: harnesses, mentions, drafts LRU & pinned threads", ()
       { id: "zeroclaw", name: "ZeroClaw", tier: "L1", command: "zeroclaw", available: true },
     ];
     const sorted = sortAvailableHarnesses(harnesses, "harness:custom");
-    expect(sorted.map((h) => h.id)).toEqual(["custom", "claude", "zeroclaw"]);
-    expect(sorted[2].name).toBe("FDBase 内置");
+    expect(sorted.map((h) => h.id)).toEqual(["custom", "zeroclaw", "claude"]);
+    expect(sorted[1].name).toBe("FDBase 内置");
 
     // Only builtin available -> selects zeroclaw in local workspace
     const onlyBuiltin: HarnessAgentInfo[] = [

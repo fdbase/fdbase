@@ -515,8 +515,27 @@ export function parseFileLineLink(raw: string): FileLineLinkRef | null {
     }
   }
 
+const NON_FILE_HOST_TLDS = new Set([
+  "com", "net", "org", "io", "dev", "app", "ai", "co", "cn", "edu", "gov", "mil",
+  "int", "info", "biz", "me", "tv", "gg", "xyz", "site", "cloud", "local", "localhost",
+  "internal", "lan", "corp", "home", "arpa", "uk", "de", "jp", "fr", "au", "ca", "us",
+  "eu", "ru", "kr", "sg", "hk", "tw", "in", "br", "nl", "ch", "se", "no", "es", "it", "pl",
+]);
+
+function isLikelyHostOrIp(path: string): boolean {
+  if (/^v?\d+(?:\.\d+)+$/i.test(path)) return true;
+  const extIdx = path.lastIndexOf(".");
+  if (extIdx > 0) {
+    const ext = path.slice(extIdx + 1).toLowerCase();
+    if (/^\d+$/.test(ext)) return true;
+    if (!path.includes("/") && NON_FILE_HOST_TLDS.has(ext)) return true;
+  }
+  return false;
+}
+
   path = path.trim();
   if (!path || hasPathTraversal(path)) return null;
+  if (isLikelyHostOrIp(path)) return null;
   if (!/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]{1,10}$/.test(path)) return null;
   if (startLine !== undefined && (!Number.isFinite(startLine) || startLine < 1)) return null;
   if (endLine !== undefined && (!Number.isFinite(endLine) || endLine < (startLine ?? 1))) {

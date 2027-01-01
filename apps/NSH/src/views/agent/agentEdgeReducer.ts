@@ -1,6 +1,7 @@
 /**
- * Pure reducers, ZeroClaw engine sorting/resolution, transcript & scroll persistence,
- * and EdgeEvent envelope reducer extracted from `agentState.ts` to keep every module <= 900 lines.
+ * Single source of truth for EdgeEvent envelope reduction, transcript persistence,
+ * and scroll position persistence. Engine selection & pinning helpers are re-exported
+ * from `./engineSelection` to eliminate any dual-implementation divergence.
  */
 import { Storage } from "nsh";
 import { t } from "../../lib/i18n";
@@ -9,7 +10,6 @@ import type {
   ChatToolCall,
   EdgeEventEnvelope,
   EffectiveRuntimeSnapshot,
-  HarnessAgentInfo,
 } from "../../lib/types";
 import type { AskUserQuestionItem, AskUserQuestionRequest } from "./AskUserQuestionCard";
 import type {
@@ -19,184 +19,28 @@ import type {
 } from "./agentTypes";
 import { classifyStreamError } from "./zcodeChatModel";
 
-/** Extracts `@slug` and `@all` mentions from a prompt string. */
-export function extractMentions(text: string): string[] {
-  const matches = text.match(/@([a-zA-Z0-9_-]+)/g) ?? [];
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const m of matches) {
-    const slug = m.slice(1).toLowerCase();
-    if (!seen.has(slug)) {
-      seen.add(slug);
-      result.push(slug);
-    }
-  }
-  return result;
-}
-
-/** Appends `@slug ` or `@all ` cleanly to an existing composer string. */
-export function appendMentionToken(current: string, handle: string): string {
-  const token = `@${handle} `;
-  if (!current.trim()) return token;
-  if (current.endsWith("@")) return `${current.slice(0, -1)}${token}`;
-  if (current.endsWith(" ")) return `${current}${token}`;
-  return `${current} ${token}`;
-}
+export {
+  appendMentionToken,
+  BUILTIN_ZEROCLAW_ENGINE_ID,
+  BUILTIN_ZEROCLAW_ID,
+  extractMentions,
+  formatHarnessAgentName,
+  isBuiltinZeroClawHarness,
+  PINNED_THREADS_STORAGE_KEY,
+  PREFERRED_ENGINE_STORAGE_KEY,
+  readPinnedThreadIds,
+  readPreferredEngine,
+  resolveAgentEngineIconId,
+  resolveDefaultEngineSelection,
+  sortAvailableHarnesses,
+  writePinnedThreadIds,
+  writePreferredEngine,
+} from "./engineSelection";
 
 export const LOCAL_TRANSCRIPT_PREFIX = "fdbase.agent.transcript.";
 export const MAX_PERSISTED_LOCAL_MESSAGES = 200;
-export const BUILTIN_ZEROCLAW_ID = "zeroclaw";
-export const BUILTIN_ZEROCLAW_ENGINE_ID = `harness:${BUILTIN_ZEROCLAW_ID}`;
-export const PREFERRED_ENGINE_STORAGE_KEY = "fdbase.agent.preferredEngine.v1";
-export const PINNED_THREADS_STORAGE_KEY = "fdbase.agent.pinnedThreads.v1";
 export const SCROLL_POSITIONS_STORAGE_KEY = "fdbase.agent.scrollPositions.v1";
 export const MAX_CACHED_SCROLL_POSITIONS = 20;
-
-const FLAGSHIP_HARNESS_IDS = new Set([BUILTIN_ZEROCLAW_ID, "claude", "codex", "pi"]);
-
-export function isBuiltinZeroClawHarness(agent: Pick<HarnessAgentInfo, "id">): boolean {
-  return agent.id.trim().toLowerCase() === BUILTIN_ZEROCLAW_ID;
-}
-
-export function formatHarnessAgentName(agent: Pick<HarnessAgentInfo, "id" | "name">): string {
-  if (isBuiltinZeroClawHarness(agent)) {
-    return "FDBase 内置";
-  }
-  return agent.name?.trim() || agent.id;
-}
-
-/**
- * Normalizes engine identifiers for `<EngineIcon>` so built-in `zeroclaw` / `harness:zeroclaw`
- * reuses `apps/NSH/assets/icons/agents/fdbase.svg` without extra icon wrappers.
- */
-export function resolveAgentEngineIconId(engineId: string | null | undefined): string {
-  if (!engineId) return "space:default";
-  const trimmed = engineId.trim();
-  if (!trimmed) return "space:default";
-  const norm = trimmed.toLowerCase();
-  const bare = norm.startsWith("harness:") ? norm.slice("harness:".length) : norm;
-  if (
-    bare === BUILTIN_ZEROCLAW_ID ||
-    bare.startsWith(`${BUILTIN_ZEROCLAW_ID}-`) ||
-    bare.startsWith(`${BUILTIN_ZEROCLAW_ID}_`) ||
-    bare === "builtin"
-  ) {
-    return "fdbase";
-  }
-  return trimmed;
-}
-
-/**
- * ZC-11: Always pins built-in `zeroclaw` at the top of L1 local engines unless the user
- * explicitly chose a preferred external CLI engine (which then surfaces first for quick switching).
- */
-export function sortAvailableHarnesses(
-  list: HarnessAgentInfo[],
-  preferredEngineId?: string | null,
-): HarnessAgentInfo[] {
-  const preferredAgentId =
-    preferredEngineId && preferredEngineId.startsWith("harness:")
-      ? preferredEngineId.slice("harness:".length).toLowerCase()
-      : null;
-  const ready = list
-    .filter((h) => h.available)
-    .map((h) => ({
-      ...h,
-      name: formatHarnessAgentName(h),
-    }));
-
-  return [...ready].sort((a, b) => {
-    const aId = a.id.toLowerCase();
-    const bId = b.id.toLowerCase();
-    const aPref = preferredAgentId !== null && aId === preferredAgentId;
-    const bPref = preferredAgentId !== null && bId === preferredAgentId;
-    if (aPref !== bPref) return aPref ? -1 : 1;
-
-    // Built-in ZeroClaw always pinned at top of default local engine ordering (ZC-11)
-    const aBuiltin = isBuiltinZeroClawHarness(a);
-    const bBuiltin = isBuiltinZeroClawHarness(b);
-    if (aBuiltin !== bBuiltin) return aBuiltin ? -1 : 1;
-
-    const aFlagship = FLAGSHIP_HARNESS_IDS.has(aId) || a.tier === "L1";
-    const bFlagship = FLAGSHIP_HARNESS_IDS.has(bId) || b.tier === "L1";
-    if (aFlagship !== bFlagship) return aFlagship ? -1 : 1;
-
-    return 0;
-  });
-}
-
-export function resolveDefaultEngineSelection(params: {
-  harnesses: HarnessAgentInfo[];
-  hasLocalWorkspace: boolean;
-  preferredEngineId: string | null;
-  currentEngineId: string;
-  userTouched: boolean;
-}): string {
-  const available = params.harnesses.filter((h) => h.available);
-  const hasBuiltin = available.some((h) => isBuiltinZeroClawHarness(h));
-  const isSelectable = (engineId: string): boolean => {
-    if (!engineId || engineId === "space:default") return true;
-    if (engineId.startsWith("harness:")) {
-      const target = engineId.slice("harness:".length).toLowerCase();
-      return available.some((h) => h.id.toLowerCase() === target);
-    }
-    return true;
-  };
-
-  if (params.userTouched && isSelectable(params.currentEngineId)) {
-    return params.currentEngineId;
-  }
-  if (params.preferredEngineId && isSelectable(params.preferredEngineId)) {
-    return params.preferredEngineId;
-  }
-  // ZC-11: Pin built-in ZeroClaw as default local engine whenever a local workspace & ZeroClaw are available
-  if (params.hasLocalWorkspace && hasBuiltin) {
-    return BUILTIN_ZEROCLAW_ENGINE_ID;
-  }
-  if (params.currentEngineId.startsWith("harness:") && !isSelectable(params.currentEngineId)) {
-    return params.hasLocalWorkspace && hasBuiltin
-      ? BUILTIN_ZEROCLAW_ENGINE_ID
-      : "space:default";
-  }
-  return params.currentEngineId;
-}
-
-export async function readPreferredEngine(): Promise<string | null> {
-  try {
-    const raw = await Storage.getItem(PREFERRED_ENGINE_STORAGE_KEY);
-    const trimmed = typeof raw === "string" ? raw.trim() : "";
-    return trimmed || null;
-  } catch {
-    return null;
-  }
-}
-
-export function writePreferredEngine(engineId: string): void {
-  try {
-    void Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, engineId.trim()).catch(() => undefined);
-  } catch {
-    // ignore storage unavailable in headless mode
-  }
-}
-
-export async function readPinnedThreadIds(): Promise<string[]> {
-  try {
-    const raw = await Storage.getItem(PINNED_THREADS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-export function writePinnedThreadIds(ids: string[]): void {
-  try {
-    void Storage.setItem(PINNED_THREADS_STORAGE_KEY, JSON.stringify(ids)).catch(() => undefined);
-  } catch {
-    // ignore
-  }
-}
 
 export async function readSavedScrollPositions(): Promise<Record<string, SavedScrollPosition>> {
   try {

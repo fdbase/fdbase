@@ -80,6 +80,7 @@ import {
   MAX_ATTACHMENT_FILE_BYTES,
   mergeAttachments,
   normalizeComposerAttachment,
+  partitionClassifiedAttachments,
 } from "./composerAttachments";
 import {
   bindComposerEscapeLayers,
@@ -125,7 +126,7 @@ import {
 
 export type { ComposerQuoteRef, ComposerSlashCommand };
 
-export type ComposerAttachmentKind = "image" | "pdf" | "code" | "file";
+export type ComposerAttachmentKind = "image" | "pdf" | "code" | "file" | "clipboard-text";
 
 export interface ComposerAttachmentItem {
   id: string;
@@ -133,6 +134,7 @@ export interface ComposerAttachmentItem {
   sizeBytes?: number;
   kind?: ComposerAttachmentKind;
   uploading?: boolean;
+  uploadError?: string | null;
   uri?: string;
 }
 
@@ -224,7 +226,7 @@ export interface ZCodeComposerProps {
   onPickAttachment?: () => void;
   onAddAttachmentPaths?: (paths: string[]) => void | Promise<void>;
   onAddAttachmentFiles?: (
-    files: { name?: string; size?: number; type?: string }[],
+    files: { name?: string; size?: number; type?: string; textContent?: string; kind?: "image" | "pdf" | "code" | "file" | "clipboard-text"; uri?: string }[],
   ) => void;
   onEditLastUserMessage?: () => void;
   onRegisterTextAppender?: (appender: (snippet: string) => void) => () => void;
@@ -376,10 +378,12 @@ function normalizeAnyAttachment(
       ? rawKind
       : "file";
   const isUploading = "uploading" in item && Boolean(item.uploading);
+  const uploadErr = "uploadError" in item && typeof item.uploadError === "string" ? item.uploadError : undefined;
   const base = normalizeComposerAttachment({
     ...item,
     kind: mappedKind,
-    status: "status" in item && item.status ? item.status : isUploading ? "uploading" : "ready",
+    status: "status" in item && item.status ? item.status : isUploading ? "uploading" : uploadErr ? "error" : "ready",
+    errorMessage: "errorMessage" in item && item.errorMessage ? item.errorMessage : uploadErr,
   });
   return { ...base, rawKind };
 }
@@ -540,8 +544,8 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     const key = props.draftKey ?? "";
     if (key === lastDraftKey) return;
     const prevKey = lastDraftKey;
-    const prevText = untracked(() => composerText());
-    if (prevKey && props.draftValue === undefined) {
+    const prevText = sharedNshDraftStore.get(prevKey);
+    if (prevKey && prevText !== undefined && props.draftValue === undefined) {
       void saveComposerDraftNow(prevKey, prevText);
     }
     lastDraftKey = key;
@@ -1006,43 +1010,28 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
 
   /* ── Rich Paste & File Drop ─────────────────────────────────────────── */
 
+  const forwardClassifiedAttachments = (classified: ComposerAttachment[]) => {
+    const { localPaths, fileItems } = partitionClassifiedAttachments(activeAttachments(), classified);
+    if (localPaths.length > 0 && props.onAddAttachmentPaths) void props.onAddAttachmentPaths(localPaths);
+    if (fileItems.length > 0 && props.onAddAttachmentFiles) props.onAddAttachmentFiles(fileItems);
+  };
+
   const handlePaste = (ev: PasteEvent) => {
     const res = classifyPasteEvent(ev, activeAttachments().length);
-    for (const warning of res.warnings) pushToast({ title: warning, severity: "warning" });
-    if (props.onAttachmentsChange || props.attachments === undefined) {
-      if (res.convertedLargeText && res.strippedText) pendingStripLargeText = res.strippedText;
-      if (res.attachments.length > 0) {
-        updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
-      }
-      return;
-    }
-    if (res.preferredPlainTextForTable) return;
-    if (ev.uris && ev.uris.length > 0 && props.onAddAttachmentPaths) {
-      void props.onAddAttachmentPaths(ev.uris);
-    } else if (ev.files && ev.files.length > 0 && props.onAddAttachmentFiles) {
-      props.onAddAttachmentFiles(
-        ev.files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
-      );
-    }
+    for (const w of res.warnings) pushToast({ title: w, severity: "warning" });
+    if (res.convertedLargeText && res.strippedText) pendingStripLargeText = res.strippedText;
+    if (res.preferredPlainTextForTable || res.attachments.length === 0) return;
+    if (props.onAttachmentsChange || props.attachments === undefined) updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+    else forwardClassifiedAttachments(res.attachments);
   };
 
   const handleFileDrop = (ev: FileDropEventLike) => {
     dropZoneActive.set(dragCounter.reset());
     const res = classifyFileDropEvent(ev, activeAttachments().length, { repoRoot: props.repoRoot });
-    for (const warning of res.warnings) pushToast({ title: warning, severity: "warning" });
-    if (props.onAttachmentsChange || props.attachments === undefined) {
-      if (res.attachments.length > 0) {
-        updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
-      }
-      return;
-    }
-    if (ev.uris && ev.uris.length > 0 && props.onAddAttachmentPaths) {
-      void props.onAddAttachmentPaths(ev.uris);
-    } else if (ev.files && ev.files.length > 0 && props.onAddAttachmentFiles) {
-      props.onAddAttachmentFiles(
-        ev.files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
-      );
-    }
+    for (const w of res.warnings) pushToast({ title: w, severity: "warning" });
+    if (res.attachments.length === 0) return;
+    if (props.onAttachmentsChange || props.attachments === undefined) updateAttachments(mergeAttachments(activeAttachments(), res.attachments).next);
+    else forwardClassifiedAttachments(res.attachments);
   };
 
   const handleTextChange = (rawValue: string) => {
@@ -1178,10 +1167,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         const cmd = list[idx];
         if (cmd) void handleSelectCustomSlashCommand(cmd, "");
       });
-      bindKey("escape", () => {
-        slashDismissed.set(true);
-        slashActiveIdx.set(0);
-      });
+      bindKey("escape", () => { slashDismissed.set(true); slashActiveIdx.set(0); if (props.draftValue === undefined) restoreFocusAndSelection(); });
     } else if (showBuiltinSlashPicker()) {
       bindKey("down", () => {
         const len = builtinSlashCatalog().flat.length;
@@ -1217,10 +1203,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         const opt = list[idx];
         if (opt) handlePickMentionOption(opt);
       });
-      bindKey("escape", () => {
-        mentionPickerForced.set(false);
-        mentionDismissed.set(true);
-      });
+      bindKey("escape", () => { mentionPickerForced.set(false); mentionDismissed.set(true); if (props.draftValue === undefined) restoreFocusAndSelection(); });
     } else if (showWorkspaceRefsPicker()) {
       bindKey("down", () => {
         const len = flatWorkspaceRefs().length;
@@ -1244,16 +1227,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     } else if (modelPickerOpen()) {
       bindKey("escape", () => {
         modelPickerOpen.set(false);
-      });
-    } else if (
-      Boolean(props.onEditLastUserMessage) &&
-      composerFocused() &&
-      !composerComposing() &&
-      composerText().length === 0
-    ) {
-      bindKey("up", () => {
-        if (composerComposing() || composerText().length > 0) return;
-        props.onEditLastUserMessage?.();
+        if (props.draftValue === undefined) restoreFocusAndSelection();
       });
     } else if (
       props.draftValue === undefined &&
@@ -1266,6 +1240,13 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         stepHistory: (dir) => {
           if (composerComposing()) return;
           const cur = composerText();
+          if (
+            dir === "up" && cur.length === 0 && historyCursor === -1 &&
+            promptHistory().length === 0 && props.onEditLastUserMessage
+          ) {
+            props.onEditLastUserMessage();
+            return;
+          }
           if (dir === "up" && cur.length > 0 && !isCaretOnFirstLine(cur, lastSelection.start, lastSelection.end)) return;
           if (dir === "down" && (historyCursor === -1 || (cur.length > 0 && !isCaretOnLastLine(cur, lastSelection.start, lastSelection.end)))) return;
           const res = navigatePromptHistory(
@@ -1278,6 +1259,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
           suppressTriggersFromHistory.set(res.cursor !== -1);
           composerText.set(res.nextText);
           lastSelection = { start: res.nextText.length, end: res.nextText.length };
+          props.onDraftChange?.(res.nextText, props.draftKey);
         },
         onModEnter: () =>
           props.streaming && props.onSteer
@@ -1290,6 +1272,17 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         onCycleMode: () =>
           props.permissionMode &&
           props.onPermissionModeChange?.(cycleSafePermissionMode(props.permissionMode)),
+      });
+    } else if (
+      props.draftValue !== undefined &&
+      Boolean(props.onEditLastUserMessage) &&
+      composerFocused() &&
+      !composerComposing() &&
+      composerText().length === 0
+    ) {
+      bindKey("up", () => {
+        if (composerComposing() || composerText().length > 0) return;
+        props.onEditLastUserMessage?.();
       });
     }
 
