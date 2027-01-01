@@ -42,6 +42,12 @@ impl ChatRepo {
         &self.db
     }
 
+    /// Returns a PG17 repository handle for read-only `/plan` versions and Event Box work tasks.
+    #[must_use]
+    pub(crate) fn plan_work(&self) -> crate::service::plan_work_repo::PlanWorkRepo {
+        crate::service::plan_work_repo::PlanWorkRepo::new(self.db.clone())
+    }
+
     /// Lists conversations scoped to `principal.org_id` (and optionally `space_id` and `search`),
     /// aggregated with pending HITL approval counts and the latest pending approval title.
     pub(crate) async fn list_conversations(

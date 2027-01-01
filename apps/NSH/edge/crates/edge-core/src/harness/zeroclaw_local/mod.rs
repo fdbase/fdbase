@@ -18,6 +18,7 @@
 pub mod adapter;
 mod events;
 pub mod memory;
+pub mod plan_policy;
 pub mod provider;
 mod provider_config;
 mod provider_wire;
@@ -32,6 +33,11 @@ pub use memory::{
     DEFAULT_MEMORY_LIMIT, DEFAULT_MEMORY_TIMEOUT_MS, SpaceMemoryConfig, SpaceMemoryHubProvider,
     resolve_space_memory_provider,
 };
+pub use plan_policy::{
+    BotLocalProjectBinding, ENV_BOT_LOCAL_PROJECTS_JSON, ENV_PLAN_READ_ONLY,
+    LocalProjectAccessMode, PlanReadOnlyCapability, evaluate_plan_read_only_capability,
+    is_plan_read_only_requested, parse_bot_local_projects, validate_bot_local_project_access,
+};
 pub use provider::{
     DEFAULT_LLM_TIMEOUT_SECS, DEFAULT_SUMMARIZE_TIMEOUT_MS, EdgeHttpModelProvider, EdgeLlmBackend,
     EdgeLlmConfig, validate_llm_base_url,
@@ -41,4 +47,7 @@ pub use sandbox::{
     LocalWorkspaceSandbox, MAX_GREP_FILE_BYTES, MAX_LOCAL_READ_BYTES, MAX_LOCAL_WRITE_BYTES,
     MAX_SEARCH_FILES_SCANNED, MAX_SEARCH_RESULTS, MAX_SHELL_OUTPUT_BYTES, MAX_SHELL_TIMEOUT_MS,
 };
-pub use tools::{LocalWorkspaceToolRegistry, local_coding_tool_specs};
+pub use tools::{
+    LocalToolAccessMode, LocalWorkspaceToolRegistry, is_read_only_local_tool,
+    local_coding_tool_specs, local_read_only_tool_specs,
+};
