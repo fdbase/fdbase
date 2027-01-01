@@ -25,6 +25,7 @@ pub mod shares;
 pub mod skills;
 pub mod spaces;
 pub mod tables;
+pub mod tables_actions;
 pub mod updater;
 pub mod workflows;
 pub mod workspace;
@@ -743,6 +744,8 @@ mod tests {
                     data: json!({"name": "Acme"}),
                     body_markdown: String::new(),
                     version: 1,
+                    row_seq: None,
+                    parent_record_id: None,
                     created_by: Some(user_id),
                     updated_by: None,
                     created_at: now,

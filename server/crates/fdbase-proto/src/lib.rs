@@ -395,6 +395,8 @@ pub enum AppError {
     Conflict(String),
     #[error("rate limited: {0}")]
     RateLimited(String),
+    #[error("service unavailable: {0}")]
+    ServiceUnavailable(String),
     #[error("configuration error: {0}")]
     Config(String),
     #[error("internal error: {0}")]
@@ -412,6 +414,7 @@ impl AppError {
             Self::BadRequest(_) => 400,
             Self::Conflict(_) => 409,
             Self::RateLimited(_) => 429,
+            Self::ServiceUnavailable(_) => 503,
             Self::Config(_) | Self::Internal(_) => 500,
         }
     }
@@ -426,6 +429,7 @@ impl AppError {
             Self::BadRequest(_) => "bad_request",
             Self::Conflict(_) => "conflict",
             Self::RateLimited(_) => "rate_limited",
+            Self::ServiceUnavailable(_) => "service_unavailable",
             Self::Config(_) => "config_error",
             Self::Internal(_) => "internal_error",
         }

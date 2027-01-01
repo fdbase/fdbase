@@ -1,9 +1,18 @@
 //! Structured multi-dimensional tables, typed fields, and records DTOs.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
+pub use super::tables_actions::{
+    AggregateMode, AggregateScatterPoint, AggregateWordFrequency, AiFillRecordResponse,
+    BatchAiFillFailure, BatchAiFillRequest, BatchAiFillResponse, PublicFormFieldView,
+    PublicFormSubmitRequest, PublicFormSubmitResponse, PublicFormViewResponse,
+    TriggerTableButtonRequest, TriggerTableButtonResponse,
+};
 use crate::{FieldId, FieldType, OrgId, RecordId, SpaceId, TableId, UserId};
 
 /// Visual presentation mode for a structured table view.
@@ -14,6 +23,8 @@ pub enum TableViewKind {
     Kanban,
     Calendar,
     Gallery,
+    Gantt,
+    Form,
     Dashboard,
 }
 
@@ -28,6 +39,8 @@ pub struct TableViewConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_date_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_field: Option<String>,
@@ -37,6 +50,20 @@ pub struct TableViewConfig {
     pub filter_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hierarchy_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_user_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_fields: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_widths: Option<BTreeMap<String, i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_config: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_config: Option<serde_json::Value>,
 }
 
 fn default_views_json() -> serde_json::Value {
@@ -165,6 +192,10 @@ pub struct TableRecordView {
     pub body_markdown: String,
     #[serde(default = "default_record_version")]
     pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_record_id: Option<Uuid>,
     pub created_by: Option<UserId>,
     pub updated_by: Option<UserId>,
     pub created_at: DateTime<Utc>,
@@ -177,6 +208,8 @@ pub struct CreateRecordRequest {
     pub data: serde_json::Value,
     #[serde(default)]
     pub body_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_record_id: Option<Uuid>,
 }
 
 /// Request payload to patch-merge validated cell values onto an existing record.
@@ -187,6 +220,10 @@ pub struct UpdateRecordRequest {
     pub body_markdown: Option<String>,
     #[serde(default)]
     pub expected_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_record_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_parent: Option<bool>,
 }
 
 /// Single record update entry inside [`BatchUpdateRecordsRequest`].
@@ -363,6 +400,16 @@ pub struct TableAggregateRequest {
     pub sort: Option<AggregateSort>,
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AggregateMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_field: Option<String>,
 }
 
 /// Single aggregated group row.
@@ -373,11 +420,15 @@ pub struct TableAggregateRow {
 }
 
 /// Response payload for `POST /api/v1/tables/{id}/aggregate`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct TableAggregateResponse {
     pub table_id: TableId,
     pub rows: Vec<TableAggregateRow>,
     pub total_groups: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatter_points: Option<Vec<AggregateScatterPoint>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_frequencies: Option<Vec<AggregateWordFrequency>>,
 }
 
 #[cfg(test)]

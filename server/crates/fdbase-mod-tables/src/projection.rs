@@ -528,14 +528,20 @@ fn coerce_yaml_value(field: &TableFieldView, raw: ParsedYamlValue) -> Result<Val
         StrongFieldType::Text
         | StrongFieldType::Date
         | StrongFieldType::Select
+        | StrongFieldType::Stage
         | StrongFieldType::Url
-        | StrongFieldType::Email => match raw {
+        | StrongFieldType::Email
+        | StrongFieldType::Phone
+        | StrongFieldType::Barcode => match raw {
             ParsedYamlValue::Scalar(s) => Ok(Value::String(s)),
             ParsedYamlValue::Sequence(_) => Err(AppError::BadRequest(format!(
                 "field '{key}' expects a scalar string, not a YAML sequence"
             ))),
         },
-        StrongFieldType::Number => match raw {
+        StrongFieldType::Number
+        | StrongFieldType::Currency
+        | StrongFieldType::Progress
+        | StrongFieldType::Rating => match raw {
             ParsedYamlValue::Scalar(s) => parse_yaml_number(key, &s),
             ParsedYamlValue::Sequence(_) => Err(AppError::BadRequest(format!(
                 "field '{key}' expects a number, not a YAML sequence"
@@ -576,7 +582,14 @@ fn coerce_yaml_value(field: &TableFieldView, raw: ParsedYamlValue) -> Result<Val
                 "field '{key}' date_range expects a date string or JSON object, not a YAML sequence"
             ))),
         },
-        StrongFieldType::Member | StrongFieldType::Relation => match raw {
+        StrongFieldType::Member
+        | StrongFieldType::Relation
+        | StrongFieldType::BiRelation
+        | StrongFieldType::Group
+        | StrongFieldType::Attachment
+        | StrongFieldType::Location
+        | StrongFieldType::Button
+        | StrongFieldType::AiField => match raw {
             ParsedYamlValue::Sequence(items) => {
                 let values = items
                     .into_iter()
@@ -594,7 +607,14 @@ fn coerce_yaml_value(field: &TableFieldView, raw: ParsedYamlValue) -> Result<Val
                 Ok(Value::String(s))
             }
         },
-        StrongFieldType::Rollup | StrongFieldType::Formula => match raw {
+        StrongFieldType::Rollup
+        | StrongFieldType::Formula
+        | StrongFieldType::Lookup
+        | StrongFieldType::CreatedTime
+        | StrongFieldType::UpdatedTime
+        | StrongFieldType::CreatedBy
+        | StrongFieldType::UpdatedBy
+        | StrongFieldType::AutoNumber => match raw {
             ParsedYamlValue::Sequence(items) => {
                 let values = items
                     .into_iter()
@@ -748,6 +768,8 @@ mod tests {
             data: original_data.clone(),
             body_markdown: original_body.to_string(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -795,6 +817,8 @@ mod tests {
             data: original_data.clone(),
             body_markdown: String::new(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -917,6 +941,8 @@ mod tests {
             data: original_data.clone(),
             body_markdown: "Strong notes.".to_string(),
             version: 2,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),

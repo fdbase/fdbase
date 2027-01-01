@@ -17,6 +17,7 @@ use crate::domain::{NewFieldParams, UpdateFieldParams};
 use crate::fields::StrongFieldType;
 use crate::query_eval::prune_field_from_views_json;
 
+mod feishu;
 mod records;
 mod sql_query;
 
@@ -27,8 +28,8 @@ SELECT t.id, t.org_id, t.space_id, t.slug, t.name, t.description, t.icon, t.view
        (SELECT COUNT(*)::BIGINT FROM table_records r WHERE r.table_id = t.id) AS record_count, \
        (SELECT COUNT(*)::BIGINT FROM table_fields f WHERE f.table_id = t.id) AS field_count \
 FROM data_tables t";
-const FIELD_COLS: &str = "id, table_id, org_id, space_id, key, name, field_type, required, options_json, position, width_px, created_at";
-pub(super) const RECORD_COLS: &str = "id, table_id, space_id, data_json, body_markdown, version, created_by, updated_by, created_at, updated_at";
+pub(super) const FIELD_COLS: &str = "id, table_id, org_id, space_id, key, name, field_type, required, options_json, position, width_px, created_at";
+pub(super) const RECORD_COLS: &str = "id, table_id, space_id, data_json, body_markdown, version, row_seq, parent_record_id, created_by, updated_by, created_at, updated_at";
 
 /// Validated single-record patch for atomic batch update execution.
 pub(crate) struct ValidatedBatchUpdateItem {
@@ -36,6 +37,14 @@ pub(crate) struct ValidatedBatchUpdateItem {
     pub patch_map: Map<String, Value>,
     pub body_markdown: Option<String>,
     pub expected_version: Option<i64>,
+}
+
+/// Optional parent link transition during record update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParentUpdate {
+    Keep,
+    Set(Uuid),
+    Clear,
 }
 
 /// PostgreSQL 17 data access layer for Structured Multi-Dimensional Tables.
@@ -511,7 +520,10 @@ async fn coerce_existing_cells_on_type_change(
     new_strong: StrongFieldType,
 ) -> Result<(), AppError> {
     match new_strong {
-        StrongFieldType::Number => {
+        StrongFieldType::Number
+        | StrongFieldType::Currency
+        | StrongFieldType::Progress
+        | StrongFieldType::Rating => {
             let sql = format!(
                 "UPDATE table_records \
                  SET data_json = jsonb_set(data_json, ARRAY[$1::text], to_jsonb((data_json ->> $1)::double precision)) \
@@ -556,7 +568,7 @@ async fn coerce_existing_cells_on_type_change(
             .await
             .map_err(internal_err("failed coercing select cells to multi_select"))?;
         }
-        StrongFieldType::Select => {
+        StrongFieldType::Select | StrongFieldType::Stage => {
             sqlx::query(
                 "UPDATE table_records \
                  SET data_json = jsonb_set(data_json, ARRAY[$1::text], data_json -> $1 -> 0) \
@@ -571,7 +583,14 @@ async fn coerce_existing_cells_on_type_change(
             .await
             .map_err(internal_err("failed coercing multi_select cells to select"))?;
         }
-        StrongFieldType::Rollup | StrongFieldType::Formula => {
+        StrongFieldType::Rollup
+        | StrongFieldType::Formula
+        | StrongFieldType::Lookup
+        | StrongFieldType::CreatedTime
+        | StrongFieldType::UpdatedTime
+        | StrongFieldType::CreatedBy
+        | StrongFieldType::UpdatedBy
+        | StrongFieldType::AutoNumber => {
             sqlx::query(
                 "UPDATE table_records SET data_json = data_json - $1 \
                  WHERE table_id = $2 AND org_id = $3 AND data_json ? $1",
@@ -683,7 +702,7 @@ fn row_to_table_summary_with_counts(
     })
 }
 
-fn row_to_field_view(row: &PgRow) -> Result<TableFieldView, AppError> {
+pub(super) fn row_to_field_view(row: &PgRow) -> Result<TableFieldView, AppError> {
     let field_type_raw: String = get_col(row, "field_type", "table_fields")?;
     Ok(TableFieldView {
         id: FieldId::from_uuid(get_col(row, "id", "table_fields")?),
@@ -709,6 +728,8 @@ pub(super) fn row_to_record_view(row: &PgRow) -> Result<TableRecordView, AppErro
         data: get_col(row, "data_json", "table_records")?,
         body_markdown: get_col(row, "body_markdown", "table_records")?,
         version: get_col(row, "version", "table_records")?,
+        row_seq: get_col(row, "row_seq", "table_records")?,
+        parent_record_id: get_col(row, "parent_record_id", "table_records")?,
         created_by: get_col::<Option<Uuid>>(row, "created_by", "table_records")?
             .map(UserId::from_uuid),
         updated_by: get_col::<Option<Uuid>>(row, "updated_by", "table_records")?

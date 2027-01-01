@@ -20,11 +20,14 @@ use crate::domain::{
     validate_views, validate_views_json,
 };
 use crate::fields::{
-    StrongFieldType, enrich_records_computed_fields, extract_relation_ids, parse_relation_options,
-    parse_rollup_options, topological_sort_formula_fields,
+    StrongFieldType, enrich_records_all_computed_fields, extract_relation_ids,
+    parse_relation_options, parse_rollup_options, topological_sort_formula_fields,
 };
+use crate::fields_feishu::parse_lookup_options;
 use crate::repo::TablesRepo;
+use crate::views_policy::{enforce_view_lock_and_merge_personal, filter_personal_views_on_summary};
 
+mod bi_relation;
 mod records;
 
 /// PostgreSQL 17 Structured Tables service enforcing strict `(org_id, space_id)` isolation
@@ -60,20 +63,29 @@ impl TablesService {
         space_id: Option<SpaceId>,
     ) -> Result<Vec<TableSummary>, AppError> {
         let is_org_admin = matches!(principal.role, Role::Owner | Role::Admin);
-        self.repo
+        let mut tables = self
+            .repo
             .list_tables(principal.org_id, space_id, is_org_admin, principal.user_id)
-            .await
+            .await?;
+        for summary in &mut tables {
+            filter_personal_views_on_summary(summary, principal.user_id);
+        }
+        Ok(tables)
     }
 
-    /// Fetches a single structured table summary scoped to `principal.org_id`.
+    /// Fetches a single structured table summary scoped to `principal.org_id`,
+    /// filtering out other users' personal views (`owner_user_id != principal.user_id`).
     pub async fn get_table_summary(
         &self,
         principal: &Principal,
         table_id: TableId,
     ) -> Result<TableSummary, AppError> {
-        self.repo
+        let mut summary = self
+            .repo
             .get_table_summary(principal.org_id, table_id)
-            .await
+            .await?;
+        filter_personal_views_on_summary(&mut summary, principal.user_id);
+        Ok(summary)
     }
 
     /// Fetches a structured table along with its ordered field schema.
@@ -84,6 +96,17 @@ impl TablesService {
     ) -> Result<TableDetail, AppError> {
         let table = self.get_table_summary(principal, table_id).await?;
         let fields = self.list_fields(principal, table_id).await?;
+        Ok(TableDetail { table, fields })
+    }
+
+    /// Fetches a structured table along with all unfiltered views (for public form resolution).
+    pub async fn get_table_unfiltered(
+        &self,
+        org_id: OrgId,
+        table_id: TableId,
+    ) -> Result<TableDetail, AppError> {
+        let table = self.repo.get_table_summary(org_id, table_id).await?;
+        let fields = self.repo.list_fields(org_id, table_id).await?;
         Ok(TableDetail { table, fields })
     }
 
@@ -183,7 +206,8 @@ impl TablesService {
             .await
     }
 
-    /// Replaces a table's persisted saved views JSON array (`data_tables.views_json`).
+    /// Replaces a table's persisted saved views JSON array (`data_tables.views_json`),
+    /// enforcing locked-view protection and preserving hidden personal views owned by other users.
     pub async fn update_table_views(
         &self,
         principal: &Principal,
@@ -191,9 +215,20 @@ impl TablesService {
         views: Value,
     ) -> Result<UpdateTableViewsResponse, AppError> {
         let validated = validate_views_json(views)?;
+        let raw_existing = self
+            .repo
+            .get_table_summary(principal.org_id, table_id)
+            .await?;
+        let is_admin_or_owner = matches!(principal.role, Role::Owner | Role::Admin);
+        let merged = enforce_view_lock_and_merge_personal(
+            &raw_existing.views_json,
+            validated,
+            principal.user_id,
+            is_admin_or_owner,
+        )?;
         let saved = self
             .repo
-            .update_table_views(principal.org_id, table_id, &validated)
+            .update_table_views(principal.org_id, table_id, &merged)
             .await?;
         Ok(UpdateTableViewsResponse {
             table_id,
@@ -262,6 +297,10 @@ impl TablesService {
         let created = self
             .repo
             .create_field(principal.org_id, table.space_id, table.id, &params)
+            .await?;
+
+        let created = self
+            .maybe_create_bi_relation_reverse_field(principal, &table, created)
             .await?;
 
         self.repo
@@ -337,7 +376,7 @@ impl TablesService {
         fields: &[TableFieldView],
     ) -> Result<(), AppError> {
         for field in fields {
-            if StrongFieldType::from_field(field) == StrongFieldType::Relation
+            if StrongFieldType::from_field(field).is_relation_like()
                 && let Some(rel_opts) = parse_relation_options(&field.options_json)
             {
                 let target_uuid = Uuid::parse_str(&rel_opts.target_table_id).map_err(|_| {
@@ -381,7 +420,48 @@ impl TablesService {
         let linked_context = self
             .load_rollup_linked_context(org_id, space_id, fields, records)
             .await;
-        enrich_records_computed_fields(fields, records, &linked_context);
+        let user_names = self
+            .load_system_user_display_names(org_id, fields, records)
+            .await;
+        enrich_records_all_computed_fields(fields, records, &linked_context, &user_names);
+    }
+
+    async fn load_system_user_display_names(
+        &self,
+        org_id: OrgId,
+        fields: &[TableFieldView],
+        records: &[TableRecordView],
+    ) -> HashMap<Uuid, String> {
+        let needs_users = fields.iter().any(|f| {
+            matches!(
+                StrongFieldType::from_field(f),
+                StrongFieldType::CreatedBy | StrongFieldType::UpdatedBy
+            )
+        });
+        if !needs_users {
+            return HashMap::new();
+        }
+        let mut user_ids = HashSet::new();
+        for rec in records {
+            if let Some(u) = rec.created_by {
+                user_ids.insert(u.as_uuid());
+            }
+            if let Some(u) = rec.updated_by {
+                user_ids.insert(u.as_uuid());
+            }
+        }
+        let ids: Vec<Uuid> = user_ids.into_iter().collect();
+        match self.repo.list_user_display_names(org_id, &ids).await {
+            Ok(map) => map,
+            Err(err) => {
+                tracing::warn!(
+                    org_id = %org_id,
+                    error = %err,
+                    "failed batch-loading user names for created_by/updated_by enrichment"
+                );
+                HashMap::new()
+            }
+        }
     }
 
     async fn load_rollup_linked_context(
@@ -396,13 +476,18 @@ impl TablesService {
 
         let mut target_record_ids: HashMap<String, HashSet<Uuid>> = HashMap::new();
         for field in fields {
-            if StrongFieldType::from_field(field) != StrongFieldType::Rollup {
-                continue;
-            }
-            let Ok(rollup_opts) = parse_rollup_options(&field.options_json) else {
-                continue;
+            let relation_field = match StrongFieldType::from_field(field) {
+                StrongFieldType::Rollup => match parse_rollup_options(&field.options_json) {
+                    Ok(opts) => opts.relation_field,
+                    Err(_) => continue,
+                },
+                StrongFieldType::Lookup => match parse_lookup_options(&field.options_json) {
+                    Ok(opts) => opts.relation_field,
+                    Err(_) => continue,
+                },
+                _ => continue,
             };
-            let Some(rel_field) = fields_by_key.get(rollup_opts.relation_field.as_str()) else {
+            let Some(rel_field) = fields_by_key.get(relation_field.as_str()) else {
                 continue;
             };
             let Some(rel_opts) = parse_relation_options(&rel_field.options_json) else {
@@ -413,7 +498,7 @@ impl TablesService {
                 .entry(rel_opts.target_table_id.clone())
                 .or_default();
             for rec in records {
-                if let Some(cell) = rec.data.get(&rollup_opts.relation_field) {
+                if let Some(cell) = rec.data.get(&relation_field) {
                     for raw_id in extract_relation_ids(cell) {
                         if let Ok(uuid) = Uuid::parse_str(&raw_id) {
                             entry.insert(uuid);

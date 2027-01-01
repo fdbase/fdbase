@@ -429,6 +429,7 @@ async fn rbac_viewer_and_member_cannot_call_admin_routes() -> Result<(), Box<dyn
         Some(&CreateRecordRequest {
             data: json!({ "title": "illegal row" }),
             body_markdown: None,
+            parent_record_id: None,
         }),
     )
     .await?;
@@ -618,6 +619,7 @@ async fn cross_space_isolation_blocks_chat_kb_tables_search_and_approvals()
         Some(&CreateRecordRequest {
             data: json!({ "title": SECRET_TOKEN }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )

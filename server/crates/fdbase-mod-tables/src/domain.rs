@@ -52,6 +52,7 @@ pub(crate) struct UpdateFieldParams {
 pub(crate) enum SortSpec {
     CreatedAt,
     UpdatedAt,
+    RowSeq,
     FieldText(String),
     FieldNumber(String),
 }
@@ -128,18 +129,28 @@ pub(crate) fn validate_views(
                 )));
             }
         };
-        normalized.push(TableViewConfig {
-            id,
-            name,
-            kind: view.kind,
-            group_by_field: clean_opt_str(view.group_by_field),
-            date_field: clean_opt_str(view.date_field),
-            cover_field: clean_opt_str(view.cover_field),
-            sort_field: clean_opt_str(view.sort_field),
-            sort_dir,
-            filter_field: clean_opt_str(view.filter_field),
-            filter_value: clean_opt_str(view.filter_value),
-        });
+        normalized.push(crate::views_policy::normalize_view_config_extras(
+            TableViewConfig {
+                id,
+                name,
+                kind: view.kind,
+                group_by_field: clean_opt_str(view.group_by_field),
+                date_field: clean_opt_str(view.date_field),
+                end_date_field: clean_opt_str(view.end_date_field),
+                cover_field: clean_opt_str(view.cover_field),
+                sort_field: clean_opt_str(view.sort_field),
+                sort_dir,
+                filter_field: clean_opt_str(view.filter_field),
+                filter_value: clean_opt_str(view.filter_value),
+                hierarchy_enabled: view.hierarchy_enabled,
+                locked: view.locked,
+                owner_user_id: view.owner_user_id,
+                hidden_fields: view.hidden_fields,
+                field_widths: view.field_widths,
+                form_config: view.form_config,
+                dashboard_config: view.dashboard_config,
+            },
+        ));
     }
     Ok(normalized)
 }
@@ -356,14 +367,17 @@ pub(crate) fn validate_record_query(
     {
         None | Some("created_at") => SortSpec::CreatedAt,
         Some("updated_at") => SortSpec::UpdatedAt,
+        Some("row_seq") => SortSpec::RowSeq,
         Some(field_key) => {
             let field = fields_by_key
                 .get(field_key)
                 .ok_or_else(|| AppError::BadRequest(format!("unknown sort_field '{field_key}'")))?;
-            if field.field_type == FieldType::Number {
-                SortSpec::FieldNumber(field.key.clone())
-            } else {
-                SortSpec::FieldText(field.key.clone())
+            match StrongFieldType::from_field(field) {
+                StrongFieldType::CreatedTime => SortSpec::CreatedAt,
+                StrongFieldType::UpdatedTime => SortSpec::UpdatedAt,
+                StrongFieldType::AutoNumber => SortSpec::RowSeq,
+                st if st.is_numeric() => SortSpec::FieldNumber(field.key.clone()),
+                _ => SortSpec::FieldText(field.key.clone()),
             }
         }
     };
@@ -927,11 +941,19 @@ mod tests {
                 kind: TableViewKind::Grid,
                 group_by_field: None,
                 date_field: None,
+                end_date_field: None,
                 cover_field: None,
                 sort_field: None,
                 sort_dir: None,
                 filter_field: None,
                 filter_value: None,
+                hierarchy_enabled: None,
+                locked: None,
+                owner_user_id: None,
+                hidden_fields: None,
+                field_widths: None,
+                form_config: None,
+                dashboard_config: None,
             },
             TableViewConfig {
                 id: "v_dash".to_string(),
@@ -939,11 +961,19 @@ mod tests {
                 kind: TableViewKind::Dashboard,
                 group_by_field: None,
                 date_field: None,
+                end_date_field: None,
                 cover_field: None,
                 sort_field: None,
                 sort_dir: None,
                 filter_field: None,
                 filter_value: None,
+                hierarchy_enabled: None,
+                locked: None,
+                owner_user_id: None,
+                hidden_fields: None,
+                field_widths: None,
+                form_config: None,
+                dashboard_config: None,
             },
         ];
 

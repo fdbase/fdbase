@@ -4,19 +4,24 @@
 //! `fdbase-mod-kb`, `fdbase-mod-chat`, or `fdbase-core`.
 
 pub mod aggregate;
+pub mod aggregate_bi;
 mod domain;
 pub mod fields;
+mod fields_cell;
+pub mod fields_feishu;
 pub mod formula;
 pub mod projection;
 pub mod query_eval;
 mod repo;
 pub mod rollup;
 pub mod service;
+pub mod views_policy;
 
 pub use aggregate::{
     DEFAULT_AGGREGATE_LIMIT, MAX_AGGREGATE_LIMIT, ValidatedAggregateQuery,
     validate_aggregate_request,
 };
+pub use aggregate_bi::{MAX_SCATTER_POINTS, MAX_WORDCLOUD_TOKENS, compute_wordcloud_frequencies};
 pub use domain::{MAX_BULK_IMPORT_ROWS, escape_csv_cell, render_csv, validate_record_data};
 pub use fdbase_proto::dto::tables::{
     AggregateFilter, AggregateFilterOp, AggregateGroupBy, AggregateMetric, AggregateMetricOp,
@@ -31,10 +36,17 @@ pub use fdbase_proto::dto::tables::{
 };
 pub use fields::{
     DateRangeValue, FormulaOptions, RelationOptions, RollupAgg, RollupOptions, SelectOption,
-    StrongFieldType, canonicalize_field_options, compute_rollup, enrich_records_computed_fields,
-    extract_relation_ids, extract_select_options, parse_formula_options, parse_relation_options,
-    parse_rollup_options, parse_strict_calendar_date, topological_sort_formula_fields,
-    validate_field_options, validate_strong_cell_value,
+    StrongFieldType, canonicalize_field_options, compute_rollup,
+    enrich_records_all_computed_fields, enrich_records_computed_fields, extract_relation_ids,
+    extract_select_options, parse_formula_options, parse_relation_options, parse_rollup_options,
+    parse_strict_calendar_date, topological_sort_formula_fields, validate_field_options,
+    validate_strong_cell_value,
+};
+pub use fields_feishu::{
+    AiFieldOptions, AutoNumberOptions, BiRelationOptions, ButtonActionType, ButtonOptions,
+    LookupOptions, format_auto_number, interpolate_button_url, parse_ai_field_options,
+    parse_auto_number_options, parse_bi_relation_options, parse_button_options,
+    parse_lookup_options,
 };
 pub use formula::{
     CompiledFormula, FormulaError, MAX_FORMULA_DEPTH, MAX_FORMULA_LEN, MAX_FORMULA_TOKENS,
@@ -51,6 +63,10 @@ pub use query_eval::{
     sort_rules_referenced_fields, validate_filter_group, validate_sort_rules, validate_views_json,
 };
 pub use service::TablesService;
+pub use views_policy::{
+    ResolvedPublicForm, enforce_view_lock_and_merge_personal, filter_personal_views_on_summary,
+    resolve_public_form_view, validate_public_form_submission, view_visible_to_user,
+};
 
 use fdbase_proto::{FdbModule, ModuleMeta};
 
@@ -76,6 +92,9 @@ impl FdbModule for TablesModule {
         }
     }
 }
+
+#[cfg(test)]
+mod feishu_parity_test;
 
 #[cfg(test)]
 mod tests {
@@ -268,6 +287,8 @@ mod tests {
             }),
             body_markdown: String::new(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -428,6 +449,7 @@ mod tests {
                         "fld_priority_score": 10
                     }),
                     body_markdown: Some("# Design notes\n\nRow-as-Page body.".to_string()),
+                    parent_record_id: None,
                 },
             )
             .await?;
@@ -443,6 +465,8 @@ mod tests {
                     data: json!({ "status": "已完成" }),
                     body_markdown: None,
                     expected_version: Some(1),
+                    parent_record_id: None,
+                    clear_parent: None,
                 },
             )
             .await?;
@@ -533,6 +557,8 @@ mod tests {
                     data: json!({ "title": "Stale overwrite" }),
                     body_markdown: None,
                     expected_version: Some(1),
+                    parent_record_id: None,
+                    clear_parent: None,
                 },
             )
             .await;

@@ -281,6 +281,7 @@ pub(crate) async fn exec_tables_create_row(
             CreateRecordRequest {
                 data,
                 body_markdown,
+                parent_record_id: None,
             },
         )
         .await?;
@@ -377,6 +378,8 @@ pub(crate) async fn exec_tables_update_row(
                 data,
                 body_markdown,
                 expected_version: None,
+                parent_record_id: None,
+                clear_parent: None,
             },
         )
         .await?;

@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 
 use fdbase_proto::dto::tables::{
-    BatchDeleteRecordsRequest, BatchDeleteRecordsResponse, BatchUpdateRecordsRequest,
-    BatchUpdateRecordsResponse, BulkImportRecordsRequest, BulkImportRecordsResponse,
-    CreateRecordRequest, QueryRecordsRequest, QueryRecordsResponse, RecordMarkdownProjection,
-    TableAggregateRequest, TableAggregateResponse, TableObsidianExportResponse, TableRecordView,
-    UpdateRecordRequest,
+    AggregateMode, BatchDeleteRecordsRequest, BatchDeleteRecordsResponse,
+    BatchUpdateRecordsRequest, BatchUpdateRecordsResponse, BulkImportRecordsRequest,
+    BulkImportRecordsResponse, CreateRecordRequest, QueryRecordsRequest, QueryRecordsResponse,
+    RecordMarkdownProjection, TableAggregateRequest, TableAggregateResponse,
+    TableObsidianExportResponse, TableRecordView, UpdateRecordRequest,
 };
 use fdbase_proto::{AppError, Principal, RecordId, TableId};
 use serde_json::Value;
@@ -25,7 +25,7 @@ use crate::query_eval::{
     filter_group_referenced_fields, group_records, resolve_saved_view_query,
     sort_rules_referenced_fields, validate_filter_group, validate_sort_rules,
 };
-use crate::repo::ValidatedBatchUpdateItem;
+use crate::repo::{ParentUpdate, ValidatedBatchUpdateItem};
 
 use super::TablesService;
 
@@ -198,7 +198,7 @@ impl TablesService {
         let computed_keys: HashSet<&str> = detail
             .fields
             .iter()
-            .filter(|f| StrongFieldType::from_field(f).is_computed())
+            .filter(|f| StrongFieldType::from_field(f).requires_memory_eval())
             .map(|f| f.key.as_str())
             .collect();
 
@@ -314,7 +314,8 @@ impl TablesService {
         Ok(group_records(&response.records, &effective_group_by))
     }
 
-    /// Executes a schema-whitelisted multi-dimensional aggregation query on a table.
+    /// Executes a schema-whitelisted multi-dimensional aggregation query on a table
+    /// (supports `grouped`, `scatter`, and `wordcloud` BI modes plus `multi_select` unnest).
     pub async fn aggregate_table(
         &self,
         principal: &Principal,
@@ -322,17 +323,43 @@ impl TablesService {
         req: TableAggregateRequest,
     ) -> Result<TableAggregateResponse, AppError> {
         let detail = self.get_table(principal, table_id).await?;
-        let validated = crate::aggregate::validate_aggregate_request(&detail.fields, req)?;
-        crate::aggregate::run_aggregate_query(
-            self.repo.db(),
-            principal.org_id,
-            table_id,
-            &validated,
-        )
-        .await
+        match req.mode.unwrap_or_default() {
+            AggregateMode::Grouped => {
+                let validated = crate::aggregate::validate_aggregate_request(&detail.fields, req)?;
+                crate::aggregate::run_aggregate_query(
+                    self.repo.db(),
+                    principal.org_id,
+                    table_id,
+                    &validated,
+                )
+                .await
+            }
+            AggregateMode::Scatter => {
+                let validated = crate::aggregate_bi::validate_scatter_request(&detail.fields, req)?;
+                crate::aggregate_bi::run_scatter_query(
+                    self.repo.db(),
+                    principal.org_id,
+                    table_id,
+                    &validated,
+                )
+                .await
+            }
+            AggregateMode::Wordcloud => {
+                let validated =
+                    crate::aggregate_bi::validate_wordcloud_request(&detail.fields, req)?;
+                crate::aggregate_bi::run_wordcloud_query(
+                    self.repo.db(),
+                    principal.org_id,
+                    table_id,
+                    &validated,
+                )
+                .await
+            }
+        }
     }
 
-    /// Creates a new validated record in a table.
+    /// Creates a new validated record in a table (allocating atomic `row_seq`, validating
+    /// optional `parent_record_id`, and syncing `bi_relation` targets).
     pub async fn create_record(
         &self,
         principal: &Principal,
@@ -344,23 +371,41 @@ impl TablesService {
         let validated_json = Value::Object(validated_map);
         let body_markdown = req.body_markdown.unwrap_or_default();
 
-        let mut created_vec = vec![
-            self.repo
-                .create_record(
-                    principal.org_id,
-                    detail.table.space_id,
-                    detail.table.id,
-                    principal.user_id,
-                    &validated_json,
-                    &body_markdown,
-                )
-                .await?,
-        ];
+        if let Some(parent_id) = req.parent_record_id {
+            self.validate_parent_record_link(
+                principal.org_id,
+                detail.table.space_id,
+                table_id,
+                None,
+                parent_id,
+            )
+            .await?;
+        }
 
-        self.repo
-            .touch_table_updated_at(table_id, principal.org_id)
-            .await;
+        let created = self
+            .repo
+            .create_record(
+                principal.org_id,
+                detail.table.space_id,
+                detail.table.id,
+                principal.user_id,
+                &validated_json,
+                &body_markdown,
+                req.parent_record_id,
+            )
+            .await?;
 
+        self.sync_bi_relations_for_record(
+            principal.org_id,
+            detail.table.space_id,
+            &detail.fields,
+            created.id,
+            None,
+            Some(&created.data),
+        )
+        .await?;
+
+        let mut created_vec = vec![created];
         self.enrich_records_with_computed(
             principal.org_id,
             detail.table.space_id,
@@ -376,7 +421,7 @@ impl TablesService {
 
     /// Atomically patch-merges validated cell updates onto an existing record using row-level
     /// locking (`SELECT ... FOR UPDATE`), optional optimistic concurrency (`expected_version`),
-    /// and monotonic `version` increment.
+    /// optional `parent_record_id` / `clear_parent` hierarchy update, and `bi_relation` sync.
     pub async fn update_record(
         &self,
         principal: &Principal,
@@ -387,21 +432,48 @@ impl TablesService {
         let detail = self.get_table(principal, table_id).await?;
         let patch_map = validate_record_data(&detail.fields, &req.data, false)?;
 
-        let mut updated_vec = vec![
-            self.repo
-                .update_record_atomic(
-                    principal.org_id,
-                    table_id,
-                    record_id,
-                    principal.user_id,
-                    &detail.fields,
-                    patch_map,
-                    req.body_markdown,
-                    req.expected_version,
-                )
-                .await?,
-        ];
+        let parent_update = if req.clear_parent.unwrap_or(false) {
+            ParentUpdate::Clear
+        } else if let Some(parent_id) = req.parent_record_id {
+            self.validate_parent_record_link(
+                principal.org_id,
+                detail.table.space_id,
+                table_id,
+                Some(record_id),
+                parent_id,
+            )
+            .await?;
+            ParentUpdate::Set(parent_id)
+        } else {
+            ParentUpdate::Keep
+        };
 
+        let (old_data, updated) = self
+            .repo
+            .update_record_atomic(
+                principal.org_id,
+                table_id,
+                record_id,
+                principal.user_id,
+                &detail.fields,
+                patch_map,
+                req.body_markdown,
+                req.expected_version,
+                parent_update,
+            )
+            .await?;
+
+        self.sync_bi_relations_for_record(
+            principal.org_id,
+            detail.table.space_id,
+            &detail.fields,
+            updated.id,
+            Some(&old_data),
+            Some(&updated.data),
+        )
+        .await?;
+
+        let mut updated_vec = vec![updated];
         self.enrich_records_with_computed(
             principal.org_id,
             detail.table.space_id,
@@ -452,7 +524,7 @@ impl TablesService {
             });
         }
 
-        let mut updated = self
+        let updated_pairs = self
             .repo
             .update_records_batch_atomic(
                 principal.org_id,
@@ -462,6 +534,20 @@ impl TablesService {
                 validated_items,
             )
             .await?;
+
+        let mut updated = Vec::with_capacity(updated_pairs.len());
+        for (old_data, rec) in updated_pairs {
+            self.sync_bi_relations_for_record(
+                principal.org_id,
+                detail.table.space_id,
+                &detail.fields,
+                rec.id,
+                Some(&old_data),
+                Some(&rec.data),
+            )
+            .await?;
+            updated.push(rec);
+        }
 
         self.enrich_records_with_computed(
             principal.org_id,
@@ -487,30 +573,82 @@ impl TablesService {
                 req.record_ids.len()
             )));
         }
-        let _table = self.get_table_summary(principal, table_id).await?;
+        let detail = self.get_table(principal, table_id).await?;
         if req.record_ids.is_empty() {
             return Ok(BatchDeleteRecordsResponse { deleted: 0 });
         }
 
         let ids: Vec<Uuid> = req.record_ids.iter().map(RecordId::as_uuid).collect();
+        let has_bi_rel = detail
+            .fields
+            .iter()
+            .any(|f| StrongFieldType::from_field(f) == StrongFieldType::BiRelation);
+        let existing_rows = if has_bi_rel {
+            self.repo
+                .list_records_by_ids(principal.org_id, detail.table.space_id, table_id, &ids)
+                .await?
+        } else {
+            Vec::new()
+        };
+
         let deleted = self
             .repo
             .delete_records_batch(principal.org_id, table_id, &ids)
             .await?;
 
+        for old_rec in existing_rows {
+            self.sync_bi_relations_for_record(
+                principal.org_id,
+                detail.table.space_id,
+                &detail.fields,
+                old_rec.id,
+                Some(&old_rec.data),
+                None,
+            )
+            .await?;
+        }
+
         Ok(BatchDeleteRecordsResponse { deleted })
     }
 
-    /// Deletes a single record from a table.
+    /// Deletes a single record from a table (also unlinking any `bi_relation` targets).
     pub async fn delete_record(
         &self,
         principal: &Principal,
         table_id: TableId,
         record_id: RecordId,
     ) -> Result<(), AppError> {
+        let detail = self.get_table(principal, table_id).await?;
+        let has_bi_rel = detail
+            .fields
+            .iter()
+            .any(|f| StrongFieldType::from_field(f) == StrongFieldType::BiRelation);
+        let existing_data = if has_bi_rel {
+            Some(
+                self.repo
+                    .get_record(principal.org_id, table_id, record_id)
+                    .await?
+                    .data,
+            )
+        } else {
+            None
+        };
+
         self.repo
             .delete_record(principal.org_id, table_id, record_id)
             .await?;
+
+        if let Some(old_data) = existing_data {
+            self.sync_bi_relations_for_record(
+                principal.org_id,
+                detail.table.space_id,
+                &detail.fields,
+                record_id,
+                Some(&old_data),
+                None,
+            )
+            .await?;
+        }
 
         self.repo
             .touch_table_updated_at(table_id, principal.org_id)

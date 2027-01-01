@@ -693,6 +693,7 @@ const fn map_app_error_to_rpc_code(err: &AppError) -> i32 {
         AppError::NotFound(_) => -32004,
         AppError::Conflict(_) => -32009,
         AppError::RateLimited(_) => -32029,
+        AppError::ServiceUnavailable(_) => -32053,
         AppError::Config(_) | AppError::Internal(_) => -32603,
     }
 }

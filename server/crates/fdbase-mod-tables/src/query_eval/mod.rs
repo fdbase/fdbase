@@ -617,6 +617,8 @@ mod tests {
             data,
             body_markdown: String::new(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),

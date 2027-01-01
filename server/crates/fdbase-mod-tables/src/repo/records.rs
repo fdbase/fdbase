@@ -8,7 +8,10 @@ use uuid::Uuid;
 
 use crate::domain::merge_and_validate_record;
 
-use super::{RECORD_COLS, TablesRepo, ValidatedBatchUpdateItem, internal_err, row_to_record_view};
+use super::{
+    ParentUpdate, RECORD_COLS, TablesRepo, ValidatedBatchUpdateItem, internal_err,
+    row_to_record_view,
+};
 
 impl TablesRepo {
     /// Scans up to `max_rows` records for computed-field (`formula`/`rollup`) in-memory
@@ -46,6 +49,8 @@ impl TablesRepo {
         Ok((records, truncated))
     }
 
+    // reason: record creation requires explicit tenant, payload, markdown, and optional parent link
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_record(
         &self,
         org_id: OrgId,
@@ -54,21 +59,48 @@ impl TablesRepo {
         user_id: UserId,
         data_json: &Value,
         body_markdown: &str,
+        parent_record_id: Option<Uuid>,
     ) -> Result<TableRecordView, AppError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(internal_err("failed starting create_record transaction"))?;
+
+        let row_seq: i64 = sqlx::query_scalar(
+            "UPDATE data_tables SET next_row_seq = next_row_seq + 1, updated_at = now() \
+             WHERE id = $1 AND org_id = $2 RETURNING next_row_seq - 1",
+        )
+        .bind(table_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal_err("failed allocating atomic row_seq"))?
+        .ok_or_else(|| AppError::NotFound(format!("table '{table_id}' not found")))?;
+
         let sql = format!(
-            "INSERT INTO table_records (table_id, org_id, space_id, data_json, body_markdown, created_by, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING {RECORD_COLS}"
+            "INSERT INTO table_records \
+             (table_id, org_id, space_id, data_json, body_markdown, row_seq, parent_record_id, created_by, updated_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING {RECORD_COLS}"
         );
+        let actor_uuid = (!user_id.as_uuid().is_nil()).then(|| user_id.as_uuid());
         let row = sqlx::query(&sql)
             .bind(table_id.as_uuid())
             .bind(org_id.as_uuid())
             .bind(space_id.as_uuid())
             .bind(data_json)
             .bind(body_markdown)
-            .bind(user_id.as_uuid())
-            .fetch_one(self.db.pool())
+            .bind(row_seq)
+            .bind(parent_record_id)
+            .bind(actor_uuid)
+            .fetch_one(&mut *tx)
             .await
             .map_err(internal_err("failed creating table record"))?;
+
+        tx.commit()
+            .await
+            .map_err(internal_err("failed committing create_record transaction"))?;
 
         row_to_record_view(&row)
     }
@@ -100,7 +132,7 @@ impl TablesRepo {
             })
     }
 
-    // reason: transactional record patch requires tenant, schema, patch, markdown, and version parameters
+    // reason: transactional record patch requires tenant, schema, patch, markdown, version, and parent parameters
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn update_record_atomic(
         &self,
@@ -112,7 +144,8 @@ impl TablesRepo {
         patch_map: Map<String, Value>,
         body_markdown: Option<String>,
         expected_version: Option<i64>,
-    ) -> Result<TableRecordView, AppError> {
+        parent_update: ParentUpdate,
+    ) -> Result<(Value, TableRecordView), AppError> {
         let mut tx = self
             .db
             .pool()
@@ -120,7 +153,7 @@ impl TablesRepo {
             .await
             .map_err(internal_err("failed starting update_record transaction"))?;
 
-        let updated = update_record_in_tx(
+        let (old_data, updated) = update_record_in_tx(
             &mut tx,
             org_id,
             table_id,
@@ -130,6 +163,7 @@ impl TablesRepo {
             patch_map,
             body_markdown,
             expected_version,
+            parent_update,
         )
         .await?;
 
@@ -144,7 +178,7 @@ impl TablesRepo {
             .await
             .map_err(internal_err("failed committing update_record transaction"))?;
 
-        Ok(updated)
+        Ok((old_data, updated))
     }
 
     pub(crate) async fn update_records_batch_atomic(
@@ -154,7 +188,7 @@ impl TablesRepo {
         user_id: UserId,
         fields: &[TableFieldView],
         items: Vec<ValidatedBatchUpdateItem>,
-    ) -> Result<Vec<TableRecordView>, AppError> {
+    ) -> Result<Vec<(Value, TableRecordView)>, AppError> {
         if items.is_empty() {
             return Ok(Vec::new());
         }
@@ -171,9 +205,10 @@ impl TablesRepo {
             items.into_iter().enumerate().collect();
         indexed.sort_by_key(|(_, item)| item.record_id.as_uuid());
 
-        let mut updated_by_index: Vec<(usize, TableRecordView)> = Vec::with_capacity(indexed.len());
+        let mut updated_by_index: Vec<(usize, Value, TableRecordView)> =
+            Vec::with_capacity(indexed.len());
         for (orig_idx, item) in indexed {
-            let updated = update_record_in_tx(
+            let (old_data, updated) = update_record_in_tx(
                 &mut tx,
                 org_id,
                 table_id,
@@ -183,9 +218,10 @@ impl TablesRepo {
                 item.patch_map,
                 item.body_markdown,
                 item.expected_version,
+                ParentUpdate::Keep,
             )
             .await?;
-            updated_by_index.push((orig_idx, updated));
+            updated_by_index.push((orig_idx, old_data, updated));
         }
 
         sqlx::query("UPDATE data_tables SET updated_at = now() WHERE id = $1 AND org_id = $2")
@@ -199,8 +235,11 @@ impl TablesRepo {
             .await
             .map_err(internal_err("failed committing batch update transaction"))?;
 
-        updated_by_index.sort_by_key(|(idx, _)| *idx);
-        Ok(updated_by_index.into_iter().map(|(_, rec)| rec).collect())
+        updated_by_index.sort_by_key(|(idx, _, _)| *idx);
+        Ok(updated_by_index
+            .into_iter()
+            .map(|(_, old_data, rec)| (old_data, rec))
+            .collect())
     }
 
     pub(crate) async fn delete_records_batch(
@@ -283,16 +322,31 @@ impl TablesRepo {
             .await
             .map_err(internal_err("failed starting bulk_import transaction"))?;
 
+        let batch_len = validated_rows.len() as i64;
+        let start_seq: i64 = sqlx::query_scalar(
+            "UPDATE data_tables SET next_row_seq = next_row_seq + $3, updated_at = now() \
+             WHERE id = $1 AND org_id = $2 RETURNING next_row_seq - $3",
+        )
+        .bind(table_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .bind(batch_len)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal_err("failed allocating bulk row_seq"))?
+        .ok_or_else(|| AppError::NotFound(format!("table '{table_id}' not found")))?;
+
         let mut inserted: i64 = 0;
         for row_json in validated_rows {
+            let row_seq = start_seq + inserted;
             sqlx::query(
-                "INSERT INTO table_records (table_id, org_id, space_id, data_json, created_by, updated_by) \
-                 VALUES ($1, $2, $3, $4, $5, $5)",
+                "INSERT INTO table_records (table_id, org_id, space_id, data_json, row_seq, created_by, updated_by) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $6)",
             )
             .bind(table_id.as_uuid())
             .bind(org_id.as_uuid())
             .bind(space_id.as_uuid())
             .bind(row_json)
+            .bind(row_seq)
             .bind(user_id.as_uuid())
             .execute(&mut *tx)
             .await
@@ -359,7 +413,7 @@ impl TablesRepo {
     }
 }
 
-// reason: transactional row lock + merge helper requires explicit DB, tenant, schema, and patch args
+// reason: transactional row lock + merge helper requires explicit DB, tenant, schema, patch, and parent args
 #[allow(clippy::too_many_arguments)]
 async fn update_record_in_tx(
     tx: &mut sqlx::Transaction<'_, Postgres>,
@@ -371,7 +425,8 @@ async fn update_record_in_tx(
     patch_map: Map<String, Value>,
     body_markdown: Option<String>,
     expected_version: Option<i64>,
-) -> Result<TableRecordView, AppError> {
+    parent_update: ParentUpdate,
+) -> Result<(Value, TableRecordView), AppError> {
     let lock_sql = format!(
         "SELECT {RECORD_COLS} FROM table_records \
          WHERE id = $1 AND table_id = $2 AND org_id = $3 FOR UPDATE"
@@ -403,17 +458,24 @@ async fn update_record_in_tx(
         )));
     }
 
+    let old_data = existing.data.clone();
     let merged_json = merge_and_validate_record(fields, existing.data, patch_map)?;
     let next_body = body_markdown.unwrap_or(existing.body_markdown);
+    let next_parent = match parent_update {
+        ParentUpdate::Keep => existing.parent_record_id,
+        ParentUpdate::Set(pid) => Some(pid),
+        ParentUpdate::Clear => None,
+    };
 
     let update_sql = format!(
         "UPDATE table_records \
-         SET data_json = $1, body_markdown = $2, updated_by = $3, version = version + 1, updated_at = now() \
-         WHERE id = $4 AND table_id = $5 AND org_id = $6 RETURNING {RECORD_COLS}"
+         SET data_json = $1, body_markdown = $2, parent_record_id = $3, updated_by = $4, version = version + 1, updated_at = now() \
+         WHERE id = $5 AND table_id = $6 AND org_id = $7 RETURNING {RECORD_COLS}"
     );
     let updated_row = sqlx::query(&update_sql)
         .bind(&merged_json)
         .bind(&next_body)
+        .bind(next_parent)
         .bind(user_id.as_uuid())
         .bind(record_id.as_uuid())
         .bind(table_id.as_uuid())
@@ -422,7 +484,7 @@ async fn update_record_in_tx(
         .await
         .map_err(internal_err("failed updating table record"))?;
 
-    updated_row
+    let updated = updated_row
         .as_ref()
         .map(row_to_record_view)
         .transpose()?
@@ -430,5 +492,6 @@ async fn update_record_in_tx(
             AppError::NotFound(format!(
                 "record '{record_id}' not found in table '{table_id}'"
             ))
-        })
+        })?;
+    Ok((old_data, updated))
 }

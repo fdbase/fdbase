@@ -659,6 +659,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
                 "fld_story_points": 8
             }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -676,6 +677,7 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
                 "status": "InvalidChoice"
             }),
             body_markdown: None,
+            parent_record_id: None,
         }),
     )
     .await?;
@@ -690,6 +692,8 @@ async fn pg17_http_e2e_tables_full_lifecycle_when_database_url_set()
             data: serde_json::json!({ "status": "Done" }),
             body_markdown: None,
             expected_version: None,
+            parent_record_id: None,
+            clear_parent: None,
         }),
         StatusCode::OK,
     )

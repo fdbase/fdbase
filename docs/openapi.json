@@ -9214,6 +9214,176 @@
         ]
       }
     },
+    "/api/v1/shares/{token}/form": {
+      "get": {
+        "tags": [
+          "Shares"
+        ],
+        "summary": "Fetches a sanitized public Form View schema by share token (zero records or internal IDs leaked).",
+        "operationId": "get_public_form",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "Raw public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view_id",
+            "in": "query",
+            "description": "Optional Form view ID when a table exposes multiple public forms.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "passcode",
+            "in": "query",
+            "description": "Optional share passcode (can also be sent via `X-Share-Passcode` header).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sanitized public form schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicFormViewResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid passcode required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Share link or public form view not found, expired, or revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Shares"
+        ],
+        "summary": "Submits a public Form View response by share token, creating a validated table record\nand firing `TableUpdated`, bot `table.row_created`, and workflow triggers.",
+        "operationId": "submit_public_form",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "Raw public share token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view_id",
+            "in": "query",
+            "description": "Optional Form view ID when a table exposes multiple public forms.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "passcode",
+            "in": "query",
+            "description": "Optional share passcode (can also be sent via `X-Share-Passcode` header).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicFormSubmitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Form submitted and record created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicFormSubmitResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error or uneditable field submitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Valid passcode required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Share link or public form view not found, expired, or revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/shell/bootstrap": {
       "get": {
         "tags": [
@@ -14833,6 +15003,112 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/ai-fill/{field_key}": {
+      "post": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Runs AI Auto-Fill across a batch of up to 50 records for a single `ai_field` column.",
+        "operationId": "ai_fill_batch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          },
+          {
+            "name": "field_key",
+            "in": "path",
+            "description": "AI field key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchAiFillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Batch AI auto-fill results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchAiFillResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid batch size or field configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table or field not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No enabled LLM provider configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/tables/{id}/export.csv": {
       "get": {
         "tags": [
@@ -15815,6 +16091,226 @@
           },
           "404": {
             "description": "Table or record not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records/{record_id}/ai-fill/{field_key}": {
+      "post": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Runs AI Auto-Fill on a single record's `ai_field` cell and persists the generated value.",
+        "operationId": "ai_fill_record",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "description": "Record ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RecordId"
+            }
+          },
+          {
+            "name": "field_key",
+            "in": "path",
+            "description": "AI field key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "AI cell populated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiFillRecordResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Field is not an ai_field or invalid config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table, field, or record not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No enabled LLM provider configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records/{record_id}/button/{field_key}": {
+      "post": {
+        "tags": [
+          "Tables"
+        ],
+        "summary": "Executes a `button` field action on a single table record (`open_url`, `workflow`,\n`webhook`, or `ai_fill`), persists run metadata in the button cell, and emits `TableUpdated`.",
+        "operationId": "trigger_table_button",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Table ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TableId"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "path",
+            "description": "Record ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RecordId"
+            }
+          },
+          {
+            "name": "field_key",
+            "in": "path",
+            "description": "Button field key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriggerTableButtonRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Button action executed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerTableButtonResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid button configuration or target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden or SSRF blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Table, field, or record not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "AI provider unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17693,6 +18189,39 @@
           "max"
         ]
       },
+      "AggregateMode": {
+        "type": "string",
+        "description": "Aggregation execution mode for `POST /api/v1/tables/{id}/aggregate`.",
+        "enum": [
+          "grouped",
+          "wordcloud",
+          "scatter"
+        ]
+      },
+      "AggregateScatterPoint": {
+        "type": "object",
+        "description": "Single `(x, y)` data point returned when `mode == \"scatter\"`.",
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x": {
+            "type": "number",
+            "format": "double"
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
       "AggregateSort": {
         "type": "object",
         "description": "Sort clause for aggregated rows (`by` matches a metric alias or `\"group\"`).",
@@ -17731,6 +18260,41 @@
           "week",
           "month"
         ]
+      },
+      "AggregateWordFrequency": {
+        "type": "object",
+        "description": "Single token frequency bucket returned when `mode == \"wordcloud\"`.",
+        "required": [
+          "word",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "word": {
+            "type": "string"
+          }
+        }
+      },
+      "AiFillRecordResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/tables/{id}/records/{record_id}/ai-fill/{field_key}`.",
+        "required": [
+          "record",
+          "field_key",
+          "value"
+        ],
+        "properties": {
+          "field_key": {
+            "type": "string"
+          },
+          "record": {
+            "$ref": "#/components/schemas/TableRecordView"
+          },
+          "value": {}
+        }
       },
       "ApiTokenSummary": {
         "type": "object",
@@ -18188,6 +18752,63 @@
           "verify_only",
           "restore"
         ]
+      },
+      "BatchAiFillFailure": {
+        "type": "object",
+        "description": "Single failed row item in [`BatchAiFillResponse`].",
+        "required": [
+          "record_id",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "record_id": {
+            "$ref": "#/components/schemas/RecordId"
+          }
+        }
+      },
+      "BatchAiFillRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/tables/{id}/ai-fill/{field_key}` (max 50 records).",
+        "required": [
+          "record_ids"
+        ],
+        "properties": {
+          "record_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordId"
+            }
+          }
+        }
+      },
+      "BatchAiFillResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/tables/{id}/ai-fill/{field_key}`.",
+        "required": [
+          "field_key",
+          "updated",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchAiFillFailure"
+            }
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TableRecordView"
+            }
+          }
+        }
       },
       "BootstrapSetupTemplatesRequest": {
         "type": "object",
@@ -21305,7 +21926,14 @@
               "null"
             ]
           },
-          "data": {}
+          "data": {},
+          "parent_record_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
         }
       },
       "CreateShareLinkRequest": {
@@ -27104,6 +27732,102 @@
           }
         }
       },
+      "PublicFormFieldView": {
+        "type": "object",
+        "description": "Sanitized editable field metadata exposed by `GET /api/v1/shares/{token}/form`.",
+        "required": [
+          "key",
+          "name",
+          "field_type",
+          "required",
+          "options_json"
+        ],
+        "properties": {
+          "field_type": {
+            "$ref": "#/components/schemas/FieldType"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "options_json": {},
+          "required": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PublicFormSubmitRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/shares/{token}/form`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {},
+          "passcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PublicFormSubmitResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/shares/{token}/form`.",
+        "required": [
+          "record_id",
+          "success_message"
+        ],
+        "properties": {
+          "record_id": {
+            "$ref": "#/components/schemas/RecordId"
+          },
+          "row_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "success_message": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicFormViewResponse": {
+        "type": "object",
+        "description": "Sanitized public form definition returned by `GET /api/v1/shares/{token}/form`.",
+        "required": [
+          "table_name",
+          "view_id",
+          "form_config",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicFormFieldView"
+            }
+          },
+          "form_config": {},
+          "table_name": {
+            "type": "string"
+          },
+          "view_id": {
+            "type": "string"
+          }
+        }
+      },
       "PublicOidcProvider": {
         "type": "object",
         "description": "Minimal public OIDC provider descriptor exposed on the unauthenticated login page.",
@@ -29279,6 +30003,12 @@
               }
             ]
           },
+          "label_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "limit": {
             "type": [
               "integer",
@@ -29292,6 +30022,16 @@
               "$ref": "#/components/schemas/AggregateMetric"
             }
           },
+          "mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AggregateMode"
+              }
+            ]
+          },
           "sort": {
             "oneOf": [
               {
@@ -29300,6 +30040,24 @@
               {
                 "$ref": "#/components/schemas/AggregateSort"
               }
+            ]
+          },
+          "text_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "y_field": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
@@ -29319,12 +30077,30 @@
               "$ref": "#/components/schemas/TableAggregateRow"
             }
           },
+          "scatter_points": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AggregateScatterPoint"
+            }
+          },
           "table_id": {
             "$ref": "#/components/schemas/TableId"
           },
           "total_groups": {
             "type": "integer",
             "format": "int64"
+          },
+          "word_frequencies": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AggregateWordFrequency"
+            }
           }
         }
       },
@@ -29507,6 +30283,20 @@
           "id": {
             "$ref": "#/components/schemas/RecordId"
           },
+          "parent_record_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "row_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
           },
@@ -29621,11 +30411,31 @@
               "null"
             ]
           },
+          "dashboard_config": {},
           "date_field": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "end_date_field": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "field_widths": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "filter_field": {
             "type": [
@@ -29639,9 +30449,25 @@
               "null"
             ]
           },
+          "form_config": {},
           "group_by_field": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "hidden_fields": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "hierarchy_enabled": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -29651,8 +30477,21 @@
           "kind": {
             "$ref": "#/components/schemas/TableViewKind"
           },
+          "locked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
+          },
+          "owner_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "sort_dir": {
             "type": [
@@ -29676,6 +30515,8 @@
           "kanban",
           "calendar",
           "gallery",
+          "gantt",
+          "form",
           "dashboard"
         ]
       },
@@ -29923,6 +30764,66 @@
           },
           "skipped": {
             "type": "boolean"
+          }
+        }
+      },
+      "TriggerTableButtonRequest": {
+        "type": "object",
+        "description": "Request payload for `POST /api/v1/tables/{id}/records/{record_id}/button/{field_key}`.",
+        "properties": {
+          "params": {}
+        }
+      },
+      "TriggerTableButtonResponse": {
+        "type": "object",
+        "description": "Response payload for `POST /api/v1/tables/{id}/records/{record_id}/button/{field_key}`.",
+        "required": [
+          "ok",
+          "action_type"
+        ],
+        "properties": {
+          "action_type": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "record": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TableRecordView"
+              }
+            ]
+          },
+          "resolved_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "status_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -31206,6 +32107,12 @@
               "null"
             ]
           },
+          "clear_parent": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "data": {},
           "expected_version": {
             "type": [
@@ -31213,6 +32120,13 @@
               "null"
             ],
             "format": "int64"
+          },
+          "parent_record_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },

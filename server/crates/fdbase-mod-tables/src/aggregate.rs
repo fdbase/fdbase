@@ -42,23 +42,39 @@ pub(crate) enum ResolvedField {
 }
 
 impl ResolvedField {
-    const fn is_date_or_timestamp(&self) -> bool {
+    pub(crate) const fn is_date_or_timestamp(&self) -> bool {
         matches!(
             self,
             Self::SystemCreatedAt
                 | Self::SystemUpdatedAt
                 | Self::Custom {
-                    strong_type: StrongFieldType::Date | StrongFieldType::DateRange,
+                    strong_type: StrongFieldType::Date
+                        | StrongFieldType::DateRange
+                        | StrongFieldType::CreatedTime
+                        | StrongFieldType::UpdatedTime,
                     ..
                 }
         )
     }
 
-    const fn is_number(&self) -> bool {
+    pub(crate) const fn is_number(&self) -> bool {
         matches!(
             self,
             Self::Custom {
-                strong_type: StrongFieldType::Number,
+                strong_type: StrongFieldType::Number
+                    | StrongFieldType::Currency
+                    | StrongFieldType::Progress
+                    | StrongFieldType::Rating,
+                ..
+            }
+        )
+    }
+
+    const fn is_multi_select(&self) -> bool {
+        matches!(
+            self,
+            Self::Custom {
+                strong_type: StrongFieldType::MultiSelect,
                 ..
             }
         )
@@ -115,7 +131,7 @@ impl ValidatedAggregateQuery {
     }
 }
 
-fn resolve_whitelisted_field(
+pub(crate) fn resolve_whitelisted_field(
     fields: &[TableFieldView],
     raw_name: &str,
 ) -> Result<ResolvedField, AppError> {
@@ -131,10 +147,14 @@ fn resolve_whitelisted_field(
         _ => fields
             .iter()
             .find(|f| f.key == key)
-            .map(|f| ResolvedField::Custom {
-                key: f.key.clone(),
-                field_type: f.field_type,
-                strong_type: StrongFieldType::from_field(f),
+            .map(|f| match StrongFieldType::from_field(f) {
+                StrongFieldType::CreatedTime => ResolvedField::SystemCreatedAt,
+                StrongFieldType::UpdatedTime => ResolvedField::SystemUpdatedAt,
+                strong_type => ResolvedField::Custom {
+                    key: f.key.clone(),
+                    field_type: f.field_type,
+                    strong_type,
+                },
             })
             .ok_or_else(|| {
                 AppError::BadRequest(format!(
@@ -153,18 +173,17 @@ fn is_valid_metric_alias(alias: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// Validates a [`TableAggregateRequest`] against the table's declared `table_fields`.
-pub fn validate_aggregate_request(
+pub(crate) fn validate_filters_list(
     fields: &[TableFieldView],
-    req: TableAggregateRequest,
-) -> Result<ValidatedAggregateQuery, AppError> {
-    if req.filters.len() > MAX_AGGREGATE_FILTERS {
+    filters: Vec<AggregateFilter>,
+) -> Result<Vec<ValidatedFilter>, AppError> {
+    if filters.len() > MAX_AGGREGATE_FILTERS {
         return Err(AppError::BadRequest(format!(
             "aggregate supports at most {MAX_AGGREGATE_FILTERS} filters"
         )));
     }
-    let mut validated_filters = Vec::with_capacity(req.filters.len());
-    for AggregateFilter { field, op, value } in req.filters {
+    let mut validated_filters = Vec::with_capacity(filters.len());
+    for AggregateFilter { field, op, value } in filters {
         let resolved = resolve_whitelisted_field(fields, &field)?;
         if matches!(
             op,
@@ -189,6 +208,15 @@ pub fn validate_aggregate_request(
             value,
         });
     }
+    Ok(validated_filters)
+}
+
+/// Validates a [`TableAggregateRequest`] against the table's declared `table_fields`.
+pub fn validate_aggregate_request(
+    fields: &[TableFieldView],
+    req: TableAggregateRequest,
+) -> Result<ValidatedAggregateQuery, AppError> {
+    let validated_filters = validate_filters_list(fields, req.filters)?;
 
     let validated_group_by = match req.group_by {
         Some(AggregateGroupBy { field, time_bucket }) => {
@@ -320,8 +348,19 @@ fn build_aggregate_query_builder<'a>(
 ) -> QueryBuilder<'a, Postgres> {
     let mut qb = QueryBuilder::<Postgres>::new("SELECT ");
 
-    // 1. Group column (`grp`)
-    if let Some(ref gb) = query.group_by {
+    // 1. Group column (`grp`) — unnest multi_select arrays into one bucket per tag.
+    let multi_select_group_key = query.group_by.as_ref().and_then(|gb| {
+        if gb.time_bucket.is_none() && gb.field.is_multi_select() {
+            if let ResolvedField::Custom { key, .. } = &gb.field {
+                return Some(key.clone());
+            }
+        }
+        None
+    });
+
+    if multi_select_group_key.is_some() {
+        qb.push("COALESCE(__ms_tag.tag, '') AS grp");
+    } else if let Some(ref gb) = query.group_by {
         push_group_expr(&mut qb, gb);
         qb.push(" AS grp");
     } else {
@@ -338,8 +377,18 @@ fn build_aggregate_query_builder<'a>(
     // 3. Total group count window column
     qb.push(", COUNT(*) OVER()::BIGINT AS __total_groups");
 
-    // 4. FROM + tenant/table isolation + filters
-    qb.push(" FROM table_records WHERE table_id = ");
+    // 4. FROM + optional multi_select lateral unnest + tenant/table isolation + filters
+    qb.push(" FROM table_records");
+    if let Some(ms_key) = multi_select_group_key {
+        qb.push(
+            " LEFT JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(data_json -> ",
+        );
+        qb.push_bind(ms_key.clone());
+        qb.push(") = 'array' THEN data_json -> ");
+        qb.push_bind(ms_key);
+        qb.push(" ELSE '[]'::jsonb END) AS __ms_tag(tag) ON TRUE");
+    }
+    qb.push(" WHERE table_id = ");
     qb.push_bind(table_id.as_uuid());
     qb.push(" AND org_id = ");
     qb.push_bind(org_id.as_uuid());
@@ -441,6 +490,8 @@ pub(crate) async fn run_aggregate_query(
         table_id,
         rows: out_rows,
         total_groups,
+        scatter_points: None,
+        word_frequencies: None,
     })
 }
 
@@ -598,7 +649,7 @@ fn value_as_filter_text(val: &Value) -> String {
     }
 }
 
-fn push_filter_clause(qb: &mut QueryBuilder<'_, Postgres>, filter: &ValidatedFilter) {
+pub(crate) fn push_filter_clause(qb: &mut QueryBuilder<'_, Postgres>, filter: &ValidatedFilter) {
     let op_sym = match filter.op {
         AggregateFilterOp::Eq => "=",
         AggregateFilterOp::Neq => "!=",
@@ -792,6 +843,7 @@ mod tests {
                 dir: Some(AggregateSortDir::Desc),
             }),
             limit: Some(500),
+            ..Default::default()
         };
         let validated = validate_aggregate_request(&fields, req)?;
         assert_eq!(validated.limit(), MAX_AGGREGATE_LIMIT);

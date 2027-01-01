@@ -182,6 +182,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::shares::access_public_share),
         )
         .route(
+            "/api/v1/shares/{token}/form",
+            get(routes::shares_form::get_public_form).post(routes::shares_form::submit_public_form),
+        )
+        .route(
             "/api/v1/members",
             get(routes::auth::list_members).post(routes::auth::create_member),
         )
@@ -413,6 +417,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/tables/{id}/records/{record_id}/markdown",
             get(routes::tables_projection::export_record_markdown),
+        )
+        .route(
+            "/api/v1/tables/{id}/records/{record_id}/button/{field_key}",
+            post(routes::tables_actions::trigger_table_button),
+        )
+        .route(
+            "/api/v1/tables/{id}/records/{record_id}/ai-fill/{field_key}",
+            post(routes::tables_actions::ai_fill_record),
+        )
+        .route(
+            "/api/v1/tables/{id}/ai-fill/{field_key}",
+            post(routes::tables_actions::ai_fill_batch),
         )
         // Composable Widget Canvases (ADR-0004 Phase 1)
         .route("/api/v1/canvases", get(routes::canvases::list_canvases))

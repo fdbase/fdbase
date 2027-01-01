@@ -821,6 +821,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
                 "rpo_minutes": 5
             }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -838,6 +839,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
                 "rpo_minutes": 15
             }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -1314,6 +1316,7 @@ async fn pg17_full_chain_empty_db_disaster_recovery_drill() -> Result<(), Box<dy
                 "rpo_minutes": 1
             }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )

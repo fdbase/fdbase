@@ -7,9 +7,11 @@ use std::str::FromStr;
 use fdbase_proto::AppError;
 use fdbase_proto::dto::tables::{TableFieldView, TableRecordView};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
 
 use crate::fields::{StrongFieldType, parse_formula_options, parse_relation_options};
+use crate::fields_feishu::{format_auto_number, parse_auto_number_options, parse_lookup_options};
 use crate::formula::{CompiledFormula, compile_formula, f64_to_json_number};
 
 /// Supported aggregation modes for `rollup` fields.
@@ -346,17 +348,26 @@ fn build_formula_execution_plan(fields: &[TableFieldView]) -> FormulaExecutionPl
     }
 }
 
-/// Enriches computed `rollup` and `formula` cells on a slice of records in-place.
+/// Enriches computed `rollup`, `lookup`, system (`created_time`, `updated_time`, `created_by`,
+/// `updated_by`, `auto_number`), and `formula` cells on a slice of records in-place.
 ///
-/// Compiles formula ASTs once per batch, evaluates rollups first, and evaluates formula fields
-/// in topological dependency order. Runtime/cycle errors render as `#ERR: ...` strings.
-///
-/// `linked_context` maps `target_table_id -> (record_id -> record_data_json)`.
-/// When linked context is absent for a rollup, computes a safe empty-set fallback.
+/// Backward-compatible entrypoint when no user display-name map is supplied.
 pub fn enrich_records_computed_fields(
     fields: &[TableFieldView],
     records: &mut [TableRecordView],
     linked_context: &HashMap<String, HashMap<String, Value>>,
+) {
+    enrich_records_all_computed_fields(fields, records, linked_context, &HashMap::new());
+}
+
+/// Full enrichment entrypoint accepting batch-resolved `user_names` (`user_id -> display_name`)
+/// for zero-N+1 `created_by` / `updated_by` synthesis alongside `lookup`, `rollup`, `auto_number`,
+/// timestamps, and `formula` evaluation.
+pub fn enrich_records_all_computed_fields(
+    fields: &[TableFieldView],
+    records: &mut [TableRecordView],
+    linked_context: &HashMap<String, HashMap<String, Value>>,
+    user_names: &HashMap<Uuid, String>,
 ) {
     let has_computed = fields
         .iter()
@@ -376,6 +387,7 @@ pub fn enrich_records_computed_fields(
             &formula_plan,
             record,
             linked_context,
+            user_names,
         );
     }
 }
@@ -386,27 +398,100 @@ fn enrich_single_record(
     formula_plan: &FormulaExecutionPlan,
     record: &mut TableRecordView,
     linked_context: &HashMap<String, HashMap<String, Value>>,
+    user_names: &HashMap<Uuid, String>,
 ) {
+    let row_created_at = record.created_at;
+    let row_updated_at = record.updated_at;
+    let row_created_by = record.created_by;
+    let row_updated_by = record.updated_by;
+    let row_seq = record.row_seq;
+
     let Some(data_map) = record.data.as_object_mut() else {
         return;
     };
 
-    // Pass 1: evaluate rollup fields first so formulas can reference rollup outputs.
+    // Pass 0: synthesize system read-only fields (`created_time`, `updated_time`,
+    // `created_by`, `updated_by`, `auto_number`).
     for field in fields {
-        if StrongFieldType::from_field(field) != StrongFieldType::Rollup {
-            continue;
+        match StrongFieldType::from_field(field) {
+            StrongFieldType::CreatedTime => {
+                data_map.insert(
+                    field.key.clone(),
+                    Value::String(row_created_at.to_rfc3339()),
+                );
+            }
+            StrongFieldType::UpdatedTime => {
+                data_map.insert(
+                    field.key.clone(),
+                    Value::String(row_updated_at.to_rfc3339()),
+                );
+            }
+            StrongFieldType::CreatedBy => {
+                let val = synthesize_user_ref(row_created_by.map(|u| u.as_uuid()), user_names);
+                data_map.insert(field.key.clone(), val);
+            }
+            StrongFieldType::UpdatedBy => {
+                let val = synthesize_user_ref(row_updated_by.map(|u| u.as_uuid()), user_names);
+                data_map.insert(field.key.clone(), val);
+            }
+            StrongFieldType::AutoNumber => {
+                let val = match (row_seq, parse_auto_number_options(&field.options_json)) {
+                    (Some(seq), Ok(opts)) => {
+                        Value::String(format_auto_number(&opts, seq, row_created_at))
+                    }
+                    (Some(seq), Err(_)) => Value::String(format!("{seq:04}")),
+                    (None, _) => Value::Null,
+                };
+                data_map.insert(field.key.clone(), val);
+            }
+            _ => {}
         }
-        let Ok(opts) = parse_rollup_options(&field.options_json) else {
-            data_map.insert(
-                field.key.clone(),
-                Value::String("#ERR: invalid rollup configuration".to_string()),
-            );
-            continue;
-        };
+    }
 
-        let linked_rows = resolve_linked_rows(data_map, fields_by_key, &opts, linked_context);
-        let computed = compute_rollup(opts.agg, &linked_rows, &opts.target_field);
-        data_map.insert(field.key.clone(), computed);
+    // Pass 1: evaluate `rollup` and `lookup` fields before formulas so formulas can reference them.
+    for field in fields {
+        match StrongFieldType::from_field(field) {
+            StrongFieldType::Rollup => {
+                let Ok(opts) = parse_rollup_options(&field.options_json) else {
+                    data_map.insert(
+                        field.key.clone(),
+                        Value::String("#ERR: invalid rollup configuration".to_string()),
+                    );
+                    continue;
+                };
+                let linked_rows = resolve_linked_rows_by_key(
+                    data_map,
+                    fields_by_key,
+                    &opts.relation_field,
+                    linked_context,
+                );
+                let computed = compute_rollup(opts.agg, &linked_rows, &opts.target_field);
+                data_map.insert(field.key.clone(), computed);
+            }
+            StrongFieldType::Lookup => {
+                let Ok(opts) = parse_lookup_options(&field.options_json) else {
+                    data_map.insert(
+                        field.key.clone(),
+                        Value::String("#ERR: invalid lookup configuration".to_string()),
+                    );
+                    continue;
+                };
+                let linked_rows = resolve_linked_rows_by_key(
+                    data_map,
+                    fields_by_key,
+                    &opts.relation_field,
+                    linked_context,
+                );
+                let looked_up: Vec<Value> = linked_rows
+                    .iter()
+                    .filter_map(|row| row.as_object()?.get(&opts.target_field))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .collect();
+                data_map.insert(field.key.clone(), Value::Array(looked_up));
+            }
+            _ => {}
+        }
     }
 
     // Pass 2: evaluate formula fields in topological dependency order using cached ASTs.
@@ -450,16 +535,26 @@ fn enrich_single_record(
     }
 }
 
-fn resolve_linked_rows(
+fn synthesize_user_ref(user_id: Option<Uuid>, user_names: &HashMap<Uuid, String>) -> Value {
+    let Some(uid) = user_id else {
+        return Value::Null;
+    };
+    match user_names.get(&uid) {
+        Some(name) => json!({ "id": uid.to_string(), "name": name }),
+        None => json!({ "id": uid.to_string() }),
+    }
+}
+
+fn resolve_linked_rows_by_key(
     data_map: &Map<String, Value>,
     fields_by_key: &HashMap<&str, &TableFieldView>,
-    opts: &RollupOptions,
+    relation_field: &str,
     linked_context: &HashMap<String, HashMap<String, Value>>,
 ) -> Vec<Value> {
-    let Some(rel_cell) = data_map.get(&opts.relation_field) else {
+    let Some(rel_cell) = data_map.get(relation_field) else {
         return Vec::new();
     };
-    let Some(rel_field) = fields_by_key.get(opts.relation_field.as_str()) else {
+    let Some(rel_field) = fields_by_key.get(relation_field) else {
         return Vec::new();
     };
     let Some(rel_opts) = parse_relation_options(&rel_field.options_json) else {
@@ -603,6 +698,8 @@ mod tests {
             data: json!({ "tasks": ["t1", "t2"], "rate": 100 }),
             body_markdown: String::new(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -627,6 +724,8 @@ mod tests {
             data: json!({ "tasks": ["t1"], "rate": 50 }),
             body_markdown: String::new(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -705,6 +804,8 @@ mod tests {
             data: json!({ "projects": cell }),
             body_markdown: String::new(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -761,6 +862,8 @@ mod tests {
             data: json!({ "price": 20, "qty": 3 }),
             body_markdown: String::new(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
