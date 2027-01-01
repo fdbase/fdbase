@@ -8,6 +8,7 @@
 pub mod capture;
 pub mod dsp;
 pub mod meeting_detector;
+pub mod minutes;
 pub mod recorder;
 pub mod spool;
 
@@ -152,6 +153,8 @@ fn default_mode() -> CaptureMode {
 #[serde(rename_all = "camelCase")]
 pub struct CaptureStatusSnapshot {
     pub active: bool,
+    #[serde(default)]
+    pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,6 +184,8 @@ pub struct CaptureStatusSnapshot {
 pub struct AudioRecordingStateEvent {
     pub server_id: Option<String>,
     pub active: bool,
+    #[serde(default)]
+    pub paused: bool,
     pub recording_id: Option<String>,
     pub session_id: Option<String>,
     pub started_at_ms: Option<u64>,
@@ -262,6 +267,7 @@ struct ActiveCaptureSession {
     consent_mode: RecordingConsentMode,
     wav_path: PathBuf,
     encode_flac: bool,
+    paused: Arc<AtomicBool>,
     tcc_suspected: Arc<AtomicBool>,
     mic_stream: MicCaptureStream,
     #[cfg(target_os = "macos")]
@@ -450,6 +456,7 @@ impl AudioEngine {
         match guard.as_ref() {
             Some(sess) => CaptureStatusSnapshot {
                 active: true,
+                paused: sess.paused.load(Ordering::Relaxed),
                 server_id: Some(sess.server_id.clone()),
                 session_id: Some(sess.session_id.clone()),
                 started_at_ms: Some(sess.started_at_ms),
@@ -464,6 +471,7 @@ impl AudioEngine {
             },
             None => CaptureStatusSnapshot {
                 active: false,
+                paused: false,
                 server_id: None,
                 session_id: None,
                 started_at_ms: None,
@@ -658,6 +666,8 @@ impl AudioEngine {
         let mode_worker = req.capture_mode;
         let scope_worker = tap_scope;
         let fallback_worker = tap_fallback_reason.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let paused_worker = paused.clone();
         let tcc_suspected = Arc::new(AtomicBool::new(false));
         let tcc_worker = tcc_suspected.clone();
 
@@ -714,7 +724,7 @@ impl AudioEngine {
                     None
                 };
 
-                if quota_capped {
+                if quota_capped || paused_worker.load(Ordering::Relaxed) {
                     continue;
                 }
 
@@ -725,6 +735,7 @@ impl AudioEngine {
                     let _ = state_tx_worker.send(AudioRecordingStateEvent {
                         server_id: Some(srv_worker.clone()),
                         active: true,
+                        paused: false,
                         recording_id: Some(sid_worker.clone()),
                         session_id: Some(sid_worker.clone()),
                         started_at_ms: Some(started_at_ms),
@@ -747,6 +758,7 @@ impl AudioEngine {
                         let _ = state_tx_worker.send(AudioRecordingStateEvent {
                             server_id: Some(srv_worker.clone()),
                             active: true,
+                            paused: false,
                             recording_id: Some(sid_worker.clone()),
                             session_id: Some(sid_worker.clone()),
                             started_at_ms: Some(started_at_ms),
@@ -827,6 +839,7 @@ impl AudioEngine {
 
         let snap = CaptureStatusSnapshot {
             active: true,
+            paused: false,
             server_id: Some(server_id.clone()),
             session_id: Some(session_id.clone()),
             started_at_ms: Some(started_at_ms),
@@ -843,6 +856,7 @@ impl AudioEngine {
         let _ = self.state_tx.send(AudioRecordingStateEvent {
             server_id: Some(server_id.clone()),
             active: true,
+            paused: false,
             recording_id: Some(session_id.clone()),
             session_id: Some(session_id.clone()),
             started_at_ms: Some(started_at_ms),
@@ -865,6 +879,7 @@ impl AudioEngine {
             consent_mode: req.consent_mode,
             wav_path,
             encode_flac: req.encode_flac,
+            paused,
             tcc_suspected,
             mic_stream,
             #[cfg(target_os = "macos")]
@@ -874,6 +889,56 @@ impl AudioEngine {
             worker,
         });
 
+        Ok(snap)
+    }
+
+    /// Pauses the active recording session without closing the audio stream or finalizing WAV.
+    pub async fn pause_capture(&self) -> AudioResult<CaptureStatusSnapshot> {
+        self.set_capture_paused(true).await
+    }
+
+    /// Resumes a paused recording session.
+    pub async fn resume_capture(&self) -> AudioResult<CaptureStatusSnapshot> {
+        self.set_capture_paused(false).await
+    }
+
+    async fn set_capture_paused(&self, paused: bool) -> AudioResult<CaptureStatusSnapshot> {
+        let guard = self.live_capture.lock().await;
+        let Some(sess) = guard.as_ref() else {
+            return Err(AudioError::Capture(
+                "no active audio capture session".to_string(),
+            ));
+        };
+        sess.paused.store(paused, Ordering::Relaxed);
+        let snap = CaptureStatusSnapshot {
+            active: true,
+            paused,
+            server_id: Some(sess.server_id.clone()),
+            session_id: Some(sess.session_id.clone()),
+            started_at_ms: Some(sess.started_at_ms),
+            capture_mode: Some(sess.capture_mode),
+            channel_layout: Some(sess.channel_layout),
+            tap_scope: sess.tap_scope,
+            tap_fallback_reason: sess.tap_fallback_reason.clone(),
+            consent_mode: Some(sess.consent_mode),
+            enable_cross_meeting_voiceprint: false,
+            wav_path: Some(sess.wav_path.to_string_lossy().to_string()),
+            tcc_permission_suspected: sess.tcc_suspected.load(Ordering::Relaxed),
+        };
+        let _ = self.state_tx.send(AudioRecordingStateEvent {
+            server_id: Some(sess.server_id.clone()),
+            active: true,
+            paused,
+            recording_id: Some(sess.session_id.clone()),
+            session_id: Some(sess.session_id.clone()),
+            started_at_ms: Some(sess.started_at_ms),
+            capture_mode: Some(sess.capture_mode),
+            channel_layout: Some(sess.channel_layout),
+            tap_scope: sess.tap_scope,
+            tap_fallback_reason: sess.tap_fallback_reason.clone(),
+            tcc_permission_suspected: sess.tcc_suspected.load(Ordering::Relaxed),
+            error: None,
+        });
         Ok(snap)
     }
 
@@ -920,6 +985,7 @@ impl AudioEngine {
                 let _ = self.state_tx.send(AudioRecordingStateEvent {
                     server_id: Some(session.server_id.clone()),
                     active: false,
+                    paused: false,
                     recording_id: Some(session.session_id.clone()),
                     session_id: Some(session.session_id.clone()),
                     started_at_ms: Some(session.started_at_ms),
@@ -968,6 +1034,7 @@ impl AudioEngine {
         let _ = self.state_tx.send(AudioRecordingStateEvent {
             server_id: Some(session.server_id.clone()),
             active: false,
+            paused: false,
             recording_id: Some(session.session_id.clone()),
             session_id: Some(session.session_id.clone()),
             started_at_ms: Some(session.started_at_ms),

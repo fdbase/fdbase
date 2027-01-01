@@ -46,6 +46,9 @@ x509-parser = { version = "0.18", default-features = false }
 sha2 = "0.10"
 blake3 = "1.8"
 aes-gcm = "0.10"
+argon2 = "0.5"
+flate2 = "1.2"
+tar = "0.4"
 zeroize = { version = "1.8", features = ["derive"] }
 subtle = "2.6"
 rand = "0.8"

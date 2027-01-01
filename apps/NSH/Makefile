@@ -1,6 +1,6 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: fast check-nsh test-nsh test-rust wire-parity dev build package bundle-macos install install-ui dmg
+.PHONY: fast check-nsh test-nsh test-rust wire-parity dev build package bundle-macos install install-ui dmg sign-macos release-dmg
 
 fast: check-nsh test-nsh test-rust wire-parity
 
@@ -111,6 +111,17 @@ install-ui:
 	echo "Hot-updated UI into /Applications/FDBase.app"
 
 dmg: bundle-macos
-	@rm -f build/release/FDBase-arm64.dmg; \
-	hdiutil create -volname "FDBase" -srcfolder build/release/FDBase.app -ov -format ULMO build/release/FDBase-arm64.dmg; \
-	ls -lh build/release/FDBase-arm64.dmg
+	@rm -rf build/release/dmg-staging build/release/FDBase-arm64.dmg; \
+	mkdir -p build/release/dmg-staging; \
+	ditto build/release/FDBase.app build/release/dmg-staging/FDBase.app; \
+	ln -s /Applications build/release/dmg-staging/Applications; \
+	hdiutil create -volname "FDBase" -srcfolder build/release/dmg-staging -ov -format ULMO build/release/FDBase-arm64.dmg; \
+	rm -rf build/release/dmg-staging; \
+	ls -lh build/release/FDBase-arm64.dmg; \
+	shasum -a 256 build/release/FDBase-arm64.dmg
+
+sign-macos: bundle-macos
+	bash scripts/sign-and-notarize-macos.sh --app build/release/FDBase.app $(if $(filter 1,$(DRY_RUN)),--dry-run,)
+
+release-dmg: dmg
+	bash scripts/sign-and-notarize-macos.sh --app build/release/FDBase.app --dmg build/release/FDBase-arm64.dmg $(if $(filter 1,$(DRY_RUN)),--dry-run,)
