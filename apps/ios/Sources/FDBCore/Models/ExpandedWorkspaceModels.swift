@@ -87,6 +87,12 @@ public struct TableSummary: Sendable, Codable, Equatable, Hashable, Identifiable
     public let slug: String
     public let name: String
     public let description: String
+    public let icon: String
+    public let views: [TableViewSpec]
+    public let viewsJSON: AnyJSONValue?
+    public let recordCount: Int64
+    public let fieldCount: Int64
+    public let createdAt: String?
     public let primaryFieldID: String?
     public let approvalLockFields: [String]
     public let storageTier: String?
@@ -100,6 +106,12 @@ public struct TableSummary: Sendable, Codable, Equatable, Hashable, Identifiable
         slug: String = "",
         name: String,
         description: String = "",
+        icon: String = "",
+        views: [TableViewSpec] = [],
+        viewsJSON: AnyJSONValue? = nil,
+        recordCount: Int64 = 0,
+        fieldCount: Int64 = 0,
+        createdAt: String? = nil,
         primaryFieldID: String? = nil,
         approvalLockFields: [String] = [],
         storageTier: String? = nil,
@@ -112,6 +124,12 @@ public struct TableSummary: Sendable, Codable, Equatable, Hashable, Identifiable
         self.slug = slug
         self.name = name
         self.description = description
+        self.icon = icon
+        self.views = views
+        self.viewsJSON = viewsJSON
+        self.recordCount = recordCount
+        self.fieldCount = fieldCount
+        self.createdAt = createdAt
         self.primaryFieldID = primaryFieldID
         self.approvalLockFields = approvalLockFields
         self.storageTier = storageTier
@@ -126,6 +144,12 @@ public struct TableSummary: Sendable, Codable, Equatable, Hashable, Identifiable
         case slug
         case name
         case description
+        case icon
+        case views
+        case viewsJSON = "views_json"
+        case recordCount = "record_count"
+        case fieldCount = "field_count"
+        case createdAt = "created_at"
         case primaryFieldID = "primary_field_id"
         case approvalLockFields = "approval_lock_fields"
         case storageTier = "storage_tier"
@@ -141,6 +165,13 @@ public struct TableSummary: Sendable, Codable, Equatable, Hashable, Identifiable
         slug = try container.decodeIfPresent(String.self, forKey: .slug) ?? ""
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? slug
         description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+        icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? ""
+        let decodedViews = try container.decodeIfPresent([TableViewSpec].self, forKey: .views) ?? []
+        viewsJSON = try container.decodeIfPresent(AnyJSONValue.self, forKey: .viewsJSON)
+        views = !decodedViews.isEmpty ? decodedViews : ((try? container.decodeIfPresent([TableViewSpec].self, forKey: .viewsJSON)) ?? [])
+        recordCount = try container.decodeIfPresent(Int64.self, forKey: .recordCount) ?? 0
+        fieldCount = try container.decodeIfPresent(Int64.self, forKey: .fieldCount) ?? 0
+        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
         primaryFieldID = try container.decodeIfPresent(String.self, forKey: .primaryFieldID)
         approvalLockFields = try container.decodeIfPresent([String].self, forKey: .approvalLockFields) ?? []
         storageTier = try container.decodeIfPresent(String.self, forKey: .storageTier)
@@ -149,17 +180,22 @@ public struct TableSummary: Sendable, Codable, Equatable, Hashable, Identifiable
     }
 }
 
-/// Typed field schema definition matching `fdbased` `tables.Field`.
+/// Typed field schema definition matching Rust `TableFieldView`.
 public struct TableField: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let id: String
     public let tableID: String
     public let fieldKey: String
     public let name: String
     public let type: String
+    public let required: Bool
     public let options: [String: AnyJSONValue]
     public let position: Int
+    public let widthPx: Int
     public let indexed: Bool
     public let sensitive: Bool
+
+    public var key: String { fieldKey }
+    public var fieldType: String { type }
 
     public init(
         id: String,
@@ -167,8 +203,10 @@ public struct TableField: Sendable, Codable, Equatable, Hashable, Identifiable {
         fieldKey: String,
         name: String,
         type: String = "text",
+        required: Bool = false,
         options: [String: AnyJSONValue] = [:],
         position: Int = 0,
+        widthPx: Int = 160,
         indexed: Bool = false,
         sensitive: Bool = false
     ) {
@@ -177,41 +215,27 @@ public struct TableField: Sendable, Codable, Equatable, Hashable, Identifiable {
         self.fieldKey = fieldKey
         self.name = name
         self.type = type
+        self.required = required
         self.options = options
         self.position = position
+        self.widthPx = widthPx
         self.indexed = indexed
         self.sensitive = sensitive
-    }
-
-    /// Returns whether the column is computed server-side (read-only in creation/edit forms).
-    public var isComputedOrReadOnly: Bool {
-        let lower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower == "formula" || lower == "lookup" || lower == "rollup" || lower == "auto_number"
-    }
-
-    /// Extracts configured option choices for `single_select` / `multi_select` fields when present.
-    public var selectChoices: [String] {
-        guard let choicesVal = options["choices"] ?? options["options"] else { return [] }
-        guard case let .array(items) = choicesVal else { return [] }
-        return items.compactMap { item -> String? in
-            if let direct = ResilientDecode.nonBlank(item.stringValue) {
-                return direct
-            }
-            if case let .object(dict) = item {
-                return ResilientDecode.nonBlank(dict["label"]?.stringValue ?? dict["name"]?.stringValue ?? dict["value"]?.stringValue)
-            }
-            return nil
-        }
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case tableID = "table_id"
+        case key
         case fieldKey = "field_key"
         case name
+        case fieldType = "field_type"
         case type
+        case required
+        case optionsJSON = "options_json"
         case options
         case position
+        case widthPx = "width_px"
         case indexed
         case sensitive
     }
@@ -220,13 +244,34 @@ public struct TableField: Sendable, Codable, Equatable, Hashable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = ResilientDecode.stringOrInt(from: container, forKey: .id) ?? ""
         tableID = try container.decodeIfPresent(String.self, forKey: .tableID) ?? ""
-        fieldKey = try container.decodeIfPresent(String.self, forKey: .fieldKey) ?? id
+        fieldKey = try ResilientDecode.firstNonBlank(from: container, keys: [.key, .fieldKey]) ?? id
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? fieldKey
-        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "text"
-        options = try container.decodeIfPresent([String: AnyJSONValue].self, forKey: .options) ?? [:]
+        type = try ResilientDecode.firstNonBlank(from: container, keys: [.fieldType, .type]) ?? "text"
+        required = try container.decodeIfPresent(Bool.self, forKey: .required) ?? false
+        if let raw = try container.decodeIfPresent(AnyJSONValue.self, forKey: .optionsJSON), case let .object(dict) = raw {
+            options = dict
+        } else if let raw = try container.decodeIfPresent(AnyJSONValue.self, forKey: .options), case let .object(dict) = raw {
+            options = dict
+        } else {
+            options = [:]
+        }
         position = try container.decodeIfPresent(Int.self, forKey: .position) ?? 0
+        widthPx = try container.decodeIfPresent(Int.self, forKey: .widthPx) ?? 160
         indexed = try container.decodeIfPresent(Bool.self, forKey: .indexed) ?? false
         sensitive = try container.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(tableID, forKey: .tableID)
+        try container.encode(fieldKey, forKey: .key)
+        try container.encode(name, forKey: .name)
+        try container.encode(type, forKey: .fieldType)
+        try container.encode(required, forKey: .required)
+        try container.encode(options, forKey: .optionsJSON)
+        try container.encode(position, forKey: .position)
+        try container.encode(widthPx, forKey: .widthPx)
     }
 }
 
@@ -283,28 +328,32 @@ public struct TableWithSchema: Sendable, Codable, Equatable, Hashable {
     ) {
         self.table = table
         self.fields = fields
-        self.views = views
+        self.views = views.isEmpty ? table.views : views
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         table = try container.decode(TableSummary.self, forKey: .table)
         fields = try container.decodeIfPresent([TableField].self, forKey: .fields) ?? []
-        views = try container.decodeIfPresent([TableViewSpec].self, forKey: .views) ?? []
+        let topLevelViews = try container.decodeIfPresent([TableViewSpec].self, forKey: .views) ?? []
+        views = !table.views.isEmpty ? table.views : topLevelViews
     }
 }
 
-/// Single multi-dimensional table record matching `fdbased` `tables.Record`.
+/// Single multi-dimensional table record matching Rust `TableRecordView`.
 public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let id: String
     public let tableID: String
     public let spaceID: String
     public let autoNumber: Int64
     public let data: [String: AnyJSONValue]
+    public let bodyMarkdown: String
     public let computed: [String: AnyJSONValue]
     public let recalcStatus: String
+    public let version: Int?
     public let dataVersion: Int
     public let locked: Bool
+    public let createdAt: String?
     public let updatedAt: String?
 
     public init(
@@ -313,10 +362,13 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         spaceID: String = "",
         autoNumber: Int64 = 0,
         data: [String: AnyJSONValue] = [:],
+        bodyMarkdown: String = "",
         computed: [String: AnyJSONValue] = [:],
         recalcStatus: String = "idle",
+        version: Int? = nil,
         dataVersion: Int = 1,
         locked: Bool = false,
+        createdAt: String? = nil,
         updatedAt: String? = nil
     ) {
         self.id = id
@@ -324,67 +376,14 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         self.spaceID = spaceID
         self.autoNumber = autoNumber
         self.data = data
+        self.bodyMarkdown = bodyMarkdown
         self.computed = computed
         self.recalcStatus = recalcStatus
-        self.dataVersion = dataVersion
+        self.version = version
+        self.dataVersion = version ?? dataVersion
         self.locked = locked
+        self.createdAt = createdAt
         self.updatedAt = updatedAt
-    }
-
-    /// Resolves a field value checking `data` first and falling back to server-derived `computed`.
-    public func value(for fieldKey: String) -> AnyJSONValue? {
-        if let raw = data[fieldKey], raw != .null {
-            return raw
-        }
-        if let comp = computed[fieldKey], comp != .null {
-            return comp
-        }
-        return nil
-    }
-
-    /// Formats a field cell value cleanly for mobile card/grid display.
-    public func formattedValue(for field: TableField) -> String {
-        if field.type.lowercased() == "auto_number" && value(for: field.fieldKey) == nil {
-            return autoNumber > 0 ? "#\(autoNumber)" : "—"
-        }
-        guard let val = value(for: field.fieldKey) else { return "—" }
-        return Self.formatJSONValue(val, fieldType: field.type)
-    }
-
-    public static func formatJSONValue(_ value: AnyJSONValue, fieldType: String = "text") -> String {
-        switch value {
-        case .null:
-            return "—"
-        case let .bool(flag):
-            return flag ? "是" : "否"
-        case let .int(num):
-            if fieldType.lowercased() == "percent" {
-                return "\(num)%"
-            }
-            return "\(num)"
-        case let .double(num):
-            if fieldType.lowercased() == "percent" {
-                return String(format: "%.1f%%", num)
-            }
-            if num.rounded() == num && abs(num) < 1_000_000_000 {
-                return "\(Int64(num))"
-            }
-            return String(format: "%.2f", num)
-        case let .string(text):
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "—" : trimmed
-        case let .array(items):
-            let parts = items.compactMap { item -> String? in
-                let formatted = formatJSONValue(item)
-                return formatted == "—" ? nil : formatted
-            }
-            return parts.isEmpty ? "—" : parts.joined(separator: "、")
-        case let .object(dict):
-            if let title = dict["title"]?.stringValue ?? dict["name"]?.stringValue ?? dict["label"]?.stringValue {
-                return title
-            }
-            return "\(dict.count) 项"
-        }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -393,10 +392,13 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         case spaceID = "space_id"
         case autoNumber = "auto_number"
         case data
+        case bodyMarkdown = "body_markdown"
         case computed
         case recalcStatus = "recalc_status"
+        case version
         case dataVersion = "data_version"
         case locked
+        case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
 
@@ -407,11 +409,28 @@ public struct TableRecord: Sendable, Codable, Equatable, Hashable, Identifiable 
         spaceID = try container.decodeIfPresent(String.self, forKey: .spaceID) ?? ""
         autoNumber = try container.decodeIfPresent(Int64.self, forKey: .autoNumber) ?? 0
         data = try container.decodeIfPresent([String: AnyJSONValue].self, forKey: .data) ?? [:]
+        bodyMarkdown = try container.decodeIfPresent(String.self, forKey: .bodyMarkdown) ?? ""
         computed = try container.decodeIfPresent([String: AnyJSONValue].self, forKey: .computed) ?? [:]
         recalcStatus = try container.decodeIfPresent(String.self, forKey: .recalcStatus) ?? "idle"
-        dataVersion = try container.decodeIfPresent(Int.self, forKey: .dataVersion) ?? 1
+        let rawVersion = try container.decodeIfPresent(Int.self, forKey: .version)
+        let rawDataVersion = try container.decodeIfPresent(Int.self, forKey: .dataVersion)
+        version = rawVersion ?? rawDataVersion
+        dataVersion = rawVersion ?? rawDataVersion ?? 1
         locked = try container.decodeIfPresent(Bool.self, forKey: .locked) ?? false
+        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(tableID, forKey: .tableID)
+        try container.encode(spaceID, forKey: .spaceID)
+        try container.encode(data, forKey: .data)
+        try container.encode(bodyMarkdown, forKey: .bodyMarkdown)
+        try container.encodeIfPresent(version, forKey: .version)
+        try container.encodeIfPresent(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(updatedAt, forKey: .updatedAt)
     }
 }
 
@@ -472,63 +491,6 @@ public struct TableQueryRequest: Sendable, Codable, Equatable, Hashable {
         case filterConjunction = "filter_conjunction"
         case filters
         case sorts
-    }
-}
-
-public struct TableQueryResult: Sendable, Codable, Equatable, Hashable {
-    public let items: [TableRecord]
-    public let total: Int64
-    public let fields: [TableField]
-    public let nextCursor: String?
-
-    public init(
-        items: [TableRecord] = [],
-        total: Int64 = 0,
-        fields: [TableField] = [],
-        nextCursor: String? = nil
-    ) {
-        self.items = items
-        self.total = total
-        self.fields = fields
-        self.nextCursor = nextCursor
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case items
-        case total
-        case fields
-        case nextCursor = "next_cursor"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        items = try container.decodeIfPresent([TableRecord].self, forKey: .items) ?? []
-        total = try container.decodeIfPresent(Int64.self, forKey: .total) ?? Int64(items.count)
-        fields = try container.decodeIfPresent([TableField].self, forKey: .fields) ?? []
-        nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-    }
-}
-
-public struct CreateTableRecordRequest: Sendable, Codable, Equatable, Hashable {
-    public let data: [String: AnyJSONValue]
-
-    public init(data: [String: AnyJSONValue]) {
-        self.data = data
-    }
-}
-
-public struct UpdateTableRecordRequest: Sendable, Codable, Equatable, Hashable {
-    public let data: [String: AnyJSONValue]
-    public let expectedDataVersion: Int?
-
-    public init(data: [String: AnyJSONValue], expectedDataVersion: Int? = nil) {
-        self.data = data
-        self.expectedDataVersion = expectedDataVersion
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case data
-        case expectedDataVersion = "expected_data_version"
     }
 }
 

@@ -1088,12 +1088,7 @@ public actor HermeticUITestAPIClient: FDBAPIClientProtocol {
 
     // MARK: - M2 Multi-Dimensional Tables
 
-    public func listTables(
-        endpoint: ServerEndpoint,
-        spaceSlug: String?,
-        limit: Int?,
-        offset: Int?
-    ) async throws -> [TableSummary] {
+    public func listTables(endpoint: ServerEndpoint, spaceSlug: String?, limit: Int?, offset: Int?) async throws -> [TableSummary] {
         _ = (endpoint, spaceSlug, limit, offset)
         return [HermeticUITestFixture.demoTableSummary]
     }
@@ -1103,24 +1098,16 @@ public actor HermeticUITestAPIClient: FDBAPIClientProtocol {
         return TableWithSchema(
             table: HermeticUITestFixture.demoTableSummary,
             fields: HermeticUITestFixture.demoTableFields,
-            views: [
-                TableViewSpec(id: "view_grid", tableID: HermeticUITestFixture.tableID, name: "默认视图", kind: "grid"),
-            ]
+            views: [TableViewSpec(id: "view_grid", tableID: HermeticUITestFixture.tableID, name: "默认视图", kind: "grid")]
         )
     }
 
-    public func queryTableRecords(
-        endpoint: ServerEndpoint,
-        tableID: String,
-        request: TableQueryRequest
-    ) async throws -> TableQueryResult {
+    public func queryTableRecords(endpoint: ServerEndpoint, tableID: String, request: TableQueryRequest) async throws -> TableQueryResult {
         _ = (endpoint, tableID)
         var filtered = tableRecords
         if let q = request.search?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
             filtered = filtered.filter { rec in
-                rec.data.values.contains { val in
-                    TableRecord.formatJSONValue(val).localizedCaseInsensitiveContains(q)
-                }
+                rec.data.values.contains { TableRecord.formatJSONValue($0).localizedCaseInsensitiveContains(q) }
             }
         }
         if let primarySort = request.sorts.first {
@@ -1130,59 +1117,41 @@ public actor HermeticUITestAPIClient: FDBAPIClientProtocol {
                 return primarySort.desc ? (lVal > rVal) : (lVal < rVal)
             }
         }
-        return TableQueryResult(
-            items: filtered,
-            total: Int64(filtered.count),
-            fields: HermeticUITestFixture.demoTableFields,
-            nextCursor: nil
-        )
+        return TableQueryResult(items: filtered, total: Int64(filtered.count), fields: HermeticUITestFixture.demoTableFields, nextCursor: nil)
     }
 
-    public func createTableRecord(
-        endpoint: ServerEndpoint,
-        tableID: String,
-        request: CreateTableRecordRequest
-    ) async throws -> TableRecord {
+    public func createTableRecord(endpoint: ServerEndpoint, tableID: String, request: CreateTableRecordRequest) async throws -> TableRecord {
         _ = endpoint
         let nextAuto = (tableRecords.map(\.autoNumber).max() ?? 0) + 1
         let created = TableRecord(
-            id: "rec_demo_\(nextAuto)",
-            tableID: tableID,
-            spaceID: HermeticUITestFixture.demoSpace.id,
-            autoNumber: nextAuto,
-            data: request.data,
-            updatedAt: "2026-12-26T09:10:00Z"
+            id: "rec_demo_\(nextAuto)", tableID: tableID, spaceID: HermeticUITestFixture.demoSpace.id,
+            autoNumber: nextAuto, data: request.data, bodyMarkdown: request.bodyMarkdown ?? "", updatedAt: "2026-12-26T09:10:00Z"
         )
         tableRecords.insert(created, at: 0)
         return created
     }
 
-    public func updateTableRecord(
-        endpoint: ServerEndpoint,
-        tableID: String,
-        recordID: String,
-        request: UpdateTableRecordRequest
-    ) async throws -> TableRecord {
+    public func updateTableRecord(endpoint: ServerEndpoint, tableID: String, recordID: String, request: UpdateTableRecordRequest) async throws -> TableRecord {
         _ = (endpoint, tableID)
         if let idx = tableRecords.firstIndex(where: { $0.id == recordID }) {
             let old = tableRecords[idx]
             var merged = old.data
-            for (k, v) in request.data {
-                merged[k] = v
-            }
+            for (k, v) in request.data { merged[k] = v }
             let updated = TableRecord(
-                id: old.id,
-                tableID: old.tableID,
-                spaceID: old.spaceID,
-                autoNumber: old.autoNumber,
-                data: merged,
-                dataVersion: old.dataVersion + 1,
-                updatedAt: "2026-12-26T09:12:00Z"
+                id: old.id, tableID: old.tableID, spaceID: old.spaceID, autoNumber: old.autoNumber,
+                data: merged, bodyMarkdown: request.bodyMarkdown ?? old.bodyMarkdown,
+                version: (old.version ?? old.dataVersion) + 1, dataVersion: old.dataVersion + 1, updatedAt: "2026-12-26T09:12:00Z"
             )
             tableRecords[idx] = updated
             return updated
         }
-        return TableRecord(id: recordID, tableID: tableID, data: request.data)
+        return TableRecord(id: recordID, tableID: tableID, data: request.data, bodyMarkdown: request.bodyMarkdown ?? "")
+    }
+
+    public func deleteTableRecord(endpoint: ServerEndpoint, tableID: String, recordID: String) async throws -> Bool {
+        _ = (endpoint, tableID)
+        tableRecords.removeAll { $0.id == recordID }
+        return true
     }
 
     // MARK: - M2 Workspace Calendar

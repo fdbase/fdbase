@@ -347,6 +347,7 @@ public protocol TablesClientProtocol: Sendable {
     func queryTableRecords(endpoint: ServerEndpoint, tableID: String, request: TableQueryRequest) async throws -> TableQueryResult
     func createTableRecord(endpoint: ServerEndpoint, tableID: String, request: CreateTableRecordRequest) async throws -> TableRecord
     func updateTableRecord(endpoint: ServerEndpoint, tableID: String, recordID: String, request: UpdateTableRecordRequest) async throws -> TableRecord
+    func deleteTableRecord(endpoint: ServerEndpoint, tableID: String, recordID: String) async throws -> Bool
 }
 
 public extension TablesClientProtocol {
@@ -391,6 +392,15 @@ public extension TablesClientProtocol {
     ) async throws -> TableRecord {
         _ = (endpoint, tableID, recordID, request)
         throw FDBAppError.unexpected(typeName: "UnimplementedTablesAPI", detail: "updateTableRecord")
+    }
+
+    func deleteTableRecord(
+        endpoint: ServerEndpoint,
+        tableID: String,
+        recordID: String
+    ) async throws -> Bool {
+        _ = (endpoint, tableID, recordID)
+        throw FDBAppError.unexpected(typeName: "UnimplementedTablesAPI", detail: "deleteTableRecord")
     }
 }
 
