@@ -58,12 +58,15 @@
 
 .zcode-reasoning-trigger {
   width: 100%;
+  min-height: 28px;
+  max-height: 32px;
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-6) var(--space-10);
+  padding: var(--space-4) var(--space-10);
   text-align: left;
   font-size: var(--text-caption);
+  line-height: var(--leading-tight);
   color: var(--secondary);
   transition: background-color var(--hover), color var(--hover);
 }
@@ -103,6 +106,19 @@
   color: var(--tertiary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@keyframes zcode-summary-slide {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .zcode-reasoning-preview {
@@ -112,6 +128,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  animation: zcode-summary-slide 180ms var(--ease-out) both;
 }
 
 .zcode-reasoning-chevron {
@@ -121,10 +138,37 @@
   flex-shrink: 0;
 }
 
+/* Smooth CSS Grid Expand/Collapse (0fr -> 1fr) */
+
+.zcode-collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.3s var(--ease-out);
+}
+
+.zcode-collapse-grid.is-open {
+  grid-template-rows: 1fr;
+}
+
+.zcode-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zcode-collapse-grid {
+    transition: none;
+  }
+
+  .zcode-reasoning-preview {
+    animation: none;
+  }
+}
+
 .zcode-reasoning-body {
   padding: var(--space-8) var(--space-12) var(--space-10);
   border-top: 1px solid var(--border);
-  max-height: 240px;
+  max-height: 220px;
   overflow-y: auto;
   font-size: var(--text-caption);
   line-height: var(--leading-body);
@@ -858,4 +902,229 @@
   flex-direction: column;
   gap: var(--space-2);
   padding-left: var(--space-12);
+}
+
+/* ==========================================================================
+   6-Category ToolStepRenderers & Completed-Turn 「已工作 Ns」 Rollup
+   ========================================================================== */
+
+.zcode-tool-read-verb {
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.zcode-tool-file-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color var(--hover);
+}
+
+button.zcode-tool-file-chip:hover {
+  background-color: var(--field-strong);
+}
+
+.zcode-tool-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.zcode-diff-added {
+  color: var(--added);
+}
+
+.zcode-diff-deleted {
+  color: var(--removed);
+}
+
+.zcode-tool-diff {
+  border-radius: var(--radius-xs);
+  background-color: var(--code-background);
+  padding: var(--space-6) var(--space-8);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  line-height: 1.5;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.zcode-tool-diff-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--secondary);
+}
+
+.zcode-tool-diff-line.is-add {
+  color: var(--added);
+}
+
+.zcode-tool-diff-line.is-del {
+  color: var(--removed);
+}
+
+.zcode-tool-exec-cmd {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-exec-output-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.zcode-exec-output {
+  margin: 0;
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--code-background);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  line-height: 1.5;
+  color: var(--text);
+  max-height: 5lh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.zcode-exec-frozen-hint {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  text-align: right;
+}
+
+.zcode-tool-empty-output {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  padding: var(--space-4) var(--space-6);
+}
+
+.zcode-mcp-result-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zcode-mcp-params-fold {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.zcode-tool-secondary-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-tool-secondary-toggle:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.zcode-tool-subagent-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.zcode-tool-subagent-done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--added);
+  flex-shrink: 0;
+}
+
+.zcode-turn-rollup {
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.zcode-turn-rollup.has-failed {
+  background-color: var(--danger-tint);
+}
+
+.zcode-turn-rollup-trigger {
+  width: 100%;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-4) var(--space-10);
+  text-align: left;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-turn-rollup-trigger:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.zcode-turn-rollup-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.zcode-turn-rollup-title {
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.zcode-turn-rollup-meta {
+  flex: 1;
+  min-width: 0;
+  color: var(--tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-turn-rollup-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-8) var(--space-8);
+  border-top: 1px solid var(--border);
 }

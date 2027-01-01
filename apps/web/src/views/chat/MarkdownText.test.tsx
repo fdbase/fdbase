@@ -431,4 +431,44 @@ describe('Streaming Markdown & Syntax Highlighting', () => {
     expect(idxMid).toBeGreaterThan(idxFirst);
     expect(idxThird).toBeGreaterThan(idxMid);
   });
+
+  it('defers heavy syntax highlighting for an unclosed streaming code fence and highlights once closed', () => {
+    const unclosed = '```ts\nconst answer = 42;';
+    const streamingHtml = renderToStaticMarkup(
+      <MarkdownText content={unclosed} isStreaming={true} />,
+    );
+    expect(streamingHtml).toContain('data-deferred-highlight="true"');
+    expect(streamingHtml).not.toContain('md-tok-keyword');
+    expect(streamingHtml).toContain('const answer = 42;');
+
+    const closed = '```ts\nconst answer = 42;\n```';
+    const closedHtml = renderToStaticMarkup(
+      <MarkdownText content={closed} isStreaming={true} />,
+    );
+    expect(closedHtml).not.toContain('data-deferred-highlight="true"');
+    expect(closedHtml).toContain('md-tok-keyword');
+  });
+
+  it('renders semantic h1-h6 reading scale and attaches zero reveal spans to completed static messages', () => {
+    const md = [
+      '# 一级标题',
+      '## 二级标题',
+      '### 三级标题',
+      '##### 五级标题',
+      '###### 六级标题',
+      '',
+      '包含 **中文加粗** 与 [文档链接](https://fdbase.dev) 以及 `inlineCode`。',
+    ].join('\n');
+
+    const html = renderToStaticMarkup(
+      <MarkdownText content={md} isStreaming={false} />,
+    );
+    expect(html).toContain('class="md-h1"');
+    expect(html).toContain('class="md-h2"');
+    expect(html).toContain('class="md-h3"');
+    expect(html).toContain('class="md-h5"');
+    expect(html).toContain('class="md-h6"');
+    expect(html).not.toContain('data-zcode-reveal');
+    expect(html).not.toContain('data-zcode-reveal-marker');
+  });
 });

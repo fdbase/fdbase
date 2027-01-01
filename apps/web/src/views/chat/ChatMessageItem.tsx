@@ -26,9 +26,8 @@ import type {
 import type { NavSection } from '../../shell/NavRail';
 import { InlineApprovalCard } from './InlineApprovalCard';
 import { MarkdownText } from './MarkdownText';
-import { ReasoningBlock } from './ReasoningBlock';
 import type { ToolTraceStep } from './ThinkingRow';
-import { ToolGroupBlock } from './ToolGroupBlock';
+import { TurnProcessSection } from './ToolGroupBlock';
 import {
   formatMessageTime,
   formatTimeDivider,
@@ -286,18 +285,16 @@ export const ChatMessageItem = memo(function ChatMessageItem({
             </div>
           ) : null}
 
-          {!isUser && (thinkingContent || thinkingIsStreaming) ? (
-            <ReasoningBlock
-              content={thinkingContent}
-              isStreaming={thinkingIsStreaming}
-              elapsedMs={thinkingElapsedMs}
-            />
-          ) : null}
-
-          {!isUser && visibleSteps.length > 0 ? (
-            <ToolGroupBlock
-              steps={visibleSteps}
+          {!isUser ? (
+            <TurnProcessSection
+              turnKey={msg.id}
+              conversationId={conversation.id}
               isStreaming={msg.status === 'streaming'}
+              thinkingContent={thinkingContent}
+              thinkingIsStreaming={thinkingIsStreaming}
+              thinkingElapsedMs={thinkingElapsedMs}
+              steps={visibleSteps}
+              onPreviewDiff={handlePreviewDiff}
             />
           ) : null}
           {!isUser ? <MemoryBookkeepingSlot steps={bookkeepingSteps} /> : null}

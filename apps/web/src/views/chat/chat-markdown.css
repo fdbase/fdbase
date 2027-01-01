@@ -1,7 +1,116 @@
 /* ==========================================================================
-   Streaming Markdown, Syntax Highlighting, Alerts & Math Styles
-   Strictly derived from theme.css design tokens (zero raw hex/rgba).
+   Streaming Markdown, Reading Typography, 4th-Gen Opacity Reveal & Alerts
+   Strictly derived from theme.css design tokens (zero raw hex/rgba/color-mix).
    ========================================================================== */
+
+/* Reading-Oriented Markdown Typography (ZCode & NSH markdownPreset parity) */
+
+.md-root {
+  line-height: 1.72;
+  color: var(--text);
+}
+
+.md-root .md-paragraph {
+  margin: 0;
+  line-height: 1.72;
+}
+
+.md-root strong,
+.md-root b {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.md-root .md-h1,
+.md-root .md-h2,
+.md-root .md-h3,
+.md-root .md-h4,
+.md-root .md-h5,
+.md-root .md-h6 {
+  margin: var(--space-4) 0 0;
+  line-height: var(--leading-tight);
+  color: var(--text);
+}
+
+.md-root .md-h1 {
+  font-size: var(--text-title2);
+  font-weight: 600;
+}
+
+.md-root .md-h2 {
+  font-size: var(--text-title3);
+  font-weight: 600;
+}
+
+.md-root .md-h3,
+.md-root .md-h4 {
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.md-root .md-h5 {
+  font-size: var(--text-body);
+  font-weight: 500;
+}
+
+.md-root .md-h6 {
+  font-size: var(--text-body);
+  font-weight: 400;
+  color: var(--secondary);
+}
+
+.md-root .md-list {
+  line-height: 1.72;
+}
+
+.md-root .md-list li::marker {
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.md-root .md-link,
+.md-root .md-fdb-link {
+  color: var(--avatar-blue);
+  text-decoration: none;
+  text-underline-offset: 4px;
+  transition: color var(--hover);
+}
+
+.md-root .md-link:hover,
+.md-root .md-fdb-link:hover {
+  text-decoration: underline dotted;
+  text-decoration-color: var(--avatar-blue);
+}
+
+/* ZCode 4th-Gen Opacity-Only Streaming Reveal (zero layout shift) */
+
+@keyframes zcode-reveal-fade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.md-root [data-zcode-reveal] {
+  animation: zcode-reveal-fade 300ms ease-out var(--zcode-reveal-delay, 0ms) both;
+}
+
+.md-root li[data-zcode-reveal-marker]::marker {
+  animation: zcode-reveal-fade 300ms ease-out var(--zcode-reveal-marker-delay, 0ms) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-root [data-zcode-reveal],
+  .md-root li[data-zcode-reveal-marker]::marker {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* Code Block Header, Line Numbers & Wrap Controls */
 
 .md-code-header-meta {
   display: inline-flex;
