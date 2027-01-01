@@ -5,7 +5,7 @@
  * delegations (`nativeBridge.shimList`) into a restrained list + detail workspace.
  * Empty states hide the detail pane to avoid OA-style empty chrome.
  */
-import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { resolvedLocale } from "../lib/i18n";
@@ -49,6 +49,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
 
   const records = signal<UnifiedApprovalRecord[]>([]);
   const loading = signal(false);
+  const loadError = signal<string | null>(null);
   const submitting = signal(false);
   const selectedId = signal<string | null>(null);
 
@@ -57,40 +58,89 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
   const searchDraft = signal("");
   const searchQuery = signal("");
 
-  const loadApprovals = async () => {
+  let reqSeq = 0;
+  let lastLoadedSpaceId: string | null = null;
+
+  const loadApprovals = async (targetSpaceId = activeSpaceId()) => {
+    const seq = ++reqSeq;
+    const spaceChanged = lastLoadedSpaceId !== null && lastLoadedSpaceId !== targetSpaceId;
+    if (spaceChanged) {
+      records.update((list) => list.filter((r) => r.source === "local_shim"));
+      selectedId.set(null);
+    }
     loading.set(true);
     try {
-      const spaceId = activeSpaceId();
-      const [serverRes, shimRes] = await Promise.all([
-        apiClient
-          .listApprovals(spaceId)
-          .catch(() => ({ approvals: [] as ApprovalItem[] })),
+      const [serverResult, shimRes] = await Promise.all([
+        apiClient.listApprovals(targetSpaceId).then(
+          (res) => ({ ok: true as const, approvals: res.approvals }),
+          (err: unknown) => ({
+            ok: false as const,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        ),
         nativeBridge.shimList().catch(() => [] as ShimSessionInfo[]),
       ]);
-      const merged = [
-        ...fromShimSessions(shimRes, isZh()),
-        ...serverRes.approvals.map(fromServerApproval),
-      ];
-      records.set(merged);
-      syncApprovalsPendingState(
-        merged
-          .filter((r) => r.status === "pending")
-          .map((r) => ({
-            id: r.id,
-            title: r.title,
-            summary: r.payloadPreview || r.toolName,
-            createdAt: r.createdAt,
-          })),
-      );
-      if (!selectedId() && merged.length > 0) {
-        selectedId.set(merged[0].id);
+      if (seq !== reqSeq || activeSpaceId() !== targetSpaceId) {
+        return;
+      }
+
+      const shimRecords = fromShimSessions(shimRes, isZh());
+      if (serverResult.ok) {
+        loadError.set(null);
+        lastLoadedSpaceId = targetSpaceId;
+        const merged = [
+          ...shimRecords,
+          ...serverResult.approvals.map(fromServerApproval),
+        ];
+        records.set(merged);
+        syncApprovalsPendingState(
+          merged
+            .filter((r) => r.status === "pending")
+            .map((r) => ({
+              id: r.id,
+              title: r.title,
+              summary: r.payloadPreview || r.toolName,
+              createdAt: r.createdAt,
+            })),
+        );
+        if (!selectedId() && merged.length > 0) {
+          selectedId.set(merged[0].id);
+        }
+      } else {
+        loadError.set(serverResult.error);
+        const retainedServer = spaceChanged
+          ? []
+          : records().filter((r) => r.source === "server");
+        const merged = [...shimRecords, ...retainedServer];
+        records.set(merged);
+        syncApprovalsPendingState(
+          shimRecords
+            .filter((r) => r.status === "pending")
+            .map((r) => ({
+              id: r.id,
+              title: r.title,
+              summary: r.payloadPreview || r.toolName,
+              createdAt: r.createdAt,
+            })),
+          { scope: "shim_only" },
+        );
+        if (!selectedId() && merged.length > 0) {
+          selectedId.set(merged[0].id);
+        }
       }
     } finally {
-      loading.set(false);
+      if (seq === reqSeq) {
+        loading.set(false);
+      }
     }
   };
 
-  void loadApprovals();
+  effect(() => {
+    const spaceId = activeSpaceId();
+    queueMicrotask(() => {
+      void loadApprovals(spaceId);
+    });
+  });
 
   const filteredRecords = computed<UnifiedApprovalRecord[]>(() =>
     filterApprovals(records(), {
@@ -129,7 +179,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
     item: UnifiedApprovalRecord,
     decision: "approved" | "rejected",
     note: string,
-  ) => {
+  ): Promise<boolean> => {
     submitting.set(true);
     try {
       if (item.source === "local_shim" && item.shimSessionId) {
@@ -160,12 +210,14 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
               : `Rejected "${item.title}"`,
         severity: decision === "approved" ? "success" : "warning",
       });
+      return true;
     } catch (err) {
       pushToast({
         title: isZh() ? "审批提交失败" : "Approval decision failed",
         description: err instanceof Error ? err.message : String(err),
         severity: "danger",
       });
+      return false;
     } finally {
       submitting.set(false);
     }
@@ -231,6 +283,31 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
         </View>
       </View>
 
+      {/* Transient Fetch Error Banner */}
+      <If when={Boolean(loadError())}>
+        <View
+          testID="approvals-error-banner"
+          class="flex-row items-center justify-between gap-3 rounded-[12px] bg-destructive/10 px-3.5 py-2.5"
+        >
+          <View class="flex-row items-center gap-2 flex-1 min-w-0">
+            <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
+            <Text class="flex-1 text-xs text-foreground truncate">
+              {isZh()
+                ? `加载审批列表失败（待审批提醒已保留）：${loadError() ?? ""}`
+                : `Failed to load approvals (pending alerts preserved): ${loadError() ?? ""}`}
+            </Text>
+          </View>
+          <ToneButton
+            testID="approvals-retry-btn"
+            variant="secondary"
+            size="sm"
+            disabled={loading()}
+            label={isZh() ? "重试" : "Retry"}
+            onPress={() => void loadApprovals(activeSpaceId())}
+          />
+        </View>
+      </If>
+
       {/* Records Split Workspace (hides detail box cleanly when empty) */}
       <If
         when={filteredRecords().length > 0}
@@ -238,18 +315,37 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
           <View class="py-10">
             <ToneEmpty
               title={
-                statusFilter() === "pending"
+                loadError()
                   ? isZh()
-                    ? "当前没有待审批请求"
-                    : "No pending approvals"
-                  : isZh()
-                    ? "暂无匹配的审批记录"
-                    : "No matching approval records"
+                    ? "审批列表加载失败"
+                    : "Failed to load approvals"
+                  : statusFilter() === "pending"
+                    ? isZh()
+                      ? "当前没有待审批请求"
+                      : "No pending approvals"
+                    : isZh()
+                      ? "暂无匹配的审批记录"
+                      : "No matching approval records"
               }
+              description={loadError() ?? undefined}
               actionLabel={
-                hasActiveFilter() ? (isZh() ? "查看全部记录" : "Show All Records") : undefined
+                loadError()
+                  ? isZh()
+                    ? "重试"
+                    : "Retry"
+                  : hasActiveFilter()
+                    ? isZh()
+                      ? "查看全部记录"
+                      : "Show All Records"
+                    : undefined
               }
-              onAction={hasActiveFilter() ? resetFilters : undefined}
+              onAction={
+                loadError()
+                  ? () => void loadApprovals(activeSpaceId())
+                  : hasActiveFilter()
+                    ? resetFilters
+                    : undefined
+              }
             />
           </View>
         }
@@ -315,7 +411,7 @@ export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
           <ApprovalDetailDrawer
             item={selectedRecord}
             submitting={submitting}
-            onDecide={(item, decision, note) => void handleDecide(item, decision, note)}
+            onDecide={(item, decision, note) => handleDecide(item, decision, note)}
           />
         </View>
       </If>

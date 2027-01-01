@@ -412,7 +412,7 @@ function buildMemoryShowcaseNetwork(): Record<
     "GET */api/v1/spaces/default/memory/config": () =>
       jsonResp({
         space_id: "default",
-        active_driver: "builtin.space",
+        active_driver: activeDriver === "external_mcp" ? "mcp" : "builtin.space",
         mcp_server_id: null,
         strategy_skill_slug: activeStrategySlug,
         memory_rev: 14,
@@ -420,64 +420,59 @@ function buildMemoryShowcaseNetwork(): Record<
         index_token_cap: 1600,
         updated_at: "2026-04-04T09:40:00.000Z",
       }),
-    "GET */api/v1/spaces/default/memory/governance": () =>
+    "PUT */api/v1/spaces/default/memory/config": (req) => {
+      const body = JSON.parse(req.body || "{}") as { active_driver?: "builtin.space" | "mcp" };
+      activeDriver = body.active_driver === "mcp" ? "external_mcp" : "pg17_builtin";
+      return jsonResp({
+        space_id: "default",
+        active_driver: activeDriver === "external_mcp" ? "mcp" : "builtin.space",
+        mcp_server_id: null,
+        strategy_skill_slug: activeStrategySlug,
+        memory_rev: 15,
+        hot_token_cap: 1200,
+        index_token_cap: 1600,
+        updated_at: "2026-04-04T09:45:00.000Z",
+      });
+    },
+    "GET */api/v1/spaces/default/memory/policy": () =>
       jsonResp({
-        driver:
-          activeDriver === "external_mcp"
-            ? {
-                driver: "external_mcp",
-                healthy: true,
-                mode: "online",
-                label: "外部 MCP 记忆驱动",
-                latency_ms: 18,
-                endpoint: "mcp://localhost:9100",
-                detail: "MCP 记忆桥接在线健康",
-              }
-            : {
-                driver: "pg17_builtin",
-                healthy: true,
-                mode: "online",
-                label: "PG17 内置真源",
-                latency_ms: 4,
-                endpoint: "local://pg17",
-                detail: "PostgreSQL 17 单引擎真源已就绪",
-              },
-        strategy_slug: activeStrategySlug,
-        personal_preference_opt_in: personalOptIn,
-        strategies: [...BUILTIN_STRATEGY_PRESETS],
+        space_id: "default",
+        policy_slug: activeStrategySlug,
+        strategy_skill_slug: activeStrategySlug,
+        write_mode: "auto",
+        hot_token_cap: 1200,
+        auto_dream: true,
+        retention_days: 90,
+        redact_mode: "balanced",
+        require_source_uri: false,
+        allowed_kinds: [],
+        warnings: [],
+        builtin_templates: [],
       }),
-    "PATCH */api/v1/spaces/default/memory/driver": (req) => {
-      const body = JSON.parse(req.body || "{}") as { driver?: "pg17_builtin" | "external_mcp" };
-      activeDriver = body.driver === "external_mcp" ? "external_mcp" : "pg17_builtin";
-      return jsonResp(
-        activeDriver === "external_mcp"
-          ? {
-              driver: "external_mcp",
-              healthy: true,
-              mode: "online",
-              label: "外部 MCP 记忆驱动",
-              latency_ms: 18,
-              endpoint: "mcp://localhost:9100",
-            }
-          : {
-              driver: "pg17_builtin",
-              healthy: true,
-              mode: "online",
-              label: "PG17 内置真源",
-              latency_ms: 4,
-              endpoint: "local://pg17",
-            },
-      );
+    "PUT */api/v1/spaces/default/memory/policy": (req) => {
+      const body = JSON.parse(req.body || "{}") as { policy_slug?: string };
+      if (body.policy_slug) activeStrategySlug = body.policy_slug;
+      return jsonResp({
+        space_id: "default",
+        policy_slug: activeStrategySlug,
+        strategy_skill_slug: activeStrategySlug,
+        write_mode: "auto",
+        hot_token_cap: 1200,
+        auto_dream: true,
+        retention_days: 90,
+        redact_mode: "balanced",
+        require_source_uri: false,
+        allowed_kinds: [],
+        warnings: [],
+        builtin_templates: [],
+      });
     },
-    "PATCH */api/v1/spaces/default/memory/strategy": (req) => {
-      const body = JSON.parse(req.body || "{}") as { strategy_slug?: string };
-      if (body.strategy_slug) activeStrategySlug = body.strategy_slug;
-      return jsonResp({ strategy_slug: activeStrategySlug });
-    },
-    "PATCH */api/v1/users/me/memory-preferences": (req) => {
-      const body = JSON.parse(req.body || "{}") as { personal_preference_opt_in?: boolean };
-      personalOptIn = Boolean(body.personal_preference_opt_in);
-      return jsonResp({ personal_preference_opt_in: personalOptIn });
+    "GET */api/v1/me/memory/preference-opt-in": () =>
+      jsonResp({ opt_in_enabled: personalOptIn, allowed_kind: "preference" }),
+    "PUT */api/v1/me/memory/preference-opt-in": (req) => {
+      const body = JSON.parse(req.body || "{}") as { opt_in_enabled?: boolean };
+      personalOptIn = Boolean(body.opt_in_enabled);
+      return jsonResp({ opt_in_enabled: personalOptIn, allowed_kind: "preference" });
     },
     "GET */api/v1/spaces/default/memory/dream-runs*": () => jsonResp({ runs: dreamRuns }),
     "POST */api/v1/spaces/default/memory/dream-runs/*/undo": (req) => {

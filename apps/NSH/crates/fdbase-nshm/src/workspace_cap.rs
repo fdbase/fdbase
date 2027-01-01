@@ -20,7 +20,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use edge_core::folder_trust::{FolderTrustLevel, FolderTrustStore};
-use edge_core::task_executor::{DEFAULT_MAX_FILE_BYTES, is_sensitive_path_segment};
+use edge_core::task_executor::{
+    DEFAULT_MAX_FILE_BYTES, assert_not_sensitive_path, is_sensitive_path_segment,
+};
 
 /// Hard ceiling on single-file reads/writes through a workspace capability handle (4 MiB).
 pub const MAX_WORKSPACE_IO_BYTES: usize = 4 * 1024 * 1024;
@@ -149,11 +151,34 @@ impl WorkspaceCapabilityPool {
     ) -> Result<String, WorkspaceCapError> {
         let trimmed = handle_or_root.trim();
         if trimmed.starts_with("ws-") {
-            let guard = self.slots.read().map_err(|_| {
-                WorkspaceCapError::new("INTERNAL_LOCK", "workspace capability pool lock poisoned")
-            })?;
-            if guard.contains_key(trimmed) {
-                return Ok(trimmed.to_string());
+            let root_for_handle = {
+                let guard = self.slots.read().map_err(|_| {
+                    WorkspaceCapError::new(
+                        "INTERNAL_LOCK",
+                        "workspace capability pool lock poisoned",
+                    )
+                })?;
+                guard
+                    .get(trimmed)
+                    .map(|s| (s.root_path.clone(), s.trust_level))
+            };
+            if let Some((root_path, cached_level)) = root_for_handle {
+                match trust_store.check_access(&root_path, FolderTrustLevel::ReadOnly) {
+                    Ok(entry) if entry.trust_level >= cached_level => {
+                        return Ok(trimmed.to_string());
+                    }
+                    Ok(_) => {
+                        let _ = self.close(trimmed);
+                        return Ok(self.open(trust_store, &root_path)?.handle_id);
+                    }
+                    Err(err) => {
+                        let _ = self.close(trimmed);
+                        return Err(WorkspaceCapError::new(
+                            "FOLDER_NOT_TRUSTED",
+                            err.to_string(),
+                        ));
+                    }
+                }
             }
         }
         let entry = trust_store
@@ -178,6 +203,23 @@ impl WorkspaceCapabilityPool {
             }
         }
         Ok(self.open(trust_store, &canonical)?.handle_id)
+    }
+
+    /// Evicts any open `ws-*` handle whose root is no longer trusted or whose cached trust level
+    /// exceeds the current live level in `trust_store` (e.g. after `trust_revoke` or `trust_grant`
+    /// downgrade).
+    pub fn sync_with_trust_store(&self, trust_store: &FolderTrustStore) -> usize {
+        let Ok(mut guard) = self.slots.write() else {
+            return 0;
+        };
+        let before = guard.len();
+        guard.retain(|_, slot| {
+            matches!(
+                trust_store.check_access(&slot.root_path, FolderTrustLevel::ReadOnly),
+                Ok(entry) if entry.trust_level >= slot.trust_level
+            )
+        });
+        before.saturating_sub(guard.len())
     }
 
     /// Closes an open capability handle, immediately dropping its OS directory FD.
@@ -210,14 +252,57 @@ impl WorkspaceCapabilityPool {
             .collect())
     }
 
+    /// Re-verifies live trust for `handle_id`, immediately evicting stale handles on revoke or downgrade.
+    fn verify_handle_trust(
+        &self,
+        trust_store: &FolderTrustStore,
+        handle_id: &str,
+        required_level: FolderTrustLevel,
+    ) -> Result<(), WorkspaceCapError> {
+        let (root_path, cached_level) = {
+            let guard = self.slots.read().map_err(|_| {
+                WorkspaceCapError::new("INTERNAL_LOCK", "workspace capability pool lock poisoned")
+            })?;
+            let slot = guard.get(handle_id).ok_or_else(|| {
+                WorkspaceCapError::new(
+                    "HANDLE_NOT_FOUND",
+                    format!("unknown workspace handle '{handle_id}'"),
+                )
+            })?;
+            (slot.root_path.clone(), slot.trust_level)
+        };
+        let live_entry = match trust_store.check_access(&root_path, FolderTrustLevel::ReadOnly) {
+            Ok(entry) => entry,
+            Err(err) => {
+                let _ = self.close(handle_id);
+                return Err(WorkspaceCapError::new(
+                    "FOLDER_NOT_TRUSTED",
+                    err.to_string(),
+                ));
+            }
+        };
+        if live_entry.trust_level < cached_level {
+            let _ = self.close(handle_id);
+        }
+        if cached_level < required_level || live_entry.trust_level < required_level {
+            return Err(WorkspaceCapError::new(
+                "PERMISSION_DENIED",
+                "workspace handle is read_only; grant standard or full_agent trust to write",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reads a file strictly inside the capability handle with sensitive-segment enforcement.
     pub fn read_file(
         &self,
+        trust_store: &FolderTrustStore,
         handle_id: &str,
         rel_path: &str,
         max_bytes: Option<usize>,
     ) -> Result<WorkspaceFileReadResult, WorkspaceCapError> {
         let clean = validate_relative_path(rel_path, false)?;
+        self.verify_handle_trust(trust_store, handle_id, FolderTrustLevel::ReadOnly)?;
         let cap = max_bytes
             .unwrap_or(DEFAULT_MAX_FILE_BYTES)
             .clamp(1, MAX_WORKSPACE_IO_BYTES);
@@ -230,6 +315,7 @@ impl WorkspaceCapabilityPool {
                 format!("unknown workspace handle '{handle_id}'"),
             )
         })?;
+        check_symlink_safety(&slot.dir, &clean)?;
         let mut file = slot.dir.open(&clean).map_err(|e| {
             WorkspaceCapError::new(
                 "WORKSPACE_READ_FAILED",
@@ -273,6 +359,7 @@ impl WorkspaceCapabilityPool {
     /// Writes a file strictly inside the capability handle (requires `Standard` or `FullAgent` trust).
     pub fn write_file(
         &self,
+        trust_store: &FolderTrustStore,
         handle_id: &str,
         rel_path: &str,
         content: &str,
@@ -292,6 +379,7 @@ impl WorkspaceCapabilityPool {
                 format!("write exceeds {MAX_WORKSPACE_IO_BYTES} byte limit"),
             ));
         }
+        self.verify_handle_trust(trust_store, handle_id, FolderTrustLevel::Standard)?;
 
         let guard = self.slots.read().map_err(|_| {
             WorkspaceCapError::new("INTERNAL_LOCK", "workspace capability pool lock poisoned")
@@ -302,12 +390,7 @@ impl WorkspaceCapabilityPool {
                 format!("unknown workspace handle '{handle_id}'"),
             )
         })?;
-        if slot.trust_level < FolderTrustLevel::Standard {
-            return Err(WorkspaceCapError::new(
-                "PERMISSION_DENIED",
-                "workspace handle is read_only; grant standard or full_agent trust to write",
-            ));
-        }
+        check_symlink_safety(&slot.dir, &clean)?;
         if let Some(parent) = clean.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -317,6 +400,7 @@ impl WorkspaceCapabilityPool {
                     format!("failed to create parent dirs: {e}"),
                 )
             })?;
+            check_symlink_safety(&slot.dir, &clean)?;
         }
         let mut file = slot.dir.create(&clean).map_err(|e| {
             WorkspaceCapError::new(
@@ -336,6 +420,7 @@ impl WorkspaceCapabilityPool {
     /// Lists entries inside a directory strictly confined to the capability handle.
     pub fn list_dir(
         &self,
+        trust_store: &FolderTrustStore,
         handle_id: &str,
         rel_path: Option<&str>,
     ) -> Result<Vec<WorkspaceDirEntry>, WorkspaceCapError> {
@@ -346,6 +431,7 @@ impl WorkspaceCapabilityPool {
             Some(p) => Some(validate_relative_path(p, true)?),
             None => None,
         };
+        self.verify_handle_trust(trust_store, handle_id, FolderTrustLevel::ReadOnly)?;
         let guard = self.slots.read().map_err(|_| {
             WorkspaceCapError::new("INTERNAL_LOCK", "workspace capability pool lock poisoned")
         })?;
@@ -355,6 +441,9 @@ impl WorkspaceCapabilityPool {
                 format!("unknown workspace handle '{handle_id}'"),
             )
         })?;
+        if let Some(sub) = &clean {
+            check_symlink_safety(&slot.dir, sub)?;
+        }
         let entries = match &clean {
             Some(sub) => slot.dir.read_dir(sub),
             None => slot.dir.entries(),
@@ -374,12 +463,16 @@ impl WorkspaceCapabilityPool {
             if ft.is_symlink() {
                 continue;
             }
+            let rel_pb = match &clean {
+                Some(sub) => sub.join(&name),
+                None => PathBuf::from(&name),
+            };
+            if assert_not_sensitive_path(&rel_pb).is_err() {
+                continue;
+            }
             let meta = entry.metadata().ok();
             let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            let rel = match &clean {
-                Some(sub) => sub.join(&name).to_string_lossy().to_string(),
-                None => name.clone(),
-            };
+            let rel = rel_pb.to_string_lossy().to_string();
             out.push(WorkspaceDirEntry {
                 name,
                 path: rel.clone(),
@@ -393,6 +486,51 @@ impl WorkspaceCapabilityPool {
         out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
         Ok(out)
     }
+}
+
+fn check_symlink_safety(dir: &Dir, rel: &Path) -> Result<(), WorkspaceCapError> {
+    let comps: Vec<Component<'_>> = rel.components().collect();
+    let mut prefix = PathBuf::new();
+    for (idx, comp) in comps.iter().enumerate() {
+        if let Component::Normal(seg) = comp {
+            prefix.push(seg);
+            if let Ok(meta) = dir.symlink_metadata(&prefix)
+                && meta.file_type().is_symlink()
+            {
+                let target = dir.read_link_contents(&prefix).map_err(|e| {
+                    WorkspaceCapError::new(
+                        "SYMLINK_ESCAPE",
+                        format!(
+                            "blocked symlink '{}' inside workspace: {e}",
+                            prefix.display()
+                        ),
+                    )
+                })?;
+                if target.is_absolute()
+                    || target
+                        .components()
+                        .any(|c| matches!(c, Component::ParentDir))
+                {
+                    return Err(WorkspaceCapError::new(
+                        "SYMLINK_ESCAPE",
+                        format!(
+                            "symlink '{}' points outside sandboxed workspace",
+                            prefix.display()
+                        ),
+                    ));
+                }
+                assert_not_sensitive_path(&target)
+                    .map_err(|e| WorkspaceCapError::new("SENSITIVE_PATH_BLOCKED", e.to_string()))?;
+                let mut combined = target;
+                for rem in &comps[idx + 1..] {
+                    combined.push(rem.as_os_str());
+                }
+                assert_not_sensitive_path(&combined)
+                    .map_err(|e| WorkspaceCapError::new("SENSITIVE_PATH_BLOCKED", e.to_string()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_relative_path(raw: &str, allow_empty: bool) -> Result<PathBuf, WorkspaceCapError> {
@@ -441,7 +579,10 @@ fn validate_relative_path(raw: &str, allow_empty: bool) -> Result<PathBuf, Works
             }
         }
     }
-    if clean.as_os_str().is_empty() && !allow_empty {
+    if !clean.as_os_str().is_empty() {
+        assert_not_sensitive_path(&clean)
+            .map_err(|e| WorkspaceCapError::new("SENSITIVE_PATH_BLOCKED", e.to_string()))?;
+    } else if !allow_empty {
         return Err(WorkspaceCapError::new(
             "INVALID_PATH",
             "relative path resolved to empty",
@@ -491,37 +632,39 @@ mod tests {
         let handle = pool.open(&trust, ws_dir.path()).expect("open handle");
 
         let read = pool
-            .read_file(&handle.handle_id, "notes.md", None)
+            .read_file(&trust, &handle.handle_id, "notes.md", None)
             .expect("read notes");
         assert_eq!(read.content, "hello cap-std");
 
         // Sensitive `.env` is blocked both on read and in dir listing.
         assert_eq!(
-            pool.read_file(&handle.handle_id, ".env", None)
+            pool.read_file(&trust, &handle.handle_id, ".env", None)
                 .unwrap_err()
                 .code,
             "SENSITIVE_PATH_BLOCKED"
         );
-        let listing = pool.list_dir(&handle.handle_id, None).expect("list dir");
+        let listing = pool
+            .list_dir(&trust, &handle.handle_id, None)
+            .expect("list dir");
         assert!(listing.iter().any(|e| e.name == "notes.md"));
         assert!(!listing.iter().any(|e| e.name == ".env"));
 
         // Traversal and symlink escape MUST fail at the cap-std kernel boundary.
         assert_eq!(
-            pool.read_file(&handle.handle_id, "../secret.txt", None)
+            pool.read_file(&trust, &handle.handle_id, "../secret.txt", None)
                 .unwrap_err()
                 .code,
             "PATH_TRAVERSAL"
         );
         #[cfg(unix)]
         assert!(
-            pool.read_file(&handle.handle_id, "escape.txt", None)
+            pool.read_file(&trust, &handle.handle_id, "escape.txt", None)
                 .is_err()
         );
 
         // ReadOnly handle MUST reject writes.
         assert_eq!(
-            pool.write_file(&handle.handle_id, "out.txt", "blocked", false)
+            pool.write_file(&trust, &handle.handle_id, "out.txt", "blocked", false)
                 .unwrap_err()
                 .code,
             "PERMISSION_DENIED"
@@ -533,11 +676,11 @@ mod tests {
             .expect("grant standard");
         let rw_handle = pool.open(&trust, ws_dir.path()).expect("open rw handle");
         let n = pool
-            .write_file(&rw_handle.handle_id, "sub/new.md", "written", false)
+            .write_file(&trust, &rw_handle.handle_id, "sub/new.md", "written", false)
             .expect("write file");
         assert_eq!(n, 7);
         assert_eq!(
-            pool.read_file(&rw_handle.handle_id, "sub/new.md", None)
+            pool.read_file(&trust, &rw_handle.handle_id, "sub/new.md", None)
                 .expect("read back")
                 .content,
             "written"

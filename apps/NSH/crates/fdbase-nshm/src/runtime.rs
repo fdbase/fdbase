@@ -29,7 +29,7 @@ use edge_core::diagnostics::DiagnosticsManager;
 use edge_core::discovery::default_edge_data_dir;
 use edge_core::error::{EdgeError, EdgeResult};
 use edge_core::fallback::{FallbackPolicy, FallbackRouter};
-use edge_core::folder_trust::FolderTrustStore;
+use edge_core::folder_trust::{FolderTrustLevel, FolderTrustStore};
 use edge_core::harness::zeroclaw_local::LocalMemoryDriverKind;
 use edge_core::ipc::{
     EdgeEvent, EdgeEventReplayRing, IpcAppState, PersistedServerPolicy, ServerBackedWatchUploader,
@@ -66,12 +66,14 @@ pub fn default_local_desktop_capabilities() -> LocalCapabilities {
     }
 }
 
-/// Collects and validates every trusted workspace directory path from [`FolderTrustStore`]
-/// so [`LocalTaskExecutor`] and per-server policies stay in lockstep with folder trust.
+/// Collects and validates every writable (`Standard` / `FullAgent`) trusted workspace directory
+/// path from [`FolderTrustStore`] so [`LocalTaskExecutor`] and per-server policies never expose
+/// `ReadOnly` directories as writable `allowed_roots`.
 pub fn collect_trusted_allowed_roots(folder_trust: &FolderTrustStore) -> Vec<String> {
     folder_trust
         .list()
         .into_iter()
+        .filter(|entry| entry.trust_level >= FolderTrustLevel::Standard)
         .filter_map(|entry| {
             let raw = entry.canonical_path.to_string_lossy().to_string();
             normalize_and_validate_allowed_root(&raw)
@@ -542,6 +544,8 @@ impl LiveEdgeContext {
     /// `allowed_roots` from [`FolderTrustStore`] so granted/revoked trusted folders immediately
     /// govern Git Worktree and local harness operations.
     pub async fn sync_allowed_roots_from_trust(&self) -> Result<Vec<String>, (String, String)> {
+        self.workspace_caps
+            .sync_with_trust_store(&self.state.folder_trust);
         let trust = self.state.folder_trust.clone();
         let roots = tokio::task::spawn_blocking(move || collect_trusted_allowed_roots(&trust))
             .await

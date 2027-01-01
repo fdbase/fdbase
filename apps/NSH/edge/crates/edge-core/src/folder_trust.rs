@@ -653,11 +653,13 @@ fn normalize_permission_rule_pattern(kind: PermissionRuleKind, raw: &str) -> Edg
 
 fn contains_shell_metacharacters(cmd: &str) -> bool {
     cmd.contains(';')
-        || cmd.contains("&&")
-        || cmd.contains("||")
+        || cmd.contains('&')
         || cmd.contains('|')
         || cmd.contains('`')
         || cmd.contains("$(")
+        || cmd.contains("${")
+        || cmd.contains('(')
+        || cmd.contains(')')
         || cmd.contains('\n')
         || cmd.contains('\r')
         || cmd.contains('>')

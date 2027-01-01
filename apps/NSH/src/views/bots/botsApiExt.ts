@@ -3,7 +3,7 @@
  * built directly on `apiClient.get / post / patch / put / del` with `AbortSignal` support
  * so BotsView never needs to mutate shared `lib/api.ts` or `lib/types.ts`.
  */
-import { ApiError, apiClient } from "../../lib/api";
+import { apiClient } from "../../lib/api";
 import type {
   BotSummary,
   BotTeamTask,
@@ -230,27 +230,16 @@ export function postBotThreadMessageClean(
 }
 
 /**
- * Attempts to cancel an active bot thread run on the server.
- * Gracefully degrades to `{ cancelled: false }` on 404/405 so the UI can stop locally.
+ * Stops an active bot thread stream locally.
+ * Note: the server OpenAPI contract does not expose a dedicated `/bots/threads/{id}/cancel`
+ * endpoint; stream cancellation is handled client-side via `AbortController`.
  */
 export async function cancelBotThreadRun(
-  spaceId: string,
-  threadId: string,
-  signal?: AbortSignal,
+  _spaceId: string,
+  _threadId: string,
+  _signal?: AbortSignal,
 ): Promise<CancelBotThreadRunResult> {
-  try {
-    const res = await apiClient.post<{ cancelled?: boolean } | undefined>(
-      `/api/v1/spaces/${enc(spaceId)}/bots/threads/${enc(threadId)}/cancel`,
-      {},
-      signal,
-    );
-    return { cancelled: res?.cancelled ?? true };
-  } catch (err) {
-    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-      return { cancelled: false };
-    }
-    throw err;
-  }
+  return { cancelled: false };
 }
 
 /** Lists collaborative team tasks with optional `status`, `to_bot_id`, and `thread_id` filters. */

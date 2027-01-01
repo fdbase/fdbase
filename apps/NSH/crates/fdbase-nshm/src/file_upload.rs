@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,8 +20,9 @@ use edge_core::desktop_ops::{
     attach_server_auth_and_origin, build_same_origin_http_client, is_same_server_origin,
     lookup_server_bearer_async,
 };
+use edge_core::folder_trust::FolderTrustLevel;
 use edge_core::ipc::IpcAppState;
-use edge_core::task_executor::is_sensitive_path_segment;
+use edge_core::task_executor::{assert_not_sensitive_path, is_sensitive_path_segment};
 
 /// Hard ceiling matching FDBase server `/api/v1/kb/upload` (25 MiB).
 pub const MAX_KB_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
@@ -72,9 +73,17 @@ fn open_regular_file_nofollow(path: &Path) -> Result<(fs::File, u64), (&'static 
     Ok((file, meta.len()))
 }
 
-fn validate_local_file_path(raw: &str) -> Result<(&Path, String), (&'static str, String)> {
+fn has_control_or_crlf(raw: &str) -> bool {
+    raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+fn validate_local_file_path(
+    raw: &str,
+    state: &IpcAppState,
+    allowed_roots: &[PathBuf],
+) -> Result<(PathBuf, String), (&'static str, String)> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if trimmed.is_empty() || has_control_or_crlf(trimmed) {
         return Err(("INVALID_PATH", "invalid file path".to_string()));
     }
     let p = Path::new(trimmed);
@@ -83,13 +92,59 @@ fn validate_local_file_path(raw: &str) -> Result<(&Path, String), (&'static str,
         .map(|n| n.to_string_lossy().to_string())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ("INVALID_PATH", "file path has no filename".to_string()))?;
-    if is_sensitive_path_segment(&fname) {
+    if is_sensitive_path_segment(&fname) || assert_not_sensitive_path(p).is_err() {
         return Err((
             "SENSITIVE_PATH_BLOCKED",
-            format!("refusing to read sensitive credential file '{fname}'"),
+            format!("refusing to read sensitive credential path '{fname}'"),
         ));
     }
-    Ok((p, fname))
+    let meta = fs::symlink_metadata(p)
+        .map_err(|e| ("FILE_OPEN_FAILED", format!("failed to stat file: {e}")))?;
+    if meta.file_type().is_symlink() {
+        return Err((
+            "SYMLINK_BLOCKED",
+            "refusing to read symlink target directly".to_string(),
+        ));
+    }
+    let canonical = fs::canonicalize(p).map_err(|e| {
+        (
+            "FILE_OPEN_FAILED",
+            format!("failed to canonicalize file: {e}"),
+        )
+    })?;
+    if assert_not_sensitive_path(&canonical).is_err() {
+        return Err((
+            "SENSITIVE_PATH_BLOCKED",
+            format!("refusing to read sensitive credential path '{fname}'"),
+        ));
+    }
+    if let Some(ref data_dir) = state.data_dir
+        && let Ok(canon_data) = fs::canonicalize(data_dir)
+        && canonical.starts_with(&canon_data)
+    {
+        return Err((
+            "SENSITIVE_PATH_BLOCKED",
+            "refusing to read internal edge data directory".to_string(),
+        ));
+    }
+    let parent = canonical.parent().ok_or_else(|| {
+        (
+            "INVALID_PATH",
+            "file path has no parent directory".to_string(),
+        )
+    })?;
+    let trusted = state
+        .folder_trust
+        .check_access(parent, FolderTrustLevel::ReadOnly)
+        .is_ok();
+    let in_allowed_roots = allowed_roots.iter().any(|root| canonical.starts_with(root));
+    if !trusted && !in_allowed_roots {
+        return Err((
+            "FOLDER_NOT_TRUSTED",
+            "file path is outside trusted folders and authorized roots".to_string(),
+        ));
+    }
+    Ok((canonical, fname))
 }
 
 /// Guesses a clean MIME type from a filename extension.
@@ -130,17 +185,20 @@ pub fn guess_mime_type(filename: &str) -> &'static str {
     }
 }
 
-/// Safely reads a user-selected local file into Base64 (`O_NOFOLLOW`, bounded to <= 25 MiB).
+/// Safely reads a user-selected local file into Base64 (`O_NOFOLLOW`, bounded to <= 25 MiB)
+/// after canonicalization, sensitive-path denylist, and `FolderTrustStore`/authorized-roots checks.
 pub async fn read_local_file_base64(
+    state: Arc<IpcAppState>,
     file_path: String,
     max_bytes: Option<u64>,
 ) -> Result<LocalFileBase64Result, (&'static str, String)> {
     let cap = max_bytes
         .unwrap_or(DEFAULT_READ_B64_MAX_BYTES)
         .clamp(1, MAX_KB_UPLOAD_BYTES);
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
     tokio::task::spawn_blocking(move || {
-        let (path, fname) = validate_local_file_path(&file_path)?;
-        let (mut file, size) = open_regular_file_nofollow(path)?;
+        let (path, fname) = validate_local_file_path(&file_path, &state, &allowed_roots)?;
+        let (mut file, size) = open_regular_file_nofollow(&path)?;
         if size > cap {
             return Err((
                 "PAYLOAD_TOO_LARGE",
@@ -169,47 +227,87 @@ pub async fn upload_local_file(
     req: UploadLocalFileRequest,
 ) -> Result<serde_json::Value, (&'static str, String)> {
     let space_id = req.space_id.trim().to_string();
-    if space_id.is_empty() {
-        return Err(("INVALID_INPUT", "spaceId must not be empty".to_string()));
+    if space_id.is_empty() || has_control_or_crlf(&space_id) {
+        return Err((
+            "INVALID_INPUT",
+            "spaceId must be a non-empty string without control characters".to_string(),
+        ));
     }
+    let folder_id = match req
+        .folder_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(fid) => {
+            if has_control_or_crlf(fid) {
+                return Err((
+                    "INVALID_INPUT",
+                    "folderId must not contain control characters".to_string(),
+                ));
+            }
+            Some(fid.to_string())
+        }
+        None => None,
+    };
 
     let (base_url, pinned_spki, resolved_server_id) = {
         let servers = state.servers.read().await;
-        let matched = req
+        let matched = if let Some(sid) = req
             .server_id
             .as_deref()
-            .and_then(|sid| servers.iter().find(|s| s.id == sid).cloned())
-            .or_else(|| {
-                req.base_url.as_deref().and_then(|u| {
-                    let norm = u.trim().trim_end_matches('/');
-                    servers
-                        .iter()
-                        .find(|s| s.url.trim_end_matches('/') == norm)
-                        .cloned()
-                })
-            });
-        let url = req
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let found = servers
+                .iter()
+                .find(|s| s.id == sid)
+                .cloned()
+                .ok_or_else(|| {
+                    (
+                        "UNREGISTERED_SERVER",
+                        format!("serverId '{sid}' is not a registered server"),
+                    )
+                })?;
+            if let Some(raw_url) = req
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !is_same_server_origin(raw_url, &found.url)
+            {
+                return Err((
+                    "ORIGIN_MISMATCH",
+                    "baseUrl does not match registered server origin".to_string(),
+                ));
+            }
+            found
+        } else if let Some(raw_url) = req
             .base_url
             .as_deref()
-            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| {
-                matched
-                    .as_ref()
-                    .map(|s| s.url.trim_end_matches('/').to_string())
-            })
-            .ok_or_else(|| {
-                (
-                    "NO_ACTIVE_SERVER",
-                    "baseUrl or registered serverId is required".to_string(),
-                )
-            })?;
+        {
+            servers
+                .iter()
+                .find(|s| is_same_server_origin(raw_url, &s.url))
+                .cloned()
+                .ok_or_else(|| {
+                    (
+                        "UNREGISTERED_SERVER",
+                        "upload target baseUrl must match a registered server".to_string(),
+                    )
+                })?
+        } else {
+            return Err((
+                "NO_ACTIVE_SERVER",
+                "baseUrl or registered serverId is required".to_string(),
+            ));
+        };
         (
-            url,
-            matched
-                .as_ref()
-                .and_then(|s| s.pinned_cert_spki_sha256.clone()),
-            matched.map(|s| s.id),
+            matched.url.trim_end_matches('/').to_string(),
+            matched.pinned_cert_spki_sha256.clone(),
+            Some(matched.id),
         )
     };
 
@@ -224,9 +322,12 @@ pub async fn upload_local_file(
     let path_owned = req.file_path.clone();
     let filename_override = req.filename.clone();
     let mime_override = req.mime_type.clone();
+    let allowed_roots = state.task_executor.get_allowed_roots().await;
+    let state_for_fs = state.clone();
     let (file_bytes, final_name, final_mime) = tokio::task::spawn_blocking(move || {
-        let (path, default_name) = validate_local_file_path(&path_owned)?;
-        let (mut file, size) = open_regular_file_nofollow(path)?;
+        let (path, default_name) =
+            validate_local_file_path(&path_owned, &state_for_fs, &allowed_roots)?;
+        let (mut file, size) = open_regular_file_nofollow(&path)?;
         if size > MAX_KB_UPLOAD_BYTES {
             return Err((
                 "PAYLOAD_TOO_LARGE",
@@ -242,32 +343,39 @@ pub async fn upload_local_file(
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .unwrap_or(default_name);
+        if has_control_or_crlf(&fname) {
+            return Err((
+                "INVALID_INPUT",
+                "filename must not contain control characters".to_string(),
+            ));
+        }
         let mime = mime_override
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .unwrap_or_else(|| guess_mime_type(&fname).to_string());
+        if has_control_or_crlf(&mime) {
+            return Err((
+                "INVALID_INPUT",
+                "mimeType must not contain control characters".to_string(),
+            ));
+        }
         Ok((buf, fname, mime))
     })
     .await
     .map_err(|e| ("INTERNAL_ERROR", format!("file read join failed: {e}")))??;
 
     let boundary = format!("----fdbaseNshUpload{}", Uuid::new_v4().simple());
-    let safe_fname = final_name.replace(['"', '\r', '\n'], "_");
-    let safe_mime = final_mime.replace(['\r', '\n'], "");
+    let safe_fname = final_name.replace(['"', '\\'], "_");
+    let safe_mime = final_mime;
 
     let mut body = Vec::with_capacity(file_bytes.len() + 512);
     let _ = write!(
         &mut body,
         "--{boundary}\r\nContent-Disposition: form-data; name=\"space_id\"\r\n\r\n{space_id}\r\n"
     );
-    if let Some(fid) = req
-        .folder_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(fid) = folder_id.as_deref() {
         let _ = write!(
             &mut body,
             "--{boundary}\r\nContent-Disposition: form-data; name=\"folder_id\"\r\n\r\n{fid}\r\n"
@@ -340,32 +448,13 @@ mod tests {
     #[tokio::test]
     async fn read_base64_and_upload_local_file_support_cjk_and_block_secrets() {
         let dir = tempdir().expect("tempdir");
-        let cjk_file = dir.path().join("设计方案_v1.md");
+        let ws_dir = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+        let cjk_file = ws_dir.join("设计方案_v1.md");
         std::fs::write(&cjk_file, "# 中文测试\n内容").expect("write cjk");
-        let env_file = dir.path().join(".env");
+        let env_file = ws_dir.join(".env");
         std::fs::write(&env_file, "SECRET=1").expect("write .env");
 
-        // Sensitive file blocked.
-        assert_eq!(
-            read_local_file_base64(env_file.to_string_lossy().to_string(), None)
-                .await
-                .unwrap_err()
-                .0,
-            "SENSITIVE_PATH_BLOCKED"
-        );
-
-        // Base64 read succeeds with CJK filename + markdown MIME.
-        let b64 = read_local_file_base64(cjk_file.to_string_lossy().to_string(), None)
-            .await
-            .expect("read b64");
-        assert_eq!(b64.filename, "设计方案_v1.md");
-        assert!(b64.mime_type.starts_with("text/markdown"));
-        assert_eq!(
-            String::from_utf8(BASE64.decode(&b64.base64).expect("decode")).expect("utf8"),
-            "# 中文测试\n内容"
-        );
-
-        // Live loopback multipart upload test to `/api/v1/kb/upload`.
         let app = Router::new().route(
             "/api/v1/kb/upload",
             post(|body: axum::body::Bytes| async move {
@@ -395,12 +484,55 @@ mod tests {
         })
         .await
         .expect("ctx");
+        ctx.state
+            .folder_trust
+            .grant(&ws_dir, FolderTrustLevel::ReadOnly, None, "test")
+            .expect("grant ws");
+        ctx.dispatch_in_memory(
+            axum::http::Method::POST,
+            "/v1/servers",
+            Some(serde_json::json!({
+                "id": "srv-upload-test",
+                "name": "Upload Test Server",
+                "url": format!("http://127.0.0.1:{port}"),
+            })),
+        )
+        .await
+        .expect("register server");
+
+        // Sensitive file blocked.
+        assert_eq!(
+            read_local_file_base64(
+                ctx.state.clone(),
+                env_file.to_string_lossy().to_string(),
+                None
+            )
+            .await
+            .unwrap_err()
+            .0,
+            "SENSITIVE_PATH_BLOCKED"
+        );
+
+        // Base64 read succeeds with CJK filename + markdown MIME.
+        let b64 = read_local_file_base64(
+            ctx.state.clone(),
+            cjk_file.to_string_lossy().to_string(),
+            None,
+        )
+        .await
+        .expect("read b64");
+        assert_eq!(b64.filename, "设计方案_v1.md");
+        assert!(b64.mime_type.starts_with("text/markdown"));
+        assert_eq!(
+            String::from_utf8(BASE64.decode(&b64.base64).expect("decode")).expect("utf8"),
+            "# 中文测试\n内容"
+        );
 
         let uploaded = upload_local_file(
             ctx.state.clone(),
             UploadLocalFileRequest {
                 base_url: Some(format!("http://127.0.0.1:{port}")),
-                server_id: None,
+                server_id: Some("srv-upload-test".to_string()),
                 token: Some("tok_test".to_string()),
                 space_id: "space-123".to_string(),
                 folder_id: None,

@@ -4,11 +4,14 @@
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
 import { pendingApprovalsCount, syncApprovalsPendingState } from "../../lib/store";
 import {
+  APPROVAL_PAYLOAD_DISPLAY_MAX_BYTES,
   classifyApprovalCategory,
   filterApprovals,
+  formatApprovalPayload,
   fromServerApproval,
   fromShimSessions,
   normalizeRiskLevel,
+  redactSensitivePayload,
 } from "./approvalsModel";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
@@ -136,8 +139,49 @@ describe("approvalsModel classification & filtering", () => {
       { id: shimZh[0].id, title: shimZh[0].title, summary: shimZh[0].toolName },
     ]);
     expect(pendingApprovalsCount()).toBe(2);
+
+    // U4: shim_only scope MUST preserve server approval notifications while updating shim records
+    syncApprovalsPendingState([], { scope: "shim_only" });
+    expect(pendingApprovalsCount()).toBe(1);
+    syncApprovalsPendingState(
+      [{ id: shimZh[0].id, title: shimZh[0].title, summary: shimZh[0].toolName }],
+      { scope: "shim_only" },
+    );
+    expect(pendingApprovalsCount()).toBe(2);
+
     syncApprovalsPendingState([]);
     expect(pendingApprovalsCount()).toBe(0);
+  });
+
+  test("redacts sensitive fields and truncates oversized approval payloads (U5)", () => {
+    const raw = JSON.stringify({
+      url: "https://api.example.com",
+      api_key: "sk-live-secret-123456",
+      nested: {
+        authorization: "Bearer eyJhbGciOiJIUzI1NiJ9.secret",
+        password: "super-secret-password",
+      },
+      safe_note: "keep this visible",
+    });
+    const formatted = formatApprovalPayload(raw);
+    expect(formatted).toContain("keep this visible");
+    expect(formatted).not.toContain("sk-live-secret-123456");
+    expect(formatted).not.toContain("eyJhbGciOiJIUzI1NiJ9.secret");
+    expect(formatted).not.toContain("super-secret-password");
+    expect(formatted).toContain("••••");
+
+    const redactedObj = redactSensitivePayload({ token: "tok_999", ok: true }) as Record<
+      string,
+      unknown
+    >;
+    expect(redactedObj.token).toBe("••••");
+    expect(redactedObj.ok).toBe(true);
+
+    // Large payload is truncated to byte ceiling instead of blowing up the popover/drawer
+    const huge = JSON.stringify({ blob: "A".repeat(APPROVAL_PAYLOAD_DISPLAY_MAX_BYTES * 3) });
+    const truncated = formatApprovalPayload(huge);
+    expect(truncated.length).toBeLessThan(APPROVAL_PAYLOAD_DISPLAY_MAX_BYTES + 200);
+    expect(truncated).toContain("已省略");
   });
 });
 
@@ -191,5 +235,107 @@ describe("ApprovalsView headless UI", () => {
     await app.press("id:approvals-risk-high");
     await app.waitFor("text:暂无匹配的审批记录");
     expect(app.texts()).not.toContain("选择一条审批单查看详情");
+  });
+
+  test("preserves pending notifications on transient fetch error, re-fetches on space switch, and preserves noteDraft on decision failure (U2/U3/U8)", async () => {
+    // 1. U2: Transient 500 error MUST show error/retry banner and NOT wipe preexisting server pending notifications.
+    const appErr = await open("./ApprovalsTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/approvals*": jsonResp({ error: "gateway timeout" }, 500),
+      },
+    });
+    await appErr.waitFor("id:approvals-error-banner");
+    await appErr.waitFor("id:approvals-retry-btn");
+    await appErr.press("id:approvals-seed-pending");
+    await appErr.waitFor("text:pendingCount:1");
+    // Retry still gets 500 -> server notification must NOT be wiped to 0!
+    await appErr.press("id:approvals-retry-btn");
+    await appErr.waitFor("id:approvals-error-banner");
+    expect(appErr.texts()).not.toContain("pendingCount:0");
+
+    // 2. U3 + U8: Switching activeSpaceId reloads approvals; failed decision keeps noteDraft intact.
+    const appSwitch = await open("./ApprovalsTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/approvals?space_id=default": jsonResp({
+          approvals: [
+            {
+              id: "apr-space-a",
+              tool_name: "kb_write",
+              title: "Space A 审批单",
+              status: "pending",
+              risk_level: "medium",
+              payload_preview: JSON.stringify({ space: "default" }),
+              created_at: "2026-01-01T10:00:00Z",
+            },
+          ],
+        }),
+        "GET */api/v1/approvals?space_id=space-b": jsonResp({
+          approvals: [
+            {
+              id: "apr-space-b",
+              tool_name: "table_write",
+              title: "Space B 专属审批单",
+              status: "pending",
+              risk_level: "high",
+              payload_preview: JSON.stringify({ space: "space-b" }),
+              created_at: "2026-01-01T11:00:00Z",
+            },
+          ],
+        }),
+        "POST */api/v1/approvals/apr-space-b/decide*": jsonResp({ error: "server busy" }, 500),
+      },
+    });
+
+    await appSwitch.waitFor("id:approval-row-apr-space-a");
+    await appSwitch.press("id:approvals-switch-space-b");
+    await appSwitch.waitFor("id:approval-row-apr-space-b");
+    expect(appSwitch.texts()).not.toContain("Space A 审批单");
+
+    // Type note, submit decision against 500 -> note draft MUST NOT be cleared!
+    let decideAttempts = 0;
+    const appFailThenOk = await open("./ApprovalsTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/approvals?space_id=default": jsonResp({
+          approvals: [
+            {
+              id: "apr-retry-note",
+              tool_name: "table_write",
+              title: "备注保留验证审批单",
+              status: "pending",
+              risk_level: "high",
+              payload_preview: JSON.stringify({ space: "default" }),
+              created_at: "2026-01-01T11:00:00Z",
+            },
+          ],
+        }),
+        "POST */api/v1/approvals/apr-retry-note/decide*": (req) => {
+          decideAttempts += 1;
+          if (decideAttempts === 1) {
+            return jsonResp({ error: "server busy" }, 500);
+          }
+          const body = JSON.parse(req.body || "{}") as { note?: string };
+          expect(body.note).toBe("请勿清空这条备注");
+          return jsonResp({ ok: true });
+        },
+      },
+    });
+    await appFailThenOk.waitFor("id:approval-row-apr-retry-note");
+    await appFailThenOk.press("id:approval-row-apr-retry-note");
+    await appFailThenOk.type("id:approvals-note-input", "请勿清空这条备注");
+    await appFailThenOk.press("id:approvals-approve-btn");
+    await appFailThenOk.waitFor("text:审批提交失败");
+    // Retry immediately WITHOUT re-typing -> server receives the preserved note!
+    await appFailThenOk.press("id:approvals-approve-btn");
+    await appFailThenOk.waitFor("text:已批准「备注保留验证审批单」");
+    expect(decideAttempts).toBe(2);
   });
 });

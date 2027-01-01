@@ -7,6 +7,14 @@
  * - `plugin_permission`: ManifestV2 plugin permission & capability grants
  */
 import type { ApprovalItem, ShimSessionInfo } from "../../lib/types";
+import {
+  redactSensitiveApprovalText,
+  redactSensitiveApprovalValue,
+  truncateApprovalPayload,
+} from "../agent/zcodeChatModel";
+
+/** Hard UTF-8 byte ceiling for expanded approval payloads in NotificationPopover & Detail Drawer. */
+export const APPROVAL_PAYLOAD_DISPLAY_MAX_BYTES = 4 * 1024;
 
 export type ApprovalCategory =
   | "bot_write"
@@ -87,26 +95,51 @@ export function normalizeStatus(raw?: string): ApprovalStatus {
   return "pending";
 }
 
-export function formatApprovalPayload(preview: string): string {
+/** Redacts inline sensitive key/value pairs in raw approval payload text. */
+export function redactSensitivePayloadText(text: string): string {
+  return redactSensitiveApprovalText(text ?? "");
+}
+
+/** Recursively redacts sensitive fields (tokens, secrets, passwords, API keys, cookies, auth). */
+export function redactSensitivePayload(value: unknown): unknown {
+  return redactSensitiveApprovalValue(value);
+}
+
+export function formatApprovalPayload(
+  preview: string,
+  maxBytes = APPROVAL_PAYLOAD_DISPLAY_MAX_BYTES,
+): string {
   const trimmed = (preview ?? "").trim();
   if (!trimmed) return "{}";
+  let rendered: string;
   try {
-    const parsed = JSON.parse(trimmed);
-    return JSON.stringify(parsed, null, 2);
+    const parsed: unknown = JSON.parse(trimmed);
+    rendered = JSON.stringify(redactSensitivePayload(parsed), null, 2);
   } catch {
-    return trimmed;
+    rendered = redactSensitivePayloadText(trimmed);
   }
+  return truncateApprovalPayload(rendered, maxBytes).text;
 }
 
 export function fromServerApproval(item: ApprovalItem): UnifiedApprovalRecord {
+  const rawPreview = item.payload_preview ?? "";
+  let safePreview = redactSensitivePayloadText(rawPreview);
+  if (rawPreview.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(rawPreview);
+      safePreview = JSON.stringify(redactSensitivePayload(parsed));
+    } catch {
+      safePreview = redactSensitivePayloadText(rawPreview);
+    }
+  }
   return {
     id: item.id,
     source: "server",
     category: classifyApprovalCategory(item.tool_name, item.title),
     title: item.title || item.tool_name || "Approval Request",
     toolName: item.tool_name || "unknown_tool",
-    payloadPreview: item.payload_preview ?? "",
-    formattedPayload: formatApprovalPayload(item.payload_preview ?? ""),
+    payloadPreview: safePreview,
+    formattedPayload: formatApprovalPayload(rawPreview),
     riskLevel: normalizeRiskLevel(item.risk_level),
     status: normalizeStatus(item.status),
     createdAt: item.created_at ?? "",

@@ -33,7 +33,7 @@ use crate::agent_shim::{
 use crate::credentials::ensure_private_dir;
 use crate::discovery::{home_dir_fallback, resolve_binary_in_path};
 use crate::error::{EdgeError, EdgeResult};
-use crate::folder_trust::FolderTrustStore;
+use crate::folder_trust::{FolderTrustLevel, FolderTrustStore};
 use crate::harness::acp_registry::{BUILTIN_ACP_AGENT_CATALOG, resolve_acp_engine};
 use crate::harness::acp_stdio::{AcpStdioAdapter, get_acp_engine_spec};
 use crate::harness::claude_byok::ClaudeByokAdapter;
@@ -408,6 +408,15 @@ pub async fn start_harness_session_with_options(
         code: "SPAWN_ERROR",
         message: format!("harness preflight task failed: {e}"),
     })??;
+
+    let required_trust = if options.policy.is_plan_only() {
+        FolderTrustLevel::ReadOnly
+    } else {
+        FolderTrustLevel::Standard
+    };
+    if let Some(ref trust_store) = options.trust_store {
+        trust_store.check_access(&resolved_cwd, required_trust)?;
+    }
 
     // Propagate non-secret execution metadata into request env for adapters that inspect it.
     request.env.insert(

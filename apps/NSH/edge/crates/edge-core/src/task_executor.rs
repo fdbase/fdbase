@@ -61,6 +61,7 @@ const SENSITIVE_DIR_SEGMENTS: &[&str] = &[
     ".terraform",
     ".git-credentials",
     ".fdbase",
+    ".fdbase-edge",
 ];
 
 const SENSITIVE_FILE_NAMES: &[&str] = &[
@@ -69,6 +70,7 @@ const SENSITIVE_FILE_NAMES: &[&str] = &[
     ".master.key",
     "master.key",
     "secret.key",
+    "credentials.enc.json",
     "auth.json",
     "tokens.json",
     "oauth_creds.json",

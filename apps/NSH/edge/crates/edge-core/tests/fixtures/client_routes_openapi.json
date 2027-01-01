@@ -116,6 +116,15 @@
         "deprecated": true
       }
     },
+    "/api/v1/spaces": {
+      "get": { "operationId": "listSpaces", "summary": "List visible spaces" }
+    },
+    "/api/v1/meetings": {
+      "post": { "operationId": "createMeeting", "summary": "Create built-in meeting record" }
+    },
+    "/api/v1/meetings/{id}/audio": {
+      "post": { "operationId": "uploadMeetingAudio", "summary": "Upload meeting audio attachment" }
+    },
     "/api/v1/ext/routes/workspace-meetings/meetings": {
       "post": { "operationId": "createWorkspaceMeeting", "summary": "Create workspace-meetings record" }
     },

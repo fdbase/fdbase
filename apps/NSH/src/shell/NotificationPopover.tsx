@@ -29,6 +29,7 @@ import {
   formatApprovalPayload,
   fromServerApproval,
   fromShimSessions,
+  redactSensitivePayloadText,
   riskLabel,
   type UnifiedApprovalRecord,
 } from "../views/approvals/approvalsModel";
@@ -38,16 +39,22 @@ export function NotificationPopover(): JSX.Element {
   const liveApprovals = signal<Record<string, UnifiedApprovalRecord>>({});
   const expandedPayloadId = signal<string | null>(null);
   const busyApprovalId = signal<string | null>(null);
+  let refreshSeq = 0;
+  let lastSyncedSpaceId: string | null = null;
 
-  const refreshLiveApprovals = async () => {
-    const spaceId = activeSpaceId();
-    const canFetchServer = Boolean(authToken() && spaceId);
+  const refreshLiveApprovals = async (targetSpaceId = activeSpaceId()) => {
+    const seq = ++refreshSeq;
+    const canFetchServer = Boolean(authToken() && targetSpaceId);
     const [serverRes, shimRes] = await Promise.all([
       canFetchServer
-        ? apiClient.listApprovals(spaceId).catch(() => null)
+        ? apiClient.listApprovals(targetSpaceId).catch(() => null)
         : Promise.resolve(null),
       nativeBridge.shimList().catch(() => [] as ShimSessionInfo[]),
     ]);
+
+    if (seq !== refreshSeq || activeSpaceId() !== targetSpaceId) {
+      return;
+    }
 
     const nextMap: Record<string, UnifiedApprovalRecord> = {};
     const shimRecords = fromShimSessions(shimRes, isZh());
@@ -56,6 +63,7 @@ export function NotificationPopover(): JSX.Element {
     }
 
     if (serverRes) {
+      lastSyncedSpaceId = targetSpaceId;
       const serverRecords = serverRes.approvals
         .map(fromServerApproval)
         .filter((r) => r.status === "pending");
@@ -71,14 +79,35 @@ export function NotificationPopover(): JSX.Element {
           createdAt: r.createdAt,
         })),
       );
+    } else {
+      if (lastSyncedSpaceId === targetSpaceId) {
+        for (const [key, existing] of Object.entries(liveApprovals())) {
+          if (existing.source === "server") {
+            nextMap[key] = existing;
+          }
+        }
+      }
+      syncApprovalsPendingState(
+        shimRecords.map((r) => ({
+          id: r.id,
+          title: r.title,
+          summary: r.payloadPreview || r.toolName,
+          createdAt: r.createdAt,
+        })),
+        { scope: "shim_only" },
+      );
     }
 
     liveApprovals.set(nextMap);
   };
 
   effect(() => {
-    if (notificationsOpen()) {
-      void refreshLiveApprovals();
+    const open = notificationsOpen();
+    const spaceId = activeSpaceId();
+    if (open) {
+      queueMicrotask(() => {
+        void refreshLiveApprovals(spaceId);
+      });
     }
   });
 
@@ -206,8 +235,10 @@ export function NotificationPopover(): JSX.Element {
               const approvalKey = () => item().approvalId ?? item().id;
               const detail = () => liveApprovals()[approvalKey()];
               const isExpanded = () => expandedPayloadId() === approvalKey();
-              const isBusy = () => busyApprovalId() === approvalKey();
+              const isAnyBusy = () => busyApprovalId() !== null;
               const rawPayload = () => detail()?.formattedPayload || formatApprovalPayload(item().body ?? "");
+              const safeSummary = () =>
+                detail()?.payloadPreview || redactSensitivePayloadText(item().body ?? "");
               const hasPayload = () => Boolean(detail()?.payloadPreview || item().body);
               const conversationId = () => detail()?.conversationId ?? item().params?.conversationId;
 
@@ -283,7 +314,7 @@ export function NotificationPopover(): JSX.Element {
 
                     <If when={hasPayload() && !isExpanded()}>
                       <Text class="text-xs text-ink-secondary truncate">
-                        {detail()?.payloadPreview || item().body || ""}
+                        {safeSummary()}
                       </Text>
                     </If>
 
@@ -334,17 +365,17 @@ export function NotificationPopover(): JSX.Element {
                       <View class="flex-row items-center gap-1.5">
                         <ToneButton
                           testID={`notif-reject-${approvalKey()}`}
-                          variant="secondary"
+                          variant="ghost"
                           size="sm"
-                          disabled={isBusy()}
+                          disabled={isAnyBusy()}
                           label={t("notif.reject")}
                           onPress={() => void handleDecideInline(item(), "rejected")}
                         />
                         <ToneButton
                           testID={`notif-approve-${approvalKey()}`}
-                          variant="primary"
+                          variant="secondary"
                           size="sm"
-                          disabled={isBusy()}
+                          disabled={isAnyBusy()}
                           label={t("notif.approve")}
                           onPress={() => void handleDecideInline(item(), "approved")}
                         />

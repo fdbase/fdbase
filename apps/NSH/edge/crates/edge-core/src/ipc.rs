@@ -557,8 +557,15 @@ pub struct StartLocalRunRequest {
     pub model: Option<String>,
     #[serde(default, alias = "enable_fallback")]
     pub enable_fallback: bool,
-    #[serde(default, alias = "require_folder_trust")]
+    #[serde(
+        default = "default_require_folder_trust",
+        alias = "require_folder_trust"
+    )]
     pub require_folder_trust: bool,
+}
+
+fn default_require_folder_trust() -> bool {
+    true
 }
 
 fn default_local_run_id() -> String {
@@ -3055,6 +3062,16 @@ async fn plan_local_run_runtime(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
+    let permission_mode = req
+        .permission_mode
+        .unwrap_or(ExecutionPermissionMode::Guarded);
+    let exec_policy = EffectiveExecutionPolicy::new(permission_mode, req.plan_mode);
+    let required_trust = if exec_policy.is_plan_only() {
+        FolderTrustLevel::ReadOnly
+    } else {
+        FolderTrustLevel::Standard
+    };
+
     let (mut cli_enabled, mut roots) = if let Some(ref sid) = explicit_sid {
         if let Some(url) = resolve_server_url_for_policy(state, sid).await
             && !is_secure_server_origin(&url)
@@ -3091,11 +3108,28 @@ async fn plan_local_run_runtime(
         )
     };
 
-    if explicit_sid.as_deref() == Some("local")
+    let local_sid_is_loopback = if explicit_sid.as_deref() == Some("local") {
+        match resolve_server_url_for_policy(state, "local").await {
+            None => true,
+            Some(url) => url::Url::parse(url.trim()).ok().is_some_and(|parsed| {
+                matches!(parsed.scheme(), "http" | "https")
+                    && match parsed.host() {
+                        Some(url::Host::Domain(h)) => h.eq_ignore_ascii_case("localhost"),
+                        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+                        Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+                        None => false,
+                    }
+            }),
+        }
+    } else {
+        false
+    };
+
+    if local_sid_is_loopback
         && let Some(raw_cwd) = req.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Ok(trusted) = state
             .folder_trust
-            .check_access(std::path::Path::new(raw_cwd), FolderTrustLevel::ReadOnly)
+            .check_access(std::path::Path::new(raw_cwd), required_trust)
     {
         cli_enabled = true;
         let trusted_root = PathBuf::from(&trusted.canonical_path);
@@ -3152,11 +3186,6 @@ async fn plan_local_run_runtime(
         _ => None,
     };
 
-    let permission_mode = req
-        .permission_mode
-        .unwrap_or(ExecutionPermissionMode::Guarded);
-    let exec_policy = EffectiveExecutionPolicy::new(permission_mode, req.plan_mode);
-
     let cwd = req
         .cwd
         .as_deref()
@@ -3165,24 +3194,27 @@ async fn plan_local_run_runtime(
         .map(ToString::to_string)
         .or_else(|| roots.first().map(|p| p.to_string_lossy().to_string()))
         .unwrap_or_default();
-    let required_trust = if exec_policy.is_plan_only() {
-        FolderTrustLevel::ReadOnly
-    } else {
-        FolderTrustLevel::Standard
-    };
-    if req.require_folder_trust
-        && let Err(err) = state
-            .folder_trust
-            .check_access(std::path::Path::new(&cwd), required_trust)
+    let trusted_entry = match state
+        .folder_trust
+        .check_access(std::path::Path::new(&cwd), required_trust)
     {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": err.to_string(),
-                "code": "FOLDER_UNTRUSTED",
-            })),
-        )
-            .into_response());
+        Ok(entry) => entry,
+        Err(err) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": err.to_string(),
+                    "code": "FOLDER_UNTRUSTED",
+                })),
+            )
+                .into_response());
+        }
+    };
+    if exec_policy.is_plan_only() {
+        let trusted_root = PathBuf::from(&trusted_entry.canonical_path);
+        if !roots.iter().any(|r| r == &trusted_root) {
+            roots.push(trusted_root);
+        }
     }
 
     let (protocol, _binary) = match resolve_engine_protocol_and_binary_owned(&req.engine) {
@@ -7291,7 +7323,11 @@ mod tests {
         assert_eq!(st_flag, StatusCode::BAD_REQUEST);
         assert_eq!(body_flag["code"], "INJECTION_BLOCKED");
 
-        // 3. Valid args (== 64) with local_cli_agents=true passes both guards and reaches harness resolution
+        // 3. Grant Standard trust on allowed_dir; valid args (== 64) with local_cli_agents=true passes guards and reaches harness resolution
+        state
+            .folder_trust
+            .grant(&allowed_dir, FolderTrustLevel::Standard, None, "test")
+            .unwrap();
         let exact_max_args: Vec<String> = (0..64).map(|i| format!("arg-{i}")).collect();
         let (st_allowed, body_allowed) = post_start(serde_json::json!({
             "runId": "run-allowed-boundary",

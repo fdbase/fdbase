@@ -790,14 +790,14 @@ const SENSITIVE_KEY_RE =
   /(?:^|[_.\-\s])(token|secret|password|passwd|pwd|api[_-]?key|authorization|cookie|access[_-]?key|private[_-]?key)(?:$|[_.\-\s])/i;
 
 const INLINE_SENSITIVE_KV_RE =
-  /((?:["']?[a-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[_-]?key|authorization|cookie|access[_-]?key|private[_-]?key)[a-z0-9_.-]*["']?)\s*[:=]\s*)(?:(["'])(?:\\.|(?!\2)[^\\\r\n])*\2|(?:Bearer\s+)?[^\s,;'"}\]]+)/gi;
+  /((?:["']?\b[a-z0-9_.-]{0,24}(?:token|secret|password|passwd|pwd|api[_-]?key|authorization|cookie|access[_-]?key|private[_-]?key)[a-z0-9_.-]{0,24}["']?)\s*[:=]\s*)(?:(["'])(?:\\.|(?!\2)[^\\\r\n])*\2|(?:Bearer\s+)?[^\s,;'"}\]]+)/gi;
 
 export function isSensitiveApprovalKey(key: string): boolean {
   return SENSITIVE_KEY_RE.test(key.trim());
 }
 
 export function redactSensitiveApprovalText(text: string): string {
-  if (!text) return "";
+  if (!text || (!text.includes(":") && !text.includes("="))) return text ?? "";
   return text.replace(
     INLINE_SENSITIVE_KV_RE,
     (_full, prefix: string, quote?: string) =>

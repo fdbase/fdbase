@@ -1170,61 +1170,11 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
     editorRef?.focus();
   };
 
-  // W27: SelectionBubbleBar Ask AI streaming handler + Replace / Insert below
+  // W27: SelectionBubbleBar Ask AI deterministic local text transform (no ghost server route)
   const handleSelectionAskAi = async function* (
     action: SelectionAiAction,
     text: string,
   ): AsyncIterable<string> {
-    const origin = getApiOrigin();
-    const token = authToken();
-    const instructionMap: Record<SelectionAiAction, string> = {
-      polish: "请在不改变原意的前提下润色以下文字，使其更清晰自然，仅输出改写结果：",
-      shorten: "请精简以下文字，保留核心信息，仅输出精简结果：",
-      expand: "请补充细节并扩写以下文字，保持专业克制的表达，仅输出扩写结果：",
-      translate: "请将以下文字在中英文之间自然互译，仅输出译文：",
-      extract_tasks: "请从以下文字中提取可执行的 Markdown 待办清单（- [ ] ...），仅输出清单：",
-    };
-    try {
-      const res = await fetch(`${origin}/api/v1/ai/editor-assist`, {
-        method: "POST",
-        headers: {
-          Accept: "text/event-stream, application/json",
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          space_id: activeSpaceId(),
-          action,
-          prompt: `${instructionMap[action]}\n\n${text}`,
-          text,
-        }),
-      });
-      if (res.ok) {
-        const contentType = res.headers.get("content-type") ?? "";
-        if (contentType.includes("application/json")) {
-          const data = (await res.json()) as { text?: string; content?: string; output?: string };
-          const out = data.text ?? data.content ?? data.output ?? "";
-          if (out) {
-            yield out;
-            return;
-          }
-        } else if (res.body) {
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            const chunk = decoder.decode(value, { stream: true });
-            if (chunk) yield chunk;
-          }
-          return;
-        }
-      }
-    } catch {
-      // Fallback below when offline or gateway endpoint unavailable
-    }
-
-    // Graceful offline deterministic transformation fallback
     const cleaned = text.trim();
     if (action === "extract_tasks") {
       const lines = cleaned

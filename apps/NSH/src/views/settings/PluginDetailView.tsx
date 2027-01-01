@@ -2,7 +2,7 @@
  * PluginDetailView — Full Plugin Marketplace detail page for any built-in Core module,
  * official Registry extension/template/theme, dynamic MCP/Skill, or local CLI Harness.
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { Clipboard, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import {
@@ -11,9 +11,9 @@ import {
   type PluginMarketGroup,
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
-import { navigate } from "../../lib/store";
+import { navigate, pushToast } from "../../lib/store";
 import type { McpServerSummary, SkillSummary } from "../../lib/types";
-import { PluginIcon, ToneBadge, ToneButton, ToneDialog, ToneIcon } from "../../ui";
+import { PluginIcon, ToneBadge, ToneButton, ToneCopyButton, ToneDialog, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
 import { McpInspectorSection } from "./McpInspectorSection";
 import { SkillInspectorSection } from "./SkillInspectorSection";
@@ -82,7 +82,22 @@ function inferRiskLevel(
 
 export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
+  const copied = signal(false);
   const permDialogOpen = signal(false);
+
+  const copyCommand = async (cmd: string) => {
+    try {
+      await Clipboard.write({ text: cmd });
+    } catch {
+      // headless / unsupported clipboard fallback
+    }
+    copied.set(true);
+    pushToast({
+      title: t("settings.plugins.toast.copied"),
+      severity: "success",
+    });
+    setTimeout(() => copied.set(false), 1800);
+  };
 
   const relatedItems = (): StorePluginItem[] => {
     const slugs = props.item.relatedSlugs ?? [];
@@ -332,6 +347,27 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 onPress={() => props.onToggle?.(props.item, !props.item.enabled)}
               />
             </View>
+          </If>
+
+          {/* Official Sidecar Plugin Deployment CTA (uninstalled / non-toggleable) */}
+          <If
+            when={
+              props.item.kind === "plugin" &&
+              !props.item.toggleable &&
+              !canOpenWorkspace() &&
+              Boolean(props.item.installCommand)
+            }
+          >
+            <ToneButton
+              variant="primary"
+              testID="plugin-detail-copy-btn"
+              label={
+                copied()
+                  ? t("settings.plugins.action.copied")
+                  : t("settings.plugins.action.copyInstall")
+              }
+              onPress={() => void copyCommand(props.item.installCommand!)}
+            />
           </If>
         </View>
       </View>
@@ -759,6 +795,42 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             <If when={Boolean(props.item.securityNote)}>
               <Text class="text-xs text-ink-secondary pt-1">{props.item.securityNote}</Text>
             </If>
+          </View>
+        </View>
+      </If>
+
+      {/* Sidecar Deployment Command & Guidance */}
+      <If
+        when={
+          props.item.kind === "plugin" &&
+          !props.item.toggleable &&
+          Boolean(props.item.installCommand)
+        }
+      >
+        <View testID="plugin-detail-install-box" class="gap-2.5">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.detail.quickInstall")}
+          </Text>
+          <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-3">
+            <View class="flex-row items-center justify-between gap-3">
+              <Text class="flex-1 text-sm font-mono text-foreground">
+                {props.item.installCommand}
+              </Text>
+              <ToneCopyButton
+                text={() => props.item.installCommand ?? ""}
+                label={t("settings.plugins.action.copyCommand")}
+                copiedLabel={t("settings.plugins.action.copied")}
+                onCopied={() =>
+                  pushToast({
+                    title: t("settings.plugins.toast.copied"),
+                    severity: "success",
+                  })
+                }
+              />
+            </View>
+            <Text class="text-xs text-ink-secondary leading-relaxed">
+              {t("settings.plugins.detail.sidecarDeployHint")}
+            </Text>
           </View>
         </View>
       </If>

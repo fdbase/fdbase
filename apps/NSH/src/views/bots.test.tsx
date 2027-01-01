@@ -398,9 +398,6 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
       headers: {},
       body: "",
     },
-    "POST */api/v1/spaces/default/bots/threads/th-release/cancel": jsonResp({
-      cancelled: true,
-    }),
     "GET */api/v1/approvals?space_id=default": jsonResp([
       {
         id: "apr-bot-1",

@@ -420,10 +420,13 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-card-ext-webhook-ingest");
     expect(app.texts()).toContain("通用签名 Webhook 接入");
 
-    // Verify Webhook detail breadcrumb shows 集成与自动化
+    // Verify Webhook detail breadcrumb shows 集成与自动化 and actionable Sidecar deployment guidance (U6)
     await app.press("id:plugin-card-open-ext-webhook-ingest");
     await app.waitFor("id:plugin-detail-view");
     expect(app.texts()).toContain("集成与自动化");
+    await app.waitFor("id:plugin-detail-copy-btn");
+    await app.waitFor("id:plugin-detail-install-box");
+    expect(app.texts()).toContain("fdbase plugin install ext-webhook-ingest");
 
     // Return and verify direct navigation links to MCP / Skills / Harness settings sections
     await app.press("id:plugin-detail-back");

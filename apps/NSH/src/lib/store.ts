@@ -1073,12 +1073,15 @@ export async function syncPendingApprovals(spaceId: string): Promise<void> {
 /** Synchronizes live pending approvals (server + local Shim HITL) from ApprovalsView into Sidebar dot state. */
 export function syncApprovalsPendingState(
   pendingItems: readonly { id: string; title: string; summary?: string; createdAt?: string }[],
+  opts?: { scope?: "all" | "shim_only" },
 ): void {
+  const scope = opts?.scope ?? "all";
   const pendingIds = new Set(pendingItems.map((p) => p.id));
   notifications.update((list) => {
     const kept = list.filter((n) => {
       if (n.category !== "approvals" || !n.approvalId) return true;
       if (n.approvalId.startsWith("local-perm:")) return true;
+      if (scope === "shim_only" && !n.approvalId.startsWith("shim:")) return true;
       return pendingIds.has(n.approvalId);
     });
     const existingIds = new Set(

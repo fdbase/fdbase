@@ -546,8 +546,9 @@ pub async fn spool_delete(
         .map_err(|e| e.to_string())
 }
 
-/// Retries uploading a spooled meeting recording to the server's `workspace-meetings` plugin
-/// endpoint and deletes the local spool entry ONLY after server acceptance.
+/// Retries uploading a spooled meeting recording to the server's built-in `/api/v1/meetings`
+/// and `/api/v1/meetings/{id}/audio` endpoints, deleting the local spool entry ONLY after both
+/// succeed.
 pub async fn spool_retry(
     audio: Arc<AudioEngine>,
     state: Arc<IpcAppState>,
@@ -588,31 +589,25 @@ pub async fn spool_retry(
     )
     .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
 
-    let slug = entry
-        .space_slug
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "default".to_string());
     let base = server.url.trim_end_matches('/');
-    let create_url = format!("{base}/api/v1/ext/routes/workspace-meetings/meetings");
+    let space_id = resolve_meeting_space_id(
+        &client,
+        base,
+        &server.url,
+        bearer.as_deref(),
+        entry.space_slug.as_deref(),
+    )
+    .await?;
+
+    let create_url = format!("{base}/api/v1/meetings");
     let create_resp = attach_server_auth_and_origin(
         client
             .post(&create_url)
             .header(reqwest::header::ACCEPT, "application/json")
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .json(&serde_json::json!({
-                "space_slug": slug,
+                "space_id": space_id,
                 "title": entry.title,
-                "source": "desktop_mic",
-                "consent_ack": true,
-                "consent_mode": entry
-                    .consent_mode
-                    .unwrap_or(RecordingConsentMode::ExplicitBanner)
-                    .as_str(),
-                "enable_cross_meeting_voiceprint": false,
-                "audio_filename": entry.filename,
-                "audio_mime_type": entry.mime_type,
-                "audio_size_bytes": entry.size_bytes,
             })),
         &server.url,
         bearer.as_deref(),
@@ -632,7 +627,7 @@ pub async fn spool_retry(
     if create_resp.status().as_u16() == 404 {
         return Err((
             "PLUGIN_NOT_INSTALLED",
-            "workspace-meetings plugin not installed on target server".to_string(),
+            "meetings plugin is disabled or unavailable on target server".to_string(),
         ));
     }
     if !create_resp.status().is_success() {
@@ -647,7 +642,9 @@ pub async fn spool_retry(
         .await
         .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
     let meeting_id = created
-        .get("id")
+        .get("meeting")
+        .and_then(|m| m.get("id"))
+        .or_else(|| created.get("id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| {
@@ -658,79 +655,57 @@ pub async fn spool_retry(
         })?
         .to_string();
 
-    let encoded_mid: String = url::form_urlencoded::byte_serialize(meeting_id.as_bytes()).collect();
-    let rel_path = format!("meetings/{meeting_id}/{}", entry.filename);
-    let ticket_url =
-        format!("{base}/api/v1/ext/routes/workspace-meetings/meetings/{encoded_mid}/audio/ticket");
-    let ticket_resp = attach_server_auth_and_origin(
-        client
-            .post(&ticket_url)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&serde_json::json!({
-                "operation": "audio_upload",
-                "rel_path": rel_path,
-                "mime_type": entry.mime_type,
-            })),
-        &server.url,
-        bearer.as_deref(),
-        None,
-        true,
-    )
-    .send()
-    .await
-    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
-
-    if !ticket_resp.status().is_success() {
-        return Err((
-            "UPLOAD_FAILED",
-            format!("ticket HTTP {}", ticket_resp.status().as_u16()),
-        ));
-    }
-    let ticket_json: serde_json::Value = ticket_resp
-        .json()
-        .await
-        .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
-    let stream_path = ticket_json
-        .get("stream_url")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .or_else(|| {
-            ticket_json.get("ticket").and_then(|v| v.as_str()).map(|t| {
-                let enc: String = url::form_urlencoded::byte_serialize(t.as_bytes()).collect();
-                format!("/api/v1/ext/vfs-stream/{enc}")
-            })
-        })
-        .ok_or_else(|| {
-            (
-                "UPLOAD_FAILED",
-                "missing stream_url in audio upload ticket".to_string(),
-            )
-        })?;
-
-    let upload_url = if stream_path.starts_with("http://") || stream_path.starts_with("https://") {
-        stream_path
-    } else {
-        format!("{base}/{}", stream_path.trim_start_matches('/'))
-    };
-    if !is_same_server_origin(&upload_url, &server.url) {
-        return Err((
-            "ORIGIN_MISMATCH",
-            "upload URL escaped server origin".to_string(),
-        ));
-    }
-
     let bytes = tokio::fs::read(&audio_path).await.map_err(|e| {
         (
             "UPLOAD_FAILED",
             format!("failed to read spooled audio: {e}"),
         )
     })?;
-    let put_resp = attach_server_auth_and_origin(
+
+    let encoded_mid: String = url::form_urlencoded::byte_serialize(meeting_id.as_bytes()).collect();
+    let audio_url = format!("{base}/api/v1/meetings/{encoded_mid}/audio");
+
+    let boundary = format!("----fdbaseMeetingAudio{}", uuid::Uuid::new_v4().simple());
+    let safe_fname: String = entry
+        .filename
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '"' | '\\') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let safe_mime: String = entry
+        .mime_type
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let mime_header = if safe_mime.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        safe_mime.trim()
+    };
+
+    let mut body = Vec::with_capacity(bytes.len() + 512);
+    use std::io::Write as _;
+    let _ = write!(
+        &mut body,
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe_fname}\"\r\nContent-Type: {mime_header}\r\n\r\n"
+    );
+    body.extend_from_slice(&bytes);
+    let _ = write!(&mut body, "\r\n--{boundary}--\r\n");
+
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let total_len = body.len();
+    let upload_resp = attach_server_auth_and_origin(
         client
-            .put(&upload_url)
-            .header(reqwest::header::CONTENT_TYPE, &entry.mime_type)
-            .body(bytes),
+            .post(&audio_url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .header(reqwest::header::CONTENT_LENGTH, total_len)
+            .body(body),
         &server.url,
         bearer.as_deref(),
         None,
@@ -739,41 +714,98 @@ pub async fn spool_retry(
     .send()
     .await
     .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
-    if !put_resp.status().is_success() {
+
+    if !is_same_server_origin(upload_resp.url().as_str(), &server.url) {
         return Err((
-            "UPLOAD_FAILED",
-            format!("stream upload HTTP {}", put_resp.status().as_u16()),
+            "ORIGIN_MISMATCH",
+            "audio upload redirect escaped server origin".to_string(),
         ));
     }
-
-    let transcribe_url =
-        format!("{base}/api/v1/ext/routes/workspace-meetings/meetings/{encoded_mid}/transcribe");
-    let tx_resp = attach_server_auth_and_origin(
-        client
-            .post(&transcribe_url)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&serde_json::json!({
-                "audio_rel_path": rel_path,
-                "enable_cross_meeting_voiceprint": false,
-            })),
-        &server.url,
-        bearer.as_deref(),
-        None,
-        true,
-    )
-    .send()
-    .await
-    .map_err(|e| ("UPLOAD_FAILED", e.to_string()))?;
-    if !tx_resp.status().is_success() {
+    if !upload_resp.status().is_success() {
         return Err((
             "UPLOAD_FAILED",
-            format!("transcribe HTTP {}", tx_resp.status().as_u16()),
+            format!("audio upload HTTP {}", upload_resp.status().as_u16()),
         ));
     }
 
     let _ = spool_delete(audio, server_id, id).await;
     Ok(())
+}
+
+async fn resolve_meeting_space_id(
+    client: &reqwest::Client,
+    base: &str,
+    server_url: &str,
+    bearer: Option<&str>,
+    hint: Option<&str>,
+) -> Result<String, (&'static str, String)> {
+    if let Some(raw) = hint.map(str::trim).filter(|s| !s.is_empty())
+        && uuid::Uuid::parse_str(raw).is_ok()
+    {
+        return Ok(raw.to_string());
+    }
+    let resp = attach_server_auth_and_origin(
+        client
+            .get(format!("{base}/api/v1/spaces"))
+            .header(reqwest::header::ACCEPT, "application/json"),
+        server_url,
+        bearer,
+        None,
+        false,
+    )
+    .send()
+    .await
+    .map_err(|e| ("UPLOAD_FAILED", format!("failed to list spaces: {e}")))?;
+    if !is_same_server_origin(resp.url().as_str(), server_url) {
+        return Err((
+            "ORIGIN_MISMATCH",
+            "spaces redirect escaped server origin".to_string(),
+        ));
+    }
+    if !resp.status().is_success() {
+        return Err((
+            "UPLOAD_FAILED",
+            format!("spaces lookup HTTP {}", resp.status().as_u16()),
+        ));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| ("UPLOAD_FAILED", format!("invalid spaces response: {e}")))?;
+    let list = val
+        .as_array()
+        .or_else(|| val.get("spaces").and_then(|v| v.as_array()))
+        .ok_or_else(|| {
+            (
+                "UPLOAD_FAILED",
+                "spaces response is not an array".to_string(),
+            )
+        })?;
+    let wanted = hint.map(str::trim).filter(|s| !s.is_empty());
+    wanted
+        .and_then(|w| {
+            list.iter().find(|s| {
+                s.get("id").and_then(|v| v.as_str()) == Some(w)
+                    || s.get("slug")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|sl| sl.eq_ignore_ascii_case(w))
+            })
+        })
+        .or_else(|| {
+            list.iter()
+                .find(|s| s.get("is_default").and_then(|v| v.as_bool()) == Some(true))
+        })
+        .or_else(|| list.first())
+        .and_then(|s| s.get("id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string)
+        .ok_or_else(|| {
+            (
+                "UPLOAD_FAILED",
+                "unable to resolve target space_id".to_string(),
+            )
+        })
 }
 
 /// Returns the PIPL-compliant meeting recording notice in Chinese or English.

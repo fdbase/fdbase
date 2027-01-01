@@ -1545,44 +1545,88 @@ export const apiClient = {
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/${encodeURIComponent(entryId)}`,
     ),
 
-  getMemoryGovernance: (spaceId: string): Promise<MemoryGovernanceState> =>
-    request<MemoryGovernanceState>(
-      "GET",
-      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/governance`,
-    ),
+  getMemoryGovernance: async (spaceId: string): Promise<MemoryGovernanceState> => {
+    const encoded = encodeURIComponent(spaceId);
+    const [cfg, policy, optIn] = await Promise.all([
+      request<MemoryProviderConfig>("GET", `/api/v1/spaces/${encoded}/memory/config`),
+      request<{ policy_slug?: string; strategy_skill_slug?: string }>(
+        "GET",
+        `/api/v1/spaces/${encoded}/memory/policy`,
+      ).catch(() => null),
+      request<{ opt_in_enabled?: boolean }>(
+        "GET",
+        "/api/v1/me/memory/preference-opt-in",
+      ).catch(() => null),
+    ]);
+    const isMcp = cfg.active_driver === "mcp" || cfg.active_driver === "external_mcp";
+    const uiDriver: MemoryDriverKind = isMcp ? "external_mcp" : "pg17_builtin";
+    return {
+      driver: {
+        driver: uiDriver,
+        healthy: true,
+        mode: "online",
+        label: isMcp ? "External MCP" : "PG17 Builtin",
+        endpoint: cfg.mcp_server_id ?? null,
+      },
+      strategy_slug:
+        policy?.policy_slug ||
+        policy?.strategy_skill_slug ||
+        cfg.strategy_skill_slug ||
+        "memory-default-personal",
+      strategies: [],
+      personal_preference_opt_in: Boolean(optIn?.opt_in_enabled),
+    };
+  },
 
-  updateMemoryDriver: (
+  updateMemoryDriver: async (
     spaceId: string,
     driver: MemoryDriverKind,
-    mcpServerUrl?: string,
-  ): Promise<MemoryDriverStatus> =>
-    request<MemoryDriverStatus>(
-      "PATCH",
-      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/driver`,
+    mcpServerId?: string,
+  ): Promise<MemoryDriverStatus> => {
+    const serverDriver: "builtin.space" | "mcp" =
+      driver === "mcp" || driver === "external_mcp" ? "mcp" : "builtin.space";
+    const updated = await request<MemoryProviderConfig>(
+      "PUT",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/config`,
       {
-        driver,
-        ...(mcpServerUrl !== undefined ? { mcp_server_url: mcpServerUrl } : {}),
+        active_driver: serverDriver,
+        ...(mcpServerId !== undefined ? { mcp_server_id: mcpServerId } : {}),
       },
-    ),
+    );
+    const isMcp = updated.active_driver === "mcp" || updated.active_driver === "external_mcp";
+    return {
+      driver: isMcp ? "external_mcp" : "pg17_builtin",
+      healthy: true,
+      mode: "online",
+      label: isMcp ? "External MCP" : "PG17 Builtin",
+      endpoint: updated.mcp_server_id ?? null,
+    };
+  },
 
-  updateMemoryStrategy: (
+  updateMemoryStrategy: async (
     spaceId: string,
     strategySlug: string,
-  ): Promise<{ strategy_slug: string }> =>
-    request<{ strategy_slug: string }>(
-      "PATCH",
-      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/strategy`,
-      { strategy_slug: strategySlug },
-    ),
+  ): Promise<{ strategy_slug: string }> => {
+    const res = await request<{ policy_slug?: string; strategy_skill_slug?: string }>(
+      "PUT",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/policy`,
+      { policy_slug: strategySlug },
+    );
+    return {
+      strategy_slug: res.policy_slug || res.strategy_skill_slug || strategySlug,
+    };
+  },
 
-  updatePersonalPreferenceOptIn: (
+  updatePersonalPreferenceOptIn: async (
     enabled: boolean,
-  ): Promise<{ personal_preference_opt_in: boolean }> =>
-    request<{ personal_preference_opt_in: boolean }>(
-      "PATCH",
-      "/api/v1/users/me/memory-preferences",
-      { personal_preference_opt_in: enabled },
-    ),
+  ): Promise<{ personal_preference_opt_in: boolean }> => {
+    const res = await request<{ opt_in_enabled?: boolean }>(
+      "PUT",
+      "/api/v1/me/memory/preference-opt-in",
+      { opt_in_enabled: enabled },
+    );
+    return { personal_preference_opt_in: Boolean(res.opt_in_enabled) };
+  },
 
   listDreamRuns: async (
     spaceId: string,

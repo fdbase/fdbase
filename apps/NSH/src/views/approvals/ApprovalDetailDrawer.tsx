@@ -15,19 +15,25 @@ import {
 export interface ApprovalDetailDrawerProps {
   item: () => UnifiedApprovalRecord | null;
   submitting: () => boolean;
-  onDecide: (item: UnifiedApprovalRecord, decision: "approved" | "rejected", note: string) => void;
+  onDecide: (
+    item: UnifiedApprovalRecord,
+    decision: "approved" | "rejected",
+    note: string,
+  ) => Promise<boolean> | boolean;
 }
 
 export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
   const noteDraft = signal("");
 
-  const handleDecision = (decision: "approved" | "rejected") => {
+  const handleDecision = async (decision: "approved" | "rejected") => {
     const target = props.item();
-    if (!target) return;
+    if (!target || props.submitting()) return;
     const note = noteDraft().trim();
-    props.onDecide(target, decision, note);
-    noteDraft.set("");
+    const ok = await props.onDecide(target, decision, note);
+    if (ok) {
+      noteDraft.set("");
+    }
   };
 
   return (
@@ -169,7 +175,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
                   size="sm"
                   disabled={props.submitting()}
                   label={isZh() ? "拒绝" : "Reject"}
-                  onPress={() => handleDecision("rejected")}
+                  onPress={() => void handleDecision("rejected")}
                 />
                 <ToneButton
                   testID="approvals-approve-btn"
@@ -177,7 +183,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
                   size="sm"
                   disabled={props.submitting()}
                   label={isZh() ? "批准执行" : "Approve"}
-                  onPress={() => handleDecision("approved")}
+                  onPress={() => void handleDecision("approved")}
                 />
               </View>
             </View>

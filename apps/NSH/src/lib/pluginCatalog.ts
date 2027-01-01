@@ -119,6 +119,7 @@ export interface OfficialRegistryEntry {
   tagline: LocalizedText;
   summary: LocalizedText;
   egressPolicy: LocalizedText;
+  installCommand?: string;
   resourceEnvelope?: string;
   scopes?: string[];
   publicRoutes?: string[];
@@ -174,6 +175,7 @@ export interface StorePluginItem {
   status: StorePluginStatus;
   enabled: boolean;
   toggleable: boolean;
+  installCommand?: string;
   backendPluginId?: string;
   highlights?: string[];
   capabilities?: string[];
@@ -681,6 +683,7 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Strictly zero external network egress (100% air-gapped capable).",
       "zh-CN": "严格零外网出站，完整支持纯内网与气隙环境运行。",
     },
+    installCommand: "fdbase plugin install ext-office-refinery",
     resourceEnvelope: "2000m CPU · 512 MiB RAM",
     scopes: ["tools", "http"],
     publicRoutes: ["/api/office/parse"],
@@ -748,6 +751,7 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Strictly zero external network egress (100% air-gapped capable).",
       "zh-CN": "严格零外网出站，完整支持纯内网与气隙环境运行。",
     },
+    installCommand: "fdbase plugin install ext-matrix-extractor",
     resourceEnvelope: "1000m CPU · 512 MiB RAM",
     scopes: ["space:read", "space:write"],
     publicRoutes: ["/api/matrix/extract", "/healthz"],
@@ -807,6 +811,7 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Strictly zero external network egress (100% air-gapped capable).",
       "zh-CN": "严格零外网出站，完整支持纯内网与气隙环境运行。",
     },
+    installCommand: "fdbase plugin install ext-webhook-ingest",
     resourceEnvelope: "1000m CPU · 256 MiB RAM",
     scopes: ["tables.write", "workflows.trigger"],
     publicRoutes: ["/webhook/ingest/{source}"],
@@ -1338,6 +1343,7 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       status,
       enabled,
       toggleable: false,
+      installCommand: entry.installCommand,
       securityNote: pickLocalized(entry.egressPolicy, locale),
       resourceEnvelope: entry.resourceEnvelope,
       scopes: entry.scopes,
@@ -1371,6 +1377,7 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
         entry.tagline.en,
         entry.tagline["zh-CN"],
         entry.species,
+        entry.installCommand,
         ...(entry.tools?.map((t) => t.name) ?? []),
         ...(entry.dataModels?.map((m) => `${m.tableName} ${m.label}`) ?? []),
       ]),

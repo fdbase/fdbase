@@ -384,8 +384,8 @@ impl Edge {
         max_bytes: Option<u64>,
     ) -> Result<String, JsError> {
         let dirs = capture_nsh_dirs();
-        let res = with_ctx(dirs, move |_ctx| async move {
-            crate::file_upload::read_local_file_base64(file_path, max_bytes)
+        let res = with_ctx(dirs, move |ctx| async move {
+            crate::file_upload::read_local_file_base64(ctx.state.clone(), file_path, max_bytes)
                 .await
                 .map_err(|(c, m)| (c.to_string(), m))
         })
@@ -406,10 +406,9 @@ impl Edge {
                 .into_iter()
                 .map(|s| {
                     let pol = policies.get(&s.id);
-                    let is_local = s.id == "local"
-                        || local_url.as_deref() == Some(s.url.as_str())
-                        || s.url.starts_with("http://127.0.0.1")
-                        || s.url.starts_with("http://localhost");
+                    let is_local = is_strict_loopback_url(&s.url)
+                        || (local_url.as_deref() == Some(s.url.as_str())
+                            && is_strict_loopback_url(&s.url));
                     serde_json::json!({
                         "id": s.id,
                         "name": s.name,
@@ -464,7 +463,7 @@ impl Edge {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let is_local = is_loopback_server(&id, &url);
+            let is_local = is_strict_loopback_url(&url);
 
             if !id.is_empty() {
                 let existing_pol = ctx.state.server_policies.read().await.get(&id).cloned();
@@ -822,6 +821,8 @@ impl Edge {
                 .folder_trust
                 .grant(&path, parsed_level, label, "user")
                 .map_err(|err| ("TRUST_DENIED".to_string(), err.to_string()))?;
+            ctx.workspace_caps
+                .sync_with_trust_store(&ctx.state.folder_trust);
             ctx.sync_allowed_roots_from_trust().await?;
             Ok(serde_json::json!({
                 "path": e.canonical_path.to_string_lossy(),
@@ -844,6 +845,8 @@ impl Edge {
                 .folder_trust
                 .revoke(&path)
                 .map_err(|e| ("TRUST_ERROR".to_string(), e.to_string()))?;
+            ctx.workspace_caps
+                .sync_with_trust_store(&ctx.state.folder_trust);
             ctx.sync_allowed_roots_from_trust().await?;
             Ok(removed)
         })
@@ -913,7 +916,7 @@ impl Edge {
                 .resolve_handle(&ctx.state.folder_trust, &root_path)
                 .map_err(|e| (e.code.to_string(), e.message))?;
             ctx.workspace_caps
-                .list_dir(&handle, rel_path.as_deref())
+                .list_dir(&ctx.state.folder_trust, &handle, rel_path.as_deref())
                 .map_err(|e| (e.code.to_string(), e.message))
         })
         .await?;
@@ -933,7 +936,12 @@ impl Edge {
                 .resolve_handle(&ctx.state.folder_trust, &root_path)
                 .map_err(|e| (e.code.to_string(), e.message))?;
             ctx.workspace_caps
-                .read_file(&handle, &rel_path, max_bytes.map(|n| n as usize))
+                .read_file(
+                    &ctx.state.folder_trust,
+                    &handle,
+                    &rel_path,
+                    max_bytes.map(|n| n as usize),
+                )
                 .map_err(|e| (e.code.to_string(), e.message))
         })
         .await?;
@@ -953,7 +961,7 @@ impl Edge {
                 .resolve_handle(&ctx.state.folder_trust, &root_path)
                 .map_err(|e| (e.code.to_string(), e.message))?;
             ctx.workspace_caps
-                .write_file(&handle, &rel_path, &content, false)
+                .write_file(&ctx.state.folder_trust, &handle, &rel_path, &content, false)
                 .map(|_| ())
                 .map_err(|e| (e.code.to_string(), e.message))
         })
@@ -3288,11 +3296,21 @@ async fn resolve_memory_driver_probe_config(
     Some(cfg)
 }
 
-fn is_loopback_server(id: &str, url: &str) -> bool {
-    id == "local"
-        || url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("http://[::1]")
+/// Returns true iff `raw_url` uses `http://` or `https://` with an exact loopback host
+/// (`localhost`, `127.0.0.1`, or `::1`).
+pub fn is_strict_loopback_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+        None => false,
+    }
 }
 
 async fn resolve_default_server_id(ctx: &LiveEdgeContext) -> String {
@@ -4170,7 +4188,7 @@ mod tests {
             .expect("resolve handle");
         let read = ctx
             .workspace_caps
-            .read_file(&handle, "readme.md", None)
+            .read_file(&ctx.state.folder_trust, &handle, "readme.md", None)
             .expect("read");
         assert_eq!(read.content, "in-process nshm");
 
