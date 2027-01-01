@@ -7,9 +7,9 @@ use axum::http::StatusCode;
 use fdbase_ext::{MCP_PROTOCOL_VERSION, ToolAccessLevel, ToolScopeCeiling};
 use fdbase_proto::dto::approvals::CreateApprovalRequest;
 use fdbase_proto::dto::mcp::{
-    CreateMcpServerRequest, InvokeMcpToolRequest, McpJsonRpcError, McpJsonRpcRequest,
-    McpJsonRpcResponse, McpServerSummary, McpSyncResponse, McpToolCallResponse, McpTransport,
-    UpdateMcpServerRequest,
+    CreateMcpServerRequest, InvokeMcpToolRequest, McpImportPreviewRequest,
+    McpImportPreviewResponse, McpJsonRpcError, McpJsonRpcRequest, McpJsonRpcResponse,
+    McpServerSummary, McpSyncResponse, McpToolCallResponse, McpTransport, UpdateMcpServerRequest,
 };
 use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::{
@@ -331,6 +331,126 @@ pub async fn invoke_mcp_tool(
         .await?;
 
     Ok(Json(resp))
+}
+
+/// Manually resets an outbound MCP server's circuit breaker and failure counters.
+#[utoipa::path(
+    post,
+    path = "/api/v1/mcp/servers/{id}/reset-circuit",
+    tag = "MCP",
+    security(("bearer_auth" = [])),
+    params(("id" = Uuid, Path, description = "MCP server ID")),
+    responses(
+        (status = 200, description = "MCP server circuit breaker reset", body = McpServerSummary),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "MCP server not found", body = ErrorBody)
+    )
+)]
+pub async fn reset_mcp_server_circuit(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<McpServerSummary>> {
+    let services = state.require_services()?;
+    let existing = services.mcp.get_server(principal.org_id, id).await?;
+    require_mcp_admin(services, &principal, existing.space_id).await?;
+
+    let updated = services.mcp.reset_circuit(principal.org_id, id).await?;
+    let target_id = id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            updated.space_id,
+            Some(principal.user_id),
+            "mcp.circuit_reset",
+            "mcp_server",
+            Some(&target_id),
+            json!({ "name": updated.name }),
+            None,
+        )
+        .await?;
+    Ok(Json(updated))
+}
+
+/// Dry-run preview for batch importing MCP servers with 3-state conflict resolution
+/// (`skip` default / `merge` / `overwrite`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/mcp/servers/import/preview",
+    tag = "MCP",
+    security(("bearer_auth" = [])),
+    request_body = McpImportPreviewRequest,
+    responses(
+        (status = 200, description = "Dry-run MCP import conflict plan", body = McpImportPreviewResponse),
+        (status = 400, description = "Invalid import payload", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody)
+    )
+)]
+pub async fn preview_import_mcp_servers(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(req): Json<McpImportPreviewRequest>,
+) -> ApiResult<Json<McpImportPreviewResponse>> {
+    let services = state.require_services()?;
+    require_mcp_admin(services, &principal, req.space_id).await?;
+    let preview = services.mcp.preview_import(principal.org_id, &req).await?;
+    Ok(Json(preview))
+}
+
+/// Batch imports MCP servers using the selected 3-state conflict strategy (`skip` / `merge` / `overwrite`),
+/// or returns a non-mutating dry-run plan when `dry_run: true`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/mcp/servers/import",
+    tag = "MCP",
+    security(("bearer_auth" = [])),
+    request_body = McpImportPreviewRequest,
+    responses(
+        (status = 200, description = "MCP import execution or dry-run result", body = McpImportPreviewResponse),
+        (status = 400, description = "Invalid import payload", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody)
+    )
+)]
+pub async fn import_mcp_servers(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(req): Json<McpImportPreviewRequest>,
+) -> ApiResult<Json<McpImportPreviewResponse>> {
+    let services = state.require_services()?;
+    require_mcp_admin(services, &principal, req.space_id).await?;
+    let entries = fdbase_ext::parse_import_entries(&req)?;
+    for entry in &entries {
+        require_stdio_owner(&principal, entry.transport)?;
+    }
+    let space_id = req.space_id;
+    let res = services
+        .mcp
+        .apply_import(principal.org_id, principal.user_id, req)
+        .await?;
+    if !res.dry_run {
+        let _ = services
+            .core
+            .audit
+            .record(
+                principal.org_id,
+                space_id,
+                Some(principal.user_id),
+                "mcp.servers_imported",
+                "mcp_server",
+                None,
+                json!({
+                    "creates": res.creates,
+                    "merges": res.merges,
+                    "overwrites": res.overwrites,
+                    "skips": res.skips,
+                }),
+                None,
+            )
+            .await?;
+    }
+    Ok(Json(res))
 }
 
 /// Reverse Inbound MCP Server endpoint exposing FDBase tools over JSON-RPC 2.0

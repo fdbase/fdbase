@@ -90,6 +90,49 @@ pub struct TokenUsage {
     pub context_window: Option<u32>,
 }
 
+/// Request payload to truncate conversation history at or after a specific message
+/// (used for edit-and-resend workflows).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TruncateMessagesRequest {
+    /// When `true`, also deletes the target message itself (e.g., before re-sending an edited turn).
+    /// Defaults to `false` (keeps the target message and deletes strictly subsequent messages).
+    #[serde(default)]
+    pub include_target: bool,
+}
+
+/// Response returned after truncating conversation history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TruncateMessagesResponse {
+    pub conversation_id: ConversationId,
+    pub target_message_id: MessageId,
+    pub include_target: bool,
+    pub deleted_count: u64,
+    pub remaining_last_message_id: Option<MessageId>,
+}
+
+/// Request payload to edit a user message, truncate subsequent history, and re-stream the reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EditMessageStreamRequest {
+    pub content: String,
+    pub provider_id: Option<ProviderId>,
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub referenced_doc_ids: Vec<DocumentId>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+/// Request payload to regenerate the last assistant response in a conversation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RegenerateMessageRequest {
+    pub provider_id: Option<ProviderId>,
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub referenced_doc_ids: Vec<DocumentId>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
 /// Server-sent event frames emitted during a chat streaming response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
