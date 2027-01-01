@@ -80,6 +80,7 @@ pub struct LocalWorkspaceSandbox {
     pub(crate) home_dir: Option<PathBuf>,
     pub(crate) env: HashMap<String, String>,
     pub(crate) kill_grace: Duration,
+    pub(crate) read_only_mode: bool,
 }
 
 impl LocalWorkspaceSandbox {
@@ -92,6 +93,48 @@ impl LocalWorkspaceSandbox {
         home_dir: Option<PathBuf>,
         extra_env: &HashMap<String, String>,
         kill_grace: Duration,
+    ) -> EdgeResult<Self> {
+        Self::open_with_mode(
+            raw_cwd,
+            allowed_roots,
+            trust_store,
+            home_dir,
+            extra_env,
+            kill_grace,
+            false,
+        )
+    }
+
+    /// Opens a strictly read-only workspace sandbox for `/plan` threads where write/shell
+    /// tool invocations are deterministically rejected at the sandbox layer as well.
+    pub fn open_read_only(
+        raw_cwd: &str,
+        allowed_roots: &[PathBuf],
+        trust_store: Option<Arc<FolderTrustStore>>,
+        home_dir: Option<PathBuf>,
+        extra_env: &HashMap<String, String>,
+        kill_grace: Duration,
+    ) -> EdgeResult<Self> {
+        Self::open_with_mode(
+            raw_cwd,
+            allowed_roots,
+            trust_store,
+            home_dir,
+            extra_env,
+            kill_grace,
+            true,
+        )
+    }
+
+    /// Opens a capability-hardened sandbox rooted at `cwd` with explicit `read_only_mode`.
+    pub fn open_with_mode(
+        raw_cwd: &str,
+        allowed_roots: &[PathBuf],
+        trust_store: Option<Arc<FolderTrustStore>>,
+        home_dir: Option<PathBuf>,
+        extra_env: &HashMap<String, String>,
+        kill_grace: Duration,
+        read_only_mode: bool,
     ) -> EdgeResult<Self> {
         let cwd = resolve_sandboxed_cwd(raw_cwd, allowed_roots)?;
         if let Some(ref store) = trust_store {
@@ -113,7 +156,14 @@ impl LocalWorkspaceSandbox {
             home_dir,
             env,
             kill_grace,
+            read_only_mode,
         })
+    }
+
+    /// Returns `true` when this sandbox is locked to read-only `/plan` mode.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only_mode
     }
 
     /// Returns the canonical workspace working directory.
@@ -249,6 +299,14 @@ impl LocalWorkspaceSandbox {
         input: &serde_json::Value,
         cancel_token: CancellationToken,
     ) -> EdgeResult<LocalToolExecution> {
+        if self.read_only_mode && matches!(tool_name, "file_edit" | "file_write" | "run_shell") {
+            return Err(EdgeError::Sandbox {
+                code: "PLAN_READ_ONLY_DENIED",
+                message: format!(
+                    "write tool '{tool_name}' is deterministically rejected in read-only /plan sandbox"
+                ),
+            });
+        }
         match tool_name {
             "file_read" => self.file_read(input),
             "file_search" => self.file_search(input),

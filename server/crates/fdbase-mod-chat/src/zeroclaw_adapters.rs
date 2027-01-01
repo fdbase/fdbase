@@ -19,8 +19,13 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::bridge::{ChatLlmBridge, ChatToolBridge, LlmToolCall, LlmTurnMessage, StreamUsage};
+use crate::bridge::{
+    BoxFuture, ChatLlmBridge, ChatToolBridge, LlmToolCall, LlmTurnMessage, StreamUsage,
+};
 use crate::domain::ToolTraceStep;
+use crate::service::plan_work::{
+    PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN, PlanVersionLedger, ProposedWorkTask,
+};
 
 /// Optional environment variable specifying a lightweight/cheaper model for
 /// context-compaction summarization (defaults to the active space model).
@@ -334,6 +339,7 @@ pub(crate) struct ChatToolBridgeRegistry {
     principal: Principal,
     space_id: SpaceId,
     descriptors: Vec<ToolDescriptor>,
+    read_only_plan_mode: bool,
     recorded_outputs: Arc<Mutex<Vec<ToolExecutionOutput>>>,
 }
 
@@ -349,12 +355,227 @@ impl ChatToolBridgeRegistry {
             principal,
             space_id,
             descriptors,
+            read_only_plan_mode: false,
+            recorded_outputs: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Creates a registry that physically strips all write tools and deterministically refuses
+    /// any write-tool invocation during a read-only `/plan` thread.
+    #[cfg_attr(not(test), allow(dead_code))] // reason: exposed for direct ZeroClaw plan-mode registry wiring and behavioral tests
+    pub(crate) fn new_plan_read_only(
+        tools: Option<Arc<dyn ChatToolBridge>>,
+        principal: Principal,
+        space_id: SpaceId,
+        descriptors: Vec<ToolDescriptor>,
+    ) -> Self {
+        let pruned = prune_descriptors_for_plan_mode(&descriptors);
+        Self {
+            tools,
+            principal,
+            space_id,
+            descriptors: pruned,
+            read_only_plan_mode: true,
             recorded_outputs: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     pub(crate) fn take_outputs(&self) -> Vec<ToolExecutionOutput> {
         std::mem::take(&mut *self.recorded_outputs.locked())
+    }
+}
+
+/// Returns the built-in plan-thread tool descriptors (`save_plan` and `propose_start_work`).
+#[must_use]
+pub fn plan_builtin_tool_descriptors() -> Vec<ToolDescriptor> {
+    vec![
+        ToolDescriptor {
+            name: PLAN_TOOL_SAVE_PLAN.to_string(),
+            module_id: "chat.plan".to_string(),
+            description: "Save a versioned Markdown plan (<= 64 KiB). Automatically invalidates any older pending start-work proposal.".to_string(),
+            risk_level: ToolRiskLevel::ReadOnly,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "content": { "type": "string", "description": "Full Markdown plan content (<= 64 KiB)" }
+                },
+                "required": ["content"]
+            }),
+        },
+        ToolDescriptor {
+            name: PLAN_TOOL_PROPOSE_START_WORK.to_string(),
+            module_id: "chat.plan".to_string(),
+            description: "Propose starting 1-6 acyclic execution work tasks from the latest saved plan via an L1 HITL confirmation card.".to_string(),
+            risk_level: ToolRiskLevel::WriteRequiresApproval,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 6,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "task_key": { "type": "string" },
+                                "title": { "type": "string" },
+                                "after_task_key": { "type": "string" },
+                                "worktree_branch": { "type": "string" }
+                            },
+                            "required": ["task_key", "title"]
+                        }
+                    }
+                },
+                "required": ["tasks"]
+            }),
+        },
+    ]
+}
+
+/// Physically removes all write tools from `descriptors` for read-only `/plan` threads while
+/// retaining read-only tools plus `save_plan` and `propose_start_work`.
+#[must_use]
+pub fn prune_descriptors_for_plan_mode(descriptors: &[ToolDescriptor]) -> Vec<ToolDescriptor> {
+    let mut out: Vec<ToolDescriptor> = descriptors
+        .iter()
+        .filter(|d| {
+            d.risk_level == ToolRiskLevel::ReadOnly
+                && d.name != PLAN_TOOL_SAVE_PLAN
+                && d.name != PLAN_TOOL_PROPOSE_START_WORK
+        })
+        .cloned()
+        .collect();
+    out.extend(plan_builtin_tool_descriptors());
+    out
+}
+
+/// `ChatToolBridge` decorator enforcing hard read-only isolation in `/plan` threads:
+/// - `list_tools*` physically strips every `WriteRequiresApproval` tool from the underlying bridge.
+/// - `invoke_tool` deterministically rejects any non-read-only tool call (even hallucinated or
+///   explicit `/tool <write_tool>` calls) before reaching the inner bridge.
+/// - Executes `save_plan` / `propose_start_work` directly against the thread's [`PlanVersionLedger`].
+pub struct PlanReadOnlyToolBridge {
+    inner: Option<Arc<dyn ChatToolBridge>>,
+    ledger: Arc<Mutex<PlanVersionLedger>>,
+}
+
+impl PlanReadOnlyToolBridge {
+    #[must_use]
+    pub fn new(
+        inner: Option<Arc<dyn ChatToolBridge>>,
+        ledger: Arc<Mutex<PlanVersionLedger>>,
+    ) -> Self {
+        Self { inner, ledger }
+    }
+
+    #[must_use]
+    pub fn ledger(&self) -> Arc<Mutex<PlanVersionLedger>> {
+        Arc::clone(&self.ledger)
+    }
+}
+
+impl ChatToolBridge for PlanReadOnlyToolBridge {
+    fn list_tools(&self) -> Vec<ToolDescriptor> {
+        let base = self
+            .inner
+            .as_ref()
+            .map(|b| b.list_tools())
+            .unwrap_or_default();
+        prune_descriptors_for_plan_mode(&base)
+    }
+
+    fn list_tools_for_space<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+    ) -> BoxFuture<'a, Result<Vec<ToolDescriptor>, AppError>> {
+        Box::pin(async move {
+            let base = match self.inner.as_ref() {
+                Some(bridge) => bridge.list_tools_for_space(principal, space_id).await?,
+                None => Vec::new(),
+            };
+            Ok(prune_descriptors_for_plan_mode(&base))
+        })
+    }
+
+    fn invoke_tool<'a>(
+        &'a self,
+        principal: &'a Principal,
+        space_id: SpaceId,
+        invocation: ToolInvocation,
+    ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+        let ledger = Arc::clone(&self.ledger);
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if invocation.tool_name == PLAN_TOOL_SAVE_PLAN {
+                let content = invocation
+                    .arguments
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        AppError::BadRequest("save_plan requires string field 'content'".into())
+                    })?;
+                let saved = ledger
+                    .locked()
+                    .save_plan(content.to_string(), Some(principal.user_id))?;
+                return Ok(ToolExecutionOutput {
+                    tool_name: PLAN_TOOL_SAVE_PLAN.to_string(),
+                    ok: true,
+                    summary: format!("Saved plan v{}", saved.version),
+                    result_json: json!({
+                        "plan_id": saved.id,
+                        "version": saved.version,
+                        "plan_open": saved.plan_open,
+                    }),
+                });
+            }
+
+            if invocation.tool_name == PLAN_TOOL_PROPOSE_START_WORK {
+                let tasks_val = invocation.arguments.get("tasks").cloned().ok_or_else(|| {
+                    AppError::BadRequest("propose_start_work requires array field 'tasks'".into())
+                })?;
+                let tasks: Vec<ProposedWorkTask> =
+                    serde_json::from_value(tasks_val).map_err(|err| {
+                        AppError::BadRequest(format!("invalid proposed tasks payload: {err}"))
+                    })?;
+                let (proposal_id, plan) = ledger.locked().propose_start_work(tasks)?;
+                return Ok(ToolExecutionOutput {
+                    tool_name: PLAN_TOOL_PROPOSE_START_WORK.to_string(),
+                    ok: true,
+                    summary: format!(
+                        "Proposed start work for plan v{} ({} tasks)",
+                        plan.version,
+                        plan.proposed_tasks.len()
+                    ),
+                    result_json: json!({
+                        "proposal_id": proposal_id,
+                        "plan_id": plan.id,
+                        "plan_version": plan.version,
+                        "task_count": plan.proposed_tasks.len(),
+                        "proposal_status": plan.proposal_status,
+                    }),
+                });
+            }
+
+            let Some(bridge) = inner else {
+                return Err(AppError::Forbidden(format!(
+                    "write or unknown tool '{}' is deterministically rejected in read-only /plan mode",
+                    invocation.tool_name
+                )));
+            };
+            let allowed_read_only = bridge
+                .list_tools_for_space(principal, space_id)
+                .await?
+                .into_iter()
+                .any(|d| d.name == invocation.tool_name && d.risk_level == ToolRiskLevel::ReadOnly);
+            if !allowed_read_only {
+                return Err(AppError::Forbidden(format!(
+                    "tool '{}' is deterministically rejected in read-only /plan mode",
+                    invocation.tool_name
+                )));
+            }
+            bridge.invoke_tool(principal, space_id, invocation).await
+        })
     }
 }
 
@@ -375,8 +596,33 @@ impl AgentToolRegistry for ChatToolBridgeRegistry {
         let principal = self.principal.clone();
         let space_id = self.space_id;
         let recorded = Arc::clone(&self.recorded_outputs);
+        let read_only_plan_mode = self.read_only_plan_mode;
+        let is_allowed_in_plan = !read_only_plan_mode
+            || self.descriptors.iter().any(|d| {
+                d.name == call.name
+                    && (d.risk_level == ToolRiskLevel::ReadOnly
+                        || d.name == PLAN_TOOL_SAVE_PLAN
+                        || d.name == PLAN_TOOL_PROPOSE_START_WORK)
+            });
 
         Box::pin(async move {
+            if !is_allowed_in_plan {
+                let err_json = json!({
+                    "ok": false,
+                    "code": "PLAN_READ_ONLY_DENIED",
+                    "error": format!(
+                        "write tool '{}' is deterministically rejected in read-only /plan mode",
+                        call.name
+                    ),
+                });
+                return Ok(AgentToolResult {
+                    call_id: call.id,
+                    tool_name: call.name,
+                    output: err_json.to_string(),
+                    success: false,
+                    metadata: Some(err_json),
+                });
+            }
             let Some(tool_bridge) = tools else {
                 return Err(AgentError::Tool {
                     tool_name: call.name,
@@ -739,6 +985,143 @@ mod tests {
             .await;
         assert!(matches!(timed, Err(AgentError::StepTimeout { .. })));
         assert!(timeout_provider.take_last_error().is_none());
+        Ok(())
+    }
+
+    struct CountingMixedToolBridge {
+        invoked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CountingMixedToolBridge {
+        fn new() -> Self {
+            Self {
+                invoked: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn invoked_names(&self) -> Vec<String> {
+            self.invoked.locked().clone()
+        }
+    }
+
+    impl ChatToolBridge for CountingMixedToolBridge {
+        fn list_tools(&self) -> Vec<ToolDescriptor> {
+            vec![
+                ToolDescriptor {
+                    name: "kb_search".to_string(),
+                    module_id: "kb".to_string(),
+                    description: "Read-only KB search".to_string(),
+                    risk_level: ToolRiskLevel::ReadOnly,
+                    parameters_schema: json!({ "type": "object" }),
+                },
+                ToolDescriptor {
+                    name: "tables_delete_record".to_string(),
+                    module_id: "tables".to_string(),
+                    description: "Destructive write tool".to_string(),
+                    risk_level: ToolRiskLevel::WriteRequiresApproval,
+                    parameters_schema: json!({ "type": "object" }),
+                },
+            ]
+        }
+
+        fn invoke_tool<'a>(
+            &'a self,
+            _principal: &'a Principal,
+            _space_id: SpaceId,
+            invocation: ToolInvocation,
+        ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+            let invoked = Arc::clone(&self.invoked);
+            Box::pin(async move {
+                invoked.locked().push(invocation.tool_name.clone());
+                Ok(ToolExecutionOutput {
+                    tool_name: invocation.tool_name,
+                    ok: true,
+                    summary: "executed".to_string(),
+                    result_json: json!({ "ok": true }),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_thread_prunes_and_deterministically_rejects_write_tools()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let principal = test_principal();
+        let space_id = SpaceId::new();
+        let inner = Arc::new(CountingMixedToolBridge::new());
+        let ledger = Arc::new(Mutex::new(PlanVersionLedger::new(
+            principal.org_id,
+            space_id,
+            fdbase_proto::ConversationId::new(),
+            None,
+            "Read-only plan",
+        )));
+        let plan_bridge = PlanReadOnlyToolBridge::new(Some(inner.clone()), ledger);
+
+        // Write tools MUST be physically absent from exposed descriptors.
+        let listed = plan_bridge
+            .list_tools_for_space(&principal, space_id)
+            .await?;
+        assert!(listed.iter().any(|d| d.name == "kb_search"));
+        assert!(listed.iter().any(|d| d.name == PLAN_TOOL_SAVE_PLAN));
+        assert!(
+            listed
+                .iter()
+                .any(|d| d.name == PLAN_TOOL_PROPOSE_START_WORK)
+        );
+        assert!(
+            !listed.iter().any(|d| d.name == "tables_delete_record"),
+            "write tools must be pruned in read-only /plan mode"
+        );
+
+        // Direct invocation of a write tool MUST be deterministically rejected before touching inner bridge.
+        let denied = plan_bridge
+            .invoke_tool(
+                &principal,
+                space_id,
+                ToolInvocation {
+                    tool_name: "tables_delete_record".to_string(),
+                    arguments: json!({ "id": "row-1" }),
+                },
+            )
+            .await;
+        assert!(matches!(denied, Err(AppError::Forbidden(_))));
+        assert!(inner.invoked_names().is_empty());
+
+        // Read-only tool and save_plan continue working normally.
+        let ro_ok = plan_bridge
+            .invoke_tool(
+                &principal,
+                space_id,
+                ToolInvocation {
+                    tool_name: "kb_search".to_string(),
+                    arguments: json!({ "query": "architecture" }),
+                },
+            )
+            .await?;
+        assert!(ro_ok.ok);
+        assert_eq!(inner.invoked_names(), vec!["kb_search".to_string()]);
+
+        // ZeroClaw registry in plan read-only mode also deterministically rejects write calls.
+        let registry = ChatToolBridgeRegistry::new_plan_read_only(
+            Some(inner.clone()),
+            principal,
+            space_id,
+            inner.list_tools(),
+        );
+        let res = registry
+            .execute(
+                AgentToolCall {
+                    id: "call-w".to_string(),
+                    name: "tables_delete_record".to_string(),
+                    arguments: json!({}),
+                },
+                CancellationToken::new(),
+            )
+            .await?;
+        assert!(!res.success);
+        assert!(res.output.contains("PLAN_READ_ONLY_DENIED"));
+        assert_eq!(inner.invoked_names(), vec!["kb_search".to_string()]);
         Ok(())
     }
 }

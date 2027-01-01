@@ -23,6 +23,9 @@ use crate::harness::types::{
 use super::events::agent_usage_to_local;
 pub use super::events::{LocalHarnessEventSink, LocalHitlApprovalHandler};
 use super::memory::resolve_space_memory_provider;
+use super::plan_policy::{
+    is_plan_read_only_requested, parse_bot_local_projects, validate_bot_local_project_access,
+};
 use super::provider::{EdgeHttpModelProvider, EdgeLlmConfig};
 use super::sandbox::LocalWorkspaceSandbox;
 use super::tools::LocalWorkspaceToolRegistry;
@@ -31,6 +34,11 @@ use super::tools::LocalWorkspaceToolRegistry;
 const LOCAL_ZEROCLAW_SYSTEM_PROMPT: &str = "You are ZeroClaw, FDBase's built-in pure-Rust local coding agent. \
 Operate strictly inside the sandboxed workspace using the provided tools (`file_read`, `file_search`, \
 `grep_files`, `file_edit`, `file_write`, `run_shell`). Prefer reading and searching before editing.";
+
+/// System prompt used for read-only `/plan` local research threads where write tools are physically absent.
+const LOCAL_ZEROCLAW_PLAN_SYSTEM_PROMPT: &str = "You are ZeroClaw running in strict read-only /plan mode. \
+Only inspection tools (`file_read`, `file_search`, `grep_files`) exist. Do not attempt to edit files or run shell commands; \
+research the codebase and produce a concise, actionable plan.";
 
 fn finish_reason_to_str(reason: AgentFinishReason) -> &'static str {
     match reason {
@@ -83,16 +91,29 @@ impl ZeroClawLocalAdapter {
         billing_mode: String,
         trust_store: Option<Arc<FolderTrustStore>>,
     ) -> EdgeResult<LocalHarnessSession> {
-        let sandbox = Arc::new(LocalWorkspaceSandbox::open(
+        let read_only_plan = is_plan_read_only_requested(&ctx.env);
+        if let Some(projects) = parse_bot_local_projects(&ctx.env)? {
+            validate_bot_local_project_access(
+                &ctx.resolved_cwd,
+                &projects,
+                trust_store.as_deref(),
+                !read_only_plan,
+            )?;
+        }
+        let sandbox = Arc::new(LocalWorkspaceSandbox::open_with_mode(
             &ctx.resolved_cwd.to_string_lossy(),
             &ctx.allowed_roots,
             trust_store,
             ctx.home_dir.clone(),
             &ctx.env,
             ctx.kill_grace,
+            read_only_plan,
         )?);
-        let tool_registry: Arc<dyn AgentToolRegistry> =
-            Arc::new(LocalWorkspaceToolRegistry::new(sandbox));
+        let tool_registry: Arc<dyn AgentToolRegistry> = if read_only_plan {
+            Arc::new(LocalWorkspaceToolRegistry::new_read_only(sandbox))
+        } else {
+            Arc::new(LocalWorkspaceToolRegistry::new(sandbox))
+        };
 
         let state_machine = Arc::new(Mutex::new(RunRaceStateMachine::new()));
         state_machine.lock().await.mark_starting()?;
@@ -174,9 +195,14 @@ impl ZeroClawLocalAdapter {
                 .with_memory(memory)
                 .with_approvals(approvals);
 
+            let system_prompt = if read_only_plan {
+                LOCAL_ZEROCLAW_PLAN_SYSTEM_PROMPT
+            } else {
+                LOCAL_ZEROCLAW_SYSTEM_PROMPT
+            };
             let run_cfg = AgentRunConfig {
                 session_id: Some(external_session_id.clone()),
-                system_prompt: Some(LOCAL_ZEROCLAW_SYSTEM_PROMPT.to_string()),
+                system_prompt: Some(system_prompt.to_string()),
                 max_steps: Self::DEFAULT_MAX_STEPS,
                 parallel_tool_calls: true,
                 auto_approve_read_only: true,
