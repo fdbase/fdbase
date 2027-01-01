@@ -750,6 +750,13 @@ export interface ChatToolCall {
   started_at?: number;
 }
 
+export interface ChatMessageAttachment {
+  id: string;
+  name: string;
+  size_bytes?: number;
+  uri?: string;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -762,6 +769,9 @@ export interface ChatMessage {
   streaming?: boolean;
   tool_calls?: ChatToolCall[];
   approval?: ApprovalItem | null;
+  metadata?: Record<string, unknown>;
+  attachments?: ChatMessageAttachment[];
+  workspace_refs?: string[];
   created_at: string;
 }
 
@@ -784,6 +794,7 @@ export type ChatStreamEvent =
   | { type: "tool_started"; tool: ChatToolCall }
   | { type: "tool_completed"; tool: ChatToolCall }
   | { type: "approval_required"; approval: ApprovalItem }
+  | { type: "compaction"; summary?: string; compacted_count: number; created_at?: string }
   | { type: "completed"; message?: ChatMessage; usage?: Record<string, number> }
   | { type: "cancelled" }
   | { type: "error"; message: string };

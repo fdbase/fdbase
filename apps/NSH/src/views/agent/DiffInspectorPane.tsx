@@ -1,16 +1,24 @@
 /**
  * DiffInspectorPane — Native `<DiffView>` wired to real zero-IPC `gitStatus`/`gitDiff`/`worktreeDiff`
  * with real file selector (modified/staged/untracked + CJK filenames), smooth `split`/`unified` switch,
- * `tabular-nums` stats, and inline `选择目录` action when workspace is unset/untrusted.
+ * `tabular-nums` stats, one-click Copy Patch (1.8s feedback), optional Accept / Discard decision footer
+ * with inline irreversible confirmation strip (zero native alert/confirm), and inline workspace picker.
  */
-import { type JSX, Scroll, Text, View } from "nsh";
+import { cleanup, Clipboard, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, DiffView } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { pushToast, typographyPrefs } from "../../lib/store";
 import { resolveDiffLineHeight, resolveMonoFontFamily } from "../../lib/typography";
-import { FileTypeIcon, ToneEmpty, ToneSegmented, type ToneSegmentedItem } from "../../ui";
+import {
+  FileTypeIcon,
+  ToneButton,
+  ToneEmpty,
+  ToneIcon,
+  ToneSegmented,
+  type ToneSegmentedItem,
+} from "../../ui";
 import type { AgentWorkbenchStore } from "./agentState";
 import { AGENT_MOTION } from "./motionPresets";
 
@@ -19,11 +27,86 @@ const diffLayoutItems = (): readonly ToneSegmentedItem<"split" | "unified">[] =>
   { value: "unified", label: t("agent.diff.unified"), testID: "diff-layout-unified" },
 ];
 
+async function copyPatchSafe(patch: string): Promise<void> {
+  try {
+    if (typeof Clipboard.writeText === "function") {
+      await Clipboard.writeText(patch);
+      return;
+    }
+    if (typeof Clipboard.write === "function") {
+      await Clipboard.write({ text: patch });
+    }
+  } catch {
+    // keep UI feedback intact in headless test runners without OS clipboard
+  }
+}
+
 export interface DiffInspectorPaneProps {
   store: AgentWorkbenchStore;
+  onAcceptDiff?: (patch: string, selectedPath: string | null) => void | Promise<void>;
+  onRejectDiff?: (patch: string, selectedPath: string | null) => void | Promise<void>;
 }
 
 export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
+  const copiedPatch = signal(false);
+  const confirmingReject = signal(false);
+  const submitting = signal<"accept" | "reject" | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  cleanup(() => {
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
+
+  const isEn = () => resolvedLocale() === "en";
+  const hasPatch = () => Boolean(props.store.diffPatch().trim());
+  const hasDecisionBar = () => Boolean(props.onAcceptDiff || props.onRejectDiff);
+
+  const copyPatchLabel = () => {
+    if (copiedPatch()) return isEn() ? "Copied" : "已复制";
+    return isEn() ? "Copy Patch" : "复制 Patch";
+  };
+
+  const handleCopyPatch = async () => {
+    const patch = props.store.diffPatch();
+    if (!patch.trim()) return;
+    await copyPatchSafe(patch);
+    copiedPatch.set(true);
+    if (copyTimer !== null) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copiedPatch.set(false);
+      copyTimer = null;
+    }, 1800);
+  };
+
+  const handleAccept = async () => {
+    if (!props.onAcceptDiff || submitting() !== null) return;
+    confirmingReject.set(false);
+    submitting.set("accept");
+    try {
+      await Promise.resolve(
+        props.onAcceptDiff(props.store.diffPatch(), props.store.selectedDiffPath()),
+      );
+    } finally {
+      submitting.set(null);
+    }
+  };
+
+  const handleConfirmReject = async () => {
+    if (!props.onRejectDiff || submitting() !== null) return;
+    submitting.set("reject");
+    try {
+      await Promise.resolve(
+        props.onRejectDiff(props.store.diffPatch(), props.store.selectedDiffPath()),
+      );
+      confirmingReject.set(false);
+    } finally {
+      submitting.set(null);
+    }
+  };
+
   const pickAndTrustWorkspace = async () => {
     try {
       const picked = await FileDialog.openFolder();
@@ -56,6 +139,25 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
         </View>
 
         <View class="flex-row items-center gap-1.5 shrink-0">
+          <Button
+            testID="diff-copy-patch-btn"
+            disabled={!hasPatch()}
+            accessibilityLabel={copyPatchLabel()}
+            style={AGENT_MOTION.press}
+            onPress={() => void handleCopyPatch()}
+            class="px-2 py-1 rounded-md bg-transparent hover:bg-tint-field active:scale-[0.98] flex-row items-center gap-1"
+          >
+            <ToneIcon
+              name={copiedPatch() ? "check" : "copy"}
+              size={12}
+              class={copiedPatch() ? "tint-added shrink-0" : "tint-ink-secondary shrink-0"}
+            />
+            <Text
+              class={`text-xs ${copiedPatch() ? "text-added font-medium" : "text-ink-secondary"}`}
+            >
+              {copyPatchLabel()}
+            </Text>
+          </Button>
           <ToneSegmented
             items={diffLayoutItems()}
             value={props.store.diffLayout}
@@ -112,7 +214,7 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
 
       <View class="flex-1 min-h-0">
         <If
-          when={Boolean(props.store.diffPatch().trim())}
+          when={hasPatch()}
           else={
             <If
               when={Boolean(props.store.repoRoot().trim())}
@@ -145,6 +247,79 @@ export function DiffInspectorPane(props: DiffInspectorPaneProps): JSX.Element {
           />
         </If>
       </View>
+
+      {/* Optional Accept / Discard decision footer + inline irreversible confirmation strip */}
+      <If when={hasPatch() && hasDecisionBar()}>
+        <View testID="diff-decision-footer" class="border-t border-border bg-surface shrink-0">
+          <If
+            when={confirmingReject()}
+            else={
+              <View
+                testID="diff-decision-bar"
+                class="px-3 py-2 flex-row items-center justify-between gap-2"
+              >
+                <Text class="text-xs font-mono text-ink-tertiary tabular-nums truncate">
+                  {props.store.selectedDiffPath() ??
+                    `+${props.store.diffStats().added} -${props.store.diffStats().deleted}`}
+                </Text>
+                <View class="flex-row items-center gap-2 shrink-0">
+                  <If when={Boolean(props.onRejectDiff)}>
+                    <ToneButton
+                      variant="ghost"
+                      size="sm"
+                      testID="diff-reject-btn"
+                      disabled={submitting() !== null}
+                      label={isEn() ? "Discard changes" : "撤销变更"}
+                      onPress={() => confirmingReject.set(true)}
+                    />
+                  </If>
+                  <If when={Boolean(props.onAcceptDiff)}>
+                    <ToneButton
+                      variant="primary"
+                      size="sm"
+                      testID="diff-accept-btn"
+                      busy={submitting() === "accept"}
+                      disabled={submitting() !== null}
+                      label={isEn() ? "Accept changes" : "采纳变更"}
+                      onPress={() => void handleAccept()}
+                    />
+                  </If>
+                </View>
+              </View>
+            }
+          >
+            <View testID="diff-reject-confirm-bar" class="px-3 py-2.5 bg-panel gap-2">
+              <View class="flex-row items-center gap-2">
+                <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
+                <Text class="text-xs text-destructive flex-1">
+                  {isEn()
+                    ? "Discarding changes permanently reverts uncommitted workspace edits and cannot be undone."
+                    : "撤销变更将永久丢弃当前未提交的工作区修改，且无法恢复。"}
+                </Text>
+              </View>
+              <View class="flex-row items-center justify-end gap-2">
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  testID="diff-reject-cancel-btn"
+                  disabled={submitting() !== null}
+                  label={isEn() ? "Cancel" : "取消"}
+                  onPress={() => confirmingReject.set(false)}
+                />
+                <ToneButton
+                  variant="danger"
+                  size="sm"
+                  testID="diff-reject-confirm-btn"
+                  busy={submitting() === "reject"}
+                  disabled={submitting() !== null}
+                  label={isEn() ? "Confirm discard" : "确认撤销"}
+                  onPress={() => void handleConfirmReject()}
+                />
+              </View>
+            </View>
+          </If>
+        </View>
+      </If>
     </View>
   );
 }

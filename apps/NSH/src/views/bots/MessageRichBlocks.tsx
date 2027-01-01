@@ -1,18 +1,20 @@
 /**
  * MessageRichBlocks — Shared rich message presentation components for both
  * `BotsStreamPane` and `ChatStreamPane`:
- * - Pure Markdown segmenter (fenced code blocks + `tool_trace` blocks)
+ * - Pure Markdown segmenter (fenced code blocks + `tool_trace` blocks + `fdb://` asset links)
  * - Standalone monospace `CodeBlockCard` with language label + one-click Copy feedback
  * - Restrained single-line collapsible `ToolTraceCollapsible` pill
- * - Minimalist `MessageActionBar` (Copy body + Quote reply)
+ * - Minimalist `MessageActionBar` (Copy, Quote, optional Edit / Regenerate, disabled guard)
  * - Width-locked `InlineApprovalCard` wired to `/api/v1/approvals/${id}/decide`
+ * - Fully bilingual (`zh-CN` / `en`) via reactive `resolvedLocale()`
  */
-import { Clipboard, type JSX, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, type JSX, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { resolvedLocale } from "../../lib/i18n";
 import { typographyPrefs } from "../../lib/store";
 import { resolveMonoFontFamily } from "../../lib/typography";
 import type { ApprovalItem } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneIcon } from "../../ui";
+import { ToneBadge, ToneButton, ToneIcon, type ToneIconName } from "../../ui";
 import { AGENT_MOTION, createMessageEnterMotion, G2 } from "../agent/motionPresets";
 import { formatApprovalPresentation } from "../agent/zcodeChatModel";
 
@@ -28,6 +30,18 @@ export type MessageContentSegment =
   | { kind: "text"; content: string }
   | { kind: "code"; language: string; code: string }
   | { kind: "tool_trace"; steps: ToolTraceStep[] };
+
+export type FdbUriKind = "page" | "table" | "file";
+
+export interface FdbUriRef {
+  uri: string;
+  kind: FdbUriKind;
+  id: string;
+}
+
+function isEnLocale(): boolean {
+  return resolvedLocale() === "en";
+}
 
 export function normalizeToolStepStatus(raw?: string | null): ToolTraceStep["status"] {
   const val = String(raw ?? "").trim().toLowerCase();
@@ -73,7 +87,7 @@ export function parseToolTraceBlock(raw: string): ToolTraceStep[] {
     const list = Array.isArray(parsed)
       ? parsed
       : parsed && typeof parsed === "object" && Array.isArray((parsed as { steps?: unknown }).steps)
-        ? ((parsed as { steps: unknown[] }).steps)
+        ? (parsed as { steps: unknown[] }).steps
         : parsed && typeof parsed === "object"
           ? [parsed]
           : [];
@@ -226,6 +240,82 @@ export function extractApprovalIdsFromContent(content: string): string[] {
   return ids;
 }
 
+const FDB_URI_PATTERN = /fdb:\/\/(page|table|file)\/([^\s<>"'`()[\]{}，。；：、！？）】》]+)/gi;
+const TRAILING_PUNCT_PATTERN = /[.,;:!?'"`]+$/;
+
+export function parseFdbUri(raw: string): FdbUriRef | null {
+  const trimmed = raw.trim();
+  const match = /^fdb:\/\/(page|table|file)\/([^\s<>"'`()[\]{}，。；：、！？）】》]+)$/i.exec(
+    trimmed,
+  );
+  if (!match) return null;
+  const kind = match[1].toLowerCase() as FdbUriKind;
+  const id = match[2].replace(TRAILING_PUNCT_PATTERN, "");
+  if (!id) return null;
+  return {
+    uri: `fdb://${kind}/${id}`,
+    kind,
+    id,
+  };
+}
+
+/**
+ * Extracts unique `fdb://page|table|file/<id>` workspace asset links from message prose
+ * (ignoring `tool_trace` fenced blocks and trailing punctuation).
+ */
+export function extractFdbUriRefs(content: string): FdbUriRef[] {
+  if (!content) return [];
+  const stripped = content.replace(/```tool_trace[\s\S]*?```/gi, "");
+  const refs: FdbUriRef[] = [];
+  const seen = new Set<string>();
+  FDB_URI_PATTERN.lastIndex = 0;
+  let match = FDB_URI_PATTERN.exec(stripped);
+  while (match !== null) {
+    const kind = match[1].toLowerCase() as FdbUriKind;
+    const cleanedId = match[2].replace(TRAILING_PUNCT_PATTERN, "");
+    if (cleanedId) {
+      const uri = `fdb://${kind}/${cleanedId}`;
+      if (!seen.has(uri)) {
+        seen.add(uri);
+        refs.push({ uri, kind, id: cleanedId });
+      }
+    }
+    match = FDB_URI_PATTERN.exec(stripped);
+  }
+  return refs;
+}
+
+function resolveFdbChipMeta(ref: FdbUriRef): {
+  icon: ToneIconName;
+  kindLabel: string;
+  displayName: string;
+} {
+  const en = isEnLocale();
+  const icon: ToneIconName =
+    ref.kind === "page" ? "file-text" : ref.kind === "table" ? "table-2" : "file";
+  const kindLabel =
+    ref.kind === "page"
+      ? en
+        ? "Page"
+        : "文档"
+      : ref.kind === "table"
+        ? en
+          ? "Table"
+          : "数据表"
+        : en
+          ? "File"
+          : "文件";
+  let decoded = ref.id;
+  try {
+    decoded = decodeURIComponent(ref.id);
+  } catch {
+    decoded = ref.id;
+  }
+  const parts = decoded.split("/").filter((part) => part.length > 0);
+  const displayName = parts.length > 0 ? parts[parts.length - 1] : decoded;
+  return { icon, kindLabel, displayName };
+}
+
 export function formatQuotedMessage(senderLabel: string, content: string): string {
   const cleaned = content
     .replace(/```tool_trace[\s\S]*?```/g, "")
@@ -255,13 +345,28 @@ export function CodeBlockCard(props: {
   testIDPrefix?: string;
 }): JSX.Element {
   const copied = signal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  cleanup(() => {
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
 
   const handleCopy = async () => {
     await copyTextSafe(props.code);
     copied.set(true);
-    setTimeout(() => {
+    if (copyTimer !== null) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
       copied.set(false);
+      copyTimer = null;
     }, 1800);
+  };
+
+  const copyLabel = () => {
+    const en = isEnLocale();
+    return copied() ? (en ? "Copied" : "已复制") : en ? "Copy code" : "复制代码";
   };
 
   return (
@@ -271,22 +376,19 @@ export function CodeBlockCard(props: {
       class="w-full rounded-[10px] bg-code-bg border border-border overflow-hidden"
     >
       <View class="px-3 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
-        <Text class="text-[11px] font-mono text-ink-tertiary">
-          {props.language || "text"}
-        </Text>
+        <Text class="text-xs font-mono text-ink-tertiary">{props.language || "text"}</Text>
         <Button
           testID={props.testIDPrefix ? `${props.testIDPrefix}-copy` : undefined}
+          accessibilityLabel={copyLabel()}
           style={AGENT_MOTION.press}
           onPress={() => void handleCopy()}
           class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
         >
           <If when={copied()}>
-            <ToneIcon name="check" size={11} class="tint-added" />
+            <ToneIcon name="check" size={12} class="tint-added" />
           </If>
-          <Text
-            class={`text-[11px] font-medium ${copied() ? "text-added" : "text-ink-secondary"}`}
-          >
-            {copied() ? "已复制" : "复制代码"}
+          <Text class={`text-xs font-medium ${copied() ? "text-added" : "text-ink-secondary"}`}>
+            {copyLabel()}
           </Text>
         </Button>
       </View>
@@ -331,8 +433,11 @@ export function ToolTraceCollapsible(props: {
     const running = steps.find((s) => s.status === "running");
     if (running) return running.summary;
     const pending = steps.find((s) => s.status === "pending_approval");
-    if (pending) return `${pending.summary}`;
+    if (pending) return pending.summary;
     const last = steps[steps.length - 1];
+    if (isEnLocale()) {
+      return `Ran ${steps.length} ${steps.length === 1 ? "tool step" : "tool steps"} · ${last.summary}`;
+    }
     return `已执行 ${steps.length} 步工具 · ${last.summary}`;
   };
 
@@ -340,12 +445,13 @@ export function ToolTraceCollapsible(props: {
     <View testID={props.testID} class="gap-1.5 w-full">
       <Button
         testID={props.testID ? `${props.testID}-toggle` : undefined}
+        accessibilityLabel={summaryHeadline()}
         style={AGENT_MOTION.hover}
         onPress={() => expanded.update((v) => !v)}
         class="self-start max-w-full px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
       >
         <View class={`w-1.5 h-1.5 rounded-full shrink-0 ${stepDotClass(aggregateStatus())}`} />
-        <Text class="text-xs text-ink-secondary truncate">{summaryHeadline()}</Text>
+        <Text class="text-xs text-ink-secondary truncate tabular-nums">{summaryHeadline()}</Text>
         <ToneIcon
           name={expanded() ? "chevron-down" : "chevron-right"}
           size={12}
@@ -369,7 +475,7 @@ export function ToolTraceCollapsible(props: {
                   <Text class="text-xs text-foreground truncate flex-1">{step().summary}</Text>
                 </View>
                 <If when={step().toolName && step().toolName !== "tool"}>
-                  <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+                  <Text class="text-xs font-mono text-ink-tertiary shrink-0">
                     {step().toolName}
                   </Text>
                 </If>
@@ -385,18 +491,41 @@ export function ToolTraceCollapsible(props: {
 export function MessageActionBar(props: {
   content: string;
   onQuote?: () => void;
+  onEdit?: () => void;
+  onRegenerate?: () => void;
+  disabled?: boolean;
   testIDPrefix?: string;
   align?: "start" | "end";
 }): JSX.Element {
   const copied = signal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  cleanup(() => {
+    if (copyTimer !== null) {
+      clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
 
   const handleCopy = async () => {
+    if (props.disabled) return;
     await copyTextSafe(props.content);
     copied.set(true);
-    setTimeout(() => {
+    if (copyTimer !== null) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
       copied.set(false);
+      copyTimer = null;
     }, 1800);
   };
+
+  const copyLabel = () => {
+    const en = isEnLocale();
+    return copied() ? (en ? "Copied" : "已复制") : en ? "Copy" : "复制正文";
+  };
+
+  const quoteLabel = () => (isEnLocale() ? "Quote" : "引用回复");
+  const editLabel = () => (isEnLocale() ? "Edit" : "编辑");
+  const regenerateLabel = () => (isEnLocale() ? "Regenerate" : "重新生成");
 
   return (
     <View
@@ -404,26 +533,58 @@ export function MessageActionBar(props: {
     >
       <Button
         testID={props.testIDPrefix ? `${props.testIDPrefix}-copy` : undefined}
+        accessibilityLabel={copyLabel()}
+        disabled={Boolean(props.disabled)}
         style={AGENT_MOTION.press}
         onPress={() => void handleCopy()}
         class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
       >
         <If when={copied()}>
-          <ToneIcon name="check" size={11} class="tint-added" />
+          <ToneIcon name="check" size={12} class="tint-added" />
         </If>
-        <Text class={`text-[11px] ${copied() ? "text-added font-medium" : "text-ink-tertiary"}`}>
-          {copied() ? "已复制" : "复制正文"}
+        <Text class={`text-xs ${copied() ? "text-added font-medium" : "text-ink-tertiary"}`}>
+          {copyLabel()}
         </Text>
       </Button>
 
       <If when={Boolean(props.onQuote)}>
         <Button
           testID={props.testIDPrefix ? `${props.testIDPrefix}-quote` : undefined}
+          accessibilityLabel={quoteLabel()}
+          disabled={Boolean(props.disabled)}
           style={AGENT_MOTION.press}
           onPress={() => props.onQuote?.()}
           class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97]"
         >
-          <Text class="text-[11px] text-ink-tertiary">引用回复</Text>
+          <Text class="text-xs text-ink-tertiary">{quoteLabel()}</Text>
+        </Button>
+      </If>
+
+      <If when={Boolean(props.onEdit)}>
+        <Button
+          testID={props.testIDPrefix ? `${props.testIDPrefix}-edit` : undefined}
+          accessibilityLabel={editLabel()}
+          disabled={Boolean(props.disabled)}
+          style={AGENT_MOTION.press}
+          onPress={() => props.onEdit?.()}
+          class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+        >
+          <ToneIcon name="pencil" size={11} class="tint-ink-tertiary shrink-0" />
+          <Text class="text-xs text-ink-tertiary">{editLabel()}</Text>
+        </Button>
+      </If>
+
+      <If when={Boolean(props.onRegenerate)}>
+        <Button
+          testID={props.testIDPrefix ? `${props.testIDPrefix}-regenerate` : undefined}
+          accessibilityLabel={regenerateLabel()}
+          disabled={Boolean(props.disabled)}
+          style={AGENT_MOTION.press}
+          onPress={() => props.onRegenerate?.()}
+          class="px-2 py-0.5 rounded-[6px] bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1"
+        >
+          <ToneIcon name="rotate-ccw" size={11} class="tint-ink-tertiary shrink-0" />
+          <Text class="text-xs text-ink-tertiary">{regenerateLabel()}</Text>
         </Button>
       </If>
     </View>
@@ -454,6 +615,13 @@ export function InlineApprovalCard(props: {
       payloadPreview: props.approval.payload_preview,
     });
 
+  const statusLabel = () => {
+    const en = isEnLocale();
+    if (props.approval.status === "pending") return en ? "Pending" : "待审批";
+    if (props.approval.status === "approved") return en ? "Approved" : "已批准";
+    return en ? "Rejected" : "已驳回";
+  };
+
   return (
     <View
       testID={props.testID ?? `inline-approval-${props.approval.id}`}
@@ -473,19 +641,13 @@ export function InlineApprovalCard(props: {
           />
           <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
           <If when={Boolean(presentation().toolCode)}>
-            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+            <Text class="text-xs font-mono text-ink-tertiary shrink-0">
               {presentation().toolCode ?? ""}
             </Text>
           </If>
         </View>
         <ToneBadge
-          label={
-            props.approval.status === "pending"
-              ? "待审批"
-              : props.approval.status === "approved"
-                ? "已批准"
-                : "已驳回"
-          }
+          label={statusLabel()}
           tone={props.approval.status === "pending" ? "warning" : "neutral"}
         />
       </View>
@@ -501,7 +663,7 @@ export function InlineApprovalCard(props: {
           <ToneButton
             variant="ghost"
             size="sm"
-            label="驳回"
+            label={isEnLocale() ? "Reject" : "驳回"}
             disabled={submitting()}
             class="min-w-[60px]"
             testID={`approval-reject-${props.approval.id}`}
@@ -510,7 +672,7 @@ export function InlineApprovalCard(props: {
           <ToneButton
             variant="primary"
             size="sm"
-            label="批准"
+            label={isEnLocale() ? "Approve" : "批准"}
             busy={submitting()}
             class="min-w-[60px]"
             testID={`approval-approve-${props.approval.id}`}
@@ -527,9 +689,18 @@ export function MessageRichBody(props: {
   streaming?: boolean;
   isUser?: boolean;
   liveToolSteps?: ToolTraceStep[];
+  onOpenFdbUri?: (ref: FdbUriRef) => void;
   testIDPrefix?: string;
 }): JSX.Element {
   const segments = () => parseMessageSegments(props.content);
+  const fdbRefs = () => extractFdbUriRefs(props.content);
+
+  const handleLinkPress = (url: string) => {
+    const parsed = parseFdbUri(url);
+    if (parsed) {
+      props.onOpenFdbUri?.(parsed);
+    }
+  };
 
   return (
     <View class="gap-2 w-full">
@@ -574,6 +745,7 @@ export function MessageRichBody(props: {
                         markdown={(seg() as { kind: "text"; content: string }).content}
                         selectable={true}
                         codeBlockLanguageLabel={true}
+                        onLinkPress={(ev) => handleLinkPress(ev.url)}
                         streamingCaret={
                           props.streaming && idx() === segments().length - 1 ? (
                             <View class="w-1.5 h-3.5 bg-foreground rounded-sm" />
@@ -609,6 +781,40 @@ export function MessageRichBody(props: {
             </If>
           )}
         </Each>
+      </If>
+
+      <If when={fdbRefs().length > 0}>
+        <View
+          testID={props.testIDPrefix ? `${props.testIDPrefix}-fdb-refs` : undefined}
+          class="flex-row flex-wrap items-center gap-1.5 pt-1"
+        >
+          <Each of={fdbRefs()} key={(item) => item.uri}>
+            {(item, idx) => {
+              const meta = () => resolveFdbChipMeta(item());
+              return (
+                <Button
+                  testID={
+                    props.testIDPrefix ? `${props.testIDPrefix}-fdb-ref-${idx()}` : undefined
+                  }
+                  accessibilityLabel={`${meta().kindLabel}: ${meta().displayName}`}
+                  style={{ ...G2, ...AGENT_MOTION.press }}
+                  onPress={() => props.onOpenFdbUri?.(item())}
+                  class="px-2.5 py-1 rounded-[10px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 max-w-full"
+                >
+                  <ToneIcon
+                    name={meta().icon}
+                    size={13}
+                    class="tint-ink-secondary shrink-0"
+                  />
+                  <Text class="text-xs text-ink-tertiary shrink-0">{meta().kindLabel}</Text>
+                  <Text class="text-xs font-medium text-foreground truncate">
+                    {meta().displayName}
+                  </Text>
+                </Button>
+              );
+            }}
+          </Each>
+        </View>
       </If>
     </View>
   );

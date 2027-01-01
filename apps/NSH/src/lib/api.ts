@@ -26,6 +26,7 @@ import type {
   CanvasResolveResponse,
   CanvasSourcesResponse,
   ChatMessage,
+  ChatMessageAttachment,
   ChatStreamEvent,
   ConversationItem,
   CreateBotRequest,
@@ -1394,6 +1395,16 @@ export const apiClient = {
         role: (m.role as ChatMessage["role"]) ?? "assistant",
         content: String(m.content ?? ""),
         bot_name: m.author_name ? String(m.author_name) : undefined,
+        metadata:
+          m.metadata && typeof m.metadata === "object"
+            ? (m.metadata as Record<string, unknown>)
+            : undefined,
+        attachments: Array.isArray(m.attachments)
+          ? (m.attachments as ChatMessageAttachment[])
+          : undefined,
+        workspace_refs: Array.isArray(m.workspace_refs)
+          ? (m.workspace_refs as string[])
+          : undefined,
         created_at: String(m.created_at ?? ""),
       })),
     };
@@ -1601,6 +1612,8 @@ export const apiClient = {
       provider_id?: string | null;
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
+      attachments?: ChatMessageAttachment[];
+      workspace_refs?: string[];
     },
     onEvent: (ev: ChatStreamEvent) => void,
     signal?: AbortSignal,
