@@ -30,6 +30,23 @@ export interface RouteParams {
   initialPrompt?: string;
   settingsSection?: SettingsSection;
   anchor?: string;
+  highlightId?: string;
+  searchQuery?: string;
+}
+
+export type ConnectionState = "connected" | "reconnecting" | "offline";
+
+export interface ConnectionStatus {
+  state: ConnectionState;
+  attempt: number;
+  sinceMs: number | null;
+  lastError?: string | null;
+}
+
+export interface PendingDeepLink {
+  rawUri: string;
+  enqueuedAt: number;
+  generation: number;
 }
 
 export type SettingsSection =

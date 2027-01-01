@@ -149,20 +149,56 @@ export const zhCN = {
   "tray.stopRecording": "停止录音",
   "tray.audioSettings": "音频录制设置",
   "tray.settings": "设置…",
+  "tray.pendingApprovalsHeader": "待审批（{count}）",
+  "tray.approvalItem": "审批：{title}",
   "deeplink.blocked": "已拦截无效的 fdb:// 链接",
 
   /* ── Quit Guard ──────────────────────────────────────────────────── */
   "quit.recordingTitle": "正在录制会议音频",
   "quit.recordingDesc": "退出将停止录音并保存到离线队列。",
+  "quit.activeRunsTitle": "有运行中的 Agent 任务",
+  "quit.activeRunsDesc": "当前有 {count} 个任务正在执行，退出将中止它们。",
+  "quit.recordingAndRunsTitle": "正在录音且有运行中的任务",
+  "quit.recordingAndRunsDesc": "当前正在录制会议音频，且有 {count} 个 Agent 任务正在执行。退出将停止录音并中止任务。",
   "quit.keepRecording": "继续录音",
+  "quit.keepWorking": "取消退出",
   "quit.stopAndQuit": "停止并退出",
+
+  /* ── Connection Status (ZC-29) ───────────────────────────────────── */
+  "conn.reconnecting": "连接已断开，正在重连…",
+  "conn.reconnectingAttempt": "重连中（第 {attempt} 次）",
+  "conn.offline": "连接已离线",
+  "conn.retryNow": "立即重试",
+
+  /* ── Zen Mode Chrome (ZC-17) ─────────────────────────────────────── */
+  "zen.exit": "退出专注",
+  "zen.exitHint": "退出专注模式（{shortcut}）",
+
+  /* ── OS Notifications (ZC-33) ────────────────────────────────────── */
+  "osNotif.approvalTitle": "需要你的审批",
+  "osNotif.approvalBody": "{tool} 等待确认",
+  "osNotif.runDoneTitle": "Agent 任务已完成",
+  "osNotif.runDoneBody": "{title}",
+  "osNotif.runFailedTitle": "Agent 任务执行失败",
+  "osNotif.runFailedBody": "{title}",
+
+  /* ── Config Effect Scope (ZC-32) ─────────────────────────────────── */
+  "configEffect.immediate.label": "立即生效",
+  "configEffect.immediate.desc": "保存后立即应用到当前界面与会话，无需重连。",
+  "configEffect.nextTurn.label": "下轮生效",
+  "configEffect.nextTurn.desc": "将在下一轮对话或模型请求时生效。",
+  "configEffect.reconnectRequired.label": "需重连生效",
+  "configEffect.reconnectRequired.desc": "长驻本机引擎或会话需平滑重连后应用新配置。",
 
   /* ── Command Palette ─────────────────────────────────────────────── */
   "cmd.a11y": "命令面板",
-  "cmd.placeholder": "搜索文档、数据表、对话或输入命令…",
+  "cmd.placeholder": "搜索文档、数据表、对话，或输入 > 命令 / # 空间 / @ 服务器…",
   "cmd.noResults": "没有匹配的结果",
+  "cmd.group.recent": "最近使用",
   "cmd.group.nav": "导航",
   "cmd.group.actions": "快捷操作",
+  "cmd.group.spaces": "切换空间",
+  "cmd.group.servers": "切换服务器",
   "cmd.group.appearance": "外观",
   "cmd.group.search": "工作区搜索",
   "cmd.nav.home": "前往主页",
@@ -175,12 +211,20 @@ export const zhCN = {
   "cmd.nav.bots": "打开 AI 同事",
   "cmd.nav.plugins": "打开插件市场",
   "cmd.nav.settings": "打开桌面设置",
-  "cmd.act.newItem": "当前视图新建 (⌘N)",
+  "cmd.act.newItem": "当前视图新建",
   "cmd.act.newBot": "新建 AI 同事",
-  "cmd.act.quickCapture": "新建快速捕获 (⌥Space)",
-  "cmd.act.sidebar": "切换侧边栏 (⌘\\)",
-  "cmd.act.inspector": "切换右侧检查器 (⌘J)",
-  "cmd.act.zen": "切换专注模式 (⌘⇧Z)",
+  "cmd.act.quickCapture": "新建快速捕获",
+  "cmd.act.sidebar": "切换侧边栏",
+  "cmd.act.inspector": "切换右侧检查器",
+  "cmd.act.zen": "切换专注模式",
+  "cmd.act.prevTab": "上一个标签页",
+  "cmd.act.nextTab": "下一个标签页",
+  "cmd.act.globalSearch": "全局搜索工作区",
+  "cmd.act.findInPage": "页内查找",
+  "cmd.act.selectModel": "选择模型",
+  "cmd.act.cycleEffort": "切换思考深度",
+  "cmd.act.switchPermission": "切换执行权限模式",
+  "cmd.act.settingsSearch": "搜索桌面设置",
   "cmd.act.themeLight": "切换浅色外观",
   "cmd.act.themeDark": "切换深色外观",
   "cmd.act.themeSystem": "跟随系统外观",
@@ -211,6 +255,8 @@ export const zhCN = {
   "capture.savedMemory": "已写入记忆与待办",
   "capture.pasteClipboard": "粘贴剪贴板",
   "capture.titlePlaceholder": "标题（可选）",
+  "capture.clearDraft": "清空草稿",
+  "capture.draftPreserved": "草稿已自动保留",
 
   /* ── Server Onboarding ───────────────────────────────────────────── */
   "onboarding.title": "登录服务器",
@@ -233,6 +279,10 @@ export const zhCN = {
   "onboarding.localFailedTitle": "本机服务启动失败",
   "onboarding.retryLocal": "重试启动本机服务",
   "onboarding.booting": "正在启动本机服务…",
+  "onboarding.phase.stopped": "阶段：等待初始化本机数据库与服务",
+  "onboarding.phase.starting": "阶段：正在拉起便携 PG17 与本机服务…",
+  "onboarding.phase.running": "阶段：本机服务已就绪，正在同步工作区…",
+  "onboarding.phase.error": "阶段：启动遇到异常",
 
   /* ── Home View ───────────────────────────────────────────────────── */
   "home.loadFailed": "加载工作区失败",
