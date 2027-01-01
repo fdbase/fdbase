@@ -974,10 +974,11 @@ mod tests {
 
     impl BotReplyExecutor for ScriptedGroupExecutor {
         fn generate_bot_reply<'a>(&'a self, ctx: BotReplyContext) -> BotReplyFuture<'a> {
+            use fdbase_proto::sync::LockExt;
             let entry = self.replies.get(&ctx.bot.slug).cloned();
-            if let Ok(mut guard) = self.reply_calls.lock() {
-                guard.push((ctx.bot.slug.clone(), ctx.user_prompt.clone()));
-            }
+            self.reply_calls
+                .locked()
+                .push((ctx.bot.slug.clone(), ctx.user_prompt.clone()));
             Box::pin(async move {
                 if let Some((delay, text)) = entry {
                     if !delay.is_zero() {
@@ -990,9 +991,10 @@ mod tests {
         }
 
         fn generate_summary<'a>(&'a self, ctx: BotSummaryContext) -> BotReplyFuture<'a> {
-            if let Ok(mut guard) = self.summary_calls.lock() {
-                guard.push(ctx.summarizer.slug.clone());
-            }
+            use fdbase_proto::sync::LockExt;
+            self.summary_calls
+                .locked()
+                .push(ctx.summarizer.slug.clone());
             let out = self.summary_reply.clone();
             Box::pin(async move { Ok(out) })
         }
@@ -1058,11 +1060,8 @@ mod tests {
             Some("gamma")
         );
 
-        let reply_calls = exec
-            .reply_calls
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        use fdbase_proto::sync::LockExt;
+        let reply_calls = exec.reply_calls.locked().clone();
         assert_eq!(reply_calls.len(), 2);
         assert!(reply_calls.iter().all(|(slug, _)| slug != "gamma"));
         assert!(
@@ -1070,11 +1069,7 @@ mod tests {
                 .iter()
                 .all(|(_, prompt)| prompt.contains("Lead with unique facts"))
         );
-        let sum_calls = exec
-            .summary_calls
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        let sum_calls = exec.summary_calls.locked().clone();
         assert_eq!(sum_calls, vec!["gamma"]);
     }
 
@@ -1120,11 +1115,8 @@ mod tests {
         };
         assert_eq!(out.parallel_replies.len(), 1);
         assert!(out.summary_reply.is_none());
-        let calls = exec
-            .reply_calls
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        use fdbase_proto::sync::LockExt;
+        let calls = exec.reply_calls.locked().clone();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "alpha");
     }
@@ -1171,11 +1163,8 @@ mod tests {
         assert_eq!(out.parallel_replies.len(), 1);
         assert_eq!(out.parallel_replies[0].0.slug, "beta");
         assert_eq!(out.parallel_replies[0].1, "Beta handling DB lock.");
-        let calls = exec
-            .reply_calls
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        use fdbase_proto::sync::LockExt;
+        let calls = exec.reply_calls.locked().clone();
         assert_eq!(calls.len(), 2);
         assert!(calls[0].1.contains("NEVER output `(pass)`"));
     }
