@@ -174,6 +174,8 @@ test('lintFileSizeRatchet enforces per-scope monorepo caps, shrink-only baseline
     writeFile(dir, 'tools/big-script-test.mjs', 'const a = 1;\n'.repeat(1200));
     // apps/NSH Rust cap = 900 (crates + edge/crates)
     writeFile(dir, 'apps/NSH/edge/crates/edge-core/src/huge.rs', 'pub fn f() {}\n'.repeat(905));
+    // gitignored generated NSH SDK typings under apps/NSH/src/.nsh/ must be excluded
+    writeFile(dir, 'apps/NSH/src/.nsh/types/nsh/base.d.ts', 'export type X = string;\n'.repeat(1500));
 
     const findings = lintFileSizeRatchet({
       rootDir: dir,
