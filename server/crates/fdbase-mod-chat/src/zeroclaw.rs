@@ -164,7 +164,8 @@ pub(crate) async fn run_zeroclaw_loop(
         )
         .await?;
     let mut compactions = Vec::new();
-    if let Some(rec) = history_compaction {
+    if let Some(mut rec) = history_compaction {
+        rec.anchor_message_id = Some(params.assistant_msg_id);
         if let Some(c_tx) = params.compaction_tx {
             let _ = c_tx.send(rec.clone()).await;
         }
@@ -220,7 +221,8 @@ pub(crate) async fn run_zeroclaw_loop(
     ));
     let event_sink = Arc::new(
         ChatStreamEventSink::new(params.stream_tx.clone())
-            .with_compaction_tx(params.compaction_tx.cloned()),
+            .with_compaction_tx(params.compaction_tx.cloned())
+            .with_anchor_message_id(params.assistant_msg_id),
     );
 
     let engine = FdbZeroClawEngine::new(
@@ -1108,6 +1110,37 @@ mod tests {
         assert_eq!(stream_usage.context_window, Some(200_000));
         assert_eq!(stream_usage.model, "claude-sonnet-4-5");
         assert_eq!(sink.take_tool_records().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn compaction_notice_stream_event_includes_assistant_anchor_message_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let anchor_id = fdbase_proto::MessageId::new();
+        let (stream_tx, _stream_rx) = mpsc::channel(8);
+        let (comp_tx, mut comp_rx) = mpsc::channel(8);
+        let sink = ChatStreamEventSink::new(stream_tx)
+            .with_compaction_tx(Some(comp_tx))
+            .with_anchor_message_id(anchor_id);
+
+        sink.emit(fdbase_agent_zeroclaw::AgentEvent::CompactionNotice {
+            dropped_messages: 6,
+            dropped_turns: 3,
+            tokens_before: 12_000,
+            tokens_after: 3_500,
+            summarized: true,
+        })
+        .await;
+
+        let emitted = comp_rx
+            .try_recv()
+            .map_err(|_| "expected live CompactionRecord on compaction_tx")?;
+        assert_eq!(emitted.anchor_message_id, Some(anchor_id));
+        assert_eq!(emitted.compacted_count, 6);
+
+        let recorded = sink.take_compactions();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].anchor_message_id, Some(anchor_id));
         Ok(())
     }
 }

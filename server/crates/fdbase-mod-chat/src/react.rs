@@ -406,7 +406,8 @@ pub(crate) async fn run_explicit_tool_command(
         )
         .await?;
     let mut compactions = Vec::new();
-    if let Some(rec) = history_compaction {
+    if let Some(mut rec) = history_compaction {
+        rec.anchor_message_id = Some(params.assistant_msg_id);
         if let Some(c_tx) = params.compaction_tx {
             let _ = c_tx.send(rec.clone()).await;
         }
@@ -478,7 +479,8 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
         )
         .await?;
     let mut compactions = Vec::new();
-    if let Some(rec) = history_compaction {
+    if let Some(mut rec) = history_compaction {
+        rec.anchor_message_id = Some(params.assistant_msg_id);
         if let Some(c_tx) = params.compaction_tx {
             let _ = c_tx.send(rec.clone()).await;
         }

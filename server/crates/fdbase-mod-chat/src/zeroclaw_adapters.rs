@@ -14,7 +14,7 @@ use fdbase_agent_zeroclaw::{
 use fdbase_proto::dto::chat::ChatStreamEvent;
 use fdbase_proto::dto::ext::{ToolDescriptor, ToolExecutionOutput, ToolInvocation, ToolRiskLevel};
 use fdbase_proto::sync::LockExt;
-use fdbase_proto::{AppError, MessageRole, Principal, ProviderId, SpaceId};
+use fdbase_proto::{AppError, MessageId, MessageRole, Principal, ProviderId, SpaceId};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -506,6 +506,7 @@ pub(crate) struct ChatStreamEventSink {
     thinking_started_at: Arc<Mutex<Option<Instant>>>,
     thinking_elapsed_ms: Arc<Mutex<u64>>,
     compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
+    anchor_message_id: Option<MessageId>,
     compactions: Arc<Mutex<Vec<CompactionRecord>>>,
     tool_records: Arc<Mutex<Vec<AgentToolExecutionRecord>>>,
     recorded_usage: Arc<Mutex<Option<AgentUsage>>>,
@@ -520,6 +521,7 @@ impl ChatStreamEventSink {
             thinking_started_at: Arc::new(Mutex::new(None)),
             thinking_elapsed_ms: Arc::new(Mutex::new(0)),
             compaction_tx: None,
+            anchor_message_id: None,
             compactions: Arc::new(Mutex::new(Vec::new())),
             tool_records: Arc::new(Mutex::new(Vec::new())),
             recorded_usage: Arc::new(Mutex::new(None)),
@@ -531,6 +533,11 @@ impl ChatStreamEventSink {
         compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
     ) -> Self {
         self.compaction_tx = compaction_tx;
+        self
+    }
+
+    pub(crate) const fn with_anchor_message_id(mut self, message_id: MessageId) -> Self {
+        self.anchor_message_id = Some(message_id);
         self
     }
 
@@ -565,6 +572,7 @@ impl AgentEventSink for ChatStreamEventSink {
         let thinking_started_at = Arc::clone(&self.thinking_started_at);
         let thinking_elapsed_ms = Arc::clone(&self.thinking_elapsed_ms);
         let compaction_tx = self.compaction_tx.clone();
+        let anchor_message_id = self.anchor_message_id;
         let compactions = Arc::clone(&self.compactions);
         let tool_records = Arc::clone(&self.tool_records);
         let recorded_usage = Arc::clone(&self.recorded_usage);
@@ -656,7 +664,7 @@ impl AgentEventSink for ChatStreamEventSink {
                         tokens_before: Some(tokens_before),
                         tokens_after: Some(tokens_after),
                         redaction_count: None,
-                        anchor_message_id: None,
+                        anchor_message_id,
                     };
                     compactions.locked().push(record.clone());
                     if let Some(c_tx) = compaction_tx {
