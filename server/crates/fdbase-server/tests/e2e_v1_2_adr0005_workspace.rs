@@ -114,7 +114,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
     )
     .await?;
 
-    // 1. Verify core plugin defaults: exact 7 Core Plugins with core.workspace default_enabled=true.
+    // 1. Verify core plugin defaults: exact 8 Core Plugins (ADR-0008 two-layer hierarchy) with core.workspace default_enabled=true.
     let plugin_list: PluginListResponse = send_json::<(), _>(
         &app,
         Method::GET,
@@ -124,7 +124,7 @@ async fn e2e_adr0005_workspace_nodes_crud_reorder_rbac_and_sse_rev()
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(plugin_list.plugins.len(), 7);
+    assert_eq!(plugin_list.plugins.len(), 8);
 
     let ws_plugin = plugin_list
         .plugins

@@ -196,7 +196,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(plugins.plugins.len(), 7);
+    assert_eq!(plugins.plugins.len(), 8);
     assert!(plugins.plugins.iter().all(|p| !p.enabled));
 
     let audit_val: Value = send_json::<(), _>(

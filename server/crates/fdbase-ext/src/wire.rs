@@ -874,6 +874,7 @@ mod tests {
             ui_slots: Vec::new(),
             widgets: Vec::new(),
             depends_on: Vec::new(),
+            parent_plugin: None,
         }
     }
 

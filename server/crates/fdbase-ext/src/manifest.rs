@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 
 pub use crate::manifest_constitution::{
     NetworkPolicy, PluginCapabilitySlot, PluginDriver, PluginGrade, UiSlot, validate_constitution,
+    validate_manifest_parent_hierarchy, validate_parent_plugin,
 };
 
 /// Canonical schema version string for `fdbase-extension.json` v2 manifests.
@@ -179,6 +180,14 @@ pub struct ManifestV2 {
     pub widgets: Vec<PluginWidgetDecl>,
     #[serde(default, alias = "dependsOn", skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
+    /// Optional ADR-0008 parent plugin ID (depth <= 2; must target a top-level container plugin
+    /// such as `core.workspace` or `core.agent` / `core.chat`, never self or another child).
+    #[serde(
+        default,
+        alias = "parentPlugin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_plugin: Option<String>,
 }
 
 impl ManifestV2 {
@@ -651,6 +660,7 @@ mod tests {
             ui_slots: Vec::new(),
             widgets: Vec::new(),
             depends_on: Vec::new(),
+            parent_plugin: None,
         }
     }
 
