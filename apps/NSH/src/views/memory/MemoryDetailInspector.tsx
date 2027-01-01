@@ -6,6 +6,7 @@ import { computed, type JSX, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type MessageKey, t } from "../../lib/i18n";
 import type { MemoryAuthorKind, MemoryEntry, MemoryRecallHit } from "../../lib/types";
+import { openMemoryEntryInSidePane } from "../../shell/sidepane";
 import { G2, MOTION, ToneBadge, ToneButton, ToneIcon, ToneTooltip } from "../../ui";
 import { formatShortDateTime } from "../workspace/workspaceData";
 import { estimateEntryTokens, renderEntryMarkdown, visibleTags } from "./memoryModel";
@@ -122,16 +123,32 @@ export function MemoryDetailInspector(props: MemoryDetailInspectorProps): JSX.El
           <ToneIcon name="file-text" size={15} />
           <Text class="text-sm font-semibold text-foreground">{t("memory.inspector.title")}</Text>
         </View>
-        <ToneButton
-          variant="ghost"
-          size="icon"
-          testID="memory-inspector-close"
-          accessibilityLabel={t("common.close")}
-          tooltip={t("common.close")}
-          onPress={props.onClose}
-        >
-          <ToneIcon name="x" size={14} />
-        </ToneButton>
+        <View class="flex-row items-center gap-1">
+          <If when={Boolean(props.entry)}>
+            <ToneButton
+              variant="ghost"
+              size="icon"
+              testID="memory-inspector-open-sidepane"
+              accessibilityLabel={t("sidepane.openInSidePane")}
+              tooltip={t("sidepane.openInSidePane")}
+              onPress={() => {
+                if (props.entry) openMemoryEntryInSidePane(props.entry);
+              }}
+            >
+              <ToneIcon name="panel-right" size={14} />
+            </ToneButton>
+          </If>
+          <ToneButton
+            variant="ghost"
+            size="icon"
+            testID="memory-inspector-close"
+            accessibilityLabel={t("common.close")}
+            tooltip={t("common.close")}
+            onPress={props.onClose}
+          >
+            <ToneIcon name="x" size={14} />
+          </ToneButton>
+        </View>
       </View>
 
       {/* Empty State */}

@@ -12,6 +12,7 @@ import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { tWorkspaceMemory } from "../../lib/i18n/locales/workspaceMemory";
 import type { WorkspaceNode } from "../../lib/types";
+import { openWorkspaceNodeInSidePane } from "../../shell/sidepane";
 import {
   formatChildExtensionLabel,
   resolveWorkspaceCreateIcon,
@@ -122,6 +123,19 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
           </>
         }
       >
+      {/* Open in Global Side Pane */}
+      <Button
+        testID={tid("open-sidepane")}
+        style={MOTION.hover}
+        class={POPOVER_ROW_CLASS}
+        onPress={() => invoke((node) => openWorkspaceNodeInSidePane(node))}
+      >
+        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+          <ToneIcon name="panel-right" size={13} class="tint-ink-secondary shrink-0" />
+          <Text class="text-sm text-foreground truncate">{t("sidepane.openInSidePane")}</Text>
+        </View>
+      </Button>
+
       {/* Favorites toggle */}
       <Button
         testID={tid("toggle-pin")}
@@ -373,6 +387,18 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
           </>
         }
       >
+      {/* Open in Global Side Pane */}
+      <MenuItem
+        testID={`ctx-open-sidepane-${props.node.id}`}
+        class={MENU_ITEM_CLASS}
+        onSelect={() => openWorkspaceNodeInSidePane(props.node)}
+      >
+        <View class="flex-row items-center gap-2 min-w-0 flex-1">
+          <ToneIcon name="panel-right" size={13} class="tint-ink-secondary shrink-0" />
+          <Text class="text-sm text-foreground truncate">{t("sidepane.openInSidePane")}</Text>
+        </View>
+      </MenuItem>
+
       {/* Favorites toggle */}
       <MenuItem
         testID={`ctx-toggle-pin-${props.node.id}`}

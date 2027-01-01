@@ -13,7 +13,8 @@ import type { StreamingExitState } from "./zcodeChatModel";
 export interface ChatStreamHeaderProps {
   title: string;
   streamExit: StreamingExitState;
-  inspectorOpen: boolean;
+  /** @deprecated Global side pane toggle lives exclusively in `TitleBarChrome` (`docs/design/side-pane.md` §1). */
+  inspectorOpen?: boolean;
   staleConfigEpoch: number | null;
   findOpen: boolean;
   findQuery: string;
@@ -22,7 +23,8 @@ export interface ChatStreamHeaderProps {
   onOpenRuntime: () => void;
   onOpenDiagnostics: () => void;
   onExportMarkdown: () => void;
-  onToggleInspector: () => void;
+  /** @deprecated Global side pane toggle lives exclusively in `TitleBarChrome`. */
+  onToggleInspector?: () => void;
   onReconnectConfigEpoch: () => void;
   onFindQueryChange: (q: string) => void;
   onFindPrev: () => void;
@@ -80,37 +82,6 @@ export function ChatStreamHeader(props: ChatStreamHeaderProps): JSX.Element {
             class="w-7 h-7 rounded-full items-center justify-center bg-transparent hover:bg-tint-field active:scale-[0.95] shrink-0"
           >
             <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
-          </Button>
-          <Button
-            testID="agent-inspector-toggle-btn"
-            accessibilityLabel={
-              props.inspectorOpen
-                ? t("nav.closeInspectorA11y")
-                : t("agent.header.openInspector")
-            }
-            selected={props.inspectorOpen}
-            tooltip={
-              <ToneTooltip
-                label={
-                  props.inspectorOpen
-                    ? t("nav.closeInspector")
-                    : t("agent.header.openInspector")
-                }
-                shortcut="⌘J"
-                placement="bottom"
-              />
-            }
-            style={resolveMotionStyle(AGENT_MOTION.press)}
-            onPress={props.onToggleInspector}
-            class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.95] shrink-0 ${
-              props.inspectorOpen ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-            }`}
-          >
-            <ToneIcon
-              name={props.inspectorOpen ? "panel-right" : "panel-right-open"}
-              size={14}
-              class={props.inspectorOpen ? "tint-foreground" : "tint-ink-secondary"}
-            />
           </Button>
         </View>
       </View>

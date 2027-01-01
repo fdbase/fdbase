@@ -21,6 +21,7 @@ import { TABLE_VIEW_TABS } from '../../hooks/tables/tableContract';
 import type { RowViewMode, TablesPopoverState } from '../../hooks/useTables';
 import { TableSavedViewsPopover } from './TableSavedViewsPopover';
 import { TablesToolbarMorePopover } from './TablesToolbarMorePopover';
+import { useSidePaneOptional } from '../../shell/sidepane';
 
 export interface TablesToolbarProps {
   table: TableSummary;
@@ -90,6 +91,7 @@ function renderViewIcon(kind: TableViewKind) {
 }
 
 export function TablesToolbar(props: TablesToolbarProps) {
+  const sidePane = useSidePaneOptional();
   const {
     table,
     savedViews,
@@ -212,7 +214,20 @@ export function TablesToolbar(props: TablesToolbarProps) {
           </span>
         </button>
 
-        <TablesToolbarMorePopover {...props} />
+        <TablesToolbarMorePopover
+          {...props}
+          onOpenInSidePane={
+            sidePane
+              ? () =>
+                  sidePane.openSidePaneTab({
+                    kind: 'workspace_table',
+                    title: table.name,
+                    uri: `fdb://${table.space_id}/tables/${table.id}`,
+                    payload: { tableId: table.id },
+                  })
+              : undefined
+          }
+        />
 
         <button type="button" className="tables-btn-primary" onClick={onOpenCreateRecord}>
           <Plus size={14} strokeWidth={2} />

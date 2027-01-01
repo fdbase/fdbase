@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, Pencil, Sparkles, X } from 'lucide-react';
+import { Eye, PanelRight, Pencil, Sparkles, X } from 'lucide-react';
 import type {
   GenerateMeetingMinutesRequest,
   GenerateMeetingMinutesResponse,
@@ -7,6 +7,7 @@ import type {
   MeetingStatus,
 } from '../../api/types';
 import { Select } from '../../primitives';
+import { useSidePaneOptional } from '../../shell/sidepane';
 import { MarkdownText } from '../chat/MarkdownText';
 import {
   MEETING_STATUS_OPTIONS,
@@ -25,6 +26,8 @@ export interface MeetingNotesDraft {
 }
 
 export interface MeetingNotesPaneProps {
+  meetingId?: string;
+  spaceId?: string;
   draft: MeetingNotesDraft;
   generatingMinutes: boolean;
   busy: boolean;
@@ -38,6 +41,8 @@ export interface MeetingNotesPaneProps {
 type NotesRenderMode = 'edit' | 'preview';
 
 export function MeetingNotesPane({
+  meetingId,
+  spaceId,
   draft,
   generatingMinutes,
   busy,
@@ -47,6 +52,7 @@ export function MeetingNotesPane({
   onDismissMinutesResult,
   onNavigateFdbUri,
 }: MeetingNotesPaneProps) {
+  const sidePane = useSidePaneOptional();
   const [template, setTemplate] = useState<MeetingMinutesTemplate>('general');
   const [renderMode, setRenderMode] = useState<NotesRenderMode>('edit');
 
@@ -80,6 +86,23 @@ export function MeetingNotesPane({
             <Sparkles size={13} strokeWidth={1.75} />
             <span>{generatingMinutes ? '正在生成纪要…' : 'AI 生成纪要'}</span>
           </button>
+          {meetingId && sidePane ? (
+            <button
+              type="button"
+              className="meet-btn-secondary"
+              onClick={() =>
+                sidePane.openSidePaneTab({
+                  kind: 'meeting',
+                  title: draft.title || '会议纪要',
+                  uri: `fdb://${spaceId ?? 'space'}/meetings/${meetingId}`,
+                  payload: { meetingId },
+                })
+              }
+            >
+              <PanelRight size={13} strokeWidth={1.75} />
+              <span>在副屏打开</span>
+            </button>
+          ) : null}
         </div>
 
         <div

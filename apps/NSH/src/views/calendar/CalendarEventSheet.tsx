@@ -7,6 +7,7 @@
 import { type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
+import { openCalendarEventInSidePane } from "../../shell/sidepane";
 import type {
   CalendarEventStatus,
   CalendarEventSummary,
@@ -271,6 +272,20 @@ function CalendarEventSheetInner(props: InnerProps): JSX.Element {
         <View class="flex-row items-center justify-between w-full gap-2">
           <View class="flex-row items-center gap-2">
             <If when={Boolean(ev)}>
+              <ToneButton
+                testID="cal-event-open-sidepane-btn"
+                variant="ghost"
+                size="sm"
+                label={t("sidepane.openInSidePane")}
+                onPress={() => {
+                  if (ev) {
+                    openCalendarEventInSidePane(ev);
+                    props.onClose();
+                  }
+                }}
+              >
+                <ToneIcon name="panel-right" size={13} class="tint-ink-secondary" />
+              </ToneButton>
               <ToneButton
                 testID="cal-event-delete-btn"
                 variant="danger"

@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import {
   ArrowDown, ArrowUp, Brain, ChevronDown, ChevronRight, Copy, File, FilePlus2,
-  FileText, Folder, MoreHorizontal, Pencil, Pin, PinOff, Plus, Table2, Trash2, Upload,
+  FileText, Folder, MoreHorizontal, PanelRight, Pencil, Pin, PinOff, Plus, Table2, Trash2, Upload,
 } from 'lucide-react';
 import type { DocumentId, DocumentSummary, TableId } from '../../api/types';
 import type { WorkspaceCreateNodeOption, WorkspaceNode, WorkspaceNodeId } from '../../api/workspaceTypes';
 import { Popover } from '../../primitives';
+import { useSidePaneOptional } from '../../shell/sidepane';
 import { renderWorkspaceOptionIcon } from './workspaceOptionIcon';
 import { canCreateChildUnderNode, extractDocIdFromUri, extractTableIdFromUri, isVirtualMemoryNode, MEMORY_PROJECTION_FOLDER_KIND, type UnifiedWorkspaceTree } from './workspaceTreeModel';
 
@@ -45,8 +46,44 @@ export interface WorkspaceNodeMenuItemsProps {
 
 export function WorkspaceNodeMenuItems(p: WorkspaceNodeMenuItemsProps) {
   const { node, closeAnd } = p;
+  const sidePane = useSidePaneOptional();
+  const canOpenSidePane =
+    Boolean(sidePane) &&
+    (node.node_kind === 'page' ||
+      node.node_kind === 'file' ||
+      node.node_kind === 'table');
+  const handleOpenInSidePane = () => {
+    if (!sidePane) return;
+    if (node.node_kind === 'table') {
+      const tableId = extractTableIdFromUri(node.target_uri);
+      if (tableId) {
+        sidePane.openSidePaneTab({
+          kind: 'workspace_table',
+          title: node.title_cache || '多维表格',
+          uri: node.target_uri,
+          payload: { tableId },
+        });
+      }
+      return;
+    }
+    const documentId = extractDocIdFromUri(node.target_uri);
+    if (documentId) {
+      sidePane.openSidePaneTab({
+        kind: 'workspace_doc',
+        title: node.title_cache || '文档',
+        uri: node.target_uri,
+        payload: { documentId },
+      });
+    }
+  };
   return (
     <>
+      {canOpenSidePane ? (
+        <button type="button" className="roster-row-menu-item" onClick={closeAnd(handleOpenInSidePane)}>
+          <PanelRight size={13} strokeWidth={1.75} />
+          <span>在副屏打开</span>
+        </button>
+      ) : null}
       <button type="button" className="roster-row-menu-item" onClick={closeAnd(() => p.onTogglePinNode(node))}>{node.is_pinned ? <PinOff size={13} strokeWidth={1.75} /> : <Pin size={13} strokeWidth={1.75} />}<span>{node.is_pinned ? '取消收藏' : '收藏'}</span></button>
       {p.canHaveChildren ? (
         <>

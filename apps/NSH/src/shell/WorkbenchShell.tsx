@@ -7,7 +7,7 @@
  *   or active local Agent runs are in progress.
  */
 import { createMotion, effect, type JSX, Text, View } from "nsh";
-import { Button, TitleBar } from "nsh/base";
+import { Button, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
 import { Application } from "nsh/desktop";
 import { t } from "../lib/i18n";
 import { getWorkbenchShortcutLabel } from "../lib/shortcuts";
@@ -17,14 +17,12 @@ import {
   activeRunCount,
   bootState,
   effectiveSidebarCollapsed,
-  extensionSlotContributions,
-  handleExtensionSlotAction,
   prepareAppShutdown,
   quitConfirmOpen,
   zenMode,
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
-import { ExtensionSlotHost, G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneToastHost } from "../ui";
+import { G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneToastHost } from "../ui";
 import { LocaleTransitionEffect } from "../ui/LocaleTransitionEffect";
 import { WorkbenchViewRouter } from "../views";
 import { CommandPalette } from "./CommandPalette";
@@ -34,6 +32,16 @@ import { QuickCaptureWindow } from "./QuickCaptureWindow";
 import { ServerOnboardingView } from "./ServerOnboardingView";
 import { shellText } from "./shellHelpers";
 import { Sidebar } from "./Sidebar";
+import {
+  effectiveSidePaneVisible,
+  renderSidePaneResizeHandle,
+  setSidePaneWidth,
+  SIDE_PANE_MAX_WIDTH,
+  SIDE_PANE_MIN_WIDTH,
+  sidePaneFullscreen,
+  SidePaneHost,
+  sidePaneWidth,
+} from "./sidepane";
 import { TitleBarChrome } from "./TitleBarChrome";
 
 export interface WorkbenchShellProps {
@@ -154,29 +162,67 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
           <Sidebar />
         </If>
 
-        {/* Inset SplitCard: 16px Apple G² continuous corners, hairline chrome stroke, opaque background */}
-        <View
-          style={zenMode() ? undefined : G2}
-          class={`flex-1 bg-background overflow-hidden ${
-            zenMode() ? "" : "rounded-[16px] border border-border"
-          }`}
-        >
-          <View style={routeMotion.style} class="flex-1 flex-row overflow-hidden">
-            <View class="flex-1 min-w-0">
-              <If when={bootState() === "ready"} else={<ServerOnboardingView />}>
-                {props.renderMain ? props.renderMain() : <WorkbenchViewRouter />}
-              </If>
+        {/* Independent Dual-Panel Shell: Center Main Stage + 4px Transparent Gap + Right Global Side Pane */}
+        <If
+          when={bootState() === "ready"}
+          else={
+            <View
+              style={zenMode() ? undefined : G2}
+              class={`flex-1 bg-background overflow-hidden ${
+                zenMode() ? "" : "rounded-[16px] border border-border"
+              }`}
+            >
+              <ServerOnboardingView />
             </View>
-            <If when={bootState() === "ready"}>
-              <ExtensionSlotHost
-                slot="detail_inspector"
-                contributions={extensionSlotContributions()}
-                onAction={handleExtensionSlotAction}
-                class="w-[300px] border-l border-border bg-background p-3 shrink-0"
-              />
-            </If>
-          </View>
-        </View>
+          }
+        >
+          <ResizablePanelGroup
+            axis="horizontal"
+            testID="workbench-dual-panel-group"
+            class="flex-1 min-w-0 overflow-hidden bg-chrome"
+            handleClass="w-[4px] bg-chrome"
+            renderHandle={renderSidePaneResizeHandle}
+          >
+            {/* Center Main Stage: independent G² rounded card (hidden during Side Pane fullscreen) */}
+            <ResizablePanel
+              testID="workbench-main-panel"
+              minSize={360}
+              visible={!(effectiveSidePaneVisible() && sidePaneFullscreen())}
+              class="flex-1 min-w-0 overflow-hidden"
+            >
+              <View
+                style={zenMode() ? undefined : G2}
+                class={`flex-1 bg-background overflow-hidden ${
+                  zenMode() ? "" : "rounded-[16px] border border-border"
+                }`}
+              >
+                <View style={routeMotion.style} class="flex-1 flex-row overflow-hidden">
+                  <View class="flex-1 min-w-0">
+                    {props.renderMain ? props.renderMain() : <WorkbenchViewRouter />}
+                  </View>
+                </View>
+              </View>
+            </ResizablePanel>
+
+            {/* Right Global Companion Side Pane: independent G² rounded card (keep-alive mounted across collapse/suspend) */}
+            <ResizablePanel
+              testID="workbench-sidepane-panel"
+              size={sidePaneFullscreen() ? undefined : sidePaneWidth()}
+              minSize={SIDE_PANE_MIN_WIDTH}
+              maxSize={SIDE_PANE_MAX_WIDTH}
+              fixed={!sidePaneFullscreen()}
+              visible={effectiveSidePaneVisible()}
+              class="flex-col overflow-hidden bg-chrome"
+              onResize={({ size }) => {
+                if (!sidePaneFullscreen()) {
+                  setSidePaneWidth(size);
+                }
+              }}
+            >
+              <SidePaneHost />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </If>
       </View>
 
       {/* Global Overlays (all conditionally mounted with <If>) */}

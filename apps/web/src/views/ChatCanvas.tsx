@@ -6,6 +6,7 @@ import type {
 import type { QueuedComposerMessage } from '../hooks/streamCoalescer';
 import { useChatCanvas } from '../hooks/useChatCanvas';
 import type { NavSection } from '../shell/NavRail';
+import { buildSidePaneDescriptorForArtifact, useSidePaneOptional } from '../shell/sidepane';
 import { useAppConversations, useAppWorkspace } from '../state/app-store';
 import { ChatArtifactSplitPane } from './chat/ChatArtifactSplitPane';
 import { ChatComposerPanel } from './chat/ChatComposerPanel';
@@ -15,6 +16,7 @@ import { ChatSessionSidebar } from './chat/ChatSessionSidebar';
 import { sharedComposerHistoryStore } from './chat/composerHistoryStore';
 import { ChatDropzoneOverlay } from './chat/SelectionReferenceChip';
 import type { LocalRunPermissionItem } from './chat-local-harness';
+import type { SplitPaneArtifact } from './chat/types';
 import { useChatAttachments } from './chat/useChatAttachments';
 import { useChatSessionController } from './chat/useChatSessionController';
 import { useExecutorHotSwitch } from './chat/useExecutorHotSwitch';
@@ -43,6 +45,7 @@ export function LiveChatCanvas({
 }: LiveChatCanvasProps) {
   const { activeSpaceId, spaces, isPluginEnabled } = useAppWorkspace();
   const { conversations } = useAppConversations();
+  const sidePane = useSidePaneOptional();
   const attachmentsCtrl = useChatAttachments(conversation?.id ?? null);
   const submittingRef = useRef(false);
   const pendingSteerRef = useRef(false);
@@ -210,6 +213,14 @@ export function LiveChatCanvas({
   const handleRetryLoad = useCallback(() => { if (conversation?.id) void chat.loadHistory(conversation.id); }, [chat, conversation?.id]);
   const handleLoadOlderHistory = useCallback(() => void chat.loadOlderHistory(), [chat]);
 
+  const handleOpenSplitArtifact = useCallback(
+    (artifact: SplitPaneArtifact) => {
+      if (!sidePane) { session.setSplitPaneArtifact(artifact); return; }
+      sidePane.openSidePaneTab(buildSidePaneDescriptorForArtifact(artifact, { activeSpaceId, activeConversationId: conversation?.id ?? null }));
+    },
+    [activeSpaceId, conversation?.id, session, sidePane],
+  );
+
   if (!conversation) {
     const activeSpaceName = spaces.find((s) => s.id === activeSpaceId)?.name ?? spaces[0]?.name ?? '本地工作区';
     const botsAvailable = isPluginEnabled('core.bots') && Boolean(onNavigateSection);
@@ -266,7 +277,7 @@ export function LiveChatCanvas({
           onDecideApproval={handleDecideApproval} onRespondLocalPermission={handleRespondLocalPermission}
           onJumpToApprovals={onJumpToApprovals} onArtifactAction={session.handleArtifactAction}
           onOpenFdbUri={session.handleOpenFdbUri} onOpenCitation={session.handleOpenCitation}
-          onOpenSplitPane={session.setSplitPaneArtifact} onNavigateFdbUri={onNavigateFdbUri}
+          onOpenSplitPane={handleOpenSplitArtifact} onNavigateFdbUri={onNavigateFdbUri}
           onOpenDocument={onOpenDocument} onNavigateSection={onNavigateSection}
         />
 
@@ -364,14 +375,9 @@ export function LiveChatCanvas({
         />
       </div>
 
-      <ChatArtifactSplitPane
-        artifact={session.splitPaneArtifact}
-        diffDecisions={session.diffDecisions}
-        onDecideDiff={session.handleDecideDiff}
-        onOpenDocument={onOpenDocument}
-        onOpenTable={onOpenTable}
-        onClose={() => session.setSplitPaneArtifact(null)}
-      />
+      {!sidePane ? (
+        <ChatArtifactSplitPane artifact={session.splitPaneArtifact} diffDecisions={session.diffDecisions} onDecideDiff={session.handleDecideDiff} onOpenDocument={onOpenDocument} onOpenTable={onOpenTable} onClose={() => session.setSplitPaneArtifact(null)} />
+      ) : null}
     </div>
   );
 }

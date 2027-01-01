@@ -3,8 +3,10 @@
  * using `setNativeBridgeForTest()` so UI tests run deterministically without live PG17/PTY/Keychain.
  */
 import { keymap, mount, signal, Storage, Text, View } from "nsh";
+import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { setNativeBridgeForTest } from "../../lib/native";
-import { dispatchEdgeEvent, inspectorOpen, toggleInspector } from "../../lib/store";
+import { dispatchEdgeEvent, inspectorOpen, navigate } from "../../lib/store";
+import { effectiveSidePaneVisible, renderSidePaneResizeHandle, resetSidePaneForTest, SIDE_PANE_MAX_WIDTH, SIDE_PANE_MIN_WIDTH, SidePaneHost, sidePaneWidth, toggleSidePane } from "../../shell/sidepane";
 import { ToneButton, ToneToastHost } from "../../ui";
 import { AgentWorkbenchView } from "../AgentWorkbenchView";
 import { SettingsView } from "../SettingsView";
@@ -53,6 +55,8 @@ function AgentTestHarness() {
   }
 
   // Ensure inspector and persisted engine preference start clean at harness mount
+  resetSidePaneForTest();
+  navigate("agent");
   inspectorOpen.set(false);
   void Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, "").catch(() => undefined);
 
@@ -505,7 +509,7 @@ function AgentTestHarness() {
             size="sm"
             label="切换检查器"
             testID="harness-toggle-inspector"
-            onPress={() => toggleInspector()}
+            onPress={() => toggleSidePane()}
           />
           <ToneButton
             variant="ghost"
@@ -560,9 +564,16 @@ function AgentTestHarness() {
         </View>
       </View>
 
-      <View class="flex-1">
+      <View class="flex-1 flex-row min-h-0">
         <If when={activeTab() === "agent"}>
-          <AgentWorkbenchView />
+          <ResizablePanelGroup axis="horizontal" class="flex-1 min-w-0 overflow-hidden bg-chrome" handleClass="w-[4px] bg-chrome" renderHandle={renderSidePaneResizeHandle}>
+            <ResizablePanel minSize={360} class="flex-1 min-w-0 overflow-hidden">
+              <AgentWorkbenchView />
+            </ResizablePanel>
+            <ResizablePanel size={sidePaneWidth()} minSize={SIDE_PANE_MIN_WIDTH} maxSize={SIDE_PANE_MAX_WIDTH} fixed={true} visible={effectiveSidePaneVisible()} class="flex-col overflow-hidden bg-chrome">
+              <SidePaneHost />
+            </ResizablePanel>
+          </ResizablePanelGroup>
         </If>
         <If when={activeTab() === "settings"}>
           <SettingsView />

@@ -26,7 +26,6 @@ import {
   effectiveSidebarMode,
   goBack,
   goForward,
-  inspectorOpen,
   navigate,
   notificationDot,
   notificationsOpen,
@@ -36,12 +35,12 @@ import {
   servers,
   spaces,
   switchServer,
-  toggleInspector,
   toggleSidebarCollapsed,
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
 import { MOTION, ToneButton, ToneIcon, ToneInput, ToneTooltip } from "../ui";
 import { directionalPopoverClasses } from "./shellHelpers";
+import { effectiveSidePaneVisible, isSidePaneSuspended, toggleSidePane } from "./sidepane";
 
 const ROUTE_TITLE_KEYS: Record<WorkbenchRoute, MessageKey> = {
   home: "nav.home",
@@ -82,7 +81,8 @@ export function TitleBarChrome(): JSX.Element {
   });
   cleanup(unregisterEsc);
 
-  const showInspectorToggle = () => activeRoute() === "agent";
+  const sidePaneSuspended = () => isSidePaneSuspended();
+  const sidePaneVisible = () => effectiveSidePaneVisible();
 
   const handleCreateSpace = async () => {
     const trimmed = newSpaceName().trim();
@@ -398,32 +398,41 @@ export function TitleBarChrome(): JSX.Element {
           </If>
         </Button>
 
-        <If when={showInspectorToggle()}>
-          <Button
-            accessibilityLabel={
-              inspectorOpen() ? t("nav.closeInspectorA11y") : t("nav.openInspectorA11y")
-            }
-            tooltip={
-              <ToneTooltip
-                label={inspectorOpen() ? t("nav.closeInspector") : t("nav.openInspector")}
-                shortcut={getWorkbenchShortcutLabel("inspector.toggle")}
-                placement="bottom"
-              />
-            }
-            testID="toggle-inspector"
-            onPress={toggleInspector}
-            style={MOTION.press}
-            class={`h-[30px] w-[30px] items-center justify-center rounded-[8px] hover:bg-tint-field active:scale-[0.96] ${
-              inspectorOpen() ? "bg-tint-strong" : ""
-            }`}
-          >
-            <ToneIcon
-              name="panel-right"
-              size={15}
-              class={inspectorOpen() ? "tint-foreground" : "tint-ink-secondary"}
+        <Button
+          disabled={sidePaneSuspended()}
+          accessibilityLabel={
+            sidePaneSuspended()
+              ? t("sidepane.suspendedHint")
+              : sidePaneVisible()
+                ? t("sidepane.toggleClose")
+                : t("sidepane.toggleOpen")
+          }
+          tooltip={
+            <ToneTooltip
+              label={
+                sidePaneSuspended()
+                  ? t("sidepane.suspendedHint")
+                  : sidePaneVisible()
+                    ? t("sidepane.toggleClose")
+                    : t("sidepane.toggleOpen")
+              }
+              shortcut={sidePaneSuspended() ? undefined : getWorkbenchShortcutLabel("inspector.toggle")}
+              placement="bottom"
             />
-          </Button>
-        </If>
+          }
+          testID="toggle-inspector"
+          onPress={toggleSidePane}
+          style={MOTION.press}
+          class={`h-[30px] w-[30px] items-center justify-center rounded-[8px] hover:bg-tint-field active:scale-[0.96] disabled:opacity-40 ${
+            sidePaneVisible() ? "bg-tint-strong" : ""
+          }`}
+        >
+          <ToneIcon
+            name="panel-right"
+            size={15}
+            class={sidePaneVisible() ? "tint-foreground" : "tint-ink-secondary"}
+          />
+        </Button>
       </View>
     </TitleBar>
   );

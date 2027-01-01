@@ -1,8 +1,8 @@
 import { agentExtraEn } from "./agentExtra";
 import { workflowsEn } from "./workflowsEn";
 import { calendarEn } from "./calendarEn";
+import { sidePaneEn } from "../../../shell/sidepane/sidePaneLocale";
 import type { MessageCatalog } from "./zh-CN";
-
 export const en: MessageCatalog = {
   /* ── Common / Shared ─────────────────────────────────────────────── */
   "common.cancel": "Cancel",
@@ -2171,7 +2171,5 @@ export const en: MessageCatalog = {
   "home.checklist.stepChat": "Start your first AI conversation",
   "home.checklist.stepChatCta": "Start Chat",
   "home.checklist.progress": "{done} / {total} completed",
-  ...agentExtraEn,
-  ...calendarEn,
-  ...workflowsEn,
+  ...agentExtraEn, ...calendarEn, ...workflowsEn, ...sidePaneEn,
 };

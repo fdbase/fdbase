@@ -23,6 +23,8 @@ import {
   sseConnectionState as globalSseConnectionState,
   unregisterActiveLocalRun,
 } from "../../lib/store";
+import { setActiveSessionScope } from "../../shell/sidepane";
+import { createAgentSidePaneBridge } from "../../shell/sidepane/sidePaneAgentBridge";
 import type {
   ApprovalItem,
   BotItem,
@@ -715,6 +717,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       }
       activeDraft.set(persistedDraft);
     });
+    setActiveSessionScope(id || null);
   };
   selectConversationRef = selectConversation;
 
@@ -943,6 +946,18 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     }
   };
 
+  const sidePaneBridge = createAgentSidePaneBridge({
+    getActiveConversationId: () => activeConversationId(),
+    openLocalFilePreview: attachmentOps.openFilePreview,
+    openFdbAssetPreview: attachmentOps.openFdbAssetPreview,
+    openWorktreeInTerminal: workspaceOps.openWorktreeInTerminal,
+    sendCodeToTerminal: workspaceOps.sendCodeToTerminal,
+    openBackgroundTask: workspaceOps.openBackgroundTask,
+    openSubagentInspector: workspaceOps.openSubagentInspector,
+    openDiagnosticsInspector: workspaceOps.openDiagnosticsInspector,
+    openRuntimeInspector: workspaceOps.openRuntimeInspector,
+  });
+
   return {
     hub,
     conversations, activeConversationId, pinnedConversationIds,
@@ -968,7 +983,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     selectedModel, supportedEffortLevels, selectedEngineLabel,
     diffFiles, compactions, streamStage, activeToolName,
     loadAll, ...threadOps, ...workspaceOps, ...streamOps, ...attachmentOps,
-    ...diffAndCompactionOps,
+    ...diffAndCompactionOps, ...sidePaneBridge,
     selectGatewayModel: selectGatewayModelWithHandoff,
     selectEngine: selectEngineWithHandoff,
     loadGatewayModels, selectConversation, jumpToConversationMessage,

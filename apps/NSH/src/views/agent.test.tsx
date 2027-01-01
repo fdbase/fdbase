@@ -786,10 +786,12 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     });
     await app.waitFor("id:agent-workbench-view");
 
-    // Inspector starts CLOSED by default (shared store.inspectorOpen)
-    expect(app.shows("id:agent-inspector-pane")).toBe(false);
+    // Global Side Pane starts CLOSED by default (shared store.inspectorOpen)
+    expect(app.shows("id:sidepane-tab-bar")).toBe(false);
     // Single unified composer: duplicate agent-steer-input is permanently removed (ZC-06)
     expect(app.shows("id:agent-steer-input")).toBe(false);
+    // Single global TitleBar toggle: duplicate ChatStreamHeader inspector toggle is permanently removed
+    expect(app.shows("id:agent-inspector-toggle-btn")).toBe(false);
 
     // Track keymap.bind() count before/after opening & closing pickers and search (proving 0 leaked listeners)
     const readKeybinds = () => {
@@ -847,15 +849,20 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     await app.press("id:harness-emit-voice");
     await app.waitUntil(() => app.texts().includes("log:voiceDispatch:请检查工作树差异"));
 
-    // Open right Inspector via shared toggle -> Diff shows CJK filename chip
+    // Open global Side Pane via shared toggle -> opens New Tab, launch Changes (Diff) -> shows CJK filename chip
     await app.press("id:harness-toggle-inspector");
-    await app.waitFor("id:agent-inspector-pane");
+    await app.waitFor("id:sidepane-new-tab-launcher");
+    await app.press("id:sidepane-launcher-card-primary:changes");
     await app.waitFor("text:中文说明.md");
     await app.press("text:中文说明.md");
     await app.waitUntil(() => app.texts().includes("log:gitDiff:中文说明.md"));
 
-    // Switch to Worktrees -> verifies usageLimits (zero undefined) & fallbackProfiles rendering
-    await app.press("id:inspector-tab-worktrees");
+    // Open New Tab -> `...` overflow -> Worktrees -> verifies usageLimits & fallbackProfiles rendering
+    await app.press("id:sidepane-new-tab-btn");
+    await app.waitFor("id:sidepane-newtab-overflow-trigger");
+    await app.press("id:sidepane-newtab-overflow-trigger");
+    await app.waitFor("id:sidepane-overflow-item-overflow:worktrees");
+    await app.press("id:sidepane-overflow-item-overflow:worktrees");
     await app.waitFor("id:worktree-usage-limits-card");
     await app.waitFor("id:worktree-fallback-card");
     const wtTexts = app.texts().join(" ");
@@ -874,9 +881,9 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
       app.texts().includes("log:ptySpawn:/workspace/demo/.worktrees/feat-ui"),
     );
 
-    // Close inspector
-    await app.press("id:inspector-close-btn");
-    expect(app.shows("id:agent-inspector-pane")).toBe(false);
+    // Collapse Side Pane
+    await app.press("id:sidepane-collapse-btn");
+    expect(app.shows("id:sidepane-tab-bar")).toBe(false);
 
     // Trigger simulated local_run_event permission_request and approve once
     await app.press("id:harness-emit-perm");
@@ -1717,17 +1724,17 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     await app.press("text:已压缩 2 条历史消息 · 查看摘要");
     await app.waitUntil(() => app.texts().includes("上下文摘要"));
 
-    // 3. Clicking fdb:// asset chip opens right Inspector on `preview` tab with rendered page
+    // 3. Clicking fdb:// asset chip opens global Side Pane on `workspace_doc` tab with rendered page
     await app.press("label:架构评审");
     await app.waitFor("id:agent-msg-msg-a1-fdb-ref-0");
     await app.press("id:agent-msg-msg-a1-fdb-ref-0");
-    await app.waitFor("id:agent-inspector-pane");
+    await app.waitFor("id:sidepane-tab-bar");
     await app.waitFor("id:agent-asset-preview-page");
     await app.waitUntil(() => {
       const joined = app.texts().join(" ");
       return joined.includes("架构设计文档") && joined.includes("采用单引擎与进程内融合");
     });
-    await app.press("id:inspector-close-btn");
+    await app.press("id:sidepane-collapse-btn");
 
     // 4. Inline MessageEditCard edits user message and resends
     await app.press("id:agent-msg-msg-u1-edit");

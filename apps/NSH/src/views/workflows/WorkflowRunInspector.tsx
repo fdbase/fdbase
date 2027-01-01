@@ -15,6 +15,7 @@ import type {
   WorkflowStepRunSummary,
 } from "../../api/workflows";
 import { t } from "../../lib/i18n";
+import { openWorkflowRunInSidePane } from "../../shell/sidepane";
 import {
   G2,
   MOTION,
@@ -249,6 +250,23 @@ export function WorkflowRunInspector(props: WorkflowRunInspectorProps): JSX.Elem
                   </View>
 
                   <View class="flex-row items-center gap-2 shrink-0">
+                    <ToneButton
+                      testID="workflow-run-open-sidepane-btn"
+                      variant="ghost"
+                      size="sm"
+                      label={t("sidepane.openInSidePane")}
+                      onPress={() => {
+                        const detail = props.runDetail();
+                        if (!detail) return;
+                        openWorkflowRunInSidePane({
+                          runId: detail.run.id,
+                          workflowId: detail.run.workflow_id,
+                          initialDetail: detail,
+                        });
+                      }}
+                    >
+                      <ToneIcon name="panel-right" size={13} class="tint-ink-secondary" />
+                    </ToneButton>
                     <If when={isRunActive(props.runDetail()!.run.status)}>
                       <ToneButton
                         testID="workflow-run-cancel-btn"

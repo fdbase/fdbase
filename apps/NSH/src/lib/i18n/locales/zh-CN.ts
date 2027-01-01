@@ -1,6 +1,7 @@
 import { agentExtraZhCN } from "./agentExtra";
 import { workflowsZhCN } from "./workflowsZhCN";
 import { calendarZhCN } from "./calendarZhCN";
+import { sidePaneZhCN } from "../../../shell/sidepane/sidePaneLocale";
 export const zhCN = {
   /* ── Common / Shared ─────────────────────────────────────────────── */
   "common.cancel": "取消",
@@ -2169,9 +2170,7 @@ export const zhCN = {
   "home.checklist.stepChat": "发起第一条 AI 对话",
   "home.checklist.stepChatCta": "开始对话",
   "home.checklist.progress": "已完成 {done} / {total}",
-  ...agentExtraZhCN,
-  ...calendarZhCN,
-  ...workflowsZhCN,
+  ...agentExtraZhCN, ...calendarZhCN, ...workflowsZhCN, ...sidePaneZhCN,
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

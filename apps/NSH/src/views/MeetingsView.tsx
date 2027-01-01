@@ -10,8 +10,10 @@
  * PIPL Compliance Redline: `enableCrossMeetingVoiceprint` is permanently hard-locked to `false`.
  */
 import { type JSX, Scroll, Text, View } from "nsh";
+import { t } from "../lib/i18n";
 import { navigate } from "../lib/store";
-import { ToneBadge, ToneButton } from "../ui";
+import { openMeetingInSidePane } from "../shell/sidepane";
+import { ToneBadge, ToneButton, ToneIcon } from "../ui";
 import { MeetingAlertsStrip } from "./meetings/MeetingAlertsStrip";
 import { MeetingRecorderBar } from "./meetings/MeetingRecorderBar";
 import { MeetingsHistoryStrip } from "./meetings/MeetingsHistoryStrip";
@@ -45,6 +47,20 @@ export function MeetingsView(): JSX.Element {
           />
         </View>
         <View class="flex-row items-center gap-2">
+          <If when={Boolean(ctrl.activeMeetingId())}>
+            <ToneButton
+              testID="meetings-open-sidepane-btn"
+              variant="ghost"
+              size="sm"
+              label={t("sidepane.openInSidePane")}
+              onPress={() => {
+                const mid = ctrl.activeMeetingId();
+                if (mid) openMeetingInSidePane(mid, ctrl.title());
+              }}
+            >
+              <ToneIcon name="panel-right" size={13} class="tint-ink-secondary" />
+            </ToneButton>
+          </If>
           <ToneButton
             testID="meetings-new-btn"
             variant="secondary"

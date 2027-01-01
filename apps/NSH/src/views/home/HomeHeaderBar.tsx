@@ -10,6 +10,7 @@ import { type JSX, signal, Text, View } from "nsh";
 import { Button, Input, Popover } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { CanvasRecord } from "../../lib/types";
+import { openCompanionChatInSidePane } from "../../shell/sidepane";
 import { G2, MOTION, ToneButton, ToneIcon, ToneSegmented } from "../../ui";
 
 export interface HomeHeaderBarProps {
@@ -72,6 +73,15 @@ export function HomeHeaderBar(props: HomeHeaderBarProps): JSX.Element {
 
         <View class="flex-row items-center gap-2 flex-wrap">
           <If when={!props.editMode}>
+            <ToneButton
+              label={t("sidepane.launcher.chat")}
+              variant="ghost"
+              size="sm"
+              testID="home-open-sidepane-btn"
+              onPress={() => openCompanionChatInSidePane(props.spaceName)}
+            >
+              <ToneIcon name="panel-right" size={13} class="tint-ink-secondary" />
+            </ToneButton>
             <ToneButton
               label={t("home.newDoc")}
               variant="ghost"
