@@ -1,19 +1,22 @@
-//! PostgreSQL 17 repository queries and row mappers for `calendar_calendars` and `calendar_events`.
+//! PostgreSQL 17 repository queries for `calendar_calendars` and `calendar_events`.
 //!
 //! Strictly owns `calendar_*` tables plus read-only kernel `spaces` / `space_members` checks.
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
-use fdbase_proto::dto::calendar::{CalendarEventSummary, CalendarSummary};
+use fdbase_proto::dto::calendar::{
+    CalendarEventSummary, CalendarEventTransparency, CalendarSummary,
+};
 use fdbase_proto::{
     AppError, CalendarEventId, CalendarEventStatus, CalendarId, OrgId, SpaceId, UserId,
 };
-use serde_json::Value as JsonValue;
-use sqlx::postgres::PgRow;
-use sqlx::{Decode, Postgres, Row, Type};
-use uuid::Uuid;
 
-use crate::domain::DEFAULT_LIST_LIMIT;
+use crate::domain::{
+    DEFAULT_LIST_LIMIT, MAX_EXPANSION_CANDIDATES, MAX_EXPORT_LIMIT, escape_ilike_pattern,
+};
+use crate::repo_events::{
+    col, insert_event_with_executor, row_to_calendar_summary, row_to_event_summary,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InsertCalendarParams<'a> {
@@ -35,6 +38,8 @@ pub(crate) struct UpdateCalendarParams<'a> {
     pub(crate) description: &'a str,
     pub(crate) color: &'a str,
     pub(crate) timezone: &'a str,
+    pub(crate) is_org_admin: bool,
+    pub(crate) user_id: UserId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +78,8 @@ pub(crate) struct InsertEventParams<'a> {
     pub(crate) timezone: &'a str,
     pub(crate) rrule: Option<&'a str>,
     pub(crate) status: CalendarEventStatus,
+    pub(crate) transparency: CalendarEventTransparency,
+    pub(crate) exdates: &'a [String],
     pub(crate) attendees: &'a [String],
     pub(crate) linked_uris: &'a [String],
     pub(crate) external_uid: Option<&'a str>,
@@ -83,6 +90,7 @@ pub(crate) struct InsertEventParams<'a> {
 pub(crate) struct UpdateEventParams<'a> {
     pub(crate) org_id: OrgId,
     pub(crate) event_id: CalendarEventId,
+    pub(crate) calendar_id: CalendarId,
     pub(crate) title: &'a str,
     pub(crate) description: &'a str,
     pub(crate) location: &'a str,
@@ -92,8 +100,12 @@ pub(crate) struct UpdateEventParams<'a> {
     pub(crate) timezone: &'a str,
     pub(crate) rrule: Option<&'a str>,
     pub(crate) status: CalendarEventStatus,
+    pub(crate) transparency: CalendarEventTransparency,
+    pub(crate) exdates: &'a [String],
     pub(crate) attendees: &'a [String],
     pub(crate) linked_uris: &'a [String],
+    pub(crate) is_org_admin: bool,
+    pub(crate) user_id: UserId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,22 +137,39 @@ impl CalendarRepo {
 
     // ---- Ownership & Membership Guards ----
 
-    pub(crate) async fn ensure_space_in_org(
+    pub(crate) async fn ensure_space_accessible(
         &self,
         org_id: OrgId,
         space_id: SpaceId,
+        is_org_admin: bool,
+        user_id: UserId,
     ) -> Result<(), AppError> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM spaces WHERE id = $1 AND org_id = $2)")
-                .bind(space_id.as_uuid())
-                .bind(org_id.as_uuid())
-                .fetch_one(self.db.pool())
-                .await
-                .map_err(|err| {
-                    AppError::Internal(format!("failed checking space ownership: {err}"))
-                })?;
-        if !exists {
+        let row = sqlx::query(
+            "SELECT
+                 TRUE AS space_exists,
+                 ($3::BOOLEAN OR EXISTS (
+                     SELECT 1 FROM space_members sm
+                     WHERE sm.space_id = spaces.id AND sm.user_id = $4
+                 )) AS has_access
+             FROM spaces
+             WHERE id = $1 AND org_id = $2",
+        )
+        .bind(space_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .bind(is_org_admin)
+        .bind(user_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed checking space ownership: {err}")))?;
+
+        let Some(row) = row else {
             return Err(AppError::NotFound(format!("space '{space_id}' not found")));
+        };
+        let has_access: bool = col(&row, "spaces", "has_access")?;
+        if !has_access {
+            return Err(AppError::Forbidden(format!(
+                "user does not have access to space '{space_id}'"
+            )));
         }
         Ok(())
     }
@@ -183,15 +212,24 @@ impl CalendarRepo {
         &self,
         org_id: OrgId,
         calendar_id: CalendarId,
+        is_org_admin: bool,
+        user_id: UserId,
     ) -> Result<CalendarSummary, AppError> {
         let row = sqlx::query(
             "SELECT id, org_id, space_id, name, description, color, timezone, is_default,
                     created_by, created_at, updated_at
              FROM calendar_calendars
-             WHERE id = $1 AND org_id = $2",
+             WHERE id = $1
+               AND org_id = $2
+               AND ($3::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_calendars.space_id AND sm.user_id = $4
+               ))",
         )
         .bind(calendar_id.as_uuid())
         .bind(org_id.as_uuid())
+        .bind(is_org_admin)
+        .bind(user_id.as_uuid())
         .fetch_optional(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed fetching calendar: {err}")))?;
@@ -200,6 +238,67 @@ impl CalendarRepo {
             Some(r) => row_to_calendar_summary(&r),
             None => Err(AppError::NotFound(format!(
                 "calendar '{calendar_id}' not found"
+            ))),
+        }
+    }
+
+    pub(crate) async fn ensure_default_calendar(
+        &self,
+        params: InsertCalendarParams<'_>,
+        is_org_admin: bool,
+        user_id: UserId,
+    ) -> Result<CalendarSummary, AppError> {
+        let inserted = sqlx::query(
+            "INSERT INTO calendar_calendars (
+                 org_id, space_id, name, description, color, timezone, is_default, created_by
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
+             ON CONFLICT (space_id) WHERE is_default = TRUE DO NOTHING
+             RETURNING id, org_id, space_id, name, description, color, timezone, is_default,
+                       created_by, created_at, updated_at",
+        )
+        .bind(params.org_id.as_uuid())
+        .bind(params.space_id.as_uuid())
+        .bind(params.name)
+        .bind(params.description)
+        .bind(params.color)
+        .bind(params.timezone)
+        .bind(params.created_by.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed ensuring default calendar: {err}")))?;
+
+        if let Some(row) = inserted {
+            return row_to_calendar_summary(&row);
+        }
+
+        let existing = sqlx::query(
+            "SELECT id, org_id, space_id, name, description, color, timezone, is_default,
+                    created_by, created_at, updated_at
+             FROM calendar_calendars
+             WHERE org_id = $1
+               AND space_id = $2
+               AND is_default = TRUE
+               AND ($3::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_calendars.space_id AND sm.user_id = $4
+               ))
+             ORDER BY created_at ASC
+             LIMIT 1",
+        )
+        .bind(params.org_id.as_uuid())
+        .bind(params.space_id.as_uuid())
+        .bind(is_org_admin)
+        .bind(user_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed fetching default calendar: {err}")))?;
+
+        match existing {
+            Some(row) => row_to_calendar_summary(&row),
+            None => Err(AppError::NotFound(format!(
+                "default calendar for space '{}' not found",
+                params.space_id
             ))),
         }
     }
@@ -238,7 +337,12 @@ impl CalendarRepo {
         let row = sqlx::query(
             "UPDATE calendar_calendars
              SET name = $1, description = $2, color = $3, timezone = $4, updated_at = now()
-             WHERE id = $5 AND org_id = $6
+             WHERE id = $5
+               AND org_id = $6
+               AND ($7::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_calendars.space_id AND sm.user_id = $8
+               ))
              RETURNING id, org_id, space_id, name, description, color, timezone, is_default,
                        created_by, created_at, updated_at",
         )
@@ -248,6 +352,8 @@ impl CalendarRepo {
         .bind(params.timezone)
         .bind(params.calendar_id.as_uuid())
         .bind(params.org_id.as_uuid())
+        .bind(params.is_org_admin)
+        .bind(params.user_id.as_uuid())
         .fetch_optional(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed updating calendar: {err}")))?;
@@ -265,13 +371,25 @@ impl CalendarRepo {
         &self,
         org_id: OrgId,
         calendar_id: CalendarId,
+        is_org_admin: bool,
+        user_id: UserId,
     ) -> Result<(), AppError> {
-        let res = sqlx::query("DELETE FROM calendar_calendars WHERE id = $1 AND org_id = $2")
-            .bind(calendar_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .execute(self.db.pool())
-            .await
-            .map_err(|err| AppError::Internal(format!("failed deleting calendar: {err}")))?;
+        let res = sqlx::query(
+            "DELETE FROM calendar_calendars
+             WHERE id = $1
+               AND org_id = $2
+               AND ($3::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_calendars.space_id AND sm.user_id = $4
+               ))",
+        )
+        .bind(calendar_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .bind(is_org_admin)
+        .bind(user_id.as_uuid())
+        .execute(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed deleting calendar: {err}")))?;
 
         if res.rows_affected() == 0 {
             return Err(AppError::NotFound(format!(
@@ -290,6 +408,7 @@ impl CalendarRepo {
         let rows = sqlx::query(
             "SELECT id, calendar_id, org_id, space_id, title, description, location,
                     starts_at, ends_at, all_day, timezone, rrule, status,
+                    transparency, exdates_json,
                     attendees_json, linked_uris_json, external_uid,
                     created_by, created_at, updated_at
              FROM calendar_events
@@ -323,10 +442,12 @@ impl CalendarRepo {
     pub(crate) async fn list_candidate_events_for_expansion(
         &self,
         params: ListExpansionCandidatesParams,
-    ) -> Result<Vec<CalendarEventSummary>, AppError> {
+    ) -> Result<(Vec<CalendarEventSummary>, bool), AppError> {
+        let fetch_limit = MAX_EXPANSION_CANDIDATES + 1;
         let rows = sqlx::query(
             "SELECT id, calendar_id, org_id, space_id, title, description, location,
                     starts_at, ends_at, all_day, timezone, rrule, status,
+                    transparency, exdates_json,
                     attendees_json, linked_uris_json, external_uid,
                     created_by, created_at, updated_at
              FROM calendar_events
@@ -351,7 +472,7 @@ impl CalendarRepo {
         .bind(params.range_end)
         .bind(params.is_org_admin)
         .bind(params.user_id.as_uuid())
-        .bind(DEFAULT_LIST_LIMIT)
+        .bind(fetch_limit)
         .fetch_all(self.db.pool())
         .await
         .map_err(|err| {
@@ -360,27 +481,44 @@ impl CalendarRepo {
             ))
         })?;
 
-        rows.iter().map(row_to_event_summary).collect()
+        let cap = usize::try_from(MAX_EXPANSION_CANDIDATES).unwrap_or(2_000);
+        let truncated = rows.len() > cap;
+        let events = rows
+            .iter()
+            .take(cap)
+            .map(row_to_event_summary)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((events, truncated))
     }
 
     pub(crate) async fn list_events_for_calendar_export(
         &self,
         org_id: OrgId,
         calendar_id: CalendarId,
+        is_org_admin: bool,
+        user_id: UserId,
     ) -> Result<Vec<CalendarEventSummary>, AppError> {
         let rows = sqlx::query(
             "SELECT id, calendar_id, org_id, space_id, title, description, location,
                     starts_at, ends_at, all_day, timezone, rrule, status,
+                    transparency, exdates_json,
                     attendees_json, linked_uris_json, external_uid,
                     created_by, created_at, updated_at
              FROM calendar_events
-             WHERE org_id = $1 AND calendar_id = $2
+             WHERE org_id = $1
+               AND calendar_id = $2
+               AND ($3::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_events.space_id AND sm.user_id = $4
+               ))
              ORDER BY starts_at ASC, created_at ASC
-             LIMIT $3",
+             LIMIT $5",
         )
         .bind(org_id.as_uuid())
         .bind(calendar_id.as_uuid())
-        .bind(DEFAULT_LIST_LIMIT)
+        .bind(is_org_admin)
+        .bind(user_id.as_uuid())
+        .bind(MAX_EXPORT_LIMIT)
         .fetch_all(self.db.pool())
         .await
         .map_err(|err| {
@@ -394,17 +532,27 @@ impl CalendarRepo {
         &self,
         org_id: OrgId,
         event_id: CalendarEventId,
+        is_org_admin: bool,
+        user_id: UserId,
     ) -> Result<CalendarEventSummary, AppError> {
         let row = sqlx::query(
             "SELECT id, calendar_id, org_id, space_id, title, description, location,
                     starts_at, ends_at, all_day, timezone, rrule, status,
+                    transparency, exdates_json,
                     attendees_json, linked_uris_json, external_uid,
                     created_by, created_at, updated_at
              FROM calendar_events
-             WHERE id = $1 AND org_id = $2",
+             WHERE id = $1
+               AND org_id = $2
+               AND ($3::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_events.space_id AND sm.user_id = $4
+               ))",
         )
         .bind(event_id.as_uuid())
         .bind(org_id.as_uuid())
+        .bind(is_org_admin)
+        .bind(user_id.as_uuid())
         .fetch_optional(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed fetching calendar event: {err}")))?;
@@ -421,109 +569,15 @@ impl CalendarRepo {
         &self,
         params: &InsertEventParams<'_>,
     ) -> Result<CalendarEventSummary, AppError> {
-        let attendees_json = serde_json::to_value(params.attendees)
-            .map_err(|err| AppError::Internal(format!("failed serializing attendees: {err}")))?;
-        let linked_uris_json = serde_json::to_value(params.linked_uris)
-            .map_err(|err| AppError::Internal(format!("failed serializing linked_uris: {err}")))?;
-
-        let row = sqlx::query(
-            "INSERT INTO calendar_events (
-                 calendar_id, org_id, space_id, title, description, location,
-                 starts_at, ends_at, all_day, timezone, rrule, status,
-                 attendees_json, linked_uris_json, external_uid, created_by
-             )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-             RETURNING id, calendar_id, org_id, space_id, title, description, location,
-                       starts_at, ends_at, all_day, timezone, rrule, status,
-                       attendees_json, linked_uris_json, external_uid,
-                       created_by, created_at, updated_at",
-        )
-        .bind(params.calendar_id.as_uuid())
-        .bind(params.org_id.as_uuid())
-        .bind(params.space_id.as_uuid())
-        .bind(params.title)
-        .bind(params.description)
-        .bind(params.location)
-        .bind(params.starts_at)
-        .bind(params.ends_at)
-        .bind(params.all_day)
-        .bind(params.timezone)
-        .bind(params.rrule)
-        .bind(params.status.as_str())
-        .bind(attendees_json)
-        .bind(linked_uris_json)
-        .bind(params.external_uid)
-        .bind(params.created_by.as_uuid())
-        .fetch_one(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed creating calendar event: {err}")))?;
-
-        row_to_event_summary(&row)
-    }
-
-    pub(crate) async fn upsert_event_by_external_uid(
-        &self,
-        params: &InsertEventParams<'_>,
-    ) -> Result<(CalendarEventSummary, bool), AppError> {
-        let attendees_json = serde_json::to_value(params.attendees)
-            .map_err(|err| AppError::Internal(format!("failed serializing attendees: {err}")))?;
-        let linked_uris_json = serde_json::to_value(params.linked_uris)
-            .map_err(|err| AppError::Internal(format!("failed serializing linked_uris: {err}")))?;
-
-        let row = sqlx::query(
-            "INSERT INTO calendar_events (
-                 calendar_id, org_id, space_id, title, description, location,
-                 starts_at, ends_at, all_day, timezone, rrule, status,
-                 attendees_json, linked_uris_json, external_uid, created_by
-             )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-             ON CONFLICT (calendar_id, external_uid) WHERE external_uid IS NOT NULL
-             DO UPDATE SET
-                 title = EXCLUDED.title,
-                 description = EXCLUDED.description,
-                 location = EXCLUDED.location,
-                 starts_at = EXCLUDED.starts_at,
-                 ends_at = EXCLUDED.ends_at,
-                 all_day = EXCLUDED.all_day,
-                 timezone = EXCLUDED.timezone,
-                 rrule = EXCLUDED.rrule,
-                 status = EXCLUDED.status,
-                 attendees_json = EXCLUDED.attendees_json,
-                 updated_at = now()
-             RETURNING id, calendar_id, org_id, space_id, title, description, location,
-                       starts_at, ends_at, all_day, timezone, rrule, status,
-                       attendees_json, linked_uris_json, external_uid,
-                       created_by, created_at, updated_at,
-                       (xmax = 0) AS inserted",
-        )
-        .bind(params.calendar_id.as_uuid())
-        .bind(params.org_id.as_uuid())
-        .bind(params.space_id.as_uuid())
-        .bind(params.title)
-        .bind(params.description)
-        .bind(params.location)
-        .bind(params.starts_at)
-        .bind(params.ends_at)
-        .bind(params.all_day)
-        .bind(params.timezone)
-        .bind(params.rrule)
-        .bind(params.status.as_str())
-        .bind(attendees_json)
-        .bind(linked_uris_json)
-        .bind(params.external_uid)
-        .bind(params.created_by.as_uuid())
-        .fetch_one(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed upserting ICS event: {err}")))?;
-
-        let inserted: bool = col(&row, "calendar_events", "inserted")?;
-        Ok((row_to_event_summary(&row)?, inserted))
+        insert_event_with_executor(self.db.pool(), params).await
     }
 
     pub(crate) async fn update_event(
         &self,
         params: &UpdateEventParams<'_>,
     ) -> Result<CalendarEventSummary, AppError> {
+        let exdates_json = serde_json::to_value(params.exdates)
+            .map_err(|err| AppError::Internal(format!("failed serializing exdates: {err}")))?;
         let attendees_json = serde_json::to_value(params.attendees)
             .map_err(|err| AppError::Internal(format!("failed serializing attendees: {err}")))?;
         let linked_uris_json = serde_json::to_value(params.linked_uris)
@@ -531,17 +585,25 @@ impl CalendarRepo {
 
         let row = sqlx::query(
             "UPDATE calendar_events
-             SET title = $1, description = $2, location = $3,
-                 starts_at = $4, ends_at = $5, all_day = $6,
-                 timezone = $7, rrule = $8, status = $9,
-                 attendees_json = $10, linked_uris_json = $11,
+             SET calendar_id = $1, title = $2, description = $3, location = $4,
+                 starts_at = $5, ends_at = $6, all_day = $7,
+                 timezone = $8, rrule = $9, status = $10,
+                 transparency = $11, exdates_json = $12,
+                 attendees_json = $13, linked_uris_json = $14,
                  updated_at = now()
-             WHERE id = $12 AND org_id = $13
+             WHERE id = $15
+               AND org_id = $16
+               AND ($17::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_events.space_id AND sm.user_id = $18
+               ))
              RETURNING id, calendar_id, org_id, space_id, title, description, location,
                        starts_at, ends_at, all_day, timezone, rrule, status,
+                       transparency, exdates_json,
                        attendees_json, linked_uris_json, external_uid,
                        created_by, created_at, updated_at",
         )
+        .bind(params.calendar_id.as_uuid())
         .bind(params.title)
         .bind(params.description)
         .bind(params.location)
@@ -551,10 +613,14 @@ impl CalendarRepo {
         .bind(params.timezone)
         .bind(params.rrule)
         .bind(params.status.as_str())
+        .bind(params.transparency.as_str())
+        .bind(exdates_json)
         .bind(attendees_json)
         .bind(linked_uris_json)
         .bind(params.event_id.as_uuid())
         .bind(params.org_id.as_uuid())
+        .bind(params.is_org_admin)
+        .bind(params.user_id.as_uuid())
         .fetch_optional(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed updating calendar event: {err}")))?;
@@ -572,13 +638,25 @@ impl CalendarRepo {
         &self,
         org_id: OrgId,
         event_id: CalendarEventId,
+        is_org_admin: bool,
+        user_id: UserId,
     ) -> Result<(), AppError> {
-        let res = sqlx::query("DELETE FROM calendar_events WHERE id = $1 AND org_id = $2")
-            .bind(event_id.as_uuid())
-            .bind(org_id.as_uuid())
-            .execute(self.db.pool())
-            .await
-            .map_err(|err| AppError::Internal(format!("failed deleting calendar event: {err}")))?;
+        let res = sqlx::query(
+            "DELETE FROM calendar_events
+             WHERE id = $1
+               AND org_id = $2
+               AND ($3::BOOLEAN OR EXISTS (
+                   SELECT 1 FROM space_members sm
+                   WHERE sm.space_id = calendar_events.space_id AND sm.user_id = $4
+               ))",
+        )
+        .bind(event_id.as_uuid())
+        .bind(org_id.as_uuid())
+        .bind(is_org_admin)
+        .bind(user_id.as_uuid())
+        .execute(self.db.pool())
+        .await
+        .map_err(|err| AppError::Internal(format!("failed deleting calendar event: {err}")))?;
 
         if res.rows_affected() == 0 {
             return Err(AppError::NotFound(format!(
@@ -592,9 +670,11 @@ impl CalendarRepo {
         &self,
         params: SearchEventsParams<'_>,
     ) -> Result<Vec<CalendarEventSummary>, AppError> {
+        let ilike_pattern = format!("%{}%", escape_ilike_pattern(params.query));
         let rows = sqlx::query(
-            "SELECT id, calendar_id, org_id, space_id, title, description, location,
+            r"SELECT id, calendar_id, org_id, space_id, title, description, location,
                     starts_at, ends_at, all_day, timezone, rrule, status,
+                    transparency, exdates_json,
                     attendees_json, linked_uris_json, external_uid,
                     created_by, created_at, updated_at
              FROM calendar_events
@@ -609,9 +689,9 @@ impl CalendarRepo {
                        'simple',
                        coalesce(title, '') || ' ' || coalesce(description, '') || ' ' || coalesce(location, '')
                    ) @@ plainto_tsquery('simple', $3)
-                   OR title ILIKE '%' || $3 || '%'
-                   OR description ILIKE '%' || $3 || '%'
-                   OR location ILIKE '%' || $3 || '%'
+                   OR title ILIKE $7 ESCAPE '\'
+                   OR description ILIKE $7 ESCAPE '\'
+                   OR location ILIKE $7 ESCAPE '\'
                )
              ORDER BY starts_at DESC, updated_at DESC
              LIMIT $4",
@@ -622,71 +702,11 @@ impl CalendarRepo {
         .bind(params.limit)
         .bind(params.is_org_admin)
         .bind(params.user_id.as_uuid())
+        .bind(ilike_pattern)
         .fetch_all(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed searching calendar events: {err}")))?;
 
         rows.iter().map(row_to_event_summary).collect()
     }
-}
-
-fn col<'r, T>(row: &'r PgRow, table: &str, name: &str) -> Result<T, AppError>
-where
-    T: Decode<'r, Postgres> + Type<Postgres>,
-{
-    row.try_get(name)
-        .map_err(|err| AppError::Internal(format!("invalid {table}.{name}: {err}")))
-}
-
-fn row_to_calendar_summary(row: &PgRow) -> Result<CalendarSummary, AppError> {
-    Ok(CalendarSummary {
-        id: CalendarId::from_uuid(col(row, "calendar_calendars", "id")?),
-        org_id: OrgId::from_uuid(col(row, "calendar_calendars", "org_id")?),
-        space_id: SpaceId::from_uuid(col(row, "calendar_calendars", "space_id")?),
-        name: col(row, "calendar_calendars", "name")?,
-        description: col(row, "calendar_calendars", "description")?,
-        color: col(row, "calendar_calendars", "color")?,
-        timezone: col(row, "calendar_calendars", "timezone")?,
-        is_default: col(row, "calendar_calendars", "is_default")?,
-        created_by: col::<Option<Uuid>>(row, "calendar_calendars", "created_by")?
-            .map(UserId::from_uuid),
-        created_at: col::<DateTime<Utc>>(row, "calendar_calendars", "created_at")?,
-        updated_at: col::<DateTime<Utc>>(row, "calendar_calendars", "updated_at")?,
-    })
-}
-
-fn row_to_event_summary(row: &PgRow) -> Result<CalendarEventSummary, AppError> {
-    let status_raw: String = col(row, "calendar_events", "status")?;
-    let attendees_json: JsonValue = col(row, "calendar_events", "attendees_json")?;
-    let linked_uris_json: JsonValue = col(row, "calendar_events", "linked_uris_json")?;
-
-    let attendees: Vec<String> = serde_json::from_value(attendees_json).map_err(|err| {
-        AppError::Internal(format!("invalid calendar_events.attendees_json: {err}"))
-    })?;
-    let linked_uris: Vec<String> = serde_json::from_value(linked_uris_json).map_err(|err| {
-        AppError::Internal(format!("invalid calendar_events.linked_uris_json: {err}"))
-    })?;
-
-    Ok(CalendarEventSummary {
-        id: CalendarEventId::from_uuid(col(row, "calendar_events", "id")?),
-        calendar_id: CalendarId::from_uuid(col(row, "calendar_events", "calendar_id")?),
-        org_id: OrgId::from_uuid(col(row, "calendar_events", "org_id")?),
-        space_id: SpaceId::from_uuid(col(row, "calendar_events", "space_id")?),
-        title: col(row, "calendar_events", "title")?,
-        description: col(row, "calendar_events", "description")?,
-        location: col(row, "calendar_events", "location")?,
-        starts_at: col::<DateTime<Utc>>(row, "calendar_events", "starts_at")?,
-        ends_at: col::<DateTime<Utc>>(row, "calendar_events", "ends_at")?,
-        all_day: col(row, "calendar_events", "all_day")?,
-        timezone: col(row, "calendar_events", "timezone")?,
-        rrule: col(row, "calendar_events", "rrule")?,
-        status: status_raw.parse::<CalendarEventStatus>()?,
-        attendees,
-        linked_uris,
-        external_uid: col(row, "calendar_events", "external_uid")?,
-        created_by: col::<Option<Uuid>>(row, "calendar_events", "created_by")?
-            .map(UserId::from_uuid),
-        created_at: col::<DateTime<Utc>>(row, "calendar_events", "created_at")?,
-        updated_at: col::<DateTime<Utc>>(row, "calendar_events", "updated_at")?,
-    })
 }

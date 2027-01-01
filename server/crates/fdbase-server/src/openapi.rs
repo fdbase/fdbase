@@ -12,8 +12,9 @@ use fdbase_proto::dto::auth::{
     UserSummary,
 };
 use fdbase_proto::dto::calendar::{
-    CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarSummary,
-    CreateCalendarEventRequest, CreateCalendarRequest, FreeBusyResponse, ImportIcsRequest,
+    CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency,
+    CalendarFreeSlot, CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
+    EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 use fdbase_proto::dto::chat::{
@@ -318,6 +319,7 @@ impl Modify for BearerSecurityAddon {
         canvases::resolve_canvas,
         calendar::list_calendars,
         calendar::create_calendar,
+        calendar::ensure_default_calendar,
         calendar::update_calendar,
         calendar::delete_calendar,
         calendar::export_ics,
@@ -327,6 +329,7 @@ impl Modify for BearerSecurityAddon {
         calendar::update_event,
         calendar::delete_event,
         calendar::freebusy,
+        calendar::find_free_slots,
         calendar::import_ics,
         meetings::list_meetings,
         meetings::create_meeting,
@@ -576,12 +579,16 @@ impl Modify for BearerSecurityAddon {
         CalendarSummary,
         CreateCalendarRequest,
         UpdateCalendarRequest,
+        EnsureDefaultCalendarRequest,
+        CalendarEventTransparency,
         CalendarEventSummary,
         CalendarEventOccurrence,
         CreateCalendarEventRequest,
         UpdateCalendarEventRequest,
         CalendarConflict,
         FreeBusyResponse,
+        CalendarFreeSlot,
+        FindFreeSlotsResponse,
         ImportIcsRequest,
         ImportIcsResponse,
         // Meetings & Action Items

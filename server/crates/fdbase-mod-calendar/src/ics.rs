@@ -1,10 +1,12 @@
 //! Pure RFC 5545 iCalendar (`.ics`) exporter and parser.
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use fdbase_proto::dto::calendar::{CalendarEventSummary, CalendarSummary};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use fdbase_proto::dto::calendar::{
+    CalendarEventSummary, CalendarEventTransparency, CalendarSummary,
+};
 use fdbase_proto::{AppError, CalendarEventStatus};
 
-use crate::domain::{DEFAULT_TIMEZONE, MAX_ICS_BYTES, resolve_timezone_offset};
+use crate::domain::{DEFAULT_TIMEZONE, MAX_ICS_BYTES, resolve_timezone};
 use crate::rrule::validate_rrule;
 
 /// Parsed event record extracted from an RFC 5545 `VEVENT` block.
@@ -20,13 +22,38 @@ pub struct ParsedIcsEvent {
     pub timezone: String,
     pub rrule: Option<String>,
     pub status: CalendarEventStatus,
+    pub transparency: CalendarEventTransparency,
+    pub exdates: Vec<String>,
     pub attendees: Vec<String>,
+    pub linked_uris: Vec<String>,
 }
 
-/// Exports a calendar and its events into a valid RFC 5545 `.ics` document with CRLF line endings.
+/// Folds a single RFC 5545 content line so no physical line exceeds 75 octets (UTF-8 safe).
+#[must_use]
+pub fn fold_ics_line(line: &str) -> String {
+    const MAX_OCTETS: usize = 75;
+    if line.len() <= MAX_OCTETS {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len() + (line.len() / 74) * 3);
+    let mut current_octets = 0usize;
+    for ch in line.chars() {
+        let ch_len = ch.len_utf8();
+        if current_octets > 0 && current_octets + ch_len > MAX_OCTETS {
+            out.push_str("\r\n ");
+            current_octets = 1; // leading continuation space octet
+        }
+        out.push(ch);
+        current_octets += ch_len;
+    }
+    out
+}
+
+/// Exports a calendar and its events into a valid RFC 5545 `.ics` document with CRLF line endings
+/// and 75-octet UTF-8-safe line folding.
 #[must_use]
 pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSummary]) -> String {
-    let mut lines = Vec::with_capacity(8 + events.len() * 12);
+    let mut lines = Vec::with_capacity(8 + events.len() * 14);
     lines.push("BEGIN:VCALENDAR".to_string());
     lines.push("VERSION:2.0".to_string());
     lines.push("PRODID:-//FDBase//Calendar//EN".to_string());
@@ -52,9 +79,11 @@ pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSu
         ));
 
         if event.all_day {
-            let start_date = event.starts_at.date_naive();
-            let end_date = if event.ends_at.date_naive() > start_date {
-                event.ends_at.date_naive()
+            let tz = resolve_timezone(&event.timezone);
+            let start_date = tz.local_date(event.starts_at);
+            let end_local = tz.local_date(event.ends_at);
+            let end_date = if end_local > start_date {
+                end_local
             } else {
                 start_date + Duration::days(1)
             };
@@ -89,10 +118,30 @@ pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSu
         };
         lines.push(format!("STATUS:{status_str}"));
 
+        let transp_str = match event.transparency {
+            CalendarEventTransparency::Opaque => "OPAQUE",
+            CalendarEventTransparency::Transparent => "TRANSPARENT",
+        };
+        lines.push(format!("TRANSP:{transp_str}"));
+
         if let Some(rrule) = event.rrule.as_deref()
             && !rrule.trim().is_empty()
         {
             lines.push(format!("RRULE:{}", rrule.trim()));
+        }
+
+        for exdate in &event.exdates {
+            let trimmed = exdate.trim();
+            if trimmed.len() == 10
+                && let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+            {
+                lines.push(format!("EXDATE;VALUE=DATE:{}", date.format("%Y%m%d")));
+            } else if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+                lines.push(format!(
+                    "EXDATE:{}",
+                    dt.with_timezone(&Utc).format("%Y%m%dT%H%M%SZ")
+                ));
+            }
         }
 
         for attendee in &event.attendees {
@@ -107,16 +156,26 @@ pub fn export_calendar_ics(calendar: &CalendarSummary, events: &[CalendarEventSu
             }
         }
 
+        for uri in &event.linked_uris {
+            let trimmed = uri.trim();
+            if !trimmed.is_empty() {
+                lines.push(format!("X-FDBASE-LINKED-URI:{}", escape_ics_text(trimmed)));
+            }
+        }
+
         lines.push("END:VEVENT".to_string());
     }
 
     lines.push("END:VCALENDAR".to_string());
-    let mut out = lines.join("\r\n");
+    let folded: Vec<String> = lines.into_iter().map(|l| fold_ics_line(&l)).collect();
+    let mut out = folded.join("\r\n");
     out.push_str("\r\n");
     out
 }
 
 /// Parses an RFC 5545 `.ics` document into [`ParsedIcsEvent`] records.
+/// Nested subcomponents inside `VEVENT` (such as `VALARM`) are properly isolated so their
+/// `SUMMARY`/`DESCRIPTION`/`DURATION` properties never overwrite the parent `VEVENT`.
 pub fn parse_ics_events(ics_content: &str) -> Result<Vec<ParsedIcsEvent>, AppError> {
     if ics_content.len() > MAX_ICS_BYTES {
         return Err(AppError::BadRequest(format!(
@@ -130,6 +189,8 @@ pub fn parse_ics_events(ics_content: &str) -> Result<Vec<ParsedIcsEvent>, AppErr
     let unfolded = unfold_ics_lines(ics_content);
     let mut saw_vcalendar = false;
     let mut in_vevent = false;
+    let mut vevent_nested_depth: usize = 0;
+    let mut non_event_component_depth: usize = 0;
     let mut calendar_tz = DEFAULT_TIMEZONE.to_string();
     let mut current = EventBuilder::default();
     let mut events = Vec::new();
@@ -147,17 +208,45 @@ pub fn parse_ics_events(ics_content: &str) -> Result<Vec<ParsedIcsEvent>, AppErr
         if upper == "END:VCALENDAR" {
             continue;
         }
-        if upper == "BEGIN:VEVENT" {
-            in_vevent = true;
-            current = EventBuilder::default();
-            continue;
-        }
-        if upper == "END:VEVENT" {
-            if in_vevent {
-                events.push(std::mem::take(&mut current).build(&calendar_tz)?);
-                in_vevent = false;
+
+        if in_vevent {
+            if upper.starts_with("BEGIN:") {
+                vevent_nested_depth += 1;
+                continue;
             }
-            continue;
+            if upper.starts_with("END:") {
+                if vevent_nested_depth > 0 {
+                    vevent_nested_depth -= 1;
+                    continue;
+                }
+                if upper == "END:VEVENT" {
+                    events.push(std::mem::take(&mut current).build(&calendar_tz)?);
+                    in_vevent = false;
+                }
+                continue;
+            }
+            if vevent_nested_depth > 0 {
+                // Ignore VALARM and any other nested subcomponent properties.
+                continue;
+            }
+        } else {
+            if upper == "BEGIN:VEVENT" && non_event_component_depth == 0 {
+                in_vevent = true;
+                vevent_nested_depth = 0;
+                current = EventBuilder::default();
+                continue;
+            }
+            if upper.starts_with("BEGIN:") {
+                non_event_component_depth += 1;
+                continue;
+            }
+            if upper.starts_with("END:") {
+                non_event_component_depth = non_event_component_depth.saturating_sub(1);
+                continue;
+            }
+            if non_event_component_depth > 0 {
+                continue;
+            }
         }
 
         let Some((prop_part, value_part)) = line.split_once(':') else {
@@ -218,6 +307,28 @@ pub fn parse_ics_events(ics_content: &str) -> Result<Vec<ParsedIcsEvent>, AppErr
                     _ => CalendarEventStatus::Confirmed,
                 });
             }
+            "TRANSP" => {
+                current.transparency =
+                    Some(match value_part.trim().to_ascii_uppercase().as_str() {
+                        "TRANSPARENT" => CalendarEventTransparency::Transparent,
+                        _ => CalendarEventTransparency::Opaque,
+                    });
+            }
+            "EXDATE" => {
+                for raw_token in value_part.split(',') {
+                    let token = raw_token.trim();
+                    if token.is_empty() {
+                        continue;
+                    }
+                    let (dt, is_date, _) = parse_ics_datetime(token, &params, &calendar_tz)?;
+                    let formatted = if is_date {
+                        dt.date_naive().format("%Y-%m-%d").to_string()
+                    } else {
+                        dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+                    };
+                    current.exdates.push(formatted);
+                }
+            }
             "ATTENDEE" => {
                 let raw_val = value_part.trim();
                 let cleaned = raw_val
@@ -227,6 +338,12 @@ pub fn parse_ics_events(ics_content: &str) -> Result<Vec<ParsedIcsEvent>, AppErr
                     .trim();
                 if !cleaned.is_empty() {
                     current.attendees.push(cleaned.to_string());
+                }
+            }
+            "X-FDBASE-LINKED-URI" => {
+                let uri = unescape_ics_text(value_part.trim());
+                if !uri.is_empty() {
+                    current.linked_uris.push(uri);
                 }
             }
             _ => {}
@@ -255,7 +372,10 @@ struct EventBuilder {
     timezone: Option<String>,
     rrule: Option<String>,
     status: Option<CalendarEventStatus>,
+    transparency: Option<CalendarEventTransparency>,
+    exdates: Vec<String>,
     attendees: Vec<String>,
+    linked_uris: Vec<String>,
 }
 
 impl EventBuilder {
@@ -302,7 +422,12 @@ impl EventBuilder {
             timezone: self.timezone.unwrap_or_else(|| default_tz.to_string()),
             rrule: self.rrule,
             status: self.status.unwrap_or(CalendarEventStatus::Confirmed),
+            transparency: self
+                .transparency
+                .unwrap_or(CalendarEventTransparency::Opaque),
+            exdates: self.exdates,
             attendees: self.attendees,
+            linked_uris: self.linked_uris,
         })
     }
 }
@@ -384,13 +509,13 @@ fn parse_ics_datetime(
     let naive = NaiveDateTime::parse_from_str(val, "%Y%m%dT%H%M%S")
         .map_err(|_| AppError::BadRequest(format!("invalid ICS timestamp '{val}'")))?;
     let effective_tz = tzid.as_deref().unwrap_or(default_tz);
-    let offset = resolve_timezone_offset(effective_tz);
-    let Some(local_dt) = offset.from_local_datetime(&naive).earliest() else {
+    let tz = resolve_timezone(effective_tz);
+    let Some(utc_dt) = tz.local_to_utc(naive) else {
         return Err(AppError::BadRequest(format!(
             "ambiguous ICS timestamp '{val}'"
         )));
     };
-    Ok((local_dt.with_timezone(&Utc), false, tzid))
+    Ok((utc_dt, false, tzid))
 }
 
 /// Parses an ISO 8601 / RFC 5545 duration string such as `PT1H30M`, `P1D`, `PT45M`.
@@ -534,11 +659,16 @@ mod tests {
             timezone: "UTC".to_string(),
             rrule: Some("FREQ=WEEKLY;COUNT=4;BYDAY=MO,WE".to_string()),
             status: CalendarEventStatus::Confirmed,
+            transparency: CalendarEventTransparency::Transparent,
+            exdates: vec!["2026-05-06".to_string(), "2026-05-11T02:00:00Z".to_string()],
             attendees: vec![
                 "alice@fdbase.local".to_string(),
                 "bob@fdbase.local".to_string(),
             ],
-            linked_uris: Vec::new(),
+            linked_uris: vec![
+                "fdb://kb/doc/architecture".to_string(),
+                "https://docs.fdbase.local/calendar".to_string(),
+            ],
             external_uid: Some("arch-review-001@fdbase.local".to_string()),
             created_by: None,
             created_at: now,
@@ -559,6 +689,8 @@ mod tests {
             timezone: "UTC".to_string(),
             rrule: None,
             status: CalendarEventStatus::Tentative,
+            transparency: CalendarEventTransparency::Opaque,
+            exdates: Vec::new(),
             attendees: Vec::new(),
             linked_uris: Vec::new(),
             external_uid: Some("release-day@fdbase.local".to_string()),
@@ -571,6 +703,19 @@ mod tests {
         assert!(ics.contains("\r\n"));
         assert!(ics.contains("PRODID:-//FDBase//Calendar//EN"));
         assert!(ics.contains("DTSTART;VALUE=DATE:20260510"));
+        assert!(ics.contains("TRANSP:TRANSPARENT"));
+        assert!(ics.contains("EXDATE;VALUE=DATE:20260506"));
+        assert!(ics.contains("EXDATE:20260511T020000Z"));
+        assert!(ics.contains("X-FDBASE-LINKED-URI:fdb://kb/doc/architecture"));
+
+        // Verify RFC 5545 75-octet physical line limit on exported output.
+        for physical_line in ics.split("\r\n") {
+            assert!(
+                physical_line.len() <= 75,
+                "exported ICS line exceeded 75 octets ({} bytes): {physical_line:?}",
+                physical_line.len()
+            );
+        }
 
         let parsed = parse_ics_events(&ics)?;
         assert_eq!(parsed.len(), 2);
@@ -584,7 +729,13 @@ mod tests {
         assert!(!parsed[0].all_day);
         assert_eq!(parsed[0].rrule, timed_event.rrule);
         assert_eq!(parsed[0].status, CalendarEventStatus::Confirmed);
+        assert_eq!(
+            parsed[0].transparency,
+            CalendarEventTransparency::Transparent
+        );
+        assert_eq!(parsed[0].exdates, timed_event.exdates);
         assert_eq!(parsed[0].attendees, timed_event.attendees);
+        assert_eq!(parsed[0].linked_uris, timed_event.linked_uris);
 
         assert_eq!(parsed[1].external_uid, all_day_event.external_uid);
         assert_eq!(parsed[1].title, all_day_event.title);
@@ -592,7 +743,98 @@ mod tests {
         assert_eq!(parsed[1].starts_at, all_day_event.starts_at);
         assert_eq!(parsed[1].ends_at, all_day_event.ends_at);
         assert_eq!(parsed[1].status, CalendarEventStatus::Tentative);
+        assert_eq!(parsed[1].transparency, CalendarEventTransparency::Opaque);
         Ok(())
+    }
+
+    #[test]
+    fn parse_ics_isolates_nested_valarm_from_parent_vevent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let raw = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:valarm-isolation-1@example.com\r\n\
+SUMMARY:Executive Q2 Review\r\n\
+DESCRIPTION:Quarterly roadmap alignment\r\n\
+DTSTART:20260601T090000Z\r\n\
+DURATION:PT1H\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+TRIGGER:-PT15M\r\n\
+DURATION:PT15M\r\n\
+SUMMARY:ALARM REMINDER SHOULD NOT OVERWRITE\r\n\
+DESCRIPTION:ALARM DESC SHOULD NOT OVERWRITE\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+        let parsed = parse_ics_events(raw)?;
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].title, "Executive Q2 Review");
+        assert_eq!(parsed[0].description, "Quarterly roadmap alignment");
+        assert_eq!(parsed[0].starts_at, utc(2026, 6, 1, 9, 0)?);
+        assert_eq!(parsed[0].ends_at, utc(2026, 6, 1, 10, 0)?);
+        Ok(())
+    }
+
+    #[test]
+    fn export_all_day_event_converts_utc_to_event_timezone_date()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let now = utc(2026, 6, 1, 0, 0)?;
+        let cal = CalendarSummary {
+            id: CalendarId::new(),
+            org_id: OrgId::new(),
+            space_id: SpaceId::new(),
+            name: "APAC".to_string(),
+            description: String::new(),
+            color: "accent".to_string(),
+            timezone: "Asia/Shanghai".to_string(),
+            is_default: true,
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        };
+        // 2026-06-02 00:00 +08:00 == 2026-06-01T16:00:00Z
+        let ev = CalendarEventSummary {
+            id: CalendarEventId::new(),
+            calendar_id: cal.id,
+            org_id: cal.org_id,
+            space_id: cal.space_id,
+            title: "上海全天活动".to_string(),
+            description: String::new(),
+            location: String::new(),
+            starts_at: utc(2026, 6, 1, 16, 0)?,
+            ends_at: utc(2026, 6, 2, 16, 0)?,
+            all_day: true,
+            timezone: "Asia/Shanghai".to_string(),
+            rrule: None,
+            status: CalendarEventStatus::Confirmed,
+            transparency: CalendarEventTransparency::Opaque,
+            exdates: Vec::new(),
+            attendees: Vec::new(),
+            linked_uris: Vec::new(),
+            external_uid: None,
+            created_by: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let ics = export_calendar_ics(&cal, &[ev]);
+        assert!(ics.contains("DTSTART;VALUE=DATE:20260602\r\n"));
+        assert!(ics.contains("DTEND;VALUE=DATE:20260603\r\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn fold_ics_line_respects_75_octet_utf8_boundaries() {
+        let long_cjk = format!("DESCRIPTION:{}", "日历同步测试说明".repeat(12));
+        let folded = fold_ics_line(&long_cjk);
+        assert!(folded.contains("\r\n "));
+        for segment in folded.split("\r\n") {
+            assert!(segment.len() <= 75);
+        }
+        let unfolded = unfold_ics_lines(&folded);
+        assert_eq!(unfolded, vec![long_cjk]);
     }
 
     #[test]

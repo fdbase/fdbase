@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+chrono-tz.workspace = true
 fdbase-platform.workspace = true
 fdbase-proto.workspace = true
 serde.workspace = true

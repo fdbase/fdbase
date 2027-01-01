@@ -13,8 +13,9 @@ pub use dto::bots::{
     UpdateBotHarnessBindingRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
 pub use dto::calendar::{
-    CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarSummary,
-    CreateCalendarEventRequest, CreateCalendarRequest, FreeBusyResponse, ImportIcsRequest,
+    CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency,
+    CalendarFreeSlot, CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
+    EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 pub use dto::compat::{

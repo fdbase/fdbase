@@ -12,7 +12,7 @@ use fdbase_proto::dto::bots::{
 };
 use fdbase_proto::dto::gateway::{CreateProviderRequest, ProviderSummary};
 use fdbase_proto::dto::setup::{SetupInitRequest, SetupInitResponse, SetupStatusResponse};
-use fdbase_proto::{AppError, ErrorBody, Principal, ProviderKind, Role, SpaceId};
+use fdbase_proto::{AppError, ErrorBody, Principal, ProviderKind, Role, SessionId, SpaceId};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 use utoipa::ToSchema;
@@ -273,6 +273,25 @@ pub async fn setup_init(
         .setup
         .initialize(req, user_agent.as_deref(), ip_addr.as_deref())
         .await?;
+    let owner_principal = Principal {
+        user_id: resp.user.id,
+        org_id: resp.org.id,
+        role: resp.user.role,
+        email: resp.user.email.clone(),
+        display_name: resp.user.display_name.clone(),
+        session_id: SessionId::new(),
+    };
+    if let Err(err) = services
+        .calendar
+        .ensure_default_calendar(&owner_principal, resp.default_space.id)
+        .await
+    {
+        tracing::warn!(
+            space_id = %resp.default_space.id,
+            error = format!("{err:#}"),
+            "failed auto-seeding default calendar during setup"
+        );
+    }
     Ok((StatusCode::CREATED, Json(resp)))
 }
 

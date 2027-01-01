@@ -1080,6 +1080,8 @@ mod tests {
             timezone: "UTC".to_string(),
             rrule: Some("FREQ=WEEKLY;BYDAY=MO".to_string()),
             status: crate::CalendarEventStatus::Confirmed,
+            transparency: calendar::CalendarEventTransparency::Opaque,
+            exdates: vec!["2026-06-08".to_string()],
             attendees: vec!["alice@fdbase.local".to_string()],
             linked_uris: vec!["fdbase://meetings/1".to_string()],
             external_uid: Some("uid-1@fdbase.local".to_string()),
@@ -1106,6 +1108,7 @@ mod tests {
             ends_at: now,
             all_day: false,
             status: crate::CalendarEventStatus::Confirmed,
+            transparency: calendar::CalendarEventTransparency::Transparent,
             is_recurring: true,
             rrule: Some("FREQ=WEEKLY;BYDAY=MO".to_string()),
         };
@@ -1120,10 +1123,29 @@ mod tests {
                 overlap_start: now,
                 overlap_end: now,
             }],
+            truncated: false,
         };
         let decoded_fb: calendar::FreeBusyResponse =
             serde_json::from_str(&serde_json::to_string(&free_busy)?)?;
         assert_eq!(free_busy, decoded_fb);
+
+        let free_slots = calendar::FindFreeSlotsResponse {
+            space_id,
+            timezone: "Asia/Shanghai".to_string(),
+            duration_minutes: 30,
+            slots: vec![calendar::CalendarFreeSlot {
+                starts_at: now,
+                ends_at: now,
+            }],
+        };
+        let decoded_slots: calendar::FindFreeSlotsResponse =
+            serde_json::from_str(&serde_json::to_string(&free_slots)?)?;
+        assert_eq!(free_slots, decoded_slots);
+
+        let ensure_req = calendar::EnsureDefaultCalendarRequest { space_id };
+        let decoded_ensure: calendar::EnsureDefaultCalendarRequest =
+            serde_json::from_str(&serde_json::to_string(&ensure_req)?)?;
+        assert_eq!(ensure_req, decoded_ensure);
 
         // Verify double-option rrule semantics on UpdateCalendarEventRequest
         let omitted: calendar::UpdateCalendarEventRequest =

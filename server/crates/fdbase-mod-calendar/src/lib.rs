@@ -1,22 +1,28 @@
 //! L3 Calendar module (`fdbase-mod-calendar`): team calendars, recurring events,
-//! free/busy conflict detection, and RFC 5545 ICS import/export.
+//! free/busy conflict detection, working-hours free-slot finder, and RFC 5545 ICS import/export.
 //!
 //! `fdbase-mod-calendar` depends strictly on `fdbase-proto` and `fdbase-platform`.
 
 pub mod domain;
 pub mod ics;
 mod repo;
+mod repo_events;
 pub mod rrule;
+mod rrule_expand;
 pub mod service;
 
 pub use fdbase_proto::dto::calendar::{
-    CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarSummary,
-    CreateCalendarEventRequest, CreateCalendarRequest, FreeBusyResponse, ImportIcsRequest,
+    CalendarConflict, CalendarEventOccurrence, CalendarEventSummary, CalendarEventTransparency,
+    CalendarFreeSlot, CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
+    EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
-pub use ics::{ParsedIcsEvent, escape_ics_text, export_calendar_ics, parse_ics_events};
+pub use ics::{
+    ParsedIcsEvent, escape_ics_text, export_calendar_ics, fold_ics_line, parse_ics_events,
+};
 pub use rrule::{
-    ParsedRrule, RruleFreq, detect_conflicts, expand_event_occurrences, parse_rrule, validate_rrule,
+    ByDaySpec, ParsedRrule, RruleFreq, compute_free_slots, detect_conflicts,
+    expand_event_occurrences, expand_event_occurrences_bounded, parse_rrule, validate_rrule,
 };
 pub use service::CalendarService;
 
@@ -162,6 +168,20 @@ mod tests {
         let (principal_other_org, _other_space_a, _other_space_b) =
             seed_org_user_spaces(&db, &format!("b-{suffix}")).await?;
 
+        // 0. Race-safe ensure_default_calendar + default calendar delete protection
+        let default_a_1 = service
+            .ensure_default_calendar(&principal_a, space_a)
+            .await?;
+        let default_a_2 = service
+            .ensure_default_calendar(&principal_a, space_a)
+            .await?;
+        assert_eq!(default_a_1.id, default_a_2.id);
+        assert!(default_a_1.is_default);
+        assert!(matches!(
+            service.delete_calendar(&principal_a, default_a_1.id).await,
+            Err(AppError::BadRequest(_))
+        ));
+
         // 1. Calendar CRUD
         let cal_a = service
             .create_calendar(
@@ -194,13 +214,30 @@ mod tests {
         assert_eq!(updated_cal.timezone, "Asia/Shanghai");
 
         let cals_in_a = service.list_calendars(&principal_a, space_a).await?;
-        assert_eq!(cals_in_a.len(), 1);
+        assert_eq!(cals_in_a.len(), 2);
         let cals_in_b = service.list_calendars(&principal_a, space_b).await?;
         assert!(cals_in_b.is_empty());
 
         // Cross-org isolation on calendar read/update/delete
         assert!(matches!(
             service.get_calendar(&principal_other_org, cal_a.id).await,
+            Err(AppError::NotFound(_))
+        ));
+
+        // Defense-in-depth space RBAC: non-member in same org cannot read Space A calendar
+        let non_member_id = UserId::new();
+        sqlx::query(
+            "INSERT INTO users (id, org_id, email, display_name, password_hash, role)
+             VALUES ($1, $2, $3, 'Outsider', 'argon2-placeholder', 'member')",
+        )
+        .bind(non_member_id.as_uuid())
+        .bind(principal_a.org_id.as_uuid())
+        .bind(format!("outsider-{suffix}@fdbase.local"))
+        .execute(db.pool())
+        .await?;
+        let outsider = test_principal(principal_a.org_id, non_member_id, Role::Member);
+        assert!(matches!(
+            service.get_calendar(&outsider, cal_a.id).await,
             Err(AppError::NotFound(_))
         ));
 
@@ -219,6 +256,8 @@ mod tests {
                     timezone: None,
                     rrule: None,
                     status: None,
+                    transparency: None,
+                    exdates: None,
                     attendees: None,
                     linked_uris: Some(vec!["javascript:alert(1)".to_string()]),
                 },
@@ -241,6 +280,8 @@ mod tests {
                     timezone: Some("UTC".to_string()),
                     rrule: Some("FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=3".to_string()),
                     status: Some(CalendarEventStatus::Confirmed),
+                    transparency: Some(CalendarEventTransparency::Opaque),
+                    exdates: None,
                     attendees: Some(vec!["alice@fdbase.local".to_string()]),
                     linked_uris: Some(vec!["fdb://kb/doc/architecture".to_string()]),
                 },
@@ -250,6 +291,12 @@ mod tests {
             standup.rrule.as_deref(),
             Some("FREQ=WEEKLY;COUNT=3;BYDAY=MO,WE,FR")
         );
+
+        // Non-member cannot read event directly either
+        assert!(matches!(
+            service.get_event(&outsider, standup.id).await,
+            Err(AppError::NotFound(_))
+        ));
 
         // Overlapping single event on Wednesday 2026-06-03 09:15-10:00 UTC
         let overlap_event = service
@@ -266,6 +313,8 @@ mod tests {
                     timezone: Some("UTC".to_string()),
                     rrule: None,
                     status: Some(CalendarEventStatus::Confirmed),
+                    transparency: None,
+                    exdates: None,
                     attendees: None,
                     linked_uris: None,
                 },
@@ -282,18 +331,44 @@ mod tests {
                 utc(2026, 6, 8, 0, 0)?,
             )
             .await?;
-        // 3 recurring standup occurrences + 1 Customer Demo = 4 occurrences
         assert_eq!(fb.occurrences.len(), 4);
         assert_eq!(fb.conflicts.len(), 1);
+        assert!(!fb.truncated);
         assert_eq!(fb.conflicts[0].overlap_start, utc(2026, 6, 3, 9, 15)?);
         assert_eq!(fb.conflicts[0].overlap_end, utc(2026, 6, 3, 9, 30)?);
 
-        // 4. Full-text + CJK search & cross-space isolation
+        // 3b. Free-slot finder skips busy standup 09:00-09:30 on 2026-06-01
+        let free = service
+            .find_free_slots(
+                &principal_a,
+                space_a,
+                Some(cal_a.id),
+                utc(2026, 6, 1, 9, 0)?,
+                utc(2026, 6, 1, 11, 0)?,
+                30,
+                Some("UTC"),
+                9,
+                18,
+                10,
+            )
+            .await?;
+        assert_eq!(free.timezone, "UTC");
+        assert_eq!(free.slots.len(), 3);
+        assert_eq!(free.slots[0].starts_at, utc(2026, 6, 1, 9, 30)?);
+        assert_eq!(free.slots[0].ends_at, utc(2026, 6, 1, 10, 0)?);
+
+        // 4. Full-text + CJK search + ILIKE wildcard escaping & cross-space isolation
         let cjk_hits = service
             .search_events(&principal_a, Some(space_a), "每日站会", 10)
             .await?;
         assert_eq!(cjk_hits.len(), 1);
         assert_eq!(cjk_hits[0].id, standup.id);
+
+        // Wildcard '%' must be escaped and NOT match all events!
+        let wildcard_hits = service
+            .search_events(&principal_a, Some(space_a), "%", 10)
+            .await?;
+        assert!(wildcard_hits.is_empty());
 
         let space_b_hits = service
             .search_events(&principal_a, Some(space_b), "每日站会", 10)
@@ -305,10 +380,11 @@ mod tests {
             .await?;
         assert!(other_org_hits.is_empty());
 
-        // 5. Export ICS -> Import into a second calendar -> Idempotent re-import
+        // 5. Export ICS -> Import into a second calendar -> Idempotent re-import (preserving linked_uris)
         let (_cal_meta, exported_ics) = service.export_ics(&principal_a, cal_a.id).await?;
         assert!(exported_ics.contains("BEGIN:VCALENDAR"));
         assert!(exported_ics.contains("Customer Demo"));
+        assert!(exported_ics.contains("X-FDBASE-LINKED-URI:fdb://kb/doc/architecture"));
 
         let cal_b = service
             .create_calendar(
@@ -323,6 +399,43 @@ mod tests {
             )
             .await?;
 
+        // Transactional ICS import: if 2nd event has invalid linked URI, 0 events are inserted!
+        let bad_tx_ics = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:valid-tx-1@example.com\r\n\
+SUMMARY:Valid First Event\r\n\
+DTSTART:20260701T090000Z\r\n\
+DTEND:20260701T100000Z\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:invalid-tx-2@example.com\r\n\
+SUMMARY:Bad Second Event\r\n\
+DTSTART:20260702T090000Z\r\n\
+DTEND:20260702T100000Z\r\n\
+X-FDBASE-LINKED-URI:javascript:alert(1)\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+        assert!(matches!(
+            service
+                .import_ics(
+                    &principal_a,
+                    ImportIcsRequest {
+                        calendar_id: cal_b.id,
+                        ics_content: bad_tx_ics.to_string(),
+                    },
+                )
+                .await,
+            Err(AppError::BadRequest(_))
+        ));
+        let cal_b_after_bad = service
+            .list_events(&principal_a, space_b, Some(cal_b.id), None, None)
+            .await?;
+        assert!(
+            cal_b_after_bad.is_empty(),
+            "transactional ICS import must not write partial events on validation error"
+        );
+
         let first_import = service
             .import_ics(
                 &principal_a,
@@ -334,6 +447,12 @@ mod tests {
             .await?;
         assert_eq!(first_import.imported_count, 2);
         assert_eq!(first_import.updated_count, 0);
+        assert!(
+            first_import
+                .events
+                .iter()
+                .any(|e| e.linked_uris == vec!["fdb://kb/doc/architecture".to_string()])
+        );
 
         let second_import = service
             .import_ics(
@@ -347,12 +466,13 @@ mod tests {
         assert_eq!(second_import.imported_count, 0);
         assert_eq!(second_import.updated_count, 2);
 
-        // Update and delete event
-        let cancelled_demo = service
+        // Moving event calendar_id within same space succeeds; cross-space rejected
+        let moved = service
             .update_event(
                 &principal_a,
                 overlap_event.id,
                 UpdateCalendarEventRequest {
+                    calendar_id: Some(default_a_1.id),
                     title: None,
                     description: None,
                     location: None,
@@ -362,19 +482,49 @@ mod tests {
                     timezone: None,
                     rrule: None,
                     status: Some(CalendarEventStatus::Cancelled),
+                    transparency: Some(CalendarEventTransparency::Transparent),
+                    exdates: None,
                     attendees: None,
                     linked_uris: None,
                 },
             )
             .await?;
-        assert_eq!(cancelled_demo.status, CalendarEventStatus::Cancelled);
+        assert_eq!(moved.calendar_id, default_a_1.id);
+        assert_eq!(moved.status, CalendarEventStatus::Cancelled);
+        assert_eq!(moved.transparency, CalendarEventTransparency::Transparent);
+
+        assert!(matches!(
+            service
+                .update_event(
+                    &principal_a,
+                    overlap_event.id,
+                    UpdateCalendarEventRequest {
+                        calendar_id: Some(cal_b.id),
+                        title: None,
+                        description: None,
+                        location: None,
+                        starts_at: None,
+                        ends_at: None,
+                        all_day: None,
+                        timezone: None,
+                        rrule: None,
+                        status: None,
+                        transparency: None,
+                        exdates: None,
+                        attendees: None,
+                        linked_uris: None,
+                    },
+                )
+                .await,
+            Err(AppError::BadRequest(_))
+        ));
 
         // Cancelled event must no longer trigger a conflict
         let fb_after_cancel = service
             .freebusy_and_conflicts(
                 &principal_a,
                 space_a,
-                Some(cal_a.id),
+                None,
                 utc(2026, 6, 1, 0, 0)?,
                 utc(2026, 6, 8, 0, 0)?,
             )

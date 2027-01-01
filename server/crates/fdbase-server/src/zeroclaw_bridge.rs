@@ -1022,4 +1022,75 @@ mod tests {
         assert_eq!(bound[0].risk_level, ToolRiskLevel::WriteRequiresApproval);
         assert!(verify_server_tool_descriptors_safe(&bound).is_ok());
     }
+
+    #[test]
+    fn daily_briefing_bot_dotted_calendar_capability_receives_calendar_list_events()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use fdbase_ext::{BoxFuture, ToolHandler};
+        use fdbase_proto::{SpaceId, ToolExecutionOutput};
+
+        struct StubTool {
+            name: &'static str,
+            risk: ToolRiskLevel,
+        }
+
+        impl ToolHandler for StubTool {
+            fn descriptor(&self) -> ToolDescriptor {
+                ToolDescriptor {
+                    name: self.name.to_string(),
+                    module_id: "calendar".to_string(),
+                    description: "stub".to_string(),
+                    risk_level: self.risk,
+                    parameters_schema: json!({}),
+                }
+            }
+
+            fn execute<'a>(
+                &'a self,
+                _principal: &'a Principal,
+                _space_id: SpaceId,
+                _args: Value,
+            ) -> BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+                Box::pin(async {
+                    Ok(ToolExecutionOutput {
+                        tool_name: "stub".to_string(),
+                        ok: true,
+                        summary: String::new(),
+                        result_json: json!({}),
+                    })
+                })
+            }
+        }
+
+        let registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool {
+            name: "calendar_list_events",
+            risk: ToolRiskLevel::ReadOnly,
+        }))?;
+        registry.register(Arc::new(StubTool {
+            name: "calendar_create_event",
+            risk: ToolRiskLevel::WriteRequiresApproval,
+        }))?;
+
+        // Exact dotted bindings from routes/setup.rs "每日工作区简报 Bot"
+        let bindings = vec![
+            binding(CORE_PLUGIN_CALENDAR, &["calendar.events.list"], false, true),
+            binding(CORE_PLUGIN_TABLES, &["tables.records.list"], false, true),
+            binding(
+                CORE_PLUGIN_WORKSPACE,
+                &["kb.documents.list", "kb.documents.search"],
+                false,
+                true,
+            ),
+        ];
+
+        let assembled = assemble_bot_tool_descriptors(&bindings, Some(&registry));
+        let names: Vec<&str> = assembled.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"calendar_list_events"));
+        assert!(!names.contains(&"calendar_create_event"));
+        assert!(names.contains(&TOOL_KB_SEARCH_DOCUMENTS));
+        assert!(names.contains(&TOOL_TABLES_LIST));
+        assert!(!names.contains(&TOOL_TABLES_CREATE_ROW));
+        Ok(())
+    }
 }

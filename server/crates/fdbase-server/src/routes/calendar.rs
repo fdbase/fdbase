@@ -7,8 +7,8 @@ use axum::response::IntoResponse;
 use chrono::{DateTime, Utc};
 use fdbase_proto::dto::calendar::{
     CalendarEventSummary, CalendarSummary, CreateCalendarEventRequest, CreateCalendarRequest,
-    FreeBusyResponse, ImportIcsRequest, ImportIcsResponse, UpdateCalendarEventRequest,
-    UpdateCalendarRequest,
+    EnsureDefaultCalendarRequest, FindFreeSlotsResponse, FreeBusyResponse, ImportIcsRequest,
+    ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 use fdbase_proto::dto::plugins::CORE_PLUGIN_CALENDAR;
 use fdbase_proto::{CalendarEventId, CalendarId, ErrorBody, SpaceId, SpaceRole};
@@ -51,6 +51,29 @@ pub struct FreeBusyQuery {
     pub end: DateTime<Utc>,
     /// Optional calendar ID filter.
     pub calendar_id: Option<CalendarId>,
+}
+
+/// Query parameters for `GET /api/v1/calendar/free-slots`.
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct FindFreeSlotsQuery {
+    /// Target space ID.
+    pub space_id: SpaceId,
+    /// Range start timestamp (RFC 3339).
+    pub start: DateTime<Utc>,
+    /// Range end timestamp (RFC 3339).
+    pub end: DateTime<Utc>,
+    /// Desired slot duration in minutes (default 30).
+    pub duration_minutes: Option<u32>,
+    /// Optional calendar ID filter.
+    pub calendar_id: Option<CalendarId>,
+    /// Optional IANA timezone or UTC offset (defaults to target/default calendar timezone).
+    pub timezone: Option<String>,
+    /// Working day start hour in 0..24 (default 9).
+    pub work_start_hour: Option<u8>,
+    /// Working day end hour in 1..=24 (default 18).
+    pub work_end_hour: Option<u8>,
+    /// Maximum number of suggested slots to return (default 12).
+    pub max_results: Option<usize>,
 }
 
 /// Lists all calendars in a space.
@@ -143,6 +166,42 @@ pub async fn create_calendar(
     Ok((StatusCode::CREATED, Json(calendar)))
 }
 
+/// Race-safely ensures a space has a default calendar, creating `"Team Calendar"` if absent.
+#[utoipa::path(
+    post,
+    path = "/api/v1/calendar/calendars/ensure-default",
+    tag = "Calendar",
+    security(("bearer_auth" = [])),
+    request_body = EnsureDefaultCalendarRequest,
+    responses(
+        (status = 200, description = "Default calendar for space", body = CalendarSummary),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Space not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn ensure_default_calendar(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Json(req): Json<EnsureDefaultCalendarRequest>,
+) -> ApiResult<Json<CalendarSummary>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(req.space_id), CORE_PLUGIN_CALENDAR)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, req.space_id, SpaceRole::Editor)
+        .await?;
+    let calendar = services
+        .calendar
+        .ensure_default_calendar(&principal, req.space_id)
+        .await?;
+    Ok(Json(calendar))
+}
+
 /// Updates calendar metadata.
 #[utoipa::path(
     patch,
@@ -201,6 +260,7 @@ pub async fn update_calendar(
     params(("id" = CalendarId, Path, description = "Calendar ID")),
     responses(
         (status = 204, description = "Calendar deleted"),
+        (status = 400, description = "Default calendar cannot be deleted", body = ErrorBody),
         (status = 403, description = "Forbidden", body = ErrorBody),
         (status = 404, description = "Calendar not found or plugin disabled", body = ErrorBody)
     )
@@ -617,6 +677,54 @@ pub async fn freebusy(
             query.calendar_id,
             query.start,
             query.end,
+        )
+        .await?;
+    Ok(Json(report))
+}
+
+/// Finds available working-hour free slots within a space over a time window.
+#[utoipa::path(
+    get,
+    path = "/api/v1/calendar/free-slots",
+    tag = "Calendar",
+    security(("bearer_auth" = [])),
+    params(FindFreeSlotsQuery),
+    responses(
+        (status = 200, description = "Suggested free slots", body = FindFreeSlotsResponse),
+        (status = 400, description = "Invalid parameters", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn find_free_slots(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Query(query): Query<FindFreeSlotsQuery>,
+) -> ApiResult<Json<FindFreeSlotsResponse>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .plugins
+        .require_plugin_enabled(principal.org_id, Some(query.space_id), CORE_PLUGIN_CALENDAR)
+        .await?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, query.space_id, SpaceRole::Viewer)
+        .await?;
+    let report = services
+        .calendar
+        .find_free_slots(
+            &principal,
+            query.space_id,
+            query.calendar_id,
+            query.start,
+            query.end,
+            query.duration_minutes.unwrap_or(30),
+            query.timezone.as_deref(),
+            query.work_start_hour.unwrap_or(9),
+            query.work_end_hour.unwrap_or(18),
+            query.max_results.unwrap_or(12),
         )
         .await?;
     Ok(Json(report))

@@ -3,6 +3,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use fdbase_proto::dto::plugins::CORE_PLUGIN_CALENDAR;
 use fdbase_proto::dto::spaces::{
     CreateSpaceRequest, SpaceMemberSummary, SpaceSummary, UpdateSpaceRequest,
     UpsertSpaceMemberRequest,
@@ -53,6 +54,23 @@ pub async fn create_space(
 ) -> ApiResult<(StatusCode, Json<SpaceSummary>)> {
     let services = state.require_services()?;
     let space = services.core.spaces.create_space(&principal, req).await?;
+    if services
+        .core
+        .plugins
+        .is_plugin_enabled(principal.org_id, Some(space.id), CORE_PLUGIN_CALENDAR)
+        .await
+        .unwrap_or(false)
+        && let Err(err) = services
+            .calendar
+            .ensure_default_calendar(&principal, space.id)
+            .await
+    {
+        tracing::warn!(
+            space_id = %space.id,
+            error = format!("{err:#}"),
+            "failed auto-seeding default calendar for new space"
+        );
+    }
     Ok((StatusCode::CREATED, Json(space)))
 }
 

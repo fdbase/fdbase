@@ -1048,6 +1048,7 @@ name = "fdbase-mod-calendar"
 version = "1.0.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "fdbase-platform",
  "fdbase-proto",
  "serde",

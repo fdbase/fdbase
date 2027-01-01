@@ -6,6 +6,7 @@
 
 pub mod bots;
 pub mod bots_c12;
+mod calendar;
 mod calendar_meetings;
 mod canvas;
 mod meetings_extra;
@@ -34,10 +35,12 @@ use serde_json::{Value, json};
 use self::bots::{
     ChatRequestDecisionTool, TeamDelegateTaskTool, TeamListBotsTool, TeamListTasksTool,
 };
-use self::calendar_meetings::{
-    CalendarCreateEventTool, CalendarListEventsTool, MeetingsCreateActionItemTool,
-    MeetingsSearchTool,
+use self::calendar::{
+    CalendarCreateEventTool, CalendarDeleteEventTool, CalendarFindFreeSlotsTool,
+    CalendarListCalendarsTool, CalendarListEventsTool, CalendarSearchEventsTool,
+    CalendarUpdateEventTool,
 };
+use self::calendar_meetings::{MeetingsCreateActionItemTool, MeetingsSearchTool};
 use self::meetings_extra::{MeetingsCreateTool, MeetingsGenerateMinutesTool, MeetingsGetTool};
 use self::memory::{MemoryForgetTool, MemoryIngestTool, MemoryRecallTool};
 use self::workflows::WorkflowTriggerTool;
@@ -75,7 +78,22 @@ pub fn build_default_tool_registry(
         tables: Arc::clone(&tables),
     }))?;
     registry.register(Arc::new(CalendarListEventsTool::new(Arc::clone(&calendar))))?;
-    registry.register(Arc::new(CalendarCreateEventTool::new(calendar)))?;
+    registry.register(Arc::new(CalendarListCalendarsTool::new(Arc::clone(
+        &calendar,
+    ))))?;
+    registry.register(Arc::new(CalendarSearchEventsTool::new(Arc::clone(
+        &calendar,
+    ))))?;
+    registry.register(Arc::new(CalendarFindFreeSlotsTool::new(Arc::clone(
+        &calendar,
+    ))))?;
+    registry.register(Arc::new(CalendarCreateEventTool::new(Arc::clone(
+        &calendar,
+    ))))?;
+    registry.register(Arc::new(CalendarUpdateEventTool::new(Arc::clone(
+        &calendar,
+    ))))?;
+    registry.register(Arc::new(CalendarDeleteEventTool::new(calendar)))?;
     registry.register(Arc::new(MeetingsSearchTool::new(Arc::clone(&meetings))))?;
     registry.register(Arc::new(MeetingsGetTool::new(Arc::clone(&meetings))))?;
     registry.register(Arc::new(MeetingsCreateTool::new(Arc::clone(&meetings))))?;

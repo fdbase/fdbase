@@ -1,9 +1,14 @@
-//! Pure domain validation, normalization, and timezone offset helpers for `fdbase-mod-calendar`.
+//! Pure domain validation, normalization, and timezone helpers for `fdbase-mod-calendar`.
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{
+    DateTime, Duration, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset,
+    SecondsFormat, TimeZone, Utc,
+};
+use chrono_tz::Tz;
 use fdbase_proto::AppError;
+use fdbase_proto::dto::calendar::CalendarEventTransparency;
 
 pub const DEFAULT_CALENDAR_COLOR: &str = "accent";
 pub const DEFAULT_TIMEZONE: &str = "UTC";
@@ -19,13 +24,128 @@ pub const MAX_ATTENDEES: usize = 200;
 pub const MAX_ATTENDEE_LEN: usize = 256;
 pub const MAX_LINKED_URIS: usize = 50;
 pub const MAX_URI_LEN: usize = 1_024;
+pub const MAX_EXDATES: usize = 500;
 pub const MAX_ICS_BYTES: usize = 2 * 1024 * 1024;
 
 pub const DEFAULT_LIST_LIMIT: i64 = 500;
+pub const MAX_EXPANSION_CANDIDATES: i64 = 2_000;
+pub const MAX_EXPORT_LIMIT: i64 = 5_000;
 pub const MAX_SEARCH_LIMIT: i64 = 100;
 pub const DEFAULT_SEARCH_LIMIT: i64 = 20;
 pub const MAX_OCCURRENCES_PER_EVENT: usize = 500;
 pub const MAX_TOTAL_OCCURRENCES: usize = 2_000;
+
+/// Resolved calendar timezone supporting both full IANA DST rules (`chrono_tz::Tz`)
+/// and explicit fixed UTC offsets (`+08:00`, `UTC-5`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarTimezone {
+    Iana(Tz),
+    Fixed(FixedOffset),
+}
+
+impl CalendarTimezone {
+    /// Returns the UTC timezone.
+    #[must_use]
+    pub const fn utc() -> Self {
+        Self::Iana(chrono_tz::UTC)
+    }
+
+    /// Converts a UTC instant to its local wall-clock [`NaiveDateTime`] in this timezone.
+    #[must_use]
+    pub fn local_datetime(self, dt: DateTime<Utc>) -> NaiveDateTime {
+        match self {
+            Self::Iana(tz) => dt.with_timezone(&tz).naive_local(),
+            Self::Fixed(offset) => dt.with_timezone(&offset).naive_local(),
+        }
+    }
+
+    /// Converts a UTC instant to its local [`NaiveDate`] in this timezone.
+    #[must_use]
+    pub fn local_date(self, dt: DateTime<Utc>) -> NaiveDate {
+        self.local_datetime(dt).date()
+    }
+
+    /// Converts a UTC instant to its local [`NaiveTime`] in this timezone.
+    #[must_use]
+    pub fn local_time(self, dt: DateTime<Utc>) -> NaiveTime {
+        self.local_datetime(dt).time()
+    }
+
+    /// Returns the effective [`FixedOffset`] of this timezone at a given UTC instant.
+    #[must_use]
+    pub fn offset_at(self, dt: DateTime<Utc>) -> FixedOffset {
+        match self {
+            Self::Iana(tz) => dt.with_timezone(&tz).offset().fix(),
+            Self::Fixed(offset) => offset,
+        }
+    }
+
+    /// Converts a local wall-clock [`NaiveDateTime`] into UTC with RFC 5545 §3.3.5 DST semantics:
+    /// - Unique local times map directly.
+    /// - Ambiguous fall-back times pick the earliest occurrence.
+    /// - Non-existent spring-forward gap times shift forward by the pre-transition offset delta.
+    #[must_use]
+    pub fn local_to_utc(self, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Fixed(offset) => offset
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|dt| dt.with_timezone(&Utc)),
+            Self::Iana(tz) => match tz.from_local_datetime(&naive) {
+                LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
+                LocalResult::Ambiguous(early, _) => Some(early.with_timezone(&Utc)),
+                LocalResult::None => {
+                    let before = naive - Duration::hours(2);
+                    let pre_offset = tz
+                        .from_local_datetime(&before)
+                        .earliest()
+                        .map(|dt| dt.offset().fix())?;
+                    pre_offset
+                        .from_local_datetime(&naive)
+                        .single()
+                        .map(|dt| dt.with_timezone(&Utc))
+                }
+            },
+        }
+    }
+}
+
+/// Parses a timezone string into a [`CalendarTimezone`], accepting `UTC`/`GMT`/`Z`,
+/// fixed UTC offsets (`+08:00`, `-05:00`, `UTC-5`, `GMT+0530`), and any valid IANA zone.
+pub fn parse_timezone(raw: &str) -> Result<CalendarTimezone, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("UTC")
+        || trimmed.eq_ignore_ascii_case("GMT")
+        || trimmed.eq_ignore_ascii_case("Z")
+    {
+        return Ok(CalendarTimezone::utc());
+    }
+
+    if let Some(parsed) = parse_fixed_offset(trimmed) {
+        return Ok(CalendarTimezone::Fixed(parsed));
+    }
+
+    if let Ok(tz) = trimmed.parse::<Tz>() {
+        return Ok(CalendarTimezone::Iana(tz));
+    }
+
+    Err(AppError::BadRequest(format!(
+        "unknown or invalid timezone '{trimmed}'"
+    )))
+}
+
+/// Resolves a timezone string into a [`CalendarTimezone`], falling back to UTC if unrecognized.
+#[must_use]
+pub fn resolve_timezone(tz: &str) -> CalendarTimezone {
+    parse_timezone(tz).unwrap_or_else(|_| CalendarTimezone::utc())
+}
+
+/// Resolves a timezone string into its current [`FixedOffset`], falling back to UTC (`+00:00`).
+#[must_use]
+pub fn resolve_timezone_offset(tz: &str) -> FixedOffset {
+    resolve_timezone(tz).offset_at(Utc::now())
+}
 
 /// Validates and trims a calendar name.
 pub fn validate_calendar_name(raw: &str) -> Result<String, AppError> {
@@ -74,7 +194,8 @@ pub fn validate_color(raw: Option<&str>) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
-/// Validates a timezone identifier (IANA or UTC offset), defaulting to `UTC` when blank.
+/// Validates a timezone identifier (valid IANA zone, `UTC`/`GMT`/`Z`, or fixed UTC offset),
+/// defaulting to `UTC` when blank. Rejects unrecognized timezone strings.
 pub fn validate_timezone(raw: Option<&str>) -> Result<String, AppError> {
     let Some(raw) = raw else {
         return Ok(DEFAULT_TIMEZONE.to_string());
@@ -96,7 +217,49 @@ pub fn validate_timezone(raw: Option<&str>) -> Result<String, AppError> {
             "invalid timezone identifier '{trimmed}'"
         )));
     }
+    let _ = parse_timezone(trimmed)?;
     Ok(trimmed.to_string())
+}
+
+/// Validates a raw transparency value string into [`CalendarEventTransparency`].
+pub fn validate_transparency(raw: &str) -> Result<CalendarEventTransparency, AppError> {
+    raw.parse::<CalendarEventTransparency>()
+}
+
+/// Validates, canonicalizes, and deduplicates excluded recurrence dates/timestamps (`exdates`).
+/// Accepts ISO calendar dates (`YYYY-MM-DD`) and RFC 3339 timestamps (normalized to UTC `...Z`).
+pub fn validate_exdates(raw: Vec<String>) -> Result<Vec<String>, AppError> {
+    if raw.len() > MAX_EXDATES {
+        return Err(AppError::BadRequest(format!(
+            "exdates count exceeds maximum of {MAX_EXDATES}"
+        )));
+    }
+    let mut seen = HashSet::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canonical = if trimmed.len() == 10
+            && let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        {
+            date.format("%Y-%m-%d").to_string()
+        } else if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+            dt.with_timezone(&Utc)
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
+        } else {
+            return Err(AppError::BadRequest(format!(
+                "invalid exdate '{trimmed}' (expected YYYY-MM-DD or RFC 3339 timestamp)"
+            )));
+        };
+
+        if seen.insert(canonical.clone()) {
+            out.push(canonical);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// Validates and trims an event title.
@@ -220,6 +383,22 @@ pub fn normalize_search_query(raw: &str) -> Option<&str> {
     }
 }
 
+/// Escapes SQL `ILIKE` special wildcard characters (`\`, `%`, `_`) using `\` as the escape char.
+#[must_use]
+pub fn escape_ilike_pattern(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
 /// Clamps search limits to `[1, MAX_SEARCH_LIMIT]`.
 #[must_use]
 pub fn normalize_search_limit(limit: i64) -> i64 {
@@ -228,48 +407,6 @@ pub fn normalize_search_limit(limit: i64) -> i64 {
     } else {
         limit.min(MAX_SEARCH_LIMIT)
     }
-}
-
-/// Resolves a timezone string (UTC, fixed offset like `+08:00`/`UTC-5`, or common IANA names)
-/// into a `FixedOffset`, falling back to UTC (`+00:00`) for unrecognized names.
-#[must_use]
-pub fn resolve_timezone_offset(tz: &str) -> FixedOffset {
-    let utc = FixedOffset::east_opt(0).unwrap_or_else(|| unreachable!());
-    let trimmed = tz.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("UTC")
-        || trimmed.eq_ignore_ascii_case("GMT")
-        || trimmed.eq_ignore_ascii_case("Z")
-    {
-        return utc;
-    }
-
-    if let Some(parsed) = parse_fixed_offset(trimmed) {
-        return parsed;
-    }
-
-    let offset_seconds = match trimmed {
-        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Hong_Kong" | "Asia/Taipei"
-        | "Asia/Singapore" | "Australia/Perth" => 8 * 3600,
-        "Asia/Tokyo" | "Asia/Seoul" => 9 * 3600,
-        "Asia/Bangkok" | "Asia/Jakarta" | "Asia/Ho_Chi_Minh" => 7 * 3600,
-        "Asia/Kolkata" | "Asia/Calcutta" => 5 * 3600 + 1800,
-        "Asia/Dubai" => 4 * 3600,
-        "Europe/London" => 0,
-        "Europe/Paris" | "Europe/Berlin" | "Europe/Amsterdam" | "Europe/Zurich"
-        | "Europe/Madrid" | "Europe/Rome" => 3600,
-        "Europe/Athens" | "Europe/Helsinki" => 2 * 3600,
-        "America/New_York" | "America/Toronto" => -5 * 3600,
-        "America/Chicago" => -6 * 3600,
-        "America/Denver" => -7 * 3600,
-        "America/Los_Angeles" | "America/Vancouver" => -8 * 3600,
-        "America/Sao_Paulo" => -3 * 3600,
-        "Australia/Sydney" | "Australia/Melbourne" => 10 * 3600,
-        "Pacific/Auckland" => 12 * 3600,
-        _ => 0,
-    };
-
-    FixedOffset::east_opt(offset_seconds).unwrap_or(utc)
 }
 
 fn parse_fixed_offset(raw: &str) -> Option<FixedOffset> {
@@ -306,4 +443,89 @@ fn parse_fixed_offset(raw: &str) -> Option<FixedOffset> {
     }
     let total_secs = sign * (hours * 3600 + mins * 60);
     FixedOffset::east_opt(total_secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_timezone_accepts_iana_and_fixed_offsets_and_rejects_garbage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(validate_timezone(None)?, "UTC");
+        assert_eq!(validate_timezone(Some("UTC"))?, "UTC");
+        assert_eq!(validate_timezone(Some("GMT"))?, "GMT");
+        assert_eq!(validate_timezone(Some("Z"))?, "Z");
+        assert_eq!(
+            validate_timezone(Some("America/New_York"))?,
+            "America/New_York"
+        );
+        assert_eq!(validate_timezone(Some("Asia/Kolkata"))?, "Asia/Kolkata");
+        assert_eq!(
+            validate_timezone(Some("Pacific/Chatham"))?,
+            "Pacific/Chatham"
+        );
+        assert_eq!(validate_timezone(Some("+08:00"))?, "+08:00");
+        assert_eq!(validate_timezone(Some("UTC-5"))?, "UTC-5");
+        assert_eq!(validate_timezone(Some("-05:30"))?, "-05:30");
+
+        assert!(matches!(
+            validate_timezone(Some("Mars/Olympus_Mons")),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_timezone(Some("Not_A_Real_Zone")),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            validate_timezone(Some("+25:00")),
+            Err(AppError::BadRequest(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn validate_exdates_normalizes_dates_and_timestamps_and_rejects_invalid()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let normalized = validate_exdates(vec![
+            "2026-06-03".to_string(),
+            "2026-06-01T17:00:00+08:00".to_string(),
+            "2026-06-03".to_string(),
+            "   ".to_string(),
+        ])?;
+        assert_eq!(
+            normalized,
+            vec!["2026-06-01T09:00:00Z".to_string(), "2026-06-03".to_string()]
+        );
+
+        assert!(matches!(
+            validate_exdates(vec!["not-a-date".to_string()]),
+            Err(AppError::BadRequest(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn escape_ilike_pattern_escapes_wildcards_and_backslash() {
+        assert_eq!(escape_ilike_pattern("100%_done\\ok"), r"100\%\_done\\ok");
+        assert_eq!(escape_ilike_pattern("每日站会"), "每日站会");
+    }
+
+    #[test]
+    fn validate_transparency_accepts_opaque_and_transparent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            validate_transparency("opaque")?,
+            CalendarEventTransparency::Opaque
+        );
+        assert_eq!(
+            validate_transparency("TRANSPARENT")?,
+            CalendarEventTransparency::Transparent
+        );
+        assert!(matches!(
+            validate_transparency("busy"),
+            Err(AppError::BadRequest(_))
+        ));
+        Ok(())
+    }
 }

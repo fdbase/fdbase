@@ -12,7 +12,8 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike, NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
+use fdbase_mod_calendar::domain::{DEFAULT_TIMEZONE, resolve_timezone};
 use fdbase_proto::dto::canvases::{CanvasWidget, ResolvedWidget, ResolvedWidgetStatus, WidgetSize};
 use fdbase_proto::dto::gateway::UsageSummary;
 use fdbase_proto::dto::plugins::{
@@ -23,8 +24,8 @@ use serde_json::{Value, json};
 
 use super::CanvasService;
 use super::plugin_formatters::{
-    MAX_CALENDAR_SCHEDULE_ITEMS, build_calendar_markers, build_calendar_schedule_items,
-    truncate_chars,
+    MAX_CALENDAR_SCHEDULE_ITEMS, build_calendar_occurrence_markers,
+    build_calendar_occurrence_schedule_items, truncate_chars,
 };
 use super::validation::{CORE_PLUGIN_MEMORY, CORE_PLUGIN_USAGE};
 
@@ -122,39 +123,46 @@ impl CanvasService {
         }
 
         let now = Utc::now();
+        let calendars = self.calendar.list_calendars(principal, space_id).await?;
+        let tz_name = calendars
+            .first()
+            .map(|c| c.timezone.as_str())
+            .unwrap_or(DEFAULT_TIMEZONE);
+        let tz = resolve_timezone(tz_name);
+        let today = tz.local_date(now);
+
         let (year, month_num) =
-            parse_month_override(&widget.config).unwrap_or_else(|| (now.year(), now.month()));
+            parse_month_override(&widget.config).unwrap_or_else(|| (today.year(), today.month()));
         let month_label = format!("{year:04}-{month_num:02}");
-        let month_start = Utc
-            .with_ymd_and_hms(year, month_num, 1, 0, 0, 0)
-            .single()
+        let month_start_naive = NaiveDate::from_ymd_opt(year, month_num, 1)
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .ok_or_else(|| AppError::BadRequest(format!("invalid month '{month_label}'")))?;
+        let month_start = tz
+            .local_to_utc(month_start_naive)
             .ok_or_else(|| AppError::BadRequest(format!("invalid month '{month_label}'")))?;
         let (next_year, next_month) = if month_num == 12 {
             (year + 1, 1)
         } else {
             (year, month_num + 1)
         };
-        let month_end = Utc
-            .with_ymd_and_hms(next_year, next_month, 1, 0, 0, 0)
-            .single()
+        let month_end_naive = NaiveDate::from_ymd_opt(next_year, next_month, 1)
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .ok_or_else(|| AppError::Internal("failed computing next month boundary".into()))?;
+        let month_end = tz
+            .local_to_utc(month_end_naive)
             .ok_or_else(|| AppError::Internal("failed computing next month boundary".into()))?;
 
-        let events = self
+        let report = self
             .calendar
-            .list_events(
-                principal,
-                space_id,
-                None,
-                Some(month_start),
-                Some(month_end),
-            )
+            .freebusy_and_conflicts(principal, space_id, None, month_start, month_end)
             .await?;
 
         let href = format!("/spaces/{space_id}/calendar");
-        let markers = build_calendar_markers(&events, &href);
+        let markers = build_calendar_occurrence_markers(&report.occurrences, tz, &href);
         let limit = widget_limit(&widget.config, MAX_CALENDAR_SCHEDULE_ITEMS)
             .min(MAX_CALENDAR_SCHEDULE_ITEMS);
-        let upcoming = build_calendar_schedule_items(&events, now.date_naive(), limit, &href);
+        let upcoming =
+            build_calendar_occurrence_schedule_items(&report.occurrences, tz, today, limit, &href);
 
         Ok(ok_widget(
             widget,

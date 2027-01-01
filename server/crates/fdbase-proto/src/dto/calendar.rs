@@ -1,10 +1,55 @@
 //! Calendar, event, recurrence, free/busy conflict, and ICS import DTOs.
 
+use std::fmt;
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
-use crate::{CalendarEventId, CalendarEventStatus, CalendarId, OrgId, SpaceId, UserId};
+use crate::{AppError, CalendarEventId, CalendarEventStatus, CalendarId, OrgId, SpaceId, UserId};
+
+/// RFC 5545 time transparency controlling whether an event blocks free/busy time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarEventTransparency {
+    /// Event consumes busy time and participates in conflict detection (RFC 5545 `OPAQUE`).
+    #[default]
+    Opaque,
+    /// Event does not block free/busy time and is skipped by conflict detection (RFC 5545 `TRANSPARENT`).
+    Transparent,
+}
+
+impl CalendarEventTransparency {
+    /// Returns the canonical snake_case string representation.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Transparent => "transparent",
+        }
+    }
+}
+
+impl fmt::Display for CalendarEventTransparency {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CalendarEventTransparency {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "opaque" => Ok(Self::Opaque),
+            "transparent" => Ok(Self::Transparent),
+            other => Err(AppError::BadRequest(format!(
+                "invalid CalendarEventTransparency value '{other}'"
+            ))),
+        }
+    }
+}
 
 /// Distinguishes between an omitted JSON field (`None`), an explicit `null` (`Some(None)`),
 /// and a concrete value (`Some(Some(v))`) for nullable PATCH fields.
@@ -67,6 +112,10 @@ pub struct CalendarEventSummary {
     pub timezone: String,
     pub rrule: Option<String>,
     pub status: CalendarEventStatus,
+    #[serde(default)]
+    pub transparency: CalendarEventTransparency,
+    #[serde(default)]
+    pub exdates: Vec<String>,
     pub attendees: Vec<String>,
     pub linked_uris: Vec<String>,
     pub external_uid: Option<String>,
@@ -87,6 +136,8 @@ pub struct CalendarEventOccurrence {
     pub ends_at: DateTime<Utc>,
     pub all_day: bool,
     pub status: CalendarEventStatus,
+    #[serde(default)]
+    pub transparency: CalendarEventTransparency,
     pub is_recurring: bool,
     pub rrule: Option<String>,
 }
@@ -104,6 +155,10 @@ pub struct CreateCalendarEventRequest {
     pub timezone: Option<String>,
     pub rrule: Option<String>,
     pub status: Option<CalendarEventStatus>,
+    #[serde(default)]
+    pub transparency: Option<CalendarEventTransparency>,
+    #[serde(default)]
+    pub exdates: Option<Vec<String>>,
     pub attendees: Option<Vec<String>>,
     pub linked_uris: Option<Vec<String>>,
 }
@@ -111,6 +166,8 @@ pub struct CreateCalendarEventRequest {
 /// Request payload to partially update a calendar event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateCalendarEventRequest {
+    #[serde(default)]
+    pub calendar_id: Option<CalendarId>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub location: Option<String>,
@@ -122,6 +179,10 @@ pub struct UpdateCalendarEventRequest {
     #[schema(value_type = Option<String>, nullable = true)]
     pub rrule: Option<Option<String>>,
     pub status: Option<CalendarEventStatus>,
+    #[serde(default)]
+    pub transparency: Option<CalendarEventTransparency>,
+    #[serde(default)]
+    pub exdates: Option<Vec<String>>,
     pub attendees: Option<Vec<String>>,
     pub linked_uris: Option<Vec<String>>,
 }
@@ -143,6 +204,30 @@ pub struct FreeBusyResponse {
     pub range_end: DateTime<Utc>,
     pub occurrences: Vec<CalendarEventOccurrence>,
     pub conflicts: Vec<CalendarConflict>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Request payload to ensure a space has a default calendar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EnsureDefaultCalendarRequest {
+    pub space_id: SpaceId,
+}
+
+/// Single available free-time slot within a space's working hours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarFreeSlot {
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+}
+
+/// Suggested free-time slots within a space over a requested time window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct FindFreeSlotsResponse {
+    pub space_id: SpaceId,
+    pub timezone: String,
+    pub duration_minutes: u32,
+    pub slots: Vec<CalendarFreeSlot>,
 }
 
 /// Request payload to import RFC 5545 ICS content into a calendar.

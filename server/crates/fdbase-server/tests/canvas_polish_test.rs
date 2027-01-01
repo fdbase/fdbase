@@ -4,7 +4,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use chrono::{NaiveDate, TimeZone, Utc};
-use fdbase_proto::dto::calendar::CalendarEventSummary;
+use fdbase_proto::dto::calendar::{CalendarEventSummary, CalendarEventTransparency};
 use fdbase_proto::dto::canvases::{
     CanvasScopeType, CanvasSummary, CanvasWidget, ListCanvasesResponse, ResolveCanvasRequest,
     ResolveCanvasResponse, ResolvedWidgetStatus, UpdateCanvasRequest, WidgetAppearance,
@@ -51,6 +51,8 @@ fn make_calendar_event(
         timezone: "UTC".to_string(),
         rrule: None,
         status: CalendarEventStatus::Confirmed,
+        transparency: CalendarEventTransparency::Opaque,
+        exdates: Vec::new(),
         attendees: Vec::new(),
         linked_uris: Vec::new(),
         external_uid: None,

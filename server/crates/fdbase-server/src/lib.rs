@@ -432,6 +432,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::calendar::list_calendars).post(routes::calendar::create_calendar),
         )
         .route(
+            "/api/v1/calendar/calendars/ensure-default",
+            post(routes::calendar::ensure_default_calendar),
+        )
+        .route(
             "/api/v1/calendar/calendars/{id}",
             patch(routes::calendar::update_calendar).delete(routes::calendar::delete_calendar),
         )
@@ -450,6 +454,10 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(routes::calendar::delete_event),
         )
         .route("/api/v1/calendar/freebusy", get(routes::calendar::freebusy))
+        .route(
+            "/api/v1/calendar/free-slots",
+            get(routes::calendar::find_free_slots),
+        )
         .route(
             "/api/v1/calendar/import.ics",
             post(routes::calendar::import_ics),

@@ -84,32 +84,54 @@ pub enum WritePolicyDecision {
     DirectWrite,
 }
 
-/// Returns whether a plugin binding grants read-level access (`enabled` + read/write/wildcard cap).
-#[must_use]
-pub fn binding_allows_read(binding: &BotPluginBindingDto) -> bool {
-    if !binding.enabled {
+fn capability_matches(cap: &str, allowed: &[&str]) -> bool {
+    let normalized = cap.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
         return false;
     }
-    binding.allowed_capabilities.iter().any(|cap| {
-        matches!(
-            cap.trim().to_ascii_lowercase().as_str(),
-            "*" | "read" | "search" | "list" | "query" | "get" | "write" | "create"
-        )
-    })
+    if allowed.contains(&normalized.as_str()) {
+        return true;
+    }
+    if let Some((_, suffix)) = normalized.rsplit_once('.') {
+        return allowed.contains(&suffix);
+    }
+    false
 }
 
-/// Returns whether a plugin binding grants write-level access (`enabled` + write/create/wildcard cap).
+/// Returns whether a plugin binding grants read-level access (`enabled` + read/write/wildcard cap),
+/// supporting both plain tokens (`"read"`, `"list"`) and dotted capability names
+/// (`"calendar.events.list"`, `"tables.records.list"`, `"kb.documents.search"`).
 #[must_use]
-pub fn binding_allows_write(binding: &BotPluginBindingDto) -> bool {
+pub fn binding_allows_read(binding: &BotPluginBindingDto) -> bool {
+    const READ_TOKENS: &[&str] = &[
+        "*", "read", "search", "list", "query", "get", "write", "create", "update", "edit",
+        "insert", "append", "mutate", "delete",
+    ];
     if !binding.enabled {
         return false;
     }
-    binding.allowed_capabilities.iter().any(|cap| {
-        matches!(
-            cap.trim().to_ascii_lowercase().as_str(),
-            "*" | "write" | "create" | "insert" | "append" | "edit" | "mutate"
-        )
-    })
+    binding
+        .allowed_capabilities
+        .iter()
+        .any(|cap| capability_matches(cap, READ_TOKENS))
+}
+
+/// Returns whether a plugin binding grants write-level access (`enabled` + write/create/update/wildcard cap),
+/// supporting both plain tokens (`"write"`, `"create"`) and dotted capability names
+/// (`"tables.records.update"`, `"calendar.events.create"`).
+#[must_use]
+pub fn binding_allows_write(binding: &BotPluginBindingDto) -> bool {
+    const WRITE_TOKENS: &[&str] = &[
+        "*", "write", "create", "insert", "append", "edit", "mutate", "update", "delete", "patch",
+        "remove",
+    ];
+    if !binding.enabled {
+        return false;
+    }
+    binding
+        .allowed_capabilities
+        .iter()
+        .any(|cap| capability_matches(cap, WRITE_TOKENS))
 }
 
 /// Resolves the write policy for `plugin_id` from a bot's allowed plugin bindings.
@@ -989,5 +1011,50 @@ mod tests {
         );
         let rejected_plain = format_bot_approval_rejection_notice("新增记录", None);
         assert_eq!(rejected_plain, "❌ 审批已拒绝：新增记录");
+    }
+
+    #[test]
+    fn dotted_capabilities_match_read_and_write_and_grant_calendar_tools_to_briefing_bot() {
+        use fdbase_proto::dto::plugins::CORE_PLUGIN_CALENDAR;
+
+        let cal_list = binding(CORE_PLUGIN_CALENDAR, &["calendar.events.list"], false, true);
+        assert!(binding_allows_read(&cal_list));
+        assert!(!binding_allows_write(&cal_list));
+
+        let tables_list = binding(CORE_PLUGIN_TABLES, &["tables.records.list"], false, true);
+        assert!(binding_allows_read(&tables_list));
+        assert!(!binding_allows_write(&tables_list));
+
+        let kb_search = binding(
+            CORE_PLUGIN_WORKSPACE,
+            &["kb.documents.list", "kb.documents.search"],
+            false,
+            true,
+        );
+        assert!(binding_allows_read(&kb_search));
+        assert!(!binding_allows_write(&kb_search));
+
+        let tables_update = binding(
+            CORE_PLUGIN_TABLES,
+            &["tables.records.list", "tables.records.update"],
+            true,
+            true,
+        );
+        assert!(binding_allows_read(&tables_update));
+        assert!(binding_allows_write(&tables_update));
+        assert_eq!(
+            evaluate_write_policy(&[tables_update], CORE_PLUGIN_TABLES),
+            WritePolicyDecision::RequireHitl
+        );
+
+        // Built-in "每日工作区简报 Bot" bindings must expose KB + Tables read tools
+        let briefing_bindings = vec![cal_list, tables_list, kb_search];
+        let tool_names: Vec<String> = build_bot_tool_descriptors(&briefing_bindings)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(tool_names.contains(&TOOL_KB_SEARCH_DOCUMENTS.to_string()));
+        assert!(tool_names.contains(&TOOL_TABLES_LIST.to_string()));
+        assert!(!tool_names.contains(&TOOL_TABLES_CREATE_ROW.to_string()));
     }
 }

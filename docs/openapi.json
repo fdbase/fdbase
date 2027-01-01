@@ -1283,6 +1283,62 @@
         ]
       }
     },
+    "/api/v1/calendar/calendars/ensure-default": {
+      "post": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Race-safely ensures a space has a default calendar, creating `\"Team Calendar\"` if absent.",
+        "operationId": "ensure_default_calendar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnsureDefaultCalendarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Default calendar for space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/calendar/calendars/{id}": {
       "delete": {
         "tags": [
@@ -1304,6 +1360,16 @@
         "responses": {
           "204": {
             "description": "Calendar deleted"
+          },
+          "400": {
+            "description": "Default calendar cannot be deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           },
           "403": {
             "description": "Forbidden",
@@ -1801,6 +1867,176 @@
           },
           "404": {
             "description": "Event not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/calendar/free-slots": {
+      "get": {
+        "tags": [
+          "Calendar"
+        ],
+        "summary": "Finds available working-hour free slots within a space over a time window.",
+        "operationId": "find_free_slots",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "description": "Target space ID.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "Range start timestamp (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "description": "Range end timestamp (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "duration_minutes",
+            "in": "query",
+            "description": "Desired slot duration in minutes (default 30).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "calendar_id",
+            "in": "query",
+            "description": "Optional calendar ID filter.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/CalendarId"
+                }
+              ]
+            }
+          },
+          {
+            "name": "timezone",
+            "in": "query",
+            "description": "Optional IANA timezone or UTC offset (defaults to target/default calendar timezone).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "work_start_hour",
+            "in": "query",
+            "description": "Working day start hour in 0..24 (default 9).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "work_end_hour",
+            "in": "query",
+            "description": "Working day end hour in 1..=24 (default 18).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "max_results",
+            "in": "query",
+            "description": "Maximum number of suggested slots to return (default 12).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suggested free slots",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindFreeSlotsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Plugin disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -18196,6 +18432,9 @@
           },
           "title": {
             "type": "string"
+          },
+          "transparency": {
+            "$ref": "#/components/schemas/CalendarEventTransparency"
           }
         }
       },
@@ -18263,6 +18502,12 @@
             "type": "string",
             "format": "date-time"
           },
+          "exdates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "external_uid": {
             "type": [
               "string",
@@ -18306,7 +18551,36 @@
           "title": {
             "type": "string"
           },
+          "transparency": {
+            "$ref": "#/components/schemas/CalendarEventTransparency"
+          },
           "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CalendarEventTransparency": {
+        "type": "string",
+        "description": "RFC 5545 time transparency controlling whether an event blocks free/busy time.",
+        "enum": [
+          "opaque",
+          "transparent"
+        ]
+      },
+      "CalendarFreeSlot": {
+        "type": "object",
+        "description": "Single available free-time slot within a space's working hours.",
+        "required": [
+          "starts_at",
+          "ends_at"
+        ],
+        "properties": {
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "starts_at": {
             "type": "string",
             "format": "date-time"
           }
@@ -19456,6 +19730,15 @@
             "type": "string",
             "format": "date-time"
           },
+          "exdates": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "linked_uris": {
             "type": [
               "array",
@@ -19499,6 +19782,16 @@
           },
           "title": {
             "type": "string"
+          },
+          "transparency": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarEventTransparency"
+              }
+            ]
           }
         }
       },
@@ -21016,6 +21309,18 @@
           }
         }
       },
+      "EnsureDefaultCalendarRequest": {
+        "type": "object",
+        "description": "Request payload to ensure a space has a default calendar.",
+        "required": [
+          "space_id"
+        ],
+        "properties": {
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "Wire error payload returned by HTTP endpoints.",
@@ -21226,6 +21531,35 @@
           "url",
           "email"
         ]
+      },
+      "FindFreeSlotsResponse": {
+        "type": "object",
+        "description": "Suggested free-time slots within a space over a requested time window.",
+        "required": [
+          "space_id",
+          "timezone",
+          "duration_minutes",
+          "slots"
+        ],
+        "properties": {
+          "duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarFreeSlot"
+            }
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        }
       },
       "FitoutAssetKind": {
         "type": "string",
@@ -21474,6 +21808,9 @@
           },
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },
@@ -28775,6 +29112,16 @@
               "type": "string"
             }
           },
+          "calendar_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarId"
+              }
+            ]
+          },
           "description": {
             "type": [
               "string",
@@ -28787,6 +29134,15 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "exdates": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "linked_uris": {
             "type": [
@@ -28836,6 +29192,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "transparency": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarEventTransparency"
+              }
             ]
           }
         }
