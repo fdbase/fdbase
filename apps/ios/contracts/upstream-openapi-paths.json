@@ -84,6 +84,9 @@
       "GET",
       "POST"
     ],
+    "/api/v1/calendar/calendars/ensure-default": [
+      "POST"
+    ],
     "/api/v1/calendar/calendars/{id}": [
       "DELETE",
       "PATCH"
@@ -99,6 +102,9 @@
       "DELETE",
       "GET",
       "PATCH"
+    ],
+    "/api/v1/calendar/free-slots": [
+      "GET"
     ],
     "/api/v1/calendar/freebusy": [
       "GET"

@@ -208,7 +208,7 @@ public enum FDBDeepLinkParser: Sendable {
 
     private static func isCanonicalSpaceResourceRoot(_ segment: String) -> Bool {
         switch segment.lowercased() {
-        case "vfs", "kb", "tables", "memory", "approvals", "chat", "bots":
+        case "vfs", "kb", "tables", "memory", "approvals", "chat", "bots", "calendar":
             return true
         default:
             return false
@@ -242,6 +242,22 @@ public enum FDBDeepLinkParser: Sendable {
         case "memory":
             let entryID = segments.count > 1 ? segments.dropFirst().joined(separator: "/") : nil
             return .spaceMemory(slug: spaceSlug, entryID: entryID)
+
+        case "calendar":
+            if spaceSlug != "calendar" {
+                if segments.count >= 3,
+                   segments[1].lowercased() == "event",
+                   !segments[2].isEmpty {
+                    return .calendar(eventID: segments[2])
+                }
+                if segments.count == 1 {
+                    return .calendar(eventID: nil)
+                }
+                if segments.count == 2, !segments[1].isEmpty {
+                    return .calendar(eventID: segments[1])
+                }
+            }
+            return nil
 
         case "workspace-calendar":
             if segments.count >= 3,

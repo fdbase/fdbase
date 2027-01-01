@@ -394,9 +394,10 @@ public extension TablesClientProtocol {
     }
 }
 
-/// Optional Workspace Calendar plugin contract (`/api/v1/ext/routes/workspace-calendar/*`).
+/// Native Core Calendar plugin contract (`/api/v1/calendar/*`, `core.calendar`).
 public protocol CalendarClientProtocol: Sendable {
     func listCalendars(endpoint: ServerEndpoint, spaceSlug: String?) async throws -> [WorkspaceCalendarSummary]
+    func ensureDefaultCalendar(endpoint: ServerEndpoint, spaceID: String) async throws -> WorkspaceCalendarSummary
     func listCalendarEvents(
         endpoint: ServerEndpoint,
         start: String?,
@@ -407,7 +408,14 @@ public protocol CalendarClientProtocol: Sendable {
         query: String?,
         limit: Int?
     ) async throws -> [CalendarEventItem]
+    func getCalendarEvent(endpoint: ServerEndpoint, eventID: String) async throws -> CalendarEventItem
     func createCalendarEvent(endpoint: ServerEndpoint, request: CreateCalendarEventRequest) async throws -> CalendarEventItem
+    func updateCalendarEvent(
+        endpoint: ServerEndpoint,
+        eventID: String,
+        request: UpdateCalendarEventRequest
+    ) async throws -> CalendarEventItem
+    func deleteCalendarEvent(endpoint: ServerEndpoint, eventID: String) async throws -> Bool
     func fetchCalendarFreeBusy(endpoint: ServerEndpoint, request: CalendarFreeBusyRequest) async throws -> CalendarFreeBusyResult
     func findCalendarSlots(endpoint: ServerEndpoint, request: CalendarFindSlotsRequest) async throws -> CalendarFindSlotsResult
 }
@@ -415,7 +423,12 @@ public protocol CalendarClientProtocol: Sendable {
 public extension CalendarClientProtocol {
     func listCalendars(endpoint: ServerEndpoint, spaceSlug: String?) async throws -> [WorkspaceCalendarSummary] {
         _ = (endpoint, spaceSlug)
-        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.workspaceCalendar)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
+    }
+
+    func ensureDefaultCalendar(endpoint: ServerEndpoint, spaceID: String) async throws -> WorkspaceCalendarSummary {
+        _ = (endpoint, spaceID)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
     }
 
     func listCalendarEvents(
@@ -429,7 +442,12 @@ public extension CalendarClientProtocol {
         limit: Int?
     ) async throws -> [CalendarEventItem] {
         _ = (endpoint, start, end, timezone, calendarID, spaceSlug, query, limit)
-        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.workspaceCalendar)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
+    }
+
+    func getCalendarEvent(endpoint: ServerEndpoint, eventID: String) async throws -> CalendarEventItem {
+        _ = (endpoint, eventID)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
     }
 
     func createCalendarEvent(
@@ -437,7 +455,21 @@ public extension CalendarClientProtocol {
         request: CreateCalendarEventRequest
     ) async throws -> CalendarEventItem {
         _ = (endpoint, request)
-        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.workspaceCalendar)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
+    }
+
+    func updateCalendarEvent(
+        endpoint: ServerEndpoint,
+        eventID: String,
+        request: UpdateCalendarEventRequest
+    ) async throws -> CalendarEventItem {
+        _ = (endpoint, eventID, request)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
+    }
+
+    func deleteCalendarEvent(endpoint: ServerEndpoint, eventID: String) async throws -> Bool {
+        _ = (endpoint, eventID)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
     }
 
     func fetchCalendarFreeBusy(
@@ -445,7 +477,7 @@ public extension CalendarClientProtocol {
         request: CalendarFreeBusyRequest
     ) async throws -> CalendarFreeBusyResult {
         _ = (endpoint, request)
-        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.workspaceCalendar)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
     }
 
     func findCalendarSlots(
@@ -453,7 +485,7 @@ public extension CalendarClientProtocol {
         request: CalendarFindSlotsRequest
     ) async throws -> CalendarFindSlotsResult {
         _ = (endpoint, request)
-        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.workspaceCalendar)
+        throw FDBAppError.pluginUnavailable(slug: FDBExtensionSlugs.coreCalendar)
     }
 }
 

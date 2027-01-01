@@ -3,8 +3,9 @@ import SwiftUI
 import ToneIR
 import ToneUI
 
-/// Pure Tone UI v1.3 Calendar view backed by `workspace-calendar` (`/api/v1/ext/routes/workspace-calendar/*`):
-/// agenda events list, Free-Busy & recommended free slots, event detail, and quick event creation.
+/// Pure Tone UI v1.3 Calendar view backed by `core.calendar` (`/api/v1/calendar/*`):
+/// expanded recurring occurrences, conflict alerts, Free-Busy & recommended free slots,
+/// event detail with edit/delete, and cold-start default calendar recovery.
 public struct CalendarRootView: View {
     @Environment(\.toneTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
@@ -106,7 +107,7 @@ private struct CalendarContentView: View {
                             ToneEmptyState(
                                 systemImage: "calendar.badge.exclamationmark",
                                 title: "日程模块尚未启用",
-                                message: "当前工作区未安装或未启用日程扩展插件，请联系管理员在工作区中启用后使用。"
+                                message: "当前工作区尚未启用日程能力，请联系管理员在空间插件中开启后使用。"
                             )
                         }
                     } else {
@@ -139,20 +140,60 @@ private struct CalendarContentView: View {
             CalendarEventDetailSheet(
                 event: event,
                 timeWindow: viewModel.formatEventWindow(event),
+                conflicts: viewModel.conflicts(for: event),
+                formatConflictOverlap: { viewModel.formatConflictOverlap($0) },
+                isLoadingEdit: viewModel.isLoadingEventForEdit,
+                onEdit: {
+                    Task { await viewModel.beginEditing(event: event) }
+                },
+                onRequestDelete: {
+                    viewModel.selectedEvent = nil
+                    viewModel.requestDelete(event)
+                },
                 onOpenExternalURL: { viewModel.openExternalURL($0) },
                 onOpenDeepLink: { viewModel.openDeepLink($0) },
                 onClose: { viewModel.selectedEvent = nil }
             )
             .presentationDetents([.medium, .large])
         }
+        .sheet(item: $viewModel.pendingDeleteEvent) { event in
+            ToneConfirmationSheet(
+                title: "删除日程",
+                message: "确认删除「\(event.title.isEmpty ? "未命名日程" : event.title)」？此操作无法撤销。",
+                warningTitle: event.isRecurring ? "该日程为周期重复系列" : nil,
+                warningMessage: event.isRecurring ? "删除后将移除整个重复系列中的所有日程实例。" : nil,
+                confirmTitle: "确认删除",
+                isDestructive: true,
+                isLoading: viewModel.isDeletingEvent,
+                onConfirm: {
+                    Task { await viewModel.confirmDeleteEvent() }
+                },
+                onCancel: {
+                    viewModel.cancelDelete()
+                }
+            )
+            .presentationDetents([.medium])
+        }
         .sheet(isPresented: $viewModel.isCreateSheetPresented) {
-            CalendarCreateEventSheet(viewModel: viewModel)
+            CalendarEventFormSheet(viewModel: viewModel)
                 .presentationDetents([.large])
         }
     }
 
     private var controlsHeader: some View {
         VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
+            if viewModel.spaces.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: ToneTokens.Spacing.space2) {
+                        ForEach(viewModel.spaces) { space in
+                            ToneChip(space.name, isSelected: viewModel.activeSpaceID == space.id) {
+                                Task { await viewModel.selectSpace(space.id) }
+                            }
+                        }
+                    }
+                }
+            }
+
             ToneSegmentedControl(
                 options: CalendarSectionMode.allCases,
                 selection: Binding(
@@ -193,9 +234,31 @@ private struct CalendarContentView: View {
         }
     }
 
+    private var emptyCalendarRecoveryCard: some View {
+        ToneCard {
+            VStack(spacing: ToneTokens.Spacing.space3) {
+                ToneEmptyState(
+                    systemImage: "calendar.badge.plus",
+                    title: "当前空间还没有日历",
+                    message: "创建一个默认日历后即可开始安排日程与查看忙闲状态。"
+                )
+                ToneButton(
+                    "创建默认日历",
+                    systemImage: "plus",
+                    variant: .primary,
+                    isLoading: viewModel.isEnsuringDefaultCalendar,
+                    fullWidth: true,
+                    accessibilityIdentifier: "calendar_ensure_default_btn"
+                ) {
+                    Task { await viewModel.ensureDefaultCalendar() }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var eventsSection: some View {
-        if viewModel.isLoading && viewModel.events.isEmpty {
+        if viewModel.isLoading && viewModel.events.isEmpty && viewModel.calendars.isEmpty {
             ToneCard {
                 HStack(spacing: ToneTokens.Spacing.space3) {
                     ToneSpinner(size: ToneTokens.TouchTargets.iconMd)
@@ -204,6 +267,8 @@ private struct CalendarContentView: View {
                         .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
                 }
             }
+        } else if !viewModel.isLoading && viewModel.calendars.isEmpty {
+            emptyCalendarRecoveryCard
         } else if viewModel.events.isEmpty {
             ToneCard {
                 ToneEmptyState(
@@ -213,44 +278,76 @@ private struct CalendarContentView: View {
                 )
             }
         } else {
-            LazyVStack(spacing: ToneTokens.Spacing.space3) {
-                ForEach(viewModel.events) { event in
-                    Button {
-                        viewModel.selectedEvent = event
-                    } label: {
-                        ToneCard {
-                            VStack(alignment: .leading, spacing: ToneTokens.Spacing.space2) {
-                                HStack(alignment: .top, spacing: ToneTokens.Spacing.space2) {
-                                    Text(event.title.isEmpty ? "未命名日程" : event.title)
-                                        .toneFont(.base, weight: .semibold)
-                                        .foregroundStyle(theme.colors.ink.color(for: colorScheme))
-                                        .lineLimit(2)
-                                    Spacer(minLength: ToneTokens.Spacing.space2)
-                                    ToneBadge(
-                                        CalendarViewModel.statusLabel(event.status),
-                                        tone: event.status.lowercased() == "tentative" ? .warning : .neutral
-                                    )
-                                }
+            VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
+                if !viewModel.conflicts.isEmpty {
+                    ToneInlineBanner(
+                        title: "检测到 \(viewModel.conflicts.count) 处日程冲突",
+                        message: viewModel.conflictBannerMessage(),
+                        tone: .warning
+                    )
+                    .accessibilityIdentifier("calendar_conflicts_banner")
+                }
 
-                                Text(viewModel.formatEventWindow(event))
-                                    .toneFont(.sm, weight: .medium, monospacedDigits: true)
-                                    .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
+                if viewModel.freeBusy?.truncated == true {
+                    ToneInlineBanner(
+                        title: "仅展示部分日程",
+                        message: "当前时间窗口内日程较多，可缩小筛选范围查看完整安排。",
+                        tone: .neutral
+                    )
+                }
 
-                                let meta = HumanFormat.joinCalm([
-                                    event.calendarName ?? "",
-                                    event.location ?? "",
-                                ])
-                                if !meta.isEmpty {
-                                    Text(meta)
-                                        .toneFont(.xs, weight: .regular)
-                                        .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
-                                        .lineLimit(1)
+                LazyVStack(spacing: ToneTokens.Spacing.space3) {
+                    ForEach(viewModel.events) { event in
+                        let hasConflict = viewModel.isConflicting(event)
+                        Button {
+                            viewModel.selectedEvent = event
+                        } label: {
+                            ToneCard {
+                                VStack(alignment: .leading, spacing: ToneTokens.Spacing.space2) {
+                                    HStack(alignment: .top, spacing: ToneTokens.Spacing.space2) {
+                                        Text(event.title.isEmpty ? "未命名日程" : event.title)
+                                            .toneFont(.base, weight: .semibold)
+                                            .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+                                            .lineLimit(2)
+                                        Spacer(minLength: ToneTokens.Spacing.space2)
+                                        HStack(spacing: ToneTokens.Spacing.space1) {
+                                            if hasConflict {
+                                                ToneBadge("冲突", tone: .danger)
+                                                    .accessibilityIdentifier("calendar_conflict_badge_\(event.id)")
+                                            }
+                                            if event.isRecurring {
+                                                ToneBadge("重复", tone: .info)
+                                            }
+                                            if event.isTransparent {
+                                                ToneBadge("空闲", tone: .neutral)
+                                            }
+                                            ToneBadge(
+                                                CalendarViewModel.statusLabel(event.status),
+                                                tone: event.status.lowercased() == "tentative" ? .warning : .neutral
+                                            )
+                                        }
+                                    }
+
+                                    Text(viewModel.formatEventWindow(event))
+                                        .toneFont(.sm, weight: .medium, monospacedDigits: true)
+                                        .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
+
+                                    let meta = HumanFormat.joinCalm([
+                                        event.calendarName ?? "",
+                                        event.location ?? "",
+                                    ])
+                                    if !meta.isEmpty {
+                                        Text(meta)
+                                            .toneFont(.xs, weight: .regular)
+                                            .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
                         }
+                        .buttonStyle(TonePressButtonStyle(pressedScale: ToneMotion.pressScaleCard))
+                        .accessibilityIdentifier("calendar_event_\(event.id)")
                     }
-                    .buttonStyle(TonePressButtonStyle(pressedScale: ToneMotion.pressScaleCard))
-                    .accessibilityIdentifier("calendar_event_\(event.id)")
                 }
             }
         }
@@ -258,7 +355,9 @@ private struct CalendarContentView: View {
 
     @ViewBuilder
     private var freeBusySection: some View {
-        if viewModel.isLoadingFreeBusy {
+        if !viewModel.isLoading && viewModel.calendars.isEmpty {
+            emptyCalendarRecoveryCard
+        } else if viewModel.isLoadingFreeBusy {
             ToneCard {
                 HStack(spacing: ToneTokens.Spacing.space3) {
                     ToneSpinner(size: ToneTokens.TouchTargets.iconMd)
@@ -269,6 +368,14 @@ private struct CalendarContentView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: ToneTokens.Spacing.space4) {
+                if !viewModel.conflicts.isEmpty {
+                    ToneInlineBanner(
+                        title: "检测到 \(viewModel.conflicts.count) 处日程冲突",
+                        message: viewModel.conflictBannerMessage(),
+                        tone: .warning
+                    )
+                }
+
                 VStack(alignment: .leading, spacing: ToneTokens.Spacing.space2) {
                     HStack {
                         Text("忙碌时段")
@@ -384,6 +491,11 @@ private struct CalendarEventDetailSheet: View {
 
     let event: CalendarEventItem
     let timeWindow: String
+    let conflicts: [CalendarConflictItem]
+    let formatConflictOverlap: (CalendarConflictItem) -> String
+    let isLoadingEdit: Bool
+    let onEdit: () -> Void
+    let onRequestDelete: () -> Void
     let onOpenExternalURL: (String) -> Void
     let onOpenDeepLink: (String) -> Void
     let onClose: () -> Void
@@ -397,6 +509,28 @@ private struct CalendarEventDetailSheet: View {
                         if event.isRecurring {
                             ToneBadge("周期重复", tone: .info)
                         }
+                        ToneBadge(
+                            CalendarEventTransparency.fromWire(event.transparency).displayTitle,
+                            tone: event.isTransparent ? .neutral : .warning
+                        )
+                        if !conflicts.isEmpty {
+                            ToneBadge("存在冲突", tone: .danger)
+                        }
+                    }
+
+                    if !conflicts.isEmpty {
+                        let summary = conflicts.map { conflict -> String in
+                            let other = conflict.eventA.occurrenceKey == event.occurrenceKey
+                                ? conflict.eventB
+                                : conflict.eventA
+                            let otherTitle = other.title.isEmpty ? "未命名日程" : other.title
+                            return "与「\(otherTitle)」重叠（\(formatConflictOverlap(conflict))）"
+                        }.joined(separator: "\n")
+                        ToneInlineBanner(
+                            title: "时间冲突提醒",
+                            message: summary,
+                            tone: .warning
+                        )
                     }
 
                     VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1) {
@@ -479,13 +613,37 @@ private struct CalendarEventDetailSheet: View {
                             }
                         }
                     }
+
+                    ToneDivider(subtle: true)
+
+                    HStack(spacing: ToneTokens.Spacing.space3) {
+                        ToneButton(
+                            "编辑日程",
+                            systemImage: "pencil",
+                            variant: .secondary,
+                            isLoading: isLoadingEdit,
+                            fullWidth: true,
+                            accessibilityIdentifier: "calendar_detail_edit_btn",
+                            action: onEdit
+                        )
+
+                        ToneButton(
+                            "删除日程",
+                            systemImage: "trash",
+                            variant: .dangerOutline,
+                            isDisabled: isLoadingEdit,
+                            fullWidth: true,
+                            accessibilityIdentifier: "calendar_detail_delete_btn",
+                            action: onRequestDelete
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private struct CalendarCreateEventSheet: View {
+private struct CalendarEventFormSheet: View {
     @Environment(\.toneTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -502,13 +660,30 @@ private struct CalendarCreateEventSheet: View {
         }()
 
         return ToneSheet(
-            title: "新建日程",
+            title: viewModel.isEditingEvent ? "编辑日程" : "新建日程",
             onClose: { viewModel.isCreateSheetPresented = false }
         ) {
             ScrollView {
                 VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
                     if let error = viewModel.createError {
                         ToneHumanErrorView(error: error)
+                    }
+
+                    if viewModel.writableCalendars.count > 1 {
+                        VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1_5) {
+                            Text("日历")
+                                .toneFont(.xs, weight: .medium)
+                                .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: ToneTokens.Spacing.space2) {
+                                    ForEach(viewModel.writableCalendars) { cal in
+                                        ToneChip(cal.name, isSelected: viewModel.draftCalendarID == cal.id) {
+                                            viewModel.draftCalendarID = cal.id
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     ToneTextField(
@@ -558,6 +733,35 @@ private struct CalendarCreateEventSheet: View {
                         }
                     }
 
+                    VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1_5) {
+                        Text("重复频率")
+                            .toneFont(.xs, weight: .medium)
+                            .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: ToneTokens.Spacing.space2) {
+                                ForEach(CalendarRecurrencePreset.allCases, id: \.self) { preset in
+                                    ToneChip(preset.title, isSelected: viewModel.draftRecurrence == preset) {
+                                        viewModel.draftRecurrence = preset
+                                    }
+                                    .accessibilityIdentifier("calendar_rrule_\(preset.rawValue)")
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1_5) {
+                        Text("忙闲状态")
+                            .toneFont(.xs, weight: .medium)
+                            .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
+                        ToneSegmentedControl(
+                            options: CalendarEventTransparency.allCases,
+                            selection: $viewModel.draftTransparency
+                        ) { option in
+                            option.displayTitle
+                        }
+                        .accessibilityIdentifier("calendar_transparency_picker")
+                    }
+
                     ToneTextField(
                         label: "说明（可选）",
                         placeholder: "议程或备注",
@@ -566,13 +770,13 @@ private struct CalendarCreateEventSheet: View {
                     )
 
                     ToneButton(
-                        "创建日程",
+                        viewModel.isEditingEvent ? "保存修改" : "创建日程",
                         variant: .primary,
                         isLoading: viewModel.isCreatingEvent,
                         fullWidth: true,
                         accessibilityIdentifier: "calendar_create_submit_btn"
                     ) {
-                        Task { await viewModel.createEvent() }
+                        Task { await viewModel.saveEvent() }
                     }
                 }
             }

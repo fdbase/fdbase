@@ -1157,7 +1157,12 @@ struct URLSessionFDBAPIClientTests {
             case ("GET", "/api/v1/calendar/freebusy"):
                 return StubHTTPResponse(
                     statusCode: 200,
-                    json: #"{"start":"2026-12-26T00:00:00Z","end":"2026-12-27T00:00:00Z","timezone":"Asia/Shanghai","calendars":{"cal_1":[{"start_utc":"2026-12-26T02:00:00Z","end_utc":"2026-12-26T03:00:00Z"}]},"merged_busy":[{"start_utc":"2026-12-26T02:00:00Z","end_utc":"2026-12-26T03:00:00Z"}]}"#
+                    json: #"{"space_id":"sp1","range_start":"2026-12-26T00:00:00Z","range_end":"2026-12-27T00:00:00Z","occurrences":[{"event_id":"ev_1","calendar_id":"cal_1","space_id":"sp1","title":"评审会","location":"","starts_at":"2026-12-26T02:00:00Z","ends_at":"2026-12-26T03:00:00Z","all_day":false,"status":"confirmed","transparency":"opaque","is_recurring":false,"rrule":null}],"conflicts":[],"truncated":false}"#
+                )
+            case ("GET", "/api/v1/calendar/free-slots"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"space_id":"sp1","timezone":"Asia/Shanghai","duration_minutes":30,"slots":[{"starts_at":"2026-12-26T06:00:00Z","ends_at":"2026-12-26T06:30:00Z"}]}"#
                 )
             case ("GET", "/api/v1/kb/documents/arch.md"):
                 return StubHTTPResponse(
@@ -1184,14 +1189,15 @@ struct URLSessionFDBAPIClientTests {
         #expect(updated.dataVersion == 2)
 
         // Calendar
-        let cals = try await h.client.listCalendars(endpoint: h.endpoint, spaceSlug: nil)
+        let cals = try await h.client.listCalendars(endpoint: h.endpoint, spaceSlug: "sp1")
         #expect(cals.first?.id == "cal_1")
-        let events = try await h.client.listCalendarEvents(endpoint: h.endpoint, start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z", timezone: "Asia/Shanghai", calendarID: "cal_1", spaceSlug: nil, query: nil, limit: 20)
+        let events = try await h.client.listCalendarEvents(endpoint: h.endpoint, start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z", timezone: "Asia/Shanghai", calendarID: "cal_1", spaceSlug: "sp1", query: nil, limit: 20)
         #expect(events.first?.eventID == "ev_1")
-        let fb = try await h.client.fetchCalendarFreeBusy(endpoint: h.endpoint, request: CalendarFreeBusyRequest(calendarIDs: ["cal_1"], start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z", timezone: "Asia/Shanghai"))
+        let fb = try await h.client.fetchCalendarFreeBusy(endpoint: h.endpoint, request: CalendarFreeBusyRequest(spaceID: "sp1", calendarIDs: ["cal_1"], start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z", timezone: "Asia/Shanghai"))
         #expect(fb.mergedBusy.count == 1)
-        let slots = try await h.client.findCalendarSlots(endpoint: h.endpoint, request: CalendarFindSlotsRequest(calendarIDs: ["cal_1"], start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z"))
+        let slots = try await h.client.findCalendarSlots(endpoint: h.endpoint, request: CalendarFindSlotsRequest(spaceID: "sp1", calendarIDs: ["cal_1"], start: "2026-12-26T00:00:00Z", end: "2026-12-27T00:00:00Z"))
         #expect(slots.durationMinutes == 30)
+        #expect(slots.slots.count == 1)
 
         // KB Governance
         let gov = try await h.client.fetchFileGovernance(endpoint: h.endpoint, spaceSlug: "eng", path: "docs/arch.md")
@@ -1203,6 +1209,122 @@ struct URLSessionFDBAPIClientTests {
         #expect(URLSessionFDBAPIClient.defaultUserAgent.contains("FDBase-iOS/"))
         #expect(URLSessionFDBAPIClient.defaultUserAgent.contains("iPhone"))
         #expect(URLSessionFDBAPIClient.defaultUserAgent.contains("Mobile"))
+    }
+
+    @Test("Native /api/v1/calendar/* full CRUD, ensure-default, freebusy, and free-slots wire parity")
+    func coreCalendarFullWireParity() async throws {
+        let captured = OSAllocatedUnfairLock<[CapturedHTTPRequest]>(initialState: [])
+        let h = Self.makeHarness { req in
+            captured.withLock { $0.append(req) }
+            switch (req.method, req.url.path) {
+            case ("POST", "/api/v1/calendar/calendars/ensure-default"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"id":"cal_def","org_id":"org_1","space_id":"sp_1","name":"默认日历","description":"","color":"accent","timezone":"Asia/Shanghai","is_default":true,"created_at":"2026-12-26T00:00:00Z","updated_at":"2026-12-26T00:00:00Z"}"#
+                )
+            case ("POST", "/api/v1/calendar/events"):
+                return StubHTTPResponse(
+                    statusCode: 201,
+                    json: #"{"id":"ev_new","calendar_id":"cal_def","org_id":"org_1","space_id":"sp_1","title":"冲刺评审","description":"演示","location":"线上","starts_at":"2026-12-26T02:00:00Z","ends_at":"2026-12-26T03:00:00Z","all_day":false,"timezone":"Asia/Shanghai","rrule":"FREQ=WEEKLY","status":"confirmed","transparency":"opaque","exdates":[],"attendees":["alice@example.com"],"linked_uris":["fdb://eng/kb/sprint.md"]}"#
+                )
+            case ("GET", "/api/v1/calendar/events/ev_new"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"id":"ev_new","calendar_id":"cal_def","org_id":"org_1","space_id":"sp_1","title":"冲刺评审","description":"演示","location":"线上","starts_at":"2026-12-26T02:00:00Z","ends_at":"2026-12-26T03:00:00Z","all_day":false,"timezone":"Asia/Shanghai","rrule":"FREQ=WEEKLY","status":"confirmed","transparency":"opaque","exdates":[],"attendees":["alice@example.com"],"linked_uris":["fdb://eng/kb/sprint.md"]}"#
+                )
+            case ("PATCH", "/api/v1/calendar/events/ev_new"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"id":"ev_new","calendar_id":"cal_def","org_id":"org_1","space_id":"sp_1","title":"冲刺评审 v2","description":"更新说明","location":"线上","starts_at":"2026-12-26T04:00:00Z","ends_at":"2026-12-26T05:00:00Z","all_day":false,"timezone":"Asia/Shanghai","rrule":null,"status":"confirmed","transparency":"transparent","exdates":[],"attendees":[],"linked_uris":[]}"#
+                )
+            case ("DELETE", "/api/v1/calendar/events/ev_new"):
+                return StubHTTPResponse(statusCode: 204, body: Data())
+            case ("GET", "/api/v1/calendar/free-slots"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: #"{"space_id":"sp_1","timezone":"Asia/Shanghai","duration_minutes":45,"slots":[{"starts_at":"2026-12-26T06:00:00Z","ends_at":"2026-12-26T06:45:00Z"}]}"#
+                )
+            default:
+                return StubHTTPResponse(statusCode: 404, json: #"{"detail":"not found"}"#)
+            }
+        }
+        defer { StubURLProtocol.unregister(host: h.host) }
+        try await h.vault.saveBearerToken("fdb_tok_cal_full", for: h.endpoint.serverID)
+
+        let ensured = try await h.client.ensureDefaultCalendar(endpoint: h.endpoint, spaceID: "sp_1")
+        #expect(ensured.id == "cal_def")
+        #expect(ensured.isDefault == true)
+        #expect(ensured.spaceID == "sp_1")
+
+        let created = try await h.client.createCalendarEvent(
+            endpoint: h.endpoint,
+            request: CreateCalendarEventRequest(
+                calendarID: "cal_def",
+                title: "冲刺评审",
+                description: "演示",
+                location: "线上",
+                start: "2026-12-26T02:00:00Z",
+                end: "2026-12-26T03:00:00Z",
+                startTZ: "Asia/Shanghai",
+                isAllDay: false,
+                rrule: "FREQ=WEEKLY",
+                transparency: "opaque",
+                attendees: ["alice@example.com"],
+                linkedURIs: ["fdb://eng/kb/sprint.md"]
+            )
+        )
+        #expect(created.id == "ev_new")
+        #expect(created.attendees.map(\.email) == ["alice@example.com"])
+
+        let fetched = try await h.client.getCalendarEvent(endpoint: h.endpoint, eventID: "ev_new")
+        #expect(fetched.rrule == "FREQ=WEEKLY")
+
+        let updated = try await h.client.updateCalendarEvent(
+            endpoint: h.endpoint,
+            eventID: "ev_new",
+            request: UpdateCalendarEventRequest(
+                title: "冲刺评审 v2",
+                startsAt: "2026-12-26T04:00:00Z",
+                endsAt: "2026-12-26T05:00:00Z",
+                clearRRule: true,
+                transparency: "transparent"
+            )
+        )
+        #expect(updated.title == "冲刺评审 v2")
+        #expect(updated.isRecurring == false)
+        #expect(updated.isTransparent == true)
+
+        let deleted = try await h.client.deleteCalendarEvent(endpoint: h.endpoint, eventID: "ev_new")
+        #expect(deleted == true)
+
+        let freeSlots = try await h.client.findCalendarSlots(
+            endpoint: h.endpoint,
+            request: CalendarFindSlotsRequest(
+                spaceID: "sp_1",
+                start: "2026-12-26T00:00:00Z",
+                end: "2026-12-27T00:00:00Z",
+                durationMinutes: 45,
+                timezone: "Asia/Shanghai",
+                workStartHour: 9,
+                workEndHour: 18,
+                maxResults: 12
+            )
+        )
+        #expect(freeSlots.slots.count == 1)
+        #expect(freeSlots.slots[0].startUTC == "2026-12-26T06:00:00Z")
+
+        let reqs = captured.withLock { $0 }
+        let createReq = try #require(reqs.first { $0.method == "POST" && $0.url.path == "/api/v1/calendar/events" })
+        let createBody = try #require(try JSONSerialization.jsonObject(with: createReq.body) as? [String: Any])
+        #expect(createBody["starts_at"] as? String == "2026-12-26T02:00:00Z")
+        #expect(createBody["ends_at"] as? String == "2026-12-26T03:00:00Z")
+        #expect(createBody["all_day"] as? Bool == false)
+
+        let slotsReq = try #require(reqs.first { $0.method == "GET" && $0.url.path == "/api/v1/calendar/free-slots" })
+        let slotsQuery = URLComponents(url: slotsReq.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        #expect(slotsQuery.contains(URLQueryItem(name: "space_id", value: "sp_1")))
+        #expect(slotsQuery.contains(URLQueryItem(name: "duration_minutes", value: "45")))
+        #expect(slotsQuery.contains(URLQueryItem(name: "timezone", value: "Asia/Shanghai")))
     }
 
     @Test("Native /api/v1/calendar/calendars surfaces 404 when calendar plugin is disabled")

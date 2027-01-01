@@ -11,6 +11,7 @@ public enum FDBExtensionSlugs {
     public static let workspaceMeetingsExtensionID = "fdbase.workspace-meetings"
     public static let workspaceMeetingsCapability = "cap.workspace.meetings/v1"
 
+    public static let coreCalendar = "core.calendar"
     public static let workspaceCalendar = "workspace-calendar"
     public static let workspaceCalendarExtensionID = "fdbase.workspace-calendar"
     public static let workspaceCalendarCapability = "cap.workspace.calendar/v1"
@@ -653,13 +654,19 @@ public struct UIManifest: Sendable, Codable, Equatable, Hashable {
         )
     }
 
-    /// Returns `true` when the optional `workspace-calendar` plugin is installed and active.
+    /// Returns `true` when the `core.calendar` (or legacy `workspace-calendar`) plugin is installed and active.
     public func isWorkspaceCalendarAvailable(additionalCapabilities: [String: Bool] = [:]) -> Bool {
         hasExtension(
-            slug: FDBExtensionSlugs.workspaceCalendar,
-            extensionID: FDBExtensionSlugs.workspaceCalendarExtensionID,
+            slug: FDBExtensionSlugs.coreCalendar,
+            extensionID: FDBExtensionSlugs.coreCalendar,
             capability: FDBExtensionSlugs.workspaceCalendarCapability,
             additionalCapabilities: additionalCapabilities
         )
+            || hasExtension(
+                slug: FDBExtensionSlugs.workspaceCalendar,
+                extensionID: FDBExtensionSlugs.workspaceCalendarExtensionID,
+                capability: FDBExtensionSlugs.workspaceCalendarCapability,
+                additionalCapabilities: additionalCapabilities
+            )
     }
 }
