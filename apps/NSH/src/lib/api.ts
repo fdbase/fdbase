@@ -386,11 +386,75 @@ function mapServerField(f: ServerTableField): TableField {
   };
 }
 
-function normalizeTableViewMode(raw: unknown): TableSavedView["viewMode"] {
-  if (raw === "grid" || raw === "kanban" || raw === "gallery" || raw === "calendar") {
+type MappedTableViewMode = TableSavedView["viewMode"] | "dashboard";
+
+interface ExtendedMappedTableSavedView extends Omit<TableSavedView, "viewMode"> {
+  viewMode: MappedTableViewMode;
+  kind?: MappedTableViewMode;
+  filter_group?: Record<string, unknown> | null;
+  filterGroup?: Record<string, unknown> | null;
+  sorts?: Array<{ field: string; dir: "asc" | "desc" }>;
+  group_by?: { field: string; collapsed_groups?: string[] } | string | null;
+  groupBy?: { field: string; collapsed_groups?: string[] } | string | null;
+  frozen_columns?: string[];
+  hidden_columns?: string[];
+  dashboard?: Record<string, unknown>;
+}
+
+function normalizeTableViewMode(raw: unknown): MappedTableViewMode {
+  if (
+    raw === "grid" ||
+    raw === "kanban" ||
+    raw === "gallery" ||
+    raw === "calendar" ||
+    raw === "dashboard"
+  ) {
     return raw;
   }
   return "grid";
+}
+
+function normalizeSavedSorts(raw: unknown): Array<{ field: string; dir: "asc" | "desc" }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Array<{ field: string; dir: "asc" | "desc" }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const field = typeof rec.field === "string" ? rec.field.trim() : "";
+    if (!field) continue;
+    const rawDir = typeof rec.dir === "string" ? rec.dir.toLowerCase() : "asc";
+    const dir: "asc" | "desc" =
+      rawDir === "desc" || rawDir === "descending" ? "desc" : "asc";
+    out.push({ field, dir });
+  }
+  return out;
+}
+
+function normalizeSavedGroupBy(
+  raw: unknown,
+): { field: string; collapsed_groups: string[] } | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? { field: trimmed, collapsed_groups: [] } : null;
+  }
+  if (typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    const field = typeof rec.field === "string" ? rec.field.trim() : "";
+    if (!field) return null;
+    const rawCollapsed = rec.collapsed_groups ?? rec.collapsedGroups;
+    const collapsed_groups = Array.isArray(rawCollapsed)
+      ? rawCollapsed.filter((g): g is string => typeof g === "string")
+      : [];
+    return { field, collapsed_groups };
+  }
+  return undefined;
+}
+
+function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.filter((item): item is string => typeof item === "string");
 }
 
 function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | undefined {
@@ -400,7 +464,7 @@ function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | un
       ? summary.views
       : null;
   if (!source) return undefined;
-  const out: TableSavedView[] = [];
+  const out: ExtendedMappedTableSavedView[] = [];
   for (let i = 0; i < source.length; i += 1) {
     const raw = source[i];
     if (!raw || typeof raw !== "object") continue;
@@ -435,16 +499,84 @@ function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | un
         : rawDir === "descending" || rawDir === "desc"
           ? "descending"
           : null;
-    out.push({
+
+    const rawFilterGroup = obj.filter_group ?? obj.filterGroup;
+    const filter_group =
+      rawFilterGroup && typeof rawFilterGroup === "object"
+        ? (rawFilterGroup as Record<string, unknown>)
+        : rawFilterGroup === null
+          ? null
+          : undefined;
+    const sorts = normalizeSavedSorts(obj.sorts);
+    const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field);
+    const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
+    const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
+    const dashboard =
+      obj.dashboard && typeof obj.dashboard === "object"
+        ? (obj.dashboard as Record<string, unknown>)
+        : undefined;
+
+    const mapped: ExtendedMappedTableSavedView = {
       id,
       name,
       viewMode,
+      kind: viewMode,
       filterField,
       filterValue,
       searchQuery,
       sortKey,
       sortDirection,
-    });
+      ...(filter_group !== undefined ? { filter_group, filterGroup: filter_group } : {}),
+      ...(sorts !== undefined ? { sorts } : {}),
+      ...(group_by !== undefined ? { group_by, groupBy: group_by } : {}),
+      ...(frozen_columns !== undefined ? { frozen_columns } : {}),
+      ...(hidden_columns !== undefined ? { hidden_columns } : {}),
+      ...(dashboard !== undefined ? { dashboard } : {}),
+    };
+    out.push(mapped);
+  }
+  return out as unknown as TableSavedView[];
+}
+
+function serializeSavedViewForServer(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const obj = raw as Record<string, unknown>;
+  const viewMode = normalizeTableViewMode(obj.viewMode ?? obj.kind);
+  const rawFilterGroup = obj.filter_group ?? obj.filterGroup;
+  const filter_group =
+    rawFilterGroup && typeof rawFilterGroup === "object" ? rawFilterGroup : undefined;
+  const sorts = normalizeSavedSorts(obj.sorts);
+  const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field);
+  const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
+  const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
+
+  const out: Record<string, unknown> = {
+    ...obj,
+    viewMode,
+    kind: viewMode,
+  };
+  if (filter_group !== undefined) {
+    out.filter_group = filter_group;
+  } else {
+    delete out.filter_group;
+  }
+  delete out.filterGroup;
+
+  if (sorts !== undefined) {
+    out.sorts = sorts;
+  }
+  if (group_by !== undefined && group_by !== null) {
+    out.group_by = group_by;
+  } else if (group_by === null) {
+    delete out.group_by;
+  }
+  delete out.groupBy;
+
+  if (frozen_columns !== undefined) {
+    out.frozen_columns = frozen_columns;
+  }
+  if (hidden_columns !== undefined) {
+    out.hidden_columns = hidden_columns;
   }
   return out;
 }
@@ -1019,17 +1151,18 @@ export const apiClient = {
     tableId: string,
     views: unknown[],
   ): Promise<{ table_id: string; views: unknown[] }> => {
+    const serializedViews = views.map(serializeSavedViewForServer);
     const raw = await request<{ table_id?: string; views?: unknown[] } | unknown[]>(
       "PATCH",
       `/api/v1/tables/${encodeURIComponent(tableId)}/views`,
-      { views },
+      { views: serializedViews },
     );
     if (Array.isArray(raw)) {
       return { table_id: tableId, views: raw };
     }
     return {
       table_id: raw?.table_id ?? tableId,
-      views: Array.isArray(raw?.views) ? raw.views : views,
+      views: Array.isArray(raw?.views) ? raw.views : serializedViews,
     };
   },
 
