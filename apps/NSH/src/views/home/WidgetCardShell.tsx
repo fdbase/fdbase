@@ -127,7 +127,6 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                     accessibilityLabel={t("widget.moreA11y", { title: title() })}
                     style={MOTION.press}
                     class={`w-6 h-6 rounded-[8px] items-center justify-center ${iconBtnHover()}`}
-                    onPress={() => menuOpen.set(!menuOpen())}
                   >
                     <ToneIcon name="more-horizontal" size={13} class={headerIconTint()} />
                   </Button>

@@ -2,17 +2,20 @@
  * Cover presets registry for `WorkspacePageChrome`:
  * - 6 Nano Banana built-in widescreen minimalist covers (`preset:dusk` .. `preset:silk`)
  * - 8 restrained Tone-UI-aligned CSS `linear-gradient(...)` presets (`gradient:*`)
- * - Custom local image / URL normalization & cover resolution helpers
+ * - Light/dark theme recommendations (`themeHint`) & custom URL normalization helpers
  */
 import type { ImageAsset } from "nsh";
-import { apiClient } from "../../../lib/api";
 import coverArch from "../../../../assets/covers/cover-arch.jpg";
 import coverDusk from "../../../../assets/covers/cover-dusk.jpg";
 import coverFjord from "../../../../assets/covers/cover-fjord.jpg";
 import coverMist from "../../../../assets/covers/cover-mist.jpg";
 import coverSage from "../../../../assets/covers/cover-sage.jpg";
 import coverSilk from "../../../../assets/covers/cover-silk.jpg";
+import { apiClient } from "../../../lib/api";
 import type { ChromeCopy } from "./chromeI18n";
+
+export type CoverThemeHint = "light" | "dark" | "both";
+export type CoverThemeFilter = "all" | "light" | "dark";
 
 export interface CoverImagePreset {
   id: `preset:${string}`;
@@ -22,6 +25,8 @@ export interface CoverImagePreset {
   labelKey: keyof ChromeCopy;
   /** Subtle fallback tone behind image while decoding. */
   fallbackColor: string;
+  /** Recommended appearance mode for optimal contrast & visual harmony. */
+  themeHint: CoverThemeHint;
 }
 
 export interface CoverGradientPreset {
@@ -29,6 +34,8 @@ export interface CoverGradientPreset {
   slug: string;
   css: string;
   labelKey: keyof ChromeCopy;
+  /** Recommended appearance mode for optimal contrast & visual harmony. */
+  themeHint: CoverThemeHint;
 }
 
 export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
@@ -39,6 +46,7 @@ export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
     asset: coverDusk,
     labelKey: "coverPresetDusk",
     fallbackColor: "#3A323A",
+    themeHint: "dark",
   },
   {
     id: "preset:mist",
@@ -47,6 +55,7 @@ export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
     asset: coverMist,
     labelKey: "coverPresetMist",
     fallbackColor: "#CFD8E0",
+    themeHint: "light",
   },
   {
     id: "preset:arch",
@@ -55,6 +64,7 @@ export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
     asset: coverArch,
     labelKey: "coverPresetArch",
     fallbackColor: "#D8D4CE",
+    themeHint: "light",
   },
   {
     id: "preset:sage",
@@ -63,6 +73,7 @@ export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
     asset: coverSage,
     labelKey: "coverPresetSage",
     fallbackColor: "#C7D2C8",
+    themeHint: "both",
   },
   {
     id: "preset:fjord",
@@ -71,6 +82,7 @@ export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
     asset: coverFjord,
     labelKey: "coverPresetFjord",
     fallbackColor: "#2C4251",
+    themeHint: "dark",
   },
   {
     id: "preset:silk",
@@ -79,6 +91,7 @@ export const COVER_IMAGE_PRESETS: readonly CoverImagePreset[] = [
     asset: coverSilk,
     labelKey: "coverPresetSilk",
     fallbackColor: "#DDD5CB",
+    themeHint: "light",
   },
 ] as const;
 
@@ -88,48 +101,56 @@ export const COVER_GRADIENT_PRESETS: readonly CoverGradientPreset[] = [
     slug: "dusk",
     css: "linear-gradient(135deg, #2D2A32 0%, #5B4B56 48%, #B7968E 100%)",
     labelKey: "gradDusk",
+    themeHint: "dark",
   },
   {
     id: "gradient:mist",
     slug: "mist",
     css: "linear-gradient(135deg, #DCE3EA 0%, #EEF1F4 52%, #C9D2DC 100%)",
     labelKey: "gradMist",
+    themeHint: "light",
   },
   {
     id: "gradient:slate",
     slug: "slate",
     css: "linear-gradient(135deg, #1E242B 0%, #343F4B 55%, #526171 100%)",
     labelKey: "gradSlate",
+    themeHint: "dark",
   },
   {
     id: "gradient:sage",
     slug: "sage",
     css: "linear-gradient(135deg, #D5DED6 0%, #E7ECE6 50%, #BAC9BC 100%)",
     labelKey: "gradSage",
+    themeHint: "both",
   },
   {
     id: "gradient:linen",
     slug: "linen",
     css: "linear-gradient(135deg, #ECE5DC 0%, #F5F0EA 55%, #D9CFC2 100%)",
     labelKey: "gradLinen",
+    themeHint: "light",
   },
   {
     id: "gradient:fjord",
     slug: "fjord",
     css: "linear-gradient(135deg, #1E3240 0%, #395569 52%, #7D99AB 100%)",
     labelKey: "gradFjord",
+    themeHint: "dark",
   },
   {
     id: "gradient:clay",
     slug: "clay",
     css: "linear-gradient(135deg, #C7A693 0%, #DFCBC0 52%, #9B7767 100%)",
     labelKey: "gradClay",
+    themeHint: "both",
   },
   {
     id: "gradient:ink",
     slug: "ink",
     css: "linear-gradient(135deg, #141416 0%, #26272B 55%, #3C3E45 100%)",
     labelKey: "gradInk",
+    themeHint: "dark",
   },
 ] as const;
 
@@ -138,6 +159,15 @@ export type ResolvedCover =
   | { kind: "preset"; id: string; asset: ImageAsset; preset: CoverImagePreset }
   | { kind: "gradient"; id: string; css: string; preset: CoverGradientPreset }
   | { kind: "image"; src: string };
+
+/** Filters image or gradient cover presets by recommended light/dark appearance mode. */
+export function filterCoversByTheme<T extends { themeHint: CoverThemeHint }>(
+  presets: readonly T[],
+  filter: CoverThemeFilter,
+): T[] {
+  if (filter === "all") return [...presets];
+  return presets.filter((p) => p.themeHint === filter || p.themeHint === "both");
+}
 
 /** Clamps vertical focal offset to `[0, 1]` with `0.5` centered default. */
 export function clampCoverPosition(position: number | null | undefined): number {
@@ -207,14 +237,11 @@ export function normalizeCustomCoverUrl(raw: string): string | null {
 export function pickRandomCover(
   currentCoverUrl?: string | null,
   pool: "gallery" | "all" = "gallery",
+  theme: CoverThemeFilter = "all",
 ): string {
-  const candidates =
-    pool === "all"
-      ? [
-          ...COVER_IMAGE_PRESETS.map((p) => p.id),
-          ...COVER_GRADIENT_PRESETS.map((g) => g.id),
-        ]
-      : COVER_IMAGE_PRESETS.map((p) => p.id);
+  const imagePool = filterCoversByTheme(COVER_IMAGE_PRESETS, theme).map((p) => p.id);
+  const gradPool = filterCoversByTheme(COVER_GRADIENT_PRESETS, theme).map((g) => g.id);
+  const candidates = pool === "all" ? [...imagePool, ...gradPool] : imagePool;
   const filtered = candidates.filter((id) => id !== currentCoverUrl);
   const list = filtered.length > 0 ? filtered : candidates;
   const idx = Math.floor(Math.random() * list.length);

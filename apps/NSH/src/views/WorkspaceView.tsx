@@ -15,7 +15,8 @@ import { cleanup, Clipboard, computed, effect, type JSX, keymap, signal, Text, V
 import { Button, Popover, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { ApiError, apiClient } from "../lib/api";
-import { t } from "../lib/i18n";
+import { resolvedLocale, t } from "../lib/i18n";
+import { registerWorkspaceShortcuts } from "../lib/shortcuts";
 import {
   activeRouteParams,
   activeSpace,
@@ -29,6 +30,7 @@ import {
 } from "../lib/store";
 import type {
   PluginItem,
+  ReorderWorkspaceNodeItem,
   UpdateWorkspaceNodePayload,
   WorkspaceFilterKind,
   WorkspaceNode,
@@ -41,30 +43,53 @@ import {
   ToneDialog,
   ToneEmpty,
   ToneIcon,
+  type ToneIconName,
   ToneInput,
   ToneTooltip,
 } from "../ui";
 import { FilesView } from "./FilesView";
 import { PageEditorCanvas } from "./PagesView";
 import { TableCanvas } from "./TablesView";
+import { CreateNodeMenu, type CreateNodeMenuOption } from "./workspace/CreateNodeMenu";
 import { MoveNodeDialog } from "./workspace/MoveNodeDialog";
 import type { PageChromeMeta } from "./workspace/chrome/WorkspacePageChrome";
-import { WorkspaceContextMenu, WorkspaceNodeIcon } from "./workspace/WorkspaceContextMenu";
 import {
+  WorkspaceContextMenu,
+  WorkspaceNodeIcon,
+  WorkspaceNodeMenuContent,
+} from "./workspace/WorkspaceContextMenu";
+import { type TrashNodeItem, WorkspaceTrashDrawer } from "./workspace/WorkspaceTrashDrawer";
+import {
+  buildReorderItemsAfterDrop,
   buildWorkspaceBreadcrumbs,
   buildWorkspaceTreeItems,
+  canDropWorkspaceNode,
+  canGoBackNav,
+  canGoForwardNav,
   computeSiblingReorderItems,
+  createNavHistory,
   extractTargetIdFromNode,
   filterWorkspaceNodes,
+  getCurrentNavNodeId,
   getSiblingMoveState,
   getTableStarterPresets,
+  goBackNavHistory,
+  goForwardNavHistory,
   isDescendantOrSelf,
   isWorkspaceEmptyPlaceholderId,
+  listWorkspaceTrashNodes,
   parseTargetUri,
+  partitionWorkspaceTrash,
+  permanentDeleteWorkspaceTrashNode,
+  pruneNavHistory,
+  pushNavHistory,
+  restoreWorkspaceTrashNode,
   synthesizeWorkspaceNodesFromFallback,
   type TableStarterPreset,
+  type TreeDropPosition,
   WORKSPACE_EMPTY_CHILD_PREFIX,
   type WorkspaceBreadcrumbItem,
+  type WorkspaceNavHistoryState,
 } from "./workspace/workspaceData";
 
 /**
@@ -102,10 +127,13 @@ export function WorkspaceView(): JSX.Element {
   const expandedIds = signal<string[]>([]);
   const favoritesExpanded = signal<boolean>(true);
 
-  // Active context menu key (`"tree:<nodeId>"` or `"fav:<nodeId>"`), shared by right-click & `...`
+  // Active right-click context menu key (`"tree:<nodeId>"` or `"fav:<nodeId>"`)
   const openContextMenuKey = signal<string | null>(null);
+  // Independent hover `...` action Popover (W1) & hover `+` create-node Popover (W4)
+  const openMorePopoverNodeId = signal<string | null>(null);
+  const openRowCreatePopoverNodeId = signal<string | null>(null);
 
-  // Optional parent node override when creating child Table / uploading child File from context menu
+  // Optional parent node override when creating child Table / uploading child File from menu
   const pendingCreateParentId = signal<string | null | undefined>(undefined);
 
   // Search toggle & independent controlled signals (#7538)
@@ -113,14 +141,22 @@ export function WorkspaceView(): JSX.Element {
   const searchRaw = signal<string>("");
   const searchCommitted = signal<string>("");
 
-  // Aggregated `+ New` menu popover
+  // Aggregated `+ New` menu popover (solely driven by Popover.onOpenChange — W1)
   const createMenuOpen = signal<boolean>(false);
 
-  // Create Folder dialog
-  const createFolderOpen = signal<boolean>(false);
-  const createFolderName = signal<string>("");
-  const createFolderError = signal<string | null>(null);
-  const creatingFolder = signal<boolean>(false);
+  // W11: Mouse drag-and-drop tree reorder / nesting state
+  const draggingNodeId = signal<string | null>(null);
+  const dropTarget = signal<{ targetId: string; position: TreeDropPosition } | null>(null);
+  let dragCandidateId: string | null = null;
+  let dragOriginY = 0;
+
+  // W12: Workspace navigation history (`⌘[` / `⌘]`) & Trash drawer state
+  const navHistory = signal<WorkspaceNavHistoryState>(createNavHistory());
+  const trashOpen = signal<boolean>(false);
+  const trashItems = signal<TrashNodeItem[]>([]);
+  const trashLoading = signal<boolean>(false);
+  const trashBusyNodeId = signal<string | null>(null);
+  const trashError = signal<string | null>(null);
 
   // Create Table dialog
   const createTableOpen = signal<boolean>(false);
@@ -146,6 +182,9 @@ export function WorkspaceView(): JSX.Element {
   const movingNode = signal<boolean>(false);
 
   const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const metaPatchSeq = new Map<string, number>();
+
+  const isEn = () => resolvedLocale() === "en";
 
   const isPluginEnabled = (pluginId: string): boolean => {
     const live = spacePlugins().find(
@@ -194,6 +233,18 @@ export function WorkspaceView(): JSX.Element {
 
   const treeItems = computed<TreeItem[]>(() => buildWorkspaceTreeItems(visibleNodes()));
 
+  const parentIdsWithChildren = computed<ReadonlySet<string>>(() => {
+    const set = new Set<string>();
+    const vis = visibleNodes();
+    const visIds = new Set(vis.map((n) => n.id));
+    for (const n of vis) {
+      if (n.parent_id && visIds.has(n.parent_id) && n.parent_id !== n.id) {
+        set.add(n.parent_id);
+      }
+    }
+    return set;
+  });
+
   const selectedNode = computed<WorkspaceNode | null>(() => {
     const id = selectedNodeId();
     if (!id) return null;
@@ -207,11 +258,11 @@ export function WorkspaceView(): JSX.Element {
   );
 
   const hasOpenDialog = () =>
-    createFolderOpen() ||
     createTableOpen() ||
     uploadDialogOpen() ||
     renameTarget() !== null ||
-    moveTarget() !== null;
+    moveTarget() !== null ||
+    trashOpen();
 
   const activeCanvasKind = computed<"page" | "table" | "file" | "empty">(() => {
     const sel = selectedNode();
@@ -253,8 +304,15 @@ export function WorkspaceView(): JSX.Element {
     );
   };
 
-  const selectWorkspaceNode = (node: WorkspaceNode, syncRoute = true) => {
+  const selectWorkspaceNode = (
+    node: WorkspaceNode,
+    syncRoute = true,
+    recordHistory = true,
+  ) => {
     selectedNodeId.set(node.id);
+    if (recordHistory && node.node_kind !== "folder") {
+      navHistory.update((h) => pushNavHistory(h, node.id));
+    }
     if (node.node_kind === "folder") {
       ensureExpanded(node.id);
       return;
@@ -268,6 +326,28 @@ export function WorkspaceView(): JSX.Element {
     } else {
       navigate("workspace", { workspaceKind: "page", pageId: targetId, nodeId: node.id });
     }
+  };
+
+  const handleNavBack = () => {
+    const current = navHistory();
+    if (!canGoBackNav(current)) return;
+    const next = goBackNavHistory(current);
+    navHistory.set(next);
+    const targetId = getCurrentNavNodeId(next);
+    if (!targetId) return;
+    const target = nodeById().get(targetId);
+    if (target) selectWorkspaceNode(target, true, false);
+  };
+
+  const handleNavForward = () => {
+    const current = navHistory();
+    if (!canGoForwardNav(current)) return;
+    const next = goForwardNavHistory(current);
+    navHistory.set(next);
+    const targetId = getCurrentNavNodeId(next);
+    if (!targetId) return;
+    const target = nodeById().get(targetId);
+    if (target) selectWorkspaceNode(target, true, false);
   };
 
   const handleNodeRowPress = (node: WorkspaceNode) => {
@@ -315,6 +395,9 @@ export function WorkspaceView(): JSX.Element {
 
     if (match) {
       selectedNodeId.set(match.id);
+      if (match.node_kind !== "folder") {
+        navHistory.update((h) => pushNavHistory(h, match.id));
+      }
     } else {
       selectedNodeId.set(null);
     }
@@ -330,12 +413,19 @@ export function WorkspaceView(): JSX.Element {
     }
 
     let resolved: WorkspaceNode[] = [];
+    let partitionedTrash: WorkspaceNode[] = [];
     let fellBack = false;
     try {
       const res = await apiClient.listWorkspaceNodes(spaceId);
-      resolved = (res.nodes ?? []).filter((n) => !n.archived_at);
+      const partitioned = partitionWorkspaceTrash(res.nodes ?? []);
+      resolved = partitioned.active;
+      partitionedTrash = partitioned.trashed;
     } catch {
       resolved = [];
+    }
+
+    if (partitionedTrash.length > 0) {
+      trashItems.set(partitionedTrash);
     }
 
     if (resolved.length === 0) {
@@ -418,6 +508,8 @@ export function WorkspaceView(): JSX.Element {
   ): Promise<void> => {
     const existing = nodeById().get(nodeId);
     if (!existing) return;
+    const seq = (metaPatchSeq.get(nodeId) ?? 0) + 1;
+    metaPatchSeq.set(nodeId, seq);
     const previousSnapshot: WorkspaceNode = { ...existing };
     const optimistic: WorkspaceNode = {
       ...existing,
@@ -429,7 +521,7 @@ export function WorkspaceView(): JSX.Element {
     if (usingFallback()) return;
     try {
       const updated = await apiClient.updateWorkspaceNode(nodeId, patch);
-      if (updated && updated.id) {
+      if (updated && updated.id && metaPatchSeq.get(nodeId) === seq) {
         nodes.update((list) => list.map((n) => (n.id === nodeId ? { ...n, ...updated } : n)));
       }
     } catch (err) {
@@ -437,7 +529,9 @@ export function WorkspaceView(): JSX.Element {
         // Older server without workspace_nodes persistence: keep optimistic UI state
         return;
       }
-      nodes.update((list) => list.map((n) => (n.id === nodeId ? previousSnapshot : n)));
+      if (metaPatchSeq.get(nodeId) === seq) {
+        nodes.update((list) => list.map((n) => (n.id === nodeId ? previousSnapshot : n)));
+      }
       pushToast({
         title: err instanceof Error ? err.message : t("common.saveFailed"),
         severity: "danger",
@@ -587,59 +681,6 @@ export function WorkspaceView(): JSX.Element {
     }
   };
 
-  const handleConfirmCreateFolder = async () => {
-    const name = createFolderName().trim();
-    if (!name) {
-      createFolderError.set(t("pages.enterFolderName"));
-      return;
-    }
-    creatingFolder.set(true);
-    createFolderError.set(null);
-    const spaceId = activeSpaceId();
-    const parentNodeId = activeParentWorkspaceNodeId();
-    const parentFolderId = resolveKbFolderIdForParent(parentNodeId);
-    try {
-      const created = await apiClient.createKbFolder(spaceId, name, parentFolderId);
-      const fallbackNode: WorkspaceNode = {
-        id: `kb:${created.id}`,
-        space_id: spaceId,
-        parent_id: parentNodeId,
-        position: Date.now(),
-        provider_plugin: "core.kb",
-        node_kind: "folder",
-        target_uri: `fdb://${spaceId}/folder/${created.id}`,
-        title_cache: created.title,
-        icon: "folder",
-        is_pinned: false,
-        updated_at: created.updated_at,
-      };
-      let registered = fallbackNode;
-      if (!usingFallback()) {
-        try {
-          registered = await apiClient.createWorkspaceNode(spaceId, {
-            parent_id: parentNodeId,
-            provider_plugin: "core.kb",
-            node_kind: "folder",
-            target_uri: fallbackNode.target_uri,
-            title_cache: created.title,
-            icon: "folder",
-          });
-        } catch {
-          // keep fallback node
-        }
-      }
-      animateLayout(160);
-      nodes.update((list) => [...list, registered]);
-      if (parentNodeId) ensureExpanded(parentNodeId);
-      createFolderOpen.set(false);
-      createFolderName.set("");
-    } catch (err) {
-      createFolderError.set(err instanceof Error ? err.message : t("common.createFailed"));
-    } finally {
-      creatingFolder.set(false);
-    }
-  };
-
   const registerUploadedFileNode = async (
     uploaded: { id: string; title: string; updated_at: string },
     parentNodeId: string | null,
@@ -654,7 +695,7 @@ export function WorkspaceView(): JSX.Element {
       node_kind: "file",
       target_uri: `fdb://${spaceId}/file/${uploaded.id}`,
       title_cache: uploaded.title,
-      icon: "file-text",
+      icon: "paperclip",
       is_pinned: false,
       updated_at: uploaded.updated_at,
     };
@@ -667,7 +708,7 @@ export function WorkspaceView(): JSX.Element {
           node_kind: "file",
           target_uri: fallbackNode.target_uri,
           title_cache: uploaded.title,
-          icon: "file-text",
+          icon: "paperclip",
         });
       } catch {
         // keep local node
@@ -960,11 +1001,285 @@ export function WorkspaceView(): JSX.Element {
     }
   };
 
+  const isValidTreeDrop = (
+    draggedId: string,
+    targetId: string,
+    position: TreeDropPosition,
+  ): boolean => {
+    const all = nodes();
+    if (!canDropWorkspaceNode(all, draggedId, targetId, position)) return false;
+    if (position === "inside") {
+      const target = nodeById().get(targetId);
+      if (!target || target.node_kind === "file") return false;
+    }
+    return true;
+  };
+
+  const handleDropNode = async (
+    draggedId: string,
+    targetId: string,
+    position: TreeDropPosition,
+  ) => {
+    if (!isValidTreeDrop(draggedId, targetId, position)) return;
+    const rawItems = buildReorderItemsAfterDrop(nodes(), draggedId, targetId, position);
+    if (!rawItems || rawItems.length === 0) return;
+
+    const reorderItems: ReorderWorkspaceNodeItem[] = rawItems.map((item) => ({
+      id: item.id,
+      parent_id: item.parent_id,
+      position: (item.sort_order + 1) * 1000,
+    }));
+
+    const prevNodes = nodes();
+    const patchById = new Map(reorderItems.map((item) => [item.id, item]));
+    const changed = prevNodes.some((n) => {
+      const patch = patchById.get(n.id);
+      if (!patch) return false;
+      return (n.parent_id ?? null) !== (patch.parent_id ?? null) || n.position !== patch.position;
+    });
+    if (!changed) return;
+
+    const draggedPatch = patchById.get(draggedId);
+    const destParentId = draggedPatch?.parent_id ?? null;
+
+    animateLayout(140);
+    nodes.update((list) =>
+      list.map((n) => {
+        const update = patchById.get(n.id);
+        return update
+          ? { ...n, parent_id: update.parent_id ?? null, position: update.position }
+          : n;
+      }),
+    );
+    if (destParentId) ensureExpanded(destParentId);
+
+    if (usingFallback()) return;
+    try {
+      const res = await apiClient.reorderWorkspaceNodes(activeSpaceId(), reorderItems);
+      if (res.nodes && res.nodes.length > 0) {
+        const serverMap = new Map(res.nodes.map((n) => [n.id, n]));
+        nodes.update((list) =>
+          list.map((n) => {
+            const srv = serverMap.get(n.id);
+            return srv ? { ...n, parent_id: srv.parent_id ?? null, position: srv.position } : n;
+          }),
+        );
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return;
+      nodes.set(prevNodes);
+      pushToast({
+        title: err instanceof Error ? err.message : t("common.saveFailed"),
+        severity: "danger",
+      });
+    }
+  };
+
+  const resetTreeDrag = () => {
+    dragCandidateId = null;
+    draggingNodeId.set(null);
+    dropTarget.set(null);
+  };
+
+  const finishTreeDrop = () => {
+    const draggedId = draggingNodeId();
+    const target = dropTarget();
+    resetTreeDrag();
+    if (draggedId && target) {
+      void handleDropNode(draggedId, target.targetId, target.position);
+    }
+  };
+
+  const loadTrashNodes = async () => {
+    trashLoading.set(true);
+    trashError.set(null);
+    try {
+      const list = await listWorkspaceTrashNodes(activeSpaceId());
+      trashItems.set(list);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        // Keep any archived nodes partitioned from listWorkspaceNodes
+      } else {
+        trashError.set(
+          err instanceof Error ? err.message : isEn() ? "Failed to load trash" : "加载回收站失败",
+        );
+      }
+    } finally {
+      trashLoading.set(false);
+    }
+  };
+
+  const handleOpenTrash = () => {
+    openContextMenuKey.set(null);
+    openMorePopoverNodeId.set(null);
+    openRowCreatePopoverNodeId.set(null);
+    trashOpen.set(true);
+    void loadTrashNodes();
+  };
+
+  const handleRestoreTrashNode = async (item: TrashNodeItem) => {
+    trashBusyNodeId.set(item.id);
+    trashError.set(null);
+    try {
+      const restored = await restoreWorkspaceTrashNode(activeSpaceId(), item.id);
+      trashItems.update((list) => list.filter((n) => n.id !== item.id));
+      animateLayout(160);
+      nodes.update((list) => {
+        if (list.some((n) => n.id === restored.id)) {
+          return list.map((n) => (n.id === restored.id ? restored : n));
+        }
+        return [...list, restored];
+      });
+      if (restored.parent_id) ensureExpanded(restored.parent_id);
+      selectWorkspaceNode(restored);
+      pushToast({
+        title: isEn()
+          ? `Restored "${restored.title_cache || item.title_cache}"`
+          : `已还原「${restored.title_cache || item.title_cache}」`,
+        severity: "success",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t("common.saveFailed");
+      trashError.set(msg);
+      pushToast({ title: msg, severity: "danger" });
+    } finally {
+      trashBusyNodeId.set(null);
+    }
+  };
+
+  const handlePermanentDeleteTrashNode = async (item: TrashNodeItem) => {
+    trashBusyNodeId.set(item.id);
+    trashError.set(null);
+    try {
+      await permanentDeleteWorkspaceTrashNode(activeSpaceId(), item.id);
+      trashItems.update((list) => list.filter((n) => n.id !== item.id));
+      pushToast({
+        title: isEn()
+          ? `Permanently deleted "${item.title_cache}"`
+          : `已永久删除「${item.title_cache}」`,
+        severity: "neutral",
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : isEn() ? "Failed to delete item" : "永久删除失败";
+      trashError.set(msg);
+      pushToast({ title: msg, severity: "danger" });
+    } finally {
+      trashBusyNodeId.set(null);
+    }
+  };
+
+  const handleConvertPageToTable = async (pageId: string) => {
+    if (!tablesEnabled()) {
+      pushToast({ title: t("workspace.tableDisabledNotice"), severity: "warning" });
+      return;
+    }
+    const spaceId = activeSpaceId();
+    const pageNode =
+      (selectedNode()?.node_kind === "page" ? selectedNode() : null) ??
+      nodes().find((n) => n.node_kind === "page" && extractTargetIdFromNode(n) === pageId) ??
+      null;
+    const parentNodeId = pageNode?.parent_id ?? null;
+    const rawTitle = (pageNode?.title_cache ?? "").trim();
+    const isUntitled =
+      !rawTitle ||
+      rawTitle === t("workspace.untitledPage") ||
+      rawTitle === t("pages.untitled");
+    const tableName = isUntitled
+      ? isEn()
+        ? "Untitled Table"
+        : "无标题多维表"
+      : rawTitle;
+    const presets = getTableStarterPresets();
+    const starter = presets.find((p) => p.key === "tasks") ?? presets[0];
+
+    try {
+      const created = await apiClient.createTable(spaceId, {
+        name: tableName,
+        fields: starter.fields,
+      });
+      const fallbackTableNode: WorkspaceNode = {
+        id: `tbl:${created.id}`,
+        space_id: spaceId,
+        parent_id: parentNodeId,
+        position: pageNode?.position ?? Date.now(),
+        provider_plugin: "core.tables",
+        node_kind: "table",
+        target_uri: `fdb://${spaceId}/table/${created.id}`,
+        title_cache: created.name,
+        icon: pageNode?.icon ?? null,
+        is_pinned: pageNode?.is_pinned ?? false,
+        updated_at: created.updated_at,
+      };
+      let registered = fallbackTableNode;
+      if (!usingFallback()) {
+        try {
+          registered = await apiClient.createWorkspaceNode(spaceId, {
+            parent_id: parentNodeId,
+            position: pageNode?.position,
+            provider_plugin: "core.tables",
+            node_kind: "table",
+            target_uri: fallbackTableNode.target_uri,
+            title_cache: created.name,
+            icon: pageNode?.icon ?? null,
+          });
+        } catch {
+          // keep local node if backend does not persist workspace_nodes
+        }
+      }
+
+      // Remove the replaced empty page node (best-effort server cleanup)
+      if (pageNode) {
+        const rawDocId = extractTargetIdFromNode(pageNode);
+        if (!usingFallback()) {
+          void apiClient.deleteWorkspaceNode(pageNode.id).catch(() => {});
+        } else {
+          void apiClient.deleteKbNode(rawDocId, "page").catch(() => {});
+        }
+      }
+
+      animateLayout(160);
+      nodes.update((list) => {
+        const withoutOld = pageNode ? list.filter((n) => n.id !== pageNode.id) : list;
+        return [...withoutOld, registered];
+      });
+      if (parentNodeId) ensureExpanded(parentNodeId);
+      selectWorkspaceNode(registered);
+      pushToast({
+        title: isEn()
+          ? `Converted to table "${created.name}"`
+          : `已原地转换为多维表「${created.name}」`,
+        severity: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : t("tables.createTableFailed"),
+        severity: "danger",
+      });
+    }
+  };
+
+  const handleRunAiPipeline = (node: WorkspaceNode) => {
+    const title = node.title_cache || t("pages.untitled");
+    const uri =
+      node.target_uri ||
+      `fdb://${node.space_id}/${node.node_kind}/${extractTargetIdFromNode(node)}`;
+    const prompt = isEn()
+      ? `Run the end-to-end FDBase knowledge pipeline on "${title}" (${node.node_kind}, ${uri}): 1) Extract structured facts via Refinery, 2) Propose structured rows for a multidimensional table (require HITL approval before writing), 3) Draft a concise summary page linked back to ${uri}, and 4) Prepare a Home Bento summary card for pinning.`
+      : `请针对「${title}」（类型：${node.node_kind}，URI：${uri}）执行端到端知识流管道：1）通过 Refinery 提炼关键结构化信息；2）整理为多维表记录草案并在写入前发起 HITL 审批；3）生成关联回 ${uri} 的汇总文档页；4）输出可固定到首页 Bento 画布的摘要卡片。`;
+    pushToast({
+      title: isEn() ? `Dispatched AI pipeline for "${title}"` : `已派发「${title}」AI 知识流管道`,
+      severity: "success",
+    });
+    navigate("agent", { initialPrompt: prompt });
+  };
+
   const handleDeleteNode = (node: WorkspaceNode) => {
     const snapshot: WorkspaceNode = { ...node };
     const prevIdx = nodes().findIndex((n) => n.id === node.id);
     animateLayout(160);
     nodes.update((list) => list.filter((n) => n.id !== node.id));
+    navHistory.update((h) => pruneNavHistory(h, new Set(nodes().map((n) => n.id))));
     if (selectedNodeId() === node.id) {
       const remaining = nodes();
       const nextSel = remaining.find((n) => n.node_kind !== "folder") ?? remaining[0] ?? null;
@@ -1031,12 +1346,18 @@ export function WorkspaceView(): JSX.Element {
     },
   }));
 
-  // Keyboard shortcuts (`Escape`, `⌘D`, `⌘⇧R`, `⌘⇧P`)
+  // Keyboard shortcuts (`Escape`, `⌘D`, `⌘⇧R`, `⌘⇧P`, `⌘[`, `⌘]`)
   const unbindEscape = keymap.bind(
     "escape",
     () => {
-      if (openContextMenuKey()) {
+      if (draggingNodeId()) {
+        resetTreeDrag();
+      } else if (openContextMenuKey()) {
         openContextMenuKey.set(null);
+      } else if (openMorePopoverNodeId()) {
+        openMorePopoverNodeId.set(null);
+      } else if (openRowCreatePopoverNodeId()) {
+        openRowCreatePopoverNodeId.set(null);
       } else if (searchOpen()) {
         animateLayout(180);
         searchOpen.set(false);
@@ -1049,41 +1370,27 @@ export function WorkspaceView(): JSX.Element {
     { when: "always" },
   );
 
-  const unbindDuplicate = keymap.bind(
-    "mod+d",
-    () => {
-      if (hasOpenDialog()) return;
+  const unbindWorkspaceShortcuts = registerWorkspaceShortcuts({
+    isBlocked: () => hasOpenDialog(),
+    duplicate: () => {
       const sel = selectedNode();
       if (sel) void handleDuplicateNode(sel);
     },
-    { when: "notEditing" },
-  );
-
-  const unbindRename = keymap.bind(
-    "mod+shift+r",
-    () => {
-      if (hasOpenDialog()) return;
+    rename: () => {
       const sel = selectedNode();
       if (sel) handleOpenRename(sel);
     },
-    { when: "notEditing" },
-  );
-
-  const unbindMove = keymap.bind(
-    "mod+shift+p",
-    () => {
-      if (hasOpenDialog()) return;
+    moveTo: () => {
       const sel = selectedNode();
       if (sel) handleOpenMove(sel);
     },
-    { when: "notEditing" },
-  );
+    navBack: () => handleNavBack(),
+    navForward: () => handleNavForward(),
+  });
 
   cleanup(() => {
     unbindEscape();
-    unbindDuplicate();
-    unbindRename();
-    unbindMove();
+    unbindWorkspaceShortcuts();
     for (const timer of pendingDeleteTimers.values()) {
       clearTimeout(timer);
     }
@@ -1129,6 +1436,90 @@ export function WorkspaceView(): JSX.Element {
     return items;
   });
 
+  const resourcePlugins = computed<PluginItem[]>(() =>
+    spacePlugins().filter(
+      (p) =>
+        p.enabled &&
+        p.id !== "core.kb" &&
+        p.id !== "core.tables" &&
+        p.id !== "core.workspace" &&
+        (p.id.startsWith("ext.") ||
+          p.category === "knowledge" ||
+          p.category === "workspace_resource"),
+    ),
+  );
+
+  const iconForResourcePlugin = (plugin: PluginItem): ToneIconName => {
+    const id = `${plugin.id} ${plugin.module_id ?? ""}`.toLowerCase();
+    if (id.includes("photo") || id.includes("image")) return "image";
+    if (id.includes("audio") || id.includes("meeting")) return "mic";
+    if (id.includes("calendar")) return "calendar";
+    if (id.includes("video")) return "layers";
+    if (id.includes("board") || id.includes("whiteboard")) return "palette";
+    return "blocks";
+  };
+
+  const handleCreateResourcePluginNode = async (
+    plugin: PluginItem,
+    explicitParentNodeId?: string | null,
+  ) => {
+    createMenuOpen.set(false);
+    const spaceId = activeSpaceId();
+    const parentNodeId =
+      explicitParentNodeId !== undefined ? explicitParentNodeId : activeParentWorkspaceNodeId();
+    const rawKind = (plugin.module_id || plugin.id.replace(/^ext\./, "") || "page")
+      .trim()
+      .toLowerCase();
+    const title = plugin.name || rawKind;
+    const iconName = iconForResourcePlugin(plugin);
+    const fallbackNode: WorkspaceNode = {
+      id: `${plugin.id}:${Date.now().toString(36)}`,
+      space_id: spaceId,
+      parent_id: parentNodeId,
+      position: Date.now(),
+      provider_plugin: plugin.id,
+      node_kind: rawKind,
+      target_uri: `fdb://${spaceId}/${rawKind}/${Date.now().toString(36)}`,
+      title_cache: title,
+      icon: iconName,
+      is_pinned: false,
+      updated_at: new Date().toISOString(),
+    };
+    let registered = fallbackNode;
+    if (!usingFallback()) {
+      try {
+        registered = await apiClient.createWorkspaceNode(spaceId, {
+          parent_id: parentNodeId,
+          provider_plugin: plugin.id,
+          node_kind: rawKind,
+          target_uri: fallbackNode.target_uri,
+          title_cache: title,
+          icon: iconName,
+        });
+      } catch {
+        // keep optimistic node when backend plugin node creation is unavailable
+      }
+    }
+    animateLayout(160);
+    nodes.update((list) => [...list, registered]);
+    if (parentNodeId) ensureExpanded(parentNodeId);
+    selectWorkspaceNode(registered);
+    pushToast({
+      title: isEn() ? `Created "${title}"` : `已新建「${title}」`,
+      severity: "success",
+    });
+  };
+
+  const buildExtraCreateOptions = (parentNodeId: string | null): CreateNodeMenuOption[] =>
+    resourcePlugins().map((plugin) => ({
+      id: plugin.id,
+      icon: iconForResourcePlugin(plugin),
+      title: plugin.name,
+      description: plugin.description || undefined,
+      testID: `workspace-create-plugin-${plugin.id}`,
+      onSelect: () => void handleCreateResourcePluginNode(plugin, parentNodeId),
+    }));
+
   const selectedPageChromeMeta = computed<PageChromeMeta | null>(() => {
     const sel = selectedNode();
     if (!sel || sel.node_kind !== "page") return null;
@@ -1159,11 +1550,42 @@ export function WorkspaceView(): JSX.Element {
     <View class="flex-1 flex-row bg-background overflow-hidden" testID="workspace-view">
       {/* Left 272px Unified Knowledge Workspace Tree */}
       <View class="w-[272px] bg-sidebar border-r border-border flex-col shrink-0">
-        {/* Clean Notion-style top bar: title + search icon + `+` menu ONLY */}
-        <View class="h-[54px] px-3.5 flex-row items-center justify-between gap-2">
-          <Text class="text-base font-semibold text-foreground">{t("workspace.title")}</Text>
+        {/* Clean Notion-style top bar: h-[46px] flush with right WorkspacePageChrome */}
+        <View
+          class="h-[46px] px-3.5 border-b border-border flex-row items-center justify-between gap-2 shrink-0"
+          testID="workspace-sidebar-topbar"
+        >
+          <View class="flex-row items-center gap-1 min-w-0 flex-1">
+            <Text class="text-base font-semibold text-foreground truncate">
+              {t("workspace.title")}
+            </Text>
+            <View class="flex-row items-center gap-0.5 shrink-0 ml-1" testID="workspace-nav-history">
+              <Button
+                testID="workspace-nav-back"
+                accessibilityLabel={isEn() ? "Back" : "后退"}
+                tooltip={<ToneTooltip label={isEn() ? "Back" : "后退"} shortcut="⌘[" />}
+                disabled={!canGoBackNav(navHistory())}
+                style={MOTION.press}
+                class="h-6 w-6 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-35"
+                onPress={() => handleNavBack()}
+              >
+                <ToneIcon name="chevron-left" size={13} class="tint-ink-secondary" />
+              </Button>
+              <Button
+                testID="workspace-nav-forward"
+                accessibilityLabel={isEn() ? "Forward" : "前进"}
+                tooltip={<ToneTooltip label={isEn() ? "Forward" : "前进"} shortcut="⌘]" />}
+                disabled={!canGoForwardNav(navHistory())}
+                style={MOTION.press}
+                class="h-6 w-6 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-35"
+                onPress={() => handleNavForward()}
+              >
+                <ToneIcon name="chevron-right" size={13} class="tint-ink-secondary" />
+              </Button>
+            </View>
+          </View>
 
-          <View class="flex-row items-center gap-1">
+          <View class="flex-row items-center gap-1 shrink-0">
             <Button
               testID="workspace-search-toggle"
               accessibilityLabel={t("workspace.search")}
@@ -1194,8 +1616,15 @@ export function WorkspaceView(): JSX.Element {
               popupStyle={MOTION.popover}
               popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
               popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
-              popupClass="w-[184px] rounded-[12px] bg-panel border border-outline shadow-tone-m p-1.5 gap-0.5"
-              onOpenChange={({ open }) => createMenuOpen.set(open)}
+              popupClass="w-[248px] rounded-[12px] bg-panel border border-outline shadow-tone-m p-1.5"
+              onOpenChange={({ open }) => {
+                if (open) {
+                  openContextMenuKey.set(null);
+                  openMorePopoverNodeId.set(null);
+                  openRowCreatePopoverNodeId.set(null);
+                }
+                createMenuOpen.set(open);
+              }}
               trigger={
                 <Button
                   testID="workspace-create-menu-btn"
@@ -1203,67 +1632,28 @@ export function WorkspaceView(): JSX.Element {
                   tooltip={<ToneTooltip label={t("workspace.newMenu")} shortcut="⌘N" />}
                   style={MOTION.press}
                   class="h-7 w-7 rounded-full items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-                  onPress={() => createMenuOpen.update((v) => !v)}
                 >
                   <ToneIcon name="plus" size={15} class="tint-foreground" />
                 </Button>
               }
             >
-              <If when={kbEnabled()}>
-                <Button
-                  testID="workspace-create-page"
-                  style={MOTION.hover}
-                  class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
-                  onPress={() => void handleQuickCreatePage()}
-                >
-                  <ToneIcon name="book-open" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{t("workspace.newPage")}</Text>
-                </Button>
-              </If>
-              <If when={tablesEnabled()}>
-                <Button
-                  testID="workspace-create-table"
-                  style={MOTION.hover}
-                  class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
-                  onPress={() => handleOpenCreateTable(undefined)}
-                >
-                  <ToneIcon name="table-2" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{t("workspace.newTable")}</Text>
-                </Button>
-              </If>
-              <If when={kbEnabled()}>
-                <Button
-                  testID="workspace-upload-file"
-                  style={MOTION.hover}
-                  class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
-                  onPress={() => void handleTriggerUploadFile(undefined)}
-                >
-                  <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{t("workspace.uploadFile")}</Text>
-                </Button>
-                <View class="h-[1px] bg-border my-0.5" />
-                <Button
-                  testID="workspace-create-folder"
-                  style={MOTION.hover}
-                  class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
-                  onPress={() => {
-                    createMenuOpen.set(false);
-                    createFolderName.set("");
-                    createFolderError.set(null);
-                    createFolderOpen.set(true);
-                  }}
-                >
-                  <ToneIcon name="folder" size={14} class="tint-ink-secondary" />
-                  <Text class="text-sm text-foreground">{t("workspace.newFolder")}</Text>
-                </Button>
-              </If>
+              <CreateNodeMenu
+                kbEnabled={kbEnabled()}
+                tablesEnabled={tablesEnabled()}
+                filesEnabled={kbEnabled()}
+                extraOptions={buildExtraCreateOptions(null)}
+                onCreatePage={() => void handleQuickCreatePage(null)}
+                onCreateTable={() => handleOpenCreateTable(null)}
+                onUploadFile={() => void handleTriggerUploadFile(null)}
+                onClose={() => createMenuOpen.set(false)}
+              />
             </Popover>
           </View>
         </View>
 
         {/* On-demand Search & Kind Filter (progressive disclosure: clean Notion/Feishu tree by default) */}
         <If when={searchOpen()}>
-          <View class="px-3 pb-2 gap-1.5">
+          <View class="px-3 pt-2 pb-2 gap-1.5">
             <ToneInput
               value={searchRaw()}
               placeholder={t("workspace.searchPlaceholder")}
@@ -1389,6 +1779,7 @@ export function WorkspaceView(): JSX.Element {
                                 onMoveUp={(n) => void handleReorderSibling(n, "up")}
                                 onMoveDown={(n) => void handleReorderSibling(n, "down")}
                                 onDelete={(n) => handleDeleteNode(n)}
+                                onRunAiPipeline={(n) => handleRunAiPipeline(n)}
                                 trigger={
                                   <Button
                                     testID={`workspace-favorite-${favNode().id}`}
@@ -1435,8 +1826,8 @@ export function WorkspaceView(): JSX.Element {
                   const parentId = entry.id.slice(WORKSPACE_EMPTY_CHILD_PREFIX.length);
                   return (
                     <View
-                      class="flex-row items-center py-1 pr-2 flex-1 min-w-0"
-                      style={{ paddingLeft: 20 + entry.depth * 14 }}
+                      class="h-[26px] flex-row items-center pr-2 flex-1 min-w-0"
+                      style={{ paddingLeft: 24 + entry.depth * 16 }}
                       testID={`workspace-empty-child-${parentId}`}
                     >
                       <Text class="text-xs text-ink-tertiary truncate">{entry.label}</Text>
@@ -1448,20 +1839,29 @@ export function WorkspaceView(): JSX.Element {
                 const menuKey = `tree:${entry.id}`;
                 const isSelected = () => selectedNodeId() === entry.id;
                 const isExpanded = () => expandedIds().includes(entry.id);
-                const isMenuOpen = () => openContextMenuKey() === menuKey;
+                const hasChildren = () => parentIdsWithChildren().has(entry.id);
+                const isCtxOpen = () => openContextMenuKey() === menuKey;
+                const isMoreOpen = () => openMorePopoverNodeId() === entry.id;
+                const isAddOpen = () => openRowCreatePopoverNodeId() === entry.id;
+                const anyRowMenuOpen = () => isCtxOpen() || isMoreOpen() || isAddOpen();
                 const moveState = () => getSiblingMoveState(nodes(), entry.id);
+                const isDragged = () => draggingNodeId() === entry.id;
+                const activeDrop = () =>
+                  dropTarget()?.targetId === entry.id ? dropTarget()?.position ?? null : null;
 
                 return (
                   <If when={Boolean(currentNode())}>
                     <WorkspaceContextMenu
                       node={currentNode() as WorkspaceNode}
-                      open={isMenuOpen()}
+                      open={isCtxOpen()}
                       kbEnabled={kbEnabled()}
                       tablesEnabled={tablesEnabled()}
                       canMoveUp={moveState().canMoveUp}
                       canMoveDown={moveState().canMoveDown}
                       onOpenChange={(isOpen) => {
                         if (isOpen) {
+                          openMorePopoverNodeId.set(null);
+                          openRowCreatePopoverNodeId.set(null);
                           openContextMenuKey.set(menuKey);
                         } else if (openContextMenuKey() === menuKey) {
                           openContextMenuKey.set(null);
@@ -1478,15 +1878,86 @@ export function WorkspaceView(): JSX.Element {
                       onMoveUp={(n) => void handleReorderSibling(n, "up")}
                       onMoveDown={(n) => void handleReorderSibling(n, "down")}
                       onDelete={(n) => handleDeleteNode(n)}
+                      onRunAiPipeline={(n) => handleRunAiPipeline(n)}
                       trigger={
                         <View
-                          class="flex-row items-center gap-0.5 py-1 pr-1.5 flex-1 min-w-0"
-                          style={{ paddingLeft: 4 + entry.depth * 14 }}
+                          class={`relative h-[30px] flex-row items-center gap-0.5 pr-1.5 flex-1 min-w-0 rounded-[8px] ${
+                            isDragged() ? "opacity-50" : ""
+                          } ${
+                            activeDrop() === "inside"
+                              ? "outline-2 outline-cobalt bg-cobalt/10"
+                              : ""
+                          }`}
+                          style={{ paddingLeft: 4 + entry.depth * 16 }}
                           testID={`workspace-node-row-${entry.id}`}
+                          onMouseMove={(e) => {
+                            if (e.pressedButton === "left") {
+                              if (dragCandidateId === null && !draggingNodeId()) {
+                                dragCandidateId = entry.id;
+                                dragOriginY = e.pagePosition.y;
+                                return;
+                              }
+                              if (
+                                !draggingNodeId() &&
+                                dragCandidateId &&
+                                Math.abs(e.pagePosition.y - dragOriginY) >= 5
+                              ) {
+                                openContextMenuKey.set(null);
+                                openMorePopoverNodeId.set(null);
+                                openRowCreatePopoverNodeId.set(null);
+                                draggingNodeId.set(dragCandidateId);
+                              }
+                              const activeDrag = draggingNodeId();
+                              if (activeDrag) {
+                                if (activeDrag === entry.id) {
+                                  dropTarget.set(null);
+                                  return;
+                                }
+                                const y = e.position.y;
+                                const canNest = currentNode()?.node_kind !== "file";
+                                let zone: TreeDropPosition;
+                                if (y < 8) {
+                                  zone = "before";
+                                } else if (y > 22) {
+                                  zone = "after";
+                                } else if (canNest) {
+                                  zone = "inside";
+                                } else {
+                                  zone = y < 15 ? "before" : "after";
+                                }
+                                const valid = isValidTreeDrop(activeDrag, entry.id, zone);
+                                dropTarget.set(valid ? { targetId: entry.id, position: zone } : null);
+                              }
+                            } else if (draggingNodeId() || dragCandidateId) {
+                              finishTreeDrop();
+                            }
+                          }}
+                          onMouseUp={() => {
+                            if (draggingNodeId()) {
+                              finishTreeDrop();
+                            } else {
+                              dragCandidateId = null;
+                            }
+                          }}
                         >
+                          {/* W11 Drop insertion indicators */}
+                          <If when={activeDrop() === "before"}>
+                            <View
+                              testID={`workspace-drop-line-before-${entry.id}`}
+                              class="absolute left-2 right-2 top-0 h-[2px] rounded-full bg-cobalt"
+                            />
+                          </If>
+                          <If when={activeDrop() === "after"}>
+                            <View
+                              testID={`workspace-drop-line-after-${entry.id}`}
+                              class="absolute left-2 right-2 bottom-0 h-[2px] rounded-full bg-cobalt"
+                            />
+                          </If>
+
+                          {/* W3: Hide expand chevron on unhovered leaf nodes without children */}
                           <If
                             when={entry.folder}
-                            else={<View class="w-5 h-5 shrink-0" />}
+                            else={<View class="w-4 h-4 shrink-0" />}
                           >
                             <Button
                               testID={`workspace-expand-${entry.id}`}
@@ -1495,7 +1966,11 @@ export function WorkspaceView(): JSX.Element {
                               })}
                               expanded={isExpanded()}
                               style={MOTION.press}
-                              class="w-5 h-5 rounded-[5px] items-center justify-center shrink-0 hover:bg-tint-strong/60 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
+                              class={`w-4 h-4 rounded-[4px] items-center justify-center shrink-0 hover:bg-tint-strong/60 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring ${
+                                hasChildren() || isExpanded()
+                                  ? "opacity-100"
+                                  : "opacity-0 group-hover:opacity-100"
+                              }`}
                               onPress={() => toggleNodeExpanded(entry.id)}
                             >
                               <ToneIcon
@@ -1509,7 +1984,7 @@ export function WorkspaceView(): JSX.Element {
 
                           <Button
                             testID={`workspace-node-${entry.id}`}
-                            class="flex-1 flex-row items-center gap-1.5 min-w-0 py-0.5 pr-1 focus-visible:outline-2 focus-visible:outline-ring"
+                            class="flex-1 flex-row items-center gap-1.5 min-w-0 h-full pr-1 focus-visible:outline-2 focus-visible:outline-ring"
                             onPress={() => {
                               const target = currentNode();
                               if (target) handleNodeRowPress(target);
@@ -1529,53 +2004,125 @@ export function WorkspaceView(): JSX.Element {
                             </Text>
                           </Button>
 
-                          {/* Notion-style hover micro-actions: `+` subpage & `...` action menu */}
+                          {/* Hover micro-actions: independent `+` CreateNodeMenu Popover & `...` WorkspaceNodeMenuContent Popover */}
                           <View
                             class={`flex-row items-center gap-0.5 shrink-0 ${
-                              isMenuOpen() ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                              anyRowMenuOpen() ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                             }`}
                           >
                             <If
                               when={
-                                kbEnabled() && currentNode()?.node_kind !== "file"
+                                (kbEnabled() || tablesEnabled()) &&
+                                currentNode()?.node_kind !== "file"
                               }
                             >
-                              <Button
-                                testID={`workspace-node-add-${entry.id}`}
-                                accessibilityLabel={t("workspace.addSubpageA11y", {
-                                  title: currentNode()?.title_cache || entry.label,
-                                })}
-                                tooltip={<ToneTooltip label={t("workspace.newSubpage")} />}
-                                style={MOTION.press}
-                                class="w-5 h-5 rounded-[5px] items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
-                                onPress={() => void handleQuickCreatePage(entry.id)}
+                              <Popover
+                                open={isAddOpen()}
+                                placement="bottom"
+                                align="end"
+                                offset={6}
+                                popupStyle={MOTION.popover}
+                                popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
+                                popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
+                                popupClass="w-[248px] rounded-[12px] bg-panel border border-outline shadow-tone-m p-1.5"
+                                onOpenChange={({ open }) => {
+                                  if (open) {
+                                    openContextMenuKey.set(null);
+                                    openMorePopoverNodeId.set(null);
+                                    openRowCreatePopoverNodeId.set(entry.id);
+                                  } else if (openRowCreatePopoverNodeId() === entry.id) {
+                                    openRowCreatePopoverNodeId.set(null);
+                                  }
+                                }}
+                                trigger={
+                                  <Button
+                                    testID={`workspace-node-add-${entry.id}`}
+                                    accessibilityLabel={t("workspace.addSubpageA11y", {
+                                      title: currentNode()?.title_cache || entry.label,
+                                    })}
+                                    tooltip={<ToneTooltip label={t("workspace.newMenu")} />}
+                                    hasPopup={true}
+                                    expanded={isAddOpen()}
+                                    style={MOTION.press}
+                                    class="w-5 h-5 rounded-[5px] items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
+                                  >
+                                    <ToneIcon name="plus" size={12} class="tint-ink-secondary" />
+                                  </Button>
+                                }
                               >
-                                <ToneIcon name="plus" size={12} class="tint-ink-secondary" />
-                              </Button>
+                                <CreateNodeMenu
+                                  parentTitle={currentNode()?.title_cache || entry.label}
+                                  kbEnabled={kbEnabled()}
+                                  tablesEnabled={tablesEnabled()}
+                                  filesEnabled={kbEnabled()}
+                                  extraOptions={buildExtraCreateOptions(entry.id)}
+                                  onCreatePage={() => void handleQuickCreatePage(entry.id)}
+                                  onCreateTable={() => handleOpenCreateTable(entry.id)}
+                                  onUploadFile={() => void handleTriggerUploadFile(entry.id)}
+                                  onClose={() => openRowCreatePopoverNodeId.set(null)}
+                                />
+                              </Popover>
                             </If>
 
-                            <Button
-                              testID={`workspace-node-more-${entry.id}`}
-                              accessibilityLabel={t("workspace.nodeMoreA11y", {
-                                title: currentNode()?.title_cache || entry.label,
-                              })}
-                              tooltip={<ToneTooltip label={t("workspace.nodeActions")} />}
-                              hasPopup={true}
-                              expanded={isMenuOpen()}
-                              style={MOTION.press}
-                              class="w-5 h-5 rounded-[5px] items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
-                              onPress={() =>
-                                openContextMenuKey.update((curr) =>
-                                  curr === menuKey ? null : menuKey,
-                                )
+                            <Popover
+                              open={isMoreOpen()}
+                              placement="bottom"
+                              align="end"
+                              offset={6}
+                              popupStyle={MOTION.popover}
+                              popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
+                              popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
+                              popupClass="w-[236px] rounded-[12px] bg-panel border border-outline shadow-tone-m p-1.5"
+                              onOpenChange={({ open }) => {
+                                if (open) {
+                                  openContextMenuKey.set(null);
+                                  openRowCreatePopoverNodeId.set(null);
+                                  openMorePopoverNodeId.set(entry.id);
+                                } else if (openMorePopoverNodeId() === entry.id) {
+                                  openMorePopoverNodeId.set(null);
+                                }
+                              }}
+                              trigger={
+                                <Button
+                                  testID={`workspace-node-more-${entry.id}`}
+                                  accessibilityLabel={t("workspace.nodeMoreA11y", {
+                                    title: currentNode()?.title_cache || entry.label,
+                                  })}
+                                  tooltip={<ToneTooltip label={t("workspace.nodeActions")} />}
+                                  hasPopup={true}
+                                  expanded={isMoreOpen()}
+                                  style={MOTION.press}
+                                  class="w-5 h-5 rounded-[5px] items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
+                                >
+                                  <ToneIcon
+                                    name="more-horizontal"
+                                    size={12}
+                                    class="tint-ink-secondary"
+                                  />
+                                </Button>
                               }
                             >
-                              <ToneIcon
-                                name="more-horizontal"
-                                size={12}
-                                class="tint-ink-secondary"
+                              <WorkspaceNodeMenuContent
+                                node={currentNode() as WorkspaceNode}
+                                kbEnabled={kbEnabled()}
+                                tablesEnabled={tablesEnabled()}
+                                canMoveUp={moveState().canMoveUp}
+                                canMoveDown={moveState().canMoveDown}
+                                onClose={() => openMorePopoverNodeId.set(null)}
+                                onTogglePin={(n) => void handleTogglePin(n)}
+                                onCreateSubpage={(n) => void handleQuickCreatePage(n.id)}
+                                onCreateSubtable={(n) => handleOpenCreateTable(n.id)}
+                                onUploadSubfile={(n) => void handleTriggerUploadFile(n.id)}
+                                onCopyLink={(n) => void handleCopyNodeLink(n)}
+                                onDuplicate={(n) => void handleDuplicateNode(n)}
+                                onRename={(n) => handleOpenRename(n)}
+                                onMoveTo={(n) => handleOpenMove(n)}
+                                onMoveUp={(n) => void handleReorderSibling(n, "up")}
+                                onMoveDown={(n) => void handleReorderSibling(n, "down")}
+                                onDelete={(n) => handleDeleteNode(n)}
+                                onRunAiPipeline={(n) => handleRunAiPipeline(n)}
                               />
-                            </Button>
+                            </Popover>
                           </View>
                         </View>
                       }
@@ -1607,6 +2154,27 @@ export function WorkspaceView(): JSX.Element {
             />
           </If>
         </View>
+
+        {/* W12 Compact Trash Footer Entry */}
+        <View class="px-2 py-1.5 border-t border-border shrink-0">
+          <Button
+            testID="workspace-trash-btn"
+            accessibilityLabel={isEn() ? "Open Trash" : "打开回收站"}
+            style={MOTION.hover}
+            class="w-full h-8 px-2.5 rounded-[8px] flex-row items-center gap-2 hover:bg-tint-field active:bg-tint-strong focus-visible:outline-2 focus-visible:outline-ring"
+            onPress={() => handleOpenTrash()}
+          >
+            <ToneIcon name="trash-2" size={14} class="tint-ink-tertiary shrink-0" />
+            <Text class="text-xs font-medium text-ink-secondary flex-1 truncate">
+              {isEn() ? "Trash" : "回收站"}
+            </Text>
+            <If when={trashItems().length > 0}>
+              <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
+                {String(trashItems().length)}
+              </Text>
+            </If>
+          </Button>
+        </View>
       </View>
 
       {/* Right Main Canvas: seamlessly renders Page / Table / File canvas by selected node kind */}
@@ -1625,6 +2193,11 @@ export function WorkspaceView(): JSX.Element {
               onUpdateNodeMeta={(patch) => {
                 const sel = selectedNode();
                 if (sel) void handleUpdateNodeMeta(sel.id, patch);
+              }}
+              onConvertPageToTable={(pageId) => handleConvertPageToTable(pageId)}
+              onUploadFile={() => {
+                const sel = selectedNode();
+                return handleTriggerUploadFile(sel?.parent_id ?? null);
               }}
               onDuplicatePage={canvasMetaBridge().onDuplicate}
               onDeletePage={canvasMetaBridge().onDelete}
@@ -1757,43 +2330,18 @@ export function WorkspaceView(): JSX.Element {
         onConfirm={(parentId) => void handleConfirmMove(parentId)}
       />
 
-      {/* Create Folder Dialog */}
-      <ToneDialog
-        open={createFolderOpen()}
-        title={t("workspace.newFolder")}
-        testID="workspace-create-folder-dialog"
-        onClose={() => createFolderOpen.set(false)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("common.cancel")}
-              variant="ghost"
-              onPress={() => createFolderOpen.set(false)}
-            />
-            <ToneButton
-              label={t("common.create")}
-              variant="primary"
-              busy={creatingFolder()}
-              testID="workspace-confirm-create-folder"
-              onPress={() => void handleConfirmCreateFolder()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("pages.nameLabel")}
-          value={createFolderName()}
-          placeholder={t("workspace.folderPlaceholder")}
-          error={createFolderError()}
-          autoFocus={true}
-          testID="workspace-create-folder-input"
-          onChange={(v) => {
-            createFolderName.set(v);
-            if (createFolderError()) createFolderError.set(null);
-          }}
-          onSubmit={() => void handleConfirmCreateFolder()}
-        />
-      </ToneDialog>
+      {/* W12 Workspace Trash Drawer */}
+      <WorkspaceTrashDrawer
+        open={trashOpen()}
+        items={trashItems()}
+        loading={trashLoading()}
+        busyNodeId={trashBusyNodeId()}
+        error={trashError()}
+        onClose={() => trashOpen.set(false)}
+        onRefresh={() => void loadTrashNodes()}
+        onRestore={(item) => handleRestoreTrashNode(item)}
+        onPermanentDelete={(item) => handlePermanentDeleteTrashNode(item)}
+      />
 
       {/* Create Table Dialog */}
       <ToneDialog
