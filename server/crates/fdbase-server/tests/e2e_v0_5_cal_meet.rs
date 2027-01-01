@@ -679,6 +679,11 @@ async fn meetings_blobs_soft_uris_and_hitl_approval_gate() -> Result<(), Box<dyn
             transcript_md: Some("Alice: Let's ship v0.5.\nBob: Agreed.".to_string()),
             notes_md: Some("- Follow up on calendar ICS\n- Verify audio blobs".to_string()),
             linked_uris: Some(vec![linked_cal_uri.clone(), linked_kb_uri.clone()]),
+            audio_duration_ms: None,
+            consent_mode: None,
+            transcription_status: None,
+            summary_status: None,
+            calendar_event_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -1199,6 +1204,11 @@ async fn calendar_and_meetings_cross_space_rbac_and_cross_org_isolation()
             transcript_md: Some("Confidential transcript".to_string()),
             notes_md: Some("Confidential notes".to_string()),
             linked_uris: None,
+            audio_duration_ms: None,
+            consent_mode: None,
+            transcription_status: None,
+            summary_status: None,
+            calendar_event_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -1472,6 +1482,11 @@ async fn calendar_and_meetings_cross_space_rbac_and_cross_org_isolation()
             transcript_md: None,
             notes_md: None,
             linked_uris: None,
+            audio_duration_ms: None,
+            consent_mode: None,
+            transcription_status: None,
+            summary_status: None,
+            calendar_event_id: None,
         }),
     )
     .await?;
@@ -1484,15 +1499,7 @@ async fn calendar_and_meetings_cross_space_rbac_and_cross_org_isolation()
         Some(&viewer_a_token),
         Some(&UpdateMeetingRequest {
             title: Some("Mutated".to_string()),
-            status: None,
-            started_at: None,
-            ended_at: None,
-            location: None,
-            participants: None,
-            summary_md: None,
-            transcript_md: None,
-            notes_md: None,
-            linked_uris: None,
+            ..Default::default()
         }),
     )
     .await?;
@@ -1640,6 +1647,11 @@ async fn core_plugins_toggle_disable_suppresses_and_reenable_is_lossless()
             transcript_md: Some(format!("Transcript mentioning {needle}")),
             notes_md: Some("Lossless notes".to_string()),
             linked_uris: None,
+            audio_duration_ms: None,
+            consent_mode: None,
+            transcription_status: None,
+            summary_status: None,
+            calendar_event_id: None,
         }),
         StatusCode::CREATED,
     )

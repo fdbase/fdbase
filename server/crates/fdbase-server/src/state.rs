@@ -156,6 +156,7 @@ impl AppState {
             Arc::clone(&bot_executor) as Arc<dyn fdbase_mod_bots::BotReplyExecutor>
         ));
         let tools = match build_default_tool_registry(
+            Arc::clone(&core),
             Arc::clone(&kb),
             Arc::clone(&tables),
             Arc::clone(&calendar),

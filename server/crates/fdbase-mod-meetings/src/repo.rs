@@ -14,6 +14,8 @@ use sqlx::postgres::PgRow;
 use sqlx::{Decode, Postgres, Row, Type};
 use uuid::Uuid;
 
+use crate::domain::escape_ilike;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AccessScope {
     pub(crate) org_id: OrgId,
@@ -51,6 +53,11 @@ pub(crate) struct InsertMeetingParams {
     pub(crate) transcript_md: String,
     pub(crate) notes_md: String,
     pub(crate) linked_uris: Vec<String>,
+    pub(crate) audio_duration_ms: i64,
+    pub(crate) consent_mode: String,
+    pub(crate) transcription_status: String,
+    pub(crate) summary_status: String,
+    pub(crate) calendar_event_id: Option<Uuid>,
     pub(crate) created_by: UserId,
 }
 
@@ -68,6 +75,11 @@ pub(crate) struct UpdateMeetingParams {
     pub(crate) transcript_md: String,
     pub(crate) notes_md: String,
     pub(crate) linked_uris: Vec<String>,
+    pub(crate) audio_duration_ms: i64,
+    pub(crate) consent_mode: String,
+    pub(crate) transcription_status: String,
+    pub(crate) summary_status: String,
+    pub(crate) calendar_event_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -169,14 +181,18 @@ impl MeetingsRepo {
         &self,
         params: ListMeetingsParams<'_>,
     ) -> Result<Vec<MeetingSummary>, AppError> {
+        let ilike_pattern = params.query.map(|q| format!("%{}%", escape_ilike(q)));
         let rows = sqlx::query(
             "SELECT m.id, m.org_id, m.space_id, m.title, m.status, m.started_at, m.ended_at,
                     m.location, m.participants_json, m.summary_md, m.audio_blob_key,
-                    m.audio_filename, m.audio_mime_type, m.audio_size_bytes, m.linked_uris_json,
-                    m.created_by, m.created_at, m.updated_at,
+                    m.audio_filename, m.audio_mime_type, m.audio_size_bytes, m.audio_duration_ms,
+                    m.consent_mode, m.transcription_status, m.summary_status, m.calendar_event_id,
+                    m.linked_uris_json, m.created_by, m.created_at, m.updated_at,
                     COUNT(a.id)::BIGINT AS action_item_count,
                     COUNT(a.id) FILTER (WHERE a.status IN ('open', 'in_progress'))::BIGINT
-                        AS open_action_count
+                        AS open_action_count,
+                    (SELECT COUNT(*)::BIGINT FROM meeting_transcript_segments s
+                     WHERE s.meeting_id = m.id) AS segment_count
              FROM meeting_records m
              LEFT JOIN meeting_action_items a ON a.meeting_id = m.id
              WHERE m.org_id = $1
@@ -195,10 +211,10 @@ impl MeetingsRepo {
                        coalesce(m.notes_md, '') || ' ' ||
                        coalesce(m.transcript_md, '')
                    ) @@ plainto_tsquery('simple', $6)
-                   OR m.title ILIKE '%' || $6 || '%'
-                   OR m.summary_md ILIKE '%' || $6 || '%'
-                   OR m.notes_md ILIKE '%' || $6 || '%'
-                   OR m.transcript_md ILIKE '%' || $6 || '%'
+                   OR m.title ILIKE $7 ESCAPE '\\'
+                   OR m.summary_md ILIKE $7 ESCAPE '\\'
+                   OR m.notes_md ILIKE $7 ESCAPE '\\'
+                   OR m.transcript_md ILIKE $7 ESCAPE '\\'
                )
              GROUP BY m.id
              ORDER BY m.updated_at DESC, m.created_at DESC
@@ -210,6 +226,7 @@ impl MeetingsRepo {
         .bind(params.scope.is_org_admin)
         .bind(params.scope.user_id.as_uuid())
         .bind(params.query)
+        .bind(ilike_pattern)
         .fetch_all(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed listing meetings: {err}")))?;
@@ -221,14 +238,18 @@ impl MeetingsRepo {
         &self,
         params: SearchMeetingsParams<'_>,
     ) -> Result<Vec<MeetingSummary>, AppError> {
+        let ilike_pattern = format!("%{}%", escape_ilike(params.query));
         let rows = sqlx::query(
             "SELECT m.id, m.org_id, m.space_id, m.title, m.status, m.started_at, m.ended_at,
                     m.location, m.participants_json, m.summary_md, m.audio_blob_key,
-                    m.audio_filename, m.audio_mime_type, m.audio_size_bytes, m.linked_uris_json,
-                    m.created_by, m.created_at, m.updated_at,
+                    m.audio_filename, m.audio_mime_type, m.audio_size_bytes, m.audio_duration_ms,
+                    m.consent_mode, m.transcription_status, m.summary_status, m.calendar_event_id,
+                    m.linked_uris_json, m.created_by, m.created_at, m.updated_at,
                     COUNT(a.id)::BIGINT AS action_item_count,
                     COUNT(a.id) FILTER (WHERE a.status IN ('open', 'in_progress'))::BIGINT
                         AS open_action_count,
+                    (SELECT COUNT(*)::BIGINT FROM meeting_transcript_segments s
+                     WHERE s.meeting_id = m.id) AS segment_count,
                     (
                         ts_rank(
                             to_tsvector(
@@ -240,10 +261,10 @@ impl MeetingsRepo {
                             ),
                             plainto_tsquery('simple', $3)
                         )
-                        + CASE WHEN m.title ILIKE '%' || $3 || '%' THEN 1.0 ELSE 0.0 END
-                        + CASE WHEN m.summary_md ILIKE '%' || $3 || '%' THEN 0.5 ELSE 0.0 END
-                        + CASE WHEN m.notes_md ILIKE '%' || $3 || '%' THEN 0.3 ELSE 0.0 END
-                        + CASE WHEN m.transcript_md ILIKE '%' || $3 || '%' THEN 0.2 ELSE 0.0 END
+                        + CASE WHEN m.title ILIKE $7 ESCAPE '\\' THEN 1.0 ELSE 0.0 END
+                        + CASE WHEN m.summary_md ILIKE $7 ESCAPE '\\' THEN 0.5 ELSE 0.0 END
+                        + CASE WHEN m.notes_md ILIKE $7 ESCAPE '\\' THEN 0.3 ELSE 0.0 END
+                        + CASE WHEN m.transcript_md ILIKE $7 ESCAPE '\\' THEN 0.2 ELSE 0.0 END
                     )::REAL AS rank
              FROM meeting_records m
              LEFT JOIN meeting_action_items a ON a.meeting_id = m.id
@@ -261,10 +282,10 @@ impl MeetingsRepo {
                        coalesce(m.notes_md, '') || ' ' ||
                        coalesce(m.transcript_md, '')
                    ) @@ plainto_tsquery('simple', $3)
-                   OR m.title ILIKE '%' || $3 || '%'
-                   OR m.summary_md ILIKE '%' || $3 || '%'
-                   OR m.notes_md ILIKE '%' || $3 || '%'
-                   OR m.transcript_md ILIKE '%' || $3 || '%'
+                   OR m.title ILIKE $7 ESCAPE '\\'
+                   OR m.summary_md ILIKE $7 ESCAPE '\\'
+                   OR m.notes_md ILIKE $7 ESCAPE '\\'
+                   OR m.transcript_md ILIKE $7 ESCAPE '\\'
                )
              GROUP BY m.id
              ORDER BY rank DESC, m.updated_at DESC
@@ -276,6 +297,7 @@ impl MeetingsRepo {
         .bind(params.limit)
         .bind(params.scope.is_org_admin)
         .bind(params.scope.user_id.as_uuid())
+        .bind(&ilike_pattern)
         .fetch_all(self.db.pool())
         .await
         .map_err(|err| AppError::Internal(format!("failed searching meetings: {err}")))?;
@@ -292,10 +314,14 @@ impl MeetingsRepo {
             "SELECT m.id, m.org_id, m.space_id, m.title, m.status, m.started_at, m.ended_at,
                     m.location, m.participants_json, m.summary_md, m.transcript_md, m.notes_md,
                     m.audio_blob_key, m.audio_filename, m.audio_mime_type, m.audio_size_bytes,
-                    m.linked_uris_json, m.created_by, m.created_at, m.updated_at,
+                    m.audio_duration_ms, m.consent_mode, m.transcription_status, m.summary_status,
+                    m.calendar_event_id, m.linked_uris_json, m.created_by, m.created_at,
+                    m.updated_at,
                     COUNT(a.id)::BIGINT AS action_item_count,
                     COUNT(a.id) FILTER (WHERE a.status IN ('open', 'in_progress'))::BIGINT
-                        AS open_action_count
+                        AS open_action_count,
+                    (SELECT COUNT(*)::BIGINT FROM meeting_transcript_segments s
+                     WHERE s.meeting_id = m.id) AS segment_count
              FROM meeting_records m
              LEFT JOIN meeting_action_items a ON a.meeting_id = m.id
              WHERE m.id = $1
@@ -335,14 +361,17 @@ impl MeetingsRepo {
             "INSERT INTO meeting_records (
                  org_id, space_id, title, status, started_at, ended_at, location,
                  participants_json, summary_md, transcript_md, notes_md,
-                 linked_uris_json, created_by
+                 linked_uris_json, audio_duration_ms, consent_mode,
+                 transcription_status, summary_status, calendar_event_id, created_by
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
              RETURNING id, org_id, space_id, title, status, started_at, ended_at, location,
                        participants_json, summary_md, transcript_md, notes_md,
                        audio_blob_key, audio_filename, audio_mime_type, audio_size_bytes,
-                       linked_uris_json, created_by, created_at, updated_at,
-                       0::BIGINT AS action_item_count, 0::BIGINT AS open_action_count",
+                       audio_duration_ms, consent_mode, transcription_status, summary_status,
+                       calendar_event_id, linked_uris_json, created_by, created_at, updated_at,
+                       0::BIGINT AS action_item_count, 0::BIGINT AS open_action_count,
+                       0::BIGINT AS segment_count",
         )
         .bind(params.org_id.as_uuid())
         .bind(params.space_id.as_uuid())
@@ -356,6 +385,11 @@ impl MeetingsRepo {
         .bind(&params.transcript_md)
         .bind(&params.notes_md)
         .bind(linked_uris_json)
+        .bind(params.audio_duration_ms)
+        .bind(&params.consent_mode)
+        .bind(&params.transcription_status)
+        .bind(&params.summary_status)
+        .bind(params.calendar_event_id)
         .bind(params.created_by.as_uuid())
         .fetch_one(self.db.pool())
         .await
@@ -374,12 +408,14 @@ impl MeetingsRepo {
             "UPDATE meeting_records
              SET title = $1, status = $2, started_at = $3, ended_at = $4, location = $5,
                  participants_json = $6, summary_md = $7, transcript_md = $8, notes_md = $9,
-                 linked_uris_json = $10, updated_at = now()
-             WHERE id = $11
-               AND org_id = $12
-               AND ($13::BOOLEAN OR EXISTS (
+                 linked_uris_json = $10, audio_duration_ms = $11, consent_mode = $12,
+                 transcription_status = $13, summary_status = $14, calendar_event_id = $15,
+                 updated_at = now()
+             WHERE id = $16
+               AND org_id = $17
+               AND ($18::BOOLEAN OR EXISTS (
                    SELECT 1 FROM space_members sm
-                   WHERE sm.space_id = meeting_records.space_id AND sm.user_id = $14
+                   WHERE sm.space_id = meeting_records.space_id AND sm.user_id = $19
                ))",
         )
         .bind(&params.title)
@@ -392,6 +428,11 @@ impl MeetingsRepo {
         .bind(&params.transcript_md)
         .bind(&params.notes_md)
         .bind(linked_uris_json)
+        .bind(params.audio_duration_ms)
+        .bind(&params.consent_mode)
+        .bind(&params.transcription_status)
+        .bind(&params.summary_status)
+        .bind(params.calendar_event_id)
         .bind(params.meeting_id.as_uuid())
         .bind(params.scope.org_id.as_uuid())
         .bind(params.scope.is_org_admin)
@@ -644,7 +685,7 @@ impl MeetingsRepo {
     }
 }
 
-fn col<'r, T>(row: &'r PgRow, table: &str, name: &str) -> Result<T, AppError>
+pub(crate) fn col<'r, T>(row: &'r PgRow, table: &str, name: &str) -> Result<T, AppError>
 where
     T: Decode<'r, Postgres> + Type<Postgres>,
 {
@@ -678,9 +719,15 @@ fn row_to_meeting_summary(row: &PgRow) -> Result<MeetingSummary, AppError> {
         audio_filename: col(row, "meeting_records", "audio_filename")?,
         audio_mime_type: col(row, "meeting_records", "audio_mime_type")?,
         audio_size_bytes: col(row, "meeting_records", "audio_size_bytes")?,
+        audio_duration_ms: col(row, "meeting_records", "audio_duration_ms")?,
+        consent_mode: col(row, "meeting_records", "consent_mode")?,
+        transcription_status: col(row, "meeting_records", "transcription_status")?,
+        summary_status: col(row, "meeting_records", "summary_status")?,
+        calendar_event_id: col(row, "meeting_records", "calendar_event_id")?,
         linked_uris: decode_string_vec(linked_uris_val, "linked_uris_json")?,
         action_item_count: col(row, "meeting_records", "action_item_count")?,
         open_action_count: col(row, "meeting_records", "open_action_count")?,
+        segment_count: col(row, "meeting_records", "segment_count")?,
         created_by: col::<Option<Uuid>>(row, "meeting_records", "created_by")?
             .map(UserId::from_uuid),
         created_at: col::<DateTime<Utc>>(row, "meeting_records", "created_at")?,
@@ -697,7 +744,7 @@ fn row_to_meeting_record(row: &PgRow) -> Result<MeetingRecordRow, AppError> {
     })
 }
 
-fn row_to_action_item(row: &PgRow) -> Result<MeetingActionItemSummary, AppError> {
+pub(crate) fn row_to_action_item(row: &PgRow) -> Result<MeetingActionItemSummary, AppError> {
     let priority_raw: String = col(row, "meeting_action_items", "priority")?;
     let status_raw: String = col(row, "meeting_action_items", "status")?;
     Ok(MeetingActionItemSummary {

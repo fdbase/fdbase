@@ -469,7 +469,27 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/meetings/{id}/audio",
             get(routes::meetings::download_audio)
                 .post(routes::meetings::upload_audio)
-                .layer(DefaultBodyLimit::max(52 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/meetings/{id}/segments",
+            get(routes::meetings_v2::list_segments).put(routes::meetings_v2::upsert_segments),
+        )
+        .route(
+            "/api/v1/meetings/{id}/speakers",
+            patch(routes::meetings_v2::rename_speaker),
+        )
+        .route(
+            "/api/v1/meetings/{id}/generate-minutes",
+            post(routes::meetings_v2::generate_minutes),
+        )
+        .route(
+            "/api/v1/meetings/{id}/extract-actions",
+            post(routes::meetings_v2::extract_actions),
+        )
+        .route(
+            "/api/v1/meetings/{id}/promote",
+            post(routes::meetings_v2::promote_meeting),
         )
         .route(
             "/api/v1/meetings/{id}/action-items",
@@ -787,6 +807,17 @@ mod tests {
         assert!(doc["paths"]["/api/v1/local/backups"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/local/backups/verify-or-restore"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/local/backups/sync-remote"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/meetings/{id}/segments"]["get"].is_object());
+        assert!(doc["paths"]["/api/v1/meetings/{id}/segments"]["put"].is_object());
+        assert_eq!(
+            doc["paths"]["/api/v1/meetings/{id}/segments"]["put"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            serde_json::json!("#/components/schemas/MeetingDetail")
+        );
+        assert!(doc["paths"]["/api/v1/meetings/{id}/speakers"]["patch"].is_object());
+        assert!(doc["paths"]["/api/v1/meetings/{id}/generate-minutes"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/meetings/{id}/extract-actions"]["post"].is_object());
+        assert!(doc["paths"]["/api/v1/meetings/{id}/promote"]["post"].is_object());
 
         let schemas = &doc["components"]["schemas"];
         for schema_name in [
@@ -803,6 +834,14 @@ mod tests {
             "FetchProviderModelsRequest",
             "FetchProviderModelsResponse",
             "StreamMessageRequest",
+            "MeetingTranscriptSegment",
+            "UpsertMeetingSegmentsRequest",
+            "RenameMeetingSpeakerRequest",
+            "GenerateMeetingMinutesRequest",
+            "GenerateMeetingMinutesResponse",
+            "ExtractMeetingActionsRequest",
+            "ExtractMeetingActionsResponse",
+            "PromoteMeetingRequest",
         ] {
             assert!(
                 schemas[schema_name].is_object(),
@@ -840,6 +879,30 @@ mod tests {
                 "/api/v1/spaces/00000000-0000-0000-0000-000000000000/bots/threads/00000000-0000-0000-0000-000000000000/cancel",
             ),
             ("POST", "/api/v1/extensions/reload"),
+            (
+                "GET",
+                "/api/v1/meetings/00000000-0000-0000-0000-000000000000/segments",
+            ),
+            (
+                "PUT",
+                "/api/v1/meetings/00000000-0000-0000-0000-000000000000/segments",
+            ),
+            (
+                "PATCH",
+                "/api/v1/meetings/00000000-0000-0000-0000-000000000000/speakers",
+            ),
+            (
+                "POST",
+                "/api/v1/meetings/00000000-0000-0000-0000-000000000000/generate-minutes",
+            ),
+            (
+                "POST",
+                "/api/v1/meetings/00000000-0000-0000-0000-000000000000/extract-actions",
+            ),
+            (
+                "POST",
+                "/api/v1/meetings/00000000-0000-0000-0000-000000000000/promote",
+            ),
         ] {
             let response = app
                 .clone()

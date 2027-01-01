@@ -5,7 +5,8 @@ use fdbase_platform::blob::BlobStore;
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::meetings::{
     CreateMeetingActionItemRequest, CreateMeetingRequest, MeetingActionItemSummary, MeetingDetail,
-    MeetingSummary, UpdateMeetingActionItemRequest, UpdateMeetingRequest,
+    MeetingSummary, MeetingTranscriptSegment, PromoteMeetingRequest, RenameMeetingSpeakerRequest,
+    UpdateMeetingActionItemRequest, UpdateMeetingRequest, UpsertMeetingSegmentsRequest,
 };
 use fdbase_proto::{
     AppError, MeetingActionItemId, MeetingActionPriority, MeetingId, MeetingStatus, Principal,
@@ -13,16 +14,20 @@ use fdbase_proto::{
 };
 
 use crate::domain::{
-    build_audio_blob_key, normalize_and_validate_audio_mime, normalize_search_limit,
-    sanitize_audio_filename, sanitize_linked_uris, sanitize_optional_assignee,
-    sanitize_optional_uri, sanitize_participants, sanitize_short_field, validate_action_title,
-    validate_audio_size, validate_meeting_title, validate_time_range,
+    MAX_SEGMENTS_PER_UPSERT, ValidatedSegmentItem, build_audio_blob_key,
+    build_redacted_speaker_map, normalize_and_validate_audio_mime, normalize_search_limit,
+    render_segments_to_transcript_md, replace_speaker_in_transcript_md, sanitize_audio_filename,
+    sanitize_linked_uris, sanitize_optional_assignee, sanitize_optional_uri, sanitize_participants,
+    sanitize_short_field, validate_action_title, validate_audio_duration_ms, validate_audio_size,
+    validate_consent_mode, validate_meeting_title, validate_pipeline_status, validate_segment_item,
+    validate_time_range,
 };
 use crate::repo::{
     AccessScope, AttachAudioParams, InsertActionItemParams, InsertMeetingParams,
     ListMeetingsParams, MeetingsRepo, SearchMeetingsParams, UpdateActionItemParams,
     UpdateMeetingParams,
 };
+use crate::repo_segments::InsertCopiedActionItemParams;
 
 /// PostgreSQL 17 + `BlobStore` Meetings service enforcing strict `org_id` and space membership
 /// isolation.
@@ -85,7 +90,7 @@ impl MeetingsService {
             .await
     }
 
-    /// Fetches full meeting details including transcript, notes, and ordered action items.
+    /// Fetches full meeting details including transcript, notes, segments, and ordered action items.
     pub async fn get_meeting(
         &self,
         principal: &Principal,
@@ -97,11 +102,16 @@ impl MeetingsService {
             .repo
             .list_action_items(principal.org_id, meeting_id)
             .await?;
+        let segments = self
+            .repo
+            .list_segments(principal.org_id, meeting_id)
+            .await?;
         Ok(MeetingDetail {
             meeting: record.summary,
             transcript_md: record.transcript_md,
             notes_md: record.notes_md,
             action_items,
+            segments,
         })
     }
 
@@ -117,6 +127,17 @@ impl MeetingsService {
         let location = sanitize_short_field(req.location.as_deref().unwrap_or(""), "location")?;
         let participants = sanitize_participants(req.participants.unwrap_or_default())?;
         let linked_uris = sanitize_linked_uris(req.linked_uris.unwrap_or_default())?;
+        let audio_duration_ms = validate_audio_duration_ms(req.audio_duration_ms.unwrap_or(0))?;
+        let consent_mode =
+            validate_consent_mode(req.consent_mode.as_deref().unwrap_or("explicit_banner"))?;
+        let transcription_status = validate_pipeline_status(
+            req.transcription_status.as_deref().unwrap_or("idle"),
+            "transcription_status",
+        )?;
+        let summary_status = validate_pipeline_status(
+            req.summary_status.as_deref().unwrap_or("idle"),
+            "summary_status",
+        )?;
 
         self.repo.ensure_space_access(scope, req.space_id).await?;
 
@@ -135,6 +156,11 @@ impl MeetingsService {
                 transcript_md: req.transcript_md.unwrap_or_default(),
                 notes_md: req.notes_md.unwrap_or_default(),
                 linked_uris,
+                audio_duration_ms,
+                consent_mode,
+                transcription_status,
+                summary_status,
+                calendar_event_id: req.calendar_event_id,
                 created_by: principal.user_id,
             })
             .await?;
@@ -144,6 +170,7 @@ impl MeetingsService {
             transcript_md: record.transcript_md,
             notes_md: record.notes_md,
             action_items: Vec::new(),
+            segments: Vec::new(),
         })
     }
 
@@ -178,6 +205,23 @@ impl MeetingsService {
             Some(uris) => sanitize_linked_uris(uris)?,
             None => existing.summary.linked_uris,
         };
+        let audio_duration_ms = match req.audio_duration_ms {
+            Some(ms) => validate_audio_duration_ms(ms)?,
+            None => existing.summary.audio_duration_ms,
+        };
+        let consent_mode = match req.consent_mode {
+            Some(raw) => validate_consent_mode(&raw)?,
+            None => existing.summary.consent_mode,
+        };
+        let transcription_status = match req.transcription_status {
+            Some(raw) => validate_pipeline_status(&raw, "transcription_status")?,
+            None => existing.summary.transcription_status,
+        };
+        let summary_status = match req.summary_status {
+            Some(raw) => validate_pipeline_status(&raw, "summary_status")?,
+            None => existing.summary.summary_status,
+        };
+        let calendar_event_id = req.calendar_event_id.or(existing.summary.calendar_event_id);
 
         self.repo
             .update_meeting(UpdateMeetingParams {
@@ -193,6 +237,11 @@ impl MeetingsService {
                 transcript_md: req.transcript_md.unwrap_or(existing.transcript_md),
                 notes_md: req.notes_md.unwrap_or(existing.notes_md),
                 linked_uris,
+                audio_duration_ms,
+                consent_mode,
+                transcription_status,
+                summary_status,
+                calendar_event_id,
             })
             .await?;
 
@@ -384,6 +433,269 @@ impl MeetingsService {
         self.repo
             .delete_action_item(scope, meeting_id, item_id)
             .await
+    }
+
+    // ========================================================================
+    // Structured Transcript Segments, Speaker Rename & Cross-Space Promote
+    // ========================================================================
+
+    /// Lists ordered structured transcript segments for `meeting_id`.
+    pub async fn list_segments(
+        &self,
+        principal: &Principal,
+        meeting_id: MeetingId,
+    ) -> Result<Vec<MeetingTranscriptSegment>, AppError> {
+        let scope = Self::access_scope(principal);
+        let _ = self.repo.get_meeting_record(scope, meeting_id).await?;
+        self.repo.list_segments(principal.org_id, meeting_id).await
+    }
+
+    /// Upserts (or replaces) structured transcript segments and synchronizes `transcript_md`.
+    pub async fn upsert_segments(
+        &self,
+        principal: &Principal,
+        meeting_id: MeetingId,
+        req: UpsertMeetingSegmentsRequest,
+    ) -> Result<Vec<MeetingTranscriptSegment>, AppError> {
+        if req.segments.len() > MAX_SEGMENTS_PER_UPSERT {
+            return Err(AppError::BadRequest(format!(
+                "segments exceeds maximum batch size of {MAX_SEGMENTS_PER_UPSERT}"
+            )));
+        }
+        let scope = Self::access_scope(principal);
+        let existing = self.repo.get_meeting_record(scope, meeting_id).await?;
+        let validated: Vec<ValidatedSegmentItem> = req
+            .segments
+            .iter()
+            .map(validate_segment_item)
+            .collect::<Result<_, _>>()?;
+
+        self.repo
+            .upsert_segments_and_sync_transcript(
+                scope,
+                meeting_id,
+                existing.summary.space_id,
+                &validated,
+                req.replace,
+            )
+            .await
+    }
+
+    /// Renames a speaker label strictly within a single meeting (PIPL-compliant) and refreshes
+    /// `transcript_md` and `participants`. Allows `from_label == ""` to name unnamed segments.
+    pub async fn rename_speaker(
+        &self,
+        principal: &Principal,
+        meeting_id: MeetingId,
+        req: RenameMeetingSpeakerRequest,
+    ) -> Result<MeetingDetail, AppError> {
+        let from_label = sanitize_short_field(&req.from_label, "from_label")?;
+        let to_label = sanitize_short_field(&req.to_label, "to_label")?;
+        if to_label.is_empty() {
+            return Err(AppError::BadRequest("to_label must not be empty".into()));
+        }
+
+        let scope = Self::access_scope(principal);
+        let existing = self.repo.get_meeting_record(scope, meeting_id).await?;
+        self.repo
+            .rename_speaker_and_sync(
+                scope,
+                meeting_id,
+                &from_label,
+                &to_label,
+                existing.summary.participants,
+                &existing.transcript_md,
+            )
+            .await?;
+
+        self.get_meeting(principal, meeting_id).await
+    }
+
+    /// Promotes a meeting into `req.target_space_id` as an independent copy with optional audio
+    /// stripping and speaker anonymization (`参会人 A/B/...`).
+    pub async fn promote_meeting(
+        &self,
+        principal: &Principal,
+        meeting_id: MeetingId,
+        req: PromoteMeetingRequest,
+    ) -> Result<MeetingDetail, AppError> {
+        let scope = Self::access_scope(principal);
+        let source = self.repo.get_meeting_record(scope, meeting_id).await?;
+        self.repo
+            .ensure_space_access(scope, req.target_space_id)
+            .await?;
+
+        let source_segments = self
+            .repo
+            .list_segments(principal.org_id, meeting_id)
+            .await?;
+        let source_actions = self
+            .repo
+            .list_action_items(principal.org_id, meeting_id)
+            .await?;
+
+        let strip_raw_audio = req.strip_raw_audio.unwrap_or(true);
+        let redact_speakers = req.redact_speakers.unwrap_or(false);
+
+        let redaction_map = if redact_speakers {
+            build_redacted_speaker_map(&source.summary.participants, &source_segments)
+        } else {
+            std::collections::HashMap::new()
+        };
+
+        let copied_participants = if redact_speakers {
+            let mapped: Vec<String> = source
+                .summary
+                .participants
+                .iter()
+                .map(|p| redaction_map.get(p).cloned().unwrap_or_else(|| p.clone()))
+                .collect();
+            sanitize_participants(mapped)?
+        } else {
+            source.summary.participants.clone()
+        };
+
+        let copied_segments_input: Vec<ValidatedSegmentItem> = source_segments
+            .iter()
+            .map(|seg| {
+                let speaker_label = if redact_speakers {
+                    redaction_map
+                        .get(&seg.speaker_label)
+                        .cloned()
+                        .unwrap_or_else(|| seg.speaker_label.clone())
+                } else {
+                    seg.speaker_label.clone()
+                };
+                ValidatedSegmentItem {
+                    seq: seg.seq,
+                    start_ms: seg.start_ms,
+                    end_ms: seg.end_ms,
+                    channel: seg.channel.clone(),
+                    speaker_label,
+                    text: seg.text.clone(),
+                    confidence: seg.confidence,
+                }
+            })
+            .collect();
+
+        let copied_transcript = if redact_speakers && source_segments.is_empty() {
+            let mut text = source.transcript_md.clone();
+            for (orig, alias) in &redaction_map {
+                text = replace_speaker_in_transcript_md(&text, orig, alias);
+            }
+            text
+        } else if !source_segments.is_empty() {
+            let preview_segs: Vec<MeetingTranscriptSegment> = source_segments
+                .iter()
+                .zip(copied_segments_input.iter())
+                .map(|(orig, inp)| {
+                    let mut cloned = orig.clone();
+                    cloned.speaker_label = inp.speaker_label.clone();
+                    cloned
+                })
+                .collect();
+            render_segments_to_transcript_md(&preview_segs)
+        } else {
+            source.transcript_md.clone()
+        };
+
+        let copied_notes = match req.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            Some(note) if source.notes_md.trim().is_empty() => format!("> 晋升说明：{note}"),
+            Some(note) => format!("> 晋升说明：{note}\n\n{}", source.notes_md),
+            None => source.notes_md.clone(),
+        };
+
+        let mut linked_uris = source.summary.linked_uris.clone();
+        let source_uri = format!("fdb://{}/meetings/{}", source.summary.space_id, meeting_id);
+        if !linked_uris.contains(&source_uri) {
+            linked_uris.push(source_uri);
+        }
+        let linked_uris = sanitize_linked_uris(linked_uris)?;
+
+        let created = self
+            .repo
+            .insert_meeting(InsertMeetingParams {
+                org_id: principal.org_id,
+                space_id: req.target_space_id,
+                title: source.summary.title.clone(),
+                status: source.summary.status,
+                started_at: source.summary.started_at,
+                ended_at: source.summary.ended_at,
+                location: source.summary.location.clone(),
+                participants: copied_participants,
+                summary_md: source.summary.summary_md.clone(),
+                transcript_md: copied_transcript,
+                notes_md: copied_notes,
+                linked_uris,
+                audio_duration_ms: if strip_raw_audio {
+                    0
+                } else {
+                    source.summary.audio_duration_ms
+                },
+                consent_mode: source.summary.consent_mode.clone(),
+                transcription_status: source.summary.transcription_status.clone(),
+                summary_status: source.summary.summary_status.clone(),
+                calendar_event_id: None,
+                created_by: principal.user_id,
+            })
+            .await?;
+
+        let new_meeting_id = created.summary.id;
+        if !copied_segments_input.is_empty() {
+            let _ = self
+                .repo
+                .upsert_segments_and_sync_transcript(
+                    scope,
+                    new_meeting_id,
+                    req.target_space_id,
+                    &copied_segments_input,
+                    true,
+                )
+                .await?;
+        }
+
+        for item in source_actions {
+            let assignee_name = if redact_speakers {
+                item.assignee_name
+                    .map(|name| redaction_map.get(&name).cloned().unwrap_or(name))
+            } else {
+                item.assignee_name
+            };
+            let _ = self
+                .repo
+                .insert_copied_action_item(InsertCopiedActionItemParams {
+                    meeting_id: new_meeting_id,
+                    org_id: principal.org_id,
+                    space_id: req.target_space_id,
+                    title: item.title,
+                    assignee_name,
+                    due_at: item.due_at,
+                    priority: item.priority,
+                    status: item.status,
+                    linked_uri: item.linked_uri,
+                    created_by: principal.user_id,
+                })
+                .await?;
+        }
+
+        if !strip_raw_audio && let Some(src_blob_key) = source.audio_blob_key {
+            let bytes = self.blobs.get(&src_blob_key).await?;
+            let filename = source
+                .summary
+                .audio_filename
+                .as_deref()
+                .unwrap_or("meeting-audio.bin");
+            let mime_type = source
+                .summary
+                .audio_mime_type
+                .as_deref()
+                .unwrap_or("audio/webm");
+            let _ = self
+                .attach_audio_blob(principal, new_meeting_id, filename, mime_type, bytes)
+                .await?;
+        }
+
+        self.get_meeting(principal, new_meeting_id).await
     }
 
     // ========================================================================

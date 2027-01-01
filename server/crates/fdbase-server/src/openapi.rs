@@ -31,8 +31,11 @@ use fdbase_proto::dto::kb::{
     FolderSummary, KbSearchHit, UpdateDocumentRequest, UpdateFolderRequest,
 };
 use fdbase_proto::dto::meetings::{
-    CreateMeetingActionItemRequest, CreateMeetingRequest, MeetingActionItemSummary, MeetingDetail,
-    MeetingSummary, UpdateMeetingActionItemRequest, UpdateMeetingRequest,
+    CreateMeetingActionItemRequest, CreateMeetingRequest, ExtractMeetingActionsRequest,
+    ExtractMeetingActionsResponse, GenerateMeetingMinutesRequest, GenerateMeetingMinutesResponse,
+    MeetingActionItemSummary, MeetingDetail, MeetingSummary, MeetingTranscriptSegment,
+    PromoteMeetingRequest, RenameMeetingSpeakerRequest, UpdateMeetingActionItemRequest,
+    UpdateMeetingRequest, UpsertMeetingSegmentsRequest, UpsertTranscriptSegmentItem,
 };
 use fdbase_proto::dto::oidc::{
     CreateOidcProviderRequest, OidcCallbackRequest, OidcProviderSummary, OidcStartRequest,
@@ -93,8 +96,8 @@ use crate::routes::workspace_flow::{
 };
 use crate::routes::{
     approvals, audit, auth, bot_triggers, bots, calendar, canvases, chat, compat, events, ext,
-    ext_catalog, fitout, gateway, kb, local, mcp, meetings, memory, memory_evolution, oidc,
-    plugins, settings, setup, shares, skills, spaces, system, tables, tables_aggregate,
+    ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory, memory_evolution,
+    oidc, plugins, settings, setup, shares, skills, spaces, system, tables, tables_aggregate,
     tables_projection, tables_views, updater, wire, workflows, workspace, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
@@ -332,6 +335,12 @@ impl Modify for BearerSecurityAddon {
         meetings::delete_meeting,
         meetings::upload_audio,
         meetings::download_audio,
+        meetings_v2::list_segments,
+        meetings_v2::upsert_segments,
+        meetings_v2::rename_speaker,
+        meetings_v2::generate_minutes,
+        meetings_v2::extract_actions,
+        meetings_v2::promote_meeting,
         meetings::create_action_item,
         meetings::update_action_item,
         meetings::delete_action_item,
@@ -578,6 +587,15 @@ impl Modify for BearerSecurityAddon {
         // Meetings & Action Items
         MeetingSummary,
         MeetingDetail,
+        MeetingTranscriptSegment,
+        UpsertTranscriptSegmentItem,
+        UpsertMeetingSegmentsRequest,
+        RenameMeetingSpeakerRequest,
+        GenerateMeetingMinutesRequest,
+        GenerateMeetingMinutesResponse,
+        ExtractMeetingActionsRequest,
+        ExtractMeetingActionsResponse,
+        PromoteMeetingRequest,
         CreateMeetingRequest,
         UpdateMeetingRequest,
         MeetingActionItemSummary,

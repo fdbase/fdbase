@@ -1169,9 +1169,15 @@ mod tests {
                 audio_filename: Some("kickoff.m4a".to_string()),
                 audio_mime_type: Some("audio/mp4".to_string()),
                 audio_size_bytes: 1024,
+                audio_duration_ms: 60_000,
+                consent_mode: "explicit_banner".to_string(),
+                transcription_status: "completed".to_string(),
+                summary_status: "completed".to_string(),
+                calendar_event_id: None,
                 linked_uris: vec!["fdbase://calendar/evt-1".to_string()],
                 action_item_count: 1,
                 open_action_count: 1,
+                segment_count: 0,
                 created_by: Some(user_id),
                 created_at: now,
                 updated_at: now,
@@ -1179,10 +1185,41 @@ mod tests {
             transcript_md: "Alice: Let's ship.".to_string(),
             notes_md: "- Milestone 1".to_string(),
             action_items: vec![action],
+            segments: Vec::new(),
         };
         let decoded_detail: meetings::MeetingDetail =
             serde_json::from_str(&serde_json::to_string(&detail)?)?;
         assert_eq!(detail, decoded_detail);
+
+        // Backwards-compatible deserialization when v2 fields are omitted
+        let legacy_summary: meetings::MeetingSummary = serde_json::from_value(json!({
+            "id": meeting_id,
+            "org_id": org_id,
+            "space_id": space_id,
+            "title": "Legacy Meeting",
+            "status": "scheduled",
+            "started_at": null,
+            "ended_at": null,
+            "location": "",
+            "participants": [],
+            "summary_md": "",
+            "has_audio_blob": false,
+            "audio_filename": null,
+            "audio_mime_type": null,
+            "audio_size_bytes": 0,
+            "linked_uris": [],
+            "action_item_count": 0,
+            "open_action_count": 0,
+            "created_by": null,
+            "created_at": now,
+            "updated_at": now
+        }))?;
+        assert_eq!(legacy_summary.audio_duration_ms, 0);
+        assert_eq!(legacy_summary.consent_mode, "explicit_banner");
+        assert_eq!(legacy_summary.transcription_status, "idle");
+        assert_eq!(legacy_summary.summary_status, "idle");
+        assert_eq!(legacy_summary.calendar_event_id, None);
+        assert_eq!(legacy_summary.segment_count, 0);
 
         Ok(())
     }

@@ -20,6 +20,8 @@ pub mod kb;
 pub mod local;
 pub mod mcp;
 pub mod meetings;
+pub mod meetings_ai;
+pub mod meetings_v2;
 pub mod memory;
 pub mod memory_evolution;
 pub mod oidc;

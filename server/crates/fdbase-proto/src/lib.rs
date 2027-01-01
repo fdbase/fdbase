@@ -37,8 +37,11 @@ pub use dto::kb::{
     FolderSummary, KbSearchHit, UpdateDocumentRequest, UpdateFolderRequest,
 };
 pub use dto::meetings::{
-    CreateMeetingActionItemRequest, CreateMeetingRequest, MeetingActionItemSummary, MeetingDetail,
-    MeetingSummary, UpdateMeetingActionItemRequest, UpdateMeetingRequest,
+    CreateMeetingActionItemRequest, CreateMeetingRequest, ExtractMeetingActionsRequest,
+    ExtractMeetingActionsResponse, GenerateMeetingMinutesRequest, GenerateMeetingMinutesResponse,
+    MeetingActionItemSummary, MeetingDetail, MeetingSummary, MeetingTranscriptSegment,
+    PromoteMeetingRequest, RenameMeetingSpeakerRequest, UpdateMeetingActionItemRequest,
+    UpdateMeetingRequest, UpsertMeetingSegmentsRequest, UpsertTranscriptSegmentItem,
 };
 pub use dto::tables::{
     BulkImportRecordsRequest, BulkImportRecordsResponse, CreateFieldRequest, CreateRecordRequest,
