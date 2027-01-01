@@ -18,7 +18,7 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <>
-      <SettingsPageHeader title="外观" description="调整当前设备的配色主题与组织默认外观方案。" />
+      <SettingsPageHeader title="外观" />
 
       {!isAdmin ? (
         <div className="settings-notice">当前账号仅可调整本机设备主题；组织默认主题由组织管理员维护。</div>

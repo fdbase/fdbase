@@ -150,7 +150,6 @@ export function ModelsSettingsPane(props?: ModelsSettingsPaneProps): JSX.Element
     <View testID="models-settings-pane" class="gap-5">
       <SettingsPageHeader
         title={t("settings.nav.models")}
-        subtitle={t("settings.models.subtitle")}
         actions={
           <>
             <ToneButton

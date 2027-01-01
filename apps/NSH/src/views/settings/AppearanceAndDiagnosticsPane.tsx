@@ -140,10 +140,7 @@ export function AppearanceSettingsPane(): JSX.Element {
 
   return (
     <View testID="appearance-settings-pane" class="gap-6">
-      <SettingsPageHeader
-        title={t("settings.nav.appearance")}
-        subtitle={t("settings.appearance.subtitle")}
-      />
+      <SettingsPageHeader title={t("settings.nav.appearance")} />
 
       <SettingsGroupCard highlighted={settingsHighlightAnchor() === "appearance-theme"}>
         <SettingsRow
@@ -567,10 +564,7 @@ export function DiagnosticsSettingsPane(): JSX.Element {
 
   return (
     <View testID="diagnostics-settings-pane" class="gap-6">
-      <SettingsPageHeader
-        title={t("settings.diag.title")}
-        subtitle={t("settings.diag.subtitle")}
-      />
+      <SettingsPageHeader title={t("settings.diag.title")} />
 
       {/* Runtime & Snapshot Card */}
       <SettingsGroupCard>

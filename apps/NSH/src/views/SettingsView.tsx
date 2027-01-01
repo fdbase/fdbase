@@ -1,24 +1,13 @@
 /**
  * SettingsView — ZCode-style dedicated 2-column Settings view aligned with Tone UI v1.3:
- * - 248px sidebar: top `← Back to Workspace` button, `⌘/` fuzzy search, 4 human-friendly groups
- *   (14 items, every item with a 16px monochrome ToneIcon), and compact bottom Instance Switcher Footer.
+ * - 248px sidebar: top `← Back to Workspace` button and 4 human-friendly groups
+ *   (14 items, every item with a 16px monochrome ToneIcon).
  * - Right canvas: `max-w-[740px]` standard (`max-w-[920px]` for dense `plugins`/`approvals`),
  *   clean 24px headers, `rounded-[12px]` grouped cards, and on-demand read-only / policy-lock banners.
  * - Full backwards-compatible section ID aliasing (`providers`/`ai` -> `models`, `network` -> `general`,
  *   `harness` -> `engines`, `trust` -> `permissions`).
  */
-import {
-  cleanup,
-  effect,
-  type InputRef,
-  type JSX,
-  keymap,
-  linkedSignal,
-  Scroll,
-  signal,
-  Text,
-  View,
-} from "nsh";
+import { cleanup, effect, type JSX, linkedSignal, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
 import { ESCAPE_PRIORITY, registerEscapeLayer } from "../lib/shortcuts";
@@ -26,12 +15,9 @@ import {
   activeRoute,
   activeRouteParams,
   activeServer,
-  activeServerId,
   canonicalizeSettingsSection,
   currentUser,
   exitSettings,
-  servers,
-  switchServer,
 } from "../lib/store";
 import type { CanonicalSettingsSection, SettingsSection } from "../lib/types";
 import {
@@ -42,9 +28,6 @@ import {
   ToneBadge,
   ToneIcon,
   type ToneIconName,
-  ToneInput,
-  TonePopover,
-  TonePopoverContent,
 } from "../ui";
 import { ApprovalsView } from "./ApprovalsView";
 import {
@@ -61,12 +44,7 @@ import { PluginsSettingsPane } from "./settings/PluginsSettingsPane";
 import { isOrgAdminRole } from "./settings/providerPresets";
 import { ProviderUsageSubpane } from "./settings/ProviderUsageSubpane";
 import { ServersSettingsPane } from "./settings/ServersSettingsPane";
-import {
-  searchSettings,
-  type SettingsScopeId,
-  type SettingsSearchResult,
-  triggerSettingsHighlight,
-} from "./settings/settingsSearchIndex";
+import { triggerSettingsHighlight } from "./settings/settingsSearchIndex";
 import { SkillsSettingsPane } from "./settings/SkillsSettingsPane";
 import { TrustSettingsPane } from "./settings/TrustSettingsPane";
 
@@ -145,10 +123,7 @@ export function SettingsView(): JSX.Element {
     canonicalizeSettingsSection(activeRouteParams().settingsSection),
   );
 
-  const searchQuery = signal("");
-  let searchInputRef: InputRef | null = null;
-
-  // Trigger search highlight if route params arrived with an anchor (e.g. legacy "network" alias)
+  // Trigger highlight if route params arrived with an anchor (e.g. legacy "network" alias)
   effect(() => {
     const anchor = activeRouteParams().anchor;
     if (anchor) {
@@ -156,20 +131,7 @@ export function SettingsView(): JSX.Element {
     }
   });
 
-  let stopSearchKey = () => {};
-  try {
-    stopSearchKey = keymap.bind("mod+/", () => {
-      searchInputRef?.focus();
-    });
-  } catch {
-    // fallback safely if shortcut is reserved in headless or OS runtime
-  }
-
   const stopEsc = registerEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, () => {
-    if (searchQuery().trim().length > 0) {
-      searchQuery.set("");
-      return true;
-    }
     if (activeRoute() === "settings") {
       exitSettings();
       return true;
@@ -178,7 +140,6 @@ export function SettingsView(): JSX.Element {
   });
 
   cleanup(() => {
-    stopSearchKey();
     stopEsc();
   });
 
@@ -196,14 +157,6 @@ export function SettingsView(): JSX.Element {
       srv.allowComputeNode === false
     );
   };
-
-  const scopeLabel = (scope: SettingsScopeId): string => {
-    if (scope === "instance") return t("settings.scope.instance");
-    if (scope === "edge") return t("settings.scope.edge");
-    return t("settings.scope.app");
-  };
-
-  const searchResults = (): SettingsSearchResult[] => searchSettings(searchQuery());
 
   const selectSection = (section: SettingsSection, anchor?: string) => {
     animateLayout(150);
@@ -244,24 +197,12 @@ export function SettingsView(): JSX.Element {
     );
   };
 
-  const currentServerDisplayName = () => {
-    const srv = activeServer();
-    if (!srv) return t("settings.diag.disconnected");
-    return srv.isLocal ? t("account.localInstance") : srv.name || srv.origin;
-  };
-
-  const currentServerTag = () => {
-    const srv = activeServer();
-    if (!srv) return "";
-    return srv.isLocal ? t("settings.scope.localTag") : t("settings.scope.remoteTag");
-  };
-
   return (
     <View testID="settings-view" class="flex-1 bg-background flex-row min-w-0">
       {/* 248px Dedicated Settings Sidebar */}
       <View class="w-[248px] bg-sidebar border-r border-border flex-col shrink-0">
-        {/* Top Return-to-Workspace & Fuzzy Search */}
-        <View class="px-3 pt-3 pb-2.5 gap-2 border-b border-border">
+        {/* Top Return-to-Workspace */}
+        <View class="px-3 pt-3 pb-2 border-b border-border">
           <Button
             testID="settings-back-btn"
             accessibilityLabel={t("settings.backToWorkspace")}
@@ -274,159 +215,23 @@ export function SettingsView(): JSX.Element {
               {t("settings.backToWorkspace")}
             </Text>
           </Button>
-
-          <ToneInput
-            ref={(node) => {
-              searchInputRef = node;
-            }}
-            value={searchQuery()}
-            placeholder={t("settings.search.placeholder")}
-            accessibilityLabel={t("settings.search.a11y")}
-            testID="settings-search-input"
-            prefix={<ToneIcon name="search" size={13} class="tint-ink-tertiary" />}
-            suffix={
-              searchQuery().trim().length > 0 ? (
-                <Button
-                  testID="settings-search-clear-btn"
-                  accessibilityLabel={t("settings.search.clear")}
-                  onPress={() => searchQuery.set("")}
-                  class="h-5 w-5 items-center justify-center rounded-xs hover:bg-tint-strong"
-                >
-                  <ToneIcon name="x" size={12} class="tint-ink-tertiary" />
-                </Button>
-              ) : undefined
-            }
-            onCommittedChange={(val) => searchQuery.set(val)}
-          />
         </View>
 
-        {/* Grouped Navigation / Search Results */}
+        {/* Grouped Navigation */}
         <Scroll class="flex-1" contentClass="p-3 gap-[18px]">
-          <If
-            when={searchQuery().trim().length > 0}
-            else={
-              <Each of={[...SETTINGS_NAV_GROUPS]} key={(g) => g.id}>
-                {(group) => (
-                  <View testID={`settings-group-${group().id}`} class="gap-0.5">
-                    <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
-                      {t(group().labelKey)}
-                    </Text>
-                    <Each of={[...group().items]} key={(s) => s.id}>
-                      {(item) => renderNavItem(item)}
-                    </Each>
-                  </View>
-                )}
-              </Each>
-            }
-          >
-            <View testID="settings-search-results" class="gap-1">
-              <If
-                when={searchResults().length > 0}
-                else={
-                  <Text class="px-2.5 py-4 text-xs text-ink-tertiary">
-                    {t("settings.search.noMatch")}
-                  </Text>
-                }
-              >
-                <Text class="px-2.5 pb-1 text-xs text-ink-tertiary tabular-nums">
-                  {t("settings.search.resultsCount", { count: String(searchResults().length) })}
+          <Each of={[...SETTINGS_NAV_GROUPS]} key={(g) => g.id}>
+            {(group) => (
+              <View testID={`settings-group-${group().id}`} class="gap-0.5">
+                <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
+                  {t(group().labelKey)}
                 </Text>
-                <Each of={searchResults()} key={(r) => r.entry.id}>
-                  {(res) => (
-                    <Button
-                      testID={`settings-search-hit-${res().entry.id}`}
-                      style={resolveMotionStyle(MOTION.hover)}
-                      onPress={() => {
-                        selectSection(res().entry.section, res().entry.anchor);
-                        searchQuery.set("");
-                      }}
-                      class="w-full px-2.5 py-1.5 rounded-[8px] flex-col items-start gap-0.5 hover:bg-tint-field"
-                    >
-                      <Text class="text-sm font-medium text-foreground truncate w-full">
-                        {res().title}
-                      </Text>
-                      <Text class="text-xs text-ink-tertiary truncate w-full">
-                        {`${scopeLabel(res().entry.scope)} · ${res().sectionLabel}`}
-                      </Text>
-                    </Button>
-                  )}
+                <Each of={[...group().items]} key={(s) => s.id}>
+                  {(item) => renderNavItem(item)}
                 </Each>
-              </If>
-            </View>
-          </If>
+              </View>
+            )}
+          </Each>
         </Scroll>
-
-        {/* Compact Bottom Instance Scope Footer (replaces heavy top canvas banner) */}
-        <View
-          testID="settings-scope-footer"
-          class="px-2.5 py-2.5 border-t border-border shrink-0"
-        >
-          <TonePopover
-            placement="top"
-            align="start"
-            trigger={
-              <Button
-                testID="settings-scope-switch-trigger"
-                accessibilityLabel={t("settings.scope.switchInstance")}
-                style={{ ...G2, ...resolveMotionStyle(MOTION.hover) }}
-                class="w-full px-2.5 py-2 rounded-[10px] hover:bg-tint-field flex-row items-center gap-2.5"
-              >
-                <View class="w-7 h-7 rounded-[8px] bg-tint-field items-center justify-center shrink-0">
-                  <ToneIcon
-                    name={activeServer()?.isLocal !== false ? "laptop" : "server"}
-                    size={14}
-                    class="tint-ink-secondary"
-                  />
-                </View>
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <View class="flex-row items-center gap-1.5">
-                    <Text class="text-xs font-medium text-foreground truncate">
-                      {currentServerDisplayName()}
-                    </Text>
-                    <If when={Boolean(currentServerTag())}>
-                      <ToneBadge label={currentServerTag()} tone="neutral" />
-                    </If>
-                  </View>
-                  <Text class="text-xs font-mono text-ink-tertiary truncate">
-                    {activeServer()?.origin ?? t("settings.diag.disconnected")}
-                  </Text>
-                </View>
-                <ToneIcon name="chevron-up" size={13} class="tint-ink-tertiary shrink-0" />
-              </Button>
-            }
-          >
-            <TonePopoverContent class="min-w-[220px]">
-              <Text class="px-2.5 py-1 text-xs font-medium text-ink-tertiary">
-                {t("settings.scope.instance")}
-              </Text>
-              <Each of={servers()} key={(s) => s.id}>
-                {(srv) => (
-                  <Button
-                    testID={`settings-scope-server-${srv().id}`}
-                    onPress={() => void switchServer(srv().id)}
-                    class={`h-8 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
-                      activeServerId() === srv().id ? "bg-tint-strong" : "hover:bg-tint-field"
-                    }`}
-                  >
-                    <View class="flex-row items-center gap-2 min-w-0 flex-1">
-                      <ToneIcon
-                        name={srv().isLocal ? "laptop" : "server"}
-                        size={13}
-                        class="tint-ink-secondary"
-                      />
-                      <Text class="text-xs text-foreground truncate">
-                        {srv().isLocal ? t("account.localInstance") : srv().name}
-                      </Text>
-                    </View>
-                    <If when={activeServerId() === srv().id}>
-                      <ToneIcon name="check" size={12} class="tint-foreground" />
-                    </If>
-                  </Button>
-                )}
-              </Each>
-            </TonePopoverContent>
-          </TonePopover>
-        </View>
       </View>
 
       {/* Right Content Canvas */}

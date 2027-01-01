@@ -32,10 +32,7 @@ export function CorePluginsSection({
   return (
     <>
       <div className="live-settings-header">
-        <SettingsPageHeader
-          title="插件"
-          description="按空间或组织粒度启停核心功能插件，关闭时不删除业务数据。"
-        />
+        <SettingsPageHeader title="插件" />
         <div className="live-settings-header-actions">
           {isAdmin ? (
             <div

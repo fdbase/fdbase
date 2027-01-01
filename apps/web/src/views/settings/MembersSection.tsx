@@ -34,10 +34,7 @@ export function MembersSection({
   return (
     <>
       <div className="live-settings-header">
-        <SettingsPageHeader
-          title="成员"
-          description="管理组织成员与角色权限，停用账号将即时吊销会话。"
-        />
+        <SettingsPageHeader title="成员" />
         <div className="live-settings-header-actions">
           <button
             type="button"

@@ -257,7 +257,7 @@ export function UpdaterSection(): JSX.Element {
         </View>
       </View>
 
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+      <View style={G2} class="rounded-[12px] bg-surface overflow-hidden">
         {/* Current version + check button */}
         <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3">
           <View class="flex-1 min-w-0 gap-0.5">

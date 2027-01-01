@@ -906,7 +906,6 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     await app.waitFor("id:settings-group-agent");
     await app.waitFor("id:settings-group-device");
     await app.waitFor("id:settings-group-system");
-    await app.waitFor("id:settings-scope-footer");
     // Default landing section is General (language, proxy/CA, updater)
     await app.waitFor("id:general-settings-pane");
     await app.waitFor("id:servers-network-proxy-card");

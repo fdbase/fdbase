@@ -91,7 +91,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     id: "general-updater",
     section: "general",
     scope: "app",
-    titleKey: "settings.general.updaterSection",
+    titleKey: "settings.nav.general",
     sectionLabelKey: "settings.nav.general",
     anchor: "general-updater",
     keywords: [

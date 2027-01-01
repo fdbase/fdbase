@@ -228,7 +228,7 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     teardownDom = null;
   });
 
-  it('defaults to general, splits appearance & backup cleanly, renders 3 groups/10 items and user footer', async () => {
+  it('defaults to general, splits appearance & backup cleanly, and omits redundant subtitles/search/footer', async () => {
     const onBack = vi.fn();
     await act(async () => {
       root!.render(<SettingsView onBackToWorkspace={onBack} />);
@@ -244,9 +244,22 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     // Appearance & backup are split out of general
     expect(text).not.toContain('当前设备主题');
     expect(text).not.toContain('加密备份与恢复');
-    // Compact bottom user/role footer
-    expect(text).toContain('Alice');
-    expect(text).toContain('所有者');
+    // No redundant page subtitle, search input, or bottom footer
+    expect(
+      findAllNodes(container!, (n) =>
+        (n.getAttribute('class') ?? '').includes('settings-desc'),
+      ),
+    ).toHaveLength(0);
+    expect(
+      findAllNodes(container!, (n) =>
+        (n.getAttribute('class') ?? '').includes('settings-search-input'),
+      ),
+    ).toHaveLength(0);
+    expect(
+      findAllNodes(container!, (n) =>
+        (n.getAttribute('class') ?? '').includes('live-settings-footer'),
+      ),
+    ).toHaveLength(0);
 
     const navBtns = findAllNodes(container!, (n) =>
       (n.getAttribute('class') ?? '').includes('live-settings-nav-btn'),
@@ -312,90 +325,53 @@ describe('SettingsView redesign: sidebar, split sections, search jump & back-to-
     expect(observed).toEqual(['appearance', 'backup', 'audit']);
   });
 
-  it('filters via fuzzy search, jumps to section on click, and handles Esc + IME guard cleanly', async () => {
+  it('handles Esc to return to workspace while respecting IME composition guard', async () => {
     const onBack = vi.fn();
-    const onSectionChange = vi.fn();
-
-    await act(async () => {
-      root!.render(
-        <SettingsView
-          onBackToWorkspace={onBack}
-          onSectionChange={onSectionChange}
-        />,
-      );
-    });
-
-    const getSearchInput = () =>
-      findAllNodes(container!, (n) =>
-        (n.getAttribute('class') ?? '').includes('settings-search-input'),
-      )[0];
-
-    // 1. IME-composing Escape must be ignored
-    await act(async () => {
-      (
-        getReactProps(getSearchInput()).onKeyDown as (e: unknown) => void
-      )({
-        key: 'Escape',
-        keyCode: 229,
-        nativeEvent: { isComposing: true, keyCode: 229 },
-        preventDefault: vi.fn(),
+    let capturedKeydown: ((e: unknown) => void) | null = null;
+    const origAdd = window.addEventListener.bind(window);
+    const addSpy = vi
+      .spyOn(window, 'addEventListener')
+      .mockImplementation((type: string, listener: EventListenerOrEventListenerObject, opts?: unknown) => {
+        if (type === 'keydown' && typeof listener === 'function') {
+          capturedKeydown = listener as (e: unknown) => void;
+        }
+        return origAdd(type, listener, opts as AddEventListenerOptions);
       });
-    });
-    expect(onBack).not.toHaveBeenCalled();
 
-    // 2. Non-IME Escape when search is empty calls onBackToWorkspace
-    await act(async () => {
-      (
-        getReactProps(getSearchInput()).onKeyDown as (e: unknown) => void
-      )({
-        key: 'Escape',
-        keyCode: 27,
-        nativeEvent: { isComposing: false, keyCode: 27 },
-        preventDefault: vi.fn(),
+    try {
+      await act(async () => {
+        root!.render(<SettingsView onBackToWorkspace={onBack} />);
       });
-    });
-    expect(onBack).toHaveBeenCalledTimes(1);
+      expect(capturedKeydown).not.toBeNull();
 
-    // 3. Typing query shows filtered results; Esc clears query without exiting
-    await act(async () => {
-      (
-        getReactProps(getSearchInput()).onChange as (e: unknown) => void
-      )({ target: { value: '主题' } });
-    });
-
-    const results = findAllNodes(container!, (n) =>
-      (n.getAttribute('class') ?? '').includes('settings-search-result-btn'),
-    );
-    expect(results.length).toBeGreaterThan(0);
-
-    await act(async () => {
-      (
-        getReactProps(getSearchInput()).onKeyDown as (e: unknown) => void
-      )({
-        key: 'Escape',
-        keyCode: 27,
-        nativeEvent: { isComposing: false, keyCode: 27 },
-        preventDefault: vi.fn(),
+      // 1. IME-composing Escape must be ignored
+      await act(async () => {
+        capturedKeydown?.({
+          key: 'Escape',
+          keyCode: 229,
+          isComposing: true,
+          defaultPrevented: false,
+          target: null,
+          preventDefault: vi.fn(),
+        });
       });
-    });
-    // Still 1 call (cleared search instead of exiting)
-    expect(onBack).toHaveBeenCalledTimes(1);
+      expect(onBack).not.toHaveBeenCalled();
 
-    // 4. Search again and click result -> jumps to appearance & clears search
-    await act(async () => {
-      (
-        getReactProps(getSearchInput()).onChange as (e: unknown) => void
-      )({ target: { value: '主题' } });
-    });
-    const themeResult = findAllNodes(container!, (n) =>
-      (n.getAttribute('class') ?? '').includes('settings-search-result-btn'),
-    )[0];
-    await act(async () => {
-      (getReactProps(themeResult).onClick as () => void)();
-    });
-
-    expect(onSectionChange).toHaveBeenCalledWith('appearance');
-    expect(collectText(container!)).toContain('当前设备主题');
+      // 2. Non-IME Escape calls onBackToWorkspace
+      await act(async () => {
+        capturedKeydown?.({
+          key: 'Escape',
+          keyCode: 27,
+          isComposing: false,
+          defaultPrevented: false,
+          target: null,
+          preventDefault: vi.fn(),
+        });
+      });
+      expect(onBack).toHaveBeenCalledTimes(1);
+    } finally {
+      addSpy.mockRestore();
+    }
   });
 
   it('normalizes legacy section props seamlessly without crashing', async () => {

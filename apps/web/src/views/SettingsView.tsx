@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { ApprovalId, ConversationId } from '../api/types';
 import { useSettings, useSettingsGeneral, type LiveSettingsSection } from '../hooks/useSettings';
@@ -17,7 +17,7 @@ import { ProvidersSection } from './settings/ProvidersSection';
 import { SecurityTokensSection } from './settings/SecuritySection';
 import { SettingsPageHeader } from './settings/SettingsPageHeader';
 import { SettingsSidebar } from './settings/SettingsSidebar';
-import { WIDE_SETTINGS_SECTIONS, type SettingsSearchResult } from './settings/settingsSearch';
+import { WIDE_SETTINGS_SECTIONS } from './settings/settingsSearch';
 import { SpacesSection } from './settings/SpacesSection';
 import './settings/provider-align.css';
 import './settings-view.css';
@@ -34,8 +34,6 @@ export interface LiveSettingsViewProps {
   onSelectApproval?: (id: ApprovalId | null) => void;
   onJumpToConversation?: (conversationId: ConversationId) => void;
 }
-
-const SEARCH_HIGHLIGHT_DURATION_MS = 2000;
 
 function isInteractiveTextTarget(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
@@ -61,7 +59,6 @@ function GeneralUpdatesSection({ isAdmin, onOpenWhatsNew }: { isAdmin: boolean; 
     <>
       <SettingsPageHeader
         title="常规"
-        description="配置站点名称、更新通道与自动增量更新。"
         actions={
           <>
             <button type="button" className="settings-action-btn" onClick={onOpenWhatsNew}>
@@ -103,42 +100,15 @@ export function LiveSettingsView({
   onJumpToConversation,
 }: LiveSettingsViewProps = {}) {
   const {
-    activeSection, isAdmin, currentUserId, user, org, updateCheck, refreshUpdates,
+    activeSection, isAdmin, currentUserId, updateCheck, refreshUpdates,
     localSheetOpen, handleSelectSection, handleOpenWhatsNew, handleWhatsNewOpenChange,
   } = useSettings({ section, initialSection, onSectionChange, onOpenWhatsNew });
-
-  const [searchQuery, setSearchQuery] = useState('');
-  const [highlightState, setHighlightState] = useState<{ anchorId: string; seq: number } | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
-
-  const handleSelectSearchResult = useCallback(
-    (result: SettingsSearchResult) => {
-      handleSelectSection(result.section);
-      setSearchQuery('');
-      if (result.anchorId) {
-        setHighlightState((prev) => ({ anchorId: result.anchorId!, seq: (prev?.seq ?? 0) + 1 }));
-      }
-    },
-    [handleSelectSection],
-  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isImeComposingKeyEvent(event) || event.defaultPrevented) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === '/') {
-        event.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-        return;
-      }
       if (event.key === 'Escape') {
         if (isInteractiveTextTarget(event.target) || hasOpenOverlayInDocument()) return;
-        if (searchQuery.trim().length > 0) {
-          event.preventDefault();
-          setSearchQuery('');
-          return;
-        }
         if (onBackToWorkspace) {
           event.preventDefault();
           onBackToWorkspace();
@@ -147,28 +117,7 @@ export function LiveSettingsView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onBackToWorkspace, searchQuery]);
-
-  useEffect(() => {
-    if (!highlightState) return;
-    const container = contentRef.current;
-    const target =
-      container && typeof container.querySelector === 'function'
-        ? container.querySelector<HTMLElement>(`[data-settings-anchor="${highlightState.anchorId}"]`)
-        : null;
-    if (!target) return;
-
-    target.classList.add('is-search-highlighted');
-    target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    const timer = window.setTimeout(() => {
-      target.classList.remove('is-search-highlighted');
-      setHighlightState((prev) => (prev && prev.seq === highlightState.seq ? null : prev));
-    }, SEARCH_HIGHLIGHT_DURATION_MS);
-    return () => {
-      window.clearTimeout(timer);
-      target.classList.remove('is-search-highlighted');
-    };
-  }, [activeSection, highlightState]);
+  }, [onBackToWorkspace]);
 
   const isWideSection = WIDE_SETTINGS_SECTIONS.has(activeSection);
 
@@ -176,17 +125,11 @@ export function LiveSettingsView({
     <div className="live-settings-shell">
       <SettingsSidebar
         activeSection={activeSection}
-        query={searchQuery}
-        onQueryChange={setSearchQuery}
         onSelectSection={handleSelectSection}
-        onSelectSearchResult={handleSelectSearchResult}
         onBackToWorkspace={onBackToWorkspace}
-        searchInputRef={searchInputRef}
-        user={user}
-        org={org}
       />
 
-      <div className="live-settings-content" ref={contentRef}>
+      <div className="live-settings-content">
         <div
           className={`live-settings-inner${isWideSection ? ' is-wide' : ''}`}
           data-settings-section={activeSection}
@@ -202,10 +145,7 @@ export function LiveSettingsView({
           {activeSection === 'providers' ? <ProvidersSection isAdmin={isAdmin} /> : null}
           {activeSection === 'approvals' ? (
             <>
-              <SettingsPageHeader
-                title="审批记录"
-                description="查看并裁决高危操作的人工审批队列与历史记录。"
-              />
+              <SettingsPageHeader title="审批记录" />
               <div className="settings-approvals-frame" data-settings-anchor="approvals-center">
                 <ApprovalsView
                   selectedApprovalId={selectedApprovalId}

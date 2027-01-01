@@ -7,7 +7,7 @@ export function BackupSection({ isAdmin }: { isAdmin: boolean }) {
 
   return (
     <>
-      <SettingsPageHeader title="数据备份" description="生成加密数据快照、校验完整性恢复或同步至远端实例。" />
+      <SettingsPageHeader title="数据备份" />
       {!isAdmin ? (
         <div className="settings-notice">当前账号为只读权限，仅组织管理员可执行加密备份、恢复与远端同步。</div>
       ) : null}

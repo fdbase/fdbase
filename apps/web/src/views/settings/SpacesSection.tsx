@@ -41,10 +41,7 @@ export function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
   return (
     <>
       <div className="live-settings-header">
-        <SettingsPageHeader
-          title="空间"
-          description="管理工作区空间、默认空间标识与成员访问权限。"
-        />
+        <SettingsPageHeader title="空间" />
         <div className="live-settings-header-actions">
           <button
             type="button"

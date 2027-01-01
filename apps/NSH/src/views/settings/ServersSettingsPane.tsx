@@ -239,10 +239,7 @@ export function ServersSettingsPane(): JSX.Element {
 
   return (
     <View testID="servers-settings-pane" class="gap-6">
-      <SettingsPageHeader
-        title={t("settings.nav.servers")}
-        subtitle={t("settings.servers.subtitle")}
-      />
+      <SettingsPageHeader title={t("settings.nav.servers")} />
 
       {/* Local PG17 Group */}
       <SettingsGroupCard>

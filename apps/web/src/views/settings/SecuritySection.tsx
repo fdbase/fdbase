@@ -57,7 +57,6 @@ export function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
     <>
       <SettingsPageHeader
         title="安全与令牌"
-        description="管理活跃登录会话、Scoped API 令牌、外部分享链与企业 OIDC SSO。"
         actions={
           <button
             type="button"
