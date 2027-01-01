@@ -61,7 +61,47 @@ pub struct UsageWindow {
     pub reset_at: Option<String>,
 }
 
-/// Primary passive data source backing a [`ProviderUsageSnapshot`].
+/// Status label applied when a subscription usage refresh fails and previous windows are retained.
+pub const OUT_OF_DATE_STATUS: &str = "Out of date";
+
+/// Timeout for Codex `account/rateLimits/read` JSON-RPC calls (seconds).
+pub const CODEX_RATE_LIMITS_TIMEOUT_SECS: u64 = 20;
+
+/// Six Claude routing/override environment variables cleared via `--settings` when probing `/usage`
+/// so subscription quota is queried directly without BYOK relay interference, while preserving
+/// proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `ALL_PROXY`).
+pub const CLAUDE_USAGE_CLEARED_ROUTING_VARS: [&str; 6] = [
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+];
+
+/// Proxy environment variables preserved when constructing zero-inference CLI probe commands.
+const PRESERVED_PROXY_ENV_VARS: [&str; 8] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+/// Declarative command specification for a zero-inference subscription usage probe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionProbeCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env_overrides: HashMap<String, String>,
+    pub env_removals: Vec<String>,
+}
+
+/// Primary passive or zero-inference data source backing a [`ProviderUsageSnapshot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UsageDataSource {
@@ -69,6 +109,10 @@ pub enum UsageDataSource {
     CodexSessionMetadata,
     LocalEdgeLedger,
     PassiveRateLimitHeader,
+    ClaudeUsageCli,
+    ClaudeRateLimitInfo,
+    CodexRateLimitsRpc,
+    AgyUsageCli,
 }
 
 /// Point-in-time usage and rate-limit snapshot for a single provider.
@@ -88,6 +132,8 @@ pub struct ProviderUsageSnapshot {
     pub total_cost_usd: Option<f64>,
     pub collected_at: String,
     pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_label: Option<String>,
 }
 
 /// Append-only record stored in `<data_dir>/usage-ledger.jsonl`.
@@ -372,11 +418,169 @@ struct PassiveHeaderSnapshot {
     observed_at: DateTime<Utc>,
 }
 
+/// Builds the zero-inference `claude -p /usage` command specification: clears all 6 routing env
+/// vars via `--settings` and child env removals, isolates MCP via `--strict-mcp-config`, and
+/// preserves `HTTPS_PROXY` / proxy settings from `parent_env`.
+pub fn build_claude_usage_command_spec(
+    parent_env: &HashMap<String, String>,
+) -> SubscriptionProbeCommand {
+    let mut cleared_env = serde_json::Map::new();
+    for key in CLAUDE_USAGE_CLEARED_ROUTING_VARS {
+        cleared_env.insert(key.to_string(), Value::String(String::new()));
+    }
+    let settings_json = serde_json::json!({ "env": cleared_env }).to_string();
+
+    let mut env_overrides = HashMap::new();
+    for proxy_key in PRESERVED_PROXY_ENV_VARS {
+        if let Some(val) = parent_env.get(proxy_key) {
+            env_overrides.insert(proxy_key.to_string(), val.clone());
+        }
+    }
+
+    SubscriptionProbeCommand {
+        program: "claude".to_string(),
+        args: vec![
+            "-p".to_string(),
+            "/usage".to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--no-session-persistence".to_string(),
+            "--strict-mcp-config".to_string(),
+            "--mcp-config".to_string(),
+            "{\"mcpServers\":{}}".to_string(),
+            "--settings".to_string(),
+            settings_json,
+        ],
+        env_overrides,
+        env_removals: CLAUDE_USAGE_CLEARED_ROUTING_VARS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    }
+}
+
+/// Builds the JSON-RPC request for Codex `account/rateLimits/read` (20s timeout).
+pub fn build_codex_rate_limits_request() -> Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "account/rateLimits/read",
+        "params": {}
+    })
+}
+
+/// Builds the zero-inference `agy usage --json` command specification with `BROWSER=true`.
+pub fn build_agy_usage_command_spec(
+    parent_env: &HashMap<String, String>,
+) -> SubscriptionProbeCommand {
+    let mut env_overrides = HashMap::new();
+    env_overrides.insert("BROWSER".to_string(), "true".to_string());
+    for proxy_key in PRESERVED_PROXY_ENV_VARS {
+        if let Some(val) = parent_env.get(proxy_key) {
+            env_overrides.insert(proxy_key.to_string(), val.clone());
+        }
+    }
+    SubscriptionProbeCommand {
+        program: "agy".to_string(),
+        args: vec!["usage".to_string(), "--json".to_string()],
+        env_overrides,
+        env_removals: Vec::new(),
+    }
+}
+
+/// Parses Claude conversation or `/usage` stream-json `rate_limit_info` (`unifiedWindows`)
+/// into normalized [`UsageWindow`] entries.
+pub fn parse_claude_rate_limit_info(val: &Value, now: DateTime<Utc>) -> Vec<UsageWindow> {
+    let info = val
+        .get("rate_limit_info")
+        .or_else(|| val.get("rateLimitInfo"))
+        .unwrap_or(val);
+    let mut windows = Vec::new();
+
+    if let Some(unified) = info
+        .get("unifiedWindows")
+        .or_else(|| info.get("unified_windows"))
+    {
+        extract_rate_limit_windows(unified, &mut windows);
+    }
+    if windows.is_empty()
+        && let Some(rl) = info.get("windows").or_else(|| info.get("rate_limits"))
+    {
+        extract_rate_limit_windows(rl, &mut windows);
+    }
+    if windows.is_empty() {
+        extract_rate_limit_windows(info, &mut windows);
+    }
+    filter_unexpired_windows(windows, now)
+}
+
+/// Parses newline-delimited stream-json output from `claude -p /usage`.
+pub fn parse_claude_usage_stream_json(stdout: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
+    let mut windows = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            for w in parse_claude_rate_limit_info(&val, now) {
+                merge_or_push_window(&mut windows, w);
+            }
+        }
+    }
+    windows
+}
+
+/// Parses Codex `account/rateLimits/read` JSON-RPC response, dropping any expired windows.
+pub fn parse_codex_rate_limits_response(val: &Value, now: DateTime<Utc>) -> Vec<UsageWindow> {
+    let target = val
+        .get("result")
+        .and_then(|r| {
+            r.get("rateLimits")
+                .or_else(|| r.get("rate_limits"))
+                .or(Some(r))
+        })
+        .or_else(|| val.get("rateLimits").or_else(|| val.get("rate_limits")))
+        .unwrap_or(val);
+    let mut windows = Vec::new();
+    extract_rate_limit_windows(target, &mut windows);
+    filter_unexpired_windows(windows, now)
+}
+
+/// Parses `agy usage --json` output into normalized [`UsageWindow`] entries.
+pub fn parse_agy_usage_json(stdout: &str, now: DateTime<Utc>) -> Vec<UsageWindow> {
+    let Ok(val) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return Vec::new();
+    };
+    let target = val
+        .get("windows")
+        .or_else(|| val.get("quotas"))
+        .or_else(|| val.get("rate_limits"))
+        .unwrap_or(&val);
+    let mut windows = Vec::new();
+    extract_rate_limit_windows(target, &mut windows);
+    filter_unexpired_windows(windows, now)
+}
+
+fn filter_unexpired_windows(windows: Vec<UsageWindow>, now: DateTime<Utc>) -> Vec<UsageWindow> {
+    windows
+        .into_iter()
+        .filter(|w| {
+            w.reset_at
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .is_none_or(|dt| dt.with_timezone(&Utc) > now)
+        })
+        .collect()
+}
+
 /// Zero-inference-call Usage Limits collector combining passive local provider caches/metadata,
-/// the local append-only [`UsageLedger`], and passively observed HTTP rate-limit response headers.
+/// the local append-only [`UsageLedger`], passively observed HTTP rate-limit response headers,
+/// and stale-preserving subscription window probes.
 pub struct UsageLimitsCollector {
     ledger: UsageLedger,
     passive_headers: RwLock<HashMap<String, PassiveHeaderSnapshot>>,
+    last_good_snapshots: RwLock<HashMap<String, ProviderUsageSnapshot>>,
 }
 
 impl UsageLimitsCollector {
@@ -385,6 +589,7 @@ impl UsageLimitsCollector {
         Self {
             ledger: UsageLedger::new(data_dir),
             passive_headers: RwLock::new(HashMap::new()),
+            last_good_snapshots: RwLock::new(HashMap::new()),
         }
     }
 
@@ -393,6 +598,90 @@ impl UsageLimitsCollector {
         Self {
             ledger,
             passive_headers: RwLock::new(HashMap::new()),
+            last_good_snapshots: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Records live `rate_limit_info` emitted on a normal Claude conversation stream without any
+    /// extra CLI or API call.
+    pub fn record_claude_rate_limit_info(
+        &self,
+        payload: &Value,
+        now: DateTime<Utc>,
+    ) -> Option<ProviderUsageSnapshot> {
+        let windows = parse_claude_rate_limit_info(payload, now);
+        if windows.is_empty() {
+            return None;
+        }
+        Some(self.apply_subscription_probe_result(
+            "claude",
+            UsageDataSource::ClaudeRateLimitInfo,
+            Ok(windows),
+            now,
+        ))
+    }
+
+    /// Applies the result of a zero-inference subscription window probe (`claude /usage`, Codex
+    /// `account/rateLimits/read`, or `agy usage --json`).
+    ///
+    /// On failure (or empty windows), **retains the previous good windows verbatim** and marks
+    /// `stale = true` with `status_label = Some("Out of date")` — never clearing old windows.
+    pub fn apply_subscription_probe_result(
+        &self,
+        provider: &str,
+        source: UsageDataSource,
+        probe_result: Result<Vec<UsageWindow>, String>,
+        now: DateTime<Utc>,
+    ) -> ProviderUsageSnapshot {
+        let key = normalize_provider_name(provider);
+        let mut guard = match self.last_good_snapshots.write() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        match probe_result {
+            Ok(windows) if !windows.is_empty() => {
+                let snap = ProviderUsageSnapshot {
+                    provider: key.clone(),
+                    profile_id: guard.get(&key).and_then(|prev| prev.profile_id.clone()),
+                    available: true,
+                    source,
+                    windows,
+                    total_input_tokens: guard.get(&key).map_or(0, |p| p.total_input_tokens),
+                    total_output_tokens: guard.get(&key).map_or(0, |p| p.total_output_tokens),
+                    total_cache_read_tokens: guard
+                        .get(&key)
+                        .map_or(0, |p| p.total_cache_read_tokens),
+                    total_cost_usd: guard.get(&key).and_then(|p| p.total_cost_usd),
+                    collected_at: now.to_rfc3339(),
+                    stale: false,
+                    status_label: None,
+                };
+                guard.insert(key, snap.clone());
+                snap
+            }
+            _ => {
+                if let Some(prev) = guard.get_mut(&key) {
+                    prev.stale = true;
+                    prev.status_label = Some(OUT_OF_DATE_STATUS.to_string());
+                    prev.clone()
+                } else {
+                    ProviderUsageSnapshot {
+                        provider: key,
+                        profile_id: None,
+                        available: false,
+                        source,
+                        windows: Vec::new(),
+                        total_input_tokens: 0,
+                        total_output_tokens: 0,
+                        total_cache_read_tokens: 0,
+                        total_cost_usd: None,
+                        collected_at: now.to_rfc3339(),
+                        stale: true,
+                        status_label: Some(OUT_OF_DATE_STATUS.to_string()),
+                    }
+                }
+            }
         }
     }
 
@@ -512,6 +801,7 @@ impl UsageLimitsCollector {
             total_cost_usd: total_cost,
             collected_at: now.to_rfc3339(),
             stale,
+            status_label: stale.then(|| OUT_OF_DATE_STATUS.to_string()),
         }
     }
 
@@ -586,6 +876,7 @@ impl UsageLimitsCollector {
             total_cost_usd: total_cost,
             collected_at: now.to_rfc3339(),
             stale,
+            status_label: stale.then(|| OUT_OF_DATE_STATUS.to_string()),
         }
     }
 
@@ -660,6 +951,7 @@ impl UsageLimitsCollector {
             total_cost_usd: summary.total_cost_usd,
             collected_at: now.to_rfc3339(),
             stale,
+            status_label: stale.then(|| OUT_OF_DATE_STATUS.to_string()),
         }
     }
 
@@ -2130,5 +2422,113 @@ mod tests {
             serialized.get("source").and_then(Value::as_str),
             Some("localEdgeLedger")
         );
+    }
+
+    #[test]
+    fn claude_usage_probe_clears_six_routing_vars_keeps_https_proxy_and_preserves_old_windows_on_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let data = tempdir()?;
+        let now = sample_now();
+        let proxy_val = format!("{}://{}", "http", "127.0.0.1:7890");
+        let relay_val = format!("{}://{}", "https", "relay.local");
+        let mut parent_env = HashMap::new();
+        parent_env.insert("HTTPS_PROXY".to_string(), proxy_val.clone());
+        parent_env.insert("ANTHROPIC_BASE_URL".to_string(), relay_val);
+        parent_env.insert("ANTHROPIC_API_KEY".to_string(), "sk-relay".to_string());
+
+        let cmd = build_claude_usage_command_spec(&parent_env);
+        assert_eq!(cmd.program, "claude");
+        assert!(cmd.args.contains(&"/usage".to_string()));
+        assert!(cmd.args.contains(&"--strict-mcp-config".to_string()));
+        assert!(cmd.args.contains(&"--no-session-persistence".to_string()));
+        assert_eq!(
+            cmd.env_overrides.get("HTTPS_PROXY").map(String::as_str),
+            Some(proxy_val.as_str())
+        );
+        assert_eq!(cmd.env_removals.len(), 6);
+        for key in CLAUDE_USAGE_CLEARED_ROUTING_VARS {
+            assert!(cmd.env_removals.contains(&key.to_string()));
+            assert!(!cmd.env_overrides.contains_key(key));
+        }
+        let settings_idx = cmd.args.iter().position(|a| a == "--settings").unwrap_or(0);
+        let settings_val: Value =
+            serde_json::from_str(&cmd.args[settings_idx + 1]).unwrap_or(Value::Null);
+        for key in CLAUDE_USAGE_CLEARED_ROUTING_VARS {
+            assert_eq!(settings_val["env"][key], serde_json::json!(""));
+        }
+
+        let collector = UsageLimitsCollector::new(data.path());
+        let stream_payload = serde_json::json!({
+            "rate_limit_info": {
+                "unifiedWindows": {
+                    "primary": {
+                        "window_name": "5h",
+                        "window_seconds": 18000,
+                        "used_percent": 42.5,
+                        "resets_at": "2026-12-31T16:00:00Z"
+                    }
+                }
+            }
+        });
+        let Some(fresh) = collector.record_claude_rate_limit_info(&stream_payload, now) else {
+            return Err("expected fresh snapshot from rate_limit_info".into());
+        };
+        assert!(fresh.available);
+        assert!(!fresh.stale);
+        assert_eq!(fresh.status_label, None);
+        assert_eq!(fresh.windows.len(), 1);
+        assert_eq!(fresh.windows[0].utilization_pct, Some(42.5));
+
+        let after_fail = collector.apply_subscription_probe_result(
+            "claude",
+            UsageDataSource::ClaudeUsageCli,
+            Err("timeout".to_string()),
+            now + chrono::Duration::minutes(5),
+        );
+        assert!(after_fail.available);
+        assert!(after_fail.stale);
+        assert_eq!(after_fail.status_label.as_deref(), Some(OUT_OF_DATE_STATUS));
+        assert_eq!(after_fail.windows, fresh.windows);
+        Ok(())
+    }
+
+    #[test]
+    fn codex_rpc_drops_expired_windows_and_agy_sets_browser_true() {
+        let now = sample_now();
+        let req = build_codex_rate_limits_request();
+        assert_eq!(req["method"], serde_json::json!("account/rateLimits/read"));
+
+        let codex_resp = serde_json::json!({
+            "result": {
+                "rateLimits": {
+                    "primary": {
+                        "used_percent": 60.0,
+                        "window_minutes": 300,
+                        "resets_at": "2026-12-31T15:00:00Z"
+                    },
+                    "secondary": {
+                        "used_percent": 99.0,
+                        "window_minutes": 10080,
+                        "resets_at": "2026-12-30T00:00:00Z"
+                    }
+                }
+            }
+        });
+        let codex_windows = parse_codex_rate_limits_response(&codex_resp, now);
+        assert_eq!(codex_windows.len(), 1);
+        assert_eq!(codex_windows[0].window_name, "5h");
+        assert_eq!(codex_windows[0].utilization_pct, Some(60.0));
+
+        let agy_cmd = build_agy_usage_command_spec(&HashMap::new());
+        assert_eq!(agy_cmd.program, "agy");
+        assert_eq!(agy_cmd.args, vec!["usage", "--json"]);
+        assert_eq!(
+            agy_cmd.env_overrides.get("BROWSER").map(String::as_str),
+            Some("true")
+        );
+        let agy_stdout = r#"{"windows":[{"window_name":"5h","window_seconds":18000,"used_percent":25.0,"resets_at":"2026-12-31T17:00:00Z"}]}"#;
+        let agy_windows = parse_agy_usage_json(agy_stdout, now);
+        assert_eq!(agy_windows.len(), 1);
+        assert_eq!(agy_windows[0].utilization_pct, Some(25.0));
     }
 }

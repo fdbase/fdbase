@@ -8,6 +8,7 @@
 //! test-only infrastructure for co-transactional red-team verification and must not be used for new
 //! production writes.
 
+pub mod cache_ttl;
 pub mod check;
 pub mod compaction;
 pub mod fingerprint;
@@ -16,12 +17,23 @@ pub mod secrets;
 pub mod store;
 pub mod tokens;
 
+pub use cache_ttl::{
+    CacheBucketKind, CacheObservationVerdict, CachePauseSample, CachePricingRates, CacheTtlInputs,
+    CacheTtlResolution, CacheTtlSource, EPHEMERAL_1H_TTL_SECS, EPHEMERAL_5M_TTL_SECS,
+    IDLE_REBASE_LEAD_SECS, KEEP_WARM_PING_ENABLED, MIN_OBSERVED_KEPT_BEFORE_TOKENS,
+    MIN_REBASE_PREFIX_TOKENS, ObservedCacheTtl, ReportedCacheSignal, StatedCacheFact,
+    classify_pause_sample, lookup_stated_cache_fact, resolve_cache_ttl,
+    should_rebase_before_expiry,
+};
 pub use check::{ContentCheckScope, ContentViolation, validate_memory_content};
-pub use compaction::{CompactionDecision, CompactionMessage, TokenBudget, plan_compaction};
+pub use compaction::{
+    CompactionDecision, CompactionMessage, RebaseOutcome, RebaseSessionState, TokenBudget,
+    execute_rebase, plan_compaction,
+};
 pub use fingerprint::compute_memory_fingerprint;
 pub use opening::{
     FrozenOpening, MAX_WARM_PATCH_ITEMS, OpeningColdEntry, OpeningHotEntry, WarmPatchItem,
-    render_frozen_opening, render_warm_patch,
+    WarmPatchKind, render_frozen_opening, render_warm_patch, render_warm_patch_for_kind,
 };
 pub use secrets::{
     RedactionMatch, RedactionResult, added_secrets, contains_secret, redact_secrets,

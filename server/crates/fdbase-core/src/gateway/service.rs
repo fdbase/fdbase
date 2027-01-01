@@ -14,21 +14,22 @@ use fdbase_proto::{
     AppError, OrgId, Principal, ProviderId, ProviderKind, Role, SecretId, SecretScopeType, SpaceId,
 };
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::audit::AuditService;
 
 use super::catalog::{build_model_catalog, context_window_for_model};
 use super::client::{
-    build_gateway_http_client, probe_provider, stream_mock_turn_with_events,
-    stream_remote_provider_with_events,
+    FallbackCandidate, build_gateway_http_client, probe_provider, stream_mock_turn_with_events,
+    stream_remote_provider_with_fallback_chain,
 };
 use super::domain::{
     ChatMessage, CompletionUsage, GatewayChatMessage, ReasoningEffort, StreamDelta,
     StreamTurnOutput, estimate_rich_prompt_tokens, is_mock_url,
     validate_provider_url_with_local_loopback,
 };
+use super::fallback::{ModelFallbackNotice, OrgCooldownStore};
 use super::repo::{
     self, InsertProviderParams, ProviderRow, UpdateProviderParams, UsageLedgerEntry,
 };
@@ -42,10 +43,13 @@ pub struct GatewayService {
     public_http: reqwest::Client,
     private_http: reqwest::Client,
     allow_local_openai_loopback: bool,
+    cooldowns: OrgCooldownStore,
+    fallback_notices: broadcast::Sender<ModelFallbackNotice>,
 }
 
 impl GatewayService {
     pub fn new(db: DbPool, secrets: SecretStore, audit: AuditService) -> Result<Self, AppError> {
+        let (fallback_notices, _) = broadcast::channel(64);
         Ok(Self {
             db,
             secrets,
@@ -53,7 +57,21 @@ impl GatewayService {
             public_http: build_gateway_http_client(false)?,
             private_http: build_gateway_http_client(true)?,
             allow_local_openai_loopback: false,
+            cooldowns: OrgCooldownStore::new(),
+            fallback_notices,
         })
+    }
+
+    /// Subscribes to live [`ModelFallbackNotice`] events emitted on pre-first-byte failovers.
+    #[must_use]
+    pub fn subscribe_fallback_notices(&self) -> broadcast::Receiver<ModelFallbackNotice> {
+        self.fallback_notices.subscribe()
+    }
+
+    /// Exposes the org-shared cooldown mirror for inspection or pre-flight diagnostics.
+    #[must_use]
+    pub const fn cooldown_store(&self) -> &OrgCooldownStore {
+        &self.cooldowns
     }
 
     /// Enables loopback `OpenaiCompatible` endpoints in local desktop mode (IMDS remains blocked).
@@ -459,7 +477,7 @@ impl GatewayService {
             .resolve_provider_for_chat(principal.org_id, provider_id)
             .await?;
 
-        let (resolved_provider_id, model, outcome) = match resolved {
+        let (resolved_provider_id, model, fallback_notice, outcome) = match resolved {
             None => {
                 let model = model_override
                     .map(str::trim)
@@ -467,7 +485,7 @@ impl GatewayService {
                     .unwrap_or("fdbase-local-mock")
                     .to_string();
                 let res = stream_mock_turn_with_events(messages, cancel.clone(), event_tx).await;
-                (None, model, res)
+                (None, model, None, res)
             }
             Some(provider) => {
                 let model = model_override
@@ -479,16 +497,22 @@ impl GatewayService {
                 if is_mock_url(&provider.summary.base_url) {
                     let res =
                         stream_mock_turn_with_events(messages, cancel.clone(), event_tx).await;
-                    (pid, model, res)
+                    (pid, model, None, res)
                 } else {
-                    let api_key = self
-                        .resolve_api_key(principal.org_id, provider.secret_id)
+                    if let Ok(db_cooldowns) =
+                        repo::list_active_org_cooldowns(&self.db, principal.org_id).await
+                    {
+                        for cd in db_cooldowns {
+                            self.cooldowns.upsert_from_db(cd);
+                        }
+                    }
+                    let candidates = self
+                        .build_fallback_candidates(principal.org_id, space_id, provider, &model)
                         .await?;
-                    let res = stream_remote_provider_with_events(
-                        self.http_for_provider(provider.summary.kind),
-                        &provider.summary,
-                        &model,
-                        api_key.as_deref(),
+                    let fb_res = stream_remote_provider_with_fallback_chain(
+                        |kind| self.http_for_provider(kind),
+                        &candidates,
+                        &self.cooldowns,
                         messages,
                         tools,
                         parsed_effort,
@@ -496,7 +520,40 @@ impl GatewayService {
                         event_tx,
                     )
                     .await;
-                    (pid, model, res)
+                    match fb_res {
+                        Ok(done) => {
+                            for cd in &done.new_cooldowns {
+                                if let Err(err) = repo::upsert_provider_cooldown(&self.db, cd).await
+                                {
+                                    tracing::warn!(
+                                        error = format!("{err:#}"),
+                                        "failed persisting gateway provider cooldown"
+                                    );
+                                }
+                            }
+                            if let Some(ref notice) = done.notice {
+                                let _ = self.fallback_notices.send(notice.clone());
+                            }
+                            (
+                                Some(done.provider_id),
+                                done.model,
+                                done.notice,
+                                Ok(done.outcome),
+                            )
+                        }
+                        Err(fail) => {
+                            for cd in &fail.new_cooldowns {
+                                if let Err(err) = repo::upsert_provider_cooldown(&self.db, cd).await
+                                {
+                                    tracing::warn!(
+                                        error = format!("{err:#}"),
+                                        "failed persisting gateway provider cooldown"
+                                    );
+                                }
+                            }
+                            (pid, model, None, Err(fail.error))
+                        }
+                    }
                 }
             }
         };
@@ -519,11 +576,18 @@ impl GatewayService {
                         model: &model,
                         prompt_tokens: raw.prompt_tokens,
                         completion_tokens: raw.completion_tokens,
+                        cache_read_tokens: raw.cache_usage.cache_read_input_tokens,
+                        cache_write_5m_tokens: raw.cache_usage.ephemeral_5m_input_tokens,
+                        cache_write_1h_tokens: raw.cache_usage.ephemeral_1h_input_tokens,
+                        fallback_from_provider_id: fallback_notice
+                            .as_ref()
+                            .map(|n| n.from_provider_id),
                         latency_ms,
                         status,
                     },
                 )
                 .await?;
+                let cache_usage = raw.cache_usage.has_any().then_some(raw.cache_usage);
                 Ok(StreamTurnOutput {
                     content: raw.content,
                     thinking: raw.thinking,
@@ -536,6 +600,8 @@ impl GatewayService {
                     },
                     finish_reason: raw.finish_reason,
                     context_window: context_window_for_model(&model),
+                    cache_usage,
+                    fallback_notice,
                 })
             }
             Err(err) => {
@@ -549,6 +615,10 @@ impl GatewayService {
                         model: &model,
                         prompt_tokens: estimate_rich_prompt_tokens(messages),
                         completion_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_5m_tokens: 0,
+                        cache_write_1h_tokens: 0,
+                        fallback_from_provider_id: None,
                         latency_ms,
                         status: "failed",
                     },
@@ -585,6 +655,57 @@ impl GatewayService {
         }
 
         repo::find_default_enabled_provider(&self.db, org_id).await
+    }
+
+    async fn build_fallback_candidates(
+        &self,
+        org_id: OrgId,
+        space_id: Option<SpaceId>,
+        primary: ProviderRow,
+        primary_model: &str,
+    ) -> Result<Vec<FallbackCandidate>, AppError> {
+        let primary_key = self.resolve_api_key(org_id, primary.secret_id).await?;
+        let mut candidates = vec![FallbackCandidate {
+            provider: primary.summary.clone(),
+            model: primary_model.to_string(),
+            api_key: primary_key,
+        }];
+
+        let chain_entries = match space_id {
+            Some(sid) => repo::load_space_fallback_chain(&self.db, org_id, sid)
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let enabled_rows = repo::list_enabled_provider_rows(&self.db, org_id)
+            .await
+            .unwrap_or_default();
+
+        for entry in chain_entries {
+            if entry.provider_id == primary.summary.id {
+                continue;
+            }
+            if let Some(row) = enabled_rows
+                .iter()
+                .find(|r| r.summary.id == entry.provider_id && !is_mock_url(&r.summary.base_url))
+            {
+                let model = entry
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&row.summary.default_model)
+                    .to_string();
+                let api_key = self.resolve_api_key(org_id, row.secret_id).await?;
+                candidates.push(FallbackCandidate {
+                    provider: row.summary.clone(),
+                    model,
+                    api_key,
+                });
+            }
+        }
+
+        Ok(candidates)
     }
 
     async fn resolve_api_key(

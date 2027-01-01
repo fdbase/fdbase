@@ -32,7 +32,63 @@ pub struct OpeningColdEntry {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A compact pointer describing an out-of-band memory update for incremental warm-patch notices.
+/// Category of hot-cache out-of-band change announced via `<warm_patch>` without mutating `<system>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarmPatchKind {
+    Memory,
+    Skills,
+    Profile,
+    Instructions,
+    Connectors,
+    ComputeNodes,
+    Settings,
+}
+
+impl WarmPatchKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Skills => "skills",
+            Self::Profile => "profile",
+            Self::Instructions => "instructions",
+            Self::Connectors => "connectors",
+            Self::ComputeNodes => "compute_nodes",
+            Self::Settings => "settings",
+        }
+    }
+
+    #[must_use]
+    const fn lead_label(self) -> &'static str {
+        match self {
+            Self::Memory => "Updated space memories",
+            Self::Skills => "Updated skills",
+            Self::Profile => "Updated profile",
+            Self::Instructions => "Updated instructions",
+            Self::Connectors => "Updated connectors",
+            Self::ComputeNodes => "Updated compute nodes",
+            Self::Settings => "Updated settings",
+        }
+    }
+
+    #[must_use]
+    const fn tail_hint(self) -> &'static str {
+        match self {
+            Self::Memory => "Call memory_recall if relevant.",
+            Self::Skills => "Inspect updated skill definitions if relevant.",
+            Self::Profile => "Apply updated profile preferences on this turn.",
+            Self::Instructions => "Follow updated instructions without rebuilding system prefix.",
+            Self::Connectors => {
+                "Updated MCP/connector availability applies to subsequent tool calls."
+            }
+            Self::ComputeNodes => "Updated compute node status applies to remote dispatch calls.",
+            Self::Settings => "Updated workspace settings apply to subsequent actions.",
+        }
+    }
+}
+
+/// A compact pointer describing an out-of-band update for incremental warm-patch notices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WarmPatchItem {
     pub id: String,
@@ -89,6 +145,14 @@ pub fn render_frozen_opening(
 /// pointers without embedding full memory bodies. Returns `None` when `items` is empty.
 #[must_use]
 pub fn render_warm_patch(items: &[WarmPatchItem]) -> Option<String> {
+    render_warm_patch_for_kind(WarmPatchKind::Memory, items)
+}
+
+/// Renders a single compact `<warm_patch kind="...">` line for any of the 7 hot-cache change
+/// categories (`memory`, `skills`, `profile`, `instructions`, `connectors`, `compute_nodes`,
+/// `settings`), allowing hot-period configuration changes without mutating `<system>` or `tools`.
+#[must_use]
+pub fn render_warm_patch_for_kind(kind: WarmPatchKind, items: &[WarmPatchItem]) -> Option<String> {
     if items.is_empty() {
         return None;
     }
@@ -116,7 +180,10 @@ pub fn render_warm_patch(items: &[WarmPatchItem]) -> Option<String> {
     };
 
     Some(format!(
-        "<warm_patch kind=\"memory\">Updated space memories: {list_text}. Call memory_recall if relevant.</warm_patch>"
+        "<warm_patch kind=\"{}\">{}: {list_text}. {}</warm_patch>",
+        kind.as_str(),
+        kind.lead_label(),
+        kind.tail_hint()
     ))
 }
 
@@ -455,5 +522,33 @@ mod tests {
         assert!(!text.contains("m-6"));
         assert!(text.contains("and 2 more"));
         assert!(!text.contains('\n'));
+    }
+
+    #[test]
+    fn warm_patch_supports_all_seven_categories_without_touching_system_prefix() {
+        let kinds = [
+            (WarmPatchKind::Memory, "memory"),
+            (WarmPatchKind::Skills, "skills"),
+            (WarmPatchKind::Profile, "profile"),
+            (WarmPatchKind::Instructions, "instructions"),
+            (WarmPatchKind::Connectors, "connectors"),
+            (WarmPatchKind::ComputeNodes, "compute_nodes"),
+            (WarmPatchKind::Settings, "settings"),
+        ];
+        let item = WarmPatchItem {
+            id: "mcp-github".to_string(),
+            topic_path: Some("connectors/mcp".to_string()),
+            summary: "Connected GitHub MCP server".to_string(),
+        };
+        for (kind, tag) in kinds {
+            let rendered =
+                render_warm_patch_for_kind(kind, std::slice::from_ref(&item)).unwrap_or_default();
+            assert!(
+                rendered.starts_with(&format!("<warm_patch kind=\"{tag}\">")),
+                "unexpected warm_patch prefix for {tag}: {rendered}"
+            );
+            assert!(rendered.ends_with("</warm_patch>"));
+            assert!(!rendered.contains('\n'));
+        }
     }
 }
