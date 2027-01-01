@@ -23,6 +23,10 @@ import type {
   DiscoveredLanService,
   EdgeEventEnvelope,
   EffectiveRuntimeSnapshot,
+  ExternalMemoryExecuteRequest,
+  ExternalMemoryRiskLine,
+  ExternalMemoryScanItem,
+  ExternalMemoryScanResult,
   FallbackProfile,
   FolderTrustLevel,
   GitCheckpointCreateOptions,
@@ -43,7 +47,14 @@ import type {
   LocalFileUploadRequest,
   LocalImportDryRunRequest,
   LocalImportDryRunResult,
+  LocalIntelligenceDiscoveryResult,
   LocalServerStatus,
+  MemoryDriverProbeRequest,
+  MemoryDriverStatus,
+  MemoryDriverSwitchRequest,
+  MemoryImportReport,
+  MemoryKind,
+  MemoryTier,
   NetworkProxyStateResponse,
   OidcLoginResult,
   OidcStartResult,
@@ -179,6 +190,11 @@ export interface NativeBridge {
   // Native Local File Upload & Base64 Preview (O_NOFOLLOW + sensitive denylist + <=25 MiB)
   uploadLocalFile(req: LocalFileUploadRequest): Promise<Record<string, unknown>>;
   readLocalFileBase64(filePath: string, maxBytes?: number | null): Promise<LocalFileBase64Result>;
+  // External Memory Read-Only Scanner & Batch Importer (M7) + Local MemoryHub Driver (M5)
+  scanExternalMemories?(workspaceRoots?: string[]): Promise<ExternalMemoryScanResult>;
+  executeExternalMemoryImport?(req: ExternalMemoryExecuteRequest): Promise<MemoryImportReport>;
+  memoryDriverStatus?(req?: MemoryDriverProbeRequest): Promise<MemoryDriverStatus>;
+  memoryDriverSwitch?(req: MemoryDriverSwitchRequest): Promise<MemoryDriverStatus>;
 
   // Agent Harness, Runs, Fallback, Usage Limits, Voice Dictation, PTY, Shim, Background Shells, Git Worktrees
   harnessRegistry(): Promise<HarnessAgentInfo[]>;
@@ -251,6 +267,7 @@ export interface NativeBridge {
     capabilities?: string[];
     localCapabilities?: Partial<LocalCapabilities>;
   }): Promise<ComputeNodeStatus>;
+  nodeDiscover(forceRefresh?: boolean): Promise<LocalIntelligenceDiscoveryResult>;
   sshList(): Promise<SshNodeInfo[]>;
   sshUpsert(target: SshNodeUpsertInput): Promise<SshNodeInfo>;
   sshDelete(id: string): Promise<boolean>;
@@ -303,6 +320,208 @@ async function invokeRaw<T>(method: string, args: unknown[]): Promise<T> {
     }
   }
   return result as T;
+}
+
+function normalizeMemoryKind(raw: unknown): MemoryKind {
+  switch (String(raw ?? "").toLowerCase()) {
+    case "preference":
+      return "preference";
+    case "decision":
+      return "decision";
+    case "procedure":
+      return "procedure";
+    case "episode":
+      return "episode";
+    default:
+      return "fact";
+  }
+}
+
+function normalizeMemoryTier(raw: unknown): MemoryTier {
+  return String(raw ?? "").toLowerCase() === "hot_index" ? "hot_index" : "cold_note";
+}
+
+function normalizeSourceKind(raw: unknown): ExternalMemoryScanItem["source_kind"] {
+  switch (String(raw ?? "").toLowerCase()) {
+    case "claude_md":
+      return "claude_md";
+    case "agents_md":
+      return "agents_md";
+    default:
+      return "claude_memory";
+  }
+}
+
+/** Normalizes Rust `MemoryImportScanResult` (camelCase) or pre-normalized TS scan results into `ExternalMemoryScanResult`. */
+export function normalizeNativeExternalScanResult(
+  raw: unknown,
+  requestedRoots: string[] = [],
+): ExternalMemoryScanResult {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  if (Array.isArray(obj.items)) {
+    return {
+      scanned_roots: Array.isArray(obj.scanned_roots)
+        ? obj.scanned_roots.map(String)
+        : requestedRoots,
+      items: obj.items as ExternalMemoryScanItem[],
+      bridge_mode: obj.bridge_mode === "fallback" ? "fallback" : "native",
+      warning: typeof obj.warning === "string" ? obj.warning : null,
+      scanned_files: typeof obj.scanned_files === "number" ? obj.scanned_files : undefined,
+      total_candidates: typeof obj.total_candidates === "number" ? obj.total_candidates : undefined,
+      redacted_count: typeof obj.redacted_count === "number" ? obj.redacted_count : undefined,
+      blocked_count: typeof obj.blocked_count === "number" ? obj.blocked_count : undefined,
+      truncated_file_count:
+        typeof obj.truncated_file_count === "number" ? obj.truncated_file_count : undefined,
+      warnings: Array.isArray(obj.warnings) ? obj.warnings.map(String) : undefined,
+    };
+  }
+
+  const rawCandidates = Array.isArray(obj.candidates) ? obj.candidates : [];
+  const items: ExternalMemoryScanItem[] = rawCandidates
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
+    .map((c, idx) => {
+      const content = String(c.content ?? "");
+      const redactedMatches = Array.isArray(c.redactedMatches)
+        ? c.redactedMatches.map(String)
+        : Array.isArray(c.redacted_matches)
+          ? c.redacted_matches.map(String)
+          : [];
+      const blockedReasons = Array.isArray(c.blockedReasons)
+        ? c.blockedReasons.map(String)
+        : Array.isArray(c.blocked_reasons)
+          ? c.blocked_reasons.map(String)
+          : [];
+      const rawRiskLines = Array.isArray(c.riskLines)
+        ? c.riskLines
+        : Array.isArray(c.risk_lines)
+          ? c.risk_lines
+          : [];
+      const riskLines: ExternalMemoryRiskLine[] = rawRiskLines
+        .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object"))
+        .map((r) => ({
+          line_number: Number(r.lineNumber ?? r.line_number ?? 1),
+          kind: String(r.kind ?? "") === "redacted" ? "redacted" : "blocked",
+          reason: String(r.reason ?? ""),
+          preview: String(r.preview ?? ""),
+        }));
+
+      if (riskLines.length === 0) {
+        const preview = content.split("\n")[0]?.slice(0, 120) ?? "";
+        for (const rule of redactedMatches) {
+          riskLines.push({ line_number: 1, kind: "redacted", reason: rule, preview });
+        }
+        for (const reason of blockedReasons) {
+          riskLines.push({ line_number: 1, kind: "blocked", reason, preview });
+        }
+      }
+
+      const sourcePath = String(c.sourcePath ?? c.source_path ?? "");
+      const sourceLabel = String(c.sourceLabel ?? c.source_label ?? "");
+      const summaryLine = String(c.summaryLine ?? c.summary_line ?? "");
+      const title =
+        summaryLine || sourceLabel || sourcePath.split("/").pop() || `candidate-${idx + 1}`;
+      const sizeBytes = Number(c.sizeBytes ?? c.size_bytes ?? content.length);
+      const blocked = blockedReasons.length > 0 || c.selected === false;
+
+      return {
+        id: String(c.id ?? `imp-${idx}`),
+        source_kind: normalizeSourceKind(c.sourceKind ?? c.source_kind),
+        source_path: sourcePath,
+        source_uri: String(c.sourceUri ?? c.source_uri ?? ""),
+        source_label: sourceLabel || sourcePath,
+        topic_path: String(c.topicPath ?? c.topic_path ?? "imported"),
+        title,
+        summary_line: summaryLine || title,
+        tier: normalizeMemoryTier(c.tier),
+        category: normalizeMemoryKind(c.kind ?? c.category),
+        raw_content: content,
+        sanitized_content: content,
+        content_fingerprint: String(c.contentFingerprint ?? c.content_fingerprint ?? ""),
+        size_bytes: Number.isFinite(sizeBytes) ? sizeBytes : content.length,
+        truncated: Boolean(c.truncated),
+        truncation_notice:
+          typeof c.truncationNotice === "string"
+            ? c.truncationNotice
+            : typeof c.truncation_notice === "string"
+              ? c.truncation_notice
+              : null,
+        redacted_matches: redactedMatches,
+        blocked_reasons: blockedReasons,
+        risk_lines: riskLines,
+        blocked,
+        selected: typeof c.selected === "boolean" ? c.selected : !blocked,
+      };
+    });
+
+  const warnings = Array.isArray(obj.warnings) ? obj.warnings.map(String) : [];
+  return {
+    scanned_roots: requestedRoots,
+    items,
+    bridge_mode: "native",
+    warning: warnings.length > 0 ? warnings.join("；") : null,
+    scanned_files: Number(obj.scannedFiles ?? obj.scanned_files ?? 0),
+    total_candidates: Number(obj.totalCandidates ?? obj.total_candidates ?? items.length),
+    redacted_count: Number(obj.redactedCount ?? obj.redacted_count ?? 0),
+    blocked_count: Number(obj.blockedCount ?? obj.blocked_count ?? 0),
+    truncated_file_count: Number(obj.truncatedFileCount ?? obj.truncated_file_count ?? 0),
+    warnings,
+  };
+}
+
+/** Converts a TS `ExternalMemoryScanItem` back into Rust `CandidateMemoryItem` camelCase wire format. */
+export function toNativeCandidateMemoryItem(
+  item: ExternalMemoryScanItem,
+): Record<string, unknown> {
+  return {
+    id: item.id,
+    sourceKind: item.source_kind,
+    sourcePath: item.source_path,
+    sourceUri:
+      item.source_uri ||
+      `external://import/${item.source_kind}/${encodeURIComponent(item.title)}`,
+    sourceLabel: item.source_label || item.source_path,
+    topicPath: item.topic_path,
+    kind: item.category,
+    tier: item.tier,
+    summaryLine: item.summary_line || item.title,
+    content: item.sanitized_content.trim(),
+    sizeBytes: item.size_bytes,
+    contentFingerprint: item.content_fingerprint || "",
+    redactedMatches:
+      item.redacted_matches ??
+      item.risk_lines.filter((r) => r.kind === "redacted").map((r) => r.reason),
+    blockedReasons:
+      item.blocked_reasons ??
+      item.risk_lines.filter((r) => r.kind === "blocked").map((r) => r.reason),
+    riskLines: item.risk_lines.map((r) => ({
+      lineNumber: r.line_number,
+      kind: r.kind === "redacted" ? "redacted" : "injection",
+      reason: r.reason,
+      preview: r.preview,
+    })),
+    truncated: item.truncated,
+    truncationNotice: item.truncation_notice ?? null,
+    selected: !item.blocked,
+  };
+}
+
+/** Normalizes Rust `MemoryImportReport` (camelCase) or TS snake_case report into `MemoryImportReport`. */
+export function normalizeNativeMemoryImportReport(raw: unknown): MemoryImportReport {
+  const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    imported_count: Number(obj.importedCount ?? obj.imported_count ?? 0),
+    dedup_skipped_count: Number(
+      obj.dedupedCount ?? obj.dedup_skipped_count ?? obj.deduped_count ?? 0,
+    ),
+    tombstone_skipped_count: Number(
+      obj.tombstoneSkippedCount ?? obj.tombstone_skipped_count ?? 0,
+    ),
+    blocked_count: Number(obj.blockedCount ?? obj.blocked_count ?? 0),
+    redacted_line_count: Number(
+      obj.redactedCount ?? obj.redacted_line_count ?? obj.redacted_count ?? 0,
+    ),
+    errors: Array.isArray(obj.errors) ? obj.errors.map(String) : undefined,
+  };
 }
 
 const defaultBridge: NativeBridge = {
@@ -517,6 +736,8 @@ const defaultBridge: NativeBridge = {
   nodeSetCapabilities: (req) =>
     invokeRaw<ComputeNodeStatus>("nodeSetCapabilities", [JSON.stringify(req)]),
   nodeBind: (req) => invokeRaw<ComputeNodeStatus>("nodeBind", [JSON.stringify(req)]),
+  nodeDiscover: (forceRefresh) =>
+    invokeRaw<LocalIntelligenceDiscoveryResult>("nodeDiscover", [forceRefresh ?? false]),
   sshList: () => invokeRaw<SshNodeInfo[]>("sshList", []),
   sshUpsert: (target) => invokeRaw<SshNodeInfo>("sshUpsert", [JSON.stringify(target)]),
   sshDelete: (id) => invokeRaw<boolean>("sshDelete", [id]),
@@ -548,6 +769,32 @@ const defaultBridge: NativeBridge = {
     invokeRaw<Record<string, unknown>>("uploadLocalFile", [JSON.stringify(req)]),
   readLocalFileBase64: (filePath, maxBytes) =>
     invokeRaw<LocalFileBase64Result>("readLocalFileBase64", [filePath, maxBytes ?? null]),
+  scanExternalMemories: async (workspaceRoots) => {
+    const raw = await invokeRaw<unknown>("memoryImportScan", [
+      JSON.stringify({
+        includeClaudeHome: true,
+        workspaceDirs: workspaceRoots ?? [],
+      }),
+    ]);
+    return normalizeNativeExternalScanResult(raw, workspaceRoots ?? []);
+  },
+  executeExternalMemoryImport: async (req) => {
+    const payload = {
+      spaceId: req.spaceId,
+      ...(req.serverId ? { serverId: req.serverId } : {}),
+      ...(req.serverUrl ? { serverUrl: req.serverUrl } : {}),
+      ...(req.authToken ? { authToken: req.authToken } : {}),
+      ...(req.pinnedSpkiSha256 ? { pinnedSpkiSha256: req.pinnedSpkiSha256 } : {}),
+      ...(typeof req.timeoutMs === "number" ? { timeoutMs: req.timeoutMs } : {}),
+      items: req.items.map(toNativeCandidateMemoryItem),
+    };
+    const raw = await invokeRaw<unknown>("memoryImportExecute", [JSON.stringify(payload)]);
+    return normalizeNativeMemoryImportReport(raw);
+  },
+  memoryDriverStatus: (req) =>
+    invokeRaw<MemoryDriverStatus>("memoryDriverStatus", [req ? JSON.stringify(req) : null]),
+  memoryDriverSwitch: (req) =>
+    invokeRaw<MemoryDriverStatus>("memoryDriverSwitch", [JSON.stringify(req)]),
 
   onEvent: (listener) => {
     const edge = getRawEdge();

@@ -11,7 +11,7 @@
  * - Full W20 strong-typed field editors (`multi_select`, `date_range`, `member`, `relation`, `rollup`, `formula`)
  * - Preserves all existing `tables-row-*` and `tables-relation-chip-*` testIDs
  */
-import { computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, RichEditor, type RichEditorSession } from "nsh/base";
 import { t } from "../../lib/i18n";
 import type { TableField, TableRecord, TableSchema } from "../../lib/types";
@@ -208,6 +208,40 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
   const propertiesExpanded = signal<boolean>(true);
   const titleDraft = signal<string>("");
   const localPropertyOrder = signal<string[]>([]);
+
+  // Guarantee Escape dismisses Row-as-Page cleanly across all 3 modes (peek / center / full)
+  let unbindEscape: (() => void) | null = null;
+  const releaseEscapeBinding = () => {
+    if (unbindEscape) {
+      try {
+        unbindEscape();
+      } catch {
+        // ignore unbind errors on teardown
+      }
+      unbindEscape = null;
+    }
+  };
+  cleanup(releaseEscapeBinding);
+
+  effect(() => {
+    const isOpen = props.open;
+    releaseEscapeBinding();
+    if (!isOpen) return;
+    try {
+      unbindEscape = keymap.bind(
+        {
+          escape: () => {
+            if (props.open) {
+              props.onClose();
+            }
+          },
+        },
+        { scope: "app", when: "always" },
+      );
+    } catch {
+      // graceful fallback in minimal headless test environments
+    }
+  });
 
   const primaryField = computed<TableField | null>(() => {
     const fields = props.table?.fields ?? [];
@@ -492,12 +526,12 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
         </ToneSheet>
       </If>
 
-      {/* Mode 2: Center Modal (Centered Dialog Card) */}
+      {/* Mode 2: Center Modal (Centered Dialog Card — animation="none" prevents fade-out overlay from swallowing clicks during mode switches) */}
       <If when={props.open && props.mode === "center"}>
         <Dialog
           open={true}
           role="dialog"
-          animation="fade"
+          animation="none"
           accessibilityLabel={displayTitle()}
           testID="tables-row-center-modal"
           backdropClass="bg-scrim"

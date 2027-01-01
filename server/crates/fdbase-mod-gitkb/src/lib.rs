@@ -6,6 +6,7 @@
 
 pub mod domain;
 mod git_cli;
+pub mod memory_projection;
 mod repo;
 pub mod service;
 mod service_push;
@@ -21,6 +22,13 @@ pub use fdbase_proto::dto::gitkb::{
     GitKbFileSnapshot, GitKbPullRequest, GitKbPushRequest, GitKbRemoteCheckRequest,
     GitKbRemoteCheckResponse, GitKbRepoConfigSummary, GitKbSyncResult, GitKbSyncRunSummary,
     UpsertGitKbRepoRequest,
+};
+pub use memory_projection::{
+    MEMORY_HOT_INDEX_PATH, MEMORY_ROOT_DIR, MEMORY_TOPICS_DIR, ParsedProjectedMemory,
+    ProjectedMemoryFile, ProjectionWritebackOutcome, ProjectionWritebackRequest,
+    apply_projection_writeback, check_writeback_cas, format_topic_wikilink,
+    parse_projected_memory_markdown, project_memory_entry, project_space_memories,
+    projected_rel_path, validate_topic_path,
 };
 pub use service::{GitKbAppliedPullChange, GitKbFileMapping, GitKbPullPlan, GitKbService};
 

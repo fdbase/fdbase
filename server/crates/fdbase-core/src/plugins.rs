@@ -10,9 +10,9 @@ use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
     CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
-    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
-    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
-    PluginListResponse, PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_MEMORY_DREAMER, CORE_PLUGIN_ONTOLOGY,
+    CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS,
+    CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, Role, SpaceId, SpaceRole};
 use serde_json::json;
@@ -158,6 +158,14 @@ const CORE_PLUGINS: &[CorePluginSpec] = &[
         description: "命名 Bot、群聊 @mention/@all 并发路由与汇总、team MCP 与插件权限矩阵",
         category: "core",
         default_enabled: true,
+    },
+    CorePluginSpec {
+        id: CORE_PLUGIN_MEMORY_DREAMER,
+        module_id: "memory_dreamer",
+        name: "记忆后台整理",
+        description: "可选后台记忆整理与冷热分层演进插件（默认关闭，开启后经防污染清洗与四道审计门）",
+        category: "core",
+        default_enabled: false,
     },
 ];
 
@@ -649,10 +657,11 @@ mod tests {
             )
             .await?;
 
-        // 1. All 16 core plugins are registered: core.workspace defaults enabled,
-        //    core.projects defaults disabled (ADR-0005), all other core plugins default enabled.
+        // 1. All 17 core plugins are registered: core.workspace defaults enabled,
+        //    core.projects (ADR-0005) and core.memory_dreamer (ADR-0006) default disabled,
+        //    all other core plugins default enabled.
         let initial = core.plugins.list_plugins(&owner, Some(space.id)).await?;
-        assert_eq!(initial.plugins.len(), 16);
+        assert_eq!(initial.plugins.len(), 17);
         let ws_plugin = initial
             .plugins
             .iter()
@@ -667,11 +676,22 @@ mod tests {
             .ok_or("missing core.projects plugin")?;
         assert!(!proj_plugin.default_enabled && !proj_plugin.org_enabled && !proj_plugin.enabled);
 
+        let dreamer_plugin = initial
+            .plugins
+            .iter()
+            .find(|p| p.id == CORE_PLUGIN_MEMORY_DREAMER)
+            .ok_or("missing core.memory_dreamer plugin")?;
+        assert!(
+            !dreamer_plugin.default_enabled
+                && !dreamer_plugin.org_enabled
+                && !dreamer_plugin.enabled
+        );
+
         assert!(
             initial
                 .plugins
                 .iter()
-                .filter(|p| p.id != CORE_PLUGIN_PROJECTS)
+                .filter(|p| p.id != CORE_PLUGIN_PROJECTS && p.id != CORE_PLUGIN_MEMORY_DREAMER)
                 .all(|p| p.default_enabled && p.enabled && p.org_enabled)
         );
 

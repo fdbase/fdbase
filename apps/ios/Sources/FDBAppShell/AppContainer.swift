@@ -431,6 +431,29 @@ struct ShellBootstrapDeduplicatingAPIClient: FDBAPIClientProtocol, Sendable {
     func batchQueryOntologyObjects(endpoint: ServerEndpoint, request: OntologyBatchQueryRequest) async throws -> OntologyBatchQueryResult {
         try await underlying.batchQueryOntologyObjects(endpoint: endpoint, request: request)
     }
+    func listMemoryEntries(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        tier: MemoryTier?,
+        kind: MemoryKind?,
+        sinceRev: Int64?,
+        limit: Int?
+    ) async throws -> MemorySyncPage {
+        try await underlying.listMemoryEntries(
+            endpoint: endpoint,
+            spaceID: spaceID,
+            tier: tier,
+            kind: kind,
+            sinceRev: sinceRev,
+            limit: limit
+        )
+    }
+    func recallMemory(endpoint: ServerEndpoint, spaceID: String, request: MemoryRecallRequest) async throws -> MemoryRecallResponse {
+        try await underlying.recallMemory(endpoint: endpoint, spaceID: spaceID, request: request)
+    }
+    func forgetMemoryEntry(endpoint: ServerEndpoint, spaceID: String, entryID: String) async throws -> MemoryForgetResponse {
+        try await underlying.forgetMemoryEntry(endpoint: endpoint, spaceID: spaceID, entryID: entryID)
+    }
 }
 
 /// Composition root container wiring all Layer 1 infrastructure implementations and system

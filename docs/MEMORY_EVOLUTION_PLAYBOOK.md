@@ -9,7 +9,7 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
 
 ## 0. 已完成基线（ADR-0006 P0 & P1 已合入 `main`）
 
-- **P0（`a400b93`）与 P1（`d371e06`）已完整合入 `main`**，底座止血与核心架构升级已就绪：
+- **P0（`a400b93`）、P1（`d371e06`）与 P2 全量演进（M1–M8 & E1–E7）已完整落地**，底座止血、核心治理与多端闭环已全部验绿：
   - **纯逻辑决策内核（零 I/O）**：`fdbase-platform::memory` 已落地 `secrets`（敏感值精确脱敏与校验和检测）、`check`（隐藏字符/提示词 URL/注入短语校验）、`fingerprint`（归一化指纹）、`opening`（CJK 友好热层预算与冷层目录渲染）与 `compaction`。
   - **PG17 单库真源升级（`0029` 迁移）**：`memory_entries` 补齐 `tier`（`hot_index`/`cold_note`）、`topic_path`、`summary_line`、`content_fingerprint`、`author_kind`、`token_estimate`、`version_rev` 等字段与 `pg_trgm` 降级兼容索引；落地 `memory_entry_versions`（30 天版本快照）与 `memory_tombstones`（指纹 + `source_uri` 双向墓碑防复活）。
   - **并发安全与缓存冻结**：`PATCH .../memory/{entry_id}` 支持 `expected_rev` 乐观锁 CAS（冲突返回 `409` 及最新实体）与版本回滚；`PromptNonce` 升级为 Session 级冻结，正式启用 `PromptBuilder::add_memory()` 开场冻结 + `<warm_patch kind="memory">` 增量变更提示。
@@ -41,9 +41,9 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   2. `MemoryHub` 在 `ingest` / `update_entry` / `build_opening` 路径强制读取生效策略（热层软上限告警、允许类型过滤、脱敏级别），严禁绕过。
   3. 随仓内置 2 套官方 G0 策略模板：`memory-default-personal`（个人私有低摩擦 `add_only_auto`，`hot_token_cap: 1200`）与 `memory-enterprise-strict`（团队共享强合规 `hitl_batch`、严格脱敏、强制 `fdb://` 溯源）。
 - **可机验验收标准**：
-  - [ ] 纯 Rust 单测覆盖 6 项字段合法/越界/畸形 YAML 解析与默认值回落，0 `unwrap()`；
-  - [ ] 切换 Space 绑定策略模板后，API 写入被禁 `kind` 返回 `422`，超 `hot_token_cap` 返回软警告头但不阻断；
-  - [ ] `make lint-repo` 与 `cargo test -p fdbase-platform -p fdbase-ext` 全绿。
+  - [x] 纯 Rust 单测覆盖 6 项字段合法/越界/畸形 YAML 解析与默认值回落，0 `unwrap()`；
+  - [x] 切换 Space 绑定策略模板后，API 写入被禁 `kind` 返回 `422`，超 `hot_token_cap` 返回软警告头但不阻断；
+  - [x] `make lint-repo` 与 `cargo test -p fdbase-platform -p fdbase-ext` 全绿。
 
 ### M2：可选后台整理插件 `core.memory_dreamer`
 - **目标**：以零跨模块依赖的可开关 Core Plugin 形态落地后台记忆整理，将零散对话安全提炼为高密度热冷记忆，且杜绝幻觉污染与误删。
@@ -52,9 +52,9 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   2. **防污染证据清洗**：送入模型前确定性剥离大段粘贴块、围栏代码块、引用回复行与转发邮件头，仅保留用户/助手原创语义片段。
   3. **无工具廉价模型 + 确定性审计闸门**：调用无工具权限的廉价模型产出结构化 JSON 提案；落库前强制经 4 道确定性审计——① 逐字原话校验（`verbatim_quote` 必须在清洗后原文存在且排除「好的/收到/OK」等裸确认词）；② 双向墓碑过滤（命中 `memory_tombstones` 自动丢弃）；③ `author_kind = 'user'` 保护（禁止自动删改或合并，仅热层近满时允许原字迁冷层）；④ 变更熔断（单轮变更 `<= 10` 条，删除/改写净减少超过 Space 总条数 `1/4` 时整轮熔断作废并记审计）。
 - **可机验验收标准**：
-  - [ ] 迁移通过 `make migrate-lint` 与 `no-cross-mod-dep` 检查；
-  - [ ] 集成测试验证：含代码块/转发邮件的样本被清洗、裸确认词提案被拒、命中墓碑不复活、删除超 `1/4` 触发整轮熔断且写入 0 条变更；
-  - [ ] 插件在 Space 关闭时定时扫描与路由均静默跳过，0 额外 LLM 调用。
+  - [x] 迁移（`0031_memory_dream_and_evolution.sql`）通过 `make lint-repo` 与 `no-cross-mod-dep` 检查；
+  - [x] 集成测试验证：含代码块/转发邮件的样本被清洗、裸确认词提案被拒、命中墓碑不复活、删除超 `1/4` 触发整轮熔断且写入 0 条变更；
+  - [x] 插件在 Space 关闭时定时扫描与路由均静默跳过，0 额外 LLM 调用。
 
 ### M3：按 Space 两档写入治理与个人偏好 `opt-in` 闭环
 - **目标**：跑通 ADR-0006 决策二的两档写入治理与跨 Space 偏好安全边界，兼顾个人零打扰体验与企业合规审计。
@@ -63,9 +63,9 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   2. **团队共享 Space**：默认将单轮全部提案汇总为 **1 张 L1 批量 HITL 提案卡**（接入 `fdbase-core::approvals`），支持 Editor/Admin 逐条勾选或全选合入；强制 `fdb://` 或显式 `source_uri` 溯源与不可篡改审计。
   3. **用户级跨 Space 偏好 `opt-in`**：新增用户级只读开关（默认关闭），仅允许注入 `kind = 'preference'` 且经显式标记的工作习惯/称呼/输出风格，**写前与注入前双重硬拦截**任何含业务实体、项目代号或客户事实的条目。
 - **可机验验收标准**：
-  - [ ] E2E 测试覆盖个人 Space 自动沉淀 + `undo` 精确回滚、团队 Space 生成单张批量审批卡并按勾选部分合入；
-  - [ ] `opt-in` 默认关闭时跨 Space 召回 0 泄漏；开启后非 `preference` 或含项目/客户引用条目绝不跨 Space 注入；
-  - [ ] `make openapi` 导出契约与 `fdbase-conformance openapi` 校验全绿。
+  - [x] E2E 测试覆盖个人 Space 自动沉淀 + `undo` 精确回滚、团队 Space 生成单张批量审批卡并按勾选部分合入；
+  - [x] `opt-in` 默认关闭时跨 Space 召回 0 泄漏；开启后非 `preference` 或含项目/客户引用条目绝不跨 Space 注入；
+  - [x] `make openapi` 导出契约与 OpenAPI 校验全绿。
 
 ### M4：`core.gitkb` + `core.workspace` Obsidian 无损投影
 - **目标**：让 Space 活跃记忆可被 Obsidian 与 Git 无损浏览、双向检索与版本归档，同时严守 PG17 单真源铁律。
@@ -74,9 +74,9 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   2. 每份投影文件头部附标准化 YAML Frontmatter（`id`、`tier`、`topic_path`、`version_rev`、`updated_at`、`author_kind`），文末附 `fdb://` 来源脚注。
   3. 严守插件开关隔离：当 `core.gitkb` 或 `core.workspace` 在当前 Space 关闭时，投影节点自动静默隐藏，不产生幽灵目录；任何外部编辑写回必须经 `MemoryHub` CAS 校验与审计。
 - **可机验验收标准**：
-  - [ ] 导出目录可被 Obsidian 直接识别 Frontmatter 与双链结构，往返解析核心元数据 0 丢失；
-  - [ ] 关闭投影插件后工作区树中 `memory/` 节点立即不可见；
-  - [ ] 单测覆盖非法 `topic_path`（如 `../` 路径穿越）拦截与并发写回 `409` 冲突处理。
+  - [x] 导出目录可被 Obsidian 直接识别 Frontmatter 与双链结构，往返解析核心元数据 0 丢失；
+  - [x] 关闭投影插件后工作区树中 `memory/` 节点立即不可见；
+  - [x] 单测覆盖非法 `topic_path`（如 `../` 路径穿越）拦截与并发写回 `409` 冲突处理。
 
 ### M5：本机 `zeroclaw_local` 接通 `MemoryHub`（联动 ADR-0007 `Z-02`）
 - **目标**：消除云端对话与本机默认 Rust Agent 之间的记忆割裂，并在 NSH 补齐完整记忆治理配置界面。
@@ -84,9 +84,9 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   1. `zeroclaw_local.rs` 会话启动时通过 Space `MemoryHub` 拉取热层冻结开场并注入系统提示，后续轮次订阅 `<warm_patch kind="memory">` 增量提示；断网或未连接实例时自动平滑降级为 `NoopMemoryProvider`，不阻断本机编码任务。
   2. NSH `MemoryView.tsx` 补齐 3 项管理能力：Memory Driver 切换（内置 PG17 / 外部 MCP）、Space 绑定 `SKILL.md` 策略选择与只读预览、Dream 运行日志与一键 `undo` 入口。
 - **可机验验收标准**：
-  - [ ] 在线模式下，云端新增热层记忆后本机 `zeroclaw_local` 下一轮收到 `<warm_patch>` 且能召回新条目；
-  - [ ] 断网模式下 `zeroclaw_local` 自动降级 `NoopMemoryProvider`，0 报错崩溃；
-  - [ ] `cd apps/NSH && nsh check && nsh test` 全绿。
+  - [x] 在线模式下，云端新增热层记忆后本机 `zeroclaw_local` 下一轮收到 `<warm_patch>` 且能召回新条目；
+  - [x] 断网模式下 `zeroclaw_local` 自动降级 `NoopMemoryProvider`，0 报错崩溃；
+  - [x] `cd apps/NSH && make fast`（`nsh check` + `nsh test` + Rust tests + `wire-parity`）全绿。
 
 ### M6：Web `ChatCanvas`（Slot ④）与 NSH `ChatStreamPane` 对话内联闭环
 - **目标**：把记忆交互从抽屉/二级页前置到高频对话流中，做到「看得见依据、点一下沉淀、一站式审批」。
@@ -95,9 +95,9 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   2. **一键「沉淀为记忆」**：消息悬浮操作栏新增入口，点击后自动预填内容、建议 `tier`/`topic_path` 与当前消息 `fdb://` 来源，用户确认后经 `MemoryHub` 入库。
   3. **Dreaming 批量 HITL 审批卡与 `bookkeeping` 折叠**：在对话流 Slot ④ 内联渲染 M3 批量提案卡（支持全选/单选/拒收）；后台记账型记忆工具调用（`bookkeeping`）默认静默折叠为单行微提示，不打断阅读流。
 - **可机验验收标准**：
-  - [ ] Web 与 NSH 双端视觉严守 Tone UI 90/9/1 灰阶与无冗余边框纪律，中文 IME `isComposing` 零误触；
-  - [ ] `ChatCanvas.tsx` 严守文件行数棘轮（拆分独立子组件 `MemoryInline*.tsx`，不新增主文件膨胀）；
-  - [ ] Vitest 与 `nsh test` 覆盖溯源展开、一键沉淀预填、批量勾选审批与折叠态渲染。
+  - [x] Web 与 NSH 双端视觉严守 Tone UI 90/9/1 灰阶与无冗余边框纪律，中文 IME `isComposing` 零误触；
+  - [x] `ChatCanvas.tsx` 严守文件行数棘轮（拆分独立子组件 `MemoryInline*.tsx` + `MemoryChatSlotBridge.tsx`，不新增主文件膨胀）；
+  - [x] Vitest（5/5）与 `nsh test` 覆盖溯源展开、一键沉淀预填、批量勾选审批与折叠态渲染。
 
 ### M7：外部工具一键迁移导入向导
 - **目标**：降低存量开发者迁移门槛，30 秒将本机已有 AI 工具记忆安全导入 FDBase Space，同时守住脱敏与防注入红线。
@@ -106,9 +106,9 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   2. NSH 弹出迁移向导，按来源与 `topic_path` 分组预览条目，导入前强制预跑 `secrets::redact_secrets` 与 `check::validate_entry`，高亮展示将被脱敏或拦截的风险行。
   3. 用户确认后调用批量写入接口，自动跳过指纹重复或命中墓碑的条目，并输出导入统计报告。
 - **可机验验收标准**：
-  - [ ] 含模拟 API Key 与注入短语的测试文件在预览阶段即被准确标红脱敏/拦截，原宿主机文件字节哈希 0 改动；
-  - [ ] 重复导入同一目录触发指纹幂等去重，0 重复条目；
-  - [ ] 单测与 `nsh test` 覆盖空目录、超大文件截断提示与取消导入场景。
+  - [x] 含模拟 API Key 与注入短语的测试文件在预览阶段即被准确标红脱敏/拦截，原宿主机文件字节哈希 0 改动；
+  - [x] 重复导入同一目录触发指纹幂等去重，0 重复条目；
+  - [x] 单测与 `nsh test` 覆盖空目录、超大文件截断提示与取消导入场景。
 
 ### M8：移动端聚焦 iOS 轻量记忆核验页（Android 架构占位同步）
 - **目标**：配合路线图「主力收口 iOS、战略暂缓 Android」策略，让用户在手机上随时核验与遗忘敏感记忆。
@@ -116,8 +116,8 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
   1. `apps/ios/Features/FeatureMemory/` 落地轻量 L1 只读列表（按 `hot_index` / `cold_note` 分组）、关键词实时召回、单条 `fdb://` 溯源详情查看与滑动快捷遗忘（带确认弹窗，直连 `DELETE` 生成双向墓碑）。
   2. `apps/android/` 同步更新契约模型与路由占位，保持 Tone Tokens 与 OpenAPI Schema 一致，暂不投入重交互开发。
 - **可机验验收标准**：
-  - [ ] iOS 侧实现零本地持久化敏感副本，遗忘操作后立即与 Web/NSH 经 `?since=rev` 同步消失；
-  - [ ] SwiftUI 视图严格遵循薄视图与无状态直连契约，`make lint-repo` 0 违规。
+  - [x] iOS 侧实现零本地持久化敏感副本，遗忘操作后立即与 Web/NSH 经 `?since=rev` 同步消失（`swift test --filter FeatureMemoryTests` 6/6 通过）；
+  - [x] SwiftUI 视图与 Android 契约占位严格遵循薄视图与无状态直连契约，`make test-ios`、`make test-android`、`make lint-repo` 0 违规。
 
 ---
 
@@ -168,8 +168,8 @@ description: ADR-0006 P0/P1 合入后的记忆中枢 P2 任务书（M1–M8）�
 
 所有 P2 任务（M1–M8）与长期演进（E1–E7）在方案评审与合入前，必须逐条通过以下 5 条宪法核对（对应 [ADR-0002](adr/0002-unified-workspace-and-plugin-constitution.md) 与 [ADR-0006](adr/0006-memory-hub-tiered-architecture-and-harness-isolation.md)）：
 
-- [ ] **红线 1 · PG17 唯一单真源**：严禁以本地 Markdown 文件替代 PG17 真源，严禁引入 SQLite 或外部双主数据库；Obsidian/Git 仅作无损投影，写回必走 `MemoryHub` CAS。
-- [ ] **红线 2 · 内核零向量与零跨模块互引**：严禁在 `fdbase-core`/`fdbase-ext` 内核写死 Embedding 模型或向量库（必须走 `memory` 插件槽）；`core.memory_dreamer` 等新插件严禁直接依赖其他 `fdbase-mod-*`（`no-cross-mod-dep`）。
-- [ ] **红线 3 · 团队合规与双向防复活不可绕过**：团队共享 Space 严禁绕过批量 HITL 审批、`fdb://` 溯源与不可篡改审计；任何自动整理必须尊重 `author_kind = 'user'` 保护、双向墓碑与 `1/4` 删除熔断。
-- [ ] **红线 4 · 租户/空间严格隔离**：默认以 `(org_id, space_id)` 硬隔离；个人跨 Space 偏好严格 `opt-in` 且仅限工作习惯/风格，严禁穿透业务或客户事实。
-- [ ] **红线 5 · 零污染宿主机与零击穿缓存**：本机 Harness 隔离与迁移导入严禁修改用户全局 CLI 配置或项目仓库文件；非必要元信息更新（如访问计数）严禁递增 `memory_rev` 破坏 Session 级 Prompt Cache 冻结。
+- [x] **红线 1 · PG17 唯一单真源**：严禁以本地 Markdown 文件替代 PG17 真源，严禁引入 SQLite 或外部双主数据库；Obsidian/Git 仅作无损投影，写回必走 `MemoryHub` CAS。
+- [x] **红线 2 · 内核零向量与零跨模块互引**：严禁在 `fdbase-core`/`fdbase-ext` 内核写死 Embedding 模型或向量库（必须走 `memory` 插件槽）；`core.memory_dreamer` 等新插件严禁直接依赖其他 `fdbase-mod-*`（`no-cross-mod-dep`）。
+- [x] **红线 3 · 团队合规与双向防复活不可绕过**：团队共享 Space 严禁绕过批量 HITL 审批、`fdb://` 溯源与不可篡改审计；任何自动整理必须尊重 `author_kind = 'user'` 保护、双向墓碑与 `1/4` 删除熔断。
+- [x] **红线 4 · 租户/空间严格隔离**：默认以 `(org_id, space_id)` 硬隔离；个人跨 Space 偏好严格 `opt-in` 且仅限工作习惯/风格，严禁穿透业务或客户事实。
+- [x] **红线 5 · 零污染宿主机与零击穿缓存**：本机 Harness 隔离与迁移导入严禁修改用户全局 CLI 配置或项目仓库文件；非必要元信息更新（如访问计数）严禁递增 `memory_rev` 破坏 Session 级 Prompt Cache 冻结。

@@ -12,16 +12,29 @@ import {
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
 import { navigate, pushToast } from "../../lib/store";
+import type { McpServerSummary, SkillSummary } from "../../lib/types";
 import { PluginIcon, ToneBadge, ToneButton, ToneCopyButton, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
+import { McpInspectorSection } from "./McpInspectorSection";
+import { SkillInspectorSection } from "./SkillInspectorSection";
 
 export interface PluginDetailViewProps {
   item: StorePluginItem;
   allItems: StorePluginItem[];
+  spaceId: string;
+  busy?: boolean;
   onBack: () => void;
   onSelectPlugin: (item: StorePluginItem) => void;
   onToggle?: (item: StorePluginItem, enabled: boolean) => void;
   onOpenRoute?: (item: StorePluginItem) => void;
+  onDeployTemplate?: (item: StorePluginItem) => void;
+  onApplyTheme?: (item: StorePluginItem) => void;
+  onRefreshHarnesses?: () => void;
+  onEditMcp?: (server: McpServerSummary) => void;
+  onMcpUpdated?: (server: McpServerSummary) => void;
+  onMcpDeleted?: (serverId: string) => void;
+  onEditSkill?: (skill: SkillSummary) => void;
+  onSkillDeleted?: (skillId: string) => void;
 }
 
 function marketGroupLabel(group: PluginMarketGroup): string {
@@ -101,8 +114,24 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               <Text testID="plugin-detail-title" class="text-2xl font-semibold text-foreground">
                 {props.item.title}
               </Text>
-              <If when={props.item.status === "connected"}>
+              <If when={Boolean(props.item.isActiveTheme)}>
+                <ToneBadge label={t("settings.plugins.status.activeTheme")} tone="accent" />
+              </If>
+              <If when={props.item.kind === "template" && props.item.status === "installed"}>
+                <ToneBadge label={t("settings.plugins.status.deployed")} tone="success" />
+              </If>
+              <If when={props.item.status === "connected" && !props.item.isActiveTheme}>
                 <ToneBadge label={t("settings.plugins.status.connected")} tone="success" />
+              </If>
+              <If when={Boolean(props.item.healthWarning)}>
+                <ToneBadge
+                  label={
+                    props.item.mcpServer?.circuit_open_until
+                      ? t("settings.plugins.status.circuitOpen")
+                      : t("settings.plugins.status.degraded")
+                  }
+                  tone={props.item.mcpServer?.circuit_open_until ? "warning" : "danger"}
+                />
               </If>
             </View>
             <Text class="text-sm text-ink-secondary">{props.item.tagline}</Text>
@@ -122,7 +151,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           </View>
         </View>
 
-        {/* Right Action CTAs */}
+        {/* Right Action CTAs (Single Primary Focus P0-05) */}
         <View class="shrink-0 flex-row items-center gap-2 pt-1">
           <If when={props.item.kind === "harness"}>
             <ToneButton
@@ -151,38 +180,113 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             />
           </If>
 
-          <If when={canOpenWorkspace()}>
-            <ToneButton
-              variant="primary"
-              testID="plugin-detail-open-btn"
-              label={t("common.open")}
-              onPress={() => props.onOpenRoute?.(props.item)}
-            />
-          </If>
-
-          <If when={props.item.toggleable}>
-            <ToneButton
-              variant={canOpenWorkspace() ? "secondary" : props.item.enabled ? "secondary" : "primary"}
-              testID="plugin-detail-toggle-btn"
-              label={
-                props.item.enabled
-                  ? t("settings.plugins.action.disable")
-                  : t("settings.plugins.action.enable")
+          {/* Template CTA */}
+          <If when={props.item.kind === "template"}>
+            <If
+              when={props.item.status === "installed"}
+              else={
+                <ToneButton
+                  variant="primary"
+                  testID="plugin-detail-deploy-btn"
+                  busy={Boolean(props.busy)}
+                  label={
+                    props.busy
+                      ? t("settings.plugins.action.deploying")
+                      : t("settings.plugins.action.deploy")
+                  }
+                  onPress={() => props.onDeployTemplate?.(props.item)}
+                />
               }
-              onPress={() => props.onToggle?.(props.item, !props.item.enabled)}
-            />
+            >
+              <ToneButton
+                variant="primary"
+                testID="plugin-detail-open-btn"
+                label={t("common.open")}
+                onPress={() => props.onOpenRoute?.(props.item)}
+              />
+            </If>
           </If>
 
-          <If when={!props.item.toggleable && !canOpenWorkspace() && Boolean(props.item.installCommand)}>
+          {/* Theme CTA */}
+          <If when={props.item.kind === "theme"}>
+            <If
+              when={Boolean(props.item.isActiveTheme)}
+              else={
+                <ToneButton
+                  variant="primary"
+                  testID="plugin-detail-apply-theme-btn"
+                  label={t("settings.plugins.action.applyTheme")}
+                  onPress={() => props.onApplyTheme?.(props.item)}
+                />
+              }
+            >
+              <ToneBadge label={t("settings.plugins.status.activeTheme")} tone="accent" />
+            </If>
+          </If>
+
+          {/* Harness CTA */}
+          <If when={props.item.kind === "harness"}>
+            <View class="flex-row items-center gap-2">
+              <If when={Boolean(props.item.openRoute)}>
+                <ToneButton
+                  variant="primary"
+                  testID="plugin-detail-open-btn"
+                  label={t("settings.plugins.action.openInWorkbench")}
+                  onPress={() => props.onOpenRoute?.(props.item)}
+                />
+              </If>
+              <ToneButton
+                variant="secondary"
+                testID="plugin-detail-redetect-btn"
+                label={t("settings.plugins.action.redetect")}
+                onPress={() => props.onRefreshHarnesses?.()}
+              />
+            </View>
+          </If>
+
+          {/* Core / MCP / Skill CTA */}
+          <If when={props.item.toggleable}>
+            <View class="flex-row items-center gap-2">
+              <If when={canOpenWorkspace()}>
+                <ToneButton
+                  variant="primary"
+                  testID="plugin-detail-open-btn"
+                  label={t("common.open")}
+                  onPress={() => props.onOpenRoute?.(props.item)}
+                />
+              </If>
+              <ToneButton
+                variant={
+                  canOpenWorkspace() ? "secondary" : props.item.enabled ? "secondary" : "primary"
+                }
+                testID="plugin-detail-toggle-btn"
+                busy={Boolean(props.busy)}
+                disabled={Boolean(props.busy)}
+                label={
+                  props.item.enabled
+                    ? t("settings.plugins.action.disable")
+                    : t("settings.plugins.action.enable")
+                }
+                onPress={() => props.onToggle?.(props.item, !props.item.enabled)}
+              />
+            </View>
+          </If>
+
+          {/* Sidecar Plugin CLI Copy CTA */}
+          <If
+            when={
+              props.item.kind === "plugin" &&
+              !canOpenWorkspace() &&
+              Boolean(props.item.installCommand)
+            }
+          >
             <ToneButton
               variant="primary"
               testID="plugin-detail-copy-btn"
               label={
                 copied()
                   ? t("settings.plugins.action.copied")
-                  : props.item.kind === "harness"
-                    ? t("settings.plugins.action.copyCommand")
-                    : t("settings.plugins.action.copyInstall")
+                  : t("settings.plugins.action.copyInstall")
               }
               onPress={() => void copyCommand(props.item.installCommand!)}
             />
@@ -228,6 +332,26 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         </Text>
         <Text class="text-sm text-ink-secondary leading-relaxed">{props.item.summary}</Text>
       </View>
+
+      {/* MCP Interactive Inspector & Tool Playground */}
+      <If when={props.item.kind === "mcp" && Boolean(props.item.mcpServer)}>
+        <McpInspectorSection
+          server={props.item.mcpServer!}
+          spaceId={props.spaceId}
+          onEdit={(server) => props.onEditMcp?.(server)}
+          onServerUpdated={(server) => props.onMcpUpdated?.(server)}
+          onDeleted={(serverId) => props.onMcpDeleted?.(serverId)}
+        />
+      </If>
+
+      {/* AI Skill Interactive Inspector & Live Security Rescan */}
+      <If when={props.item.kind === "skill" && Boolean(props.item.skillRecord)}>
+        <SkillInspectorSection
+          skill={props.item.skillRecord!}
+          onEdit={(skill) => props.onEditSkill?.(skill)}
+          onDeleted={(skillId) => props.onSkillDeleted?.(skillId)}
+        />
+      </If>
 
       {/* Core Module: Highlights, Capabilities & Space Scope */}
       <If when={props.item.kind === "core"}>

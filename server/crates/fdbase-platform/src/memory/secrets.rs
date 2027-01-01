@@ -1,12 +1,26 @@
 //! Pre-write secret and credential redaction engine (hand-written, zero regex dependencies).
 //!
 //! Scans arbitrary text for high-risk credentials (PEM private keys, Anthropic/OpenAI API keys,
-//! AWS access keys, GitHub tokens, JWTs, database URL passwords, Bearer tokens) and value-verified
+//! AWS access keys, GitHub/GitLab/Slack/Stripe/Google/HuggingFace/SendGrid tokens, JWTs, database
+//! URL passwords, Bearer tokens, entropy-gated generic secret assignments) and value-verified
 //! personal sensitive values (Luhn-checked payment cards, ISO 7064 Mod 11-2 PRC resident IDs, and
 //! natural-language plaintext password assignments), replacing each matched span with
 //! `[REDACTED:<rule>]`.
 
 use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Redaction sensitivity profile selected by Space memory policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RedactMode {
+    /// Enterprise/compliance profile: includes stricter Shannon-entropy generic secret scanning.
+    #[default]
+    Strict,
+    /// Personal/low-friction profile: high-confidence provider rules + higher entropy floor.
+    Balanced,
+}
 
 /// A single matched credential span in the original input string (byte offsets).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,18 +30,24 @@ pub struct RedactionMatch {
     pub end: usize,
 }
 
-/// Result of running [`redact_secrets`] over an input string.
+/// Result of running [`redact_secrets`] or [`redact_secrets_with_mode`] over an input string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedactionResult {
     pub text: String,
     pub redactions: Vec<RedactionMatch>,
 }
 
-/// Redacts all supported high-risk credentials from `input`, replacing each matched span with
-/// `[REDACTED:<rule>]`.
+/// Redacts all supported high-risk credentials from `input` using [`RedactMode::Balanced`],
+/// replacing each matched span with `[REDACTED:<rule>]`.
 #[must_use]
 pub fn redact_secrets(input: &str) -> RedactionResult {
-    let matches = find_all_matches(input);
+    redact_secrets_with_mode(input, RedactMode::Balanced)
+}
+
+/// Redacts all supported high-risk credentials from `input` according to `mode`.
+#[must_use]
+pub fn redact_secrets_with_mode(input: &str, mode: RedactMode) -> RedactionResult {
+    let matches = find_all_matches(input, mode);
     if matches.is_empty() {
         return RedactionResult {
             text: input.to_string(),
@@ -60,18 +80,63 @@ pub fn redact_secrets(input: &str) -> RedactionResult {
     }
 }
 
-/// Returns `true` if `input` contains at least one supported credential pattern.
+/// Returns `true` if `input` contains at least one supported credential pattern (`Balanced` mode).
 #[must_use]
 pub fn contains_secret(input: &str) -> bool {
-    !find_all_matches(input).is_empty()
+    contains_secret_with_mode(input, RedactMode::Balanced)
+}
+
+/// Returns `true` if `input` contains at least one supported credential pattern under `mode`.
+#[must_use]
+pub fn contains_secret_with_mode(input: &str, mode: RedactMode) -> bool {
+    !find_all_matches(input, mode).is_empty()
+}
+
+/// Computes base-2 Shannon entropy (bits per byte) of `input`.
+#[must_use]
+pub fn shannon_entropy(input: &str) -> f64 {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in bytes {
+        counts[usize::from(b)] += 1;
+    }
+    let len = bytes.len() as f64;
+    let mut entropy = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = f64::from(c) / len;
+            entropy -= p * p.log2();
+        }
+    }
+    entropy
 }
 
 /// Compares multiset counts of detected secret matches between `before` and `after`, returning
 /// only secrets newly introduced (or assembled across split edits) in `after`.
 #[must_use]
 pub fn added_secrets(before: &str, after: &str) -> Vec<RedactionMatch> {
-    let before_matches = find_all_matches(before);
-    let after_matches = find_all_matches(after);
+    detect_cross_edit_secret_with_mode(before, after, RedactMode::Balanced)
+}
+
+/// Detects secrets assembled or newly introduced across multi-step edits (`before` -> `after`),
+/// including split-token joining, PEM completion, and newly formed high-entropy secrets.
+#[must_use]
+pub fn detect_cross_edit_secret(before: &str, after: &str) -> Vec<RedactionMatch> {
+    detect_cross_edit_secret_with_mode(before, after, RedactMode::Strict)
+}
+
+/// Mode-aware variant of [`detect_cross_edit_secret`].
+#[must_use]
+pub fn detect_cross_edit_secret_with_mode(
+    before: &str,
+    after: &str,
+    mode: RedactMode,
+) -> Vec<RedactionMatch> {
+    let before_matches = find_all_matches(before, mode);
+    let after_matches = find_all_matches(after, mode);
     if after_matches.is_empty() {
         return Vec::new();
     }
@@ -100,14 +165,14 @@ pub fn added_secrets(before: &str, after: &str) -> Vec<RedactionMatch> {
 }
 
 #[derive(Debug, Clone)]
-struct Candidate {
-    rule: &'static str,
-    priority: u8,
-    start: usize,
-    end: usize,
+pub(super) struct Candidate {
+    pub(super) rule: &'static str,
+    pub(super) priority: u8,
+    pub(super) start: usize,
+    pub(super) end: usize,
 }
 
-fn find_all_matches(input: &str) -> Vec<RedactionMatch> {
+fn find_all_matches(input: &str, mode: RedactMode) -> Vec<RedactionMatch> {
     let bytes = input.as_bytes();
     let mut candidates = Vec::new();
 
@@ -116,12 +181,14 @@ fn find_all_matches(input: &str) -> Vec<RedactionMatch> {
     scan_openai_keys(bytes, &mut candidates);
     scan_aws_access_keys(bytes, &mut candidates);
     scan_github_tokens(bytes, &mut candidates);
+    scan_gitleaks_provider_tokens(bytes, &mut candidates);
     scan_jwts(bytes, &mut candidates);
     scan_db_passwords(bytes, &mut candidates);
     scan_bearer_tokens(bytes, &mut candidates);
     scan_prc_resident_ids(bytes, &mut candidates);
     scan_payment_card_numbers(bytes, &mut candidates);
     scan_plaintext_passwords(input, &mut candidates);
+    scan_entropy_secret_assignments(input, mode, &mut candidates);
 
     // Sort by earliest start, then longest span, then highest priority (lower number).
     candidates.sort_by(|a, b| {
@@ -146,11 +213,11 @@ fn find_all_matches(input: &str) -> Vec<RedactionMatch> {
     accepted
 }
 
-fn is_ident_byte(b: u8) -> bool {
+pub(super) fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn is_token_char(b: u8) -> bool {
+pub(super) fn is_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
@@ -162,7 +229,7 @@ fn is_bearer_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~' | b'+' | b'/' | b'=')
 }
 
-fn has_valid_left_boundary(bytes: &[u8], pos: usize) -> bool {
+pub(super) fn has_valid_left_boundary(bytes: &[u8], pos: usize) -> bool {
     if pos == 0 {
         return true;
     }
@@ -172,13 +239,13 @@ fn has_valid_left_boundary(bytes: &[u8], pos: usize) -> bool {
     }
 }
 
-fn starts_with_at(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
+pub(super) fn starts_with_at(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
     bytes
         .get(pos..pos.saturating_add(needle.len()))
         .is_some_and(|slice| slice == needle)
 }
 
-fn starts_with_ascii_ci(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
+pub(super) fn starts_with_ascii_ci(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
     bytes
         .get(pos..pos.saturating_add(needle.len()))
         .is_some_and(|slice| slice.eq_ignore_ascii_case(needle))
@@ -743,126 +810,9 @@ fn is_valid_non_test_card(digits: &[u8]) -> bool {
     sum % 10 == 0
 }
 
-fn scan_plaintext_passwords(input: &str, out: &mut Vec<Candidate>) {
-    const EN: &[&str] = &[
-        "password is",
-        "password:",
-        "password =",
-        "password=",
-        "passwd is",
-        "passwd:",
-        "passwd =",
-        "passwd=",
-    ];
-    const ZH: &[&str] = &[
-        "密码是",
-        "密码：",
-        "密码:",
-        "密码为",
-        "口令是",
-        "口令：",
-        "口令:",
-    ];
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
-    while i < input.len() {
-        let Some(rest) = input.get(i..) else { break };
-        let matched_len = if has_valid_left_boundary(bytes, i) {
-            EN.iter().find_map(|&p| {
-                (starts_with_ascii_ci(bytes, i, p.as_bytes())
-                    && (!p.ends_with("is")
-                        || bytes
-                            .get(i + p.len())
-                            .is_some_and(|&b| b == b' ' || b == b'\t')))
-                .then_some(p.len())
-            })
-        } else {
-            None
-        }
-        .or_else(|| {
-            ZH.iter()
-                .find_map(|&p| rest.starts_with(p).then_some(p.len()))
-        });
-
-        if let Some(plen) = matched_len {
-            let mut pos = i + plen;
-            while bytes.get(pos).is_some_and(|&b| b == b' ' || b == b'\t') {
-                pos += 1;
-            }
-            let quote = bytes
-                .get(pos)
-                .copied()
-                .filter(|&b| matches!(b, b'"' | b'\'' | b'`'));
-            if quote.is_some() {
-                pos += 1;
-            }
-            let val_start = pos;
-            let mut val_end = val_start;
-            while let Some(ch) = input.get(val_end..).and_then(|s| s.chars().next()) {
-                if ch.is_whitespace()
-                    || quote.is_some_and(|q| ch == char::from(q))
-                    || matches!(ch, ',' | ';' | '，' | '；' | '。' | ')' | ']' | '}' | '>')
-                {
-                    break;
-                }
-                val_end += ch.len_utf8();
-            }
-            if quote.is_none() && val_end > val_start && bytes.get(val_end - 1) == Some(&b'.') {
-                val_end -= 1;
-            }
-            if input
-                .get(val_start..val_end)
-                .is_some_and(looks_like_actual_secret)
-            {
-                out.push(Candidate {
-                    rule: "plaintext_password",
-                    priority: 11,
-                    start: val_start,
-                    end: val_end,
-                });
-                i = val_end;
-                continue;
-            }
-        }
-        i += rest.chars().next().map_or(1, char::len_utf8);
-    }
-}
-
-fn looks_like_actual_secret(val: &str) -> bool {
-    if !(8..=128).contains(&val.len()) || !val.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
-        return false;
-    }
-    let lower = val.to_ascii_lowercase();
-    let excluded_prefix = ["[REDACTED:", "$", "%", "<", "{{", "/", "./"]
-        .iter()
-        .any(|p| val.starts_with(p))
-        || lower.starts_with("http://")
-        || lower.starts_with("https://");
-    let excluded_marker = val.contains("***")
-        || val.bytes().all(|b| b == b'*' || b == b'x' || b == b'X')
-        || [
-            "your_password",
-            "your-password",
-            "changeme",
-            "placeholder",
-            "redacted",
-            "example_pass",
-            "example-pass",
-            "secret_here",
-        ]
-        .iter()
-        .any(|p| lower.contains(p));
-    if excluded_prefix || excluded_marker {
-        return false;
-    }
-    let has_digit = val.bytes().any(|b| b.is_ascii_digit());
-    let has_symbol = val.bytes().any(|b| b.is_ascii_punctuation());
-    let classes = usize::from(val.bytes().any(|b| b.is_ascii_lowercase()))
-        + usize::from(val.bytes().any(|b| b.is_ascii_uppercase()))
-        + usize::from(has_digit)
-        + usize::from(has_symbol);
-    classes >= 2 && (has_digit || has_symbol)
-}
+use super::secrets_rules::{
+    scan_entropy_secret_assignments, scan_gitleaks_provider_tokens, scan_plaintext_passwords,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1022,5 +972,56 @@ mod tests {
             "ExistingSecret1234567890abcdef\nnew line"
         );
         assert!(added_secrets(existing, harmless_edit).is_empty());
+    }
+
+    #[test]
+    fn redacts_gitleaks_provider_tokens_and_avoids_uuid_and_git_sha_false_positives() {
+        let stripe = concat!("sk_live_", "51N9x8AbCdEfGhIjKlMnOpQrStUvWx");
+        let slack = concat!(
+            "xoxb-",
+            "123456789012-987654321098-AbCdEfGhIjKlMnOpQrStUvWx"
+        );
+        let google = concat!("AIza", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q");
+        let gitlab = concat!("glpat-", "XyZ1234567890abcdefghijk");
+        let hf = concat!("hf_", "AbCdEfGhIjKlMnOpQrStUvWxYz12345678");
+        let sendgrid = concat!(
+            "SG.",
+            "AbCdEfGhIjKlMnOpQrStUv.",
+            "0123456789abcdefghijklmnopqrstuvwxyzABCD"
+        );
+        let text = format!(
+            "stripe={stripe} slack={slack} google={google} gl={gitlab} hf={hf} sg={sendgrid}"
+        );
+        let res = redact_secrets_with_mode(&text, RedactMode::Strict);
+        assert_eq!(res.redactions.len(), 6);
+        assert!(res.text.contains("[REDACTED:stripe_secret_key]"));
+        assert!(res.text.contains("[REDACTED:slack_token]"));
+        assert!(res.text.contains("[REDACTED:google_api_key]"));
+        assert!(res.text.contains("[REDACTED:gitlab_pat]"));
+        assert!(res.text.contains("[REDACTED:huggingface_token]"));
+        assert!(res.text.contains("[REDACTED:sendgrid_api_key]"));
+
+        let benign = "token=550e8400-e29b-41d4-a716-446655440000 api_key=a400b931234567890abcdef1234567890abcdef1";
+        assert!(!contains_secret_with_mode(benign, RedactMode::Strict));
+    }
+
+    #[test]
+    fn strict_vs_balanced_entropy_and_cross_edit_assembly_detection() {
+        let generic_strict_only = "token=9Kz!mQ2pLx#7vR4wN8tY";
+        assert!(shannon_entropy("9Kz!mQ2pLx#7vR4wN8tY") > 3.8);
+        assert!(contains_secret_with_mode(
+            generic_strict_only,
+            RedactMode::Strict
+        ));
+        assert!(!contains_secret_with_mode(
+            generic_strict_only,
+            RedactMode::Balanced
+        ));
+
+        let before = "note: sk_live_ 51N9x8AbCdEfGhIjKlMnOpQrStUvWx";
+        let after = concat!("note: sk_live_", "51N9x8AbCdEfGhIjKlMnOpQrStUvWx");
+        let detected = detect_cross_edit_secret(before, after);
+        assert_eq!(detected.len(), 1);
+        assert_eq!(detected[0].rule, "stripe_secret_key");
     }
 }

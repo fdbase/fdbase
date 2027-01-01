@@ -137,7 +137,14 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
     props.onToggleFullWidth?.();
   };
 
+  const dismissCoverOverlay = () => {
+    coverHovered.set(false);
+    coverPickerOpen.set(false);
+    repositioning.set(false);
+  };
+
   const handleOpenHistory = () => {
+    dismissCoverOverlay();
     moreMenuOpen.set(false);
     props.onOpenHistory?.();
     props.onOpenVersionHistory?.();
@@ -357,7 +364,10 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
               tooltip={<ToneTooltip label={chromeCopy().outlineAndBacklinks} />}
               style={MOTION.press}
               class="h-7 w-7 rounded-[6px] items-center justify-center hover:bg-tint-field active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-ring"
-              onPress={() => props.onOpenOutline?.()}
+              onPress={() => {
+                dismissCoverOverlay();
+                props.onOpenOutline?.();
+              }}
             >
               <ToneIcon name="panel-right" size={14} class="tint-ink-secondary" />
             </Button>
@@ -373,7 +383,10 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
             popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
             popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
             popupClass="w-[236px] rounded-[12px] bg-popover border border-border shadow-tone-m p-1.5 gap-0.5 flex-col"
-            onOpenChange={({ open }) => moreMenuOpen.set(open)}
+            onOpenChange={({ open }) => {
+              if (open) dismissCoverOverlay();
+              moreMenuOpen.set(open);
+            }}
             trigger={
               <Button
                 testID="chrome-more-btn"
@@ -469,6 +482,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   style={MOTION.hover}
                   class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={() => {
+                    dismissCoverOverlay();
                     moreMenuOpen.set(false);
                     props.onOpenOutline?.();
                   }}
@@ -498,6 +512,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   style={MOTION.hover}
                   class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={() => {
+                    dismissCoverOverlay();
                     moreMenuOpen.set(false);
                     props.onDuplicate?.();
                   }}
@@ -531,6 +546,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                     style={MOTION.hover}
                     class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
                     onPress={() => {
+                      dismissCoverOverlay();
                       moreMenuOpen.set(false);
                       action().onPress();
                     }}
@@ -561,6 +577,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   style={MOTION.hover}
                   class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
                   onPress={() => {
+                    dismissCoverOverlay();
                     moreMenuOpen.set(false);
                     props.onDelete?.();
                   }}
@@ -840,7 +857,10 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
                   <IconPickerPopover
                     open={iconPickerOpen()}
                     currentIcon={props.icon}
-                    onOpenChange={(open) => iconPickerOpen.set(open)}
+                    onOpenChange={(open) => {
+                      if (open) dismissCoverOverlay();
+                      iconPickerOpen.set(open);
+                    }}
                     onSelect={(next) => props.onChangeIcon?.(next)}
                     trigger={
                       <Button
@@ -871,7 +891,7 @@ export function WorkspacePageChrome(props: WorkspacePageChromeProps): JSX.Elemen
               }`}
             >
               <If when={headerHovered() || iconPickerOpen() || coverPickerOpen()}>
-                <View testID="chrome-hover-actions" class="flex-row items-center gap-1">
+                <View testID="chrome-hover-actions" class="-ml-2 flex-row items-center gap-1">
                   <If when={canAddIcon()}>
                     <IconPickerPopover
                       open={iconPickerOpen()}

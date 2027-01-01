@@ -33,6 +33,7 @@ use fdbase_mod_devstudio::DevStudioModule;
 use fdbase_mod_gitkb::GitKbModule;
 use fdbase_mod_kb::KbModule;
 use fdbase_mod_meetings::MeetingsModule;
+use fdbase_mod_memory_dreamer::MemoryDreamerModule;
 use fdbase_mod_ontology::OntologyModule;
 use fdbase_mod_projects::ProjectsModule;
 use fdbase_mod_refinery::RefineryModule;
@@ -209,11 +210,16 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/spaces/{space_id}/memory/{entry_id}/restore",
             post(routes::memory::restore_memory_version),
         )
+        .merge(routes::memory_evolution::memory_evolution_router())
         // Unified Knowledge Workspace (`core.workspace`, ADR-0005 Phase 1)
         .route(
             "/api/v1/spaces/{space_id}/workspace/nodes",
             get(routes::workspace::list_workspace_nodes)
                 .post(routes::workspace::create_workspace_node),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/workspace/memory-projection",
+            get(routes::workspace::list_workspace_memory_projection_nodes),
         )
         .route(
             "/api/v1/spaces/{space_id}/workspace/nodes/reorder",
@@ -858,6 +864,7 @@ pub async fn serve(config: PlatformConfig, shutdown: CancellationToken) -> Resul
     registry.register(Box::new(ChannelsModule::new()))?;
     registry.register(Box::new(DevStudioModule::new()))?;
     registry.register(Box::new(BotsModule::new()))?;
+    registry.register(Box::new(MemoryDreamerModule::new()))?;
 
     let state = AppState::stateless(config).with_shutdown(shutdown.clone());
     let serve_result = serve_with_state(state).await;

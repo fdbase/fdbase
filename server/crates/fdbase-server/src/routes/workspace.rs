@@ -1,4 +1,4 @@
-//! Unified Knowledge Workspace (`core.workspace`) HTTP routes (ADR-0005 Phase 1).
+//! Unified Knowledge Workspace (`core.workspace`) HTTP routes (ADR-0005 Phase 1 & ADR-0006 M4).
 
 #[path = "workspace_trash.rs"]
 pub mod trash;
@@ -11,8 +11,9 @@ pub use trash::{
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use fdbase_ext::MAX_MEMORY_LIST_LIMIT;
 use fdbase_proto::dto::kb::CreateDocumentRequest;
-use fdbase_proto::dto::plugins::{CORE_PLUGIN_KB, CORE_PLUGIN_TABLES};
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_GITKB, CORE_PLUGIN_KB, CORE_PLUGIN_TABLES};
 use fdbase_proto::dto::tables::{CreateFieldRequest, CreateTableRequest};
 use fdbase_proto::dto::workspace::{
     CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
@@ -50,12 +51,89 @@ pub async fn list_workspace_nodes(
     Path(space_id): Path<SpaceId>,
 ) -> ApiResult<Json<WorkspaceNodeListResponse>> {
     let services = state.require_services()?;
-    let response = services
+    let gitkb_enabled = services
+        .core
+        .plugins
+        .is_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_GITKB)
+        .await?;
+    let response = if gitkb_enabled {
+        let entries = services
+            .memory
+            .list_entries(
+                principal.org_id,
+                space_id,
+                None,
+                None,
+                MAX_MEMORY_LIST_LIMIT,
+            )
+            .await?;
+        services
+            .core
+            .workspace
+            .list_nodes_with_memory_projection(&principal, space_id, &entries)
+            .await?
+    } else {
+        services
+            .core
+            .workspace
+            .list_nodes(&principal, space_id)
+            .await?
+    };
+    Ok(Json(response))
+}
+
+/// Lists read-only virtual memory projection nodes (`memory/MEMORY.md` and
+/// `memory/topics/<topic_path>.md`) for a space when both `core.workspace` and `core.gitkb`
+/// are enabled; silently returns an empty node list when either plugin is disabled.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/workspace/memory-projection",
+    tag = "Workspace",
+    security(("bearer_auth" = [])),
+    params(("space_id" = SpaceId, Path, description = "Space ID")),
+    responses(
+        (status = 200, description = "Virtual memory projection nodes", body = WorkspaceNodeListResponse),
+        (status = 401, description = "Unauthorized", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody)
+    )
+)]
+pub async fn list_workspace_memory_projection_nodes(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path(space_id): Path<SpaceId>,
+) -> ApiResult<Json<WorkspaceNodeListResponse>> {
+    let services = state.require_services()?;
+    services
+        .core
+        .spaces
+        .require_space_access(&principal, space_id, fdbase_proto::SpaceRole::Viewer)
+        .await?;
+
+    let gitkb_enabled = services
+        .core
+        .plugins
+        .is_plugin_enabled(principal.org_id, Some(space_id), CORE_PLUGIN_GITKB)
+        .await?;
+    if !gitkb_enabled {
+        return Ok(Json(WorkspaceNodeListResponse { nodes: Vec::new() }));
+    }
+
+    let entries = services
+        .memory
+        .list_entries(
+            principal.org_id,
+            space_id,
+            None,
+            None,
+            MAX_MEMORY_LIST_LIMIT,
+        )
+        .await?;
+    let nodes = services
         .core
         .workspace
-        .list_nodes(&principal, space_id)
+        .list_virtual_memory_projection_nodes(principal.org_id, space_id, &entries, 1000.0)
         .await?;
-    Ok(Json(response))
+    Ok(Json(WorkspaceNodeListResponse { nodes }))
 }
 
 /// Creates a workspace tree node inside a space and emits a realtime SSE revision event.

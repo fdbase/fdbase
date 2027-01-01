@@ -1,4 +1,4 @@
--- 0031_gateway_provider_extensions.sql
+-- 0032_gateway_provider_extensions.sql
 -- Expand llm_providers for openai_responses protocol, custom headers/extra_body,
 -- per-model sparse capability overrides, and sort_order; expand llm_usage_ledger
 -- with retry attempts and structured error_code telemetry.

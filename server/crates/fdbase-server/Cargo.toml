@@ -28,6 +28,7 @@ fdbase-mod-devstudio.workspace = true
 fdbase-mod-gitkb.workspace = true
 fdbase-mod-kb.workspace = true
 fdbase-mod-meetings.workspace = true
+fdbase-mod-memory-dreamer.workspace = true
 fdbase-mod-ontology.workspace = true
 fdbase-mod-projects.workspace = true
 fdbase-mod-refinery.workspace = true

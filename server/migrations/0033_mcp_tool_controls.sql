@@ -1,4 +1,4 @@
--- 0032_mcp_tool_controls.sql
+-- 0033_mcp_tool_controls.sql
 -- Per-tool disable list (LLM schema pruning) and per-tool invocation stats on mcp_servers.
 -- Pure PostgreSQL 17, expand-only and idempotent.
 

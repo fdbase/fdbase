@@ -104,6 +104,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
 
   const panelMotion = createMotion();
   let detailSeq = 0;
+  let listSeq = 0;
 
   const loadDetailFor = async (summary: PageVersionSummary) => {
     const seq = ++detailSeq;
@@ -124,9 +125,11 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
     }
   };
 
-  const loadList = async () => {
+  const loadList = async (expectedSeq?: number) => {
+    const seq = expectedSeq ?? ++listSeq;
     if (props.versions) {
       const list = [...props.versions];
+      if (seq !== listSeq) return;
       items.set(list);
       listError.set(null);
       if (list.length > 0) {
@@ -143,6 +146,7 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
     try {
       const loader = props.onLoadVersions ?? defaultFetchVersions;
       const list = await loader(props.spaceId, props.pageId);
+      if (seq !== listSeq) return;
       items.set(list);
       if (list.length > 0) {
         void loadDetailFor(list[0]);
@@ -151,19 +155,29 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
         selectedDetail.set(null);
       }
     } catch (err) {
+      if (seq !== listSeq) return;
       listError.set(err instanceof Error ? err.message : editorCopy().versionHistoryError);
     } finally {
-      loadingList.set(false);
+      if (seq === listSeq) loadingList.set(false);
     }
   };
 
   effect(() => {
-    if (props.open) {
+    const isOpen = props.open;
+    const _spaceId = props.spaceId;
+    const _pageId = props.pageId;
+    void _spaceId;
+    void _pageId;
+    const seq = ++listSeq;
+    if (isOpen) {
       void panelMotion.play({
         keyframes: { opacity: [0, 1], scale: [0.98, 1] },
         spring: { stiffness: 420, damping: 34 },
       });
-      void loadList();
+      queueMicrotask(() => {
+        if (seq !== listSeq) return;
+        void loadList(seq);
+      });
     }
   });
 

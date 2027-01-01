@@ -146,6 +146,15 @@ public struct CommandPaletteEntry: Identifiable, Sendable, Equatable, Hashable {
                 keywords: ["ontology", "graph", "object", "关联内容", "实体", "对象"]
             ),
             CommandPaletteEntry(
+                id: "action:memory",
+                title: "打开记忆核验",
+                subtitle: "检索热层核心记忆与冷层主题笔记，支持左滑遗忘",
+                systemImage: "brain.head.profile",
+                categoryLabel: "模块",
+                action: .openWorkspaceModule(.memory()),
+                keywords: ["memory", "recall", "forget", "记忆", "核验", "遗忘", "笔记"]
+            ),
+            CommandPaletteEntry(
                 id: "action:approvals",
                 title: "查看待办审批",
                 subtitle: "前往人工审批队列核验请求",

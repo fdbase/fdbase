@@ -1,6 +1,6 @@
 /**
  * SettingsView — Three-Layer Scope Architecture (`ZC-30`) + Global Fuzzy Search (`ZC-27`):
- * - Group 1 (Current Instance — PG17): `providers`, `mcp`, `skills`, `usage`, `servers`, `plugins`
+ * - Group 1 (Current Instance — PG17): `providers`, `ai`, `mcp`, `skills`, `usage`, `servers`, `plugins`
  *   with compact Instance Scope Header (local portable PG17 vs remote enterprise server, quick switcher,
  *   and automatic non-OrgAdmin read-only banner + write suppression).
  * - Group 2 (Local Edge Compute): `harness`, `trust`, `compute`, `audio` (with enterprise policy lock notice).
@@ -31,6 +31,7 @@ import {
   TonePopover,
   TonePopoverContent,
 } from "../ui";
+import { AiSettingsPane } from "./settings/AiSettingsPane";
 import {
   AppearanceSettingsPane,
   DiagnosticsSettingsPane,
@@ -61,6 +62,7 @@ interface SectionNavItem {
 
 const INSTANCE_SECTIONS: readonly SectionNavItem[] = [
   { id: "providers", labelKey: "settings.nav.providers" },
+  { id: "ai", labelKey: "settings.nav.ai" },
   { id: "mcp", labelKey: "settings.nav.mcp" },
   { id: "skills", labelKey: "settings.nav.skills" },
   { id: "usage", labelKey: "settings.nav.usage" },
@@ -302,7 +304,11 @@ export function SettingsView(): JSX.Element {
       <Scroll class="flex-1 bg-background" contentClass="px-10 py-8 items-center">
         <View
           class={`w-full gap-5 ${
-            activeSection() === "plugins" ? "max-w-[980px]" : "max-w-[760px]"
+            activeSection() === "plugins"
+              ? "max-w-[980px]"
+              : activeSection() === "ai"
+                ? "max-w-[780px]"
+                : "max-w-[760px]"
           }`}
         >
           {/* Compact Instance Scope Header (`ZC-30`) on all Instance-scoped sections */}
@@ -416,6 +422,9 @@ export function SettingsView(): JSX.Element {
               <ProviderUsageSubpane readOnly={isInstanceReadOnly()} />
               <FallbackChainSubpane readOnly={false} />
             </View>
+          </If>
+          <If when={activeSection() === "ai"}>
+            <AiSettingsPane />
           </If>
           <If when={activeSection() === "servers"}>
             <ServersSettingsPane />

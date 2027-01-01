@@ -1,13 +1,16 @@
 /**
- * ChatStreamPane — ZCode-grade centered chat canvas (`core.chat`) (ZC-02/04/05/06/14/16/17/18/19/26/29/32/33):
- * - Single 52px header with Title, running badge, Runtime Inspector & Session Diagnostics quick triggers
- * - Centered reading column (`max-w-[780px]`) with inverted `<List>`, Live-Only entrance guard
- *   (`seenMessageIds`), TTFT locked-height 30Hz breath -> 140ms first-token reveal, scroll-aware
- *   delta coalescing (`16ms` bottom / `80ms` scrolled up), and `ListRef.measureScrollPosition` memory
- * - Shared `ScrollToBottomPill`, `HitlApprovalCard`, `AskUserQuestionCard`, `TurnFileSummaryCard`,
- *   `TimelineMarkerDivider`, `TurnNavigatorRail`, `StreamRecoveryBanner`, and `⌘F` `ConversationFindBar`
- * - Zero duplicate steer input (single unified `ZCodeComposer` handles Steer / Queue / Edit / Modes)
- * - Zero `text-[11px]`, zero `transition-all`, zero hardcoded Chinese.
+ * ChatStreamPane — Unified ZCode-grade centered chat canvas (`core.chat`) combining:
+ * - ZC-02/04/05/06/14/16/17/18/19/26/29/32/33: Runtime Inspector & Session Diagnostics header triggers,
+ *   Stale Config Epoch banner, `⌘F` `ConversationFindBar`, Live-Only entrance guard (`seenMessageIds`),
+ *   TTFT 30Hz breath, scroll-aware delta coalescing, `ListRef.measureScrollPosition`,
+ *   `ScrollToBottomPill`, `HitlApprovalCard`, `AskUserQuestionCard`, `TurnFileSummaryCard`,
+ *   `TimelineMarkerDivider`, `TurnNavigatorRail`, `StreamRecoveryBanner`, semantic `path:line` chips
+ * - 100x Desktop Chat (`bac0238`): `ChatEmptyHero`, `CompactionDivider`, inline `MessageEditCard`,
+ *   restrained `StreamStatusStrip`, `fdb://` workspace asset preview, Export Markdown,
+ *   `/` Slash commands, grouped `@mention` (Bots + Workspace), attachments, per-thread draft sync
+ * - Memory Evolution M6 (`a291125`): `MemoryInlineBookkeepingPill`, `MemoryInlineAttribution`,
+ *   `MemoryInlineDreamApprovalCard`, one-click Save-as-Memory (`MemoryInlineDistillModal`)
+ * - Zero duplicate steer input (single unified `ZCodeComposer` handles Steer / Queue / Edit / Modes).
  */
 import {
   cleanup,
@@ -16,6 +19,7 @@ import {
   effect,
   type JSX,
   keymap,
+  linkedSignal,
   List,
   type ListRef,
   reduceMotion,
@@ -24,26 +28,58 @@ import {
   View,
 } from "nsh";
 import { Button, type TextViewRange } from "nsh/base";
-import { t } from "../../lib/i18n";
-import { activeRouteParams, currentUser, navigate, windowActive, windowWidth } from "../../lib/store";
+import { MemoryInlineAttribution } from "../../components/chat/MemoryInlineAttribution";
+import { MemoryInlineBookkeepingPill } from "../../components/chat/MemoryInlineBookkeepingPill";
+import { MemoryInlineDistillModal } from "../../components/chat/MemoryInlineDistillModal";
+import { MemoryInlineDreamApprovalCard } from "../../components/chat/MemoryInlineDreamApprovalCard";
+import {
+  type DistillMemorySuggestion,
+  extractDreamBatchFromApproval,
+  splitBookkeepingToolCalls,
+  suggestMemoryFromMessage,
+} from "../../components/chat/memoryInlineHelpers";
+import { apiClient } from "../../lib/api";
+import { resolvedLocale, t } from "../../lib/i18n";
+import {
+  activeRouteParams,
+  activeSpaceId,
+  currentUser,
+  navigate,
+  pushToast,
+  windowActive,
+  windowWidth,
+} from "../../lib/store";
 import type { ApprovalItem, ChatMessage } from "../../lib/types";
 import { ToneBadge, ToneButton, ToneIcon, ToneTooltip } from "../../ui";
 import {
+  type FdbUriRef,
   formatQuotedMessage,
   MessageActionBar,
   MessageRichBody,
 } from "../bots/MessageRichBlocks";
-import type { AgentWorkbenchStore } from "./agentState";
+import {
+  type AgentWorkbenchStore,
+  type CompactionRecord,
+  isCompactionMessage,
+} from "./agentState";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
+import { ChatEmptyHero, type QuickPromptItem } from "./ChatEmptyHero";
 import { extractFileLinksFromText } from "./chatFileLinks";
+import {
+  extractFdbResourceRefs,
+  getChatSlashCommands,
+} from "./chatWorkspaceRefs";
+import { CompactionDivider } from "./CompactionDivider";
 import {
   createConversationFindIndex,
   reanchorFindCursor,
 } from "./conversationFind";
 import { ConversationFindBar } from "./ConversationFindBar";
 import { HitlApprovalCard } from "./HitlApprovalCard";
+import { MessageEditCard } from "./MessageEditCard";
 import {
   AGENT_MOTION,
+  animateAgentLayout,
   createMessageEnterMotion,
   createTtftBreathSpec,
   G2,
@@ -51,12 +87,18 @@ import {
 } from "./motionPresets";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ScrollToBottomPill } from "./ScrollToBottomPill";
+import type { ComposerSlashCommand } from "./SlashCommandPopover";
 import { StreamRecoveryBanner } from "./StreamRecoveryBanner";
+import { StreamStatusStrip } from "./StreamStatusStrip";
 import { TimelineMarkerDivider } from "./TimelineMarkerDivider";
 import { ToolGroupBlock } from "./ToolGroupBlock";
 import { TurnFileSummaryCard } from "./TurnFileSummaryCard";
 import { type TurnNavigatorEntry, TurnNavigatorRail } from "./TurnNavigatorRail";
-import { type ComposerQuoteRef, ZCodeComposer } from "./ZCodeComposer";
+import {
+  type ComposerMentionOption,
+  type ComposerQuoteRef,
+  ZCodeComposer,
+} from "./ZCodeComposer";
 import {
   chatToolCallsToUnifiedSteps,
   createInitialStreamScrollFollowState,
@@ -67,6 +109,7 @@ import {
 
 export interface ChatStreamPaneProps {
   store: AgentWorkbenchStore;
+  onRequestSearchFocus?: () => void;
 }
 
 function StreamWaitingRow(): JSX.Element {
@@ -105,19 +148,59 @@ function formatMessageTime(iso?: string): string {
   return `${hh}:${mm}`;
 }
 
+function resolveCompactionMetadata(
+  msg: ChatMessage,
+  record: CompactionRecord | undefined,
+): { compactedCount: number; summary: string; createdAt: string } {
+  if (record) {
+    return {
+      compactedCount: record.compactedCount,
+      summary: record.summary,
+      createdAt: record.createdAt,
+    };
+  }
+  const meta = msg.metadata;
+  const rawCount = Number(meta?.compactedCount ?? meta?.compacted_count ?? 0);
+  const compactedCount = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0;
+  const summary =
+    typeof meta?.summary === "string"
+      ? meta.summary
+      : msg.content.replace(/<!--\s*fdb:compaction[\s\S]*?-->/g, "").trim();
+  const createdAt =
+    typeof meta?.createdAt === "string"
+      ? meta.createdAt
+      : typeof meta?.created_at === "string"
+        ? meta.created_at
+        : msg.created_at;
+  return { compactedCount, summary, createdAt };
+}
+
 function MessageRow(props: {
   message: ChatMessage;
+  compactionRecord?: CompactionRecord;
+  editing: boolean;
   isLive: boolean;
   isLastAssistant: boolean;
+  busy: boolean;
   repoRoot: string;
   checkpointId?: string | null;
   changedFiles?: { path: string; added: number; deleted: number }[];
   searchMatches?: TextViewRange[];
   currentSearchMatch?: number | null;
   onQuote: (quote: ComposerQuoteRef) => void;
+  onDistillMemory: (msg: ChatMessage) => void;
+  onOpenFdbUri: (ref: FdbUriRef) => void;
+  onStartEdit: (messageId: string) => void;
+  onCancelEdit: () => void;
+  onConfirmEdit: (messageId: string, nextContent: string) => void | Promise<void>;
   onEditResend?: (msg: ChatMessage) => void;
   onRegenerate?: (msgId: string) => void;
   onServerApproval: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
+  onDreamBatchDecide: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => void | Promise<void>;
   onOpenFile: (relPath: string, line?: number | null, endLine?: number | null) => void;
   onOpenBackgroundTask: (taskId: string) => void;
   onInspectSubagent: (step: ReturnType<typeof chatToolCallsToUnifiedSteps>[number]) => void;
@@ -126,6 +209,7 @@ function MessageRow(props: {
   onRolledBack: () => void;
 }): JSX.Element {
   const isUser = () => props.message.role === "user";
+  const isCompaction = () => isCompactionMessage(props.message);
   const motion = createMessageEnterMotion(props.isLive);
   const senderLabel = () =>
     isUser()
@@ -138,167 +222,262 @@ function MessageRow(props: {
     !props.message.content &&
     !props.message.thinking &&
     (props.message.tool_calls?.length ?? 0) === 0;
+  const splitTools = () => splitBookkeepingToolCalls(props.message.tool_calls ?? []);
   const fileLinks = computed(() =>
     isUser() ? [] : extractFileLinksFromText(props.message.content ?? ""),
   );
+  const compactionMeta = () =>
+    resolveCompactionMetadata(props.message, props.compactionRecord);
 
   return (
-    <View
-      testID={`agent-msg-${props.message.id}`}
-      style={motion.style}
-      class={`group w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
-    >
-      <View
-        style={G2}
-        class={`gap-2 ${
-          isUser()
-            ? "max-w-[85%] rounded-lg px-3.5 py-2.5 bg-chat-user"
-            : "max-w-full w-full px-1 py-1.5 bg-chat-agent"
-        }`}
-      >
-        <If when={waitingForFirstToken()}>
-          <StreamWaitingRow />
-        </If>
+    <If
+      when={isCompaction()}
+      else={
+        <View
+          testID={`agent-msg-${props.message.id}`}
+          style={motion.style}
+          class={`group w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
+        >
+          <If
+            when={isUser() && props.editing}
+            else={
+              <View
+                style={G2}
+                class={`gap-2 ${
+                  isUser()
+                    ? "max-w-[85%] rounded-lg px-3.5 py-2.5 bg-chat-user"
+                    : "max-w-full w-full px-1 py-1.5 bg-chat-agent"
+                }`}
+              >
+                <If when={waitingForFirstToken()}>
+                  <StreamWaitingRow />
+                </If>
 
-        <If when={Boolean(props.message.thinking)}>
-          <ReasoningBlock
-            thinking={props.message.thinking ?? ""}
-            streaming={thinkingStreaming()}
-            elapsedMs={props.message.thinking_elapsed_ms}
-            testIDPrefix={`agent-msg-${props.message.id}`}
-          />
-        </If>
+                <If when={Boolean(props.message.thinking)}>
+                  <ReasoningBlock
+                    thinking={props.message.thinking ?? ""}
+                    streaming={thinkingStreaming()}
+                    elapsedMs={props.message.thinking_elapsed_ms}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
 
-        <If when={Boolean(props.message.tool_calls && props.message.tool_calls.length > 0)}>
-          <ToolGroupBlock
-            steps={chatToolCallsToUnifiedSteps(props.message.tool_calls ?? [], props.isLive)}
-            isLive={props.isLive}
-            onOpenFile={(relPath, line) => props.onOpenFile(relPath, line)}
-            onOpenBackgroundTask={props.onOpenBackgroundTask}
-            onInspectSubagent={props.onInspectSubagent}
-            testIDPrefix={`agent-msg-${props.message.id}`}
-          />
-        </If>
+                <If when={splitTools().bookkeeping.length > 0}>
+                  <MemoryInlineBookkeepingPill
+                    calls={splitTools().bookkeeping}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
 
-        <If when={!waitingForFirstToken()}>
-          <MessageRichBody
-            content={props.message.content}
-            streaming={props.message.streaming}
-            isUser={isUser()}
-            searchMatches={props.searchMatches}
-            currentSearchMatch={props.currentSearchMatch}
-            onSendToTerminal={props.onSendToTerminal}
-            onSaveAsPage={(payload) => props.onSaveAsPage(payload.code, payload.language)}
-            onOpenFileLink={(link) => props.onOpenFile(link.path, link.startLine ?? null, link.endLine ?? null)}
-            testIDPrefix={`agent-msg-${props.message.id}`}
-          />
-        </If>
+                <If when={splitTools().regular.length > 0}>
+                  <ToolGroupBlock
+                    steps={chatToolCallsToUnifiedSteps(splitTools().regular, props.isLive)}
+                    isLive={props.isLive}
+                    onOpenFile={(relPath, line) => props.onOpenFile(relPath, line)}
+                    onOpenBackgroundTask={props.onOpenBackgroundTask}
+                    onInspectSubagent={props.onInspectSubagent}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
 
-        {/* Semantic path:line clickable chips for quick right-dock preview (ZC-19) */}
-        <If when={!props.message.streaming && fileLinks().length > 0}>
-          <View class="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-            <Each of={fileLinks()} key={(link) => `${link.relPath}:${link.line ?? 0}`}>
-              {(link) => (
-                <Button
-                  testID={`msg-file-link-${link().relPath}`}
-                  style={resolveMotionStyle(AGENT_MOTION.hover)}
-                  onPress={() => props.onOpenFile(link().relPath, link().line, link().endLine)}
-                  class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1"
+                <If when={!waitingForFirstToken()}>
+                  <MessageRichBody
+                    content={props.message.content}
+                    streaming={props.message.streaming}
+                    isUser={isUser()}
+                    searchMatches={props.searchMatches}
+                    currentSearchMatch={props.currentSearchMatch}
+                    onOpenFdbUri={props.onOpenFdbUri}
+                    onSendToTerminal={props.onSendToTerminal}
+                    onSaveAsPage={(payload) => props.onSaveAsPage(payload.code, payload.language)}
+                    onOpenFileLink={(link) =>
+                      props.onOpenFile(link.path, link.startLine ?? null, link.endLine ?? null)
+                    }
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
+
+                {/* Semantic path:line clickable chips for quick right-dock preview (ZC-19) */}
+                <If when={!props.message.streaming && fileLinks().length > 0}>
+                  <View class="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                    <Each of={fileLinks()} key={(link) => `${link.relPath}:${link.line ?? 0}`}>
+                      {(link) => (
+                        <Button
+                          testID={`msg-file-link-${link().relPath}`}
+                          style={resolveMotionStyle(AGENT_MOTION.hover)}
+                          onPress={() =>
+                            props.onOpenFile(link().relPath, link().line, link().endLine)
+                          }
+                          class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1"
+                        >
+                          <ToneIcon name="file-text" size={11} class="tint-cobalt shrink-0" />
+                          <Text class="text-xs font-mono text-cobalt">
+                            {link().line
+                              ? t("agent.diff.openFileAtLine", {
+                                  path: link().relPath,
+                                  line: link().line!,
+                                })
+                              : link().relPath}
+                          </Text>
+                        </Button>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+
+                {/* Per-turn file summary & safe Checkpoint rollback (ZC-18) */}
+                <If when={!props.message.streaming && (props.changedFiles?.length ?? 0) > 0}>
+                  <TurnFileSummaryCard
+                    turnId={props.message.id}
+                    repoRoot={props.repoRoot}
+                    checkpointId={props.checkpointId}
+                    files={props.changedFiles ?? []}
+                    onOpenFile={(relPath) => props.onOpenFile(relPath, null)}
+                    onRolledBack={props.onRolledBack}
+                  />
+                </If>
+
+                {/* M6 Inline Memory Attribution */}
+                <If
+                  when={
+                    !isUser() &&
+                    Boolean(
+                      props.message.memory_attributions &&
+                        props.message.memory_attributions.length > 0,
+                    )
+                  }
                 >
-                  <ToneIcon name="file-text" size={11} class="tint-cobalt shrink-0" />
-                  <Text class="text-xs font-mono text-cobalt">
-                    {link().line
-                      ? t("agent.diff.openFileAtLine", {
-                          path: link().relPath,
-                          line: link().line!,
-                        })
-                      : link().relPath}
-                  </Text>
-                </Button>
-              )}
-            </Each>
-          </View>
-        </If>
+                  <MemoryInlineAttribution
+                    items={props.message.memory_attributions ?? []}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
 
-        {/* Per-turn file summary & safe Checkpoint rollback (ZC-18) */}
-        <If when={!props.message.streaming && (props.changedFiles?.length ?? 0) > 0}>
-          <TurnFileSummaryCard
-            turnId={props.message.id}
-            repoRoot={props.repoRoot}
-            checkpointId={props.checkpointId}
-            files={props.changedFiles ?? []}
-            onOpenFile={(relPath) => props.onOpenFile(relPath, null)}
-            onRolledBack={props.onRolledBack}
-          />
-        </If>
+                {/* M6 Inline Dream Batch Approval Card */}
+                <If when={Boolean(props.message.dream_batch_approval)}>
+                  <MemoryInlineDreamApprovalCard
+                    batch={props.message.dream_batch_approval!}
+                    onDecide={props.onDreamBatchDecide}
+                  />
+                </If>
 
-        <If when={props.message.approval}>
-          {(approval) => {
-            const pres = formatApprovalPresentation({
-              title: approval().title,
-              toolName: approval().tool_name,
-              payloadPreview: approval().payload_preview,
-            });
-            return (
-              <HitlApprovalCard
-                approvalId={approval().id}
-                testID={`server-approval-${approval().id}`}
-                title={pres.title}
-                detail={pres.payloadPreview}
-                toolCode={pres.toolCode}
-                riskLevel={approval().risk_level ?? "medium"}
-                status={approval().status}
-                isLive={props.isLive}
-                showAllowWorkspace={false}
-                enableShortcuts={false}
-                onDecision={(decision) => {
-                  props.onServerApproval(
-                    approval(),
-                    decision === "reject" ? "rejected" : "approved",
-                  );
-                }}
+                <If when={props.message.approval}>
+                  {(approval) => {
+                    const dreamBatch = () => extractDreamBatchFromApproval(approval());
+                    const pres = () =>
+                      formatApprovalPresentation({
+                        title: approval().title,
+                        toolName: approval().tool_name,
+                        payloadPreview: approval().payload_preview,
+                      });
+                    return (
+                      <If
+                        when={Boolean(dreamBatch())}
+                        else={
+                          <HitlApprovalCard
+                            approvalId={approval().id}
+                            testID={`server-approval-${approval().id}`}
+                            title={pres().title}
+                            detail={pres().payloadPreview}
+                            toolCode={pres().toolCode}
+                            riskLevel={approval().risk_level ?? "medium"}
+                            status={approval().status}
+                            isLive={props.isLive}
+                            showAllowWorkspace={false}
+                            enableShortcuts={false}
+                            onDecision={(decision) => {
+                              props.onServerApproval(
+                                approval(),
+                                decision === "reject" ? "rejected" : "approved",
+                              );
+                            }}
+                          />
+                        }
+                      >
+                        <MemoryInlineDreamApprovalCard
+                          batch={dreamBatch()!}
+                          onDecide={props.onDreamBatchDecide}
+                        />
+                      </If>
+                    );
+                  }}
+                </If>
+              </View>
+            }
+          >
+            <View class="w-full max-w-[85%]">
+              <MessageEditCard
+                initialContent={props.message.content}
+                busy={props.busy}
+                testIDPrefix={`agent-msg-${props.message.id}-edit-card`}
+                onCancel={props.onCancelEdit}
+                onConfirm={(next) => props.onConfirmEdit(props.message.id, next)}
               />
-            );
-          }}
-        </If>
-      </View>
+            </View>
+          </If>
 
-      <If when={!props.message.streaming && Boolean(props.message.content.trim())}>
-        <MessageActionBar
-          content={props.message.content}
-          timestamp={formatMessageTime(props.message.created_at)}
-          hoverReveal={true}
-          align={isUser() ? "end" : "start"}
-          testIDPrefix={`agent-msg-${props.message.id}`}
-          onQuote={() =>
-            props.onQuote({
-              id: props.message.id,
-              senderLabel: senderLabel(),
-              content: props.message.content,
-            })
-          }
-          onEditResend={
-            isUser() && props.onEditResend ? () => props.onEditResend?.(props.message) : undefined
-          }
-          onRegenerate={
-            !isUser() && props.isLastAssistant && props.onRegenerate
-              ? () => props.onRegenerate?.(props.message.id)
-              : undefined
-          }
-        />
-      </If>
-    </View>
+          <If
+            when={
+              !props.editing &&
+              !props.message.streaming &&
+              Boolean(props.message.content.trim())
+            }
+          >
+            <MessageActionBar
+              content={props.message.content}
+              timestamp={formatMessageTime(props.message.created_at)}
+              hoverReveal={true}
+              disabled={props.busy}
+              align={isUser() ? "end" : "start"}
+              testIDPrefix={`agent-msg-${props.message.id}`}
+              onQuote={() =>
+                props.onQuote({
+                  id: props.message.id,
+                  senderLabel: senderLabel(),
+                  content: props.message.content,
+                })
+              }
+              onSaveMemory={() => props.onDistillMemory(props.message)}
+              onEdit={isUser() ? () => props.onStartEdit(props.message.id) : undefined}
+              onRegenerate={
+                !isUser() && props.isLastAssistant && props.onRegenerate
+                  ? () => props.onRegenerate?.(props.message.id)
+                  : undefined
+              }
+            />
+          </If>
+        </View>
+      }
+    >
+      <CompactionDivider
+        compactedCount={compactionMeta().compactedCount}
+        summary={compactionMeta().summary}
+        createdAt={compactionMeta().createdAt}
+        testIDPrefix={`agent-compaction-${props.message.id}`}
+      />
+    </If>
   );
 }
 
 export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const scrollFollow = signal<StreamScrollFollowState>(createInitialStreamScrollFollowState());
-  const quotedMessage = signal<ComposerQuoteRef | null>(null);
+  const streamTick = signal(0);
+  const distillSuggestion = signal<DistillMemorySuggestion | null>(null);
+  const quotedMessage = linkedSignal<ComposerQuoteRef | null>(() => {
+    void props.store.activeConversationId();
+    return null;
+  });
+  const editingMessageId = linkedSignal<string | null>(() => {
+    void props.store.activeConversationId();
+    return null;
+  });
   const findOpen = signal(false);
   const findQuery = signal("");
   const findCursor = signal(-1);
   const activeTurnNavId = signal<string | null>(null);
 
+  // Track user-typed drafts per conversation so external hydration/switches always re-sync composer
+  const localTypedDrafts = new Map<string, string>();
   let listRef: ListRef | null = null;
   let findAnchor: { messageId: string; matchIdx: number } | null = null;
   let scrollMeasureTimer: ReturnType<typeof setTimeout> | null = null;
@@ -366,6 +545,25 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     lastSeenMessageCount = count;
   });
 
+  // 1s streaming elapsed ticker with strict interval teardown
+  effect(() => {
+    if (!props.store.streaming()) return;
+    const timer = setInterval(() => {
+      streamTick.update((n) => n + 1);
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  });
+
+  const streamElapsedSec = computed<number | undefined>(() => {
+    if (!props.store.streaming()) return undefined;
+    void streamTick();
+    const startedAt = props.store.streamStartedAt();
+    if (!startedAt || !Number.isFinite(startedAt)) return 0;
+    return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  });
+
   const findSnapshot = computed(() => {
     if (!findOpen() || !findQuery().trim()) {
       return findIndex.query([], "");
@@ -404,7 +602,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const turnNavEntries = computed<TurnNavigatorEntry[]>(() => {
     const entries: TurnNavigatorEntry[] = [];
     for (const msg of props.store.messages()) {
-      if (msg.role !== "user") continue;
+      if (msg.role !== "user" || isCompactionMessage(msg)) continue;
       const excerpt = msg.content.replace(/\s+/g, " ").trim().slice(0, 42);
       entries.push({
         messageId: msg.id,
@@ -415,23 +613,96 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     return entries;
   });
 
-  const lastAssistantId = computed<string | null>(() => {
+  const heroPrompts = computed<QuickPromptItem[]>(() => [
+    {
+      id: "summarize",
+      label: t("agent.hero.promptSummarizeLabel"),
+      prompt: t("agent.hero.promptSummarizePrompt"),
+    },
+    {
+      id: "review-diff",
+      label: t("agent.hero.promptReviewDiffLabel"),
+      prompt: t("agent.hero.promptReviewDiffPrompt"),
+    },
+    {
+      id: "memory",
+      label: t("agent.hero.promptMemoryLabel"),
+      prompt: t("agent.hero.promptMemoryPrompt"),
+    },
+    {
+      id: "plan",
+      label: t("agent.hero.promptPlanLabel"),
+      prompt: t("agent.hero.promptPlanPrompt"),
+    },
+  ]);
+
+  const compactionsById = computed<Map<string, CompactionRecord>>(() => {
+    const map = new Map<string, CompactionRecord>();
+    for (const rec of props.store.compactions()) {
+      map.set(rec.id, rec);
+    }
+    return map;
+  });
+
+  const lastAssistantMessageId = computed<string | null>(() => {
     const list = props.store.messages();
     for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (list[i].role === "assistant") return list[i].id;
+      const m = list[i];
+      if (m.role === "assistant" && !m.streaming && !isCompactionMessage(m)) {
+        return m.id;
+      }
     }
     return null;
   });
 
-  const mentionOptions = computed(() => [
-    { slug: "all", label: "@all", subtitle: t("agent.mentionAll"), testID: "mention-all-btn" },
-    ...props.store.bots().map((b) => ({
-      slug: b.slug,
-      label: `@${b.slug}`,
-      subtitle: b.name,
-      testID: `mention-bot-${b.slug}`,
-    })),
-  ]);
+  const mentionOptions = computed<ComposerMentionOption[]>(() => {
+    const botItems: ComposerMentionOption[] = [
+      {
+        slug: "all",
+        label: "@all",
+        subtitle: t("agent.mentionAll"),
+        group: "bot",
+        testID: "mention-all-btn",
+      },
+      ...props.store.bots().map((b) => ({
+        slug: b.slug,
+        label: `@${b.slug}`,
+        subtitle: b.name,
+        group: "bot" as const,
+        testID: `mention-bot-${b.slug}`,
+      })),
+    ];
+    const workspaceItems: ComposerMentionOption[] = props.store.workspaceMentions().map((m) => ({
+      slug: m.slug,
+      label: m.label,
+      subtitle: m.subtitle,
+      group: "workspace" as const,
+      resourceKind: m.resourceKind,
+      insertText: m.insertText,
+      testID: `mention-ws-${m.id}`,
+    }));
+    return [...botItems, ...workspaceItems];
+  });
+
+  const slashCommands = computed<ComposerSlashCommand[]>(() =>
+    getChatSlashCommands(resolvedLocale()),
+  );
+
+  const effectiveDraftValue = computed<string>(() => {
+    const storeDraft = props.store.activeDraft();
+    if (storeDraft) return storeDraft;
+    return props.store.messages().length === 0 ? (activeRouteParams().initialPrompt ?? "") : "";
+  });
+
+  const composerDraftKey = computed<string>(() => {
+    const convId = props.store.activeConversationId() || "new";
+    const draft = effectiveDraftValue();
+    const typed = localTypedDrafts.get(convId);
+    if (typed !== undefined && typed === draft) {
+      return `${convId}:local`;
+    }
+    return `${convId}:sync:${draft}`;
+  });
 
   const handleSend = async (rawText: string) => {
     const quote = quotedMessage();
@@ -439,10 +710,135 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${rawText}`
       : rawText;
     quotedMessage.set(null);
+    editingMessageId.set(null);
     scrollFollow.set(createInitialStreamScrollFollowState());
     props.store.setStreamAwayFromBottom(false);
     listRef?.scrollToOffset({ offset: 0, animated: true });
     await props.store.sendPrompt(payload);
+  };
+
+  const handleConfirmEdit = async (messageId: string, nextContent: string) => {
+    editingMessageId.set(null);
+    scrollFollow.set(createInitialStreamScrollFollowState());
+    props.store.setStreamAwayFromBottom(false);
+    listRef?.scrollToOffset({ offset: 0, animated: true });
+    await props.store.editMessageAndResend(messageId, nextContent);
+  };
+
+  const handleRegenerate = async (assistantMessageId: string) => {
+    editingMessageId.set(null);
+    scrollFollow.set(createInitialStreamScrollFollowState());
+    props.store.setStreamAwayFromBottom(false);
+    listRef?.scrollToOffset({ offset: 0, animated: true });
+    await props.store.regenerateLastReply(assistantMessageId);
+  };
+
+  const handleEditLastUserMessage = () => {
+    if (props.store.streaming()) return;
+    const list = props.store.messages();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const msg = list[i];
+      if (msg.role === "user" && !isCompactionMessage(msg)) {
+        editingMessageId.set(msg.id);
+        return;
+      }
+    }
+  };
+
+  const handleExecuteSlashCommand = async (cmd: ComposerSlashCommand, args: string) => {
+    const trimmedArgs = args.trim();
+    switch (cmd.id) {
+      case "new":
+        await props.store.createNewThread(trimmedArgs || undefined);
+        return;
+      case "compact":
+        await props.store.compactActiveConversation();
+        return;
+      case "summarize": {
+        const prompt =
+          trimmedArgs ||
+          (resolvedLocale() === "en"
+            ? "Summarize the key conclusions and action items from this conversation."
+            : "请总结当前对话的核心结论与后续待办事项。");
+        await handleSend(prompt);
+        return;
+      }
+      case "search":
+        props.onRequestSearchFocus?.();
+        return;
+      case "diff":
+        animateAgentLayout(180);
+        props.store.inspectorTab.set("diff");
+        props.store.inspectorOpen.set(true);
+        void props.store.loadDiff();
+        return;
+      case "terminal":
+        animateAgentLayout(180);
+        props.store.inspectorTab.set("terminal");
+        props.store.inspectorOpen.set(true);
+        return;
+      case "preview": {
+        const ref = trimmedArgs ? extractFdbResourceRefs(trimmedArgs)[0] : undefined;
+        if (ref) {
+          await props.store.openFdbAssetPreview(ref);
+        } else {
+          animateAgentLayout(180);
+          props.store.openDynamicTabs.update((tabs) =>
+            tabs.includes("preview") ? tabs : [...tabs, "preview"],
+          );
+          props.store.inspectorTab.set("preview");
+          props.store.inspectorOpen.set(true);
+        }
+        return;
+      }
+      case "clear": {
+        const convId = props.store.activeConversationId() || "new";
+        localTypedDrafts.delete(convId);
+        props.store.setActiveDraft("");
+        props.store.clearAttachments();
+        return;
+      }
+      default:
+        return;
+    }
+  };
+
+  const handleDreamBatchDecide = async (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => {
+    try {
+      const updated = await apiClient.decideDreamBatchApproval(
+        approvalId,
+        decision,
+        selectedProposalIds,
+      );
+      props.store.messages.update((list) =>
+        list.map((m) => {
+          if (m.dream_batch_approval?.approval_id === approvalId) {
+            return {
+              ...m,
+              dream_batch_approval: {
+                ...m.dream_batch_approval,
+                status: updated.status,
+              },
+            };
+          }
+          if (m.approval?.id === approvalId) {
+            return { ...m, approval: updated };
+          }
+          return m;
+        }),
+      );
+      props.store.serverApprovals.update((list) => list.filter((a) => a.id !== approvalId));
+    } catch (err) {
+      pushToast({
+        title: t("agent.err.approvalFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    }
   };
 
   const isWideForRail = () => windowWidth() >= 1120;
@@ -481,6 +877,50 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
             class="w-7 h-7 rounded-sm hover:bg-tint-field active:scale-[0.97] items-center justify-center"
           >
             <ToneIcon name="layers" size={13} class="tint-ink-secondary" />
+          </Button>
+          <Button
+            testID="agent-export-markdown-btn"
+            accessibilityLabel={t("agent.header.exportMarkdown")}
+            tooltip={<ToneTooltip label={t("agent.header.exportMarkdown")} placement="bottom" />}
+            style={resolveMotionStyle(AGENT_MOTION.press)}
+            onPress={() => void props.store.exportActiveConversationMarkdown()}
+            class="w-7 h-7 rounded-full items-center justify-center bg-transparent hover:bg-tint-field active:scale-[0.95] shrink-0"
+          >
+            <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
+          </Button>
+          <Button
+            testID="agent-inspector-toggle-btn"
+            accessibilityLabel={
+              props.store.inspectorOpen()
+                ? t("nav.closeInspectorA11y")
+                : t("agent.header.openInspector")
+            }
+            selected={props.store.inspectorOpen()}
+            tooltip={
+              <ToneTooltip
+                label={
+                  props.store.inspectorOpen()
+                    ? t("nav.closeInspector")
+                    : t("agent.header.openInspector")
+                }
+                shortcut="⌘J"
+                placement="bottom"
+              />
+            }
+            style={resolveMotionStyle(AGENT_MOTION.press)}
+            onPress={() => {
+              animateAgentLayout(180);
+              props.store.inspectorOpen.update((v) => !v);
+            }}
+            class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.95] shrink-0 ${
+              props.store.inspectorOpen() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
+            }`}
+          >
+            <ToneIcon
+              name={props.store.inspectorOpen() ? "panel-right" : "panel-right-open"}
+              size={14}
+              class={props.store.inspectorOpen() ? "tint-foreground" : "tint-ink-secondary"}
+            />
           </Button>
         </View>
       </View>
@@ -526,17 +966,20 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         />
       </View>
 
-      {/* Centered Reading Column + Optional Turn Navigator Rail */}
+      {/* Centered Reading Column: Empty Hero OR Inverted Streaming List + Turn Navigator Rail */}
       <View class="flex-1 min-h-0 flex-row">
         <View class="flex-1 min-h-0 items-center relative">
           <If
             when={props.store.invertedMessages().length > 0}
             else={
-              <View class="flex-1 w-full max-w-[780px] items-center justify-center px-5">
-                <Text class="text-xl font-semibold text-foreground">
-                  {t("agent.emptyGreeting")}
-                </Text>
-              </View>
+              <ChatEmptyHero
+                greeting={t("agent.emptyGreeting")}
+                engineLabel={props.store.selectedEngineLabel()}
+                workspaceHint={props.store.repoRoot() || undefined}
+                prompts={heroPrompts()}
+                testIDPrefix="agent-empty-hero"
+                onSelectPrompt={(prompt) => void handleSend(prompt)}
+              />
             }
           >
             <View class="flex-1 min-h-0 w-full max-w-[780px] px-5">
@@ -581,37 +1024,58 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                 }}
               >
                 {(item) => {
-                  const msgId = item().id;
-                  const isLive = Boolean(item().streaming) && !seenMessageIds.has(msgId);
-                  seenMessageIds.add(msgId);
+                  const isLive = () => {
+                    const id = item().id;
+                    const live = Boolean(item().streaming) && !seenMessageIds.has(id);
+                    seenMessageIds.add(id);
+                    return live;
+                  };
                   const msgMarkers = () =>
-                    props.store.timelineMarkers().filter((mk) => mk.afterMessageId === msgId);
-                  const ckpt = () => props.store.turnCheckpoints()[msgId];
-                  const msgMatches = () => findSnapshot().matchesByMessage.get(msgId);
+                    props.store.timelineMarkers().filter((mk) => mk.afterMessageId === item().id);
+                  const ckpt = () => props.store.turnCheckpoints()[item().id];
+                  const msgMatches = () => findSnapshot().matchesByMessage.get(item().id);
                   const currentMatchInMsg = () => {
                     const idx = effectiveFindCursor();
                     if (idx < 0) return null;
                     const hit = findSnapshot().matches[idx];
-                    return hit && hit.messageId === msgId ? hit.matchIdx : null;
+                    return hit && hit.messageId === item().id ? hit.matchIdx : null;
                   };
 
                   return (
                     <View class="w-full">
                       <MessageRow
                         message={item()}
-                        isLive={isLive}
-                        isLastAssistant={lastAssistantId() === msgId}
+                        compactionRecord={compactionsById().get(item().id)}
+                        editing={editingMessageId() === item().id}
+                        isLive={isLive()}
+                        isLastAssistant={lastAssistantMessageId() === item().id}
+                        busy={props.store.streaming()}
                         repoRoot={props.store.repoRoot()}
                         checkpointId={ckpt()?.checkpointId}
                         changedFiles={ckpt()?.files}
                         searchMatches={msgMatches()}
                         currentSearchMatch={currentMatchInMsg()}
                         onQuote={(q) => quotedMessage.set(q)}
-                        onEditResend={(msg) => props.store.startEditMessage(msg)}
-                        onRegenerate={(id) => void props.store.regenerateMessage(id)}
+                        onDistillMemory={(msg) =>
+                          distillSuggestion.set(
+                            suggestMemoryFromMessage({
+                              content: msg.content,
+                              spaceId: activeSpaceId(),
+                              conversationId:
+                                msg.conversation_id || props.store.activeConversationId(),
+                              messageId: msg.id,
+                            }),
+                          )
+                        }
+                        onOpenFdbUri={(ref) => void props.store.openFdbAssetPreview(ref)}
+                        onStartEdit={(id) => editingMessageId.set(id)}
+                        onCancelEdit={() => editingMessageId.set(null)}
+                        onConfirmEdit={(id, next) => void handleConfirmEdit(id, next)}
+                        onRegenerate={(id) => void handleRegenerate(id)}
                         onServerApproval={(approval, decision) =>
                           void props.store.decideServerApproval(approval, decision)
                         }
+                        onDreamBatchDecide={handleDreamBatchDecide}
                         onOpenFile={(relPath, line, endLine) =>
                           props.store.openFilePreview(relPath, line, endLine)
                         }
@@ -681,14 +1145,14 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
               onSwitchModel={() => {
                 props.store.switchToBackupModel();
               }}
-              onOpenProviders={() => navigate("settings", { settingsSection: "providers" })}
+              onOpenProviders={() => navigate("settings", { settingsSection: "ai" })}
               onDismiss={() => props.store.streamError.set(null)}
             />
           </View>
         </View>
       </If>
 
-      {/* Pending Inline HITL Approvals & AskUserQuestion Cards (ZC-05 / ZC-26) */}
+      {/* Pending Inline HITL Approvals, Dream Batch Approvals & AskUserQuestion Cards */}
       <If
         when={
           props.store.pendingPermissions().length > 0 ||
@@ -747,6 +1211,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
 
             <Each of={props.store.serverApprovals()} key={(a) => a.id}>
               {(approval) => {
+                const dreamBatch = () => extractDreamBatchFromApproval(approval());
                 const pres = () =>
                   formatApprovalPresentation({
                     title: approval().title,
@@ -754,24 +1219,34 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                     payloadPreview: approval().payload_preview,
                   });
                 return (
-                  <HitlApprovalCard
-                    approvalId={approval().id}
-                    testID={`server-approval-${approval().id}`}
-                    title={pres().title}
-                    detail={pres().payloadPreview}
-                    toolCode={pres().toolCode}
-                    riskLevel={approval().risk_level ?? "medium"}
-                    status={approval().status}
-                    showAllowWorkspace={false}
-                    enableShortcuts={false}
-                    isLive={true}
-                    onDecision={(decision) => {
-                      void props.store.decideServerApproval(
-                        approval(),
-                        decision === "reject" ? "rejected" : "approved",
-                      );
-                    }}
-                  />
+                  <If
+                    when={Boolean(dreamBatch())}
+                    else={
+                      <HitlApprovalCard
+                        approvalId={approval().id}
+                        testID={`server-approval-${approval().id}`}
+                        title={pres().title}
+                        detail={pres().payloadPreview}
+                        toolCode={pres().toolCode}
+                        riskLevel={approval().risk_level ?? "medium"}
+                        status={approval().status}
+                        showAllowWorkspace={false}
+                        enableShortcuts={false}
+                        isLive={true}
+                        onDecision={(decision) => {
+                          void props.store.decideServerApproval(
+                            approval(),
+                            decision === "reject" ? "rejected" : "approved",
+                          );
+                        }}
+                      />
+                    }
+                  >
+                    <MemoryInlineDreamApprovalCard
+                      batch={dreamBatch()!}
+                      onDecide={handleDreamBatchDecide}
+                    />
+                  </If>
                 );
               }}
             </Each>
@@ -791,6 +1266,25 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         </View>
       </If>
 
+      {/* Restrained Streaming Stage Strip */}
+      <If when={props.store.streaming()}>
+        <View class="items-center px-5 pb-1.5">
+          <View class="w-full max-w-[780px]">
+            <StreamStatusStrip
+              stage={props.store.streamStage()}
+              elapsedSec={streamElapsedSec()}
+              toolName={props.store.activeToolName() ?? undefined}
+              queuedCount={props.store.queuedMessages().length}
+              testIDPrefix="agent-stream-status"
+              onOpenInspector={() => {
+                animateAgentLayout(180);
+                props.store.inspectorOpen.set(true);
+              }}
+            />
+          </View>
+        </View>
+      </If>
+
       {/* Unified Single-Box ZCodeComposer (zero duplicate steer input per ZC-06) */}
       <ZCodeComposer
         testIDPrefix="agent"
@@ -800,7 +1294,13 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         placeholder={t("agent.composerPlaceholder")}
         accessibilityLabel={t("agent.composerA11y")}
         initialText={activeRouteParams().initialPrompt ?? ""}
-        draftKey={props.store.activeConversationId() || "agent:draft"}
+        draftKey={composerDraftKey()}
+        draftValue={effectiveDraftValue()}
+        onDraftChange={(text) => {
+          const convId = props.store.activeConversationId() || "new";
+          localTypedDrafts.set(convId, text);
+          props.store.setActiveDraft(text);
+        }}
         streaming={props.store.streaming()}
         models={props.store.gatewayModels()}
         selectedModelId={props.store.selectedModelId()}
@@ -817,7 +1317,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         contextWindow={props.store.selectedModel()?.context_window ?? 0}
         onCompactContext={() => void props.store.compactContext()}
         onClearConversation={() => void props.store.createNewThread()}
-        onOpenProviderSettings={() => navigate("settings", { settingsSection: "providers" })}
+        onOpenProviderSettings={() => navigate("settings", { settingsSection: "ai" })}
         onOpenRuntimeInspector={() => void props.store.openRuntimeInspector()}
         queuedMessages={props.store.queuedMessages()}
         queuePaused={props.store.queuePaused()}
@@ -837,9 +1337,15 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         }
         onCancelEditMessage={() => props.store.cancelEditMessage()}
         onSubmitEditMessage={(_id, text) => void props.store.submitEditedMessage(text)}
+        attachments={props.store.attachments()}
         repoRoot={props.store.repoRoot()}
         mentionOptions={mentionOptions()}
         autoMentionTrigger={true}
+        slashCommands={slashCommands()}
+        onExecuteSlashCommand={(cmd, args) => void handleExecuteSlashCommand(cmd, args)}
+        onPickAttachment={() => void props.store.pickAndAttachLocalFile()}
+        onRemoveAttachment={(id) => props.store.removeAttachment(id)}
+        onEditLastUserMessage={handleEditLastUserMessage}
         voiceDictationActive={props.store.voiceDictationActive()}
         onToggleVoice={() => void props.store.toggleVoiceDictation()}
         onRegisterTextAppender={(appender) => props.store.onVoiceTranscript(appender)}
@@ -856,6 +1362,14 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
             : undefined
         }
         onStop={() => void props.store.cancelActiveRun()}
+      />
+
+      {/* M6 One-Click Save-as-Memory Modal */}
+      <MemoryInlineDistillModal
+        open={Boolean(distillSuggestion())}
+        spaceId={activeSpaceId()}
+        suggestion={distillSuggestion()}
+        onClose={() => distillSuggestion.set(null)}
       />
     </View>
   );

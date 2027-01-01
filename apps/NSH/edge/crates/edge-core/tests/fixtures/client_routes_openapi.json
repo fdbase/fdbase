@@ -173,6 +173,18 @@
         "summary": "List Space MemoryHub entries for built-in ZeroClaw recall"
       }
     },
+    "/api/v1/spaces/{space_id}/memory/ingest": {
+      "post": {
+        "operationId": "ingestSpaceMemory",
+        "summary": "Batch ingest external memory entries into Space MemoryHub"
+      }
+    },
+    "/api/v1/mcp": {
+      "post": {
+        "operationId": "invokeMcpJsonRpc",
+        "summary": "Streamable HTTP MCP JSON-RPC endpoint (used by local ZeroClaw MemoryHub bridge)"
+      }
+    },
     "/api/v1/mcp/memory": {
       "post": {
         "operationId": "connectMemoryHubMcp",

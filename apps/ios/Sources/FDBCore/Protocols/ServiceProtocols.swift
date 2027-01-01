@@ -73,7 +73,8 @@ public protocol FDBAPIClientProtocol:
     PluginsToneIRClientProtocol,
     TablesClientProtocol,
     CalendarClientProtocol,
-    OntologyClientProtocol {}
+    OntologyClientProtocol,
+    MemoryAPI {}
 
 /// Native chunked `URLSession` SSE streaming client contract (`FDBNetworking`).
 public protocol FDBSSEClientProtocol: Sendable {

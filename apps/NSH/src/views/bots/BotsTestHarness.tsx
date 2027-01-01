@@ -2,11 +2,12 @@
  * Isolated headless test harness for `BotsView` (`nsh/test`).
  * Exercises real `/api/v1/spaces/{space_id}/bots*`, `/api/v1/providers`, `/api/v1/mcp/servers`,
  * & `/api/v1/approvals/*` OpenAPI contracts via `nsh/test` `network` stubs, plus simulated
- * real-time SSE bot stream events and SSE disconnect/reconnect transitions.
+ * real-time SSE bot stream events, SSE disconnect/reconnect transitions, and deep-links.
  */
 import { mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { dispatchBotStreamEvent } from "../../lib/store";
+import { dispatchBotStreamEvent, navigate } from "../../lib/store";
+import type { RouteParams } from "../../lib/types";
 import { ToneToastHost } from "../../ui";
 import { BotsView } from "../BotsView";
 
@@ -170,6 +171,93 @@ function BotsTestHarness() {
           class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
           <Text class="text-xs text-ink-tertiary">emit-sse-drop</Text>
+        </Button>
+        <Button
+          testID="harness-emit-multi-bot"
+          onPress={() => {
+            dispatchBotStreamEvent({
+              type: "bot_tool_step",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                bot_slug: "dev-buddy",
+                tool_name: "core.gitkb.search",
+                summary: "研发搭子检查代码仓库提交",
+                status: "running",
+              },
+            });
+            dispatchBotStreamEvent({
+              type: "bot_reply_delta",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                bot_slug: "dev-buddy",
+                bot_name: "研发搭子",
+                delta: "研发侧已验证构建产物",
+                done: false,
+              },
+            });
+            dispatchBotStreamEvent({
+              type: "bot_tool_step",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-data",
+                bot_slug: "table-assistant",
+                tool_name: "core.tables.query",
+                summary: "数据助理核对台账行数",
+                status: "running",
+              },
+            });
+            dispatchBotStreamEvent({
+              type: "bot_reply_delta",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-data",
+                bot_slug: "table-assistant",
+                bot_name: "数据台账助理",
+                delta: "台账侧已完成口径校验",
+                done: false,
+              },
+            });
+          }}
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
+        >
+          <Text class="text-xs text-ink-tertiary">emit-multi-bot</Text>
+        </Button>
+        <Button
+          testID="harness-emit-pending-approval"
+          onPress={() =>
+            dispatchBotStreamEvent({
+              type: "bot_activity",
+              payload: {
+                space_id: "default",
+                thread_id: "th-direct-data",
+                bot_id: "bot-data",
+                action: "approval_requested",
+                summary: "写入台账需要人工审批",
+                attention_dot: "pending_approval",
+              },
+            })
+          }
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
+        >
+          <Text class="text-xs text-ink-tertiary">emit-approval-dot</Text>
+        </Button>
+        <Button
+          testID="harness-deeplink-bot-drawer"
+          onPress={() =>
+            navigate("bots", {
+              botId: "bot-data",
+              drawerTab: "settings",
+            } as RouteParams)
+          }
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
+        >
+          <Text class="text-xs text-ink-tertiary">deeplink-data</Text>
         </Button>
       </View>
       <BotsView />

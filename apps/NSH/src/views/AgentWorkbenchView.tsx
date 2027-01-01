@@ -1,10 +1,13 @@
 /**
- * AgentWorkbenchView — ZCode-grade 3-pane AI Agent Workbench with native `<ResizablePanelGroup>` (ZC-17):
- * - Left: Resizable ThreadSidebarPane (persisted width, magnetic snap-collapse <148px, double-click reset)
- * - Center: Calm centered ChatStreamPane (`minSize: 360px`)
- * - Right: Dynamic ContextDock (`Diff` / `Terminal` / `Worktrees` fixed tabs + closeable
- *   `AssetPreviewPane`, `BackgroundTaskOutputPane`, `SubagentInspectorPane`, `SessionDiagnosticsPane`,
- *   `EffectiveRuntimePane`), drag 0ms vs explicit toggle 180ms, zero global layout animation on tab switches.
+ * AgentWorkbenchView — Unified ZCode-grade 3-pane AI Agent Workbench with native
+ * `<ResizablePanelGroup>` (ZC-17 + 100x desktop chat):
+ * - Left: Resizable `ThreadSidebarPane` (persisted width, magnetic snap-collapse <148px,
+ *   time groups, pinning, dual-mode search with `/search` focus trigger, batch actions)
+ * - Center: Calm centered `ChatStreamPane` (`minSize: 360px`)
+ * - Right (closed by default, synced with TitleBar `store.inspectorOpen` + `⌘J`):
+ *   Dynamic ContextDock (`Preview` / `Diff` / `Terminal` / `Worktrees` + closeable
+ *   `AssetPreviewPane`, `BackgroundTaskOutputPane`, `SubagentInspectorPane`,
+ *   `SessionDiagnosticsPane`, `EffectiveRuntimePane`).
  */
 import { cleanup, effect, type JSX, signal, Storage, Text, View } from "nsh";
 import {
@@ -28,6 +31,7 @@ import {
   createAgentWorkbenchStore,
   type DynamicInspectorTab,
   type FixedInspectorTab,
+  type InspectorTab,
 } from "./agent/agentState";
 import { AssetPreviewPane } from "./agent/AssetPreviewPane";
 import { BackgroundTaskOutputPane } from "./agent/BackgroundTaskOutputPane";
@@ -71,11 +75,17 @@ export function resolveAgentSidebarResize(
   if (size < AGENT_SIDEBAR_SNAP_COLLAPSE) {
     return { collapsed: true, width: safeLast, lastExpanded: safeLast };
   }
-  const clamped = Math.min(AGENT_SIDEBAR_MAX_WIDTH, Math.max(AGENT_SIDEBAR_MIN_WIDTH, Math.round(size)));
+  const clamped = Math.min(
+    AGENT_SIDEBAR_MAX_WIDTH,
+    Math.max(AGENT_SIDEBAR_MIN_WIDTH, Math.round(size)),
+  );
   return { collapsed: false, width: clamped, lastExpanded: clamped };
 }
 
-const fixedInspectorTabs = (): readonly ToneSegmentedItem<FixedInspectorTab>[] => [
+type PrimaryInspectorTab = FixedInspectorTab | "preview";
+
+const primaryInspectorTabs = (): readonly ToneSegmentedItem<PrimaryInspectorTab>[] => [
+  { value: "preview", label: t("agent.inspector.preview"), testID: "inspector-tab-preview" },
   { value: "diff", label: t("agent.inspector.diff"), testID: "inspector-tab-diff" },
   { value: "terminal", label: t("agent.inspector.terminal"), testID: "inspector-tab-terminal" },
   { value: "worktrees", label: t("agent.inspector.worktrees"), testID: "inspector-tab-worktrees" },
@@ -102,6 +112,7 @@ export function AgentWorkbenchView(): JSX.Element {
   const sidebarLastExpanded = signal(AGENT_SIDEBAR_DEFAULT_WIDTH);
   const sidebarCollapsed = signal(false);
   const inspectorWidth = signal(AGENT_INSPECTOR_DEFAULT_WIDTH);
+  const searchFocusSeq = signal<number>(0);
 
   let lastNewItemSeq = newItemRequest().seq;
   let lastThreadSwitchSeq = threadSwitchRequest().seq;
@@ -200,9 +211,12 @@ export function AgentWorkbenchView(): JSX.Element {
   });
 
   // ZC-17: Never call global `animateAgentLayout` on Inspector tab switches
-  const switchFixedTab = (tab: FixedInspectorTab, skipLoad = false) => {
+  const switchInspectorTab = (tab: InspectorTab, skipLoad = false) => {
     store.inspectorTab.set(tab);
     if (!skipLoad) {
+      if (tab === "preview" && store.previewAsset()) {
+        void store.refreshAssetPreview();
+      }
       if (tab === "diff") void store.loadDiff();
       if (tab === "worktrees") {
         void store.loadWorktrees();
@@ -224,11 +238,16 @@ export function AgentWorkbenchView(): JSX.Element {
     />
   );
 
-  const activeFixedTab = () => {
+  const activePrimaryTab = (): PrimaryInspectorTab => {
     const tab = store.inspectorTab();
-    if (tab === "diff" || tab === "terminal" || tab === "worktrees") return tab;
-    return "diff" as FixedInspectorTab;
+    if (tab === "preview" || tab === "diff" || tab === "terminal" || tab === "worktrees") {
+      return tab;
+    }
+    return "diff";
   };
+
+  const secondaryDynamicTabs = () =>
+    store.openDynamicTabs().filter((tab) => tab !== "preview");
 
   const previewHasDiff = () => {
     const path = store.previewTarget()?.relPath;
@@ -262,7 +281,7 @@ export function AgentWorkbenchView(): JSX.Element {
             persistLayout();
           }}
         >
-          <ThreadSidebarPane store={store} />
+          <ThreadSidebarPane store={store} searchFocusSeq={searchFocusSeq()} />
         </ResizablePanel>
 
         {/* Center: Main Chat Canvas */}
@@ -271,7 +290,10 @@ export function AgentWorkbenchView(): JSX.Element {
           minSize={AGENT_MAIN_MIN_WIDTH}
           class="flex-1 min-w-0 flex-col bg-background overflow-hidden"
         >
-          <ChatStreamPane store={store} />
+          <ChatStreamPane
+            store={store}
+            onRequestSearchFocus={() => searchFocusSeq.update((n) => n + 1)}
+          />
         </ResizablePanel>
 
         {/* Right: Toggleable Resizable ContextDock Inspector */}
@@ -301,13 +323,13 @@ export function AgentWorkbenchView(): JSX.Element {
               testID="agent-inspector-pane"
               class="flex-1 min-w-[360px] bg-background flex-col min-h-0"
             >
-              {/* Fixed 3-tab bar + Close button */}
+              {/* Primary 4-tab bar + Close button */}
               <View class="h-[52px] px-3 border-b border-border flex-row items-center justify-between gap-2 shrink-0">
                 <ToneSegmented
-                  items={fixedInspectorTabs()}
-                  value={activeFixedTab}
+                  items={primaryInspectorTabs()}
+                  value={activePrimaryTab}
                   accessibilityLabel={t("agent.inspector.a11y")}
-                  onChange={(tab) => switchFixedTab(tab)}
+                  onChange={(tab) => switchInspectorTab(tab)}
                 />
 
                 <Button
@@ -331,13 +353,13 @@ export function AgentWorkbenchView(): JSX.Element {
                 </Button>
               </View>
 
-              {/* Dynamic Closeable ContextDock Tabs Strip (ZC-19/26/27/32) */}
-              <If when={store.openDynamicTabs().length > 0}>
+              {/* Dynamic Closeable ContextDock Tabs Strip (ZC-26/27/32) */}
+              <If when={secondaryDynamicTabs().length > 0}>
                 <View
                   testID="agent-dynamic-dock-tabs"
                   class="px-3 py-1.5 border-b border-border bg-surface flex-row items-center gap-1.5 flex-wrap shrink-0"
                 >
-                  <Each of={store.openDynamicTabs()} key={(tab) => tab}>
+                  <Each of={secondaryDynamicTabs()} key={(tab) => tab}>
                     {(tab) => {
                       const active = () => store.inspectorTab() === tab();
                       return (
@@ -372,20 +394,15 @@ export function AgentWorkbenchView(): JSX.Element {
               </If>
 
               {/* Tab Content Panels */}
-              <If when={store.inspectorTab() === "diff"}>
-                <DiffInspectorPane store={store} />
-              </If>
-              <If when={store.inspectorTab() === "terminal"}>
-                <TerminalPane store={store} />
-              </If>
-              <If when={store.inspectorTab() === "worktrees"}>
-                <WorktreeInspectorPane
-                  store={store}
-                  onOpenDiff={() => switchFixedTab("diff", true)}
-                />
-              </If>
               <If when={store.inspectorTab() === "preview"}>
                 <AssetPreviewPane
+                  asset={store.previewAsset()}
+                  loading={store.previewLoading()}
+                  error={store.previewError()}
+                  onRetry={() => void store.refreshAssetPreview()}
+                  onRefresh={() => void store.refreshAssetPreview()}
+                  onOpenInWorkspace={() => store.openPreviewInWorkspace()}
+                  testIDPrefix="agent-asset-preview"
                   repoRoot={store.repoRoot()}
                   target={store.previewTarget()}
                   hasUncommittedDiff={previewHasDiff()}
@@ -393,6 +410,22 @@ export function AgentWorkbenchView(): JSX.Element {
                     void store.loadDiff(null, relPath);
                     store.inspectorTab.set("diff");
                   }}
+                />
+              </If>
+              <If when={store.inspectorTab() === "diff"}>
+                <DiffInspectorPane
+                  store={store}
+                  onAcceptDiff={() => void store.acceptCurrentDiff()}
+                  onRejectDiff={() => void store.rejectCurrentDiff()}
+                />
+              </If>
+              <If when={store.inspectorTab() === "terminal"}>
+                <TerminalPane store={store} />
+              </If>
+              <If when={store.inspectorTab() === "worktrees"}>
+                <WorktreeInspectorPane
+                  store={store}
+                  onOpenDiff={() => switchInspectorTab("diff", true)}
                 />
               </If>
               <If when={store.inspectorTab() === "bg_tasks"}>

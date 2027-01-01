@@ -161,7 +161,11 @@ export function TableColumnHeaderCell(props: TableColumnHeaderCellProps): JSX.El
                   menuOpen() ? "bg-tint-strong" : ""
                 }`}
               >
-                <ToneIcon name="chevron-down" size={12} class="tint-ink-tertiary" />
+                <ToneIcon
+                  name="chevron-down"
+                  size={11}
+                  class={menuOpen() ? "tint-foreground" : "tint-ink-tertiary"}
+                />
               </Button>
             }
           >

@@ -80,6 +80,13 @@ import {
 import { formatApprovalCopy } from './chat/approvalCopy';
 import { MarkdownText } from './chat/MarkdownText';
 import { ReasoningBlock } from './chat/ReasoningBlock';
+import {
+  MemoryBookkeepingSlot,
+  MemoryCitationsSlot,
+  MemoryDreamStreamSlot,
+  MemoryMessageSaveSlot,
+} from '../components/chat/MemoryChatSlotBridge';
+import { partitionToolSteps } from '../components/chat/memoryInlineHelpers';
 import type { ToolTraceStep } from './chat/ThinkingRow';
 import { ToolGroupBlock } from './chat/ToolGroupBlock';
 import { ZCodeComposer } from './chat/ZCodeComposer';
@@ -552,6 +559,7 @@ export interface LiveChatCanvasProps {
   onJumpToApprovals?: (approvalId?: ApprovalId) => void;
   onOpenDocument?: (documentId: DocumentId) => void;
   onNavigateSection?: (section: NavSection) => void;
+  onNavigateFdbUri?: (sourceUri: string) => void;
 }
 
 export function LiveChatCanvas({
@@ -560,6 +568,7 @@ export function LiveChatCanvas({
   onJumpToApprovals,
   onOpenDocument,
   onNavigateSection,
+  onNavigateFdbUri,
 }: LiveChatCanvasProps) {
   const { activeSpaceId, spaces, isPluginEnabled, refreshConversations } =
     useAppState();
@@ -1277,6 +1286,7 @@ export function LiveChatCanvas({
                         : liveSteps?.[idx]?.duration_ms,
                   }))
                 : (liveSteps ?? []);
+            const { visibleSteps, bookkeepingSteps } = partitionToolSteps(msgToolSteps);
 
             const senderName =
               msg.author_name ||
@@ -1313,6 +1323,7 @@ export function LiveChatCanvas({
                           <span>引用</span>
                         </button>
                       ) : null}
+                      <MemoryMessageSaveSlot spaceId={conversation.space_id} conversationId={conversation.id} messageId={msg.id} content={msg.content} />
                       <span className="chat-meta-time tabular-nums">
                         {formatMessageTime(msg.created_at)}
                       </span>
@@ -1352,6 +1363,8 @@ export function LiveChatCanvas({
                           <span>引用</span>
                         </button>
                       ) : null}
+                      <MemoryMessageSaveSlot spaceId={conversation.space_id} conversationId={conversation.id} messageId={msg.id} content={msg.content} />
+                      <MemoryCitationsSlot metadata={msg.metadata_json} onNavigateFdbUri={onNavigateFdbUri} onOpenDocument={onOpenDocument} onNavigateSection={onNavigateSection} />
                     </div>
                   )}
 
@@ -1394,12 +1407,13 @@ export function LiveChatCanvas({
                       />
                     ) : null}
 
-                    {!isUser && msgToolSteps.length > 0 ? (
+                    {!isUser && visibleSteps.length > 0 ? (
                       <ToolGroupBlock
-                        steps={msgToolSteps}
+                        steps={visibleSteps}
                         isStreaming={msg.status === 'streaming'}
                       />
                     ) : null}
+                    {!isUser ? <MemoryBookkeepingSlot steps={bookkeepingSteps} /> : null}
 
                     {msg.content ? (
                       isUser ? (
@@ -1412,7 +1426,7 @@ export function LiveChatCanvas({
                         />
                       )
                     ) : msg.status === 'streaming' &&
-                      msgToolSteps.length === 0 &&
+                      visibleSteps.length === 0 &&
                       !thinkingContent &&
                       !thinkingIsStreaming ? (
                       <span
@@ -1496,6 +1510,7 @@ export function LiveChatCanvas({
               />
             </div>
           ))}
+          <MemoryDreamStreamSlot spaceId={conversation.space_id} />
         </div>
       </div>
 

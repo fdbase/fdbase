@@ -103,7 +103,8 @@ object PushPayloadSanitizer {
             is FdbRoute.KnowledgeBase,
             is FdbRoute.Tables,
             is FdbRoute.Calendar,
-            is FdbRoute.Ontology -> true
+            is FdbRoute.Ontology,
+            is FdbRoute.Memory -> true
 
             null,
             is FdbRoute.PairConfirm,

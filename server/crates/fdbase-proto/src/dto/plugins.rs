@@ -38,6 +38,8 @@ pub const CORE_PLUGIN_CHANNELS: &str = "core.channels";
 pub const CORE_PLUGIN_DEVSTUDIO: &str = "core.devstudio";
 /// Canonical plugin identifier for the built-in Bots & multi-agent collaboration module.
 pub const CORE_PLUGIN_BOTS: &str = "core.bots";
+/// Canonical plugin identifier for the optional background Memory Dreamer module (ADR-0006).
+pub const CORE_PLUGIN_MEMORY_DREAMER: &str = "core.memory_dreamer";
 
 /// Maps a built-in module ID (`"chat"`, `"kb"`, `"tables"`, `"calendar"`, `"meetings"`,
 /// `"projects"`, `"collab"`, `"refinery"`, `"gitkb"`, `"workflows"`, `"ontology"`,
@@ -61,6 +63,7 @@ pub fn plugin_id_for_module(module_id: &str) -> Option<&'static str> {
         "channels" => Some(CORE_PLUGIN_CHANNELS),
         "devstudio" => Some(CORE_PLUGIN_DEVSTUDIO),
         "bots" => Some(CORE_PLUGIN_BOTS),
+        "memory_dreamer" => Some(CORE_PLUGIN_MEMORY_DREAMER),
         _ => None,
     }
 }
@@ -88,6 +91,7 @@ pub fn module_id_for_plugin(plugin_id: &str) -> Option<&'static str> {
         CORE_PLUGIN_CHANNELS => Some("channels"),
         CORE_PLUGIN_DEVSTUDIO => Some("devstudio"),
         CORE_PLUGIN_BOTS => Some("bots"),
+        CORE_PLUGIN_MEMORY_DREAMER => Some("memory_dreamer"),
         _ => None,
     }
 }

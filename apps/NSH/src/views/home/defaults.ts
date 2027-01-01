@@ -1,8 +1,9 @@
 /**
- * Home Bento Canvas defaults, pure discrete grid packing / reflow algorithms,
- * local `Storage` persistence + undo helpers, and offline fallback resolver.
+ * Home Bento Canvas defaults, plugin source registry, local `Storage`
+ * persistence, and offline fallback resolver.
  *
- * Pure algorithms here have zero UI coupling so they can be exhaustively unit tested.
+ * Pure discrete grid algorithms live in `./gridEngine.ts` and are re-exported
+ * here for 100% backward compatibility.
  */
 import { Storage } from "nsh";
 import { t } from "../../lib/i18n";
@@ -17,257 +18,35 @@ import type {
   KbNode,
   ResolvedWidgetData,
   TableSchema,
-  WidgetSize,
+  WidgetChecklistItem,
 } from "../../lib/types";
 import { formatShortDateTime } from "../workspace/workspaceData";
+import { buildHomeTemplateLayout, type HomeTemplateId } from "./templates";
 
-export interface GridSpan {
-  w: number;
-  h: number;
-}
+export {
+  ALL_WIDGET_SIZES,
+  compactGridLayout,
+  computeGridRows,
+  findNextFreeSlot,
+  moveWidgetToCell,
+  nudgeWidget,
+  packGrid,
+  previewMoveGrid,
+  resizeWidget,
+  resolveGridColumns,
+  shiftWidgetOrder,
+  sizeToSpan,
+  type GridSpan,
+  type NudgeDirection,
+} from "./gridEngine";
 
-export const ALL_WIDGET_SIZES: WidgetSize[] = ["1x1", "2x1", "1x2", "2x2", "4x1", "4x2"];
-
-/** Maps a discrete WidgetSize token to column/row spans, clamped to `columns`. */
-export function sizeToSpan(size: WidgetSize, columns = 4): GridSpan {
-  const safeCols = Math.max(1, Math.floor(columns));
-  let w = 1;
-  let h = 1;
-  switch (size) {
-    case "2x1":
-      w = 2;
-      h = 1;
-      break;
-    case "1x2":
-      w = 1;
-      h = 2;
-      break;
-    case "2x2":
-      w = 2;
-      h = 2;
-      break;
-    case "4x1":
-      w = 4;
-      h = 1;
-      break;
-    case "4x2":
-      w = 4;
-      h = 2;
-      break;
-    default:
-      w = 1;
-      h = 1;
-      break;
-  }
-  return { w: Math.min(w, safeCols), h };
-}
-
-/** Responsive column breakpoint: >=960px → 4 cols, >=600px → 2 cols, else 1 col. */
-export function resolveGridColumns(viewportWidth: number): number {
-  if (viewportWidth >= 960) return 4;
-  if (viewportWidth >= 600) return 2;
-  return 1;
-}
-
-function isAreaFree(
-  occupied: Set<string>,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  columns: number,
-): boolean {
-  if (x < 0 || y < 0 || x + w > columns) return false;
-  for (let dy = 0; dy < h; dy += 1) {
-    for (let dx = 0; dx < w; dx += 1) {
-      if (occupied.has(`${x + dx},${y + dy}`)) return false;
-    }
-  }
-  return true;
-}
-
-function markArea(occupied: Set<string>, x: number, y: number, w: number, h: number): void {
-  for (let dy = 0; dy < h; dy += 1) {
-    for (let dx = 0; dx < w; dx += 1) {
-      occupied.add(`${x + dx},${y + dy}`);
-    }
-  }
-}
-
-/** Finds the first available (x, y) slot scanning row-major from (0, 0). */
-export function findNextFreeSlot(
-  widgets: readonly CanvasWidgetItem[],
-  size: WidgetSize,
-  columns = 4,
-): { x: number; y: number } {
-  const safeCols = Math.max(1, Math.floor(columns));
-  const occupied = new Set<string>();
-  for (const item of widgets) {
-    const span = sizeToSpan(item.size, safeCols);
-    const cx = Math.max(0, Math.min(item.x, safeCols - span.w));
-    const cy = Math.max(0, item.y);
-    markArea(occupied, cx, cy, span.w, span.h);
-  }
-  const target = sizeToSpan(size, safeCols);
-  for (let y = 0; y < 200; y += 1) {
-    for (let x = 0; x <= safeCols - target.w; x += 1) {
-      if (isAreaFree(occupied, x, y, target.w, target.h, safeCols)) {
-        return { x, y };
-      }
-    }
-  }
-  return { x: 0, y: 0 };
-}
-
-/**
- * Deterministic collision-free grid packer.
- * Preserves each widget's preferred (y, x) ordering while pulling cards up into
- * free cells (compact vertical packing) and guaranteeing zero overlap / out-of-bounds.
- */
-export function packGrid(
-  widgets: readonly CanvasWidgetItem[],
-  columns = 4,
-  pinnedId?: string,
-): CanvasWidgetItem[] {
-  const safeCols = Math.max(1, Math.floor(columns));
-  const occupied = new Set<string>();
-  const placed = new Map<string, CanvasWidgetItem>();
-
-  // If a widget was explicitly dropped/pinned at a cell, place it first at clamped (x, y)
-  if (pinnedId) {
-    const pinned = widgets.find((w) => w.id === pinnedId);
-    if (pinned) {
-      const span = sizeToSpan(pinned.size, safeCols);
-      const px = Math.max(0, Math.min(pinned.x, safeCols - span.w));
-      const py = Math.max(0, pinned.y);
-      markArea(occupied, px, py, span.w, span.h);
-      placed.set(pinned.id, { ...pinned, x: px, y: py });
-    }
-  }
-
-  // Sort remaining widgets by visual reading order (y asc, x asc)
-  const rest = widgets
-    .filter((w) => w.id !== pinnedId)
-    .sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
-
-  for (const item of rest) {
-    const span = sizeToSpan(item.size, safeCols);
-    const prefX = Math.max(0, Math.min(item.x, safeCols - span.w));
-    const prefY = Math.max(0, item.y);
-
-    // Try compacting from y=0 upwards, preferring prefX when at prefY
-    let placedX = -1;
-    let placedY = -1;
-    if (isAreaFree(occupied, prefX, prefY, span.w, span.h, safeCols)) {
-      // Check if we can pull it straight up in the same column
-      let bestY = prefY;
-      while (bestY > 0 && isAreaFree(occupied, prefX, bestY - 1, span.w, span.h, safeCols)) {
-        bestY -= 1;
-      }
-      placedX = prefX;
-      placedY = bestY;
-    } else {
-      outer: for (let y = 0; y < 200; y += 1) {
-        for (let x = 0; x <= safeCols - span.w; x += 1) {
-          if (isAreaFree(occupied, x, y, span.w, span.h, safeCols)) {
-            placedX = x;
-            placedY = y;
-            break outer;
-          }
-        }
-      }
-    }
-    if (placedX < 0) {
-      placedX = 0;
-      placedY = 0;
-    }
-    markArea(occupied, placedX, placedY, span.w, span.h);
-    placed.set(item.id, { ...item, x: placedX, y: placedY });
-  }
-
-  // Return in stable visual reading order
-  return Array.from(placed.values()).sort((a, b) => (a.y !== b.y ? a.y - b.y : a.x - b.x));
-}
-
-/** Moves a widget to target (x, y) clamped to grid bounds and reflows collisions. */
-export function moveWidgetToCell(
-  widgets: readonly CanvasWidgetItem[],
-  widgetId: string,
-  targetX: number,
-  targetY: number,
-  columns = 4,
-): CanvasWidgetItem[] {
-  const safeCols = Math.max(1, Math.floor(columns));
-  const updated = widgets.map((item) => {
-    if (item.id !== widgetId) return item;
-    const span = sizeToSpan(item.size, safeCols);
-    return {
-      ...item,
-      x: Math.max(0, Math.min(Math.round(targetX), safeCols - span.w)),
-      y: Math.max(0, Math.round(targetY)),
-    };
-  });
-  return packGrid(updated, safeCols, widgetId);
-}
-
-/** Resizes a widget (respecting `supported_sizes` when present) and reflows collisions. */
-export function resizeWidget(
-  widgets: readonly CanvasWidgetItem[],
-  widgetId: string,
-  nextSize: WidgetSize,
-  columns = 4,
-): CanvasWidgetItem[] {
-  const safeCols = Math.max(1, Math.floor(columns));
-  const updated = widgets.map((item) => {
-    if (item.id !== widgetId) return item;
-    const allowed = item.supported_sizes?.length ? item.supported_sizes : ALL_WIDGET_SIZES;
-    if (!allowed.includes(nextSize)) return item;
-    const span = sizeToSpan(nextSize, safeCols);
-    return {
-      ...item,
-      size: nextSize,
-      x: Math.max(0, Math.min(item.x, safeCols - span.w)),
-    };
-  });
-  return packGrid(updated, safeCols, widgetId);
-}
-
-/** Moves a widget earlier (-1) or later (+1) in reading order (keyboard/button a11y). */
-export function shiftWidgetOrder(
-  widgets: readonly CanvasWidgetItem[],
-  widgetId: string,
-  delta: -1 | 1,
-  columns = 4,
-): CanvasWidgetItem[] {
-  const sorted = packGrid(widgets, columns);
-  const idx = sorted.findIndex((w) => w.id === widgetId);
-  const targetIdx = idx + delta;
-  if (idx < 0 || targetIdx < 0 || targetIdx >= sorted.length) return sorted;
-
-  const swapped = [...sorted];
-  const [moved] = swapped.splice(idx, 1);
-  swapped.splice(targetIdx, 0, moved);
-
-  // Re-pack from scratch in the new sequential order
-  const safeCols = Math.max(1, Math.floor(columns));
-  const placed: CanvasWidgetItem[] = [];
-  for (const item of swapped) {
-    const slot = findNextFreeSlot(placed, item.size, safeCols);
-    placed.push({ ...item, x: slot.x, y: slot.y });
-  }
-  return placed;
-}
-
-/** Computes total occupied rows for grid container height calculation. */
-export function computeGridRows(widgets: readonly CanvasWidgetItem[], columns = 4): number {
-  const safeCols = Math.max(1, Math.floor(columns));
-  let maxRow = 1;
-  for (const item of widgets) {
-    const span = sizeToSpan(item.size, safeCols);
-    maxRow = Math.max(maxRow, item.y + span.h);
-  }
-  return maxRow;
-}
+export {
+  buildHomeTemplateLayout,
+  getHomeTemplates,
+  HOME_TEMPLATES,
+  type HomeTemplateId,
+  type HomeTemplatePreset,
+} from "./templates";
 
 /* ── Core Plugin Widget Metadata & Default Home Template ────────────── */
 
@@ -468,110 +247,20 @@ export function getCorePluginWidgetSources(
   ];
 }
 
-export function createDefaultHomeLayout(): CanvasLayout {
-  const targetDate = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
-  return {
-    version: 1,
-    columns: 4,
-    widgets: [
-      {
-        id: "w-calendar-schedule",
-        source_id: "core.calendar.calendar_schedule",
-        title: t("widget.plugin.calendarSchedule"),
-        icon: "calendar",
-        size: "2x1",
-        supported_sizes: ["1x1", "2x1", "2x2"],
-        x: 0,
-        y: 0,
-        appearance: { surface: "default" },
-        uri: "fdb://space/pages",
-      },
-      {
-        id: "w-recent-chats",
-        source_id: "builtin.recent_chats",
-        title: t("widget.default.recentChats"),
-        icon: "message-square",
-        size: "1x1",
-        supported_sizes: ["1x1", "2x1", "1x2"],
-        x: 2,
-        y: 0,
-        appearance: { surface: "default" },
-        uri: "fdb://space/agent",
-      },
-      {
-        id: "w-bot-triggers",
-        source_id: "core.bots.bot_triggers",
-        title: t("widget.plugin.botTriggers"),
-        icon: "refresh-cw",
-        size: "1x1",
-        supported_sizes: ["1x1", "2x1"],
-        x: 3,
-        y: 0,
-        appearance: { surface: "default" },
-        uri: "fdb://space/bots",
-      },
-      {
-        id: "w-recent-docs",
-        source_id: "builtin.recent_docs",
-        title: t("widget.default.recentDocs"),
-        icon: "file-text",
-        size: "1x1",
-        supported_sizes: ["1x1", "2x1", "1x2"],
-        x: 0,
-        y: 1,
-        appearance: { surface: "default" },
-        uri: "fdb://space/pages",
-      },
-      {
-        id: "w-tables-overview",
-        source_id: "builtin.tables_overview",
-        title: t("widget.default.tablesOverview"),
-        icon: "table-2",
-        size: "1x1",
-        supported_sizes: ["1x1", "2x1", "2x2"],
-        x: 1,
-        y: 1,
-        appearance: { surface: "default" },
-        uri: "fdb://space/tables",
-      },
-      {
-        id: "w-pinned-memories",
-        source_id: "core.memory.pinned_memories",
-        title: t("widget.plugin.pinnedMemories"),
-        icon: "brain",
-        size: "1x1",
-        supported_sizes: ["1x1", "2x1"],
-        x: 2,
-        y: 1,
-        appearance: { surface: "default" },
-        uri: "fdb://space/memory",
-      },
-      {
-        id: "w-countdown",
-        source_id: "builtin.countdown",
-        title: t("widget.default.countdown"),
-        icon: "bell",
-        size: "1x1",
-        supported_sizes: ["1x1", "2x1"],
-        x: 3,
-        y: 1,
-        appearance: { surface: "inverted" },
-        config: {
-          label: t("widget.default.countdownLabel"),
-          target_at: targetDate,
-        },
-      },
-    ],
-  };
+export function createDefaultHomeLayout(templateId: HomeTemplateId = "overview"): CanvasLayout {
+  return buildHomeTemplateLayout(templateId);
 }
 
-export function createDefaultCanvasRecord(spaceId: string): CanvasRecord {
+export function createDefaultCanvasRecord(
+  spaceId: string,
+  templateId: HomeTemplateId = "overview",
+): CanvasRecord {
   return {
     id: `local-home-${spaceId}`,
     space_id: spaceId,
     scope_type: "home",
     title: t("home.pageDefault"),
-    layout: createDefaultHomeLayout(),
+    layout: createDefaultHomeLayout(templateId),
     revision: 1,
     is_default: true,
     updated_at: new Date().toISOString(),
@@ -629,8 +318,19 @@ export function getBuiltinWidgetSources(
       title: t("widget.default.checklist"),
       icon: "check",
       default_size: "1x1",
-      supported_sizes: ["1x1", "2x1", "1x2"],
+      supported_sizes: ["1x1", "2x1", "1x2", "2x2"],
       default_appearance: { surface: "default" },
+      default_config: { allow_add: true, items: [] },
+    },
+    {
+      source_id: "builtin.quick_capture",
+      category: "builtin",
+      title: t("widget.action.quickCapture"),
+      icon: "plus",
+      default_size: "2x1",
+      supported_sizes: ["1x1", "2x1", "4x1"],
+      default_appearance: { surface: "default" },
+      default_config: { submit_command: "quick_capture" },
     },
     {
       source_id: "builtin.countdown",
@@ -880,8 +580,18 @@ export function resolveWidgetsLocally(
       };
     } else if (w.source_id === "builtin.checklist") {
       const cfg = (w.config ?? {}) as {
-        items?: { id: string; label: string; checked: boolean; meta?: string }[];
+        allow_add?: boolean;
+        items?: WidgetChecklistItem[];
       };
+      const items: WidgetChecklistItem[] = Array.isArray(cfg.items)
+        ? cfg.items.map((item, idx) => ({
+            id: typeof item?.id === "string" && item.id ? item.id : `chk-${w.id}-${idx}`,
+            label: typeof item?.label === "string" ? item.label : "",
+            checked: Boolean(item?.checked),
+            meta: typeof item?.meta === "string" ? item.meta : undefined,
+            uri: typeof item?.uri === "string" ? item.uri : undefined,
+          }))
+        : [];
       out[w.id] = {
         widget_id: w.id,
         status: "ok",
@@ -889,8 +599,29 @@ export function resolveWidgetsLocally(
         icon: w.icon || "check",
         spec: {
           kind: "checklist",
+          allow_add: cfg.allow_add !== false,
           empty_text: t("widget.checklist.empty"),
-          items: Array.isArray(cfg.items) ? cfg.items : [],
+          items,
+        },
+      };
+    } else if (w.source_id === "builtin.quick_capture") {
+      const cfg = (w.config ?? {}) as {
+        placeholder?: string;
+        submit_label?: string;
+        submit_command?: string;
+        hint?: string;
+      };
+      out[w.id] = {
+        widget_id: w.id,
+        status: "ok",
+        title: w.title || t("widget.action.quickCapture"),
+        icon: w.icon || "plus",
+        spec: {
+          kind: "quick_input",
+          placeholder: cfg.placeholder || t("widget.action.quickCapture"),
+          submit_label: cfg.submit_label,
+          submit_command: cfg.submit_command || "quick_capture",
+          hint: cfg.hint,
         },
       };
     } else if (w.source_id === "builtin.quick_actions") {

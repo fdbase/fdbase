@@ -30,6 +30,7 @@ use edge_core::discovery::default_edge_data_dir;
 use edge_core::error::{EdgeError, EdgeResult};
 use edge_core::fallback::{FallbackPolicy, FallbackRouter};
 use edge_core::folder_trust::FolderTrustStore;
+use edge_core::harness::zeroclaw_local::LocalMemoryDriverKind;
 use edge_core::ipc::{
     EdgeEvent, EdgeEventReplayRing, IpcAppState, PersistedServerPolicy, ServerBackedWatchUploader,
     build_ipc_router, load_persisted_bindings, load_persisted_server_policies,
@@ -239,6 +240,7 @@ pub struct LiveEdgeContext {
     pub workspace_caps: Arc<WorkspaceCapabilityPool>,
     pub oidc: Arc<OidcLoopbackManager>,
     pub app_state: Arc<AppStateStore>,
+    pub memory_driver: RwLock<LocalMemoryDriverKind>,
     internal_token: Zeroizing<String>,
 }
 
@@ -513,6 +515,7 @@ impl LiveEdgeContext {
             workspace_caps: Arc::new(WorkspaceCapabilityPool::new()),
             oidc: Arc::new(OidcLoopbackManager::new()),
             app_state,
+            memory_driver: RwLock::new(LocalMemoryDriverKind::Pg17Builtin),
             internal_token,
         }))
     }

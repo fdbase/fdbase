@@ -292,7 +292,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
     if (props.onOpenProviderSettings) {
       props.onOpenProviderSettings();
     } else {
-      navigate("settings", { settingsSection: "providers" });
+      navigate("settings", { settingsSection: "ai" });
     }
   };
 
@@ -600,10 +600,11 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
         </View>
       </If>
 
-      {/* Bottom Footer: Manage Providers & Models */}
+      {/* Bottom Footer: Direct entry to AI & Model Settings */}
       <View class="border-t border-border pt-1.5">
         <Button
           testID={`${prefix()}-manage-providers-btn`}
+          accessibilityLabel={t("settings.ai.manageAction")}
           style={resolveMotionStyle(MOTION.hover)}
           onPress={handleOpenSettings}
           class="w-full px-2 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between gap-2"
@@ -611,7 +612,7 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
           <View class="flex-row items-center gap-1.5">
             <ToneIcon name="sliders-horizontal" size={13} class="tint-ink-secondary" />
             <Text class="text-xs font-medium text-foreground">
-              {composerLocaleText("管理供应商与模型", "Manage Providers & Models")}
+              {t("settings.ai.manageAction")}
             </Text>
           </View>
           <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />

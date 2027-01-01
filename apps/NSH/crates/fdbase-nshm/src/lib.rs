@@ -2471,6 +2471,195 @@ impl Edge {
         to_json_string(&val)
     }
 
+    // ── External Memory Migration (M7 Read-Only Scanner & Batch Importer) ───
+
+    /// Scans local `~/.claude/projects/*/memory/*.md` and user-selected workspace `CLAUDE.md` /
+    /// `AGENTS.md` files in strictly read-only mode, running secret redaction and prompt-injection
+    /// validation for NSH migration wizard preview (`{ includeClaudeHome?, homeDir?, workspaceDirs?,
+    /// maxFileBytes? }`).
+    pub async fn memory_import_scan(req_json: Option<String>) -> Result<String, JsError> {
+        let options: edge_core::memory_import::MemoryImportScanOptions =
+            match req_json.as_deref().map(str::trim) {
+                Some(s) if !s.is_empty() => parse_json_arg(s)?,
+                _ => edge_core::memory_import::MemoryImportScanOptions::default(),
+            };
+        let result = tokio::task::spawn_blocking(move || {
+            edge_core::memory_import::scan_external_memories(&options)
+        })
+        .await
+        .map_err(|e| js_err("MEMORY_IMPORT_SCAN_FAILED", e.to_string()))?;
+        to_json_string(&result)
+    }
+
+    /// Executes a confirmed batch memory import into a target FDBase Space with normalized
+    /// SHA-256 fingerprint deduplication and tombstone-skip accounting
+    /// (`{ serverId?, serverUrl?, authToken?, spaceId, pinnedSpkiSha256?, timeoutMs?, items }`).
+    pub async fn memory_import_execute(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = parse_json_arg(&req_json)?;
+        let report = with_ctx(dirs, move |ctx| async move {
+            let space_id = raw
+                .get("spaceId")
+                .or_else(|| raw.get("space_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .ok_or_else(|| {
+                    (
+                        "INVALID_INPUT".to_string(),
+                        "spaceId is required for memory import".to_string(),
+                    )
+                })?;
+
+            let explicit_url = raw
+                .get("serverUrl")
+                .or_else(|| raw.get("server_url"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let explicit_token = raw
+                .get("authToken")
+                .or_else(|| raw.get("auth_token"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let explicit_pin = raw
+                .get("pinnedSpkiSha256")
+                .or_else(|| raw.get("pinned_spki_sha256"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let timeout_ms = raw
+                .get("timeoutMs")
+                .or_else(|| raw.get("timeout_ms"))
+                .and_then(|v| v.as_u64());
+
+            let items: Vec<edge_core::memory_import::CandidateMemoryItem> = raw
+                .get("items")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| ("INVALID_INPUT".to_string(), format!("invalid items: {e}")))?
+                .unwrap_or_default();
+
+            let (server_url, auth_token, pinned_spki_sha256) = if let (Some(url), Some(tok)) =
+                (explicit_url, explicit_token)
+            {
+                (url, tok, explicit_pin)
+            } else {
+                let sid = raw
+                    .get("serverId")
+                    .or_else(|| raw.get("server_id"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "local".to_string());
+                let server = ctx
+                    .state
+                    .servers
+                    .read()
+                    .await
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .cloned()
+                    .ok_or_else(|| {
+                        (
+                            "SERVER_NOT_FOUND".to_string(),
+                            format!("server '{sid}' not found"),
+                        )
+                    })?;
+                let tok = get_secret_async(&ctx.state.credentials, &format!("server:{sid}:token"))
+                    .await
+                    .map_err(|e| ("VAULT_ERROR".to_string(), e.to_string()))?
+                    .map(|z| z.as_str().to_string())
+                    .ok_or_else(|| {
+                        (
+                            "AUTH_REQUIRED".to_string(),
+                            format!("no auth token stored for server '{sid}'"),
+                        )
+                    })?;
+                (
+                    server.url,
+                    tok,
+                    explicit_pin.or(server.pinned_cert_spki_sha256),
+                )
+            };
+
+            let exec_req = edge_core::memory_import::MemoryImportExecuteRequest {
+                server_url,
+                auth_token,
+                space_id,
+                pinned_spki_sha256,
+                timeout_ms,
+                items,
+            };
+            edge_core::memory_import::execute_memory_import(&exec_req)
+                .await
+                .map_err(|e| ("MEMORY_IMPORT_FAILED".to_string(), e.to_string()))
+        })
+        .await?;
+        to_json_string(&report)
+    }
+
+    // ── ZeroClaw Local MemoryHub Driver Status & Switching (M5) ─────────────
+
+    /// Probes the active `zeroclaw_local` Space `MemoryHub` driver (`pg17_builtin` |
+    /// `external_mcp`) and reports online or `offline_degraded` (`NoopMemoryProvider`) status
+    /// (`{ serverId?, serverUrl?, authToken?, spaceId?, endpoint?, pinnedSpkiSha256?, timeoutMs? }`).
+    pub async fn memory_driver_status(req_json: Option<String>) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = match req_json.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => parse_json_arg(s)?,
+            _ => serde_json::json!({}),
+        };
+        let status = with_ctx(dirs, move |ctx| async move {
+            let driver = *ctx.memory_driver.read().await;
+            let cfg = resolve_memory_driver_probe_config(&ctx, &raw).await;
+            Ok(
+                edge_core::harness::zeroclaw_local::probe_local_memory_driver(driver, cfg.as_ref())
+                    .await,
+            )
+        })
+        .await?;
+        to_json_string(&status)
+    }
+
+    /// Switches the active `zeroclaw_local` MemoryHub driver (`pg17_builtin` | `external_mcp`),
+    /// probes its connectivity, and returns the updated `LocalMemoryDriverStatus` JSON
+    /// (`{ driver, serverId?, serverUrl?, authToken?, spaceId?, endpoint?, pinnedSpkiSha256?, timeoutMs? }`).
+    pub async fn memory_driver_switch(req_json: String) -> Result<String, JsError> {
+        let dirs = capture_nsh_dirs();
+        let raw: Value = parse_json_arg(&req_json)?;
+        let driver_raw = raw.get("driver").and_then(|v| v.as_str()).ok_or_else(|| {
+            js_err(
+                "INVALID_INPUT",
+                "driver is required (pg17_builtin | external_mcp)",
+            )
+        })?;
+        let driver = edge_core::harness::zeroclaw_local::LocalMemoryDriverKind::parse(driver_raw)
+            .ok_or_else(|| {
+            js_err(
+                "INVALID_INPUT",
+                format!("unsupported memory driver '{driver_raw}'"),
+            )
+        })?;
+        let status = with_ctx(dirs, move |ctx| async move {
+            *ctx.memory_driver.write().await = driver;
+            let cfg = resolve_memory_driver_probe_config(&ctx, &raw).await;
+            Ok(
+                edge_core::harness::zeroclaw_local::probe_local_memory_driver(driver, cfg.as_ref())
+                    .await,
+            )
+        })
+        .await?;
+        to_json_string(&status)
+    }
+
     // ── Unified Streaming Event Bus (`Callback<String>` + `Stop`) ───────────
 
     /// Subscribes synchronously to real-time `EdgeEventEnvelope` JSON strings (audio levels,
@@ -2537,6 +2726,99 @@ impl Edge {
             }
         }))
     }
+}
+
+async fn resolve_memory_driver_probe_config(
+    ctx: &LiveEdgeContext,
+    raw: &Value,
+) -> Option<edge_core::harness::zeroclaw_local::SpaceMemoryConfig> {
+    let space_id = raw
+        .get("spaceId")
+        .or_else(|| raw.get("space_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            ctx.app_state
+                .get()
+                .active_space_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })?;
+
+    let explicit_url = raw
+        .get("serverUrl")
+        .or_else(|| raw.get("server_url"))
+        .or_else(|| raw.get("endpoint"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let explicit_token = raw
+        .get("authToken")
+        .or_else(|| raw.get("auth_token"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let explicit_pin = raw
+        .get("pinnedSpkiSha256")
+        .or_else(|| raw.get("pinned_spki_sha256"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let timeout_ms = raw
+        .get("timeoutMs")
+        .or_else(|| raw.get("timeout_ms"))
+        .and_then(|v| v.as_u64());
+
+    let (server_url, auth_token, pinned_spki) =
+        if let (Some(url), Some(tok)) = (explicit_url.clone(), explicit_token.clone()) {
+            (url, tok, explicit_pin)
+        } else {
+            let sid = raw
+                .get("serverId")
+                .or_else(|| raw.get("server_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "local".to_string());
+            let server = ctx
+                .state
+                .servers
+                .read()
+                .await
+                .iter()
+                .find(|s| s.id == sid)
+                .cloned();
+            let url = explicit_url.or_else(|| server.as_ref().map(|s| s.url.clone()))?;
+            let tok = if let Some(t) = explicit_token {
+                t
+            } else {
+                get_secret_async(&ctx.state.credentials, &format!("server:{sid}:token"))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|z| z.as_str().to_string())?
+            };
+            let pin = explicit_pin.or_else(|| server.and_then(|s| s.pinned_cert_spki_sha256));
+            (url, tok, pin)
+        };
+
+    let mut cfg = edge_core::harness::zeroclaw_local::SpaceMemoryConfig::new(
+        server_url, auth_token, space_id,
+    )
+    .ok()?;
+    cfg.pinned_spki_sha256 = pinned_spki;
+    if let Some(ms) = timeout_ms {
+        cfg.timeout_ms = ms;
+    }
+    Some(cfg)
 }
 
 fn is_loopback_server(id: &str, url: &str) -> bool {

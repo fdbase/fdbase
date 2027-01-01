@@ -24,6 +24,7 @@ pub mod local;
 pub mod mcp;
 pub mod meetings;
 pub mod memory;
+pub mod memory_evolution;
 pub mod oidc;
 pub mod ontology;
 pub mod plugins;
