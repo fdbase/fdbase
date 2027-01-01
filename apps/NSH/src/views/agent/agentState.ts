@@ -177,6 +177,7 @@ export interface AgentWorkbenchStore {
   editAndResendMessage(userMsgId: string, newContent: string): Promise<void>;
   regenerateAssistantMessage(assistantMsgId: string): Promise<void>;
   searchConversations(query: string): ConversationSearchMatch[];
+  searchServerMessages(query: string): Promise<ConversationSearchMatch[]>;
   openAssetPreview(refOrUri: string | FdbAssetRef): Promise<void>;
   acceptCurrentDiff(): Promise<void>;
   rejectCurrentDiff(): Promise<void>;
@@ -983,15 +984,35 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       return;
     }
     const cachedLocal = localTranscripts.get(id);
-    const [serverRes, persistedLocal] = await Promise.all([
+    const [serverRes, compactionRes, persistedLocal] = await Promise.all([
       apiClient.listMessages(id).catch(() => ({ messages: [] as ChatMessage[] })),
+      apiClient.listCompactions(id).catch(() => ({ compactions: [] })),
       cachedLocal !== undefined ? Promise.resolve(cachedLocal) : readPersistedTranscript(id),
     ]);
     if (cachedLocal === undefined && persistedLocal.length > 0) {
       localTranscripts.set(id, persistedLocal);
     }
     if (activeConversationId() !== id) return;
-    const merged = mergeConversationMessages(serverRes.messages, persistedLocal);
+    const serverCompactionMsgs: ChatMessage[] = (compactionRes.compactions ?? []).map((c) => {
+      const divider = encodeCompactionMessage(id, {
+        compactedCount: c.compacted_count,
+        summary: c.summary,
+        tokensSaved:
+          typeof c.tokens_before === "number" && typeof c.tokens_after === "number"
+            ? Math.max(0, c.tokens_before - c.tokens_after)
+            : undefined,
+        createdAt: c.created_at,
+      });
+      return {
+        ...divider,
+        id: `compaction-${c.id}`,
+        created_at: c.created_at || divider.created_at,
+      };
+    });
+    const merged = mergeConversationMessages(
+      [...serverCompactionMsgs, ...serverRes.messages],
+      persistedLocal,
+    );
     localTranscripts.set(id, merged);
     transcriptsVersion.update((v) => v + 1);
     messages.set(merged);
@@ -1343,6 +1364,40 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       map.set(activeId, messages());
     }
     return searchConversationsFullText(conversations(), query, map);
+  };
+
+  const searchServerMessages = async (query: string): Promise<ConversationSearchMatch[]> => {
+    const clean = query.trim();
+    const localHits = searchConversations(clean);
+    if (!clean) return localHits;
+    try {
+      const res = await apiClient.searchChatMessages({
+        space_id: activeSpaceId(),
+        q: clean,
+        limit: 20,
+      });
+      const byConv = new Map<string, ConversationSearchMatch>();
+      for (const hit of localHits) {
+        byConv.set(hit.conversation.id, hit);
+      }
+      for (const remote of res.hits ?? []) {
+        if (byConv.has(remote.conversation_id)) continue;
+        const existing = conversations().find((c) => c.id === remote.conversation_id);
+        byConv.set(remote.conversation_id, {
+          conversation: existing ?? {
+            id: remote.conversation_id,
+            space_id: activeSpaceId(),
+            title: remote.conversation_title || remote.conversation_id,
+            updated_at: remote.created_at || new Date().toISOString(),
+          },
+          matchSource: "content",
+          snippet: remote.snippet,
+        });
+      }
+      return Array.from(byConv.values());
+    } catch {
+      return localHits;
+    }
   };
 
   const sendPrompt = async (promptText: string) => {
@@ -2159,6 +2214,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     editAndResendMessage,
     regenerateAssistantMessage,
     searchConversations,
+    searchServerMessages,
     openAssetPreview,
     acceptCurrentDiff,
     rejectCurrentDiff,

@@ -115,7 +115,10 @@ export function fromServerApproval(item: ApprovalItem): UnifiedApprovalRecord {
   };
 }
 
-export function fromShimSessions(sessions: ShimSessionInfo[]): UnifiedApprovalRecord[] {
+export function fromShimSessions(
+  sessions: ShimSessionInfo[],
+  isZh = true,
+): UnifiedApprovalRecord[] {
   const records: UnifiedApprovalRecord[] = [];
   for (const s of sessions) {
     if (s.pending_hitl_count <= 0) continue;
@@ -130,7 +133,9 @@ export function fromShimSessions(sessions: ShimSessionInfo[]): UnifiedApprovalRe
       id: `shim:${s.session_id}`,
       source: "local_shim",
       category: "local_exec",
-      title: `本机高危委托 HITL (${s.session_id})`,
+      title: isZh
+        ? `本机高危委托 HITL (${s.session_id})`
+        : `Local High-Risk HITL (${s.session_id})`,
       toolName: "node_run_task",
       payloadPreview: payload,
       formattedPayload: formatApprovalPayload(payload),

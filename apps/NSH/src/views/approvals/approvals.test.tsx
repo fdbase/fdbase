@@ -2,10 +2,12 @@
  * Unit & headless UI tests for ApprovalsView (ROADMAP §7 P1-2).
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import { pendingApprovalsCount, syncApprovalsPendingState } from "../../lib/store";
 import {
   classifyApprovalCategory,
   filterApprovals,
   fromServerApproval,
+  fromShimSessions,
   normalizeRiskLevel,
 } from "./approvalsModel";
 
@@ -97,6 +99,45 @@ describe("approvalsModel classification & filtering", () => {
       query: "table_bulk",
     });
     expect(hits.length).toBe(1);
+
+    const shimZh = fromShimSessions(
+      [
+        {
+          session_id: "s-1",
+          pid: 1234,
+          socket_path: "/tmp/s-1.sock",
+          state: "awaiting_hitl",
+          latest_seq: 1,
+          last_acked_seq: 1,
+          pending_hitl_count: 1,
+        },
+      ],
+      true,
+    );
+    const shimEn = fromShimSessions(
+      [
+        {
+          session_id: "s-1",
+          pid: 1234,
+          socket_path: "/tmp/s-1.sock",
+          state: "awaiting_hitl",
+          latest_seq: 1,
+          last_acked_seq: 1,
+          pending_hitl_count: 1,
+        },
+      ],
+      false,
+    );
+    expect(shimZh[0].title).toContain("本机高危委托 HITL");
+    expect(shimEn[0].title).toContain("Local High-Risk HITL");
+
+    syncApprovalsPendingState([
+      { id: rec.id, title: rec.title, summary: rec.toolName },
+      { id: shimZh[0].id, title: shimZh[0].title, summary: shimZh[0].toolName },
+    ]);
+    expect(pendingApprovalsCount()).toBe(2);
+    syncApprovalsPendingState([]);
+    expect(pendingApprovalsCount()).toBe(0);
   });
 });
 

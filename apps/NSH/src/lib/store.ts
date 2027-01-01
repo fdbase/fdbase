@@ -9,6 +9,7 @@ import { ToastManager } from "nsh/base";
 import type {
   ExtensionSlotActionEvent,
   ExtensionSlotContribution,
+  ExtensionUiSlotId,
 } from "../ui/ExtensionSlotHost";
 import { animateLayout } from "../ui/motion";
 import { apiClient, configureApiClient } from "./api";
@@ -41,6 +42,7 @@ import type {
   SpaceItem,
   SystemEvent,
   ToastRecord,
+  UnifiedExtensionEntry,
   UserProfile,
   WorkbenchRoute,
 } from "./types";
@@ -152,6 +154,110 @@ export const quitConfirmOpen = signal<boolean>(false);
 
 /** Declarative ManifestV2 UI slot contributions rendered by `ExtensionSlotHost`. */
 export const extensionSlotContributions = signal<ExtensionSlotContribution[]>([]);
+
+const EXTENSION_SLOT_SET = new Set<string>([
+  "home_widget",
+  "sidebar_panel",
+  "chat_toolbar",
+  "detail_inspector",
+  "settings_section",
+  "command_palette",
+]);
+
+/** Converts enabled ManifestV2 extensions declaring `ui_slots` into safe declarative slot contributions. */
+export function buildExtensionSlotContributions(
+  entries: readonly UnifiedExtensionEntry[],
+): ExtensionSlotContribution[] {
+  const out: ExtensionSlotContribution[] = [];
+  for (const entry of entries) {
+    if (!entry.enabled || !Array.isArray(entry.ui_slots) || entry.ui_slots.length === 0) continue;
+    const pluginId = entry.id;
+    const pluginName = entry.name || entry.id;
+    for (const rawSlot of entry.ui_slots) {
+      if (!EXTENSION_SLOT_SET.has(rawSlot)) continue;
+      const slot = rawSlot as ExtensionUiSlotId;
+      if (slot === "command_palette" || slot === "chat_toolbar") {
+        out.push({
+          pluginId,
+          pluginName,
+          slot,
+          node: {
+            type: "action_bar",
+            actions: [
+              {
+                id: `open-${pluginId}`,
+                label: pluginName,
+                actionType: "navigate",
+                route: "plugins",
+              },
+            ],
+          },
+        });
+      } else if (slot === "sidebar_panel") {
+        out.push({
+          pluginId,
+          pluginName,
+          slot,
+          node: {
+            type: "list",
+            title: pluginName,
+            items: [
+              {
+                id: `ext-${pluginId}`,
+                title: pluginName,
+                subtitle: entry.description || entry.driver,
+                badge: entry.status === "connected" ? "ON" : undefined,
+                action: {
+                  id: `nav-${pluginId}`,
+                  label: pluginName,
+                  actionType: "navigate",
+                  route: "plugins",
+                },
+              },
+            ],
+          },
+        });
+      } else {
+        out.push({
+          pluginId,
+          pluginName,
+          slot,
+          node: {
+            type: "card",
+            title: pluginName,
+            subtitle: entry.description || entry.driver,
+            badge: entry.grade,
+            children: [
+              {
+                type: "action_bar",
+                actions: [
+                  {
+                    id: `inspect-${pluginId}`,
+                    label: t("nav.plugins"),
+                    actionType: "navigate",
+                    route: "plugins",
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      }
+    }
+  }
+  return out;
+}
+
+export async function syncExtensionSlotContributions(spaceId?: string): Promise<void> {
+  if (!authToken()) return;
+  const sid = spaceId || activeSpaceId();
+  try {
+    const res = await apiClient.getExtensionCatalog(sid);
+    extensionSlotContributions.set(buildExtensionSlotContributions(res.entries ?? []));
+  } catch {
+    // keep existing slot contributions if extension catalog is unavailable
+  }
+}
 
 export function setExtensionSlotContributions(items: ExtensionSlotContribution[]): void {
   extensionSlotContributions.set(items);
@@ -341,6 +447,7 @@ export function selectSpace(spaceId: string): void {
   void nativeBridge.appStatePatch({ activeSpaceId: spaceId }).catch(() => undefined);
   restartSystemEventStream(spaceId);
   void syncPendingApprovals(spaceId);
+  void syncExtensionSlotContributions(spaceId);
   triggerDataRefresh();
 }
 
@@ -476,6 +583,38 @@ export async function syncPendingApprovals(spaceId: string): Promise<void> {
   } catch {
     // ignore if approvals endpoint is temporarily unavailable
   }
+}
+
+/** Synchronizes live pending approvals (server + local Shim HITL) from ApprovalsView into Sidebar dot state. */
+export function syncApprovalsPendingState(
+  pendingItems: readonly { id: string; title: string; summary?: string; createdAt?: string }[],
+): void {
+  const pendingIds = new Set(pendingItems.map((p) => p.id));
+  notifications.update((list) => {
+    const kept = list.filter((n) => {
+      if (n.category !== "approvals" || !n.approvalId) return true;
+      if (n.approvalId.startsWith("local-perm:")) return true;
+      return pendingIds.has(n.approvalId);
+    });
+    const existingIds = new Set(
+      kept.filter((n) => n.category === "approvals" && n.approvalId).map((n) => n.approvalId!),
+    );
+    const additions: NotificationItem[] = pendingItems
+      .filter((p) => !existingIds.has(p.id))
+      .map((p) => ({
+        id: `ntf-approval-${p.id}`,
+        approvalId: p.id,
+        title: p.title || t("common.pendingApproval"),
+        body: p.summary ?? "",
+        severity: "needs-you",
+        category: "approvals",
+        read: false,
+        createdAt: p.createdAt || new Date().toISOString(),
+        route: "approvals",
+        params: {},
+      }));
+    return [...additions, ...kept].slice(0, 60);
+  });
 }
 
 /* ── Headless ToastManager Integration (JS Map preserves onAction fns) ── */
@@ -1228,6 +1367,7 @@ export async function hydrateBootstrapData(): Promise<void> {
     });
     restartSystemEventStream(activeSpaceId());
     void syncPendingApprovals(activeSpaceId());
+    void syncExtensionSlotContributions(activeSpaceId());
     triggerDataRefresh();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

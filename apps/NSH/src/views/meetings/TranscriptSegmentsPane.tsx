@@ -23,6 +23,37 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function formatTranscriptChannelLabel(channel: string, isZh: boolean): string {
+  switch (channel.trim().toLowerCase()) {
+    case "mic":
+      return isZh ? "麦克风" : "Mic";
+    case "system":
+      return isZh ? "系统音频" : "System";
+    case "dual_lr":
+      return isZh ? "双轨采集" : "Dual Track";
+    case "mixed":
+      return isZh ? "混音" : "Mixed";
+    default:
+      return channel;
+  }
+}
+
+export function formatSpoolStatusLabel(status: string, isZh: boolean): string {
+  switch (status.trim().toLowerCase()) {
+    case "pending":
+      return isZh ? "待上传" : "Pending";
+    case "uploading":
+      return isZh ? "上传中" : "Uploading";
+    case "failed":
+      return isZh ? "上传失败" : "Failed";
+    case "uploaded":
+    case "done":
+      return isZh ? "已上传" : "Uploaded";
+    default:
+      return status;
+  }
+}
+
 export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
   const speakerDraft = signal("");
@@ -89,7 +120,7 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
                       </Text>
                     </View>
                     <ToneBadge
-                      label={seg().channel}
+                      label={formatTranscriptChannelLabel(seg().channel, isZh())}
                       tone={seg().channel === "system" ? "accent" : "neutral"}
                     />
                   </View>
@@ -161,7 +192,7 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
                       {item().title || item().id}
                     </Text>
                     <Text class="text-xs text-ink-tertiary tabular-nums">
-                      {`${formatBytes(item().sizeBytes)} · ${item().status}`}
+                      {`${formatBytes(item().sizeBytes)} · ${formatSpoolStatusLabel(item().status, isZh())}`}
                     </Text>
                   </View>
                   <View class="flex-row items-center gap-1.5 shrink-0">

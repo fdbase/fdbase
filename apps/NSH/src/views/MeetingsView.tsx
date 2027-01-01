@@ -211,7 +211,7 @@ export function MeetingsView(): JSX.Element {
       index: idx,
       startMs,
       endMs: startMs + 10_000,
-      channel: captureMode() === "system_and_mic" ? "mic" : "mic",
+      channel: captureMode() === "system_and_mic" ? "dual_lr" : "mic",
       speakerLabel: speaker || (isZh() ? "主持人" : "Host"),
       text,
       confidence: 1,
