@@ -1,4 +1,5 @@
-//! PostgreSQL persistence queries and row mappers for `llm_providers` and `llm_usage_ledger`.
+//! PostgreSQL persistence queries and row mappers for `llm_providers`, `llm_usage_ledger`,
+//! and `gateway_provider_cooldowns`.
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
@@ -8,6 +9,11 @@ use serde_json::Value;
 use sqlx::Row;
 use uuid::Uuid;
 
+use super::fallback::{
+    CooldownReason, FallbackChainEntry, ProviderCooldownState, parse_fallback_chain_json,
+};
+
+#[derive(Clone)]
 pub(super) struct ProviderRow {
     pub(super) summary: ProviderSummary,
     pub(super) secret_id: Option<SecretId>,
@@ -46,6 +52,10 @@ pub(super) struct UsageLedgerEntry<'a> {
     pub(super) model: &'a str,
     pub(super) prompt_tokens: i32,
     pub(super) completion_tokens: i32,
+    pub(super) cache_read_tokens: i32,
+    pub(super) cache_write_5m_tokens: i32,
+    pub(super) cache_write_1h_tokens: i32,
+    pub(super) fallback_from_provider_id: Option<ProviderId>,
     pub(super) latency_ms: i32,
     pub(super) status: &'a str,
 }
@@ -288,13 +298,155 @@ pub(super) async fn query_usage_summary(
     })
 }
 
+pub(super) async fn list_enabled_provider_rows(
+    db: &DbPool,
+    org_id: OrgId,
+) -> Result<Vec<ProviderRow>, AppError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, org_id, name, kind, base_url, default_model, models_json, secret_id, is_default, enabled, created_at, updated_at
+        FROM llm_providers
+        WHERE org_id = $1 AND enabled = TRUE
+        ORDER BY is_default DESC, created_at ASC
+        "#,
+    )
+    .bind(org_id.as_uuid())
+    .fetch_all(db.pool())
+    .await
+    .map_err(|err| AppError::Internal(format!("failed listing enabled providers: {err}")))?;
+
+    rows.into_iter().map(row_to_provider).collect()
+}
+
+pub(super) async fn load_space_fallback_chain(
+    db: &DbPool,
+    org_id: OrgId,
+    space_id: SpaceId,
+) -> Result<Vec<FallbackChainEntry>, AppError> {
+    let row = sqlx::query(
+        r#"
+        SELECT fallback_chain_json
+        FROM spaces
+        WHERE id = $1 AND org_id = $2
+        "#,
+    )
+    .bind(space_id.as_uuid())
+    .bind(org_id.as_uuid())
+    .fetch_optional(db.pool())
+    .await;
+
+    let Ok(Some(row)) = row else {
+        return Ok(Vec::new());
+    };
+    let val: Value = row
+        .try_get("fallback_chain_json")
+        .unwrap_or_else(|_| Value::Array(Vec::new()));
+    Ok(parse_fallback_chain_json(&val))
+}
+
+pub(super) async fn list_active_org_cooldowns(
+    db: &DbPool,
+    org_id: OrgId,
+) -> Result<Vec<ProviderCooldownState>, AppError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT org_id, provider_id, model, reason, escalation_step, anti_flap_multiplier,
+               cooldown_until, last_failed_at, last_recovered_at
+        FROM gateway_provider_cooldowns
+        WHERE org_id = $1 AND cooldown_until > now()
+        "#,
+    )
+    .bind(org_id.as_uuid())
+    .fetch_all(db.pool())
+    .await;
+
+    let Ok(rows) = rows else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let reason_str: String = row.try_get("reason").unwrap_or_default();
+        let Some(reason) = CooldownReason::parse(&reason_str) else {
+            continue;
+        };
+        let Ok(pid) = row.try_get::<Uuid, _>("provider_id") else {
+            continue;
+        };
+        let Ok(model) = row.try_get::<String, _>("model") else {
+            continue;
+        };
+        let Ok(cooldown_until) = row.try_get::<DateTime<Utc>, _>("cooldown_until") else {
+            continue;
+        };
+        let Ok(last_failed_at) = row.try_get::<DateTime<Utc>, _>("last_failed_at") else {
+            continue;
+        };
+        out.push(ProviderCooldownState {
+            org_id,
+            provider_id: ProviderId::from_uuid(pid),
+            model,
+            reason,
+            escalation_step: row.try_get("escalation_step").unwrap_or(0),
+            anti_flap_multiplier: row.try_get("anti_flap_multiplier").unwrap_or(1),
+            cooldown_until,
+            last_failed_at,
+            last_recovered_at: row.try_get("last_recovered_at").ok().flatten(),
+        });
+    }
+    Ok(out)
+}
+
+pub(super) async fn upsert_provider_cooldown(
+    db: &DbPool,
+    state: &ProviderCooldownState,
+) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        INSERT INTO gateway_provider_cooldowns (
+            org_id, provider_id, model, reason, escalation_step, anti_flap_multiplier,
+            cooldown_until, last_failed_at, last_recovered_at, updated_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+        ON CONFLICT (org_id, provider_id, model)
+        DO UPDATE SET
+            reason = EXCLUDED.reason,
+            escalation_step = EXCLUDED.escalation_step,
+            anti_flap_multiplier = EXCLUDED.anti_flap_multiplier,
+            cooldown_until = EXCLUDED.cooldown_until,
+            last_failed_at = EXCLUDED.last_failed_at,
+            last_recovered_at = EXCLUDED.last_recovered_at,
+            updated_at = now()
+        "#,
+    )
+    .bind(state.org_id.as_uuid())
+    .bind(state.provider_id.as_uuid())
+    .bind(&state.model)
+    .bind(state.reason.as_str())
+    .bind(state.escalation_step)
+    .bind(state.anti_flap_multiplier)
+    .bind(state.cooldown_until)
+    .bind(state.last_failed_at)
+    .bind(state.last_recovered_at)
+    .execute(db.pool())
+    .await
+    .map_err(|err| {
+        AppError::Internal(format!(
+            "failed upserting gateway_provider_cooldowns: {err}"
+        ))
+    })?;
+    Ok(())
+}
+
 pub(super) async fn record_usage(db: &DbPool, entry: UsageLedgerEntry<'_>) -> Result<(), AppError> {
     sqlx::query(
         r#"
         INSERT INTO llm_usage_ledger (
-            org_id, space_id, user_id, provider_id, model, prompt_tokens, completion_tokens, latency_ms, status
+            org_id, space_id, user_id, provider_id, model, prompt_tokens, completion_tokens,
+            cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+            fallback_from_provider_id, latency_ms, status
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         "#,
     )
     .bind(entry.org_id.as_uuid())
@@ -304,6 +456,10 @@ pub(super) async fn record_usage(db: &DbPool, entry: UsageLedgerEntry<'_>) -> Re
     .bind(entry.model)
     .bind(entry.prompt_tokens)
     .bind(entry.completion_tokens)
+    .bind(entry.cache_read_tokens)
+    .bind(entry.cache_write_5m_tokens)
+    .bind(entry.cache_write_1h_tokens)
+    .bind(entry.fallback_from_provider_id.map(|p| p.as_uuid()))
     .bind(entry.latency_ms)
     .bind(entry.status)
     .execute(db.pool())

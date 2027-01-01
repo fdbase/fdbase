@@ -88,6 +88,26 @@ impl From<&ChatMessage> for GatewayChatMessage {
     }
 }
 
+/// Prompt Cache token buckets parsed from upstream SSE usage frames (including Anthropic
+/// `ephemeral_5m` / `ephemeral_1h` write buckets and OpenAI cached tokens).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheTokenUsage {
+    pub cache_read_input_tokens: i32,
+    pub cache_creation_input_tokens: i32,
+    pub ephemeral_5m_input_tokens: i32,
+    pub ephemeral_1h_input_tokens: i32,
+}
+
+impl CacheTokenUsage {
+    #[must_use]
+    pub const fn has_any(&self) -> bool {
+        self.cache_read_input_tokens > 0
+            || self.cache_creation_input_tokens > 0
+            || self.ephemeral_5m_input_tokens > 0
+            || self.ephemeral_1h_input_tokens > 0
+    }
+}
+
 /// Complete output of a single streaming LLM turn, including assembled tool calls and usage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamTurnOutput {
@@ -99,6 +119,10 @@ pub struct StreamTurnOutput {
     pub finish_reason: String,
     #[serde(default)]
     pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_usage: Option<CacheTokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_notice: Option<super::fallback::ModelFallbackNotice>,
 }
 
 /// Normalized reasoning effort level accepted on chat and bot requests.
@@ -218,8 +242,87 @@ pub(super) struct RawStreamOutcome {
     pub(super) tool_calls: Vec<ToolCallRequest>,
     pub(super) prompt_tokens: i32,
     pub(super) completion_tokens: i32,
+    pub(super) cache_usage: CacheTokenUsage,
     pub(super) cancelled: bool,
     pub(super) finish_reason: String,
+}
+
+/// Extracts Prompt Cache token buckets (including Anthropic `ephemeral_5m` / `ephemeral_1h`
+/// creation buckets and OpenAI `prompt_tokens_details.cached_tokens`) from an upstream SSE frame.
+pub(super) fn extract_cache_usage_from_sse(
+    kind: ProviderKind,
+    payload: &str,
+    cache_usage: &mut CacheTokenUsage,
+) {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return;
+    };
+    match kind {
+        ProviderKind::Anthropic => {
+            let usage = match value.get("type").and_then(Value::as_str) {
+                Some("message_start") => value.get("message").and_then(|m| m.get("usage")),
+                Some("message_delta") => value.get("usage"),
+                _ => None,
+            };
+            let Some(u) = usage else {
+                return;
+            };
+            if let Some(n) = u
+                .get("cache_read_input_tokens")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
+            }
+            if let Some(n) = u
+                .get("cache_creation_input_tokens")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_creation_input_tokens =
+                    cache_usage.cache_creation_input_tokens.max(n);
+            }
+            if let Some(cc) = u.get("cache_creation") {
+                if let Some(n) = cc
+                    .get("ephemeral_5m_input_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                {
+                    cache_usage.ephemeral_5m_input_tokens =
+                        cache_usage.ephemeral_5m_input_tokens.max(n);
+                }
+                if let Some(n) = cc
+                    .get("ephemeral_1h_input_tokens")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                {
+                    cache_usage.ephemeral_1h_input_tokens =
+                        cache_usage.ephemeral_1h_input_tokens.max(n);
+                }
+            }
+        }
+        ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
+            if let Some(n) = value
+                .get("usage")
+                .and_then(|u| u.get("prompt_tokens_details"))
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
+            }
+        }
+        ProviderKind::Gemini => {
+            if let Some(n) = value
+                .get("usageMetadata")
+                .and_then(|u| u.get("cachedContentTokenCount"))
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                cache_usage.cache_read_input_tokens = cache_usage.cache_read_input_tokens.max(n);
+            }
+        }
+    }
 }
 
 /// Builds an OpenAI-compatible (`/v1/chat/completions`) streaming request body including

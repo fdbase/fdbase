@@ -12,12 +12,67 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use chrono::Utc;
+
 use super::domain::{
-    ChatMessage, GatewayChatMessage, PendingToolCall, RawStreamOutcome, ReasoningEffort,
-    StreamDelta, build_anthropic_request_body, build_openai_request_body,
-    estimate_rich_prompt_tokens, estimate_tokens_from_chars, finalize_pending_tool_calls,
-    process_sse_payload, truncate_for_error,
+    CacheTokenUsage, ChatMessage, GatewayChatMessage, PendingToolCall, RawStreamOutcome,
+    ReasoningEffort, StreamDelta, build_anthropic_request_body, build_openai_request_body,
+    estimate_rich_prompt_tokens, estimate_tokens_from_chars, extract_cache_usage_from_sse,
+    finalize_pending_tool_calls, process_sse_payload, truncate_for_error,
 };
+use super::fallback::{
+    CooldownReason, ModelFallbackNotice, OrgCooldownStore, ProviderCooldownState,
+    classify_http_failure,
+};
+
+/// Pre-first-byte failure classification distinguishing retryable failover errors from fatal errors.
+pub(super) enum UpstreamAttemptError {
+    PreFirstByteCooldown {
+        reason: CooldownReason,
+        error: AppError,
+    },
+    Fatal(AppError),
+}
+
+/// Candidate provider + resolved model + API key tried in order during pre-first-byte failover.
+pub(super) struct FallbackCandidate {
+    pub(super) provider: ProviderSummary,
+    pub(super) model: String,
+    pub(super) api_key: Option<String>,
+}
+
+/// Error returned when a fallback chain exhausts all candidates or encounters a fatal error,
+/// carrying any newly recorded provider cooldowns so callers can persist them to PostgreSQL.
+pub(super) struct FallbackChainError {
+    pub(super) error: AppError,
+    pub(super) new_cooldowns: Vec<ProviderCooldownState>,
+}
+
+impl std::fmt::Debug for FallbackChainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FallbackChainError")
+            .field("error", &self.error)
+            .field("new_cooldowns_len", &self.new_cooldowns.len())
+            .finish()
+    }
+}
+
+impl std::fmt::Display for FallbackChainError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.error)
+    }
+}
+
+impl std::error::Error for FallbackChainError {}
+
+/// Outcome of executing a provider fallback chain.
+pub(super) struct FallbackStreamResult {
+    pub(super) provider_id: fdbase_proto::ProviderId,
+    pub(super) model: String,
+    pub(super) outcome: RawStreamOutcome,
+    pub(super) notice: Option<ModelFallbackNotice>,
+    pub(super) new_cooldowns: Vec<ProviderCooldownState>,
+}
 
 const PROVIDER_TEST_TIMEOUT_SECS: u64 = 10;
 const STREAM_CONNECT_TIMEOUT_SECS: u64 = 30;
@@ -120,6 +175,7 @@ pub(super) async fn probe_provider(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // reason: internal HTTP streaming helper parameterized by client for SSRF isolation and unit testing
 pub(super) async fn stream_remote_provider_with_events(
     http: &reqwest::Client,
@@ -132,6 +188,156 @@ pub(super) async fn stream_remote_provider_with_events(
     cancel: CancellationToken,
     event_tx: mpsc::Sender<StreamDelta>,
 ) -> Result<RawStreamOutcome, AppError> {
+    stream_remote_provider_attempt(
+        http,
+        provider,
+        model,
+        api_key,
+        messages,
+        tools,
+        reasoning_effort,
+        cancel,
+        event_tx,
+    )
+    .await
+    .map_err(|err| match err {
+        UpstreamAttemptError::PreFirstByteCooldown { error, .. }
+        | UpstreamAttemptError::Fatal(error) => error,
+    })
+}
+
+/// Executes pre-first-byte failover across `candidates`, consulting `cooldowns` so concurrent
+/// requests skip already-cooled primary providers without hitting the network.
+#[allow(clippy::too_many_arguments)] // reason: coordinates fallback candidate chain with org cooldowns, HTTP client selector, and cancellation
+pub(super) async fn stream_remote_provider_with_fallback_chain<'a, F>(
+    http_for_kind: F,
+    candidates: &[FallbackCandidate],
+    cooldowns: &OrgCooldownStore,
+    messages: &[GatewayChatMessage],
+    tools: &[ToolDescriptor],
+    reasoning_effort: Option<ReasoningEffort>,
+    cancel: CancellationToken,
+    event_tx: mpsc::Sender<StreamDelta>,
+) -> Result<FallbackStreamResult, FallbackChainError>
+where
+    F: Fn(ProviderKind) -> &'a reqwest::Client,
+{
+    let Some(primary) = candidates.first() else {
+        return Err(FallbackChainError {
+            error: AppError::Internal("fallback chain must contain at least one candidate".into()),
+            new_cooldowns: Vec::new(),
+        });
+    };
+    let now = Utc::now();
+    let mut new_cooldowns: Vec<ProviderCooldownState> = Vec::new();
+    let mut primary_failure: Option<(CooldownReason, chrono::DateTime<Utc>, bool)> = None;
+    let mut last_err: Option<AppError> = None;
+
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let org_id = candidate.provider.org_id;
+        let pid = candidate.provider.id;
+        let has_remaining = idx + 1 < candidates.len();
+        if has_remaining
+            && let Some(active) = cooldowns.active_cooldown(org_id, pid, &candidate.model, now)
+        {
+            if idx == 0 {
+                primary_failure = Some((active.reason, active.cooldown_until, true));
+            }
+            continue;
+        }
+
+        let attempt = stream_remote_provider_attempt(
+            http_for_kind(candidate.provider.kind),
+            &candidate.provider,
+            &candidate.model,
+            candidate.api_key.as_deref(),
+            messages,
+            tools,
+            reasoning_effort,
+            cancel.clone(),
+            event_tx.clone(),
+        )
+        .await;
+
+        match attempt {
+            Ok(outcome) => {
+                if idx == 0 {
+                    cooldowns.mark_recovered(org_id, pid, &candidate.model, Utc::now());
+                }
+                let notice = if idx > 0 {
+                    let (reason, cooldown_until, skipped) = primary_failure.unwrap_or((
+                        CooldownReason::RateLimited,
+                        Utc::now() + chrono::Duration::seconds(60),
+                        false,
+                    ));
+                    Some(ModelFallbackNotice {
+                        org_id,
+                        from_provider_id: primary.provider.id,
+                        from_provider_name: primary.provider.name.clone(),
+                        from_model: primary.model.clone(),
+                        to_provider_id: pid,
+                        to_provider_name: candidate.provider.name.clone(),
+                        to_model: candidate.model.clone(),
+                        reason,
+                        cooldown_until,
+                        skipped_primary_from_cooldown: skipped,
+                    })
+                } else {
+                    None
+                };
+                return Ok(FallbackStreamResult {
+                    provider_id: pid,
+                    model: candidate.model.clone(),
+                    outcome,
+                    notice,
+                    new_cooldowns,
+                });
+            }
+            Err(UpstreamAttemptError::PreFirstByteCooldown { reason, error }) => {
+                let cd_model = if matches!(reason, CooldownReason::UsageLimit) {
+                    candidate.model.as_str()
+                } else {
+                    ""
+                };
+                let cd = cooldowns.record_failure(org_id, pid, cd_model, reason, Utc::now(), None);
+                if idx == 0 {
+                    primary_failure = Some((reason, cd.cooldown_until, false));
+                }
+                new_cooldowns.push(cd);
+                last_err = Some(error);
+                if !has_remaining {
+                    break;
+                }
+            }
+            Err(UpstreamAttemptError::Fatal(error)) => {
+                return Err(FallbackChainError {
+                    error,
+                    new_cooldowns,
+                });
+            }
+        }
+    }
+
+    Err(FallbackChainError {
+        error: last_err.unwrap_or_else(|| {
+            AppError::Internal("all fallback LLM providers failed before first byte".into())
+        }),
+        new_cooldowns,
+    })
+}
+
+#[allow(clippy::too_many_arguments)] // reason: internal pre-first-byte attempt helper returning typed failover vs fatal errors
+async fn stream_remote_provider_attempt(
+    http: &reqwest::Client,
+    provider: &ProviderSummary,
+    model: &str,
+    api_key: Option<&str>,
+    messages: &[GatewayChatMessage],
+    tools: &[ToolDescriptor],
+    reasoning_effort: Option<ReasoningEffort>,
+    cancel: CancellationToken,
+    event_tx: mpsc::Sender<StreamDelta>,
+) -> Result<RawStreamOutcome, UpstreamAttemptError> {
     let base = provider.base_url.trim_end_matches('/');
     let req_builder = match provider.kind {
         ProviderKind::OpenaiCompatible | ProviderKind::Ollama => {
@@ -197,23 +403,34 @@ pub(super) async fn stream_remote_provider_with_events(
                 tool_calls: Vec::new(),
                 prompt_tokens: estimate_rich_prompt_tokens(messages),
                 completion_tokens: 0,
+                cache_usage: CacheTokenUsage::default(),
                 cancelled: true,
                 finish_reason: "cancelled".to_string(),
             });
         }
         res = req_builder.send() => {
-            res.map_err(|err| AppError::Internal(format!("upstream LLM request failed: {err}")))?
+            res.map_err(|err| UpstreamAttemptError::PreFirstByteCooldown {
+                reason: CooldownReason::NotStarting,
+                error: AppError::Internal(format!("upstream LLM request failed: {err}")),
+            })?
         }
     };
 
     if !response.status().is_success() {
         let status = response.status();
         let err_body = response.text().await.unwrap_or_default();
-        return Err(AppError::Internal(format!(
+        let app_err = AppError::Internal(format!(
             "upstream LLM returned HTTP {}: {}",
             status.as_u16(),
             truncate_for_error(&err_body, 300)
-        )));
+        ));
+        if let Some(reason) = classify_http_failure(status.as_u16(), &err_body) {
+            return Err(UpstreamAttemptError::PreFirstByteCooldown {
+                reason,
+                error: app_err,
+            });
+        }
+        return Err(UpstreamAttemptError::Fatal(app_err));
     }
 
     let mut stream = response.bytes_stream();
@@ -224,6 +441,7 @@ pub(super) async fn stream_remote_provider_with_events(
     let mut finish_reason: Option<String> = None;
     let mut reported_prompt_tokens: Option<i32> = None;
     let mut reported_completion_tokens: Option<i32> = None;
+    let mut cache_usage = CacheTokenUsage::default();
     let mut completion_chars: usize = 0;
     let mut cancelled = false;
 
@@ -240,8 +458,11 @@ pub(super) async fn stream_remote_provider_with_events(
         let Some(chunk_res) = next_item else {
             break;
         };
-        let bytes = chunk_res
-            .map_err(|err| AppError::Internal(format!("upstream SSE stream read error: {err}")))?;
+        let bytes = chunk_res.map_err(|err| {
+            UpstreamAttemptError::Fatal(AppError::Internal(format!(
+                "upstream SSE stream read error: {err}"
+            )))
+        })?;
         buffer.push_str(&String::from_utf8_lossy(&bytes));
 
         while let Some(newline_pos) = buffer.find('\n') {
@@ -256,6 +477,7 @@ pub(super) async fn stream_remote_provider_with_events(
                 continue;
             }
 
+            extract_cache_usage_from_sse(provider.kind, payload, &mut cache_usage);
             let parsed = process_sse_payload(
                 provider.kind,
                 payload,
@@ -343,6 +565,7 @@ pub(super) async fn stream_remote_provider_with_events(
         tool_calls,
         prompt_tokens,
         completion_tokens,
+        cache_usage,
         cancelled,
         finish_reason: resolved_finish_reason,
     })
@@ -435,6 +658,7 @@ pub(super) async fn stream_mock_turn_with_events(
         tool_calls: Vec::new(),
         prompt_tokens,
         completion_tokens,
+        cache_usage: CacheTokenUsage::default(),
         cancelled,
         finish_reason: if cancelled {
             "cancelled".to_string()
@@ -787,6 +1011,150 @@ mod tests {
         assert_eq!(ant_outcome.thinking, "Step A -> Step B");
         assert_eq!(ant_text, "Done.");
         assert_eq!(ant_outcome.content, "Done.");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn anthropic_sse_parses_ephemeral_5m_and_ephemeral_1h_cache_buckets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let chunks = vec![
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":120,\"cache_read_input_tokens\":48000,\"cache_creation_input_tokens\":6000,\"cache_creation\":{\"ephemeral_5m_input_tokens\":1500,\"ephemeral_1h_input_tokens\":4500}}}}\n\n".to_string(),
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Cached ok.\"}}\n\n".to_string(),
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":12}}\n\n".to_string(),
+        ];
+        let (base_url, server_handle) = spawn_fragmented_sse_server(chunks).await?;
+        let provider = make_test_provider(ProviderKind::Anthropic, base_url);
+        let (tx, _rx) = mpsc::channel(16);
+        let outcome = stream_remote_provider_with_events(
+            &reqwest::Client::new(),
+            &provider,
+            "claude-sonnet-4-5",
+            Some("sk-ant-test"),
+            &[GatewayChatMessage::text("user", "hello")],
+            &[],
+            None,
+            CancellationToken::new(),
+            tx,
+        )
+        .await?;
+        server_handle.await??;
+
+        assert_eq!(outcome.cache_usage.cache_read_input_tokens, 48_000);
+        assert_eq!(outcome.cache_usage.cache_creation_input_tokens, 6_000);
+        assert_eq!(outcome.cache_usage.ephemeral_5m_input_tokens, 1_500);
+        assert_eq!(outcome.cache_usage.ephemeral_1h_input_tokens, 4_500);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn primary_provider_429_fails_over_before_first_byte_and_second_concurrent_request_skips_primary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let primary_hits = Arc::new(AtomicUsize::new(0));
+        let primary_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let primary_url = format!("http://{}/v1", primary_listener.local_addr()?);
+        let primary_hits_srv = Arc::clone(&primary_hits);
+        let primary_srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = primary_listener.accept().await {
+                primary_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 17\r\nConnection: close\r\n\r\nToo many requests",
+                    )
+                    .await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let backup_hits = Arc::new(AtomicUsize::new(0));
+        let backup_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let backup_url = format!("http://{}/v1", backup_listener.local_addr()?);
+        let backup_hits_srv = Arc::clone(&backup_hits);
+        let backup_srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut sock, _)) = backup_listener.accept().await {
+                    backup_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"from-backup\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                        )
+                        .await;
+                    let _ = sock.shutdown().await;
+                }
+            }
+        });
+
+        let org_id = OrgId::new();
+        let mut primary = make_test_provider(ProviderKind::OpenaiCompatible, primary_url);
+        primary.org_id = org_id;
+        primary.name = "Primary".to_string();
+        let mut backup = make_test_provider(ProviderKind::OpenaiCompatible, backup_url);
+        backup.org_id = org_id;
+        backup.name = "Backup".to_string();
+
+        let candidates = vec![
+            FallbackCandidate {
+                provider: primary.clone(),
+                model: "gpt-5-primary".to_string(),
+                api_key: Some("sk-primary".to_string()),
+            },
+            FallbackCandidate {
+                provider: backup.clone(),
+                model: "gpt-5-backup".to_string(),
+                api_key: Some("sk-backup".to_string()),
+            },
+        ];
+
+        let cooldowns = OrgCooldownStore::new();
+        let http = reqwest::Client::new();
+        let messages = vec![GatewayChatMessage::text("user", "hi")];
+
+        let (tx1, _rx1) = mpsc::channel(8);
+        let r1 = stream_remote_provider_with_fallback_chain(
+            |_| &http,
+            &candidates,
+            &cooldowns,
+            &messages,
+            &[],
+            None,
+            CancellationToken::new(),
+            tx1,
+        )
+        .await?;
+        assert_eq!(r1.provider_id, backup.id);
+        assert_eq!(r1.outcome.content, "from-backup");
+        let n1 = r1.notice.as_ref();
+        assert!(n1.is_some());
+        assert_eq!(n1.map(|n| n.skipped_primary_from_cooldown), Some(false));
+
+        let (tx2, _rx2) = mpsc::channel(8);
+        let r2 = stream_remote_provider_with_fallback_chain(
+            |_| &http,
+            &candidates,
+            &cooldowns,
+            &messages,
+            &[],
+            None,
+            CancellationToken::new(),
+            tx2,
+        )
+        .await?;
+        assert_eq!(r2.provider_id, backup.id);
+        assert_eq!(r2.outcome.content, "from-backup");
+        let n2 = r2.notice.as_ref();
+        assert!(n2.is_some());
+        assert_eq!(n2.map(|n| n.skipped_primary_from_cooldown), Some(true));
+
+        primary_srv.await?;
+        backup_srv.await?;
+        assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(backup_hits.load(Ordering::SeqCst), 2);
         Ok(())
     }
 }
