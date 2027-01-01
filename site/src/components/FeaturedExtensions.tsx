@@ -14,13 +14,12 @@ export interface FeaturedExtensionsProps {
 const CONTAINER = "mx-auto w-full max-w-[1040px] px-5 sm:px-8";
 
 const CURATED_SLUGS = [
-  "ext-office-refinery",
-  "ext-matrix-extractor",
-  "ext-webhook-ingest",
   "crm-pipeline",
   "project-sprint",
   "kb-wiki-ops",
   "finance-approval",
+  "tone-paper-light",
+  "tone-obsidian-dark",
   "tone-slate-pro",
 ] as const;
 

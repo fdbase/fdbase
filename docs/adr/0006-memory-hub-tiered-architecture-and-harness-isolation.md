@@ -4,7 +4,7 @@ description: 设计或实现 MemoryHub 热冷分层、Prompt Cache 冻结开场�
 
 # ADR-0006: `MemoryHub` 热冷分层架构、缓存冻结经济学与本地 Harness 记忆隔离
 
-- **状态**：Accepted（演进细化 [ADR-0002](0002-unified-workspace-and-plugin-constitution.md) Step 3，并与 [ADR-0001](0001-desktop-agent-harness-and-plugin-convergence.md)、[ADR-0003](0003-nsh-native-desktop-architecture.md)、[ADR-0005](0005-unified-knowledge-workspace-and-resource-plugins.md) 协同落地）
+- **状态**：Accepted（演进细化 [ADR-0002](0002-unified-workspace-and-plugin-constitution.md) Step 3，并与 [ADR-0001](0001-desktop-agent-harness-and-plugin-convergence.md)、[ADR-0003](0003-nsh-native-desktop-architecture.md)、[ADR-0005](0005-unified-knowledge-workspace-and-resource-plugins.md) 协同落地；经 [DECISIONS.md #21](../DECISIONS.md) 收敛：`core.memory_dreamer` 收归 `MemoryHub` 内置整理设置，`core.gitkb` 已移除）
 - **日期**：2027-01-01
 - **适用范围**：`server/`（`fdbase-platform`、`fdbase-core`、`fdbase-ext`、`fdbase-mod-chat`、`fdbase-mod-gitkb`、`fdbase-server`）、`apps/NSH/`（含 `edge-core`）、`apps/{web,ios,android}/`、`plugins/`
 - **关联文档**：[DECISIONS.md](../DECISIONS.md)（决策 `#12`、`#15`、`#17`、`#18`）、[ADR-0001](0001-desktop-agent-harness-and-plugin-convergence.md)、[ADR-0002](0002-unified-workspace-and-plugin-constitution.md)、[ADR-0003](0003-nsh-native-desktop-architecture.md)、[ADR-0005](0005-unified-knowledge-workspace-and-resource-plugins.md)、[docs/design/visual-language.md](../design/visual-language.md)

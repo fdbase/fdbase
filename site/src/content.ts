@@ -237,7 +237,7 @@ export const COPY: Record<Locale, SiteCopy> = {
     hero: {
       title: "All-in-One 可插拔开源 AI 基座，能力自由组装。",
       subtitle:
-        "1 个 512MB 不可变 Rust 安全微核（Rust + PG17 + S3），内置 14 项 Obsidian 式核心插件与纯 Rust 扩展生态，开箱自选「个人使用」或「团队与企业」，卸载绝不删数据。",
+        "1 个 512MB 不可变 Rust 安全微核（Rust + PG17 + S3），内置 7 项精简 Obsidian 式核心插件、本地算力节点与记忆中枢，开箱自选「个人使用」或「团队与企业」，卸载绝不删数据。",
       primaryCta: "1 分钟快速启动",
       downloadCta: "30 秒交互演练",
       secondaryCtaPrefix: "探索 ",
@@ -256,7 +256,7 @@ export const COPY: Record<Locale, SiteCopy> = {
       {
         id: "unify",
         title: "512MB Rust 微核，自由拼装",
-        detail: "单二进制 Rust 加标准 PG17 即可运行，内置 14 项可独立开关的核心插件。个人 1 分钟起步，随时零迁移原地升级团队版，卸载绝不删数据。",
+        detail: "单二进制 Rust 加标准 PG17 即可运行，内置 7 项可独立开关的精简核心插件。个人 1 分钟起步，随时零迁移原地升级团队版，卸载绝不删数据。",
       },
       {
         id: "guard",
@@ -408,14 +408,14 @@ make dev-server`,
         ],
         metrics: [
           { label: "微核内存基线", value: "512 MB" },
-          { label: "内置核心插件", value: "14 项可开关" },
+          { label: "内置核心插件", value: "7 项可开关" },
           { label: "卸载数据策略", value: "零 DROP 保真" },
         ],
         aspect: "desktop",
       },
       "tables-grid": {
         id: "tables-grid",
-        badge: "core.ontology · PG17 物化视图",
+        badge: "core.tables · PG17 强类型多维表",
         surfaceTag: "Web Studio · 业务表",
         title: "声明式业务表与 PSP 字段剥敏",
         caption: "基于标准 PostgreSQL 17 构建强类型业务对象，底价、毛利与敏感客户电话由微核按岗位物理剥敏。",
@@ -572,7 +572,7 @@ make dev-server`,
     hero: {
       title: "The all-in-one, pluggable open-source AI base — compose capabilities freely.",
       subtitle:
-        "One 512 MB immutable Rust security microkernel (Rust + PG17 + S3) with 14 Obsidian-style Core Plugins and pure-Rust sidecars. Start in Personal or Enterprise mode—uninstalling never deletes your data.",
+        "One 512 MB immutable Rust security microkernel (Rust + PG17 + S3) with 7 lean Obsidian-style Core Plugins, built-in Local Harness, and MemoryHub. Start in Personal or Enterprise mode—uninstalling never deletes your data.",
       primaryCta: "Start in 1 Minute",
       downloadCta: "Try 30s Playground",
       secondaryCtaPrefix: "Explore ",
@@ -592,7 +592,7 @@ make dev-server`,
         id: "unify",
         title: "One 512 MB Rust microkernel, modular by design",
         detail:
-          "Single Rust binary on standard PostgreSQL 17 with 14 toggleable Core Plugins. Start solo in a minute, upgrade to Enterprise in place, and uninstall modules without dropping tables.",
+          "Single Rust binary on standard PostgreSQL 17 with 7 lean toggleable Core Plugins. Start solo in a minute, upgrade to Enterprise in place, and uninstall modules without dropping tables.",
       },
       {
         id: "guard",
@@ -746,14 +746,14 @@ make dev-server`,
         ],
         metrics: [
           { label: "Kernel Baseline", value: "512 MB RAM" },
-          { label: "Core Plugins", value: "14 Toggleable" },
+          { label: "Core Plugins", value: "7 Toggleable" },
           { label: "Uninstall Safety", value: "Zero DROP" },
         ],
         aspect: "desktop",
       },
       "tables-grid": {
         id: "tables-grid",
-        badge: "core.ontology · PG17 Projections",
+        badge: "core.tables · PG17 Typed Tables",
         surfaceTag: "Web Studio · Tables",
         title: "Declarative Business Tables & PSP Field Masking",
         caption: "Strongly typed business objects on standard PostgreSQL 17 with physical microkernel masking for costs, margins, and sensitive contacts.",

@@ -305,7 +305,7 @@ export function ExtensionsPage({
         </section>
       )}
 
-      {/* Built-in Obsidian-Style Core Plugins (14) */}
+      {/* Built-in Obsidian-Style Core Plugins (7) */}
       <section
         aria-labelledby="core-plugins-heading"
         className="mt-10 border-t border-[var(--tone-border-subtle)] pt-8"
@@ -327,7 +327,7 @@ export function ExtensionsPage({
             </p>
           </div>
           <code className="tone-tabular font-mono text-[12px] text-[var(--tone-ink-muted)]">
-            core.chat → core.devstudio
+            core.chat → core.calendar
           </code>
         </div>
 

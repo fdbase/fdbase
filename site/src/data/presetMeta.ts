@@ -2,27 +2,20 @@ import type { Locale } from "../content";
 import type { RegistryPreset, RegistryPresetMode } from "./registry";
 
 const BUILTIN_MODULE_LABELS: Record<string, { zh: string; en: string }> = {
-  chat: { zh: "AI 助手", en: "AI Chat" },
-  kb: { zh: "AI 知识馆", en: "Knowledge Base" },
-  tables: { zh: "多维业务表", en: "Tables" },
-  calendar: { zh: "日历提醒", en: "Calendar" },
-  meetings: { zh: "AI 会议纪要", en: "AI Meetings" },
-  projects: { zh: "项目里程碑", en: "Projects" },
-  collab: { zh: "协同评论", en: "Collab" },
-  refinery: { zh: "文档精炼", en: "Refinery" },
-  gitkb: { zh: "Git 同步", en: "Git Sync" },
-  workflows: { zh: "工作流", en: "Workflows" },
-  ontology: { zh: "企业本体", en: "Ontology" },
-  connectors: { zh: "连接器框架", en: "Connectors" },
-  channels: { zh: "IM 通道网关", en: "IM Channels" },
-  devstudio: { zh: "开发者工坊", en: "Dev Studio" },
+  chat: { zh: "对话工作台", en: "AI Chat" },
+  bots: { zh: "多 Bot 协作", en: "Multi-Bot" },
+  workspace: { zh: "知识工作区", en: "Knowledge Workspace" },
+  tables: { zh: "多维表格", en: "Tables" },
+  meetings: { zh: "会议录音与纪要", en: "AI Meetings" },
+  workflows: { zh: "工作流引擎", en: "Workflows" },
+  calendar: { zh: "日程日历", en: "Calendar" },
 };
 
 const PRESET_SHORT_LABELS: Record<string, { zh: string; en: string }> = {
   "personal-ai-starter": { zh: "个人极简起步", en: "Personal Starter" },
   "personal-workspace": { zh: "个人全能工作台", en: "Personal Workspace" },
   "enterprise-collab-suite": { zh: "企业团队协作", en: "Enterprise Collab" },
-  "enterprise-ontology-fde": { zh: "本体与 FDE 底座", en: "Ontology & FDE" },
+  "enterprise-fde-suite": { zh: "企业 FDE 底座", en: "Enterprise FDE" },
 };
 
 export function getBuiltinModuleLabel(moduleId: string, locale: Locale): string {

@@ -4,7 +4,7 @@ description: L1 统一工作区心智与全插件化宪法；设计工作区节�
 
 # ADR-0002: 统一工作区心智与全插件化宪法
 
-- **状态**：Accepted
+- **状态**：Accepted（§6 官方主仓边界经 [DECISIONS.md #21](../DECISIONS.md) 进一步收紧：精简至 7 个 Core Plugins，主仓 `plugins/` 移除 `ext-office-refinery`/`ext-matrix-extractor`/`ext-webhook-ingest` 重型边车，仅保留 `fdbase-plugin-sdk`、通用模板/主题、脚手架与轻量示例）
 - **日期**：2026-12-31
 - **适用范围**：`server/crates/`、`plugins/`、`apps/{web,desktop,ios,android}/`
 - **关联文档**：[DECISIONS.md](../DECISIONS.md)、[ADR-0001](0001-desktop-agent-harness-and-plugin-convergence.md)、[ROADMAP.md](../../ROADMAP.md)、[AGENTS.md](../../AGENTS.md)

@@ -45,7 +45,6 @@ const LEGACY_DISABLE_REASON_CAPS = Object.freeze({
 });
 const LEGACY_FIXED_SLEEP_CAPS = Object.freeze({
   'apps/web/e2e/stage4-ui-interactions.spec.ts': 2,
-  'apps/web/e2e/stage5-gitkb-workbench.spec.ts': 1,
   'apps/web/e2e/helpers.ts': 1,
 });
 
@@ -1389,11 +1388,7 @@ export function checkDiffSize({
   ];
 }
 
-export const ALLOWED_OFFICIAL_PLUGIN_DIRS = new Set([
-  'ext-office-refinery',
-  'ext-matrix-extractor',
-  'ext-webhook-ingest',
-]);
+export const ALLOWED_OFFICIAL_PLUGIN_DIRS = new Set([]);
 
 export function checkOfficialPluginBoundary(rootDir = process.cwd()) {
   const pluginsDir = path.join(rootDir, 'plugins', 'plugins');
@@ -1406,7 +1401,7 @@ export function checkOfficialPluginBoundary(rootDir = process.cwd()) {
         rule: 'official-plugin-boundary',
         file: `plugins/plugins/${entry.name}`,
         line: 1,
-        message: `Plugin directory "${entry.name}" violates ADR-0002 official monorepo boundary (allowed zero-vendor engines: ${[...ALLOWED_OFFICIAL_PLUGIN_DIRS].join(', ')}). Fix: move third-party SaaS channels/connectors to MCP, SKILL.md, or an external community plugin (see docs/adr/0002-unified-workspace-and-plugin-constitution.md §6).`,
+        message: `Plugin directory "${entry.name}" violates official monorepo boundary (DECISIONS.md #21 / ADR-0002: official monorepo keeps only fdbase-plugin-sdk, declarative templates/themes, and lightweight examples — no first-party sidecar engines under plugins/plugins/). Fix: move external sidecars out of plugins/plugins/ to MCP, SKILL.md, or an external community plugin repository.`,
       });
     }
   }
