@@ -13,7 +13,7 @@ public enum CaptureSourceType: String, Sendable, Codable, Equatable, Hashable, C
     case webhook = "webhook"
 }
 
-/// Canonical audio channel layouts accepted by `POST /api/v1/ext/routes/workspace-meetings/capture-sessions`.
+/// Canonical audio channel layouts captured by `FDBVoiceCapture`.
 public enum CaptureChannelLayout: String, Sendable, Codable, Equatable, Hashable, CaseIterable {
     case mono = "mono"
     case stereo = "stereo"
@@ -519,7 +519,7 @@ public struct VFSStreamWriteResponse: Sendable, Codable, Equatable, Hashable {
     }
 }
 
-/// Request body for `POST /api/v1/ext/routes/workspace-meetings/capture-sessions`.
+/// Request payload for creating a native meeting capture session via `POST /api/v1/meetings`.
 public struct CreateCaptureSessionRequest: Sendable, Codable, Equatable, Hashable {
     public let spaceID: String?
     public let spaceSlug: String?
@@ -566,9 +566,8 @@ public struct CreateCaptureSessionRequest: Sendable, Codable, Equatable, Hashabl
     }
 }
 
-/// Flat Huma JSON response for `POST /api/v1/ext/routes/workspace-meetings/capture-sessions`,
-/// `POST /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}/finalize`, and
-/// `GET /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}`.
+/// Normalized capture session DTO decoded from `POST /api/v1/meetings`,
+/// `PATCH /api/v1/meetings/{id}`, and `GET /api/v1/meetings/{id}` (`MeetingDetail`).
 public struct CaptureSessionDTO: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let id: String
     public let orgID: String?
@@ -608,7 +607,7 @@ public struct CaptureSessionDTO: Sendable, Codable, Equatable, Hashable, Identif
         channelLayout: String = CaptureChannelLayout.mono.rawValue,
         startedAt: String? = nil,
         endedAt: String? = nil,
-        status: String = "recording",
+        status: String = "in_progress",
         meetingID: String? = nil,
         dedupGroupID: String? = nil,
         primarySessionID: String? = nil,
@@ -691,7 +690,7 @@ public struct CaptureSessionDTO: Sendable, Codable, Equatable, Hashable, Identif
         channelLayout = try container.decodeIfPresent(String.self, forKey: .channelLayout) ?? CaptureChannelLayout.mono.rawValue
         startedAt = try container.decodeIfPresent(String.self, forKey: .startedAt)
         endedAt = try container.decodeIfPresent(String.self, forKey: .endedAt)
-        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "recording"
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? "in_progress"
         meetingID = ResilientDecode.stringOrInt(from: container, forKey: .meetingID)
         dedupGroupID = ResilientDecode.stringOrInt(from: container, forKey: .dedupGroupID)
         primarySessionID = ResilientDecode.stringOrInt(from: container, forKey: .primarySessionID)
@@ -736,7 +735,7 @@ public struct CaptureSessionDTO: Sendable, Codable, Equatable, Hashable, Identif
     }
 }
 
-/// Request body for `POST /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}/segments`.
+/// Request payload for upserting a structured meeting segment via `PUT /api/v1/meetings/{id}/segments`.
 public struct UploadCaptureSegmentRequest: Sendable, Codable, Equatable, Hashable {
     public let seqNo: Int
     public let startMs: Int64
@@ -791,7 +790,7 @@ public struct UploadCaptureSegmentRequest: Sendable, Codable, Equatable, Hashabl
     }
 }
 
-/// Response body for `POST /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}/segments`.
+/// Normalized segment response decoded from `PUT /api/v1/meetings/{id}/segments`.
 public struct CaptureAudioSegmentDTO: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let id: String
     public let sessionID: String?
@@ -883,7 +882,7 @@ public struct CaptureAudioSegmentDTO: Sendable, Codable, Equatable, Hashable, Id
     }
 }
 
-/// Request body for `POST /api/v1/ext/routes/workspace-meetings/capture-sessions/{id}/finalize`.
+/// Request payload for finalizing a meeting via `PATCH /api/v1/meetings/{id}`.
 public struct FinalizeCaptureSessionRequest: Sendable, Codable, Equatable, Hashable {
     public let endedAt: String?
     public let audioFingerprint: String?
@@ -946,7 +945,7 @@ public struct FinalizeCaptureSessionRequest: Sendable, Codable, Equatable, Hasha
     }
 }
 
-/// Request body for `POST /api/v1/ext/routes/workspace-meetings/{id}/promote` (explicit personal -> team space gate).
+/// Request body for `POST /api/v1/meetings/{id}/promote` (explicit personal -> team space gate).
 public struct PromoteMeetingRequest: Sendable, Codable, Equatable, Hashable {
     public let targetSpaceID: String?
     public let targetSpaceSlug: String?
@@ -981,7 +980,7 @@ public struct PromoteMeetingRequest: Sendable, Codable, Equatable, Hashable {
     }
 }
 
-/// Flat Huma JSON response for `POST /api/v1/ext/routes/workspace-meetings/{id}/promote`.
+/// Normalized response decoded from `POST /api/v1/meetings/{id}/promote` (`MeetingDetail`).
 public struct PromotedMeetingDTO: Sendable, Codable, Equatable, Hashable, Identifiable {
     public let id: String
     public let spaceID: String?

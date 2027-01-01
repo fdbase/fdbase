@@ -1549,7 +1549,7 @@ actor HermeticCaptureSyncClient: CaptureSessionSyncClientProtocol {
             sourceType: request.sourceType.rawValue,
             channelLayout: request.channelLayout.rawValue,
             startedAt: request.startedAt,
-            status: "recording",
+            status: "in_progress",
             isPrimary: true,
             qualityScore: request.qualityScore
         )
@@ -1596,7 +1596,7 @@ actor HermeticCaptureSyncClient: CaptureSessionSyncClientProtocol {
         _ = endpoint
         return CaptureSessionDTO(
             id: sessionID,
-            status: "finalized",
+            status: "completed",
             meetingID: "mtg_hermetic_01",
             isPrimary: true,
             qualityScore: request.qualityScore,
@@ -1607,7 +1607,7 @@ actor HermeticCaptureSyncClient: CaptureSessionSyncClientProtocol {
 
     func fetchCaptureSession(endpoint: ServerEndpoint, sessionID: String) async throws -> CaptureSessionDTO {
         _ = endpoint
-        return CaptureSessionDTO(id: sessionID, status: "recording", isPrimary: true)
+        return CaptureSessionDTO(id: sessionID, status: "in_progress", isPrimary: true)
     }
 
     func promoteMeeting(

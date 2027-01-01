@@ -276,6 +276,9 @@ public actor VoiceCaptureEngine {
                    captureGeneration == startGeneration,
                    !remote.id.isEmpty {
                     remoteSessionID = remote.id
+                    if let resolvedID = remote.spaceID, !resolvedID.isEmpty {
+                        activeSpaceID = resolvedID
+                    }
                     if let resolvedSlug = remote.spaceSlug, !resolvedSlug.isEmpty {
                         activeSpaceSlug = resolvedSlug
                     }
@@ -469,6 +472,9 @@ public actor VoiceCaptureEngine {
             }
             if !created.id.isEmpty {
                 remoteSessionID = created.id
+                if let resolvedID = created.spaceID, !resolvedID.isEmpty {
+                    activeSpaceID = resolvedID
+                }
                 if let resolvedSlug = created.spaceSlug, !resolvedSlug.isEmpty {
                     activeSpaceSlug = resolvedSlug
                 }
@@ -493,11 +499,16 @@ public actor VoiceCaptureEngine {
         let currentRemoteID = remoteSessionID
         let createReq = makeCreateSessionRequest(startedAtISO: sessionStartedAtISO ?? Self.isoString(fromEpochMs: nowEpochMs()))
         let syncClientRef = syncClient
+        let isActivelyCapturing = stateMachine.state == .recording
+            || stateMachine.state == .interrupted
+            || stateMachine.state == .reconnecting
+        let activeCaptureSessionToDefer = isActivelyCapturing ? localSessionID : nil
 
         return try await uploadQueue.flush(
             endpoint: endpoint,
             syncClient: syncClientRef,
             segmentStore: segmentStore,
+            activeRecordingLocalSessionID: activeCaptureSessionToDefer,
             resolveRemoteSessionID: { _ in
                 if let currentRemoteID, !currentRemoteID.isEmpty {
                     return currentRemoteID
@@ -564,6 +575,7 @@ public actor VoiceCaptureEngine {
         if let endpoint = activeEndpoint {
             flushSummary = try? await flushPendingUploads(endpoint: endpoint)
             if let remoteID = remoteSessionID, !remoteID.isEmpty {
+                let trimmedTranscript = liveTranscriptPreview?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let finalizeReq = FinalizeCaptureSessionRequest(
                     endedAt: Self.isoString(fromEpochMs: nowEpochMs()),
                     audioFingerprint: sessionFingerprint,
@@ -572,6 +584,7 @@ public actor VoiceCaptureEngine {
                     totalDurationMs: totalDurationMs,
                     title: title ?? activeTitle,
                     summary: summary,
+                    transcriptRaw: (trimmedTranscript?.isEmpty == false) ? trimmedTranscript : nil,
                     autoTranscribe: autoTranscribe,
                     metadata: buildSessionMetadata()
                 )

@@ -113,7 +113,7 @@ private actor MockVoiceProcessingInput: VoiceProcessingAudioInputProtocol {
 
 private actor MockCaptureSyncClient: CaptureSessionSyncClientProtocol {
     var createCalls: [CreateCaptureSessionRequest] = []
-    var vfsUploads: [(sessionID: String, spaceSlug: String?, fileName: String, sha256: String, byteCount: Int)] = []
+    var vfsUploads: [(sessionID: String, spaceSlug: String?, fileName: String, sha256: String, byteCount: Int, wavData: Data)] = []
     var segmentCalls: [(sessionID: String, request: UploadCaptureSegmentRequest)] = []
     var finalizeCalls: [(sessionID: String, request: FinalizeCaptureSessionRequest)] = []
     var promoteCalls: [(meetingID: String, request: PromoteMeetingRequest)] = []
@@ -137,7 +137,7 @@ private actor MockCaptureSyncClient: CaptureSessionSyncClientProtocol {
         sha256: String,
         wavData: Data
     ) async throws -> String {
-        vfsUploads.append((sessionID, spaceSlug, fileName, sha256, wavData.count))
+        vfsUploads.append((sessionID, spaceSlug, fileName, sha256, wavData.count, wavData))
         if failVFSAttemptsRemaining > 0 {
             failVFSAttemptsRemaining -= 1
             throw FDBAppError.networkUnavailable(detail: "simulated_vfs_stream_failure")
@@ -145,7 +145,7 @@ private actor MockCaptureSyncClient: CaptureSessionSyncClientProtocol {
         return "vfs_file_\(fileName)"
     }
 
-    func recordedVFSUploads() -> [(sessionID: String, spaceSlug: String?, fileName: String, sha256: String, byteCount: Int)] {
+    func recordedVFSUploads() -> [(sessionID: String, spaceSlug: String?, fileName: String, sha256: String, byteCount: Int, wavData: Data)] {
         vfsUploads
     }
 
@@ -165,7 +165,7 @@ private actor MockCaptureSyncClient: CaptureSessionSyncClientProtocol {
             sourceType: request.sourceType.rawValue,
             channelLayout: request.channelLayout.rawValue,
             startedAt: request.startedAt,
-            status: "recording",
+            status: "in_progress",
             isPrimary: true,
             qualityScore: request.qualityScore
         )
@@ -206,7 +206,7 @@ private actor MockCaptureSyncClient: CaptureSessionSyncClientProtocol {
         finalizeCalls.append((sessionID, request))
         return CaptureSessionDTO(
             id: sessionID,
-            status: "finalized",
+            status: "completed",
             meetingID: "mtg_created_001",
             dedupGroupID: "dg_001",
             primarySessionID: sessionID,
@@ -221,7 +221,7 @@ private actor MockCaptureSyncClient: CaptureSessionSyncClientProtocol {
         endpoint: ServerEndpoint,
         sessionID: String
     ) async throws -> CaptureSessionDTO {
-        CaptureSessionDTO(id: sessionID, status: "recording", segments: [])
+        CaptureSessionDTO(id: sessionID, status: "in_progress", segments: [])
     }
 
     func promoteMeeting(
@@ -775,10 +775,12 @@ struct VoiceCaptureEngineTests {
         #expect(recoveredFlush.uploadedCount == 1)
         #expect(recoveredFlush.remainingCount == 0)
 
-        // Verify real WAV bytes were uploaded to VFS before segment metadata registration and local WAVs cleaned up after 2xx
+        // Verify merged full-session WAV bytes were uploaded ONCE (never overwriting earlier segments)
+        // and not needlessly re-uploaded when retrying metadata registration, with local WAVs cleaned up after 2xx
         let vfsUploads = await syncClient.recordedVFSUploads()
-        #expect(vfsUploads.count == 2)
-        #expect(vfsUploads.allSatisfy { $0.byteCount == 44 + 1_600 * 2 })
+        #expect(vfsUploads.count == 1)
+        #expect(vfsUploads[0].byteCount == 44 + (1_600 + 1_600) * 2)
+        #expect(vfsUploads[0].fileName.hasSuffix("_merged.wav"))
         let registeredSegments = await syncClient.recordedSegments()
         #expect(registeredSegments.last?.request.vfsFileID?.hasPrefix("vfs_file_") == true)
         #expect(FileManager.default.fileExists(atPath: await store.fileURL(for: seg1).path) == false)
@@ -827,6 +829,113 @@ struct VoiceCaptureEngineTests {
         #expect(failedVFSFlush.failedCount == 1)
         #expect(failedVFSFlush.remainingCount == 1)
         #expect(FileManager.default.fileExists(atPath: await store.fileURL(for: segA).path) == true)
+    }
+
+    @Test("Multi-segment capture defers partial audio upload mid-recording and uploads ONE merged WAV on finalize without overwriting")
+    func multiSegmentCaptureMergesAudioOnceOnFinalizeWithoutOverwriting() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let clock = MutableTestClock(epochSeconds: 1_766_563_200)
+        let store = AtomicSegmentStore(baseDirectory: tempDir)
+        let queue = OfflineSegmentUploadQueue(directory: tempDir, nowEpochSeconds: { clock.nowSeconds() })
+        let syncClient = MockCaptureSyncClient()
+        let engine = VoiceCaptureEngine(
+            config: VoiceCaptureConfig(sampleRate: 16_000, segmentDurationSeconds: 0.5),
+            serverID: "srv_merge",
+            sessionConfigurator: MockAudioSessionConfigurator(),
+            audioInput: MockVoiceProcessingInput(),
+            segmentStore: store,
+            uploadQueue: queue,
+            syncClient: syncClient,
+            nowEpochMs: { clock.nowMs() }
+        )
+
+        let personalUUID = "11111111-1111-4111-8111-111111111111"
+        let endpoint = ServerEndpoint(serverID: "srv_merge", baseURL: "https://box.example.com")
+        _ = try await engine.startSession(
+            endpoint: endpoint,
+            spaceID: personalUUID,
+            spaceSlug: "personal-demo",
+            deviceID: "ios-merge-test",
+            title: "Multi-Segment Sync"
+        )
+
+        // Segment 1 (0.5s, 8,000 samples, constant +0.25)
+        let seg1Samples = [Float](repeating: 0.25, count: 8_000)
+        let seg1 = try await engine.ingestAudioBuffer(seg1Samples)
+        #expect(seg1?.seqNo == 1)
+
+        // Flushing mid-recording MUST NOT upload partial audio or delete local WAVs!
+        let midFlush = try await engine.flushPendingUploads(endpoint: endpoint)
+        #expect(midFlush.deferredCount == 1)
+        #expect(await syncClient.recordedVFSUploads().isEmpty)
+        if let seg1 {
+            #expect(FileManager.default.fileExists(atPath: await store.fileURL(for: seg1).path) == true)
+        }
+
+        // Segment 2 (0.5s, 8,000 samples, constant -0.25)
+        let seg2Samples = [Float](repeating: -0.25, count: 8_000)
+        let seg2 = try await engine.ingestAudioBuffer(seg2Samples)
+        #expect(seg2?.seqNo == 2)
+
+        // Tail segment 3 (0.25s, 4,000 samples, constant +0.5) sealed during finalize
+        let seg3Samples = [Float](repeating: 0.5, count: 4_000)
+        #expect(try await engine.ingestAudioBuffer(seg3Samples) == nil)
+
+        let result = try await engine.finalizeSession(title: "Multi-Segment Sync Final")
+        #expect(result.sealedSegments.count == 3)
+        #expect(result.remainingPendingUploads == 0)
+
+        // Verify audio was uploaded ONCE as a merged WAV containing all 20,000 samples in order
+        let uploads = await syncClient.recordedVFSUploads()
+        #expect(uploads.count == 1)
+        let uploadedWAV = uploads[0].wavData
+        #expect(uploadedWAV.count == 44 + 20_000 * 2)
+        #expect(String(data: uploadedWAV.prefix(4), encoding: .ascii) == "RIFF")
+        #expect(String(data: uploadedWAV.subdata(in: 8..<12), encoding: .ascii) == "WAVE")
+
+        // Verify exact sample continuity across segment boundaries (seg1 -> seg2 -> seg3)
+        func pcm16Sample(at sampleIndex: Int) -> Int16 {
+            let offset = 44 + sampleIndex * 2
+            let lo = UInt16(uploadedWAV[offset])
+            let hi = UInt16(uploadedWAV[offset + 1]) << 8
+            return Int16(bitPattern: lo | hi)
+        }
+        #expect(abs(Int(pcm16Sample(at: 0)) - 8191) <= 2)
+        #expect(abs(Int(pcm16Sample(at: 7_999)) - 8191) <= 2)
+        #expect(abs(Int(pcm16Sample(at: 8_000)) - (-8191)) <= 2)
+        #expect(abs(Int(pcm16Sample(at: 15_999)) - (-8191)) <= 2)
+        #expect(abs(Int(pcm16Sample(at: 16_000)) - 16383) <= 2)
+        #expect(abs(Int(pcm16Sample(at: 19_999)) - 16383) <= 2)
+
+        // Verify all 3 segments were synced via uploadSegment in seqNo order
+        let syncedSegments = await syncClient.recordedSegments()
+        #expect(syncedSegments.map(\.request.seqNo) == [1, 2, 3])
+        #expect(syncedSegments.allSatisfy { $0.request.vfsFileID == "vfs_file_\(uploads[0].fileName)" })
+
+        // Verify all local segment files cleaned up after confirmed 2xx
+        for seg in result.sealedSegments {
+            #expect(FileManager.default.fileExists(atPath: await store.fileURL(for: seg).path) == false)
+        }
+    }
+
+    @Test("WAV merge enforces 250 MiB limit and rejects oversized merges with 413 payload_too_large")
+    func mergeWAVEnforcesSizeLimit() throws {
+        let wav1 = AtomicSegmentStore.encodeMonoPCM16WAV(samples: [Float](repeating: 0.1, count: 100), sampleRate: 16_000)
+        let wav2 = AtomicSegmentStore.encodeMonoPCM16WAV(samples: [Float](repeating: 0.2, count: 100), sampleRate: 16_000)
+        // Combined WAV = 44 + 400 = 444 bytes; set maxBytes = 400 to trigger deterministic 413 check
+        do {
+            _ = try AtomicSegmentStore.mergeMonoPCM16WAVPayloads([wav1, wav2], maxBytes: 400)
+            Issue.record("Expected 413 payload_too_large error when merged WAV exceeds maxBytes")
+        } catch let appErr as FDBAppError {
+            if case let .problem(problem) = appErr {
+                #expect(problem.status == 413)
+                #expect(problem.code == "payload_too_large")
+            } else {
+                Issue.record("Expected ProblemDetail(413), got \(appErr)")
+            }
+        }
     }
 
     @Test("Hardware Pipeline Primitives: Lock-free SPSC ring buffer, 48kHz->16kHz AVAudioConverter, permission gate, NotificationCenter & live transcript")
@@ -950,7 +1059,7 @@ struct VoiceCaptureEngineTests {
 
 @Suite("Layer 6 Step 2 Control-Plane Sync Client Wire Parity", .serialized)
 struct CaptureSessionSyncClientTests {
-    @Test("Encodes and decodes native /api/v1/meetings* endpoints matching live fdbased OpenAPI contract")
+    @Test("Encodes and decodes native /api/v1/meetings* V2 endpoints matching live fdbased OpenAPI contract")
     func step2WireContractRoundTrip() async throws {
         let vault = InMemoryCredentialVault()
         try await vault.saveBearerToken("fdb_test_token_123", for: "srv_live")
@@ -959,118 +1068,50 @@ struct CaptureSessionSyncClientTests {
             credentialVault: vault
         )
         let endpoint = ServerEndpoint(serverID: "srv_live", baseURL: "https://box.example.com")
+        let personalSpaceUUID = "11111111-1111-4111-8111-111111111111"
+        let teamSpaceUUID = "22222222-2222-4222-8222-222222222222"
 
         StubCaptureURLProtocol.state.reset { req in
             switch (req.method, req.path) {
             case ("POST", "/api/v1/meetings"):
-                return (
-                    201,
-                    "application/json",
-                    Data("""
-                    {
-                      "meeting": {
-                        "id": "cs_01",
-                        "space_id": "sp_personal",
-                        "title": "Design Sync",
-                        "status": "recording"
-                      },
-                      "transcript_md": "",
-                      "notes_md": "",
-                      "action_items": []
-                    }
-                    """.utf8)
-                )
+                return (201, "application/json", Data(#"{"meeting":{"id":"cs_01","space_id":"\#(personalSpaceUUID)","title":"Design Sync","status":"in_progress"},"transcript_md":"","notes_md":"","action_items":[],"segments":[]}"#.utf8))
 
             case ("POST", "/api/v1/meetings/cs_01/audio"):
-                return (
-                    200,
-                    "application/json",
-                    Data("""
-                    {
-                      "meeting": {
-                        "id": "cs_01",
-                        "space_id": "sp_personal",
-                        "title": "Design Sync",
-                        "status": "recording"
-                      },
-                      "transcript_md": "",
-                      "notes_md": "",
-                      "action_items": []
-                    }
-                    """.utf8)
-                )
+                return (200, "application/json", Data(#"{"meeting":{"id":"cs_01","space_id":"\#(personalSpaceUUID)","title":"Design Sync","status":"in_progress","has_audio_blob":true,"audio_filename":"seg_00001.wav"},"transcript_md":"","notes_md":"","action_items":[],"segments":[]}"#.utf8))
+
+            case ("PUT", "/api/v1/meetings/cs_01/segments"):
+                return (200, "application/json", Data(#"{"meeting":{"id":"cs_01","space_id":"\#(personalSpaceUUID)","title":"Design Sync","status":"in_progress"},"transcript_md":"Alice: Hello team","notes_md":"","action_items":[],"segments":[{"id":"seg_uuid_01","meeting_id":"cs_01","seq":1,"start_ms":0,"end_ms":30000,"channel":"mic","speaker_label":"Alice","text":"Hello team","confidence":0.94}]}"#.utf8))
 
             case ("PATCH", "/api/v1/meetings/cs_01"):
-                return (
-                    200,
-                    "application/json",
-                    Data("""
-                    {
-                      "meeting": {
-                        "id": "cs_01",
-                        "space_id": "sp_personal",
-                        "title": "Design Sync",
-                        "status": "completed"
-                      },
-                      "transcript_md": "",
-                      "notes_md": "",
-                      "action_items": []
-                    }
-                    """.utf8)
-                )
+                return (200, "application/json", Data(#"{"meeting":{"id":"cs_01","space_id":"\#(personalSpaceUUID)","title":"Design Sync","status":"completed"},"transcript_md":"Alice: Hello team","notes_md":"","action_items":[]}"#.utf8))
 
             case ("GET", "/api/v1/meetings/cs_01"):
-                return (
-                    200,
-                    "application/json",
-                    Data("""
-                    {
-                      "meeting": {
-                        "id": "cs_01",
-                        "space_id": "sp_personal",
-                        "title": "Design Sync",
-                        "status": "completed"
-                      },
-                      "transcript_md": "",
-                      "notes_md": "",
-                      "action_items": []
-                    }
-                    """.utf8)
-                )
+                return (200, "application/json", Data(#"{"meeting":{"id":"cs_01","space_id":"\#(personalSpaceUUID)","title":"Design Sync","status":"completed"},"transcript_md":"","notes_md":"","action_items":[]}"#.utf8))
 
-            case ("PATCH", "/api/v1/meetings/mtg_01"):
-                return (
-                    200,
-                    "application/json",
-                    Data("""
-                    {
-                      "id": "mtg_team_99",
-                      "space_id": "sp_team",
-                      "space_slug": "engineering",
-                      "title": "Design Review",
-                      "status": "ready",
-                      "promoted_from_meeting_id": "mtg_01"
-                    }
-                    """.utf8)
-                )
+            case ("POST", "/api/v1/meetings/mtg_01/promote"):
+                return (201, "application/json", Data(#"{"meeting":{"id":"mtg_team_99","space_id":"\#(teamSpaceUUID)","title":"Design Review","status":"completed","has_audio_blob":false},"transcript_md":"参会人 A: Hello team","notes_md":"","action_items":[]}"#.utf8))
 
             default:
                 return (404, "application/problem+json", Data("{\"status\":404,\"title\":\"Not Found\"}".utf8))
             }
         }
 
-        // 1. Create meeting via POST /api/v1/meetings
+        // 1. Create meeting via POST /api/v1/meetings with valid UUID space_id & status == "in_progress"
         let created = try await client.createCaptureSession(
             endpoint: endpoint,
             request: CreateCaptureSessionRequest(
+                spaceID: personalSpaceUUID,
                 spaceSlug: "personal-demo",
                 deviceID: "ios-dev-1",
                 sourceType: .mobileIOS,
                 channelLayout: .mono,
-                startedAt: "2026-12-25T10:00:00Z"
+                startedAt: "2026-12-25T10:00:00Z",
+                title: "Design Sync"
             )
         )
         #expect(created.id == "cs_01")
+        #expect(created.spaceID == personalSpaceUUID)
+        #expect(created.status == "in_progress")
         #expect(created.sourceType == "mobile_ios")
         #expect(created.channelLayout == "mono")
 
@@ -1085,6 +1126,7 @@ struct CaptureSessionSyncClientTests {
         )
         #expect(uploadedID == "cs_01")
 
+        // 3. Upsert structured segment via PUT /api/v1/meetings/{id}/segments (replace: false)
         let seg = try await client.uploadSegment(
             endpoint: endpoint,
             sessionID: created.id,
@@ -1096,13 +1138,19 @@ struct CaptureSessionSyncClientTests {
                 audioFingerprint: AudioFingerprint.zeroFingerprint,
                 vfsFileID: uploadedID,
                 durationMs: 30_000,
-                sizeBytes: 960_044
+                sizeBytes: 960_044,
+                transcriptText: "Hello team",
+                speaker: "Alice",
+                metadata: ["channel": .string("mic"), "confidence": .double(0.94)]
             )
         )
+        #expect(seg.id == "seg_uuid_01")
         #expect(seg.seqNo == 1)
+        #expect(seg.startMs == 0)
+        #expect(seg.endMs == 30_000)
         #expect(seg.vfsFileID == "cs_01")
 
-        // 3. Finalize session via PATCH /api/v1/meetings/{id}
+        // 4. Finalize session via PATCH /api/v1/meetings/{id}
         let finalized = try await client.finalizeCaptureSession(
             endpoint: endpoint,
             sessionID: created.id,
@@ -1111,22 +1159,24 @@ struct CaptureSessionSyncClientTests {
                 audioFingerprint: AudioFingerprint.zeroFingerprint,
                 qualityScore: 85.0,
                 totalSegments: 1,
-                totalDurationMs: 30_000
+                totalDurationMs: 30_000,
+                title: "Design Sync Final",
+                summary: "Agreed on V2 contract"
             )
         )
         #expect(finalized.meetingID == "cs_01")
         #expect(finalized.status == "completed")
 
-        // 4. Fetch meeting detail via GET /api/v1/meetings/{id}
+        // 5. Fetch meeting detail via GET /api/v1/meetings/{id}
         let fetched = try await client.fetchCaptureSession(endpoint: endpoint, sessionID: created.id)
         #expect(fetched.id == "cs_01")
 
-        // 5. Explicit promote via PATCH /api/v1/meetings/{id}
+        // 6. Explicit promote via POST /api/v1/meetings/{id}/promote
         let promoted = try await client.promoteMeeting(
             endpoint: endpoint,
             meetingID: "mtg_01",
             request: PromoteMeetingRequest(
-                targetSpaceID: "sp_team",
+                targetSpaceID: teamSpaceUUID,
                 targetSpaceSlug: "engineering",
                 stripRawAudio: true,
                 redactSpeakers: true,
@@ -1135,18 +1185,65 @@ struct CaptureSessionSyncClientTests {
             )
         )
         #expect(promoted.id == "mtg_team_99")
-        #expect(promoted.promotedFromMeetingID == "mtg_01")
+        #expect(promoted.spaceID == teamSpaceUUID)
         #expect(promoted.spaceSlug == "engineering")
+        #expect(promoted.title == "Design Review")
+        #expect(promoted.status == "completed")
+        #expect(promoted.promotedFromMeetingID == "mtg_01")
+        #expect(promoted.audioFileID == nil)
 
-        // Verify exact outgoing native /api/v1/meetings* routes & headers
+        // Verify exact outgoing native /api/v1/meetings* routes, headers & wire JSON payloads
         let recorded = StubCaptureURLProtocol.state.snapshot()
         #expect(recorded.count == 6)
+
+        // Assert POST /api/v1/meetings payload: status == "in_progress" (NEVER "recording") & valid space_id UUID
+        #expect(recorded[0].method == "POST")
         #expect(recorded[0].path == "/api/v1/meetings")
         #expect(recorded[0].authorization == "Bearer fdb_test_token_123")
         #expect(recorded[0].origin == "https://box.example.com")
+        let createJSON = try #require(JSONSerialization.jsonObject(with: recorded[0].body) as? [String: Any])
+        #expect(createJSON["status"] as? String == "in_progress")
+        #expect(createJSON["space_id"] as? String == personalSpaceUUID)
+        #expect(createJSON["title"] as? String == "Design Sync")
+        #expect(createJSON["started_at"] as? String == "2026-12-25T10:00:00Z")
+
+        // Assert POST /api/v1/meetings/{id}/audio multipart payload
         #expect(recorded[1].method == "POST")
         #expect(recorded[1].path == "/api/v1/meetings/cs_01/audio")
         #expect(recorded[1].body.range(of: Data([0x52, 0x49, 0x46, 0x46])) != nil)
+
+        // Assert PUT /api/v1/meetings/{id}/segments payload (replace == false + structured segment fields)
+        #expect(recorded[2].method == "PUT")
+        #expect(recorded[2].path == "/api/v1/meetings/cs_01/segments")
+        let segJSON = try #require(JSONSerialization.jsonObject(with: recorded[2].body) as? [String: Any])
+        #expect(segJSON["replace"] as? Bool == false)
+        let segItems = try #require(segJSON["segments"] as? [[String: Any]])
+        #expect(segItems.count == 1)
+        #expect(segItems[0]["seq"] as? Int == 1)
+        #expect(segItems[0]["start_ms"] as? Int == 0)
+        #expect(segItems[0]["end_ms"] as? Int == 30_000)
+        #expect(segItems[0]["channel"] as? String == "mic")
+        #expect(segItems[0]["speaker_label"] as? String == "Alice")
+        #expect(segItems[0]["text"] as? String == "Hello team")
+        #expect(abs((segItems[0]["confidence"] as? Double ?? 0) - 0.94) < 1e-6)
+
+        // Assert PATCH /api/v1/meetings/{id} finalize payload
+        #expect(recorded[3].method == "PATCH")
+        #expect(recorded[3].path == "/api/v1/meetings/cs_01")
+        let finalizeJSON = try #require(JSONSerialization.jsonObject(with: recorded[3].body) as? [String: Any])
+        #expect(finalizeJSON["status"] as? String == "completed")
+        #expect(finalizeJSON["audio_duration_ms"] as? Int == 30_000)
+        #expect(finalizeJSON["summary_md"] as? String == "Agreed on V2 contract")
+
+        // Assert POST /api/v1/meetings/{id}/promote payload (real V2 promote contract)
+        #expect(recorded[5].method == "POST")
+        #expect(recorded[5].path == "/api/v1/meetings/mtg_01/promote")
+        let promoteJSON = try #require(JSONSerialization.jsonObject(with: recorded[5].body) as? [String: Any])
+        #expect(promoteJSON["target_space_id"] as? String == teamSpaceUUID)
+        #expect(promoteJSON["strip_raw_audio"] as? Bool == true)
+        #expect(promoteJSON["redact_speakers"] as? Bool == true)
+        #expect(promoteJSON["note"] as? String == "Shared after review")
+        #expect(promoteJSON["linked_uris"] == nil)
 
         // Verify path-traversal rejection on sessionID / meetingID locally before network
         await #expect(throws: FDBAppError.self) {
@@ -1155,6 +1252,71 @@ struct CaptureSessionSyncClientTests {
         await #expect(throws: FDBAppError.self) {
             _ = try await client.fetchCaptureSession(endpoint: endpoint, sessionID: "cs%2f01")
         }
+    }
+
+    @Test("createCaptureSession rejects non-UUID space_id locally and resolves missing spaceID via GET /api/v1/spaces")
+    func createCaptureSessionValidatesAndResolvesSpaceUUID() async throws {
+        let client = CaptureSessionSyncClient(session: makeStubURLSession())
+        let endpoint = ServerEndpoint(serverID: "srv_uuid", baseURL: "https://box.example.com")
+        let resolvedPersonalUUID = "33333333-3333-4333-8333-333333333333"
+
+        // 1. Explicit non-UUID spaceID ("personal" or slug) MUST fail locally with 422 without hitting network
+        StubCaptureURLProtocol.state.reset { _ in
+            (500, "application/json", Data("{\"error\":\"should_not_hit_network\"}".utf8))
+        }
+        do {
+            _ = try await client.createCaptureSession(
+                endpoint: endpoint,
+                request: CreateCaptureSessionRequest(
+                    spaceID: "personal",
+                    spaceSlug: "personal-demo",
+                    deviceID: "ios-dev-1"
+                )
+            )
+            Issue.record("Expected validation_failed for non-UUID spaceID")
+        } catch let appErr as FDBAppError {
+            if case let .problem(problem) = appErr {
+                #expect(problem.status == 422)
+                #expect(problem.code == "validation_failed")
+            } else {
+                Issue.record("Expected ProblemDetail(422), got \(appErr)")
+            }
+        }
+        #expect(StubCaptureURLProtocol.state.snapshot().isEmpty)
+
+        // 2. When spaceID is omitted and spaceSlug is provided, resolve UUID via GET /api/v1/spaces
+        StubCaptureURLProtocol.state.reset { req in
+            switch (req.method, req.path) {
+            case ("GET", "/api/v1/spaces"):
+                return (200, "application/json", Data(#"[{"id":"\#(resolvedPersonalUUID)","slug":"personal-demo","name":"个人空间","file_count":0}]"#.utf8))
+            case ("POST", "/api/v1/meetings"):
+                return (201, "application/json", Data(#"{"meeting":{"id":"mtg_resolved_01","space_id":"\#(resolvedPersonalUUID)","title":"语音会议纪要","status":"in_progress"},"transcript_md":"","notes_md":"","action_items":[]}"#.utf8))
+            default:
+                return (404, "application/problem+json", Data("{\"status\":404}".utf8))
+            }
+        }
+
+        let created = try await client.createCaptureSession(
+            endpoint: endpoint,
+            request: CreateCaptureSessionRequest(
+                spaceID: nil,
+                spaceSlug: "personal-demo",
+                deviceID: "ios-dev-1"
+            )
+        )
+        #expect(created.id == "mtg_resolved_01")
+        #expect(created.spaceID == resolvedPersonalUUID)
+        #expect(created.status == "in_progress")
+
+        let recorded = StubCaptureURLProtocol.state.snapshot()
+        #expect(recorded.count == 2)
+        #expect(recorded[0].method == "GET")
+        #expect(recorded[0].path == "/api/v1/spaces")
+        #expect(recorded[1].method == "POST")
+        #expect(recorded[1].path == "/api/v1/meetings")
+        let createBody = try #require(JSONSerialization.jsonObject(with: recorded[1].body) as? [String: Any])
+        #expect(createBody["space_id"] as? String == resolvedPersonalUUID)
+        #expect(createBody["status"] as? String == "in_progress")
     }
 
     @Test("Explicit promotion rejects empty target space locally without hitting network")

@@ -34,7 +34,7 @@ struct AuditHardeningVoiceCaptureTests {
     private actor StubSyncClient: CaptureSessionSyncClientProtocol {
         func createCaptureSession(endpoint: ServerEndpoint, request: CreateCaptureSessionRequest) async throws -> CaptureSessionDTO {
             _ = (endpoint, request)
-            return CaptureSessionDTO(id: "cs_deinit", status: "recording")
+            return CaptureSessionDTO(id: "cs_deinit", status: "in_progress")
         }
         func uploadSegment(endpoint: ServerEndpoint, sessionID: String, request: UploadCaptureSegmentRequest) async throws -> CaptureAudioSegmentDTO {
             _ = (endpoint, sessionID, request)
@@ -42,11 +42,11 @@ struct AuditHardeningVoiceCaptureTests {
         }
         func finalizeCaptureSession(endpoint: ServerEndpoint, sessionID: String, request: FinalizeCaptureSessionRequest) async throws -> CaptureSessionDTO {
             _ = (endpoint, request)
-            return CaptureSessionDTO(id: sessionID, status: "finalized")
+            return CaptureSessionDTO(id: sessionID, status: "completed")
         }
         func fetchCaptureSession(endpoint: ServerEndpoint, sessionID: String) async throws -> CaptureSessionDTO {
             _ = endpoint
-            return CaptureSessionDTO(id: sessionID, status: "recording")
+            return CaptureSessionDTO(id: sessionID, status: "in_progress")
         }
         func promoteMeeting(endpoint: ServerEndpoint, meetingID: String, request: PromoteMeetingRequest) async throws -> PromotedMeetingDTO {
             _ = (endpoint, request)
@@ -226,7 +226,7 @@ struct AuditHardeningVoiceCaptureTests {
 
         // 3. 401 triggers UnauthorizedCoordinator refresh and retries once cleanly
         let coordinator = UnauthorizedCoordinator { _ in true }
-        let okPayload = Data(#"{"id":"cs_01","status":"recording"}"#.utf8)
+        let okPayload = Data(#"{"id":"cs_01","status":"in_progress"}"#.utf8)
         AuditCaptureURLProtocol.box.configure([
             .status(401, Data(#"{"status":401,"title":"Unauthorized"}"#.utf8)),
             .status(200, okPayload),

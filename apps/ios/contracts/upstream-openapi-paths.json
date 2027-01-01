@@ -285,6 +285,22 @@
       "GET",
       "POST"
     ],
+    "/api/v1/meetings/{id}/extract-actions": [
+      "POST"
+    ],
+    "/api/v1/meetings/{id}/generate-minutes": [
+      "POST"
+    ],
+    "/api/v1/meetings/{id}/promote": [
+      "POST"
+    ],
+    "/api/v1/meetings/{id}/segments": [
+      "GET",
+      "PUT"
+    ],
+    "/api/v1/meetings/{id}/speakers": [
+      "PATCH"
+    ],
     "/api/v1/members": [
       "GET",
       "POST"
