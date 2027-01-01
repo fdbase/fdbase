@@ -4,7 +4,7 @@
  */
 import { Clipboard, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import {
   formatPackageBytes,
   PLUGIN_MARKET_GROUP_LABEL_KEY,
@@ -31,29 +31,44 @@ function marketGroupLabel(group: PluginMarketGroup): string {
   return t(PLUGIN_MARKET_GROUP_LABEL_KEY[group]);
 }
 
-function inferNetworkPolicyLabel(item: StorePluginItem): string {
+function inferNetworkPolicyLabel(item: StorePluginItem, isZh: boolean): string {
   if (item.publicRoutes && item.publicRoutes.length > 0) {
-    return `受控白名单外联 (${item.publicRoutes.join(", ")})`;
+    return isZh
+      ? `受控白名单外联 (${item.publicRoutes.join(", ")})`
+      : `Allowlist outbound (${item.publicRoutes.join(", ")})`;
   }
   const sec = `${item.securityLabel} ${item.securityNote ?? ""}`.toLowerCase();
   if (sec.includes("allowlist") || sec.includes("outbound") || sec.includes("外联")) {
-    return "受控白名单外联 (allowlist)";
+    return isZh ? "受控白名单外联 (allowlist)" : "Allowlist outbound (allowlist)";
   }
-  return "禁止外网出站 (none · 本地沙箱)";
+  return isZh ? "禁止外网出站 (none · 本地沙箱)" : "No outbound network (none · local sandbox)";
 }
 
-function inferRiskLevel(item: StorePluginItem): { label: string; tone: "neutral" | "warning" | "danger" } {
+function inferRiskLevel(
+  item: StorePluginItem,
+  isZh: boolean,
+): { label: string; tone: "neutral" | "warning" | "danger" } {
   const hasWriteTool = (item.tools ?? []).some((tool) => tool.risk === "write_requires_approval");
   if (hasWriteTool) {
-    return { label: "中风险 · 含写操作（需审批）", tone: "warning" };
+    return {
+      label: isZh ? "中风险 · 含写操作（需审批）" : "Medium Risk · Write tools (HITL)",
+      tone: "warning",
+    };
   }
   if (item.kind === "harness") {
-    return { label: "本机受控进程 · 需 HITL", tone: "warning" };
+    return {
+      label: isZh ? "本机受控进程 · 需 HITL" : "Local Supervised Process · HITL",
+      tone: "warning",
+    };
   }
-  return { label: "低风险 · 只读 / 声明式", tone: "neutral" };
+  return {
+    label: isZh ? "低风险 · 只读 / 声明式" : "Low Risk · Read-only / Declarative",
+    tone: "neutral",
+  };
 }
 
 export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
+  const isZh = () => resolvedLocale() === "zh-CN";
   const copied = signal(false);
   const permDialogOpen = signal(false);
 
@@ -125,7 +140,15 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               size="sm"
               testID="plugin-detail-hot-reload-btn"
               disabled={Boolean(props.hotReloading)}
-              label={props.hotReloading ? "重载中…" : "热重载"}
+              label={
+                props.hotReloading
+                  ? isZh()
+                    ? "重载中…"
+                    : "Reloading…"
+                  : isZh()
+                    ? "热重载"
+                    : "Hot Reload"
+              }
               onPress={() => props.onHotReload?.()}
             />
           </If>
@@ -174,7 +197,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
           <ToneButton
             variant="secondary"
             testID="plugin-detail-permissions-btn"
-            label="权限审查"
+            label={isZh() ? "权限审查" : "Permissions"}
             onPress={() => permDialogOpen.set(true)}
           />
 
@@ -221,8 +244,16 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
       <ToneDialog
         open={permDialogOpen()}
         testID="plugin-permission-dialog"
-        title={`ManifestV2 权限审查 · ${props.item.title}`}
-        description="核对插件声明的网络出站策略、空间文件范围、工具写权限与声明式 UI 插槽。禁止执行任意第三方 JS。"
+        title={
+          isZh()
+            ? `ManifestV2 权限审查 · ${props.item.title}`
+            : `ManifestV2 Permission Review · ${props.item.title}`
+        }
+        description={
+          isZh()
+            ? "核对插件声明的网络出站策略、空间文件范围、工具写权限与声明式 UI 插槽。禁止执行任意第三方 JS。"
+            : "Review outbound network policy, workspace scopes, write tools, and declarative UI slots. Arbitrary third-party JS is prohibited."
+        }
         onClose={() => permDialogOpen.set(false)}
         footer={
           <View class="flex-row items-center justify-end gap-2">
@@ -230,7 +261,7 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               variant="secondary"
               size="sm"
               testID="plugin-permission-cancel-btn"
-              label="关闭"
+              label={isZh() ? "关闭" : "Close"}
               onPress={() => permDialogOpen.set(false)}
             />
             <If when={props.item.toggleable}>
@@ -238,7 +269,15 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                 variant="primary"
                 size="sm"
                 testID="plugin-permission-confirm-btn"
-                label={props.item.enabled ? "确认停用插件" : "确认授权并启用"}
+                label={
+                  props.item.enabled
+                    ? isZh()
+                      ? "确认停用插件"
+                      : "Disable Plugin"
+                    : isZh()
+                      ? "确认授权并启用"
+                      : "Approve & Enable"
+                }
                 onPress={() => {
                   permDialogOpen.set(false);
                   props.onToggle?.(props.item, !props.item.enabled);
@@ -251,43 +290,49 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
         <View class="gap-3">
           <View class="flex-row items-center justify-between rounded-[10px] bg-tint-field px-3 py-2.5">
             <View class="gap-0.5">
-              <Text class="text-xs text-ink-tertiary">风险分级</Text>
+              <Text class="text-xs text-ink-tertiary">{isZh() ? "风险分级" : "Risk Level"}</Text>
               <Text class="text-sm font-medium text-foreground">{props.item.securityLabel}</Text>
             </View>
             <ToneBadge
-              label={inferRiskLevel(props.item).label}
-              tone={inferRiskLevel(props.item).tone}
+              label={inferRiskLevel(props.item, isZh()).label}
+              tone={inferRiskLevel(props.item, isZh()).tone}
             />
           </View>
 
           <View class="rounded-[10px] border border-border bg-surface p-3 gap-2">
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary">网络策略</Text>
+              <Text class="text-xs text-ink-tertiary">{isZh() ? "网络策略" : "Network Policy"}</Text>
               <Text testID="plugin-perm-network" class="text-xs font-mono text-foreground">
-                {inferNetworkPolicyLabel(props.item)}
+                {inferNetworkPolicyLabel(props.item, isZh())}
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary">文件与空间范围</Text>
+              <Text class="text-xs text-ink-tertiary">{isZh() ? "文件与空间范围" : "Space & File Scopes"}</Text>
               <Text testID="plugin-perm-scopes" class="text-xs font-mono text-foreground">
                 {props.item.scopes && props.item.scopes.length > 0
                   ? props.item.scopes.join(", ")
-                  : "当前 Space 隔离沙箱"}
+                  : isZh()
+                    ? "当前 Space 隔离沙箱"
+                    : "Active Space sandbox only"}
               </Text>
             </View>
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-xs text-ink-tertiary">UI 声明式插槽</Text>
+              <Text class="text-xs text-ink-tertiary">{isZh() ? "UI 声明式插槽" : "Declarative UI Slots"}</Text>
               <Text testID="plugin-perm-slots" class="text-xs font-mono text-foreground">
                 {props.item.uiSlots && props.item.uiSlots.length > 0
                   ? props.item.uiSlots.join(", ")
-                  : "无 UI 插槽声明"}
+                  : isZh()
+                    ? "无 UI 插槽声明"
+                    : "No UI slots declared"}
               </Text>
             </View>
           </View>
 
           <If when={Boolean(props.item.tools && props.item.tools.length > 0)}>
             <View class="gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">声明工具列表</Text>
+              <Text class="text-xs font-medium text-ink-secondary">
+                {isZh() ? "声明工具列表" : "Declared Tools"}
+              </Text>
               <View class="rounded-[10px] border border-border bg-surface overflow-hidden">
                 <Each of={props.item.tools ?? []} key={(tool) => tool.name}>
                   {(tool, idx) => (
@@ -299,7 +344,13 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                       <Text class="text-xs font-mono text-foreground truncate">{tool().name}</Text>
                       <ToneBadge
                         label={
-                          tool().risk === "write_requires_approval" ? "写操作 · 需审批" : "只读"
+                          tool().risk === "write_requires_approval"
+                            ? isZh()
+                              ? "写操作 · 需审批"
+                              : "Write · HITL"
+                            : isZh()
+                              ? "只读"
+                              : "Read-only"
                         }
                         tone={tool().risk === "write_requires_approval" ? "warning" : "neutral"}
                       />

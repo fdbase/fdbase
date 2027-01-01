@@ -15,7 +15,12 @@ import { Button } from "nsh/base";
 import { apiClient } from "../lib/api";
 import { resolvedLocale } from "../lib/i18n";
 import { nativeBridge } from "../lib/native";
-import { activeSpaceId, clearApprovalNotification, pushToast } from "../lib/store";
+import {
+  activeSpaceId,
+  clearApprovalNotification,
+  pushToast,
+  syncApprovalsPendingState,
+} from "../lib/store";
 import type { ApprovalItem, ShimSessionInfo } from "../lib/types";
 import {
   G2,
@@ -66,10 +71,20 @@ export function ApprovalsView(): JSX.Element {
         nativeBridge.shimList().catch(() => [] as ShimSessionInfo[]),
       ]);
       const merged = [
-        ...fromShimSessions(shimRes),
+        ...fromShimSessions(shimRes, isZh()),
         ...serverRes.approvals.map(fromServerApproval),
       ];
       records.set(merged);
+      syncApprovalsPendingState(
+        merged
+          .filter((r) => r.status === "pending")
+          .map((r) => ({
+            id: r.id,
+            title: r.title,
+            summary: r.payloadPreview || r.toolName,
+            createdAt: r.createdAt,
+          })),
+      );
       if (!selectedId() && merged.length > 0) {
         selectedId.set(merged[0].id);
       }

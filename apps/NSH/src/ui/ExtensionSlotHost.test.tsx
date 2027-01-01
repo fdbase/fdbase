@@ -3,6 +3,10 @@
  */
 import { describe, expect, open, test } from "nsh/test";
 import {
+  buildExtensionSlotContributions,
+  setExtensionSlotContributions,
+} from "../lib/store";
+import {
   EXTENSION_UI_SLOTS,
   sanitizeExtensionContributions,
   validateDeclarativeUiNode,
@@ -18,6 +22,42 @@ describe("ExtensionSlotHost declarative JSON validation & security", () => {
       "settings_section",
       "command_palette",
     ]);
+  });
+
+  test("maps enabled ManifestV2 catalog entries into live slot contributions and skips disabled or unknown slots", () => {
+    const mapped = buildExtensionSlotContributions([
+      {
+        id: "ext-crm",
+        name: "CRM Sync",
+        description: "Syncs CRM accounts",
+        grade: "G1",
+        driver: "mcp",
+        capabilities: ["crm.read"],
+        enabled: true,
+        status: "connected",
+        source: "mcp",
+        network_policy: "allowlist",
+        ui_slots: ["home_widget", "command_palette", "unknown_slot"],
+      },
+      {
+        id: "ext-disabled",
+        name: "Disabled Plugin",
+        description: "Should not mount",
+        grade: "G2",
+        driver: "sidecar",
+        capabilities: [],
+        enabled: false,
+        status: "disabled",
+        source: "wire",
+        network_policy: "none",
+        ui_slots: ["home_widget"],
+      },
+    ]);
+    expect(mapped.length).toBe(2);
+    expect(mapped.map((m) => m.slot)).toEqual(["home_widget", "command_palette"]);
+    expect(mapped[0].pluginId).toBe("ext-crm");
+    expect(mapped[1].node.type).toBe("action_bar");
+    setExtensionSlotContributions([]);
   });
 
   test("rejects arbitrary JS, unknown node types, event handler keys, and javascript: URIs", () => {

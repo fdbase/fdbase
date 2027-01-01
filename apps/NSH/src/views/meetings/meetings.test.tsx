@@ -9,6 +9,10 @@ import {
   levelDbToPercent,
   meetingsBridge,
 } from "./meetingsBridge";
+import {
+  formatSpoolStatusLabel,
+  formatTranscriptChannelLabel,
+} from "./TranscriptSegmentsPane";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
   return {
@@ -88,6 +92,15 @@ describe("meetingsBridge PIPL compliance & local minutes builder", () => {
     expect(payload.tableRows.length).toBe(1);
     expect(payload.memoryProposals.length).toBe(1);
     expect(payload.pagePayload.markdown).toContain("Q1 架构评审");
+
+    // Localized transcript channel & spool status labels (zero bare English enum leaks in zh-CN)
+    expect(formatTranscriptChannelLabel("mic", true)).toBe("麦克风");
+    expect(formatTranscriptChannelLabel("system", true)).toBe("系统音频");
+    expect(formatTranscriptChannelLabel("dual_lr", true)).toBe("双轨采集");
+    expect(formatTranscriptChannelLabel("dual_lr", false)).toBe("Dual Track");
+    expect(formatSpoolStatusLabel("pending", true)).toBe("待上传");
+    expect(formatSpoolStatusLabel("failed", true)).toBe("上传失败");
+    expect(formatSpoolStatusLabel("uploaded", false)).toBe("Uploaded");
   });
 });
 

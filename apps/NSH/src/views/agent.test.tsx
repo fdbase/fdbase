@@ -1111,6 +1111,65 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     }
   });
 
+  test("P0-2 server contract sync: hydrates persisted compactions and merges server FTS5 search hits", async () => {
+    const origListMessages = apiClient.listMessages;
+    const origListCompactions = apiClient.listCompactions;
+    const origSearchChatMessages = apiClient.searchChatMessages;
+    apiClient.listMessages = async () => ({
+      messages: [
+        {
+          id: "m-tail-1",
+          conversation_id: "conv-sync-1",
+          role: "assistant",
+          content: "最新结论已归档",
+          created_at: "2026-04-02T12:00:05Z",
+        },
+      ],
+    });
+    apiClient.listCompactions = async () => ({
+      compactions: [
+        {
+          id: "cmp-9",
+          summary: "已压缩早期架构讨论（共 12 条）",
+          compacted_count: 12,
+          tokens_before: 18000,
+          tokens_after: 2400,
+          created_at: "2026-04-02T12:00:00Z",
+        },
+      ],
+    });
+    apiClient.searchChatMessages = async () => ({
+      hits: [
+        {
+          conversation_id: "conv-remote-9",
+          conversation_title: "远端 FTS5 会话",
+          message_id: "m-r9",
+          role: "assistant",
+          snippet: "命中远端全文检索关键字 ManifestV2",
+          created_at: "2026-04-02T11:30:00Z",
+        },
+      ],
+      total: 1,
+    });
+    try {
+      const store = createAgentWorkbenchStore();
+      await store.selectConversation("conv-sync-1");
+      const compactionCard = store.messages().find((m) => Boolean(decodeCompactionMessage(m)));
+      expect(Boolean(compactionCard)).toBe(true);
+      expect(decodeCompactionMessage(compactionCard!)?.compactedCount).toBe(12);
+      expect(decodeCompactionMessage(compactionCard!)?.tokensSaved).toBe(15600);
+
+      const remoteHits = await store.searchServerMessages("ManifestV2");
+      expect(remoteHits.some((h) => h.conversation.id === "conv-remote-9")).toBe(true);
+      expect(remoteHits[0].snippet).toContain("ManifestV2");
+      store.dispose();
+    } finally {
+      apiClient.listMessages = origListMessages;
+      apiClient.listCompactions = origListCompactions;
+      apiClient.searchChatMessages = origSearchChatMessages;
+    }
+  });
+
   test("P0-2 headless UI: Space @mentions, /slash palette + compaction card, right-side asset preview, diff accept/reject, full-text search & 0 keybind leaks", async () => {
     const app = await open("./agent/AgentTestHarness.tsx", {
       width: 1360,
