@@ -6,16 +6,9 @@
 import type { DataTableSortDirection, TreeItem } from "nsh/base";
 import { apiClient } from "../../lib/api";
 import { compareLocaleText, resolvedBcp47, t } from "../../lib/i18n";
-import type {
-  KbNode,
-  ReorderWorkspaceNodeItem,
-  TableField,
-  TableFieldType,
-  TableRecord,
-  TableSchema,
-  WorkspaceFilterKind,
-  WorkspaceNode,
-} from "../../lib/types";
+import type { KbNode, ReorderWorkspaceNodeItem, TableField, TableFieldType, TableRecord, TableSchema, WorkspaceFilterKind, WorkspaceNode } from "../../lib/types";
+import { isVirtualMemoryFileNode, isVirtualMemoryFolderNode, isVirtualMemoryNode } from "./workspaceProjection";
+export * from "./workspaceProjection";
 
 export interface MarkdownHeading {
   id: string;
@@ -560,12 +553,7 @@ function isNestableWorkspaceKind(kind: WorkspaceNode["node_kind"]): boolean {
   return kind === "page" || kind === "table" || kind === "folder";
 }
 
-/**
- * Builds hierarchical NSH `TreeItem[]` from unified `WorkspaceNode[]` (Notion-style universal nesting).
- * All non-archived `page` / `table` / `folder` nodes are marked `expandable: true`; when they have
- * zero real children, a disabled faint placeholder child (`No pages inside`) is injected so
- * expanding never feels unresponsive.
- */
+/** Builds hierarchical NSH `TreeItem[]` from unified `WorkspaceNode[]` (universal nesting + read-only virtual memory). */
 export function buildWorkspaceTreeItems(nodes: WorkspaceNode[]): TreeItem[] {
   const active = nodes.filter((n) => !n.archived_at);
   const byId = new Map<string, WorkspaceNode>();
@@ -590,29 +578,23 @@ export function buildWorkspaceTreeItems(nodes: WorkspaceNode[]): TreeItem[] {
     visited.add(node.id);
     const rawKids = (childrenByParent.get(node.id) ?? []).filter((k) => !visited.has(k.id));
     const kids = sortWorkspaceSiblings(rawKids);
+
+    if (isVirtualMemoryFolderNode(node)) {
+      return { id: node.id, label: node.title_cache || t("pages.untitled"), expandable: true, children: kids.map(toTreeItem) };
+    }
+    if (isVirtualMemoryFileNode(node)) {
+      return { id: node.id, label: node.title_cache || t("pages.untitled") };
+    }
+
     const canNest = isNestableWorkspaceKind(node.node_kind) || kids.length > 0;
     if (canNest) {
       const childItems: TreeItem[] =
         kids.length > 0
           ? kids.map(toTreeItem)
-          : [
-              {
-                id: `${WORKSPACE_EMPTY_CHILD_PREFIX}${node.id}`,
-                label: t("workspace.noPagesInside"),
-                disabled: true,
-              },
-            ];
-      return {
-        id: node.id,
-        label: node.title_cache || t("pages.untitled"),
-        expandable: true,
-        children: childItems,
-      };
+          : [{ id: `${WORKSPACE_EMPTY_CHILD_PREFIX}${node.id}`, label: t("workspace.noPagesInside"), disabled: true }];
+      return { id: node.id, label: node.title_cache || t("pages.untitled"), expandable: true, children: childItems };
     }
-    return {
-      id: node.id,
-      label: node.title_cache || t("pages.untitled"),
-    };
+    return { id: node.id, label: node.title_cache || t("pages.untitled") };
   };
 
   return sortWorkspaceSiblings(roots).map(toTreeItem);
@@ -682,14 +664,14 @@ export function buildFlatMoveDestinations(
 
 function getOrderedSiblings(nodes: WorkspaceNode[], nodeId: string): WorkspaceNode[] {
   const target = nodes.find((n) => n.id === nodeId && !n.archived_at);
-  if (!target) return [];
+  if (!target || isVirtualMemoryNode(target)) return [];
   const parentId = target.parent_id ?? null;
   const activeIds = new Set(nodes.filter((n) => !n.archived_at).map((n) => n.id));
   const normalizedTargetParent =
     parentId && activeIds.has(parentId) && parentId !== target.id ? parentId : null;
 
   const siblings = nodes.filter((n) => {
-    if (n.archived_at) return false;
+    if (n.archived_at || isVirtualMemoryNode(n)) return false;
     const pid = n.parent_id ?? null;
     const normalizedPid = pid && activeIds.has(pid) && pid !== n.id ? pid : null;
     return normalizedPid === normalizedTargetParent;
@@ -768,6 +750,7 @@ export function computeTreeDropPlan(
   const dragged = byId.get(draggedId);
   const target = byId.get(targetId);
   if (!dragged || !target) return null;
+  if (isVirtualMemoryNode(dragged) || isVirtualMemoryNode(target)) return null;
 
   // Never allow dropping onto/under a descendant of draggedId (cycle prevention)
   if (isDescendantOrSelf(active, targetId, draggedId)) return null;
@@ -788,7 +771,9 @@ export function computeTreeDropPlan(
   }
 
   const currentSiblingsUnderTargetParent = sortWorkspaceSiblings(
-    active.filter((n) => normalizeParent(n.parent_id, n.id) === nextParentId),
+    active.filter(
+      (n) => !isVirtualMemoryNode(n) && normalizeParent(n.parent_id, n.id) === nextParentId,
+    ),
   );
   const siblingsWithoutDragged = currentSiblingsUnderTargetParent.filter(
     (n) => n.id !== draggedId,
@@ -1434,6 +1419,10 @@ export function defaultIconNameForWorkspaceKind(kind: string): string {
       return "paperclip";
     case "folder":
       return "folder";
+    case "memory_projection_folder":
+      return "brain";
+    case "memory_projection_file":
+      return "file-text";
     case "meeting":
       return "mic";
     case "calendar":
@@ -1509,6 +1498,7 @@ export function canDropWorkspaceNode(
   const dragNode = byId.get(dragId);
   const targetNode = byId.get(targetId);
   if (!dragNode || !targetNode) return false;
+  if (isVirtualMemoryNode(dragNode) || isVirtualMemoryNode(targetNode)) return false;
 
   if (isWorkspaceDescendant(active, dragId, targetId)) return false;
 
@@ -1525,7 +1515,7 @@ export function canDropWorkspaceNode(
 /**
  * Computes contiguous 0-based `sort_order` items for all affected sibling groups after
  * dropping `dragId` relative to `targetId` (`before` | `after` | `inside`).
- * Returns `null` if the drop is invalid (missing node, self-drop, or cycle).
+ * Returns `null` if the drop is invalid (missing node, self-drop, virtual memory node, or cycle).
  */
 export function buildReorderItemsAfterDrop(
   nodes: WorkspaceNode[],
@@ -1553,7 +1543,9 @@ export function buildReorderItemsAfterDrop(
 
   const siblingsOf = (parentId: string | null): WorkspaceNode[] =>
     sortWorkspaceSiblings(
-      active.filter((n) => normalizeActiveParentId(n, activeIds) === parentId),
+      active.filter(
+        (n) => !isVirtualMemoryNode(n) && normalizeActiveParentId(n, activeIds) === parentId,
+      ),
     );
 
   const destOrdered = siblingsOf(destParentId).filter((n) => n.id !== dragId);

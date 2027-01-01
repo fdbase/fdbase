@@ -209,12 +209,11 @@ export interface TableCanvasProps {
   externalBreadcrumbs?: ChromeBreadcrumb[] | null;
   onExternalBreadcrumbPress?: (id: string) => void;
   /** Fires whenever icon, cover, cover position, or pin state changes. */
-  onUpdateNodeMeta?: (patch: {
-    icon?: string | null;
-    cover_url?: string | null;
-    cover_position?: number;
-    is_pinned?: boolean;
-  }) => void;
+  onUpdateNodeMeta?: (patch: { icon?: string | null; cover_url?: string | null; cover_position?: number; is_pinned?: boolean }) => void;
+  canNavigateBack?: boolean;
+  canNavigateForward?: boolean;
+  onNavigateBack?: () => void;
+  onNavigateForward?: () => void;
   onDuplicateTable?: () => void;
   onDeleteTable?: () => void;
 }
@@ -2087,14 +2086,11 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
         >
           {/* Unified Notion Page Chrome (W3: headerInsetClass="pl-0", 46px Top Bar, Bold Database Title + Single-row View Bar) */}
           <WorkspacePageChrome
-            breadcrumbs={tableBreadcrumbs()}
-            breadcrumbsTestID="tables-breadcrumbs"
-            contentMaxWidthClass="w-full"
-            headerPaddingClass="px-6"
-            headerInsetClass="pl-0"
-            icon={effectiveIcon()}
-            coverUrl={effectiveCoverUrl()}
-            coverPosition={effectiveCoverPosition()}
+            breadcrumbs={tableBreadcrumbs()} breadcrumbsTestID="tables-breadcrumbs"
+            canNavigateBack={props.canNavigateBack} canNavigateForward={props.canNavigateForward}
+            onNavigateBack={props.onNavigateBack} onNavigateForward={props.onNavigateForward}
+            contentMaxWidthClass="w-full" headerPaddingClass="px-6" headerInsetClass="pl-0"
+            icon={effectiveIcon()} coverUrl={effectiveCoverUrl()} coverPosition={effectiveCoverPosition()}
             isPinned={effectiveIsPinned()}
             updatedAt={props.nodeMeta?.updatedAt ?? activeTable()?.updated_at ?? null}
             shareUri={

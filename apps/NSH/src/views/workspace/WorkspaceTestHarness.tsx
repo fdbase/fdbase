@@ -48,11 +48,16 @@ function WorkspaceTestHarness() {
   const ready = signal(true);
   const isolatedPane = signal<HarnessPane | null>(null);
 
-  // Sync harness pane when code inside views calls `navigate(...)` (e.g. MemoryView fdb:// jump)
+  // Sync harness pane only when code inside views changes `activeRoute`/`activeRouteParams`
+  // (avoid subscribing to `isolatedPane()` so explicit harness isolation buttons aren't immediately cleared).
+  let lastRoute = activeRoute();
+  let lastParams = activeRouteParams();
   effect(() => {
-    const _route = activeRoute();
-    const _params = activeRouteParams();
-    if (isolatedPane() !== null) {
+    const route = activeRoute();
+    const params = activeRouteParams();
+    if (route !== lastRoute || params !== lastParams) {
+      lastRoute = route;
+      lastParams = params;
       void Promise.resolve().then(() => isolatedPane.set(null));
     }
   });
@@ -117,7 +122,6 @@ function WorkspaceTestHarness() {
           variant="ghost"
           testID="harness-nav-files"
           onPress={() => {
-            navigate("files");
             isolatedPane.set("files");
           }}
         />

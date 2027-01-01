@@ -22,7 +22,7 @@ import {
 import { Button, type SelectItem, TextView } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { apiClient } from "../lib/api";
-import { resolvedLocale, t } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import { nativeBridge } from "../lib/native";
 import {
   activeRouteParams,
@@ -44,7 +44,6 @@ import {
   TONE_MARKDOWN_STATIC_OPTIONS,
   ToneButton,
   ToneCopyButton,
-  ToneDialog,
   ToneEmpty,
   ToneIcon,
   ToneInput,
@@ -52,6 +51,8 @@ import {
   type ToneSegmentedItem,
   ToneTooltip,
 } from "../ui";
+import { buildSafeCodeBlockMarkdown, FilesDialogs, filesCopy } from "./workspace/FilesDialogs";
+export { buildSafeCodeBlockMarkdown };
 import { StyledSelect } from "./workspace/StyledSelect";
 import {
   detectCodeLanguage,
@@ -64,43 +65,12 @@ type FilesFace = "space" | "local";
 type FilesLayout = "list" | "grid";
 
 export interface FilesViewProps {
+  /** When embedded inside WorkspaceView, hides standalone top bar and left file sidebar. */
+  hideSidebar?: boolean;
+  /** Controlled space file ID (reactive when passed from WorkspaceView). */
+  fileId?: string | null;
   initialFileId?: string | null;
   onSelectFile?: (fileId: string) => void;
-}
-
-/**
- * Wraps source code in a collision-safe fenced Markdown block so native `<TextView>`
- * applies unified `TONE_MARKDOWN_CLASSES` + `syntax.*` highlighting even if the file
- * contains embedded triple backticks (ZC-03).
- */
-export function buildSafeCodeBlockMarkdown(code: string, language: string): string {
-  let maxTicks = 0;
-  const matches = code.match(/`+/g);
-  if (matches) {
-    for (const run of matches) {
-      if (run.length > maxTicks) maxTicks = run.length;
-    }
-  }
-  const fence = "`".repeat(Math.max(3, maxTicks + 1));
-  const safeLang = language.replace(/[^a-zA-Z0-9_+-]/g, "") || "text";
-  return `${fence}${safeLang}\n${code}\n${fence}`;
-}
-
-function filesCopy() {
-  const zh = resolvedLocale() === "zh-CN";
-  return zh
-    ? {
-        copyCode: "复制代码",
-        copiedCode: "已复制",
-        linesCount: (n: number) => `${n} 行`,
-        itemsCount: (n: number) => `${n} 个项目`,
-      }
-    : {
-        copyCode: "Copy code",
-        copiedCode: "Copied",
-        linesCount: (n: number) => `${n} lines`,
-        itemsCount: (n: number) => `${n} items`,
-      };
 }
 
 const faceSegments = (): readonly ToneSegmentedItem<FilesFace>[] => [
@@ -184,7 +154,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
     pendingDeleteTimers.clear();
   });
 
-  const selectSpaceFile = (node: KbNode) => {
+  const selectSpaceFile = (node: KbNode, notifyParent = true) => {
     const item: UnifiedFileItem = {
       id: node.id,
       name: node.title,
@@ -198,7 +168,9 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
       sourceFace: "space",
     };
     selectedItem.set(item);
-    props?.onSelectFile?.(node.id);
+    if (notifyParent) {
+      props?.onSelectFile?.(node.id);
+    }
     previewTruncated.set(false);
     previewImageSrc.set("");
     previewImageError.set(null);
@@ -257,6 +229,31 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
     }
   };
 
+  const selectSpaceFileById = async (targetId: string, notifyParent = false) => {
+    const existing = spaceFiles().find((f) => f.id === targetId);
+    if (existing) {
+      selectSpaceFile(existing, notifyParent);
+      return;
+    }
+    previewLoading.set(true);
+    try {
+      const detail = await apiClient.getKbNode(targetId);
+      spaceFiles.update((list) =>
+        list.some((n) => n.id === detail.id)
+          ? list.map((n) => (n.id === detail.id ? { ...n, ...detail } : n))
+          : [detail, ...list],
+      );
+      if (props?.fileId === undefined || props.fileId === targetId) {
+        selectSpaceFile(detail, notifyParent);
+      }
+    } catch {
+      if (props?.fileId === targetId) {
+        selectedItem.set(null);
+        previewLoading.set(false);
+      }
+    }
+  };
+
   const loadSpaceFiles = async (spaceId: string) => {
     loading.set(true);
     let docs: KbNode[] = [];
@@ -269,17 +266,32 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
     spaceFiles.set(onlyFiles);
     loading.set(false);
 
+    if (activeFace() !== "space") return;
+
+    // Controlled `props.fileId` takes precedence when embedded inside WorkspaceView
+    if (props?.fileId !== undefined) {
+      if (props.fileId === null) {
+        selectedItem.set(null);
+      } else {
+        const controlledMatch = onlyFiles.find((f) => f.id === props.fileId);
+        if (controlledMatch) {
+          selectSpaceFile(controlledMatch, false);
+        } else {
+          await selectSpaceFileById(props.fileId, false);
+        }
+      }
+      return;
+    }
+
     const routeFileId = props?.initialFileId ?? activeRouteParams().fileId;
     const match =
       (routeFileId ? onlyFiles.find((f) => f.id === routeFileId) : null) ??
       onlyFiles[0] ??
       null;
-    if (activeFace() === "space") {
-      if (match) {
-        selectSpaceFile(match);
-      } else {
-        selectedItem.set(null);
-      }
+    if (match) {
+      selectSpaceFile(match, false);
+    } else {
+      selectedItem.set(null);
     }
   };
 
@@ -326,6 +338,28 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
     void Promise.resolve().then(() => loadSpaceFiles(spaceId));
   });
 
+  // React to controlled `props.fileId` changes when embedded in WorkspaceView
+  effect(() => {
+    const controlledId = props?.fileId;
+    if (controlledId === undefined) return;
+    if (controlledId === null) {
+      if (selectedItem() !== null) {
+        selectedItem.set(null);
+      }
+      return;
+    }
+    if (activeFace() !== "space") {
+      activeFace.set("space");
+    }
+    if (selectedItem()?.id === controlledId) return;
+    const matched = spaceFiles().find((f) => f.id === controlledId);
+    if (matched) {
+      void Promise.resolve().then(() => selectSpaceFile(matched, false));
+    } else if (!loading()) {
+      void Promise.resolve().then(() => void selectSpaceFileById(controlledId, false));
+    }
+  });
+
   const handleTriggerNativeUpload = async () => {
     try {
       const picked = await FileDialog.openFile({
@@ -363,7 +397,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
     const req = newItemRequest();
     if (req.seq !== lastNewSeq) {
       lastNewSeq = req.seq;
-      if (req.route === "files") {
+      if (req.route === "files" && !props?.hideSidebar) {
         void Promise.resolve().then(() => handleTriggerNativeUpload());
       }
     }
@@ -651,8 +685,12 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
   };
 
   return (
-    <View class="flex-1 flex-col bg-background overflow-hidden" testID="files-view">
-      {/* Unified 46px Top Header aligned with WorkspacePageChrome & Sidebar */}
+    <View
+      class="flex-1 flex-col bg-background overflow-hidden"
+      testID={props?.hideSidebar ? "files-embedded-view" : "files-view"}
+    >
+      {/* Unified 46px Top Header aligned with WorkspacePageChrome & Sidebar (standalone mode only) */}
+      <If when={!props?.hideSidebar}>
       <View
         class="h-[46px] shrink-0 flex-row items-center justify-between px-4 border-b border-outline/40 bg-background gap-3"
         testID="files-top-bar"
@@ -742,8 +780,9 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
           />
         </View>
       </View>
+      </If>
 
-      <If when={searchOpen()}>
+      <If when={!props?.hideSidebar && searchOpen()}>
         <View class="px-5 py-2 border-b border-border bg-surface">
           <ToneInput
             class="w-[280px]"
@@ -757,9 +796,10 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
         </View>
       </If>
 
-      {/* Split Pane: File List/Grid + Native Preview */}
+      {/* Split Pane: File List/Grid (standalone only) + Native Preview */}
       <View class="flex-1 flex-row overflow-hidden">
-        <View class="w-[320px] bg-sidebar border-r border-border flex-col">
+        <If when={!props?.hideSidebar}>
+        <View class="w-[320px] bg-sidebar border-r border-border flex-col" testID="files-sidebar">
           <Scroll class="flex-1" contentClass="p-2.5 gap-1">
             <If
               when={!loading() || displayedItems().length > 0}
@@ -858,6 +898,7 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
             </Text>
           </View>
         </View>
+        </If>
 
         {/* Native File Preview Pane */}
         <View class="flex-1 flex-col bg-background overflow-hidden" testID="files-preview-pane">
@@ -1047,70 +1088,27 @@ export function FilesView(props?: FilesViewProps): JSX.Element {
         </View>
       </View>
 
-      {/* Rename Space File Dialog */}
-      <ToneDialog
-        open={renameOpen()}
-        title={t("files.renameFile")}
-        testID="files-rename-dialog"
-        onClose={() => renameOpen.set(false)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton label={t("common.cancel")} variant="ghost" onPress={() => renameOpen.set(false)} />
-            <ToneButton
-              label={t("common.save")}
-              variant="primary"
-              testID="files-confirm-rename-btn"
-              onPress={() => void handleRenameSpaceFile()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("files.fileNameLabel")}
-          value={renameValue()}
-          error={renameError()}
-          autoFocus={true}
-          onChange={(v) => {
-            renameValue.set(v);
-            if (renameError()) renameError.set(null);
-          }}
-          onSubmit={() => void handleRenameSpaceFile()}
-        />
-      </ToneDialog>
-
-      {/* Fallback Path Upload Dialog */}
-      <ToneDialog
-        open={ingestOpen()}
-        title={t("files.uploadFile")}
-        testID="files-ingest-dialog"
-        onClose={() => ingestOpen.set(false)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton label={t("common.cancel")} variant="ghost" onPress={() => ingestOpen.set(false)} />
-            <ToneButton
-              label={t("files.upload")}
-              variant="primary"
-              busy={ingesting()}
-              testID="files-confirm-ingest-btn"
-              onPress={() => void handleConfirmPathUpload()}
-            />
-          </View>
-        }
-      >
-        <ToneInput
-          label={t("files.filePathLabel")}
-          value={ingestPath()}
-          placeholder={t("files.filePathPlaceholder")}
-          error={ingestError()}
-          autoFocus={true}
-          testID="files-ingest-path-input"
-          onChange={(v) => {
-            ingestPath.set(v);
-            if (ingestError()) ingestError.set(null);
-          }}
-          onSubmit={() => void handleConfirmPathUpload()}
-        />
-      </ToneDialog>
+      <FilesDialogs
+        renameOpen={renameOpen()}
+        renameValue={renameValue()}
+        renameError={renameError()}
+        onRenameChange={(v) => {
+          renameValue.set(v);
+          if (renameError()) renameError.set(null);
+        }}
+        onRenameClose={() => renameOpen.set(false)}
+        onRenameConfirm={() => void handleRenameSpaceFile()}
+        ingestOpen={ingestOpen()}
+        ingestPath={ingestPath()}
+        ingestError={ingestError()}
+        ingesting={ingesting()}
+        onIngestPathChange={(v) => {
+          ingestPath.set(v);
+          if (ingestError()) ingestError.set(null);
+        }}
+        onIngestClose={() => ingestOpen.set(false)}
+        onIngestConfirm={() => void handleConfirmPathUpload()}
+      />
     </View>
   );
 }
