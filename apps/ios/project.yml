@@ -69,6 +69,8 @@ targets:
     dependencies:
       - package: FDBase
         product: FDBAppShell
+      - package: FDBase
+        product: FeatureMemory
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

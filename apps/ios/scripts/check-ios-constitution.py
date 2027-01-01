@@ -33,6 +33,7 @@ FEATURE_TARGETS = frozenset({
     "FeatureTables",
     "FeatureCalendar",
     "FeatureOntology",
+    "FeatureMemory",
     "FeatureSettings",
 })
 
@@ -74,6 +75,7 @@ ALLOWED_LOCAL_DEPS: dict[str, frozenset[str]] = {
     "FeatureTables": frozenset({"FDBCore", "ToneUI", "ToneIR"}),
     "FeatureCalendar": frozenset({"FDBCore", "ToneUI", "ToneIR"}),
     "FeatureOntology": frozenset({"FDBCore", "ToneUI", "ToneIR"}),
+    "FeatureMemory": frozenset({"FDBCore", "ToneUI", "ToneIR"}),
     "FeatureSettings": frozenset({"FDBCore", "ToneUI", "ToneIR"}),
     "FDBAppShell": ALL_LOCAL_TARGETS - {"FDBAppShell"},
 }

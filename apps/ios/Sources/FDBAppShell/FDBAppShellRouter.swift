@@ -72,6 +72,7 @@ public enum FDBWorkspaceModuleDestination: Sendable, Equatable, Hashable, Identi
     case tables(spaceSlug: String? = nil, tableID: String? = nil)
     case calendar(eventID: String? = nil)
     case ontology(spaceSlug: String? = nil, namespace: String? = nil, objectType: String? = nil, objectID: String? = nil)
+    case memory(spaceSlug: String? = nil, entryID: String? = nil)
 
     public var id: String {
         switch self {
@@ -83,6 +84,8 @@ public enum FDBWorkspaceModuleDestination: Sendable, Equatable, Hashable, Identi
             return "calendar::\(eventID ?? "")"
         case let .ontology(spaceSlug, namespace, objectType, objectID):
             return "ontology::\(spaceSlug ?? "")::\(namespace ?? "")::\(objectType ?? "")::\(objectID ?? "")"
+        case let .memory(spaceSlug, entryID):
+            return "memory::\(spaceSlug ?? "")::\(entryID ?? "")"
         }
     }
 }
@@ -728,6 +731,16 @@ public final class FDBAppShellRouter {
                 objectID: parsed.objectID
             )
 
+        case let .spaceMemory(slug, entryID):
+            guard activeServer != nil else {
+                pendingDeepLink = link
+                return
+            }
+            isAddingServer = false
+            activeChatConversationID = nil
+            selectedTab = .hub
+            activeWorkspaceModule = .memory(spaceSlug: slug, entryID: Self.nonBlank(entryID))
+
         case let .kb(spaceSlug, path):
             guard activeServer != nil else {
                 pendingDeepLink = link
@@ -772,6 +785,16 @@ public final class FDBAppShellRouter {
                 objectType: objectType,
                 objectID: objectID
             )
+
+        case let .memory(spaceSlug, entryID):
+            guard activeServer != nil else {
+                pendingDeepLink = link
+                return
+            }
+            isAddingServer = false
+            activeChatConversationID = nil
+            selectedTab = .hub
+            activeWorkspaceModule = .memory(spaceSlug: Self.nonBlank(spaceSlug), entryID: Self.nonBlank(entryID))
 
         case .settings:
             guard activeServer != nil else {
