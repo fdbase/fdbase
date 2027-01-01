@@ -1,22 +1,28 @@
 /**
  * BotsTriggersSection — Thin NSH panel for autonomous duty triggers (`core.bots`).
- * Adheres strictly to NSH v0.12 rules: PascalCase tags, `<Text>` wrapping, zero props destructuring,
- * independent `signal("")` per controlled `ToneInput` (with CJK IME composition guard),
- * `<If when={...}>` conditional mounting, Tone UI 90/9/1, and Three Dots discipline.
+ * Implements `ZC-32` Provider / Model / MCP preflight before enabling or creating triggers:
+ * blocks silent degradation to `SyntheticBotReplyExecutor` when no enabled valid LLM Provider
+ * exists, and provides direct navigation to Settings -> Providers.
+ * Aligns with `ZC-14` (zero `text-[11px]`, semantic radii, Tone UI 90/9/1).
  */
 import { computed, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type {
+  BotPluginBinding,
   BotSummary,
   BotTriggerDto,
   BotTriggerEventType,
   BotTriggerKind,
   BotTriggerRunDto,
   CreateBotTriggerRequest,
+  GatewayModelItem,
+  McpServerSummary,
+  ProviderSummary,
   RunBotTriggerResponse,
 } from "../../lib/types";
 import {
   MOTION,
+  resolveMotionStyle,
   ToneButton,
   ToneEmpty,
   ToneIcon,
@@ -38,6 +44,7 @@ import {
   triggerStatusLabel,
   validateCronExpr,
 } from "./botsData";
+import { evaluateBotTriggerPreflight } from "./botsHelpers";
 
 export interface BotsTriggersSectionProps {
   bots: BotSummary[];
@@ -47,18 +54,26 @@ export interface BotsTriggersSectionProps {
   loadingRunsId: string | null;
   runningTriggerId: string | null;
   saving: boolean;
+  providers?: ProviderSummary[];
+  providersLoaded?: boolean;
+  gatewayModels?: GatewayModelItem[];
+  mcpServers?: McpServerSummary[];
+  bindings?: BotPluginBinding[];
   onSelectBot: (botId: string) => void;
   onCreateTrigger: (botId: string, req: CreateBotTriggerRequest) => Promise<boolean>;
   onToggleTrigger: (triggerId: string, enabled: boolean) => Promise<void>;
   onDeleteTrigger: (triggerId: string) => Promise<void>;
   onRunTrigger: (triggerId: string) => Promise<RunBotTriggerResponse | null>;
   onLoadRuns: (triggerId: string) => Promise<void>;
+  onOpenProviderSettings?: () => void;
+  onOpenMcpSettings?: () => void;
 }
 
 export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Element {
   const formOpen = signal(false);
   const expandedRunsId = signal<string | null>(null);
   const feedbackById = signal<Record<string, string>>({});
+  const preflightBlockNotice = signal<string | null>(null);
 
   // Controlled form inputs: one independent signal per field (NSH v0.12)
   const activePresetId = signal("");
@@ -75,6 +90,17 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     return props.triggers.filter((tr) => tr.bot_id === bot.id);
   });
 
+  const preflight = computed(() =>
+    evaluateBotTriggerPreflight({
+      providers: props.providers ?? [],
+      providersLoaded: Boolean(props.providersLoaded),
+      selectedBot: props.selectedBot,
+      gatewayModels: props.gatewayModels ?? [],
+      mcpServers: props.mcpServers ?? [],
+      bindings: props.bindings ?? [],
+    }),
+  );
+
   const cronValidation = computed(() =>
     kindInput() === "cron" ? validateCronExpr(cronInput()) : { valid: true as const },
   );
@@ -82,6 +108,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
   const canSubmit = computed<boolean>(
     () =>
       Boolean(props.selectedBot) &&
+      !preflight().blocked &&
       nameInput().trim().length > 0 &&
       promptInput().trim().length > 0 &&
       cronValidation().valid &&
@@ -113,7 +140,13 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
   const handleSubmitCreate = async () => {
     const bot = props.selectedBot;
-    if (!bot || !canSubmit()) return;
+    if (!bot) return;
+    if (preflight().blocked) {
+      preflightBlockNotice.set(preflight().blockingReason);
+      return;
+    }
+    if (!canSubmit()) return;
+    preflightBlockNotice.set(null);
     const kind = kindInput();
     const ok = await props.onCreateTrigger(bot.id, {
       name: nameInput().trim(),
@@ -130,6 +163,15 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
     }
   };
 
+  const handleToggleEnabled = async (triggerId: string, nextEnabled: boolean) => {
+    if (nextEnabled && preflight().blocked) {
+      preflightBlockNotice.set(preflight().blockingReason);
+      return;
+    }
+    preflightBlockNotice.set(null);
+    await props.onToggleTrigger(triggerId, nextEnabled);
+  };
+
   const handleToggleRuns = (triggerId: string) => {
     if (expandedRunsId() === triggerId) {
       expandedRunsId.set(null);
@@ -140,6 +182,11 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
   };
 
   const handleRun = async (triggerId: string) => {
+    if (preflight().blocked) {
+      preflightBlockNotice.set(preflight().blockingReason);
+      return;
+    }
+    preflightBlockNotice.set(null);
     const res = await props.onRunTrigger(triggerId);
     if (!res) return;
     const msg =
@@ -184,6 +231,76 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
         </View>
       </If>
 
+      {/* ZC-32: Provider / Model / MCP Preflight Guard Banner */}
+      <If when={preflight().issues.length > 0}>
+        <View
+          testID="bots-triggers-preflight-warning"
+          class={`rounded-lg border p-3 gap-2 ${
+            preflight().blocked
+              ? "bg-panel border-destructive/40"
+              : "bg-surface border-outline"
+          }`}
+        >
+          <View class="flex-row items-center gap-2">
+            <View
+              class={`h-2 w-2 rounded-full shrink-0 ${
+                preflight().blocked ? "bg-destructive" : "bg-warning"
+              }`}
+            />
+            <Text class="text-xs font-semibold text-foreground">
+              {preflight().blocked ? "上线预检未通过：缺少可用模型供应商" : "值班上线提醒"}
+            </Text>
+          </View>
+
+          <View class="gap-1">
+            <Each of={preflight().issues} key={(item) => item.code}>
+              {(issue) => (
+                <Text class="text-xs text-ink-secondary leading-relaxed">
+                  {issue().message}
+                </Text>
+              )}
+            </Each>
+          </View>
+
+          <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
+            <If
+              when={
+                Boolean(props.onOpenProviderSettings) &&
+                preflight().issues.some((i) => i.action === "providers")
+              }
+            >
+              <ToneButton
+                size="sm"
+                variant={preflight().blocked ? "primary" : "secondary"}
+                label="前往设置 → 模型与供应商"
+                testID="bots-triggers-open-providers-btn"
+                onPress={() => props.onOpenProviderSettings?.()}
+              />
+            </If>
+            <If
+              when={
+                Boolean(props.onOpenMcpSettings) &&
+                preflight().issues.some((i) => i.action === "mcp")
+              }
+            >
+              <ToneButton
+                size="sm"
+                variant="secondary"
+                label="检查 MCP 服务"
+                testID="bots-triggers-open-mcp-btn"
+                onPress={() => props.onOpenMcpSettings?.()}
+              />
+            </If>
+          </View>
+        </View>
+      </If>
+
+      <If when={Boolean(preflightBlockNotice())}>
+        <Text testID="bots-triggers-preflight-blocked-msg" class="text-xs text-destructive">
+          {preflightBlockNotice() ?? ""}
+        </Text>
+      </If>
+
       <If
         when={Boolean(props.selectedBot)}
         else={
@@ -210,7 +327,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
           <If when={formOpen()}>
             <View
               testID="bots-trigger-create-form"
-              class="rounded-[12px] border border-border bg-tint-group p-3 gap-3"
+              class="rounded-lg border border-border bg-tint-group p-3 gap-3"
             >
               <View class="gap-1.5">
                 <Text class="text-xs font-medium text-ink-secondary">一键预设</Text>
@@ -359,7 +476,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                   return (
                     <View
                       testID={`bots-trigger-card-${trig().id}`}
-                      class="rounded-[12px] border border-border bg-background p-3 gap-2"
+                      class="rounded-lg border border-border bg-background p-3 gap-2"
                     >
                       {/* Top row: Three Dots status dot + Name + Switch */}
                       <View class="flex-row items-center justify-between gap-2">
@@ -378,7 +495,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           checked={trig().enabled}
                           accessibilityLabel={`启用或停用触发器 ${trig().name}`}
                           testID={`bots-trigger-toggle-${trig().id}`}
-                          onChange={(checked) => void props.onToggleTrigger(trig().id, checked)}
+                          onChange={(checked) => void handleToggleEnabled(trig().id, checked)}
                         />
                       </View>
 
@@ -398,10 +515,10 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                           testID={`bots-trigger-sop-${trig().id}`}
                           class="flex-row items-center gap-1.5"
                         >
-                          <Text class="text-[11px] font-medium text-ink-secondary shrink-0 tabular-nums">
+                          <Text class="text-xs font-medium text-ink-secondary shrink-0 tabular-nums">
                             {sopSummary()?.badgeLabel ?? ""}
                           </Text>
-                          <Text class="text-[11px] text-ink-tertiary truncate flex-1">
+                          <Text class="text-xs text-ink-tertiary truncate flex-1">
                             {sopSummary()?.detailText ?? ""}
                           </Text>
                         </View>
@@ -409,11 +526,11 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
                       {/* Last / Next run timestamps */}
                       <View class="flex-row items-center gap-3">
-                        <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                        <Text class="text-xs text-ink-tertiary tabular-nums">
                           {`上次：${formatTriggerDateTime(trig().last_run_at)}`}
                         </Text>
                         <If when={trig().kind === "cron" && Boolean(trig().next_run_at)}>
-                          <Text class="text-[11px] text-ink-tertiary tabular-nums">
+                          <Text class="text-xs text-ink-tertiary tabular-nums">
                             {`下次：${formatTriggerDateTime(trig().next_run_at)}`}
                           </Text>
                         </If>
@@ -431,15 +548,15 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                             variant="secondary"
                             label={isRunning() ? "试跑中…" : "立即试跑"}
                             busy={isRunning()}
-                            disabled={isRunning() || props.saving}
+                            disabled={isRunning() || props.saving || preflight().blocked}
                             testID={`bots-trigger-run-${trig().id}`}
                             onPress={() => void handleRun(trig().id)}
                           />
                           <Button
                             testID={`bots-trigger-runs-toggle-${trig().id}`}
-                            style={MOTION.hover}
+                            style={resolveMotionStyle(MOTION.hover)}
                             onPress={() => handleToggleRuns(trig().id)}
-                            class="flex-row items-center gap-1 rounded-[8px] px-2 py-1 hover:bg-tint-field"
+                            class="flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-tint-field"
                           >
                             <Text class="text-xs text-ink-secondary">最近记录</Text>
                             <ToneIcon
@@ -464,7 +581,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                       <If when={isExpanded()}>
                         <View
                           testID={`bots-trigger-runs-${trig().id}`}
-                          class="rounded-[10px] bg-tint-group p-2.5 gap-1.5"
+                          class="rounded-md bg-tint-group p-2.5 gap-1.5"
                         >
                           <If
                             when={!isLoadingRuns()}
@@ -493,7 +610,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                                           triggerSourceLabel(run().trigger_source)}
                                       </Text>
                                     </View>
-                                    <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                                    <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                                       {formatTriggerDateTime(run().started_at)}
                                     </Text>
                                   </View>

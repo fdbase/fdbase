@@ -1,14 +1,18 @@
 /**
- * BotsView — Codync-aligned AI Colleagues & Collaborative Rooms Workbench (`core.bots`).
- * - Left Roster (272px): search + `+ 新建同事` / `+ 新建房间`, Rooms/Threads list, Named Bots list
- *   with Three Dots attention indicators (`unread` / `pending_approval` / `failed`)
- * - Center Conversation-First Canvas: `BotsStreamPane` (centered `max-w-[780px]`, SSE streaming,
- *   collapsible tool trace, code copy cards, quote reply, inline HITL approvals)
- * - Right ToneSheet Drawer (collapsed by default): Settings & 8-capability RBAC matrix / Triggers / Team Tasks
- * - 30-second ToneDialog Modals: Create Bot (3 presets) & Create Room
+ * BotsView — ZCode-aligned AI Colleagues & Collaborative Rooms Workbench (`core.bots`):
+ * - Native `<ResizablePanelGroup>` split-pane (0ms drag, magnetic snap-collapse <148px,
+ *   180ms explicit toggle, per-space persisted width & last thread) (`ZC-17`)
+ * - Scroll-aware `createDeltaCoalescer` (16ms at bottom / 80ms away-from-bottom) (`ZC-02`)
+ * - Real `AbortController` `onStopSending` stopping generation within <200ms (`ZC-06`)
+ * - Live-only entrance guard (`ZC-14`), context tokens + `/compact` (`ZC-16`), Space `@` refs (`ZC-07`),
+ *   SSE reconnect & 429/Auth/Quota inline recovery (`ZC-29`), and PG17 Providers/MCP/MemoryHub (`ZC-22`/`ZC-32`)
  */
-import { cleanup, computed, effect, type JSX, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, computed, effect, type JSX, signal, View } from "nsh";
+import {
+  ResizablePanel,
+  ResizablePanelGroup,
+  type ResizeHandleContext,
+} from "nsh/base";
 import { apiClient } from "../lib/api";
 import {
   activeRouteParams,
@@ -17,70 +21,64 @@ import {
   clearApprovalNotification,
   clearBotAttentionDot,
   dataRefreshTick,
+  navigate,
   newItemRequest,
   pushToast,
-  subscribeBotEvent,
 } from "../lib/store";
 import type {
   ApprovalItem,
-  BotAttentionDot,
   BotPluginBinding,
-  BotPluginBindingInput,
   BotSummary,
   BotTeamTask,
   BotThreadMessage,
   BotThreadSummary,
   BotTriggerDto,
   BotTriggerRunDto,
-  CreateBotRequest,
-  CreateBotThreadRequest,
-  CreateBotTriggerRequest,
   GatewayModelItem,
+  McpServerSummary,
+  ProviderSummary,
   ReasoningEffortLevel,
-  RunBotTriggerResponse,
-  UpdateBotRequest,
+  SettingsSection,
+  WorkspaceNode,
 } from "../lib/types";
-import { MOTION, ToneBadge, ToneButton, ToneIcon, ToneInput } from "../ui";
+import { animateLayout } from "../ui";
+import type { ComposerAttachment } from "./agent/composerAttachments";
 import {
   cycleNextEffort,
-  dequeueFollowUp,
-  enqueueFollowUp,
   getSupportedEffortLevels,
-  removeQueuedFollowUp,
+  type QueuedMessageItem,
   resolveDefaultGatewayModel,
   syncEffortForModel,
-  type QueuedMessageItem,
 } from "./agent/zcodeChatModel";
-import { CreateBotDialog, CreateRoomDialog } from "./bots/BotsDialogs";
-import { BotsDrawer, type BotsDrawerMode, type BotsDrawerTab } from "./bots/BotsDrawer";
-import { BotsStreamPane } from "./bots/BotsStreamPane";
 import {
   clearCompletedStreamsForThread,
   findDirectThreadForBot,
-  formatShortTime,
-  hasActiveDutyTrigger,
-  reduceBotReplyDelta,
-  reduceBotThinkingDelta,
-  reduceBotToolStep,
   type BotStreamingReply,
 } from "./bots/botsData";
-import { extractApprovalIdsFromContent, type ToolTraceStep } from "./bots/MessageRichBlocks";
-
-function attentionDotClass(dot: BotAttentionDot | undefined, fallbackEnabled: boolean): string {
-  if (dot === "failed") return "bg-destructive";
-  if (dot === "pending_approval") return "bg-warning";
-  if (dot === "unread") return "bg-foreground";
-  return fallbackEnabled ? "bg-added" : "bg-ink-tertiary";
-}
-
-function formatThreadPreviewText(raw: string): string {
-  const cleaned = raw
-    .replace(/```tool_trace[\s\S]*?```/g, "")
-    .replace(/```[a-zA-Z0-9_+-]*\n?/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned || raw.trim();
-}
+import { CreateBotDialog, CreateRoomDialog } from "./bots/BotsDialogs";
+import { BotsDrawer, type BotsDrawerMode, type BotsDrawerTab } from "./bots/BotsDrawer";
+import {
+  BOTS_MAIN_MIN_WIDTH,
+  BOTS_ROSTER_DEFAULT_WIDTH,
+  BOTS_ROSTER_DRAG_MIN_WIDTH,
+  BOTS_ROSTER_EXPLICIT_TRANSITION_MS,
+  BOTS_ROSTER_MAX_WIDTH,
+  type BotsStreamErrorState,
+  createLiveMessageTracker,
+  estimateBotThreadTokens,
+  loadBotsLayout,
+  resolveBotsRosterResize,
+  saveBotsLayout,
+} from "./bots/botsHelpers";
+import { createBotsManagementActions } from "./bots/botsManagementActions";
+import { BotsRosterPane } from "./bots/BotsRosterPane";
+import { createBotsStreamController } from "./bots/botsStreamController";
+import { BotsStreamPane } from "./bots/BotsStreamPane";
+import {
+  extractApprovalIdsFromContent,
+  type FileLineLinkRef,
+  type ToolTraceStep,
+} from "./bots/MessageRichBlocks";
 
 export function BotsView(): JSX.Element {
   const bots = signal<BotSummary[]>([]);
@@ -92,17 +90,35 @@ export function BotsView(): JSX.Element {
   const triggers = signal<BotTriggerDto[]>([]);
   const runsByTriggerId = signal<Record<string, BotTriggerRunDto[]>>({});
   const spaceApprovals = signal<ApprovalItem[]>([]);
+  const spaceNodes = signal<WorkspaceNode[]>([]);
+  const providers = signal<ProviderSummary[]>([]);
+  const providersLoaded = signal(false);
+  const mcpServers = signal<McpServerSummary[]>([]);
 
-  // Live SSE streaming state per thread
   const streamingByKey = signal<Record<string, BotStreamingReply>>({});
   const liveToolStepsByThread = signal<Record<string, ToolTraceStep[]>>({});
 
-  // ZCode model selector, reasoning effort, and follow-up queue state
   const gatewayModels = signal<GatewayModelItem[]>([]);
   const selectedModelId = signal<string | null>(null);
   const recentModelIds = signal<string[]>([]);
   const reasoningEffort = signal<ReasoningEffortLevel>("medium");
   const queuedMessages = signal<QueuedMessageItem[]>([]);
+  const queuePaused = signal(false);
+  const attachments = signal<ComposerAttachment[]>([]);
+  const contextCompacting = signal(false);
+
+  const sseStatus = signal<"connected" | "reconnecting" | "offline">("connected");
+  const sseAttempt = signal(0);
+  const streamError = signal<BotsStreamErrorState | null>(null);
+  const partialInterrupted = signal(false);
+
+  const initialLayout = loadBotsLayout(activeSpaceId() || "default");
+  const rosterWidth = signal<number>(initialLayout.rosterWidth);
+  const lastExpandedRosterWidth = signal<number>(initialLayout.lastExpandedWidth);
+  const rosterCollapsed = signal<boolean>(initialLayout.rosterCollapsed);
+  let loadedLayoutSpaceId: string | null = activeSpaceId() || "default";
+
+  const liveTracker = createLiveMessageTracker();
 
   const loading = signal(false);
   const loadError = signal<string | null>(null);
@@ -118,11 +134,36 @@ export function BotsView(): JSX.Element {
   const drawerMode = signal<BotsDrawerMode>(null);
   const createBotOpen = signal(false);
   const createRoomOpen = signal(false);
-
-  // Independent signal for roster search (NSH v0.12 invariant)
   const rosterSearch = signal("");
 
   let lastNewItemSeq = newItemRequest().seq;
+
+  const persistCurrentLayout = (threadIdOverride?: string | null) => {
+    const spaceId = activeSpaceId() || "default";
+    saveBotsLayout(spaceId, {
+      rosterWidth: rosterWidth(),
+      lastExpandedWidth: lastExpandedRosterWidth(),
+      rosterCollapsed: rosterCollapsed(),
+      lastThreadId: threadIdOverride !== undefined ? threadIdOverride : activeThreadId(),
+    });
+  };
+
+  const handleRosterDragResize = (reportedSize: number) => {
+    const next = resolveBotsRosterResize(reportedSize, lastExpandedRosterWidth());
+    rosterCollapsed.set(next.collapsed);
+    rosterWidth.set(next.width);
+    lastExpandedRosterWidth.set(next.lastExpandedWidth);
+    persistCurrentLayout();
+  };
+
+  const handleToggleRosterCollapsed = (collapse: boolean) => {
+    animateLayout(BOTS_ROSTER_EXPLICIT_TRANSITION_MS);
+    rosterCollapsed.set(collapse);
+    if (!collapse) {
+      rosterWidth.set(lastExpandedRosterWidth() || BOTS_ROSTER_DEFAULT_WIDTH);
+    }
+    persistCurrentLayout();
+  };
 
   const activeThread = computed<BotThreadSummary | null>(
     () => threads().find((th) => th.id === activeThreadId()) ?? null,
@@ -200,6 +241,10 @@ export function BotsView(): JSX.Element {
     return "默认模型";
   });
 
+  const contextUsedTokens = computed<number>(() =>
+    estimateBotThreadTokens(messages(), activeStreamingReplies()),
+  );
+
   const activeThreadApprovals = computed<ApprovalItem[]>(() => {
     const tid = activeThreadId();
     if (!tid) return [];
@@ -224,7 +269,7 @@ export function BotsView(): JSX.Element {
       const res = await apiClient.listApprovals(spaceId);
       spaceApprovals.set(res.approvals ?? []);
     } catch {
-      // ignore if approvals endpoint is unavailable or unstubbed
+      // ignore if approvals endpoint is unavailable
     }
   };
 
@@ -235,6 +280,7 @@ export function BotsView(): JSX.Element {
     try {
       const list = await apiClient.listBotThreadMessages(spaceId, threadId);
       if (activeThreadId() === threadId) {
+        liveTracker.seedHistorical(list.map((m) => m.id));
         messages.set(list);
         streamingByKey.update((prev) => clearCompletedStreamsForThread(prev, threadId));
       }
@@ -274,16 +320,41 @@ export function BotsView(): JSX.Element {
     if (!spaceId) return;
     loading.set(true);
     loadError.set(null);
+
+    if (loadedLayoutSpaceId !== spaceId) {
+      loadedLayoutSpaceId = spaceId;
+      const saved = loadBotsLayout(spaceId);
+      rosterWidth.set(saved.rosterWidth);
+      lastExpandedRosterWidth.set(saved.lastExpandedWidth);
+      rosterCollapsed.set(saved.rosterCollapsed);
+    }
+
     try {
-      const [botsRes, threadsList, tasksList, triggersList, approvalsRes, modelsRes] =
-        await Promise.all([
-          apiClient.listBots(spaceId),
-          apiClient.listBotThreads(spaceId),
-          apiClient.listBotTeamTasks(spaceId).catch(() => [] as BotTeamTask[]),
-          apiClient.listBotTriggers(spaceId).catch(() => [] as BotTriggerDto[]),
-          apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
-          apiClient.listGatewayModels().catch(() => ({ models: [] as GatewayModelItem[] })),
-        ]);
+      const [
+        botsRes,
+        threadsList,
+        tasksList,
+        triggersList,
+        approvalsRes,
+        modelsRes,
+        providersRes,
+        mcpList,
+        wsNodesRes,
+      ] = await Promise.all([
+        apiClient.listBots(spaceId),
+        apiClient.listBotThreads(spaceId),
+        apiClient.listBotTeamTasks(spaceId).catch(() => [] as BotTeamTask[]),
+        apiClient.listBotTriggers(spaceId).catch(() => [] as BotTriggerDto[]),
+        apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
+        apiClient.listGatewayModels().catch(() => ({ models: [] as GatewayModelItem[] })),
+        apiClient
+          .listProviders()
+          .then((list) => ({ ok: true as const, list }))
+          .catch(() => ({ ok: false as const, list: [] as ProviderSummary[] })),
+        apiClient.listMcpServers(spaceId).catch(() => [] as McpServerSummary[]),
+        apiClient.listWorkspaceNodes(spaceId).catch(() => ({ nodes: [] as WorkspaceNode[] })),
+      ]);
+
       const nextBots = botsRes.bots ?? [];
       const nextThreads = Array.isArray(threadsList) ? threadsList : [];
       const nextModels = modelsRes.models ?? [];
@@ -293,6 +364,11 @@ export function BotsView(): JSX.Element {
       triggers.set(Array.isArray(triggersList) ? triggersList : []);
       spaceApprovals.set(approvalsRes.approvals ?? []);
       gatewayModels.set(nextModels);
+      providers.set(Array.isArray(providersRes.list) ? providersRes.list : []);
+      providersLoaded.set(providersRes.ok);
+      mcpServers.set(Array.isArray(mcpList) ? mcpList : []);
+      spaceNodes.set(wsNodesRes.nodes ?? []);
+
       if (nextModels.length > 0) {
         const current = selectedModelId()
           ? nextModels.find((m) => m.id === selectedModelId())
@@ -305,10 +381,14 @@ export function BotsView(): JSX.Element {
       }
 
       const currentThreadId = activeThreadId();
+      const savedLayout = loadBotsLayout(spaceId);
       const validCurrent =
         currentThreadId && nextThreads.some((th) => th.id === currentThreadId)
           ? currentThreadId
-          : nextThreads[0]?.id ?? null;
+          : savedLayout.lastThreadId &&
+              nextThreads.some((th) => th.id === savedLayout.lastThreadId)
+            ? savedLayout.lastThreadId
+            : nextThreads[0]?.id ?? null;
       activeThreadId.set(validCurrent);
 
       if (validCurrent) {
@@ -318,15 +398,78 @@ export function BotsView(): JSX.Element {
       }
 
       const currentBot = selectedBot();
-      if (currentBot) {
-        selectedBotId.set(currentBot.id);
-      }
+      if (currentBot) selectedBotId.set(currentBot.id);
     } catch (err) {
       loadError.set(err instanceof Error ? err.message : "无法加载 AI 同事工作台数据");
     } finally {
       loading.set(false);
     }
   };
+
+  const handleSelectModel = (model: GatewayModelItem) => {
+    selectedModelId.set(model.id);
+    recentModelIds.update((prev) => [model.id, ...prev.filter((id) => id !== model.id)].slice(0, 5));
+    reasoningEffort.set(syncEffortForModel(model, reasoningEffort()));
+    streamError.set(null);
+  };
+
+  const handleCycleEffort = () => {
+    const supported = supportedEffortLevels();
+    if (supported.length > 0) reasoningEffort.set(cycleNextEffort(supported, reasoningEffort()));
+  };
+
+  const streamCtrl = createBotsStreamController({
+    bots,
+    threads,
+    messages,
+    threadPreviews,
+    spaceNodes,
+    streamingByKey,
+    liveToolStepsByThread,
+    gatewayModels,
+    selectedModelId,
+    reasoningEffort,
+    queuedMessages,
+    queuePaused,
+    attachments,
+    contextCompacting,
+    sseStatus,
+    sseAttempt,
+    streamError,
+    partialInterrupted,
+    sending,
+    activeThreadId,
+    activeThread,
+    selectedBot,
+    supportedEffortLevels,
+    liveTracker,
+    loadMessages,
+    loadApprovals,
+    onSelectModel: handleSelectModel,
+  });
+
+  const mgmt = createBotsManagementActions({
+    bots,
+    threads,
+    messages,
+    threadPreviews,
+    teamTasks,
+    activeBindings,
+    triggers,
+    runsByTriggerId,
+    activeThreadId,
+    selectedBotId,
+    loadingRunsId,
+    runningTriggerId,
+    triggerSaving,
+    liveTracker,
+    loadMessages,
+    persistCurrentLayout,
+  });
+
+  cleanup(() => {
+    streamCtrl.dispose();
+  });
 
   effect(() => {
     void activeSpaceId();
@@ -336,86 +479,46 @@ export function BotsView(): JSX.Element {
     });
   });
 
-  // Subscribe to real-time SSE bot events (`bot_reply_delta`, `bot_tool_step`, `bot_activity`)
-  const stopBotEvents = subscribeBotEvent((ev) => {
-    const currentSpace = activeSpaceId();
-    if (ev.payload.space_id && currentSpace && ev.payload.space_id !== currentSpace) {
-      return;
-    }
-
-    if (ev.type === "bot_thinking_delta") {
-      streamingByKey.update((prev) => reduceBotThinkingDelta(prev, ev.payload));
-      return;
-    }
-
-    if (ev.type === "bot_reply_delta") {
-      streamingByKey.update((prev) => reduceBotReplyDelta(prev, ev.payload));
-      if (ev.payload.done && ev.payload.thread_id === activeThreadId()) {
-        void loadMessages(ev.payload.thread_id);
-        drainNextQueuedMessage();
-      }
-      return;
-    }
-
-    if (ev.type === "bot_tool_step") {
-      liveToolStepsByThread.update((prev) => reduceBotToolStep(prev, ev.payload));
-      if (ev.payload.approval_id) {
-        void loadApprovals();
-      }
-      return;
-    }
-
-    if (ev.type === "bot_activity") {
-      const targetThreadId = ev.payload.thread_id;
-      if (targetThreadId && targetThreadId === activeThreadId()) {
-        void loadMessages(targetThreadId);
-        clearBotAttentionDot(ev.payload.bot_id, targetThreadId);
-      }
-      if (ev.payload.attention_dot === "pending_approval") {
-        void loadApprovals();
-      }
-    }
-  });
-  cleanup(() => {
-    stopBotEvents();
-  });
-
-  // Honor RouteParams from ⌘K ("新建 AI 同事" or deep-linking to a thread/bot)
   effect(() => {
     const params = activeRouteParams();
-    if (params.openCreateBot) {
-      createBotOpen.set(true);
-    }
+    if (params.openCreateBot) queueMicrotask(() => createBotOpen.set(true));
     if (params.threadId && params.threadId !== activeThreadId()) {
-      activeThreadId.set(params.threadId);
-      clearBotAttentionDot(params.botId, params.threadId);
+      const targetTid = params.threadId;
+      const targetBotId = params.botId;
       queueMicrotask(() => {
-        void loadMessages(params.threadId!);
+        streamCtrl.flushAndDisposeCoalescers(activeThreadId() ?? undefined);
+        activeThreadId.set(targetTid);
+        clearBotAttentionDot(targetBotId, targetTid);
+        void loadMessages(targetTid);
       });
     }
     if (params.botId) {
-      selectedBotId.set(params.botId);
-      clearBotAttentionDot(params.botId, null);
+      const targetBotId = params.botId;
+      queueMicrotask(() => {
+        selectedBotId.set(targetBotId);
+        clearBotAttentionDot(targetBotId, null);
+      });
     }
   });
 
-  // Honor contextual ⌘N (`newItemRequest`) when on Bots route
   effect(() => {
     const req = newItemRequest();
     if (req.route === "bots" && req.seq !== lastNewItemSeq) {
       lastNewItemSeq = req.seq;
-      createBotOpen.set(true);
+      queueMicrotask(() => createBotOpen.set(true));
     }
   });
 
   const handleSelectThread = (threadId: string) => {
+    streamCtrl.flushAndDisposeCoalescers(activeThreadId() ?? undefined);
     activeThreadId.set(threadId);
+    streamError.set(null);
+    partialInterrupted.set(false);
     const th = threads().find((item) => item.id === threadId);
     const primaryBotId = th && th.participant_bot_ids.length > 0 ? th.participant_bot_ids[0] : null;
-    if (primaryBotId) {
-      selectedBotId.set(primaryBotId);
-    }
+    if (primaryBotId) selectedBotId.set(primaryBotId);
     clearBotAttentionDot(primaryBotId, threadId);
+    persistCurrentLayout(threadId);
     void loadMessages(threadId);
   };
 
@@ -424,7 +527,9 @@ export function BotsView(): JSX.Element {
     const existing = findDirectThreadForBot(threads(), bot.id);
     clearBotAttentionDot(bot.id, existing?.id ?? null);
     if (existing) {
+      streamCtrl.flushAndDisposeCoalescers(activeThreadId() ?? undefined);
       activeThreadId.set(existing.id);
+      persistCurrentLayout(existing.id);
       await loadMessages(existing.id);
       return;
     }
@@ -438,6 +543,7 @@ export function BotsView(): JSX.Element {
       threads.update((prev) => [created, ...prev]);
       activeThreadId.set(created.id);
       messages.set([]);
+      persistCurrentLayout(created.id);
     } catch (err) {
       pushToast({
         title: "发起直聊失败",
@@ -447,123 +553,20 @@ export function BotsView(): JSX.Element {
     }
   };
 
-  const handleCreateBot = async (payload: CreateBotRequest) => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return;
-    const created = await apiClient.createBot(spaceId, payload);
-    bots.update((prev) => [created, ...prev]);
-    selectedBotId.set(created.id);
-    pushToast({ title: `已创建 AI 同事：${created.name}`, severity: "success" });
-  };
-
-  const handleCreateRoom = async (payload: CreateBotThreadRequest) => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return;
-    const created = await apiClient.createBotThread(spaceId, payload);
-    threads.update((prev) => [created, ...prev]);
-    activeThreadId.set(created.id);
-    messages.set([]);
-    pushToast({ title: `已创建协作房间：${created.title}`, severity: "success" });
-  };
-
-  const handleSelectModel = (model: GatewayModelItem) => {
-    selectedModelId.set(model.id);
-    recentModelIds.update((prev) => [model.id, ...prev.filter((id) => id !== model.id)].slice(0, 5));
-    reasoningEffort.set(syncEffortForModel(model, reasoningEffort()));
-  };
-
-  const handleCycleEffort = () => {
-    const supported = supportedEffortLevels();
-    if (supported.length === 0) return;
-    reasoningEffort.set(cycleNextEffort(supported, reasoningEffort()));
-  };
-
-  const handleEnqueueMessage = (text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    queuedMessages.update((prev) => enqueueFollowUp(prev, clean));
-  };
-
-  const handleRemoveQueuedMessage = (id: string) => {
-    queuedMessages.update((prev) => removeQueuedFollowUp(prev, id));
-  };
-
-  const drainNextQueuedMessage = () => {
-    if (sending()) return;
-    const { next, rest } = dequeueFollowUp(queuedMessages());
-    if (!next) return;
-    queuedMessages.set(rest);
-    queueMicrotask(() => {
-      void handleSendMessage(next.text);
-    });
-  };
-
-  const handleSendMessage = async (text: string) => {
-    const trimmed = text.trim();
-    const spaceId = activeSpaceId();
-    if (!trimmed || !spaceId || sending()) return;
-
-    let targetThreadId = activeThreadId();
-    if (!targetThreadId) {
-      const defaultBot = selectedBot();
-      try {
-        const created = await apiClient.createBotThread(spaceId, {
-          title: defaultBot ? `与 ${defaultBot.name} 直聊` : "协作房间",
-          participant_bot_ids: defaultBot ? [defaultBot.id] : [],
-        });
-        threads.update((prev) => [created, ...prev]);
-        activeThreadId.set(created.id);
-        targetThreadId = created.id;
-      } catch (err) {
-        pushToast({
-          title: "无法创建默认会话",
-          description: err instanceof Error ? err.message : String(err),
-          severity: "danger",
-        });
-        return;
-      }
-    }
-
-    sending.set(true);
-    try {
-      const supported = supportedEffortLevels();
-      const res = await apiClient.postBotThreadMessage(spaceId, targetThreadId, trimmed, {
-        reasoning_effort: supported.length > 0 ? reasoningEffort() : undefined,
-        model: selectedModelId() || undefined,
-      });
-      const appended: BotThreadMessage[] = [
-        res.user_message,
-        ...(res.dispatched_bot_replies ?? []),
-        ...(res.summary_message ? [res.summary_message] : []),
-      ];
-      messages.update((prev) => {
-        const seen = new Set(prev.map((m) => m.id));
-        const fresh = appended.filter((m) => !seen.has(m.id));
-        return [...prev, ...fresh];
-      });
-      streamingByKey.update((prev) => clearCompletedStreamsForThread(prev, targetThreadId!));
-      const latest = appended[appended.length - 1];
-      if (latest) {
-        threadPreviews.update((prev) => ({ ...prev, [targetThreadId!]: latest.content }));
-      }
-    } catch (err) {
-      pushToast({
-        title: "发送消息失败",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      sending.set(false);
-      drainNextQueuedMessage();
-    }
+  const handleOpenFileLink = (link: FileLineLinkRef) => {
+    const anchor = link.startLine
+      ? `${link.path}:${link.startLine}${link.endLine ? `-${link.endLine}` : ""}`
+      : link.path;
+    navigate("agent", { anchor });
   };
 
   const handleDecideApproval = async (
     approval: ApprovalItem,
     decision: "approved" | "rejected",
+    note?: string,
   ) => {
     try {
-      const updated = await apiClient.decideApproval(approval.id, decision);
+      const updated = await apiClient.decideApproval(approval.id, decision, note);
       const nextStatus = updated?.status ?? decision;
       spaceApprovals.update((list) =>
         list.map((a) => (a.id === approval.id ? { ...a, status: nextStatus } : a)),
@@ -586,440 +589,175 @@ export function BotsView(): JSX.Element {
   const handleOpenDrawer = (mode: BotsDrawerTab) => {
     drawerMode.set(mode);
     const spaceId = activeSpaceId();
-    if (mode === "settings") {
+    if (mode === "settings" || mode === "triggers") {
       const bot = selectedBot();
       if (bot) {
         selectedBotId.set(bot.id);
         void loadBindings(bot.id);
       }
-    } else if (mode === "triggers") {
-      const bot = selectedBot();
-      if (bot) {
-        selectedBotId.set(bot.id);
-      }
-      if (spaceId) {
+      if (mode === "triggers" && spaceId) {
         void apiClient
           .listBotTriggers(spaceId)
           .then((list) => triggers.set(Array.isArray(list) ? list : []))
           .catch(() => undefined);
       }
-    } else if (mode === "tasks") {
-      if (spaceId) {
-        void apiClient
-          .listBotTeamTasks(spaceId)
-          .then((list) => teamTasks.set(Array.isArray(list) ? list : []))
-          .catch(() => undefined);
-      }
+    } else if (mode === "tasks" && spaceId) {
+      void apiClient
+        .listBotTeamTasks(spaceId)
+        .then((list) => teamTasks.set(Array.isArray(list) ? list : []))
+        .catch(() => undefined);
     }
   };
 
-  const handleSelectDrawerBot = (botId: string) => {
-    selectedBotId.set(botId);
-    void loadBindings(botId);
-  };
-
-  const handleSaveBotAndBindings = async (
-    botId: string,
-    patch: UpdateBotRequest,
-    bindingsPayload: BotPluginBindingInput[],
-  ) => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return;
-    try {
-      const [updatedBot, updatedBindings] = await Promise.all([
-        apiClient.updateBot(spaceId, botId, patch),
-        apiClient.setBotBindings(spaceId, botId, bindingsPayload),
-      ]);
-      bots.update((list) => list.map((b) => (b.id === updatedBot.id ? updatedBot : b)));
-      activeBindings.set(updatedBindings);
-      pushToast({ title: `已保存 ${updatedBot.name} 设定与权限`, severity: "success" });
-    } catch (err) {
-      pushToast({
-        title: "保存权限配置失败",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleCreateTeamTask = async (
-    toBotId: string,
-    title: string,
-    threadId?: string | null,
-  ) => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return;
-    try {
-      const created = await apiClient.createBotTeamTask(spaceId, {
-        to_bot_id: toBotId,
-        title,
-        thread_id: threadId ?? null,
-      });
-      teamTasks.update((prev) => [created, ...prev]);
-      pushToast({ title: "已派发协作任务", severity: "success" });
-    } catch (err) {
-      pushToast({
-        title: "派发任务失败",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
-  };
-
-  const handleCreateTrigger = async (
-    botId: string,
-    req: CreateBotTriggerRequest,
-  ): Promise<boolean> => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return false;
-    triggerSaving.set(true);
-    try {
-      const created = await apiClient.createBotTrigger(spaceId, botId, req);
-      triggers.update((prev) => [created, ...prev]);
-      pushToast({ title: `已创建触发器：${created.name}`, severity: "success" });
-      return true;
-    } catch (err) {
-      pushToast({
-        title: "创建触发器失败",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-      return false;
-    } finally {
-      triggerSaving.set(false);
-    }
-  };
-
-  const handleToggleTrigger = async (triggerId: string, enabled: boolean) => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return;
-    triggerSaving.set(true);
-    try {
-      const updated = await apiClient.updateBotTrigger(spaceId, triggerId, { enabled });
-      triggers.update((prev) => prev.map((tr) => (tr.id === updated.id ? updated : tr)));
-      pushToast({
-        title: enabled ? `已启用触发器：${updated.name}` : `已停用触发器：${updated.name}`,
-        severity: "neutral",
-      });
-    } catch (err) {
-      pushToast({
-        title: "更新触发器失败",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      triggerSaving.set(false);
-    }
-  };
-
-  const handleDeleteTrigger = async (triggerId: string) => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return;
-    triggerSaving.set(true);
-    try {
-      await apiClient.deleteBotTrigger(spaceId, triggerId);
-      triggers.update((prev) => prev.filter((tr) => tr.id !== triggerId));
-      pushToast({ title: "已删除触发器", severity: "neutral" });
-    } catch (err) {
-      pushToast({
-        title: "删除触发器失败",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    } finally {
-      triggerSaving.set(false);
-    }
-  };
-
-  const handleLoadTriggerRuns = async (triggerId: string) => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return;
-    loadingRunsId.set(triggerId);
-    try {
-      const list = await apiClient.listBotTriggerRuns(spaceId, triggerId, 20);
-      runsByTriggerId.update((prev) => ({
-        ...prev,
-        [triggerId]: Array.isArray(list) ? list : [],
-      }));
-    } catch {
-      runsByTriggerId.update((prev) => ({ ...prev, [triggerId]: [] }));
-    } finally {
-      if (loadingRunsId() === triggerId) {
-        loadingRunsId.set(null);
-      }
-    }
-  };
-
-  const handleRunTrigger = async (triggerId: string): Promise<RunBotTriggerResponse | null> => {
-    const spaceId = activeSpaceId();
-    if (!spaceId) return null;
-    runningTriggerId.set(triggerId);
-    try {
-      const res = await apiClient.runBotTrigger(spaceId, triggerId, { source: "manual" });
-      triggers.update((prev) =>
-        prev.map((tr) => (tr.id === res.trigger.id ? res.trigger : tr)),
-      );
-      runsByTriggerId.update((prev) => {
-        const existing = prev[triggerId] ?? [];
-        const deduped = existing.filter((r) => r.id !== res.run.id);
-        return { ...prev, [triggerId]: [res.run, ...deduped] };
-      });
-
-      const posted = res.posted_messages ?? [];
-      if (posted.length > 0) {
-        const latest = posted[posted.length - 1];
-        const targetThreadId = latest.thread_id;
-        threadPreviews.update((prev) => ({ ...prev, [targetThreadId]: latest.content }));
-        if (activeThreadId() === targetThreadId) {
-          messages.update((prev) => {
-            const seen = new Set(prev.map((m) => m.id));
-            const fresh = posted.filter((m) => !seen.has(m.id));
-            return fresh.length > 0 ? [...prev, ...fresh] : prev;
-          });
-        } else if (!activeThreadId()) {
-          activeThreadId.set(targetThreadId);
-          messages.set(posted);
-        }
-      } else if (res.run.thread_id && activeThreadId() === res.run.thread_id) {
-        await loadMessages(res.run.thread_id);
-      }
-
-      pushToast({
-        title: `已试跑触发器：${res.trigger.name}`,
-        description: posted.length > 0 ? "产出消息已同步至对话流" : res.run.summary,
-        severity: res.run.status === "failed" ? "danger" : "success",
-      });
-      return res;
-    } catch (err) {
-      pushToast({
-        title: "试跑触发器失败",
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-      return null;
-    } finally {
-      if (runningTriggerId() === triggerId) {
-        runningTriggerId.set(null);
-      }
-    }
+  const handleOpenSettings = (section: SettingsSection) => {
+    drawerMode.set(null);
+    navigate("settings", { settingsSection: section });
   };
 
   return (
     <View testID="bots-view" class="flex-1 flex-row bg-background min-w-0">
-      {/* Left Roster Pane: Search + Actions + Collaborative Rooms + AI Colleagues */}
-      <View
-        testID="bots-roster-pane"
-        class="w-[272px] border-r border-border bg-surface flex-col shrink-0"
-      >
-        <View class="p-3 gap-2 border-b border-border">
-          <ToneInput
-            value={rosterSearch()}
-            placeholder="搜索同事或房间…"
-            testID="bots-roster-search"
-            prefix={<ToneIcon name="search" size={14} class="tint-ink-tertiary" />}
-            onChange={(v) => rosterSearch.set(v)}
+      <ResizablePanelGroup
+        axis="horizontal"
+        class="flex-1 min-w-0 overflow-hidden"
+        testID="bots-split-group"
+        handleAccessibilityLabel="拖拽调整 AI 同事名册宽度（双击复位）"
+        handleClass="w-[1px] bg-border group-hover:w-[2px] group-hover:bg-outline group-active:w-[2px] group-active:bg-ring group-focus-visible:w-[2px] group-focus-visible:bg-ring"
+        handleThumbClass="h-6 w-[3px] rounded-full bg-ink-tertiary opacity-0 group-hover:opacity-60 group-active:opacity-100"
+        renderHandle={(ctx: ResizeHandleContext) => (
+          <View
+            testID="bots-split-handle"
+            class={`h-full ${
+              ctx.state === "dragging" || ctx.state === "pressed"
+                ? "w-[2px] bg-ring"
+                : ctx.state === "hovered"
+                  ? "w-[2px] bg-outline"
+                  : "w-[1px] bg-border"
+            }`}
           />
-          <View class="flex-row items-center gap-1.5">
-            <ToneButton
-              variant="primary"
-              size="sm"
-              label="+ 新建同事"
-              testID="bots-new-bot-btn"
-              class="flex-1"
-              onPress={() => createBotOpen.set(true)}
-            />
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              label="+ 新建房间"
-              testID="bots-new-room-btn"
-              class="flex-1"
-              onPress={() => createRoomOpen.set(true)}
-            />
-          </View>
-        </View>
+        )}
+      >
+        <ResizablePanel
+          testID="bots-roster-panel"
+          size={rosterWidth()}
+          minSize={BOTS_ROSTER_DRAG_MIN_WIDTH}
+          maxSize={BOTS_ROSTER_MAX_WIDTH}
+          fixed={true}
+          visible={!rosterCollapsed()}
+          class="bg-surface flex-col overflow-hidden"
+          onResize={({ size }) => handleRosterDragResize(size)}
+        >
+          <BotsRosterPane
+            search={rosterSearch()}
+            threads={filteredThreads()}
+            bots={filteredBots()}
+            triggers={triggers()}
+            threadPreviews={threadPreviews()}
+            attentionDots={botAttentionDots()}
+            activeThreadId={activeThreadId()}
+            selectedBotId={selectedBot()?.id ?? null}
+            onSearchChange={(v) => rosterSearch.set(v)}
+            onNewBot={() => createBotOpen.set(true)}
+            onNewRoom={() => createRoomOpen.set(true)}
+            onSelectThread={handleSelectThread}
+            onSelectBotDirectChat={(bot) => void handleSelectBotDirectChat(bot)}
+            onCollapseRoster={() => handleToggleRosterCollapsed(true)}
+          />
+        </ResizablePanel>
 
-        <Scroll class="flex-1" contentClass="p-2.5 gap-4">
-          {/* Upper Section: Collaborative Rooms / Threads */}
-          <View class="gap-1">
-            <View class="flex-row items-center justify-between px-1.5 py-0.5">
-              <Text class="text-xs font-medium text-ink-tertiary">协作房间</Text>
-              <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                {String(filteredThreads().length)}
-              </Text>
-            </View>
-            <If
-              when={filteredThreads().length > 0}
-              else={
-                <View class="px-2 py-2.5">
-                  <Text class="text-xs text-ink-tertiary">暂无协作房间</Text>
-                </View>
-              }
-            >
-              <View class="gap-1">
-                <Each of={filteredThreads()} key={(th) => th.id}>
-                  {(th) => {
-                    const isSelected = () => activeThreadId() === th().id;
-                    const threadDot = () => botAttentionDots()[th().id];
-                    const preview = () =>
-                      threadPreviews()[th().id]
-                        ? formatThreadPreviewText(threadPreviews()[th().id])
-                        : `${th().participant_bot_ids.length} 位同事参与`;
-                    return (
-                      <Button
-                        selected={isSelected()}
-                        testID={`bots-thread-${th().id}`}
-                        style={MOTION.press}
-                        onPress={() => handleSelectThread(th().id)}
-                        class={`w-full rounded-[10px] px-2.5 py-2 gap-0.5 items-start ${
-                          isSelected()
-                            ? "bg-tint-strong"
-                            : "bg-transparent hover:bg-tint-field"
-                        }`}
-                      >
-                        <View class="w-full flex-row items-center justify-between gap-2">
-                          <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
-                            <If when={Boolean(threadDot() && threadDot() !== "none")}>
-                              <View
-                                testID={`bots-thread-dot-${th().id}`}
-                                class={`h-2 w-2 rounded-full shrink-0 ${attentionDotClass(threadDot(), true)}`}
-                              />
-                            </If>
-                            <Text
-                              class={`text-sm truncate flex-1 ${
-                                isSelected()
-                                  ? "font-medium text-foreground"
-                                  : "text-foreground"
-                              }`}
-                            >
-                              {th().title}
-                            </Text>
-                          </View>
-                          <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
-                            {formatShortTime(th().updated_at)}
-                          </Text>
-                        </View>
-                        <Text class="text-xs text-ink-secondary truncate w-full">
-                          {preview()}
-                        </Text>
-                      </Button>
-                    );
-                  }}
-                </Each>
-              </View>
-            </If>
-          </View>
+        <ResizablePanel
+          testID="bots-main-panel"
+          minSize={BOTS_MAIN_MIN_WIDTH}
+          class="flex-1 flex-col min-w-0 overflow-hidden"
+        >
+          <BotsStreamPane
+            activeThread={activeThread()}
+            selectedBot={selectedBot()}
+            bots={bots()}
+            participantBots={participantBots()}
+            messages={messages()}
+            streamingReplies={activeStreamingReplies()}
+            liveToolSteps={activeLiveToolSteps()}
+            threadApprovals={activeThreadApprovals()}
+            gatewayModels={gatewayModels()}
+            selectedModelId={selectedModelId()}
+            recentModelIds={recentModelIds()}
+            selectedModelLabel={selectedModelLabel()}
+            contextUsedTokens={contextUsedTokens()}
+            contextWindow={selectedModel()?.context_window ?? 0}
+            contextCompacting={contextCompacting()}
+            supportedEffortLevels={supportedEffortLevels()}
+            reasoningEffort={reasoningEffort()}
+            queuedMessages={queuedMessages()}
+            queuePaused={queuePaused()}
+            draftKey={`bots:${activeSpaceId() || "default"}:${activeThreadId() ?? "default"}`}
+            attachments={attachments()}
+            workspaceRefsProvider={streamCtrl.workspaceRefsProvider}
+            isMessageLive={(id) => liveTracker.isLive(id)}
+            onMessageSettled={(id) => liveTracker.settle(id)}
+            sseStatus={sseStatus()}
+            sseAttempt={sseAttempt()}
+            streamError={streamError()}
+            partialInterrupted={partialInterrupted()}
+            rosterCollapsed={rosterCollapsed()}
+            loading={loading()}
+            loadError={loadError()}
+            messagesLoading={messagesLoading()}
+            sending={sending()}
+            drawerMode={drawerMode()}
+            onExpandRoster={() => handleToggleRosterCollapsed(false)}
+            onAwayFromBottomChange={streamCtrl.setAwayFromBottom}
+            onRetryLoad={() => void loadAll()}
+            onCreateBot={() => createBotOpen.set(true)}
+            onOpenDrawer={handleOpenDrawer}
+            onOpenProviderSettings={() => handleOpenSettings("providers")}
+            onSelectModel={handleSelectModel}
+            onSelectEffort={(level) => reasoningEffort.set(level)}
+            onCycleEffort={handleCycleEffort}
+            onCompactContext={() => void streamCtrl.handleCompactContext()}
+            onEnqueueMessage={streamCtrl.handleEnqueueMessage}
+            onRemoveQueuedMessage={streamCtrl.handleRemoveQueuedMessage}
+            onQueueReorder={streamCtrl.handleQueueReorder}
+            onQueueEdit={streamCtrl.handleQueueEdit}
+            onQueuePromote={streamCtrl.handleQueuePromote}
+            onQueueClearAll={() => queuedMessages.set([])}
+            onToggleQueuePaused={() => queuePaused.update((p) => !p)}
+            onAttachmentsChange={(next) => attachments.set(next)}
+            onSendMessage={streamCtrl.handleSendMessage}
+            onEditResendMessage={async (_id, nextText) => {
+              if (nextText.trim()) await streamCtrl.handleSendMessage(nextText);
+            }}
+            onRegenerateLastReply={streamCtrl.handleRegenerateLastReply}
+            onContinueInterrupted={async () => {
+              partialInterrupted.set(false);
+              await streamCtrl.handleSendMessage("请从上面中断处继续完成回复。");
+            }}
+            onDismissInterrupted={() => partialInterrupted.set(false)}
+            onRetryStreamError={streamCtrl.handleRetryStreamError}
+            onSwitchFallbackModel={streamCtrl.handleSwitchFallbackModel}
+            onDismissStreamError={() => streamError.set(null)}
+            onReconnectSse={() => {
+              sseStatus.set("connected");
+              sseAttempt.set(0);
+              void loadAll();
+            }}
+            onStopSending={streamCtrl.handleStopSending}
+            onSaveCodeAsPage={(payload) => void mgmt.handleSaveCodeAsPage(payload)}
+            onOpenFileLink={handleOpenFileLink}
+            onDecideApproval={handleDecideApproval}
+          />
+        </ResizablePanel>
+      </ResizablePanelGroup>
 
-          {/* Lower Section: AI Colleagues (Bots) */}
-          <View class="gap-1">
-            <View class="flex-row items-center justify-between px-1.5 py-0.5">
-              <Text class="text-xs font-medium text-ink-tertiary">AI 同事</Text>
-              <Text class="text-[11px] text-ink-tertiary tabular-nums">
-                {String(filteredBots().length)}
-              </Text>
-            </View>
-            <If
-              when={filteredBots().length > 0}
-              else={
-                <View class="px-2 py-2.5">
-                  <Text class="text-xs text-ink-tertiary">暂无 AI 同事，点击上方快速创建</Text>
-                </View>
-              }
-            >
-              <View class="gap-1">
-                <Each of={filteredBots()} key={(b) => b.id}>
-                  {(bot) => {
-                    const isFocused = () => selectedBot()?.id === bot().id;
-                    const isOnDuty = () => hasActiveDutyTrigger(triggers(), bot().id);
-                    const dot = () => botAttentionDots()[bot().id];
-                    return (
-                      <Button
-                        selected={isFocused()}
-                        testID={`bots-bot-${bot().id}`}
-                        style={MOTION.press}
-                        onPress={() => void handleSelectBotDirectChat(bot())}
-                        class={`w-full rounded-[10px] px-2.5 py-2 gap-1 items-start ${
-                          isFocused()
-                            ? "bg-tint-group"
-                            : "bg-transparent hover:bg-tint-field"
-                        }`}
-                      >
-                        <View class="w-full flex-row items-center justify-between gap-2">
-                          <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
-                            <View
-                              testID={`bots-dot-${bot().id}`}
-                              class={`h-2 w-2 rounded-full shrink-0 ${attentionDotClass(dot(), bot().enabled)}`}
-                            />
-                            <Text class="text-sm font-medium text-foreground truncate">
-                              {bot().name}
-                            </Text>
-                          </View>
-                          <ToneBadge label={bot().harness_engine} tone="neutral" />
-                        </View>
-                        <View class="w-full flex-row items-center justify-between gap-2">
-                          <Text class="text-xs text-ink-tertiary truncate flex-1">
-                            {`@${bot().slug}`}
-                          </Text>
-                          <If when={isOnDuty()}>
-                            <Text
-                              testID={`bots-duty-${bot().id}`}
-                              class="text-[11px] font-medium text-added shrink-0"
-                            >
-                              值班中
-                            </Text>
-                          </If>
-                        </View>
-                      </Button>
-                    );
-                  }}
-                </Each>
-              </View>
-            </If>
-          </View>
-        </Scroll>
-      </View>
-
-      {/* Center Conversation-First Canvas */}
-      <BotsStreamPane
-        activeThread={activeThread()}
-        selectedBot={selectedBot()}
-        bots={bots()}
-        participantBots={participantBots()}
-        messages={messages()}
-        streamingReplies={activeStreamingReplies()}
-        liveToolSteps={activeLiveToolSteps()}
-        threadApprovals={activeThreadApprovals()}
-        gatewayModels={gatewayModels()}
-        selectedModelId={selectedModelId()}
-        recentModelIds={recentModelIds()}
-        selectedModelLabel={selectedModelLabel()}
-        contextWindow={selectedModel()?.context_window ?? 0}
-        supportedEffortLevels={supportedEffortLevels()}
-        reasoningEffort={reasoningEffort()}
-        queuedMessages={queuedMessages()}
-        loading={loading()}
-        loadError={loadError()}
-        messagesLoading={messagesLoading()}
-        sending={sending()}
-        drawerMode={drawerMode()}
-        onRetryLoad={() => void loadAll()}
-        onCreateBot={() => createBotOpen.set(true)}
-        onOpenDrawer={handleOpenDrawer}
-        onSelectModel={handleSelectModel}
-        onCycleEffort={handleCycleEffort}
-        onEnqueueMessage={handleEnqueueMessage}
-        onRemoveQueuedMessage={handleRemoveQueuedMessage}
-        onSendMessage={handleSendMessage}
-        onDecideApproval={handleDecideApproval}
-      />
-
-      {/* Right ToneSheet Drawer (conditionally mounted inside BotsDrawer) */}
       <BotsDrawer
         mode={drawerMode()}
         bots={bots()}
         selectedBot={selectedBot()}
         bindings={activeBindings()}
         bindingsLoading={bindingsLoading()}
+        gatewayModels={gatewayModels()}
+        providers={providers()}
+        providersLoaded={providersLoaded()}
+        mcpServers={mcpServers()}
         tasks={teamTasks()}
         triggers={triggers()}
         runsByTriggerId={runsByTriggerId()}
@@ -1028,29 +766,33 @@ export function BotsView(): JSX.Element {
         triggerSaving={triggerSaving()}
         activeThreadId={activeThreadId()}
         onChangeMode={handleOpenDrawer}
-        onSelectBot={handleSelectDrawerBot}
-        onSaveBotAndBindings={handleSaveBotAndBindings}
-        onCreateTeamTask={handleCreateTeamTask}
-        onCreateTrigger={handleCreateTrigger}
-        onToggleTrigger={handleToggleTrigger}
-        onDeleteTrigger={handleDeleteTrigger}
-        onRunTrigger={handleRunTrigger}
-        onLoadTriggerRuns={handleLoadTriggerRuns}
+        onSelectBot={(botId) => {
+          selectedBotId.set(botId);
+          void loadBindings(botId);
+        }}
+        onSaveBotAndBindings={mgmt.handleSaveBotAndBindings}
+        onCreateTeamTask={mgmt.handleCreateTeamTask}
+        onCreateTrigger={mgmt.handleCreateTrigger}
+        onToggleTrigger={mgmt.handleToggleTrigger}
+        onDeleteTrigger={mgmt.handleDeleteTrigger}
+        onRunTrigger={mgmt.handleRunTrigger}
+        onLoadTriggerRuns={mgmt.handleLoadTriggerRuns}
+        onOpenSettings={handleOpenSettings}
         onClose={() => drawerMode.set(null)}
       />
 
-      {/* 30-second Minimal Dialogs (conditionally mounted via <If>) */}
       <CreateBotDialog
         open={createBotOpen()}
+        gatewayModels={gatewayModels()}
         onClose={() => createBotOpen.set(false)}
-        onCreate={handleCreateBot}
+        onCreate={mgmt.handleCreateBot}
       />
 
       <CreateRoomDialog
         open={createRoomOpen()}
         bots={bots()}
         onClose={() => createRoomOpen.set(false)}
-        onCreate={handleCreateRoom}
+        onCreate={mgmt.handleCreateRoom}
       />
     </View>
   );

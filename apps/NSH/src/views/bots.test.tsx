@@ -10,8 +10,22 @@ import type {
   BotSummary,
   BotThreadSummary,
   BotTriggerDto,
+  McpServerSummary,
+  ProviderSummary,
 } from "../lib/types";
+import { ApiError } from "../lib/api";
 import { parseBotSystemEvent } from "../lib/store";
+import {
+  buildMcpServerDraftRows,
+  classifyBotsError,
+  createLiveMessageTracker,
+  createThreadScrollCache,
+  estimateBotThreadTokens,
+  evaluateBotTriggerPreflight,
+  extractMemoryHubBinding,
+  mergeAllBotBindingInputs,
+  resolveBotsRosterResize,
+} from "./bots/botsHelpers";
 import {
   BOT_CAPABILITY_MATRIX,
   BOT_ROLE_PRESETS,
@@ -42,8 +56,11 @@ import {
 import {
   extractApprovalIdsFromContent,
   formatQuotedMessage,
+  linkifyFileLineRefs,
+  parseFileLineLink,
   parseMessageSegments,
   parseToolTraceBlock,
+  splitToolTraceSections,
 } from "./bots/MessageRichBlocks";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
@@ -116,8 +133,62 @@ const SAMPLE_THREADS: BotThreadSummary[] = [
   },
 ];
 
-function buildBotsNetwork(): Record<string, StubResponse> {
+function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<string, StubResponse> {
   return {
+    "GET */api/v1/providers": jsonResp([
+      {
+        id: "prov-anthropic",
+        org_id: "org-1",
+        name: "Anthropic",
+        kind: "anthropic",
+        base_url: "https://api.anthropic.com",
+        default_model: "claude-sonnet-4-5",
+        models: ["claude-sonnet-4-5"],
+        has_api_key: true,
+        is_default: true,
+        enabled: true,
+        created_at: "2026-04-02T00:00:00Z",
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+    ]),
+    "GET */api/v1/mcp/servers*": jsonResp([
+      {
+        id: "mcp-1",
+        org_id: "org-1",
+        space_id: "default",
+        name: "PG17 Repo Tools",
+        transport: "http",
+        endpoint_url: "http://127.0.0.1:9001/mcp",
+        args: [],
+        has_headers_secret: false,
+        enabled: true,
+        allow_private: true,
+        consecutive_failures: 0,
+        circuit_open_until: null,
+        last_error: null,
+        last_healthy_at: "2026-04-02T09:00:00Z",
+        discovered_tools: [
+          { name: "search_code", description: "Search code", input_schema: {}, read_only: true },
+          { name: "run_sql", description: "Run SQL", input_schema: {}, read_only: false },
+        ],
+        disabled_tools: ["run_sql"],
+        tool_stats: {},
+        created_at: "2026-04-02T00:00:00Z",
+        updated_at: "2026-04-02T00:00:00Z",
+      },
+    ]),
+    "POST */api/v1/kb/documents": jsonResp(
+      {
+        id: "doc-snippet-1",
+        space_id: "default",
+        folder_id: null,
+        title: "bash 代码片段",
+        content_md: "```bash\necho ok\n```",
+        created_at: "2026-04-02T10:30:00Z",
+        updated_at: "2026-04-02T10:30:00Z",
+      },
+      201,
+    ),
     "GET */api/v1/gateway/models": jsonResp({
       models: [
         {
@@ -509,6 +580,7 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         finished_at: "2026-04-02T10:35:02.000Z",
       },
     ]),
+    ...overrides,
   };
 }
 
@@ -844,6 +916,174 @@ describe("botsData pure helpers", () => {
       expect(th2["th-1:bot-dev"].thinking_elapsed_ms).toBe(2500);
     }
   });
+  test("parses semantic path:line / #L30-L35 links, blocks traversal, and preserves Markdown code fences in splitToolTraceSections", () => {
+    expect(parseFileLineLink("src/views/BotsView.tsx:42")).toEqual({
+      raw: "src/views/BotsView.tsx:42",
+      path: "src/views/BotsView.tsx",
+      startLine: 42,
+      endLine: undefined,
+      col: undefined,
+    });
+    expect(parseFileLineLink("apps/NSH/src/ui/motion.ts#L30-L35")).toEqual({
+      raw: "apps/NSH/src/ui/motion.ts#L30-L35",
+      path: "apps/NSH/src/ui/motion.ts",
+      startLine: 30,
+      endLine: 35,
+      col: undefined,
+    });
+    expect(parseFileLineLink("src/main.tsx:12:4")?.col).toBe(4);
+    expect(parseFileLineLink("../../etc/passwd:1")).toBeNull();
+    expect(parseFileLineLink("https://example.com/a.ts:10")).toBeNull();
+
+    const linked = linkifyFileLineRefs("请查看 src/views/BotsView.tsx:42 与 apps/NSH/src/ui/motion.ts#L30-L35。");
+    expect(linked).toContain("fdb-file://src%2Fviews%2FBotsView.tsx#L42");
+    expect(linked).toContain("fdb-file://apps%2FNSH%2Fsrc%2Fui%2Fmotion.ts#L30-L35");
+
+    const sections = splitToolTraceSections(
+      "```tool_trace\n[{\"tool_name\":\"core.kb.search\",\"summary\":\"检索文档\",\"status\":\"completed\"}]\n```\n说明：\n```ts\nconst x = 1;\n```",
+    );
+    expect(sections.length).toBe(2);
+    expect(sections[0].kind).toBe("tool_trace");
+    expect(sections[1].kind).toBe("markdown");
+    if (sections[1].kind === "markdown") {
+      expect(sections[1].content).toContain("```ts");
+    }
+  });
+
+  test("classifies 429/Auth/Quota errors, evaluates Bot trigger preflight, and resolves roster resize & MCP/MemoryHub bindings", () => {
+    const rateErr = classifyBotsError(
+      new ApiError(429, "Too many requests", "rate_limited", { retry_after_sec: 12 }),
+    );
+    expect(rateErr.kind).toBe("rate_limited");
+    expect(rateErr.retryAfterSec).toBe(12);
+    expect(rateErr.canSwitchModel).toBe(true);
+
+    const authErr = classifyBotsError(new ApiError(401, "Invalid key", "auth_failed"));
+    expect(authErr.kind).toBe("auth_failed");
+    expect(authErr.canOpenProviders).toBe(true);
+
+    const quotaErr = classifyBotsError(new ApiError(402, "Quota exceeded", "insufficient_quota"));
+    expect(quotaErr.kind).toBe("quota_exhausted");
+    expect(quotaErr.canOpenProviders).toBe(true);
+
+    const disabledProv: ProviderSummary = {
+      id: "p1",
+      org_id: "org-1",
+      name: "OpenAI",
+      kind: "openai_compatible",
+      base_url: "https://api.openai.com",
+      default_model: "gpt-5",
+      models: ["gpt-5"],
+      has_api_key: true,
+      is_default: true,
+      enabled: false,
+      created_at: "",
+      updated_at: "",
+    };
+    const blocked = evaluateBotTriggerPreflight({
+      providers: [disabledProv],
+      providersLoaded: true,
+      selectedBot: SAMPLE_BOTS[0],
+      gatewayModels: [],
+      mcpServers: [],
+      bindings: [],
+    });
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.issues[0]?.code).toBe("no_enabled_provider");
+
+    const okPreflight = evaluateBotTriggerPreflight({
+      providers: [{ ...disabledProv, enabled: true }],
+      providersLoaded: true,
+      selectedBot: SAMPLE_BOTS[1],
+      gatewayModels: [],
+      mcpServers: [],
+      bindings: [],
+    });
+    expect(okPreflight.blocked).toBe(false);
+    expect(okPreflight.ready).toBe(true);
+
+    // ZC-17 magnetic snap-collapse < 148px preserves lastExpandedWidth
+    const snapped = resolveBotsRosterResize(132, 290);
+    expect(snapped.collapsed).toBe(true);
+    expect(snapped.lastExpandedWidth).toBe(290);
+    expect(resolveBotsRosterResize(320, 290)).toEqual({
+      collapsed: false,
+      width: 320,
+      lastExpandedWidth: 320,
+    });
+
+    // ZC-22 Space MemoryHub & dynamic PG17 MCP bindings merge
+    const sampleMcp: McpServerSummary = {
+      id: "mcp-1",
+      org_id: "org-1",
+      space_id: "default",
+      name: "Repo MCP",
+      transport: "http",
+      endpoint_url: "http://127.0.0.1:9001",
+      args: [],
+      has_headers_secret: false,
+      enabled: true,
+      allow_private: true,
+      consecutive_failures: 0,
+      discovered_tools: [{ name: "t1", description: "", input_schema: {}, read_only: true }],
+      disabled_tools: [],
+      tool_stats: {},
+      created_at: "",
+      updated_at: "",
+    };
+    const existingBindings: BotPluginBinding[] = [
+      {
+        id: "b-mem",
+        org_id: "org-1",
+        bot_id: "bot-dev",
+        plugin_id: "core.memory",
+        plugin_driver: "builtin",
+        allowed_capabilities: ["read"],
+        required_role: "member",
+        hitl_required: false,
+        enabled: true,
+        created_at: "",
+        updated_at: "",
+      },
+      {
+        id: "b-mcp",
+        org_id: "org-1",
+        bot_id: "bot-dev",
+        plugin_id: "mcp:mcp-1",
+        plugin_driver: "mcp",
+        allowed_capabilities: ["invoke"],
+        required_role: "member",
+        hitl_required: true,
+        enabled: true,
+        created_at: "",
+        updated_at: "",
+      },
+    ];
+    const memDraft = extractMemoryHubBinding(existingBindings);
+    expect(memDraft.enabled).toBe(true);
+    const mcpRows = buildMcpServerDraftRows([sampleMcp], existingBindings);
+    expect(mcpRows[0].enabled).toBe(true);
+    expect(mcpRows[0].hitlRequired).toBe(true);
+    const merged = mergeAllBotBindingInputs(buildCapabilityDraft(existingBindings), memDraft, mcpRows);
+    expect(merged.map((m) => m.plugin_id)).toEqual(["core.memory", "mcp:mcp-1"]);
+
+    // ZC-14 Live tracker & ZC-16 token estimator & ZC-17 scroll LRU cache
+    const tracker = createLiveMessageTracker();
+    tracker.seedHistorical(["old-1"]);
+    expect(tracker.isLive("old-1")).toBe(false);
+    tracker.markLive("new-1");
+    expect(tracker.isLive("new-1")).toBe(true);
+    tracker.settle("new-1");
+    expect(tracker.isLive("new-1")).toBe(false);
+
+    expect(estimateBotThreadTokens([], [])).toBe(0);
+    const cache = createThreadScrollCache(2);
+    cache.set("t1", { index: 1, offset: 40, atBottom: false });
+    cache.set("t2", { index: 2, offset: 80, atBottom: false });
+    cache.set("t3", { index: 3, offset: 120, atBottom: false });
+    expect(cache.get("t1")).toBeUndefined();
+    expect(cache.get("t3")?.index).toBe(3);
+  });
 });
 
 describe("BotsView (headless UI integration against core.bots OpenAPI contracts)", () => {
@@ -997,7 +1237,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     expect(app.texts()).toContain("【每日早报】过去 24 小时新增 3 篇文档，所有门禁绿色通过。");
   });
 
-  test("renders streaming delta bubble, collapsible tool_trace, code copy, quote reply & inline HITL approval", async () => {
+  test("renders streaming delta bubble, unified ToolGroupBlock, CodeBlock toolbar, quote reply & shared HitlApprovalCard", async () => {
     const app = await open("./bots/BotsTestHarness.tsx", {
       width: 1360,
       height: 860,
@@ -1007,17 +1247,21 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-view");
     await app.waitFor("id:bots-msg-msg-2");
 
-    // 1. Collapsible tool_trace pill expands to show Chinese sentence steps
-    await app.waitFor("id:bots-msg-msg-2-trace-0-toggle");
-    await app.press("id:bots-msg-msg-2-trace-0-toggle");
-    await app.waitFor("id:bots-msg-msg-2-trace-0-list");
+    // 1. Historical tool_trace renders via unified ToolGroupBlock (legacy ToolTraceCollapsible eliminated)
     expect(app.texts()).toContain("检索空间知识库");
     expect(app.texts()).toContain("写入数据表待人工审批");
 
-    // 2. Standalone code block card one-click copy switches to 已复制
-    await app.waitFor("id:bots-msg-msg-2-code-2-copy");
-    await app.press("id:bots-msg-msg-2-code-2-copy");
+    // 2. Upgraded CodeBlockCard toolbar: wrap, line numbers gutter, Save-as-Page & width-locked ToneCopyButton
+    await app.waitFor("id:bots-msg-msg-2-code-0-copy");
+    await app.press("id:bots-msg-msg-2-code-0-lines");
+    await app.waitFor("id:bots-msg-msg-2-code-0-gutter");
+    await app.press("id:bots-msg-msg-2-code-0-wrap");
+    await app.press("id:bots-msg-msg-2-code-0-copy");
     await app.waitFor("text:已复制");
+    await app.press("id:bots-msg-msg-2-code-0-save-page");
+    await app.waitUntil(() =>
+      app.texts().some((txt) => txt.includes("已保存代码片段至文档")),
+    );
 
     // 3. Message quote reply opens composer quote banner and can be dismissed
     await app.press("id:bots-msg-msg-2-quote");
@@ -1025,7 +1269,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.press("id:bots-quote-clear");
     expect(app.shows("id:bots-quote-banner")).toBe(false);
 
-    // 4. Inline HITL approval card calls POST /api/v1/approvals/apr-bot-1/decide
+    // 4. Shared HitlApprovalCard calls POST /api/v1/approvals/apr-bot-1/decide
     await app.waitFor("id:inline-approval-apr-bot-1");
     await app.press("id:approval-approve-apr-bot-1");
     await app.waitFor("text:已批准操作");
@@ -1033,7 +1277,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     // 5. Real-time SSE bot_reply_delta & bot_tool_step render live streaming bubble
     await app.press("id:harness-emit-delta");
     await app.waitFor("id:bots-stream-bot-dev");
-    expect(app.texts().join(" ")).toContain("正在实时吐字检查发布清单…");
+    await app.waitUntil(() => app.texts().join(" ").includes("正在实时吐字检查发布清单…"));
 
     await app.press("id:harness-emit-tool-step");
     await app.waitFor("id:bots-stream-bot-dev-live-trace");
@@ -1044,6 +1288,91 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.press("id:bots-thread-th-direct-data");
     await app.waitFor("id:bots-msg-msg-data-1");
     expect(app.shows("id:bots-thread-dot-th-direct-data")).toBe(false);
+  });
+
+  test("ZC-06 & ZC-29: stops live bot generation cleanly preserving partial content and displays SSE reconnect banner", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+
+    // 1. Live streaming activates Stop button; pressing Stop immediately halts generation and preserves partial text
+    await app.press("id:harness-emit-delta");
+    await app.waitFor("id:bots-stream-bot-dev");
+    await app.waitFor("id:bots-stop-btn");
+    await app.press("id:bots-stop-btn");
+    await app.waitFor("text:已停止生成");
+    await app.waitFor("id:bots-partial-interrupted-banner");
+    expect(app.texts().join(" ")).toContain("正在实时吐字检查发布清单…");
+    expect(app.shows("id:bots-stop-btn")).toBe(false);
+
+    // 2. SSE disconnect shows reconnect banner and clears on retry
+    await app.press("id:harness-emit-sse-reconnecting");
+    await app.waitFor("id:bots-sse-reconnect-banner");
+    await app.press("id:bots-sse-retry-btn");
+    await app.waitUntil(() => !app.shows("id:bots-sse-reconnect-banner"));
+  });
+
+  test("ZC-29: HTTP 429 send failure renders inline actionable recovery banner without polluting messages", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork({
+        "POST */api/v1/spaces/default/bots/threads/th-release/messages": jsonResp(
+          {
+            error: "Rate limit exceeded",
+            error_code: "rate_limited",
+            retry_after_sec: 12,
+          },
+          429,
+        ),
+      }),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+
+    await app.type("id:bots-composer-input", "触发限流恢复测试");
+    await app.press("id:bots-send-btn");
+    await app.waitFor("id:bots-inline-recovery-banner");
+    await app.waitFor("id:bots-recovery-switch-model-btn");
+    await app.waitFor("id:bots-recovery-retry-btn");
+    expect(app.texts().join(" ")).toContain("触发限流");
+  });
+
+  test("ZC-22 & ZC-32: exposes bot model + PG17 MCP + Space MemoryHub in drawer and blocks duty triggers when no LLM provider is enabled", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork({
+        "GET */api/v1/providers": jsonResp([]),
+        "GET */api/v1/gateway/models": jsonResp({ models: [] }),
+      }),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-bot-bot-dev");
+
+    // 1. Settings drawer shows dedicated model section, pinned Space MemoryHub & real PG17 MCP row
+    await app.press("id:bots-open-settings-btn");
+    await app.waitFor("id:bots-settings-drawer");
+    await app.waitFor("id:bots-model-binding-section");
+    await app.waitFor("id:bots-memory-hub-card");
+    await app.waitFor("id:bots-cap-core.memory");
+    await app.waitFor("id:bots-mcp-row-mcp-1");
+    expect(app.texts()).toContain("PG17 Repo Tools");
+
+    // 2. Triggers drawer runs Provider preflight and blocks enabling triggers when no provider is configured
+    await app.press("id:bots-drawer-tab-triggers");
+    await app.waitFor("id:bots-triggers-drawer");
+    await app.waitFor("id:bots-triggers-preflight-warning");
+    await app.waitFor("id:bots-triggers-open-providers-btn");
+    expect(app.texts().join(" ")).toContain("上线预检未通过");
+    expect(app.texts()).toContain("前往设置 → 模型与供应商");
   });
 
   test("ZCode UX in BotsStreamPane: ReasoningBlock streaming & auto-collapse, ToolGroupBlock read grouping, ModelSelector + ThoughtLevel sync, and queued follow-up", async () => {

@@ -1,7 +1,8 @@
 /**
  * Isolated headless test harness for `BotsView` (`nsh/test`).
- * Exercises real `/api/v1/spaces/{space_id}/bots*` & `/api/v1/approvals/*` OpenAPI contracts
- * via `nsh/test` `network` stubs, plus simulated real-time SSE bot stream events.
+ * Exercises real `/api/v1/spaces/{space_id}/bots*`, `/api/v1/providers`, `/api/v1/mcp/servers`,
+ * & `/api/v1/approvals/*` OpenAPI contracts via `nsh/test` `network` stubs, plus simulated
+ * real-time SSE bot stream events and SSE disconnect/reconnect transitions.
  */
 import { mount, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -12,7 +13,7 @@ import { BotsView } from "../BotsView";
 function BotsTestHarness() {
   return (
     <View class="flex-1 bg-background flex-col" testID="bots-harness">
-      <View class="flex-row items-center gap-1 px-2 py-0.5 bg-surface border-b border-border">
+      <View class="flex-row flex-wrap items-center gap-1 px-2 py-0.5 bg-surface border-b border-border">
         <Button
           testID="harness-emit-delta"
           onPress={() =>
@@ -29,9 +30,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-delta</Text>
+          <Text class="text-xs text-ink-tertiary">emit-delta</Text>
         </Button>
         <Button
           testID="harness-emit-tool-step"
@@ -50,9 +51,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-tool</Text>
+          <Text class="text-xs text-ink-tertiary">emit-tool</Text>
         </Button>
         <Button
           testID="harness-emit-activity"
@@ -69,9 +70,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-activity</Text>
+          <Text class="text-xs text-ink-tertiary">emit-activity</Text>
         </Button>
         <Button
           testID="harness-emit-thinking-start"
@@ -92,9 +93,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-think</Text>
+          <Text class="text-xs text-ink-tertiary">emit-think</Text>
         </Button>
         <Button
           testID="harness-emit-thinking-done"
@@ -115,9 +116,9 @@ function BotsTestHarness() {
               },
             })
           }
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-think-done</Text>
+          <Text class="text-xs text-ink-tertiary">emit-think-done</Text>
         </Button>
         <Button
           testID="harness-emit-read-group"
@@ -147,9 +148,28 @@ function BotsTestHarness() {
               },
             });
           }}
-          class="px-1.5 py-0.5 rounded bg-tint-field"
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
         >
-          <Text class="text-[10px] text-ink-tertiary">emit-read-group</Text>
+          <Text class="text-xs text-ink-tertiary">emit-read-group</Text>
+        </Button>
+        <Button
+          testID="harness-emit-sse-reconnecting"
+          onPress={() =>
+            dispatchBotStreamEvent({
+              type: "bot_activity",
+              payload: {
+                space_id: "default",
+                thread_id: "th-release",
+                bot_id: "bot-dev",
+                action: "sse_reconnecting",
+                summary: "SSE reconnecting",
+                attention_dot: "none",
+              },
+            })
+          }
+          class="px-1.5 py-0.5 rounded-xs bg-tint-field"
+        >
+          <Text class="text-xs text-ink-tertiary">emit-sse-drop</Text>
         </Button>
       </View>
       <BotsView />

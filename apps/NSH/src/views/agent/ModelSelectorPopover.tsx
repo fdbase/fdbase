@@ -1,104 +1,212 @@
 /**
- * ModelSelectorPopover — ZCode-style provider-grouped, searchable model & engine
- * selector popover shared by BOTH `ChatStreamPane` and `BotsStreamPane`.
- * - Conditional mount via `<If when={...}>` (NSH v0.12 invariant).
- * - Independent `signal("")` for search input with Chinese IME guard.
- * - Shows recent models, provider groups, capability badges (Thinking / Vision / Tools),
- *   context window size (`tabular-nums`), and optional local harness engines.
+ * ModelSelectorPopover — Direction-aware native `<TonePopover>` model, engine & reasoning
+ * effort selector shared by BOTH `ChatStreamPane` and `BotsStreamPane` (ZC-15).
+ * - Anchored via native `<TonePopover placement="top">` (0px chat-list layout jump).
+ * - Separates `rawQuery` vs `filterQuery` for Chinese IME safety, Fill-OR-Border search field.
+ * - Full keyboard navigation (`↑`/`↓`/`Enter`), persisted favorites (pins) & recent history.
+ * - Integrated Reasoning Effort slider/stepper ONLY for models that support thinking
+ *   (strictly never fabricates fake effort levels for non-thinking models).
+ * - Bottom entry to "Manage Providers & Models" (`onOpenProviderSettings`).
+ * - Minimum 12px typography (`text-xs`), concentric `rounded-lg` -> `rounded-sm` radii.
  */
-import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "../../lib/i18n";
-import type { GatewayModelItem, HarnessAgentInfo } from "../../lib/types";
-import { EngineIcon, ToneBadge, ToneIcon } from "../../ui";
+import { navigate } from "../../lib/store";
+import type {
+  GatewayModelItem,
+  HarnessAgentInfo,
+  ReasoningEffortLevel,
+} from "../../lib/types";
+import {
+  EngineIcon,
+  G2,
+  MOTION,
+  resolveMotionStyle,
+  ToneBadge,
+  ToneIcon,
+  TonePopover,
+  TonePopoverContent,
+  ToneSlider,
+} from "../../ui";
 import { formatHarnessAgentName, resolveAgentEngineIconId } from "./agentState";
-import { AGENT_MOTION, G2 } from "./motionPresets";
+import {
+  composerLocaleText,
+  getCachedPinnedModelIds,
+  getCachedRecentModelIds,
+  loadPinnedModelIds,
+  loadRecentModelIds,
+  recordRecentModelId,
+  togglePinnedModelId,
+} from "./composerDraftStore";
 import { formatCompactTokens, groupGatewayModels } from "./zcodeChatModel";
 
 export interface ModelSelectorPopoverProps {
   models: GatewayModelItem[];
   selectedModelId: string | null;
   recentModelIds?: string[];
+  pinnedModelIds?: string[];
   harnesses?: HarnessAgentInfo[];
   selectedEngineId?: string;
   showSpaceDefault?: boolean;
+  /** Controlled open state when rendered as a native `<TonePopover>` with `trigger`. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** When provided, wraps the selector inside a direction-aware native `<TonePopover>`. */
+  trigger?: JSX.Element;
+  /** Supported effort levels for the active model (empty array => slider strictly hidden). */
+  supportedEffortLevels?: ReasoningEffortLevel[];
+  reasoningEffort?: ReasoningEffortLevel;
+  onSelectEffort?: (level: ReasoningEffortLevel) => void;
   onSelectModel: (model: GatewayModelItem) => void;
   onSelectEngine?: (engineId: string) => void;
+  onTogglePinModel?: (modelId: string) => void;
+  onOpenProviderSettings?: () => void;
+  usageHint?: string | null;
   onClose: () => void;
   testID?: string;
   testIDPrefix?: string;
 }
 
+type FlatSelectableItem =
+  | { kind: "space"; key: string }
+  | { kind: "harness"; key: string; agent: HarnessAgentInfo }
+  | { kind: "model"; key: string; model: GatewayModelItem };
+
+function effortLevelLabel(level: ReasoningEffortLevel): string {
+  switch (level) {
+    case "off":
+      return t("agent.effort.off");
+    case "low":
+      return t("agent.effort.low");
+    case "medium":
+      return t("agent.effort.medium");
+    case "high":
+      return t("agent.effort.high");
+    case "auto":
+      return t("agent.effort.auto");
+  }
+}
+
 function ModelOptionRow(props: {
   model: GatewayModelItem;
   selected: boolean;
+  highlighted: boolean;
+  pinned: boolean;
   testID: string;
+  pinTestID: string;
   onPress: () => void;
+  onTogglePin: () => void;
 }): JSX.Element {
   const ctxLabel = () =>
     props.model.context_window > 0 ? formatCompactTokens(props.model.context_window) : "";
 
   return (
-    <Button
-      testID={props.testID}
-      selected={props.selected}
-      style={AGENT_MOTION.hover}
-      onPress={props.onPress}
-      class={`w-full px-2.5 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-        props.selected ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
+    <View
+      style={resolveMotionStyle(MOTION.hover)}
+      class={`w-full rounded-sm flex-row items-center gap-1 pr-1 ${
+        props.selected || props.highlighted
+          ? "bg-tint-strong"
+          : "bg-transparent hover:bg-tint-field"
       }`}
     >
-      <View class="flex-1 min-w-0 gap-0.5 items-start">
-        <View class="flex-row items-center gap-1.5 max-w-full">
-          <Text class="text-sm font-medium text-foreground truncate">
-            {props.model.display_name || props.model.id}
-          </Text>
-          <If when={props.model.is_default}>
-            <ToneBadge label={t("agent.model.defaultBadge")} tone="accent" />
-          </If>
-        </View>
-
-        <View class="flex-row items-center gap-1 flex-wrap">
-          <If when={props.model.capabilities?.thinking}>
-            <View style={G2} class="px-1.5 py-0.5 rounded-[5px] bg-tint-field">
-              <Text class="text-[11px] text-ink-secondary">{t("agent.model.capThinking")}</Text>
-            </View>
-          </If>
-          <If when={props.model.capabilities?.vision}>
-            <View style={G2} class="px-1.5 py-0.5 rounded-[5px] bg-tint-field">
-              <Text class="text-[11px] text-ink-secondary">{t("agent.model.capVision")}</Text>
-            </View>
-          </If>
-          <If when={props.model.capabilities?.tool_use}>
-            <View style={G2} class="px-1.5 py-0.5 rounded-[5px] bg-tint-field">
-              <Text class="text-[11px] text-ink-secondary">{t("agent.model.capTools")}</Text>
-            </View>
-          </If>
-          <If when={Boolean(ctxLabel())}>
-            <Text class="text-[11px] text-ink-tertiary tabular-nums px-0.5">
-              {ctxLabel()}
+      <Button
+        testID={props.testID}
+        selected={props.selected}
+        onPress={props.onPress}
+        class="flex-1 min-w-0 px-2 py-1.5 rounded-sm flex-row items-center justify-between gap-2"
+      >
+        <View class="flex-1 min-w-0 gap-0.5 items-start">
+          <View class="flex-row items-center gap-1.5 max-w-full">
+            <Text class="text-sm font-medium text-foreground truncate">
+              {props.model.display_name || props.model.id}
             </Text>
-          </If>
-        </View>
-      </View>
+            <If when={props.model.is_default}>
+              <ToneBadge label={t("agent.model.defaultBadge")} tone="accent" />
+            </If>
+          </View>
 
-      <If when={props.selected}>
-        <ToneIcon name="check" size={14} class="tint-foreground shrink-0" />
-      </If>
-    </Button>
+          <View class="flex-row items-center gap-1 flex-wrap">
+            <If when={props.model.capabilities?.thinking}>
+              <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
+                <Text class="text-xs text-ink-secondary">{t("agent.model.capThinking")}</Text>
+              </View>
+            </If>
+            <If when={props.model.capabilities?.vision}>
+              <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
+                <Text class="text-xs text-ink-secondary">{t("agent.model.capVision")}</Text>
+              </View>
+            </If>
+            <If when={props.model.capabilities?.tool_use}>
+              <View style={G2} class="px-1.5 py-0.5 rounded-sm bg-tint-field">
+                <Text class="text-xs text-ink-secondary">{t("agent.model.capTools")}</Text>
+              </View>
+            </If>
+            <If when={Boolean(ctxLabel())}>
+              <Text class="text-xs text-ink-tertiary tabular-nums px-0.5">{ctxLabel()}</Text>
+            </If>
+          </View>
+        </View>
+
+        <If when={props.selected}>
+          <ToneIcon name="check" size={14} class="tint-foreground shrink-0" />
+        </If>
+      </Button>
+
+      <Button
+        testID={props.pinTestID}
+        accessibilityLabel={
+          props.pinned
+            ? composerLocaleText("取消收藏模型", "Unpin model")
+            : composerLocaleText("收藏模型", "Pin model")
+        }
+        style={resolveMotionStyle(MOTION.press)}
+        onPress={props.onTogglePin}
+        class="w-6 h-6 rounded-sm items-center justify-center hover:bg-tint-field active:scale-[0.94] shrink-0"
+      >
+        <ToneIcon
+          name={props.pinned ? "star-filled" : "star"}
+          size={12}
+          class={props.pinned ? "tint-attention" : "tint-ink-tertiary"}
+        />
+      </Button>
+    </View>
   );
 }
 
-export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Element {
-  // Independent per-field signal per NSH v0.12
-  const searchQuery = signal("");
+export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Element {
+  // Separate rawQuery (controlled Input display) vs filterQuery (IME-safe debounced filter)
+  const rawQuery = signal("");
+  const filterQuery = signal("");
+  const activeIdx = signal(0);
+  const localPinnedIds = signal<string[]>(getCachedPinnedModelIds());
+  const localRecentIds = signal<string[]>(getCachedRecentModelIds());
   let searchComposing = false;
+
+  void loadPinnedModelIds().then((ids) => localPinnedIds.set(ids));
+  void loadRecentModelIds().then((ids) => localRecentIds.set(ids));
 
   const prefix = () => props.testIDPrefix ?? "composer";
 
+  const effectivePinnedIds = computed<string[]>(() =>
+    props.pinnedModelIds !== undefined ? props.pinnedModelIds : localPinnedIds(),
+  );
+
+  const effectiveRecentIds = computed<string[]>(() => {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const id of [...(props.recentModelIds ?? []), ...localRecentIds()]) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        merged.push(id);
+      }
+    }
+    return merged;
+  });
+
   const filteredHarnesses = computed<HarnessAgentInfo[]>(() => {
     const list = props.harnesses ?? [];
-    const q = searchQuery().trim().toLowerCase();
+    const q = filterQuery().trim().toLowerCase();
     if (!q) return list;
     return list.filter(
       (h) =>
@@ -110,39 +218,150 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
 
   const showSpaceRow = computed<boolean>(() => {
     if (!props.showSpaceDefault) return false;
-    const q = searchQuery().trim().toLowerCase();
+    const q = filterQuery().trim().toLowerCase();
     if (!q) return true;
     return t("agent.spaceModel").toLowerCase().includes(q) || "default".includes(q);
   });
 
   const groupedModels = computed(() =>
-    groupGatewayModels(props.models, searchQuery(), props.recentModelIds ?? []),
+    groupGatewayModels(props.models, filterQuery(), effectiveRecentIds()),
   );
 
-  const hasAnyResults = computed<boolean>(
-    () =>
-      showSpaceRow() ||
-      filteredHarnesses().length > 0 ||
-      groupedModels().totalMatches > 0,
-  );
+  const pinnedModels = computed<GatewayModelItem[]>(() => {
+    const q = filterQuery().trim();
+    if (q) return [];
+    const pinnedSet = new Set(effectivePinnedIds());
+    if (pinnedSet.size === 0) return [];
+    const byId = new Map(props.models.map((m) => [m.id, m]));
+    const out: GatewayModelItem[] = [];
+    for (const pid of effectivePinnedIds()) {
+      const m = byId.get(pid);
+      if (m) out.push(m);
+    }
+    return out;
+  });
+
+  const flatItems = computed<FlatSelectableItem[]>(() => {
+    const items: FlatSelectableItem[] = [];
+    if (showSpaceRow()) items.push({ kind: "space", key: "space:default" });
+    for (const agent of filteredHarnesses()) {
+      items.push({ kind: "harness", key: `harness:${agent.id}`, agent });
+    }
+    for (const m of pinnedModels()) {
+      items.push({ kind: "model", key: `pin:${m.id}`, model: m });
+    }
+    for (const m of groupedModels().recent) {
+      items.push({ kind: "model", key: `recent:${m.id}`, model: m });
+    }
+    for (const g of groupedModels().groups) {
+      for (const m of g.models) {
+        items.push({ kind: "model", key: `opt:${m.id}`, model: m });
+      }
+    }
+    return items;
+  });
+
+  const hasAnyResults = computed<boolean>(() => flatItems().length > 0);
 
   const isLocalHarnessActive = () =>
     Boolean(props.selectedEngineId && props.selectedEngineId.startsWith("harness:"));
 
+  const activeKey = () => {
+    const items = flatItems();
+    if (items.length === 0) return "";
+    const idx = activeIdx() < items.length ? activeIdx() : 0;
+    return items[idx]?.key ?? "";
+  };
+
+  const handleSelectModel = (model: GatewayModelItem) => {
+    void recordRecentModelId(model.id).then((ids) => localRecentIds.set(ids));
+    props.onSelectModel(model);
+    props.onClose();
+  };
+
+  const handleTogglePin = (modelId: string) => {
+    if (props.onTogglePinModel) {
+      props.onTogglePinModel(modelId);
+      return;
+    }
+    void togglePinnedModelId(modelId).then((ids) => localPinnedIds.set(ids));
+  };
+
+  const handleOpenSettings = () => {
+    props.onClose();
+    if (props.onOpenProviderSettings) {
+      props.onOpenProviderSettings();
+    } else {
+      navigate("settings", { settingsSection: "providers" });
+    }
+  };
+
+  // Keyboard navigation (`↑`/`↓`/`Enter`) active while panel is mounted/open
+  effect(() => {
+    const isActive = props.open === undefined ? true : Boolean(props.open);
+    if (!isActive) return;
+
+    const safeBind = (combo: string, fn: () => void): (() => void) => {
+      try {
+        return keymap.bind(combo, fn, { when: "always" });
+      } catch {
+        return () => {};
+      }
+    };
+
+    const unbindDown = safeBind("down", () => {
+      const len = flatItems().length;
+      if (len > 0) activeIdx.update((i) => (i + 1) % len);
+    });
+    const unbindUp = safeBind("up", () => {
+      const len = flatItems().length;
+      if (len > 0) activeIdx.update((i) => (i - 1 + len) % len);
+    });
+    const unbindEnter = safeBind("enter", () => {
+      if (searchComposing) return;
+      const items = flatItems();
+      const idx = activeIdx() < items.length ? activeIdx() : 0;
+      const item = items[idx];
+      if (!item) return;
+      if (item.kind === "space") {
+        props.onSelectEngine?.("space:default");
+        props.onClose();
+      } else if (item.kind === "harness") {
+        props.onSelectEngine?.(`harness:${item.agent.id}`);
+        props.onClose();
+      } else {
+        handleSelectModel(item.model);
+      }
+    });
+    return () => {
+      unbindDown();
+      unbindUp();
+      unbindEnter();
+    };
+  });
+
+  // Strictly only render Reasoning Effort controls when the model genuinely supports effort levels
+  const effortLevels = () => props.supportedEffortLevels ?? [];
+  const showEffortSlider = computed<boolean>(
+    () => effortLevels().length > 0 && Boolean(props.onSelectEffort),
+  );
+  const currentEffortIndex = computed<number>(() => {
+    const levels = effortLevels();
+    if (levels.length === 0) return 0;
+    const idx = levels.indexOf(props.reasoningEffort ?? levels[0]);
+    return idx >= 0 ? idx : 0;
+  });
+
   return (
-    <View
+    <TonePopoverContent
       testID={props.testID ?? `${prefix()}-model-picker`}
-      style={AGENT_MOTION.popover}
-      class="w-[320px] self-start rounded-[14px] bg-panel border border-outline shadow-tone-m p-2 gap-1.5"
+      class="w-[336px] gap-1.5"
     >
-      {/* Search Bar */}
-      <View
-        style={G2}
-        class="h-8 px-2 rounded-[8px] bg-tint-field border border-border flex-row items-center gap-1.5"
-      >
+      {/* Fill-OR-Border Search Field (zero border on filled surface, IME-safe rawQuery/filterQuery) */}
+      <View style={G2} class="h-8 px-2.5 rounded-sm bg-tint-field flex-row items-center gap-1.5">
         <ToneIcon name="search" size={13} class="tint-ink-tertiary shrink-0" />
         <Input
-          value={searchQuery()}
+          value={rawQuery()}
           placeholder={t("agent.model.searchPlaceholder")}
           accessibilityLabel={t("agent.model.searchPlaceholder")}
           testID={`${prefix()}-model-search`}
@@ -151,16 +370,28 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
           class="flex-1 text-xs text-foreground placeholder:text-ink-tertiary bg-transparent"
           onCompositionChange={({ composing }) => {
             searchComposing = composing;
+            if (!composing) {
+              filterQuery.set(rawQuery());
+              activeIdx.set(0);
+            }
           }}
           onChange={({ value }) => {
-            if (!searchComposing) searchQuery.set(value);
+            rawQuery.set(value);
+            if (!searchComposing) {
+              filterQuery.set(value);
+              activeIdx.set(0);
+            }
           }}
         />
-        <If when={searchQuery().length > 0}>
+        <If when={rawQuery().length > 0}>
           <Button
             testID={`${prefix()}-model-search-clear`}
-            style={AGENT_MOTION.press}
-            onPress={() => searchQuery.set("")}
+            style={resolveMotionStyle(MOTION.press)}
+            onPress={() => {
+              rawQuery.set("");
+              filterQuery.set("");
+              activeIdx.set(0);
+            }}
             class="w-4 h-4 rounded-full items-center justify-center hover:bg-tint-strong"
           >
             <ToneIcon name="x" size={10} class="tint-ink-secondary" />
@@ -169,21 +400,21 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
       </View>
 
       {/* Scrollable Provider-Grouped Model & Engine List */}
-      <Scroll class="max-h-[280px]" contentClass="gap-2 py-0.5">
+      <Scroll class="max-h-[268px]" contentClass="gap-2 py-0.5">
         <If
           when={hasAnyResults()}
           else={
-            <View class="px-2.5 py-4 items-center">
+            <View class="px-2.5 py-4 items-center gap-2">
               <Text class="text-xs text-ink-tertiary">{t("agent.model.empty")}</Text>
             </View>
           }
         >
-          {/* Space Default & Local Harnesses (when provided by ChatStreamPane) */}
+          {/* Space Default & Local Harnesses */}
           <If when={showSpaceRow() || filteredHarnesses().length > 0}>
             <View class="gap-0.5">
               <If when={filteredHarnesses().length > 0}>
                 <View class="px-2 py-0.5">
-                  <Text class="text-[11px] font-medium text-ink-tertiary">
+                  <Text class="text-xs font-medium text-ink-tertiary">
                     {t("agent.model.harnessesGroup")}
                   </Text>
                 </View>
@@ -192,13 +423,14 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
               <If when={showSpaceRow()}>
                 <Button
                   testID="engine-opt-space"
-                  style={AGENT_MOTION.hover}
+                  style={resolveMotionStyle(MOTION.hover)}
                   onPress={() => {
                     props.onSelectEngine?.("space:default");
                     props.onClose();
                   }}
-                  class={`px-2.5 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-                    props.selectedEngineId === "space:default" && !props.selectedModelId
+                  class={`px-2 py-1.5 rounded-sm flex-row items-center justify-between gap-2 ${
+                    (props.selectedEngineId === "space:default" && !props.selectedModelId) ||
+                    activeKey() === "space:default"
                       ? "bg-tint-strong"
                       : "bg-transparent hover:bg-tint-field"
                   }`}
@@ -221,13 +453,13 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
                   return (
                     <Button
                       testID={`engine-opt-${agent().id}`}
-                      style={AGENT_MOTION.hover}
+                      style={resolveMotionStyle(MOTION.hover)}
                       onPress={() => {
                         props.onSelectEngine?.(key());
                         props.onClose();
                       }}
-                      class={`px-2.5 py-1.5 rounded-[8px] flex-row items-center justify-between gap-2 ${
-                        props.selectedEngineId === key()
+                      class={`px-2 py-1.5 rounded-sm flex-row items-center justify-between gap-2 ${
+                        props.selectedEngineId === key() || activeKey() === key()
                           ? "bg-tint-strong"
                           : "bg-transparent hover:bg-tint-field"
                       }`}
@@ -248,11 +480,36 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
             </View>
           </If>
 
+          {/* Pinned Favorites Section */}
+          <If when={pinnedModels().length > 0}>
+            <View class="gap-0.5">
+              <View class="px-2 py-0.5">
+                <Text class="text-xs font-medium text-ink-tertiary">
+                  {composerLocaleText("已收藏", "Pinned")}
+                </Text>
+              </View>
+              <Each of={pinnedModels()} key={(m) => `pin:${m.id}`}>
+                {(model) => (
+                  <ModelOptionRow
+                    model={model()}
+                    selected={!isLocalHarnessActive() && props.selectedModelId === model().id}
+                    highlighted={activeKey() === `pin:${model().id}`}
+                    pinned={true}
+                    testID={`${prefix()}-model-pin-${model().id}`}
+                    pinTestID={`${prefix()}-model-pin-toggle-${model().id}`}
+                    onPress={() => handleSelectModel(model())}
+                    onTogglePin={() => handleTogglePin(model().id)}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
+
           {/* Recent Models Section */}
           <If when={groupedModels().recent.length > 0}>
             <View class="gap-0.5">
               <View class="px-2 py-0.5">
-                <Text class="text-[11px] font-medium text-ink-tertiary">
+                <Text class="text-xs font-medium text-ink-tertiary">
                   {t("agent.model.recent")}
                 </Text>
               </View>
@@ -261,11 +518,12 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
                   <ModelOptionRow
                     model={model()}
                     selected={!isLocalHarnessActive() && props.selectedModelId === model().id}
+                    highlighted={activeKey() === `recent:${model().id}`}
+                    pinned={effectivePinnedIds().includes(model().id)}
                     testID={`${prefix()}-model-recent-${model().id}`}
-                    onPress={() => {
-                      props.onSelectModel(model());
-                      props.onClose();
-                    }}
+                    pinTestID={`${prefix()}-model-recent-pin-${model().id}`}
+                    onPress={() => handleSelectModel(model())}
+                    onTogglePin={() => handleTogglePin(model().id)}
                   />
                 )}
               </Each>
@@ -277,10 +535,10 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
             {(group) => (
               <View class="gap-0.5">
                 <View class="px-2 py-0.5 flex-row items-center justify-between gap-2">
-                  <Text class="text-[11px] font-medium text-ink-tertiary truncate">
+                  <Text class="text-xs font-medium text-ink-tertiary truncate">
                     {group().providerName}
                   </Text>
-                  <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                  <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
                     {String(group().models.length)}
                   </Text>
                 </View>
@@ -290,11 +548,12 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
                     <ModelOptionRow
                       model={model()}
                       selected={!isLocalHarnessActive() && props.selectedModelId === model().id}
+                      highlighted={activeKey() === `opt:${model().id}`}
+                      pinned={effectivePinnedIds().includes(model().id)}
                       testID={`${prefix()}-model-opt-${model().id}`}
-                      onPress={() => {
-                        props.onSelectModel(model());
-                        props.onClose();
-                      }}
+                      pinTestID={`${prefix()}-model-star-${model().id}`}
+                      onPress={() => handleSelectModel(model())}
+                      onTogglePin={() => handleTogglePin(model().id)}
                     />
                   )}
                 </Each>
@@ -303,6 +562,124 @@ export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Elem
           </Each>
         </If>
       </Scroll>
+
+      {/* Integrated Reasoning Effort Slider (ONLY shown when model genuinely supports effort) */}
+      <If when={showEffortSlider()}>
+        <View
+          testID={`${prefix()}-model-effort-section`}
+          class="border-t border-border pt-2 px-1.5 gap-1.5"
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-1.5">
+              <ToneIcon name="brain" size={13} class="tint-ink-secondary" />
+              <Text class="text-xs font-medium text-foreground">{t("agent.effort.label")}</Text>
+            </View>
+            <Text class="text-xs font-medium text-ink-secondary tabular-nums">
+              {effortLevelLabel(props.reasoningEffort ?? effortLevels()[0] ?? "off")}
+            </Text>
+          </View>
+          <ToneSlider
+            testID={`${prefix()}-model-effort-slider`}
+            accessibilityLabel={t("agent.effort.label")}
+            value={currentEffortIndex()}
+            min={0}
+            max={Math.max(0, effortLevels().length - 1)}
+            step={1}
+            onChange={(nextIdx) => {
+              const target = effortLevels()[nextIdx];
+              if (target) props.onSelectEffort?.(target);
+            }}
+          />
+        </View>
+      </If>
+
+      {/* Optional usage limit hint */}
+      <If when={Boolean(props.usageHint)}>
+        <View class="px-2 py-1 rounded-sm bg-tint-field">
+          <Text class="text-xs text-ink-secondary">{props.usageHint ?? ""}</Text>
+        </View>
+      </If>
+
+      {/* Bottom Footer: Manage Providers & Models */}
+      <View class="border-t border-border pt-1.5">
+        <Button
+          testID={`${prefix()}-manage-providers-btn`}
+          style={resolveMotionStyle(MOTION.hover)}
+          onPress={handleOpenSettings}
+          class="w-full px-2 py-1.5 rounded-sm bg-transparent hover:bg-tint-field flex-row items-center justify-between gap-2"
+        >
+          <View class="flex-row items-center gap-1.5">
+            <ToneIcon name="sliders-horizontal" size={13} class="tint-ink-secondary" />
+            <Text class="text-xs font-medium text-foreground">
+              {composerLocaleText("管理供应商与模型", "Manage Providers & Models")}
+            </Text>
+          </View>
+          <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
+        </Button>
+      </View>
+    </TonePopoverContent>
+  );
+}
+
+export interface ModelTriggerButtonProps {
+  testID: string;
+  labelTestID: string;
+  engineId?: string;
+  label: string;
+  tight?: boolean;
+}
+
+export function ModelTriggerButton(props: ModelTriggerButtonProps): JSX.Element {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={t("agent.selectEngineA11y")}
+      style={resolveMotionStyle(MOTION.press)}
+      class="h-7 px-2 rounded-md bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 shrink-0"
+    >
+      <EngineIcon engineId={resolveAgentEngineIconId(props.engineId)} size={14} />
+      <Text
+        testID={props.labelTestID}
+        class={`text-xs font-medium text-foreground truncate ${
+          props.tight ? "max-w-[96px]" : "max-w-[140px]"
+        }`}
+      >
+        {props.label}
+      </Text>
+      <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary shrink-0" />
+    </Button>
+  );
+}
+
+export function ModelSelectorPopover(props: ModelSelectorPopoverProps): JSX.Element {
+  // When `trigger` is supplied, mount inside direction-aware native `<TonePopover>` (0px shift!)
+  if (props.trigger) {
+    return (
+      <TonePopover
+        open={props.open}
+        placement="top"
+        align="start"
+        offset={6}
+        accessibilityLabel={t("agent.model.selectModel")}
+        onOpenChange={({ open }) => {
+          props.onOpenChange?.(open);
+          if (!open) props.onClose();
+        }}
+        trigger={props.trigger}
+      >
+        <If when={props.open !== false}>
+          <ModelSelectorPanel {...props} />
+        </If>
+      </TonePopover>
+    );
+  }
+
+  return (
+    <View
+      style={resolveMotionStyle(MOTION.popover)}
+      class="rounded-lg bg-panel border border-outline shadow-tone-m p-1.5 self-start"
+    >
+      <ModelSelectorPanel {...props} />
     </View>
   );
 }
