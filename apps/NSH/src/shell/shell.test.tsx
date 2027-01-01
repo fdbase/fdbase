@@ -615,7 +615,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     const app = await open("./ShellTestHarness.tsx", { ...DESKTOP_VIEWPORT, platform: "macos" });
     expect(app.texts()).toContain("对话");
     expect(app.texts()).toContain("记忆");
-    expect(app.texts()).toContain("设置");
+    expect(app.shows("id:nav-user-menu")).toBe(true);
 
     // Drag "记忆" directly onto "对话" via real pointer drag gesture
     await app.drag("id:nav-memory", "id:nav-agent");
@@ -624,7 +624,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     expect(app.texts()).toContain("route:home");
 
     // All nav items must stay rendered and interactive after switching to custom order
-    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "设置"]) {
+    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场"]) {
       expect(app.texts()).toContain(label);
     }
     await app.wait(80);
@@ -637,7 +637,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.press("id:nav-reset-order-memory");
     await app.waitFor("text:navOrder:agent,home,workspace,memory,calendar,meetings,plugins|custom:no");
 
-    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "设置"]) {
+    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场"]) {
       expect(app.texts()).toContain(label);
     }
     await app.press("id:nav-agent");
@@ -696,9 +696,11 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
     await app.waitFor("id:nav-rail");
 
-    // Navigate to Memory first, then enter Settings via Sidebar button
+    // Navigate to Memory first, then enter Settings via bottom-left account menu
     await app.press("id:test-go-memory");
     await app.waitFor("text:route:memory");
+    await app.press("id:nav-user-menu");
+    await app.waitFor("id:nav-settings");
     await app.press("id:nav-settings");
     await app.waitFor("text:route:settings");
 

@@ -12,7 +12,7 @@
 import { cleanup, type JSX, signal, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
-import { getRouteShortcutLabel, getWorkbenchShortcutLabel } from "../lib/shortcuts";
+import { getRouteShortcutLabel } from "../lib/shortcuts";
 import {
   activeRoute,
   agentNotificationDot,
@@ -25,7 +25,6 @@ import {
   navigate,
   primaryNavOrder,
   resetPrimaryNavOrder,
-  settingsNotificationDot,
 } from "../lib/store";
 import type { NotificationDot, WorkbenchRoute } from "../lib/types";
 import { ExtensionSlotHost, MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
@@ -83,7 +82,6 @@ function mergeNavDots(a: NotificationDot, b: NotificationDot): NotificationDot {
 
 function resolveRouteDot(route: WorkbenchRoute): NotificationDot {
   if (route === "agent") return mergeNavDots(agentNotificationDot(), botsNotificationDot());
-  if (route === "settings") return settingsNotificationDot();
   return "none";
 }
 
@@ -95,8 +93,6 @@ function dotColorClass(dot: NotificationDot): string {
 
 export function Sidebar(): JSX.Element {
   const isExpanded = () => effectiveSidebarMode() === "expanded";
-  const settingsShortcut = () => getWorkbenchShortcutLabel("nav.preferences");
-  const settingsDot = () => resolveRouteDot("settings");
   const openMenuRoute = signal<WorkbenchRoute | null>(null);
 
   const visiblePrimaryItems = (): NavItemSpec[] => {
@@ -339,81 +335,8 @@ export function Sidebar(): JSX.Element {
         </If>
       </View>
 
-      {/* Bottom Rail: Settings + User avatar Popover */}
-      <View class={isExpanded() ? "gap-1" : "items-center gap-1.5"}>
-        <Button
-          selected={activeRoute() === "settings"}
-          accessibilityLabel={`${t("nav.settings")} (${settingsShortcut()})`}
-          tooltip={
-            isExpanded() ? undefined : (
-              <ToneTooltip
-                label={t("nav.settings")}
-                shortcut={settingsShortcut()}
-                placement="right"
-                offset={8}
-              />
-            )
-          }
-          testID="nav-settings"
-          onPress={() => navigate("settings")}
-          style={MOTION.press}
-          class={
-            isExpanded()
-              ? `w-full h-9 px-2.5 flex-row items-center justify-between rounded-[10px] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring ${
-                  activeRoute() === "settings"
-                    ? "bg-tint-strong"
-                    : "bg-transparent hover:bg-tint-field"
-                }`
-              : `relative h-10 w-10 items-center justify-center rounded-[10px] active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
-                  activeRoute() === "settings"
-                    ? "bg-tint-strong"
-                    : "bg-transparent hover:bg-tint-field"
-                }`
-          }
-        >
-          <If
-            when={isExpanded()}
-            else={
-              <>
-                <ToneIcon
-                  name="settings"
-                  size={17}
-                  class={activeRoute() === "settings" ? "tint-foreground" : "tint-ink-secondary"}
-                />
-                <If when={settingsDot() !== "none"}>
-                  <View
-                    testID="nav-dot-settings"
-                    class={`absolute top-[5px] right-[5px] h-2 w-2 rounded-full ${dotColorClass(settingsDot())}`}
-                  />
-                </If>
-              </>
-            }
-          >
-            <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
-              <ToneIcon
-                name="settings"
-                size={16}
-                class={activeRoute() === "settings" ? "tint-foreground" : "tint-ink-secondary"}
-              />
-              <Text
-                class={`text-sm truncate ${
-                  activeRoute() === "settings"
-                    ? "font-medium text-foreground"
-                    : "text-ink-secondary"
-                }`}
-              >
-                {t("nav.settings")}
-              </Text>
-            </View>
-            <If when={settingsDot() !== "none"}>
-              <View
-                testID="nav-dot-settings"
-                class={`h-2 w-2 rounded-full shrink-0 ${dotColorClass(settingsDot())}`}
-              />
-            </If>
-          </If>
-        </Button>
-
+      {/* Bottom Rail: Single unified account & preferences menu */}
+      <View class={isExpanded() ? "pt-1" : "items-center pt-1"}>
         <UserAccountPopover />
       </View>
     </View>

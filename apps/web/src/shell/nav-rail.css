@@ -100,8 +100,8 @@
 }
 
 .nav-user-avatar {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   background-color: var(--avatar-user);
   color: var(--avatar-fg);
@@ -110,16 +110,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-top: var(--space-4);
-  transition: opacity var(--hover), transform var(--press);
-}
-
-.nav-user-avatar:hover {
-  opacity: 0.9;
-}
-
-.nav-user-avatar:active {
-  transform: scale(0.96);
 }
 
 /* Floating Popovers — 1px solid --outline + --shadow-m on --panel */
@@ -133,7 +123,7 @@
   color: var(--text);
   z-index: 60;
   transform-origin: var(--transform-origin);
-  transition: opacity var(--fade), transform var(--layout);
+  transition: opacity var(--fade), transform var(--morph);
 }
 
 .nav-more-popover {
@@ -142,16 +132,20 @@
 }
 
 .nav-user-popover {
-  min-width: 224px;
-  max-width: 268px;
+  min-width: 216px;
+  max-width: 248px;
 }
 
 .nav-more-popover[data-starting-style],
-.nav-more-popover[data-ending-style],
+.nav-more-popover[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.98);
+}
+
 .nav-user-popover[data-starting-style],
 .nav-user-popover[data-ending-style] {
   opacity: 0;
-  transform: scale(0.98);
+  transform: translateY(4px) scale(0.98);
 }
 
 .nav-popover-section-label {
@@ -217,48 +211,14 @@
 
 .nav-user-popover-header {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-8) var(--space-10);
-}
-
-.nav-user-popover-name-row {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-8);
+  padding: var(--space-6) var(--space-10);
 }
 
 .nav-user-popover-name {
   font-size: var(--text-callout);
-  font-weight: 600;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nav-user-popover-role {
-  flex-shrink: 0;
-  padding: var(--space-2) var(--space-6);
-  border-radius: var(--radius-pill);
-  background-color: var(--field);
-  color: var(--secondary);
-  font-size: var(--badge-text);
   font-weight: 500;
-}
-
-.nav-user-popover-email {
-  font-size: var(--text-caption);
-  color: var(--secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nav-user-popover-org {
-  font-size: var(--badge-text);
-  color: var(--tertiary);
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -282,7 +242,7 @@
   align-items: center;
   gap: var(--space-8);
   padding: var(--space-6) var(--space-10);
-  min-height: 30px;
+  min-height: 32px;
   border-radius: var(--radius-l);
   font-size: var(--text-callout);
   color: var(--text);
@@ -294,17 +254,29 @@
   background-color: var(--field);
 }
 
+.nav-user-popover-item.is-selected {
+  background-color: var(--roster-selected);
+  font-weight: 500;
+}
+
+.nav-user-popover-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-user-popover-item-shortcut {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
 .nav-user-popover-item.is-danger {
   color: var(--danger);
 }
 
 .nav-user-popover-item.is-danger:hover {
   background-color: var(--danger-tint);
-}
-
-.nav-user-popover-version {
-  padding: var(--space-6) var(--space-10) var(--space-4);
-  font-family: var(--mono);
-  font-size: var(--badge-text);
-  color: var(--tertiary);
 }

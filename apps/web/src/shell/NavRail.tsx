@@ -13,8 +13,6 @@ import {
   Sun,
 } from 'lucide-react';
 import type {
-  OrgSummary,
-  Role,
   UpdateCheckResponse,
   UserSummary,
 } from '../api/types';
@@ -44,14 +42,12 @@ export interface NavRailProps {
   enabledPlugins?: Record<string, boolean>;
   chatDot?: NavDotKind | null;
   updateCheck: UpdateCheckResponse | null;
-  versionLabel: string;
   resolvedTheme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenMemoryInspector?: () => void;
   onOpenWhatsNew: () => void;
   onCheckUpdates: () => void;
   user: UserSummary | null;
-  org: OrgSummary | null;
   onSignOut: () => void;
 }
 
@@ -62,12 +58,6 @@ const SECONDARY_SECTIONS = new Set<NavSection>([
   'meetings',
   'extensions',
 ]);
-
-const ROLE_LABELS: Record<Role, string> = {
-  owner: '所有者',
-  admin: '管理员',
-  member: '成员',
-};
 
 function getInitials(displayName: string | undefined): string {
   const trimmed = displayName?.trim();
@@ -91,14 +81,12 @@ export function NavRail({
   enabledPlugins,
   chatDot = null,
   updateCheck,
-  versionLabel,
   resolvedTheme,
   onToggleTheme,
   onOpenMemoryInspector,
   onOpenWhatsNew,
   onCheckUpdates,
   user,
-  org,
   onSignOut,
 }: NavRailProps) {
   const [openPopover, setOpenPopover] = useState<NavPopoverKind>('none');
@@ -108,7 +96,6 @@ export function NavRail({
   } | null>(null);
 
   const initials = getInitials(user?.display_name);
-  const roleLabel = user ? ROLE_LABELS[user.role] : '';
   const isEnabled = (pluginId: string): boolean =>
     enabledPlugins?.[pluginId] ?? true;
   const agentHubEnabled = isEnabled('core.agent') || isEnabled('core.chat');
@@ -151,6 +138,9 @@ export function NavRail({
     activeSection === 'workflows';
   const isMoreActive =
     SECONDARY_SECTIONS.has(activeSection) || openPopover === 'more';
+  const isSettingsActive =
+    activeSection === 'settings' || activeSection === 'approvals';
+  const isUserMenuActive = isSettingsActive || openPopover === 'user';
 
   return (
     <nav
@@ -231,52 +221,27 @@ export function NavRail({
           onOpenWhatsNew={onOpenWhatsNew}
         />
 
-        <ActionTooltip label="系统设置 (⌘,)">
-          <button
-            type="button"
-            className={`nav-rail-btn${activeSection === 'settings' || activeSection === 'approvals' ? ' is-active' : ''}`}
-            onClick={() => onSelectSection('settings')}
-            aria-label="系统设置"
-            aria-current={
-              activeSection === 'settings' || activeSection === 'approvals'
-                ? 'page'
-                : undefined
-            }
-          >
-            <Settings size={19} strokeWidth={1.75} />
-          </button>
-        </ActionTooltip>
-
         <Popover.Root
           open={openPopover === 'user'}
           onOpenChange={(open) => setOpenPopover(open ? 'user' : 'none')}
         >
           <Popover.Trigger
-            className="nav-user-avatar"
+            className={`nav-rail-btn${isUserMenuActive ? ' is-active' : ''}`}
             aria-label={
               user ? `${user.display_name} 账号菜单` : '当前账号菜单'
             }
           >
-            {initials}
+            <span className="nav-user-avatar" aria-hidden="true">
+              {initials}
+            </span>
           </Popover.Trigger>
           <Popover.Portal>
-            <Popover.Positioner side="right" align="end" sideOffset={10}>
+            <Popover.Positioner side="top" align="start" sideOffset={8}>
               <Popover.Popup className="nav-user-popover">
                 <div className="nav-user-popover-header">
-                  <div className="nav-user-popover-name-row">
-                    <span className="nav-user-popover-name">
-                      {user?.display_name ?? '已登录用户'}
-                    </span>
-                    {roleLabel ? (
-                      <span className="nav-user-popover-role">{roleLabel}</span>
-                    ) : null}
-                  </div>
-                  {user?.email ? (
-                    <span className="nav-user-popover-email">{user.email}</span>
-                  ) : null}
-                  {org?.name ? (
-                    <span className="nav-user-popover-org">{org.name}</span>
-                  ) : null}
+                  <span className="nav-user-popover-name">
+                    {user?.display_name ?? '已登录用户'}
+                  </span>
                 </div>
 
                 <div className="nav-user-popover-divider" />
@@ -284,20 +249,17 @@ export function NavRail({
                 <div className="nav-user-popover-actions">
                   <button
                     type="button"
-                    className="nav-user-popover-item"
+                    className={`nav-user-popover-item${isSettingsActive ? ' is-selected' : ''}`}
+                    aria-current={isSettingsActive ? 'page' : undefined}
                     onClick={() => {
-                      onToggleTheme();
+                      setOpenPopover('none');
+                      onSelectSection('settings');
                     }}
                   >
-                    {resolvedTheme === 'dark' ? (
-                      <Sun size={14} strokeWidth={1.75} />
-                    ) : (
-                      <Moon size={14} strokeWidth={1.75} />
-                    )}
-                    <span>
-                      {resolvedTheme === 'dark'
-                        ? '切换浅色模式'
-                        : '切换深色模式'}
+                    <Settings size={14} strokeWidth={1.75} />
+                    <span className="nav-user-popover-item-label">系统设置</span>
+                    <span className="nav-user-popover-item-shortcut tabular-nums">
+                      ⌘,
                     </span>
                   </button>
 
@@ -311,9 +273,30 @@ export function NavRail({
                       }}
                     >
                       <Brain size={14} strokeWidth={1.75} />
-                      <span>空间记忆</span>
+                      <span className="nav-user-popover-item-label">
+                        空间记忆
+                      </span>
                     </button>
                   ) : null}
+
+                  <button
+                    type="button"
+                    className="nav-user-popover-item"
+                    onClick={() => {
+                      onToggleTheme();
+                    }}
+                  >
+                    {resolvedTheme === 'dark' ? (
+                      <Sun size={14} strokeWidth={1.75} />
+                    ) : (
+                      <Moon size={14} strokeWidth={1.75} />
+                    )}
+                    <span className="nav-user-popover-item-label">
+                      {resolvedTheme === 'dark'
+                        ? '切换浅色模式'
+                        : '切换深色模式'}
+                    </span>
+                  </button>
 
                   <button
                     type="button"
@@ -324,7 +307,7 @@ export function NavRail({
                     }}
                   >
                     <RefreshCw size={14} strokeWidth={1.75} />
-                    <span>检查更新</span>
+                    <span className="nav-user-popover-item-label">检查更新</span>
                   </button>
                 </div>
 
@@ -340,12 +323,8 @@ export function NavRail({
                     }}
                   >
                     <LogOut size={14} strokeWidth={1.75} />
-                    <span>退出登录</span>
+                    <span className="nav-user-popover-item-label">退出登录</span>
                   </button>
-                </div>
-
-                <div className="nav-user-popover-version tabular-nums">
-                  FDBase {versionLabel}
                 </div>
               </Popover.Popup>
             </Popover.Positioner>

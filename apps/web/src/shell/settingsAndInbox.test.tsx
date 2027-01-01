@@ -214,5 +214,11 @@ describe('U7 regression: ApprovalInboxPopover, window-bar.css & NavRail contract
 
     // Dead prop removed from NavRail
     expect(navRailSrc).not.toContain('pendingApprovalCount');
+
+    // Bottom-left mental model: Settings is folded into the upward user menu (no separate rail button or version clutter)
+    expect(navRailSrc).toContain('side="top" align="start"');
+    expect(navRailSrc).not.toContain('aria-label="系统设置"');
+    expect(navRailSrc).not.toContain('nav-user-popover-version');
+    expect(navRailSrc).not.toContain('nav-user-popover-role');
   });
 });
