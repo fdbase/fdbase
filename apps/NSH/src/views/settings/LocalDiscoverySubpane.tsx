@@ -20,7 +20,12 @@ import {
   formatLatencyMs,
   isLocalServerConfigured,
 } from "./ai/aiSettingsHelpers";
-import { SettingsGroupCard, SettingsSectionHeading } from "./SettingsPrimitives";
+import {
+  SettingsGroupCard,
+  SettingsRowIconBadge,
+  SettingsSectionHeading,
+} from "./SettingsPrimitives";
+import { SettingsHiddenDetail } from "./SettingsVisualCards";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export interface LocalDiscoverySubpaneProps {
@@ -126,6 +131,7 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
                 >
                   <View class="flex-1 min-w-0 gap-1">
                     <View class="flex-row items-center flex-wrap gap-2">
+                      <SettingsRowIconBadge name="cpu" />
                       <Text class="text-sm font-medium text-foreground">{srv().engine}</Text>
                       <ToneBadge
                         label={
@@ -140,9 +146,12 @@ export function LocalDiscoverySubpane(props: LocalDiscoverySubpaneProps): JSX.El
                           {formatLatencyMs(srv().latency_ms)}
                         </Text>
                       </If>
-                      <Text class="text-xs font-mono text-ink-tertiary truncate max-w-[240px]">
-                        {srv().base_url}
-                      </Text>
+                      <SettingsHiddenDetail
+                        label={t("settings.detail.localService")}
+                        value={srv().base_url}
+                        icon="server"
+                        testID={`ai-local-url-detail-${srv().engine}`}
+                      />
                     </View>
 
                     <If

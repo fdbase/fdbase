@@ -43,6 +43,8 @@ import {
   runConcurrentProbes,
 } from "./providerPresets";
 import { ModelRolesCard } from "./ProviderUsageSubpane";
+import { SettingsRowIconBadge } from "./SettingsPrimitives";
+import { SettingsHiddenDetail } from "./SettingsVisualCards";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 
 export interface ProvidersPaneActions {
@@ -452,20 +454,24 @@ export function ProvidersSettingsPane(props?: ProvidersSettingsPaneProps): JSX.E
                   class={`px-4 py-3 gap-2 ${idx() < providers().length - 1 ? "border-b border-border" : ""}`}
                 >
                   <View class="flex-row items-center justify-between gap-3">
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <View class="flex-row items-center gap-2 flex-wrap">
-                        <Text class="text-sm font-medium text-foreground truncate">{prov().name}</Text>
-                        <ToneBadge label={kindLabel(prov().kind)} tone="neutral" />
-                        <If when={prov().is_default}>
-                          <ToneBadge label={t("settings.providers.defaultBadge")} tone="accent" />
-                        </If>
-                        <If when={overrideCount() > 0}>
-                          <ToneBadge label={`${t("settings.providers.overrideBadge")} ${overrideCount()}`} tone="accent" />
-                        </If>
+                    <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+                      <SettingsRowIconBadge name="cpu" />
+                      <View class="flex-1 min-w-0 gap-1">
+                        <View class="flex-row items-center gap-2 flex-wrap">
+                          <Text class="text-sm font-medium text-foreground truncate">{prov().name}</Text>
+                          <ToneBadge label={kindLabel(prov().kind)} tone="neutral" />
+                          <If when={prov().is_default}>
+                            <ToneBadge label={t("settings.providers.defaultBadge")} tone="accent" />
+                          </If>
+                          <If when={overrideCount() > 0}>
+                            <ToneBadge label={`${t("settings.providers.overrideBadge")} ${overrideCount()}`} tone="accent" />
+                          </If>
+                        </View>
+                        <View class="flex-row items-center gap-2 flex-wrap">
+                          <Text class="text-xs font-mono text-ink-secondary truncate">{prov().default_model}</Text>
+                          <SettingsHiddenDetail label={t("settings.detail.endpoint")} value={prov().base_url} icon="link" testID={`provider-endpoint-detail-${prov().id}`} />
+                        </View>
                       </View>
-                      <Text class="text-xs font-mono text-ink-tertiary truncate">
-                        {`${prov().base_url} · ${prov().default_model}`}
-                      </Text>
                     </View>
                     <View class="flex-row items-center gap-1 shrink-0">
                       <ToneButton

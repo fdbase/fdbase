@@ -17,19 +17,9 @@ import type {
   McpTransport,
   UpdateMcpServerRequest,
 } from "../../lib/types";
-import {
-  G2,
-  ToneBadge,
-  type ToneBadgeTone,
-  ToneButton,
-  ToneDialog,
-  ToneEmpty,
-  ToneInput,
-  ToneSegmented,
-  type ToneSegmentedItem,
-  ToneSwitch,
-} from "../../ui";
+import { G2, ToneBadge, type ToneBadgeTone, ToneButton, ToneDialog, ToneEmpty, ToneInput, ToneSegmented, type ToneSegmentedItem, ToneSwitch } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
+import { SettingsHiddenDetail } from "./SettingsVisualCards";
 
 export interface ParsedMcpImportEntry {
   name: string;
@@ -561,11 +551,14 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
                           <ToneBadge label={health().label} tone={health().tone} />
                           <ToneBadge label={srv().space_id ? t("settings.mcp.scopeSpace") : t("settings.mcp.scopeOrg")} tone="neutral" />
                         </View>
-                        <Text class="text-xs font-mono text-ink-tertiary truncate">
-                          {srv().transport === "http"
-                            ? (srv().endpoint_url ?? "")
-                            : `${srv().command ?? ""} ${(srv().args ?? []).join(" ")}`.trim()}
-                        </Text>
+                        <View class="flex-row items-center">
+                          <SettingsHiddenDetail
+                            label={srv().transport === "http" ? t("settings.detail.remoteService") : t("settings.detail.localTool")}
+                            value={srv().transport === "http" ? (srv().endpoint_url ?? "") : `${srv().command ?? ""} ${(srv().args ?? []).join(" ")}`.trim()}
+                            icon={srv().transport === "http" ? "globe" : "terminal"}
+                            testID={`mcp-target-detail-${srv().id}`}
+                          />
+                        </View>
                         <If when={Boolean(srv().last_error)}>
                           <Text class="text-xs text-destructive">{srv().last_error}</Text>
                         </If>

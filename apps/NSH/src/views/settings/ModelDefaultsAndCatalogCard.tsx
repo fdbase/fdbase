@@ -12,10 +12,16 @@ import {
 } from "../../lib/aiSettingsPrefs";
 import { t } from "../../lib/i18n";
 import type { GatewayModelItem, ReasoningEffortLevel } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneSegmented, type ToneSegmentedItem } from "../../ui";
+import { ToneBadge, ToneButton } from "../../ui";
 import { StyledSelect } from "../workspace/StyledSelect";
 import { formatCompactTokenCount } from "./ai/aiSettingsHelpers";
-import { SettingsGroupCard, SettingsSectionHeading } from "./SettingsPrimitives";
+import {
+  SettingsGroupCard,
+  SettingsRow,
+  SettingsRowIconBadge,
+  SettingsSectionHeading,
+} from "./SettingsPrimitives";
+import { type SettingsOptionCardItem, SettingsOptionCards } from "./SettingsVisualCards";
 
 export interface ModelDefaultsAndCatalogCardProps {
   gatewayModels: () => GatewayModelItem[];
@@ -24,12 +30,12 @@ export interface ModelDefaultsAndCatalogCardProps {
 export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardProps): JSX.Element {
   const catalogExpanded = signal(false);
 
-  const effortItems = (): ToneSegmentedItem<ReasoningEffortLevel>[] => [
-    { value: "off", label: t("settings.ai.defaults.effort.off") },
-    { value: "low", label: t("settings.ai.defaults.effort.low") },
-    { value: "medium", label: t("settings.ai.defaults.effort.medium") },
-    { value: "high", label: t("settings.ai.defaults.effort.high") },
-    { value: "auto", label: t("settings.ai.defaults.effort.auto") },
+  const effortItems = (): readonly SettingsOptionCardItem<ReasoningEffortLevel>[] => [
+    { value: "off", title: t("settings.ai.defaults.effort.off"), icon: "minus", testID: "ai-default-reasoning-off" },
+    { value: "low", title: t("settings.ai.defaults.effort.low"), icon: "zap", testID: "ai-default-reasoning-low" },
+    { value: "medium", title: t("settings.ai.defaults.effort.medium"), icon: "sparkles", testID: "ai-default-reasoning-medium" },
+    { value: "high", title: t("settings.ai.defaults.effort.high"), icon: "brain", testID: "ai-default-reasoning-high" },
+    { value: "auto", title: t("settings.ai.defaults.effort.auto"), icon: "wand-2", testID: "ai-default-reasoning-auto" },
   ];
 
   const modelSelectItems = (): SelectItem[] => {
@@ -62,9 +68,12 @@ export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardPr
         {/* Row 1: Default Model */}
         <View class="min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-4">
           <View class="flex-1 min-w-0 gap-1">
-            <Text class="text-sm font-medium text-foreground">
-              {t("settings.ai.defaults.model")}
-            </Text>
+            <View class="flex-row items-center gap-2.5">
+              <SettingsRowIconBadge name="cpu" />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.ai.defaults.model")}
+              </Text>
+            </View>
             <If when={activeDefaultModel()}>
               {(model) => (
                 <View class="flex-row items-center flex-wrap gap-1.5 pt-0.5">
@@ -99,19 +108,17 @@ export function ModelDefaultsAndCatalogCard(props: ModelDefaultsAndCatalogCardPr
         </View>
 
         {/* Row 2: Default Reasoning Effort */}
-        <View class="min-h-[54px] px-4 py-3 border-t border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground flex-1 min-w-0">
-            {t("settings.ai.defaults.reasoning")}
-          </Text>
-          <ToneSegmented
-            size="sm"
-            items={effortItems()}
-            value={() => defaultReasoningEffort()}
-            accessibilityLabel={t("settings.ai.defaults.reasoning")}
-            testID="ai-default-reasoning-segmented"
-            class="w-[280px] shrink-0"
-            onChange={(next) => setDefaultReasoningEffort(next)}
-          />
+        <View class="border-t border-border">
+          <SettingsRow icon="brain" title={t("settings.ai.defaults.reasoning")}>
+            <SettingsOptionCards
+              items={effortItems()}
+              value={() => defaultReasoningEffort()}
+              compact={true}
+              accessibilityLabel={t("settings.ai.defaults.reasoning")}
+              testID="ai-default-reasoning-segmented"
+              onChange={(next) => setDefaultReasoningEffort(next)}
+            />
+          </SettingsRow>
         </View>
 
         {/* Row 3: Progressive Disclosure Model Catalog */}

@@ -103,13 +103,11 @@ test("switches language live from Settings language selector without reload", as
   await app.waitFor("id:settings-view");
   expect(app.texts()).toContain("常规");
   expect(app.texts()).toContain("外观");
-  // Default landing section is `general`, where the language selector lives
+  // Default landing section is `general`, where the language card selector lives
   await app.waitFor("id:language-select");
   expect(app.texts()).toContain("语言");
-
-  await app.press("id:language-select");
-  await app.waitFor("text:English");
-  await app.press("text:English");
+  await app.waitFor("id:language-opt-en");
+  await app.press("id:language-opt-en");
 
   await app.waitFor("text:Appearance");
   expect(app.texts()).toContain("Language");

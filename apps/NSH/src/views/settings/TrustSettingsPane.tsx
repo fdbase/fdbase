@@ -26,6 +26,12 @@ import {
   type ToneSegmentedItem,
 } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
+import { SettingsRowIconBadge } from "./SettingsPrimitives";
+import {
+  SETTINGS_PERMISSION_MODE_ASSETS,
+  type SettingsOptionCardItem,
+  SettingsOptionCards,
+} from "./SettingsVisualCards";
 
 const FORBIDDEN_SHELL_CHAIN_RE = /(&&|\|\||[;|`<>]|\$\(|\n|\r)/;
 const FORBIDDEN_DANGEROUS_CMD_RE =
@@ -47,19 +53,6 @@ export function validatePermissionRulePattern(
     }
   }
   return null;
-}
-
-function permissionModeDesc(mode: ExecutionPermissionMode): string {
-  switch (mode) {
-    case "plan":
-      return t("settings.permissions.mode.planDesc");
-    case "ask":
-      return t("settings.permissions.mode.askDesc");
-    case "guarded":
-      return t("settings.permissions.mode.guardedDesc");
-    case "auto":
-      return t("settings.permissions.mode.autoDesc");
-  }
 }
 
 function ruleKindLabel(kind: PermissionRuleKind): string {
@@ -294,11 +287,17 @@ export function TrustSettingsPane(): JSX.Element {
     { value: "full_agent", label: t("settings.trust.level.full_agent") },
   ];
 
-  const permissionModeOptions = (): readonly ToneSegmentedItem<ExecutionPermissionMode>[] => [
-    { value: "plan", label: t("settings.permissions.mode.plan") },
-    { value: "ask", label: t("settings.permissions.mode.ask") },
-    { value: "guarded", label: t("settings.permissions.mode.guarded") },
-    { value: "auto", label: t("settings.permissions.mode.auto") },
+  const levelCardOptions = (): readonly SettingsOptionCardItem<FolderTrustLevel>[] => [
+    { value: "read_only", title: t("settings.trust.level.read_only"), icon: "eye", testID: "trust-level-opt-read_only" },
+    { value: "standard", title: t("settings.trust.level.standard"), icon: "shield", testID: "trust-level-opt-standard" },
+    { value: "full_agent", title: t("settings.trust.level.full_agent"), icon: "zap", testID: "trust-level-opt-full_agent" },
+  ];
+
+  const permissionModeOptions = (): readonly SettingsOptionCardItem<ExecutionPermissionMode>[] => [
+    { value: "plan", title: t("settings.permissions.mode.plan"), image: SETTINGS_PERMISSION_MODE_ASSETS.plan, imageVariant: "badge", testID: "trust-permission-mode-plan" },
+    { value: "ask", title: t("settings.permissions.mode.ask"), image: SETTINGS_PERMISSION_MODE_ASSETS.ask, imageVariant: "badge", testID: "trust-permission-mode-ask" },
+    { value: "guarded", title: t("settings.permissions.mode.guarded"), image: SETTINGS_PERMISSION_MODE_ASSETS.guarded, imageVariant: "badge", testID: "trust-permission-mode-guarded" },
+    { value: "auto", title: t("settings.permissions.mode.auto"), image: SETTINGS_PERMISSION_MODE_ASSETS.auto, imageVariant: "badge", testID: "trust-permission-mode-auto" },
   ];
 
   const ruleKindOptions = (): readonly ToneSegmentedItem<PermissionRuleKind>[] => [
@@ -337,13 +336,15 @@ export function TrustSettingsPane(): JSX.Element {
           />
         </View>
 
-        <View class="flex-row items-center justify-between gap-2 flex-wrap">
-          <ToneSegmented
-            items={levelOptions()}
-            value={folderLevel}
-            accessibilityLabel={t("settings.trust.levelA11y")}
-            onChange={(level) => folderLevel.set(level)}
-          />
+        <SettingsOptionCards
+          items={levelCardOptions()}
+          value={folderLevel}
+          compact={true}
+          accessibilityLabel={t("settings.trust.levelA11y")}
+          testID="trust-folder-level-cards"
+          onChange={(level) => folderLevel.set(level)}
+        />
+        <View class="flex-row items-center justify-end">
           <ToneButton
             variant="primary"
             size="sm"
@@ -407,18 +408,19 @@ export function TrustSettingsPane(): JSX.Element {
 
       {/* Default Execution Permission Mode (ZC-12) */}
       <View testID="trust-permission-mode-card" style={G2} class="rounded-xl bg-surface p-4 gap-3">
-        <Text class="text-sm font-semibold text-foreground">
-          {t("settings.permissions.modeLabel")}
-        </Text>
-        <ToneSegmented
+        <View class="flex-row items-center gap-2.5">
+          <SettingsRowIconBadge name="shield" />
+          <Text class="text-sm font-semibold text-foreground">
+            {t("settings.permissions.modeLabel")}
+          </Text>
+        </View>
+        <SettingsOptionCards
           items={permissionModeOptions()}
           value={permissionMode}
-          size="sm"
           accessibilityLabel={t("settings.permissions.modeLabel")}
           testID="trust-permission-mode-segmented"
           onChange={handlePermissionModeSelect}
         />
-        <Text class="text-xs text-ink-secondary">{permissionModeDesc(permissionMode())}</Text>
       </View>
 
       {/* Workspace Persistent Permission Whitelist Rules (ZC-12) */}

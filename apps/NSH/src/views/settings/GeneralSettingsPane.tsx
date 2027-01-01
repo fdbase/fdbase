@@ -6,10 +6,11 @@
  * - In-app incremental UpdaterSection (`P2-2`, moved out of DiagnosticsSettingsPane)
  */
 import { type JSX, platform, signal, Text, View } from "nsh";
-import { Button, type SelectItem } from "nsh/base";
+import { Button } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import {
   isValidLocalePreference,
+  type LocalePreference,
   localePreference,
   setLocalePreference,
   SUPPORTED_LOCALES,
@@ -19,13 +20,14 @@ import { nativeBridge } from "../../lib/native";
 import { pushToast } from "../../lib/store";
 import { ToneBadge, ToneButton, ToneIcon, ToneInput, ToneSwitch } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
-import { StyledSelect } from "../workspace/StyledSelect";
 import { setShowMenuBarIcon, showMenuBarIcon } from "./AppearanceAndDiagnosticsPane";
 import {
   SettingsGroupCard,
   SettingsPageHeader,
   SettingsRow,
+  SettingsRowIconBadge,
 } from "./SettingsPrimitives";
+import { type SettingsOptionCardItem, SettingsOptionCards } from "./SettingsVisualCards";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 import { UpdaterSection } from "./UpdaterSection";
 
@@ -88,9 +90,19 @@ export function GeneralSettingsPane(): JSX.Element {
     }
   };
 
-  const languageItems = (): SelectItem[] => [
-    { value: "system", title: t("settings.language.system") },
-    ...SUPPORTED_LOCALES.map((loc) => ({ value: loc.id, title: loc.nativeName })),
+  const languageOptions = (): readonly SettingsOptionCardItem<LocalePreference>[] => [
+    {
+      value: "system",
+      title: t("settings.language.system"),
+      icon: "laptop",
+      testID: "language-opt-system",
+    },
+    ...SUPPORTED_LOCALES.map((loc) => ({
+      value: loc.id as LocalePreference,
+      title: loc.nativeName,
+      icon: "globe" as const,
+      testID: `language-opt-${loc.id}`,
+    })),
   ];
 
   const isProxyExpanded = () =>
@@ -102,37 +114,37 @@ export function GeneralSettingsPane(): JSX.Element {
 
       {/* General Preferences */}
       <SettingsGroupCard highlighted={settingsHighlightAnchor() === "general-language"}>
+        <SettingsRow
+          icon="globe"
+          title={t("settings.language.label")}
+          borderBottom={platform.os === "macos"}
+        >
+          <SettingsOptionCards
+            items={languageOptions()}
+            value={localePreference}
+            accessibilityLabel={t("settings.language.a11y")}
+            testID="language-select"
+            onChange={(val) => {
+              if (isValidLocalePreference(val)) {
+                setLocalePreference(val);
+              }
+            }}
+          />
+        </SettingsRow>
+        <If when={platform.os === "macos"}>
           <SettingsRow
-            title={t("settings.language.label")}
-            borderBottom={platform.os === "macos"}
+            icon="layout-dashboard"
+            title={t("settings.general.menuBarIcon")}
             control={
-              <StyledSelect
-                items={languageItems()}
-                value={localePreference()}
-                accessibilityLabel={t("settings.language.a11y")}
-                testID="language-select"
-                class="w-[192px]"
-                onChange={(val) => {
-                  if (isValidLocalePreference(val)) {
-                    setLocalePreference(val);
-                  }
-                }}
+              <ToneSwitch
+                checked={showMenuBarIcon()}
+                accessibilityLabel={t("settings.general.menuBarIcon")}
+                testID="appearance-show-menubar-switch"
+                onChange={(next) => setShowMenuBarIcon(next)}
               />
             }
           />
-          <If when={platform.os === "macos"}>
-            <SettingsRow
-              title={t("settings.general.menuBarIcon")}
-              control={
-                <ToneSwitch
-                  checked={showMenuBarIcon()}
-                  accessibilityLabel={t("settings.general.menuBarIcon")}
-                  testID="appearance-show-menubar-switch"
-                  onChange={(next) => setShowMenuBarIcon(next)}
-                />
-              }
-            />
-          </If>
+        </If>
       </SettingsGroupCard>
 
       {/* Trusted Network Proxy & Custom CA (`ZC-23`) */}
@@ -140,29 +152,30 @@ export function GeneralSettingsPane(): JSX.Element {
         testID="servers-network-proxy-card"
         highlighted={settingsHighlightAnchor() === "network-proxy"}
       >
-          <Button
-            testID="servers-network-proxy-toggle"
-            accessibilityLabel={t("settings.network.title")}
-            onPress={() => {
-              animateAgentLayout(160);
-              proxySectionOpen.update((v) => !v);
-            }}
-            class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
-          >
-            <View class="flex-row items-center gap-2 min-w-0 flex-1">
-              <ToneIcon
-                name={isProxyExpanded() ? "chevron-down" : "chevron-right"}
-                size={14}
-                class="tint-ink-tertiary"
-              />
-              <Text class="text-sm font-medium text-foreground">
-                {t("settings.network.title")}
-              </Text>
-              <If when={proxyEnabled()}>
-                <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
-              </If>
-            </View>
-          </Button>
+        <Button
+          testID="servers-network-proxy-toggle"
+          accessibilityLabel={t("settings.network.title")}
+          onPress={() => {
+            animateAgentLayout(160);
+            proxySectionOpen.update((v) => !v);
+          }}
+          class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+        >
+          <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+            <SettingsRowIconBadge name="shield" />
+            <Text class="text-sm font-medium text-foreground">
+              {t("settings.network.title")}
+            </Text>
+            <If when={proxyEnabled()}>
+              <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
+            </If>
+          </View>
+          <ToneIcon
+            name={isProxyExpanded() ? "chevron-down" : "chevron-right"}
+            size={14}
+            class="tint-ink-tertiary shrink-0"
+          />
+        </Button>
 
           <If when={isProxyExpanded()}>
             <View class="px-4 pb-4 pt-3 border-t border-border gap-3">

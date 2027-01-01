@@ -25,6 +25,8 @@ import {
   ToneSwitch,
 } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
+import { SettingsRowIconBadge } from "./SettingsPrimitives";
+import { type SettingsOptionCardItem, SettingsOptionCards } from "./SettingsVisualCards";
 
 const PREF_AUDIO_CONSENT_ACK = "fdbase.pref.audio.consentAcknowledged";
 const PREF_AUDIO_CAPTURE_MODE = "fdbase.pref.audio.captureMode";
@@ -41,17 +43,9 @@ const consentModeOptions = (): readonly ToneSegmentedItem<"explicit_banner" | "a
   { value: "announced", label: t("settings.audio.disclosure.announced") },
 ];
 
-const watchModeOptions = (): readonly ToneSegmentedItem<WatchFolderSyncMode>[] => [
-  {
-    value: "audio_import",
-    label: t("settings.audio.watchMode.audio_import"),
-    testID: "watch-mode-audio_import",
-  },
-  {
-    value: "all_files",
-    label: t("settings.audio.watchMode.all_files"),
-    testID: "watch-mode-all_files",
-  },
+const watchModeOptions = (): readonly SettingsOptionCardItem<WatchFolderSyncMode>[] => [
+  { value: "audio_import", title: t("settings.audio.watchMode.audio_import"), icon: "mic", testID: "watch-mode-audio_import" },
+  { value: "all_files", title: t("settings.audio.watchMode.all_files"), icon: "folder-input", testID: "watch-mode-all_files" },
 ];
 
 /** Hard-locked PIPL recording payload builder (exported for compliance testing). */
@@ -280,7 +274,8 @@ export function AudioSettingsPane(): JSX.Element {
           testID="pipl-compliance-notice"
           class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3"
         >
-          <View class="flex-1 min-w-0 gap-0.5">
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <SettingsRowIconBadge name="shield" />
             <Text class="text-sm font-medium text-foreground">
               {t("settings.audio.consentBanner")}
             </Text>
@@ -299,7 +294,10 @@ export function AudioSettingsPane(): JSX.Element {
         {/* Input Device Row */}
         <View class="px-4 py-3 border-b border-border gap-2">
           <View class="flex-row items-center justify-between">
-            <Text class="text-sm font-medium text-foreground">{t("settings.audio.inputDevice")}</Text>
+            <View class="flex-row items-center gap-2.5">
+              <SettingsRowIconBadge name="mic" />
+              <Text class="text-sm font-medium text-foreground">{t("settings.audio.inputDevice")}</Text>
+            </View>
             <ToneButton variant="ghost" size="sm" label={t("common.refresh")} onPress={() => void loadAll()} />
           </View>
           <View class="flex-row flex-wrap gap-1.5">
@@ -327,7 +325,10 @@ export function AudioSettingsPane(): JSX.Element {
 
         {/* Capture Mode Row */}
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <Text class="text-sm font-medium text-foreground">{t("settings.audio.captureMode")}</Text>
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="sliders-horizontal" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.audio.captureMode")}</Text>
+          </View>
           <ToneSegmented
             items={captureModeOptions()}
             value={captureMode}
@@ -341,7 +342,10 @@ export function AudioSettingsPane(): JSX.Element {
 
         {/* Consent Mode Row */}
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <Text class="text-sm font-medium text-foreground">{t("settings.audio.disclosureMethod")}</Text>
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="bell" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.audio.disclosureMethod")}</Text>
+          </View>
           <ToneSegmented
             items={consentModeOptions()}
             value={consentMode}
@@ -448,15 +452,17 @@ export function AudioSettingsPane(): JSX.Element {
         </View>
 
         <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3">
-          <View class="flex-row items-center justify-between gap-3">
-            <Text class="text-xs text-ink-secondary">{t("settings.audio.watchModeLabel")}</Text>
-            <ToneSegmented
-              items={watchModeOptions()}
-              value={watchMode}
-              accessibilityLabel={t("settings.audio.watchModeLabel")}
-              onChange={(mode) => watchMode.set(mode)}
-            />
+          <View class="flex-row items-center gap-2.5">
+            <SettingsRowIconBadge name="folder-input" />
+            <Text class="text-sm font-medium text-foreground">{t("settings.audio.watchModeLabel")}</Text>
           </View>
+          <SettingsOptionCards
+            items={watchModeOptions()}
+            value={watchMode}
+            compact={true}
+            accessibilityLabel={t("settings.audio.watchModeLabel")}
+            onChange={(mode) => watchMode.set(mode)}
+          />
 
           <View class="flex-row items-end gap-1.5">
             <ToneInput

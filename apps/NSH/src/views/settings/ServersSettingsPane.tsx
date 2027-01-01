@@ -21,7 +21,12 @@ import type { CertInfo, LanService, ServerProbeResult, ServerProfile } from "../
 import { ToneBadge, ToneButton, ToneDialog, ToneInput } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { BackupAndSyncSection } from "./BackupAndSyncSection";
-import { SettingsGroupCard, SettingsPageHeader } from "./SettingsPrimitives";
+import {
+  SettingsGroupCard,
+  SettingsPageHeader,
+  SettingsRowIconBadge,
+} from "./SettingsPrimitives";
+import { SettingsHiddenDetail } from "./SettingsVisualCards";
 
 export function ServersSettingsPane(): JSX.Element {
   const busyLocal = signal(false);
@@ -244,14 +249,24 @@ export function ServersSettingsPane(): JSX.Element {
       {/* Local PG17 Group */}
       <SettingsGroupCard>
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <View class="flex-1 min-w-0 gap-0.5">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-sm font-medium text-foreground">{t("settings.servers.localPg")}</Text>
-              <ToneBadge label={phaseBadge().label} tone={phaseBadge().tone} />
+          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <SettingsRowIconBadge name="database" />
+            <View class="flex-1 min-w-0 gap-1">
+              <View class="flex-row items-center gap-2 flex-wrap">
+                <Text class="text-sm font-medium text-foreground">{t("settings.servers.localPg")}</Text>
+                <ToneBadge label={phaseBadge().label} tone={phaseBadge().tone} />
+              </View>
+              <If when={Boolean(localServerStatus().url)}>
+                <View class="flex-row items-center">
+                  <SettingsHiddenDetail
+                    label={t("settings.detail.localService")}
+                    value={localServerStatus().url ?? ""}
+                    icon="server"
+                    testID="servers-local-url-detail"
+                  />
+                </View>
+              </If>
             </View>
-            <If when={Boolean(localServerStatus().url)}>
-              <Text class="text-xs font-mono text-ink-tertiary">{localServerStatus().url}</Text>
-            </If>
           </View>
           <View class="flex-row items-center gap-1.5 shrink-0">
             <If
@@ -338,22 +353,34 @@ export function ServersSettingsPane(): JSX.Element {
                 <View
                   class={`min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-3 ${idx() < servers().length - 1 ? "border-b border-border" : ""}`}
                 >
-                  <View class="flex-1 min-w-0 gap-0.5">
-                    <View class="flex-row items-center gap-2 flex-wrap">
-                      <Text class="text-sm font-medium text-foreground">{srv().name}</Text>
-                      <If when={isCurrent()}>
-                        <ToneBadge label={t("settings.servers.current")} tone="accent" />
-                      </If>
-                      <If when={Boolean(srv().pinnedSpkiSha256)}>
-                        <ToneBadge label="SPKI" tone="success" />
-                      </If>
-                      <If when={hasPolicyLock(srv())}>
-                        <ToneBadge label={t("settings.scope.edgePolicyLocked")} tone="warning" />
-                      </If>
+                  <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+                    <SettingsRowIconBadge name={srv().isLocal ? "server" : "globe"} />
+                    <View class="flex-1 min-w-0 gap-1">
+                      <View class="flex-row items-center gap-2 flex-wrap">
+                        <Text class="text-sm font-medium text-foreground">{srv().name}</Text>
+                        <If when={isCurrent()}>
+                          <ToneBadge label={t("settings.servers.current")} tone="accent" />
+                        </If>
+                        <If when={Boolean(srv().pinnedSpkiSha256)}>
+                          <ToneBadge label="SPKI" tone="success" />
+                        </If>
+                        <If when={hasPolicyLock(srv())}>
+                          <ToneBadge label={t("settings.scope.edgePolicyLocked")} tone="warning" />
+                        </If>
+                      </View>
+                      <View class="flex-row items-center">
+                        <SettingsHiddenDetail
+                          label={
+                            srv().isLocal
+                              ? t("settings.detail.localService")
+                              : t("settings.detail.serverAddress")
+                          }
+                          value={srv().origin}
+                          icon={srv().isLocal ? "server" : "globe"}
+                          testID={`servers-origin-detail-${srv().id}`}
+                        />
+                      </View>
                     </View>
-                    <Text class="text-xs font-mono text-ink-tertiary truncate">
-                      {srv().origin}
-                    </Text>
                   </View>
                   <View class="flex-row items-center gap-1 shrink-0">
                     <If when={!isCurrent()}>
@@ -398,9 +425,16 @@ export function ServersSettingsPane(): JSX.Element {
                 const displayUrl = () => svc().url || svc().origin || "";
                 return (
                   <View class="px-4 py-2.5 border-t border-border flex-row items-center justify-between gap-2">
-                    <Text class="text-xs font-mono text-foreground truncate flex-1">
-                      {`${displayName()} · ${displayUrl()}`}
-                    </Text>
+                    <View class="flex-row items-center gap-2 flex-1 min-w-0 flex-wrap">
+                      <Text class="text-xs font-medium text-foreground truncate">
+                        {displayName()}
+                      </Text>
+                      <SettingsHiddenDetail
+                        label={t("settings.detail.lanService")}
+                        value={displayUrl()}
+                        icon="globe"
+                      />
+                    </View>
                     <ToneButton
                       variant="ghost"
                       size="sm"
@@ -421,9 +455,16 @@ export function ServersSettingsPane(): JSX.Element {
 
       <If when={certInfo()}>
         {(cert) => (
-          <View style={G2} class="rounded-[12px] bg-code-bg p-3 gap-1">
+          <View style={G2} class="rounded-[12px] bg-code-bg p-3 gap-1.5">
             <Text class="text-xs font-medium text-foreground">SPKI SHA-256</Text>
-            <Text class="text-xs font-mono text-foreground">{cert().spkiSha256 || "—"}</Text>
+            <View class="flex-row items-center">
+              <SettingsHiddenDetail
+                label={t("settings.detail.certFingerprint")}
+                value={cert().spkiSha256 || ""}
+                icon="lock"
+                testID="servers-cert-spki-detail"
+              />
+            </View>
             <Text class="text-xs text-ink-tertiary">
               {`${cert().subject || "—"} · ${cert().issuer || "—"}`}
             </Text>

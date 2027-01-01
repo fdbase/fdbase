@@ -3,12 +3,13 @@
  * - `SettingsPageHeader`: 24px semibold title + right action slot (zero redundant page subtitle)
  * - `SettingsSectionHeading`: compact 12px group label + optional right accessory
  * - `SettingsGroupCard`: G² continuous-corner `rounded-[12px]` solid `bg-surface` container
- * - `SettingsRow`: min-h-54px horizontal row (left title/description, right control) or stacked body
+ * - `SettingsRowIconBadge`: crisp 28x28 `rounded-[8px] bg-tint-field` icon badge
+ * - `SettingsRow`: min-h-48px horizontal row (optional left icon + title, right control) or stacked body
  *
  * Strictly obeys NSH fine-grained reactivity (never destructures `props`).
  */
 import { type JSX, Text, View } from "nsh";
-import { G2 } from "../../ui";
+import { G2, ToneIcon, type ToneIconName } from "../../ui";
 
 export interface SettingsPageHeaderProps {
   title: string;
@@ -63,8 +64,26 @@ export function SettingsGroupCard(props: SettingsGroupCardProps): JSX.Element {
   );
 }
 
+export interface SettingsRowIconBadgeProps {
+  name: ToneIconName;
+  size?: number;
+  class?: string;
+}
+
+export function SettingsRowIconBadge(props: SettingsRowIconBadgeProps): JSX.Element {
+  return (
+    <View
+      style={G2}
+      class={`w-7 h-7 rounded-[8px] bg-tint-field items-center justify-center shrink-0 ${props.class ?? ""}`}
+    >
+      <ToneIcon name={props.name} size={props.size ?? 14} class="tint-ink-secondary" />
+    </View>
+  );
+}
+
 export interface SettingsRowProps {
   title: string;
+  icon?: ToneIconName;
   control?: JSX.Element;
   borderBottom?: boolean;
   testID?: string;
@@ -78,7 +97,12 @@ export function SettingsRow(props: SettingsRowProps): JSX.Element {
       class={`min-h-[48px] px-4 py-3 ${props.borderBottom ? "border-b border-border " : ""}gap-2.5`}
     >
       <View class="flex-row items-center justify-between gap-4">
-        <Text class="text-sm font-medium text-foreground flex-1 min-w-0">{props.title}</Text>
+        <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+          <If when={Boolean(props.icon)}>
+            <SettingsRowIconBadge name={props.icon!} />
+          </If>
+          <Text class="text-sm font-medium text-foreground flex-1 min-w-0">{props.title}</Text>
+        </View>
         <If when={Boolean(props.control)}>
           <View class="shrink-0 flex-row items-center gap-2">{props.control}</View>
         </If>
