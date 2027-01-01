@@ -1,10 +1,9 @@
 import type {
-  FieldType,
   SelectOptionItem,
   StrongFieldType,
   TableFieldView,
 } from '../../api/types';
-import { SELECT_OPTION_COLORS } from './tablePresets';
+import { toBaseFieldType } from './tablePresets';
 
 const SEMANTIC_ALIAS_MAP: Record<string, StrongFieldType> = {
   text: 'text',
@@ -23,6 +22,24 @@ const SEMANTIC_ALIAS_MAP: Record<string, StrongFieldType> = {
   relation: 'relation',
   rollup: 'rollup',
   formula: 'formula',
+  currency: 'currency',
+  progress: 'progress',
+  rating: 'rating',
+  phone: 'phone',
+  barcode: 'barcode',
+  location: 'location',
+  attachment: 'attachment',
+  stage: 'stage',
+  group: 'group',
+  bi_relation: 'bi_relation',
+  lookup: 'lookup',
+  created_time: 'created_time',
+  updated_time: 'updated_time',
+  created_by: 'created_by',
+  updated_by: 'updated_by',
+  auto_number: 'auto_number',
+  button: 'button',
+  ai_field: 'ai_field',
 };
 
 const STRONG_FIELD_LABELS: Record<StrongFieldType, string> = {
@@ -36,10 +53,55 @@ const STRONG_FIELD_LABELS: Record<StrongFieldType, string> = {
   email: '邮箱',
   date_range: '日期范围',
   member: '成员',
-  relation: '关联记录',
+  relation: '单向关联',
   rollup: '汇总（只读）',
   formula: '公式（只读）',
+  currency: '货币',
+  progress: '进度条',
+  rating: '评分',
+  phone: '电话号码',
+  barcode: '条码 / 二维码',
+  location: '地理位置',
+  attachment: '附件 / 图片',
+  stage: '阶段流程',
+  group: '群组',
+  bi_relation: '双向关联',
+  lookup: '查找引用（只读）',
+  created_time: '创建时间',
+  updated_time: '最后更新时间',
+  created_by: '创建人',
+  updated_by: '修改人',
+  auto_number: '自动编号',
+  button: '交互按钮',
+  ai_field: 'AI 自动填充',
 };
+
+export const READ_ONLY_STRONG_TYPES = new Set<StrongFieldType>([
+  'rollup',
+  'formula',
+  'lookup',
+  'created_time',
+  'updated_time',
+  'created_by',
+  'updated_by',
+  'auto_number',
+  'button',
+]);
+
+export const SYSTEM_STRONG_TYPES = new Set<StrongFieldType>([
+  'created_time',
+  'updated_time',
+  'created_by',
+  'updated_by',
+  'auto_number',
+]);
+
+export const NUMERIC_STRONG_TYPES = new Set<StrongFieldType>([
+  'number',
+  'currency',
+  'progress',
+  'rating',
+]);
 
 export function resolveStrongFieldType(
   field: Pick<TableFieldView, 'field_type' | 'options_json'>,
@@ -58,31 +120,36 @@ export function resolveStrongFieldType(
     ? SEMANTIC_ALIAS_MAP[rawSemantic.trim().toLowerCase()]
     : undefined;
   if (explicit) return explicit;
-  if (opts.expression !== undefined && opts.expression !== null) {
-    return 'formula';
-  }
-  if (
-    opts.relation_field !== undefined &&
-    opts.relation_field !== null &&
-    opts.agg !== undefined &&
-    opts.agg !== null
-  ) {
-    return 'rollup';
-  }
-  if (
-    (opts.target_table_id !== undefined && opts.target_table_id !== null) ||
-    (opts.relation_target !== undefined && opts.relation_target !== null)
-  ) {
-    return 'relation';
-  }
+  if (opts.expression !== undefined && opts.expression !== null) return 'formula';
+  if (opts.relation_field != null && opts.agg != null) return 'rollup';
+  if (opts.relation_field != null && opts.target_field != null) return 'lookup';
+  if (opts.target_table_id != null || opts.relation_target != null) return 'relation';
   return field.field_type;
 }
 
+/** True for computed, system-synthesized, and action fields excluded from manual record PATCHes. */
 export function isComputedField(
   field: Pick<TableFieldView, 'field_type' | 'options_json'>,
 ): boolean {
-  const strong = resolveStrongFieldType(field);
-  return strong === 'formula' || strong === 'rollup';
+  return READ_ONLY_STRONG_TYPES.has(resolveStrongFieldType(field));
+}
+
+export function isReadOnlyField(
+  field: Pick<TableFieldView, 'field_type' | 'options_json'>,
+): boolean {
+  return READ_ONLY_STRONG_TYPES.has(resolveStrongFieldType(field));
+}
+
+export function isSystemField(
+  field: Pick<TableFieldView, 'field_type' | 'options_json'>,
+): boolean {
+  return SYSTEM_STRONG_TYPES.has(resolveStrongFieldType(field));
+}
+
+export function isNumericStrongField(
+  field: Pick<TableFieldView, 'field_type' | 'options_json'>,
+): boolean {
+  return NUMERIC_STRONG_TYPES.has(resolveStrongFieldType(field));
 }
 
 export function getStrongFieldLabel(type: StrongFieldType): string {
@@ -148,34 +215,6 @@ export function parseChoicesInput(raw: string): string[] {
     .filter((s, idx, arr) => s.length > 0 && arr.indexOf(s) === idx);
 }
 
-/** Non-destructive options_json merger preserving all unknown & W20 metadata keys. */
-export function mergeFieldOptionsJson(
-  existingOptions: Record<string, unknown> | null | undefined,
-  fieldType: FieldType,
-  rawChoicesInput?: string,
-): Record<string, unknown> {
-  const base: Record<string, unknown> =
-    existingOptions &&
-    typeof existingOptions === 'object' &&
-    !Array.isArray(existingOptions)
-      ? { ...existingOptions }
-      : {};
-
-  if (fieldType === 'select' || fieldType === 'multi_select') {
-    const colorByLabel = new Map<string, string>();
-    for (const item of getSelectOptions({ options_json: base })) {
-      if (item.color) colorByLabel.set(item.label, item.color);
-    }
-    const labels = parseChoicesInput(rawChoicesInput ?? '');
-    base.options = labels.map((label, idx) => ({
-      label,
-      color:
-        colorByLabel.get(label) ??
-        SELECT_OPTION_COLORS[idx % SELECT_OPTION_COLORS.length],
-    }));
-    delete base.choices;
-  }
-  return base;
-}
-
+export { toBaseFieldType };
+export * from './tableFieldOptionsMerge';
 export * from './tableCellValues';

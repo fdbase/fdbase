@@ -1,11 +1,17 @@
 import { apiFetch, apiFetchRaw } from '../../api/client';
 import type {
+  AiFillRecordResponse,
+  BatchAiFillRequest,
+  BatchAiFillResponse,
   BulkImportRecordsRequest,
   BulkImportRecordsResponse,
   CreateFieldRequest,
   CreateRecordRequest,
   CreateTableRequest,
   FieldId,
+  PublicFormSubmitRequest,
+  PublicFormSubmitResponse,
+  PublicFormViewResponse,
   QueryRecordsParams,
   QueryRecordsResponse,
   RecordId,
@@ -17,6 +23,8 @@ import type {
   TableId,
   TableRecordView,
   TableSummary,
+  TriggerTableButtonRequest,
+  TriggerTableButtonResponse,
   UpdateFieldRequest,
   UpdateRecordRequest,
   UpdateTableRequest,
@@ -37,21 +45,14 @@ function buildTablesQuery(
   return qs ? `?${qs}` : '';
 }
 
-export function listTables(
-  spaceId?: SpaceId,
-  signal?: AbortSignal,
-): Promise<TableSummary[]> {
-  const qs = buildTablesQuery({ space_id: spaceId });
-  return apiFetch<TableSummary[]>(`/api/v1/tables${qs}`, {
+export function listTables(spaceId?: SpaceId, signal?: AbortSignal): Promise<TableSummary[]> {
+  return apiFetch<TableSummary[]>(`/api/v1/tables${buildTablesQuery({ space_id: spaceId })}`, {
     method: 'GET',
     signal,
   });
 }
 
-export function createTable(
-  req: CreateTableRequest,
-  signal?: AbortSignal,
-): Promise<TableDetail> {
+export function createTable(req: CreateTableRequest, signal?: AbortSignal): Promise<TableDetail> {
   return apiFetch<TableDetail>('/api/v1/tables', {
     method: 'POST',
     body: JSON.stringify(req),
@@ -59,21 +60,14 @@ export function createTable(
   });
 }
 
-export function getTable(
-  id: TableId,
-  signal?: AbortSignal,
-): Promise<TableDetail> {
+export function getTable(id: TableId, signal?: AbortSignal): Promise<TableDetail> {
   return apiFetch<TableDetail>(`/api/v1/tables/${encodeURIComponent(id)}`, {
     method: 'GET',
     signal,
   });
 }
 
-export function updateTable(
-  id: TableId,
-  req: UpdateTableRequest,
-  signal?: AbortSignal,
-): Promise<TableSummary> {
+export function updateTable(id: TableId, req: UpdateTableRequest, signal?: AbortSignal): Promise<TableSummary> {
   return apiFetch<TableSummary>(`/api/v1/tables/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify(req),
@@ -86,14 +80,11 @@ export function updateTableViews(
   req: UpdateTableViewsRequest,
   signal?: AbortSignal,
 ): Promise<UpdateTableViewsResponse> {
-  return apiFetch<UpdateTableViewsResponse>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/views`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
+  return apiFetch<UpdateTableViewsResponse>(`/api/v1/tables/${encodeURIComponent(tableId)}/views`, {
+    method: 'PATCH',
+    body: JSON.stringify(req),
+    signal,
+  });
 }
 
 export function aggregateTable(
@@ -101,24 +92,15 @@ export function aggregateTable(
   req: TableAggregateRequest,
   signal?: AbortSignal,
 ): Promise<TableAggregateResponse> {
-  return apiFetch<TableAggregateResponse>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
-}
-
-export function deleteTable(
-  id: TableId,
-  signal?: AbortSignal,
-): Promise<void> {
-  return apiFetch<void>(`/api/v1/tables/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
+  return apiFetch<TableAggregateResponse>(`/api/v1/tables/${encodeURIComponent(tableId)}/aggregate`, {
+    method: 'POST',
+    body: JSON.stringify(req),
     signal,
   });
+}
+
+export function deleteTable(id: TableId, signal?: AbortSignal): Promise<void> {
+  return apiFetch<void>(`/api/v1/tables/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
 }
 
 export function createTableField(
@@ -126,14 +108,11 @@ export function createTableField(
   req: CreateFieldRequest,
   signal?: AbortSignal,
 ): Promise<TableFieldView> {
-  return apiFetch<TableFieldView>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/fields`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
+  return apiFetch<TableFieldView>(`/api/v1/tables/${encodeURIComponent(tableId)}/fields`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+    signal,
+  });
 }
 
 export function updateTableField(
@@ -144,25 +123,14 @@ export function updateTableField(
 ): Promise<TableFieldView> {
   return apiFetch<TableFieldView>(
     `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(req),
-      signal,
-    },
+    { method: 'PATCH', body: JSON.stringify(req), signal },
   );
 }
 
-export function deleteTableField(
-  tableId: TableId,
-  fieldId: FieldId,
-  signal?: AbortSignal,
-): Promise<void> {
+export function deleteTableField(tableId: TableId, fieldId: FieldId, signal?: AbortSignal): Promise<void> {
   return apiFetch<void>(
     `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
-    {
-      method: 'DELETE',
-      signal,
-    },
+    { method: 'DELETE', signal },
   );
 }
 
@@ -172,13 +140,13 @@ export function queryTableRecords(
   signal?: AbortSignal,
 ): Promise<QueryRecordsResponse> {
   const filterGroupParam =
-    params?.filter_group === undefined || params?.filter_group === null
+    params?.filter_group == null
       ? undefined
       : typeof params.filter_group === 'string'
         ? params.filter_group
         : JSON.stringify(params.filter_group);
   const sortsParam =
-    params?.sorts === undefined || params?.sorts === null
+    params?.sorts == null
       ? undefined
       : typeof params.sorts === 'string'
         ? params.sorts
@@ -198,13 +166,10 @@ export function queryTableRecords(
     limit: params?.limit,
     offset: params?.offset,
   });
-  return apiFetch<QueryRecordsResponse>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records${qs}`,
-    {
-      method: 'GET',
-      signal,
-    },
-  );
+  return apiFetch<QueryRecordsResponse>(`/api/v1/tables/${encodeURIComponent(tableId)}/records${qs}`, {
+    method: 'GET',
+    signal,
+  });
 }
 
 export function getTableRecord(
@@ -214,10 +179,7 @@ export function getTableRecord(
 ): Promise<TableRecordView> {
   return apiFetch<TableRecordView>(
     `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
-    {
-      method: 'GET',
-      signal,
-    },
+    { method: 'GET', signal },
   );
 }
 
@@ -226,14 +188,11 @@ export function createTableRecord(
   req: CreateRecordRequest,
   signal?: AbortSignal,
 ): Promise<TableRecordView> {
-  return apiFetch<TableRecordView>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-      signal,
-    },
-  );
+  return apiFetch<TableRecordView>(`/api/v1/tables/${encodeURIComponent(tableId)}/records`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+    signal,
+  });
 }
 
 export function updateTableRecord(
@@ -244,25 +203,14 @@ export function updateTableRecord(
 ): Promise<TableRecordView> {
   return apiFetch<TableRecordView>(
     `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(req),
-      signal,
-    },
+    { method: 'PATCH', body: JSON.stringify(req), signal },
   );
 }
 
-export function deleteTableRecord(
-  tableId: TableId,
-  recordId: RecordId,
-  signal?: AbortSignal,
-): Promise<void> {
+export function deleteTableRecord(tableId: TableId, recordId: RecordId, signal?: AbortSignal): Promise<void> {
   return apiFetch<void>(
     `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
-    {
-      method: 'DELETE',
-      signal,
-    },
+    { method: 'DELETE', signal },
   );
 }
 
@@ -271,37 +219,92 @@ export function importTableRecords(
   req: BulkImportRecordsRequest,
   signal?: AbortSignal,
 ): Promise<BulkImportRecordsResponse> {
-  return apiFetch<BulkImportRecordsResponse>(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/records/import`,
-    {
-      method: 'POST',
-      body: JSON.stringify(req),
-      signal,
-    },
+  return apiFetch<BulkImportRecordsResponse>(`/api/v1/tables/${encodeURIComponent(tableId)}/records/import`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+    signal,
+  });
+}
+
+export function triggerTableButton(
+  tableId: TableId,
+  recordId: RecordId,
+  fieldKey: string,
+  req: TriggerTableButtonRequest = {},
+  signal?: AbortSignal,
+): Promise<TriggerTableButtonResponse> {
+  return apiFetch<TriggerTableButtonResponse>(
+    `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/button/${encodeURIComponent(fieldKey)}`,
+    { method: 'POST', body: JSON.stringify(req), signal },
   );
 }
 
-export async function exportTableCsv(
+export function aiFillRecord(
   tableId: TableId,
-  filename: string,
+  recordId: RecordId,
+  fieldKey: string,
   signal?: AbortSignal,
-): Promise<void> {
-  const res = await apiFetchRaw(
-    `/api/v1/tables/${encodeURIComponent(tableId)}/export.csv`,
-    {
-      method: 'GET',
-      signal,
-    },
+): Promise<AiFillRecordResponse> {
+  return apiFetch<AiFillRecordResponse>(
+    `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/ai-fill/${encodeURIComponent(fieldKey)}`,
+    { method: 'POST', signal },
   );
+}
+
+export function batchAiFillRecords(
+  tableId: TableId,
+  fieldKey: string,
+  req: BatchAiFillRequest,
+  signal?: AbortSignal,
+): Promise<BatchAiFillResponse> {
+  return apiFetch<BatchAiFillResponse>(
+    `/api/v1/tables/${encodeURIComponent(tableId)}/ai-fill/${encodeURIComponent(fieldKey)}`,
+    { method: 'POST', body: JSON.stringify(req), signal },
+  );
+}
+
+export function getPublicForm(
+  token: string,
+  opts?: { passcode?: string | null; view_id?: string | null },
+  signal?: AbortSignal,
+): Promise<PublicFormViewResponse> {
+  const qs = buildTablesQuery({ passcode: opts?.passcode, view_id: opts?.view_id });
+  return apiFetch<PublicFormViewResponse>(`/api/v1/shares/${encodeURIComponent(token)}/form${qs}`, {
+    method: 'GET',
+    skipAuth: true,
+    skipUnauthorizedHandler: true,
+    signal,
+  });
+}
+
+export function submitPublicForm(
+  token: string,
+  req: PublicFormSubmitRequest,
+  opts?: { view_id?: string | null },
+  signal?: AbortSignal,
+): Promise<PublicFormSubmitResponse> {
+  const qs = buildTablesQuery({ view_id: opts?.view_id ?? req.view_id });
+  return apiFetch<PublicFormSubmitResponse>(`/api/v1/shares/${encodeURIComponent(token)}/form${qs}`, {
+    method: 'POST',
+    body: JSON.stringify(req),
+    skipAuth: true,
+    skipUnauthorizedHandler: true,
+    signal,
+  });
+}
+
+export async function exportTableCsv(tableId: TableId, filename: string, signal?: AbortSignal): Promise<void> {
+  const res = await apiFetchRaw(`/api/v1/tables/${encodeURIComponent(tableId)}/export.csv`, {
+    method: 'GET',
+    signal,
+  });
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
   try {
     const link = document.createElement('a');
     link.href = objectUrl;
     const safeName = filename.trim() || 'table';
-    link.download = safeName.toLowerCase().endsWith('.csv')
-      ? safeName
-      : `${safeName}.csv`;
+    link.download = safeName.toLowerCase().endsWith('.csv') ? safeName : `${safeName}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

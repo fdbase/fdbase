@@ -13,12 +13,14 @@ import {
 } from '../../api/endpoints';
 import type {
   SpaceId,
+  StrongFieldType,
   TableDetail,
   TableFieldView,
   TableId,
   TableRecordView,
 } from '../../api/types';
 import {
+  READ_ONLY_STRONG_TYPES,
   buildRecordWritePayload,
   coerceCellValue,
   getFieldChoices,
@@ -32,6 +34,7 @@ import type {
   TablesModalState,
   TablesPopoverState,
 } from './tablesStateTypes';
+import { useTableFeishuActions } from './useTableFeishuActions';
 import { useTableImportExport } from './useTableImportExport';
 
 export interface UseTableRecordMutationsOptions {
@@ -56,19 +59,47 @@ export interface UseTableRecordMutationsOptions {
   refreshTableAndRoster: () => Promise<void>;
 }
 
-const NON_INLINE_STRONG_TYPES = new Set([
-  'boolean', 'select', 'multi_select', 'formula', 'rollup', 'date_range', 'relation', 'member',
+const NON_INLINE_STRONG_TYPES = new Set<StrongFieldType>([
+  'boolean', 'select', 'multi_select', 'stage', 'rating', 'attachment',
+  'location', 'date_range', 'relation', 'bi_relation', 'member',
+  ...READ_ONLY_STRONG_TYPES,
 ]);
 
 export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
   const {
-    selectedTableId, effectiveSpaceIdRef, orderedFields, editingCell, modal,
+    selectedTableId, effectiveSpaceIdRef, orderedFields, records, editingCell, modal,
     setRecords, setTotalRecords, setEditingCell, setPopover, setModal,
     setCanvasError, showCanvasInfo, loadTablesList, refreshTableAndRoster,
   } = props;
 
   const createRecordComposingRef = useRef(false);
   const importExport = useTableImportExport(props);
+
+  const mergeUpdatedRecord = useCallback(
+    (updated: TableRecordView) => {
+      setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setModal((prev) =>
+        prev.kind === 'detail_sheet' && prev.record.id === updated.id
+          ? {
+              ...prev,
+              record: updated,
+              draft: { ...updated.data },
+              bodyMarkdown: updated.body_markdown ?? prev.bodyMarkdown,
+            }
+          : prev,
+      );
+    },
+    [setModal, setRecords],
+  );
+
+  const feishuActions = useTableFeishuActions({
+    selectedTableId,
+    records,
+    setRecords,
+    mergeUpdatedRecord,
+    setCanvasError,
+    showCanvasInfo,
+  });
 
   const patchCellValue = useCallback(
     async (
@@ -86,51 +117,25 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
       };
 
       setCanvasError(null);
-      setRecords((prev) => prev.map((r) => (r.id === record.id ? optimisticRecord : r)));
-      setModal((prev) =>
-        prev.kind === 'detail_sheet' && prev.record.id === record.id
-          ? { ...prev, record: optimisticRecord, draft: { ...optimisticRecord.data } }
-          : prev,
-      );
+      mergeUpdatedRecord(optimisticRecord);
 
       try {
         const updated = await updateTableRecord(selectedTableId, record.id, {
           data: { [field.key]: value },
           expected_version: typeof record.version === 'number' ? record.version : undefined,
         });
-        setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-        setModal((prev) =>
-          prev.kind === 'detail_sheet' && prev.record.id === updated.id
-            ? {
-                ...prev,
-                record: updated,
-                draft: { ...updated.data },
-                bodyMarkdown: updated.body_markdown ?? prev.bodyMarkdown,
-              }
-            : prev,
-        );
+        mergeUpdatedRecord(updated);
         return true;
       } catch (err) {
-        setRecords((prev) =>
-          prev.map((r) => (r.id === previousSnapshot.id ? previousSnapshot : r)),
-        );
-        setModal((prev) =>
-          prev.kind === 'detail_sheet' && prev.record.id === previousSnapshot.id
-            ? { ...prev, record: previousSnapshot, draft: { ...previousSnapshot.data } }
-            : prev,
-        );
+        mergeUpdatedRecord(previousSnapshot);
         if (restoreInlineRaw !== undefined) {
-          setEditingCell({
-            recordId: record.id,
-            fieldKey: field.key,
-            value: restoreInlineRaw,
-          });
+          setEditingCell({ recordId: record.id, fieldKey: field.key, value: restoreInlineRaw });
         }
         setCanvasError(humanizeApiError(err));
         return false;
       }
     },
-    [selectedTableId, setCanvasError, setEditingCell, setModal, setRecords],
+    [mergeUpdatedRecord, selectedTableId, setCanvasError, setEditingCell],
   );
 
   const startInlineEdit = useCallback(
@@ -171,7 +176,7 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
   );
 
   const openCreateRecordDialog = useCallback(
-    (prefill?: Record<string, unknown>) => {
+    (prefill?: Record<string, unknown>, parentRecordId?: string | null) => {
       setPopover({ kind: 'none' });
       const initial: Record<string, unknown> = {};
       for (const f of orderedFields) {
@@ -181,13 +186,19 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
         else if (f.field_type === 'multi_select') initial[f.key] = [];
         else initial[f.key] = '';
       }
-      setModal({ kind: 'create_record', draft: initial, phase: 'idle', error: null });
+      setModal({
+        kind: 'create_record',
+        draft: initial,
+        parentRecordId: parentRecordId ?? null,
+        phase: 'idle',
+        error: null,
+      });
     },
     [orderedFields, setModal, setPopover],
   );
 
   const handleQuickAddRecord = useCallback(
-    async (initialData?: Record<string, unknown>) => {
+    async (initialData?: Record<string, unknown>, parentRecordId?: string | null) => {
       if (!selectedTableId) return;
       setCanvasError(null);
       const payload: Record<string, unknown> = initialData ? { ...initialData } : {};
@@ -202,20 +213,26 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
         }
       }
       try {
-        const created = await createTableRecord(selectedTableId, { data: payload });
+        const created = await createTableRecord(selectedTableId, {
+          data: payload,
+          ...(parentRecordId ? { parent_record_id: parentRecordId } : {}),
+        });
         setRecords((prev) => [...prev, created]);
         setTotalRecords((prev) => prev + 1);
         const firstEditable = orderedFields.find((f) => {
           const s = resolveStrongFieldType(f);
           return s === 'text' || s === 'number';
         });
-        if (firstEditable && !initialData) startInlineEdit(created, firstEditable);
+        if (firstEditable && !initialData && !parentRecordId) startInlineEdit(created, firstEditable);
         if (effectiveSpaceIdRef.current) void loadTablesList(effectiveSpaceIdRef.current);
       } catch (err) {
         setCanvasError(humanizeApiError(err));
       }
     },
-    [effectiveSpaceIdRef, loadTablesList, orderedFields, selectedTableId, setCanvasError, setRecords, setTotalRecords, startInlineEdit],
+    [
+      effectiveSpaceIdRef, loadTablesList, orderedFields, selectedTableId,
+      setCanvasError, setRecords, setTotalRecords, startInlineEdit,
+    ],
   );
 
   const updateCreateRecordDraft = useCallback(
@@ -232,19 +249,21 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
   const handleCreateRecordSubmit = useCallback(
     async (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault();
-      if (!selectedTableId || modal.kind !== 'create_record' || modal.phase === 'submitting') {
-        return;
-      }
+      if (!selectedTableId || modal.kind !== 'create_record' || modal.phase === 'submitting') return;
       const built = buildRecordWritePayload(orderedFields, modal.draft, { omitNull: true });
       if (!built.ok) {
         setModal((prev) => (prev.kind === 'create_record' ? { ...prev, error: built.error } : prev));
         return;
       }
+      const parentRecordId = modal.parentRecordId;
       setModal((prev) =>
         prev.kind === 'create_record' ? { ...prev, phase: 'submitting', error: null } : prev,
       );
       try {
-        await createTableRecord(selectedTableId, { data: built.data });
+        await createTableRecord(selectedTableId, {
+          data: built.data,
+          ...(parentRecordId ? { parent_record_id: parentRecordId } : {}),
+        });
         setModal({ kind: 'none' });
         await refreshTableAndRoster();
       } catch (err) {
@@ -311,18 +330,8 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
           body_markdown: bodyMarkdown,
           expected_version: typeof record.version === 'number' ? record.version : undefined,
         });
-        setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-        setModal((prev) =>
-          prev.kind === 'detail_sheet' && prev.record.id === updated.id
-            ? {
-                ...prev,
-                record: updated,
-                draft: { ...updated.data },
-                bodyMarkdown: updated.body_markdown ?? bodyMarkdown,
-                phase: 'idle',
-              }
-            : prev,
-        );
+        mergeUpdatedRecord(updated);
+        setModal((prev) => (prev.kind === 'detail_sheet' ? { ...prev, phase: 'idle' } : prev));
         showCanvasInfo('记录已保存');
       } catch (err) {
         setModal((prev) =>
@@ -332,7 +341,7 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
         );
       }
     },
-    [modal, orderedFields, selectedTableId, setModal, setRecords, showCanvasInfo],
+    [mergeUpdatedRecord, modal, orderedFields, selectedTableId, setModal, showCanvasInfo],
   );
 
   const handleDeleteDetailRecord = useCallback(async () => {
@@ -357,6 +366,7 @@ export function useTableRecordMutations(props: UseTableRecordMutationsOptions) {
 
   return {
     patchCellValue,
+    ...feishuActions,
     startInlineEdit,
     updateEditingValue,
     cancelInlineEdit,

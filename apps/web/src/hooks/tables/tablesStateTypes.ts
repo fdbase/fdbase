@@ -1,15 +1,19 @@
 import type {
   FieldId,
-  FieldType,
   RecordId,
   SpaceId,
   SpaceSummary,
+  StrongFieldType,
   TableFieldView,
   TableId,
   TableRecordView,
   TableSummary,
 } from '../../api/types';
-import type { StarterPresetKey, UiFilterGroup } from './tableContract';
+import type {
+  FieldOptionsDraftPatch,
+  StarterPresetKey,
+  UiFilterGroup,
+} from './tableContract';
 
 export type TablesAsyncPhase = 'idle' | 'loading';
 export type TablesExportPhase = 'idle' | 'exporting_csv' | 'exporting_obsidian';
@@ -26,7 +30,8 @@ export type TablesPopoverState =
   | { kind: 'header_menu'; fieldId: FieldId }
   | { kind: 'multi_select'; cellKey: string }
   | { kind: 'more_actions' }
-  | { kind: 'views_menu' };
+  | { kind: 'views_menu' }
+  | { kind: 'columns_visibility' };
 
 export type TablesModalState =
   | { kind: 'none' }
@@ -57,8 +62,8 @@ export type TablesModalState =
       kind: 'field';
       mode: { kind: 'create' } | { kind: 'edit'; field: TableFieldView };
       name: string;
-      fieldType: FieldType;
-      choices: string;
+      strongType: StrongFieldType;
+      optionsPatch: FieldOptionsDraftPatch;
       required: boolean;
       phase: 'idle' | 'submitting';
       error: string | null;
@@ -72,6 +77,7 @@ export type TablesModalState =
   | {
       kind: 'create_record';
       draft: Record<string, unknown>;
+      parentRecordId?: string | null;
       phase: 'idle' | 'submitting';
       error: string | null;
     }

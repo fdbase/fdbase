@@ -1,21 +1,7 @@
 import type { ReactNode } from 'react';
-import {
-  Calculator,
-  Calendar,
-  CalendarRange,
-  Check,
-  CheckSquare,
-  CircleDot,
-  GitBranch,
-  Hash,
-  Link2,
-  Mail,
-  Sigma,
-  Tags,
-  Type,
-  User,
-} from 'lucide-react';
+import { Check } from 'lucide-react';
 import type {
+  SpaceId,
   SpaceMemberSummary,
   StrongFieldType,
   TableFieldView,
@@ -25,49 +11,18 @@ import {
   extractRelationPills,
   formatCellDisplay,
   getSelectOptions,
+  getStrongFieldLabel,
+  isComputedField,
   isImeEvent,
   parseChoicesInput,
   parseDateRangeValue,
   resolveStrongFieldType,
 } from '../../hooks/tables/tableContract';
 import { Select } from '../../primitives';
+import { StrongFieldIcon, type StrongFieldIconProps } from './StrongFieldIcon';
+import { TableFieldControlExtra } from './TableFieldControlsExtra';
 
-export interface StrongFieldIconProps {
-  field: Pick<TableFieldView, 'field_type' | 'options_json'>;
-  size?: number;
-}
-
-export function StrongFieldIcon({ field, size = 13 }: StrongFieldIconProps) {
-  const strong: StrongFieldType = resolveStrongFieldType(field);
-  switch (strong) {
-    case 'text':
-      return <Type size={size} strokeWidth={1.75} />;
-    case 'number':
-      return <Hash size={size} strokeWidth={1.75} />;
-    case 'boolean':
-      return <CheckSquare size={size} strokeWidth={1.75} />;
-    case 'date':
-      return <Calendar size={size} strokeWidth={1.75} />;
-    case 'date_range':
-      return <CalendarRange size={size} strokeWidth={1.75} />;
-    case 'select':
-      return <CircleDot size={size} strokeWidth={1.75} />;
-    case 'multi_select':
-      return <Tags size={size} strokeWidth={1.75} />;
-    case 'url':
-      return <Link2 size={size} strokeWidth={1.75} />;
-    case 'email':
-      return <Mail size={size} strokeWidth={1.75} />;
-    case 'member':
-      return <User size={size} strokeWidth={1.75} />;
-    case 'relation':
-      return <GitBranch size={size} strokeWidth={1.75} />;
-    case 'rollup':
-      return <Sigma size={size} strokeWidth={1.75} />;
-    case 'formula':
-      return <Calculator size={size} strokeWidth={1.75} />;
-  }
-}
+export { StrongFieldIcon, type StrongFieldIconProps };
 
 export interface TableFieldControlProps {
   field: TableFieldView;
@@ -76,10 +31,24 @@ export interface TableFieldControlProps {
   composingRef: { current: boolean };
   disabled: boolean;
   variant?: 'dialog' | 'drawer';
+  spaceId?: SpaceId;
   spaceMembers?: readonly SpaceMemberSummary[];
   memberNameMap?: ReadonlyMap<string, string>;
+  onTriggerButton?: () => Promise<void>;
+  onAiFill?: () => Promise<void>;
   onSubmitShortcut?: () => void;
 }
+
+const EXTRA_CONTROL_TYPES = new Set<StrongFieldType>([
+  'currency',
+  'progress',
+  'rating',
+  'stage',
+  'location',
+  'attachment',
+  'button',
+  'ai_field',
+]);
 
 export function TableFieldControl({
   field,
@@ -88,23 +57,41 @@ export function TableFieldControl({
   composingRef,
   disabled,
   variant = 'dialog',
+  spaceId,
   spaceMembers = [],
   memberNameMap,
+  onTriggerButton,
+  onAiFill,
   onSubmitShortcut,
 }: TableFieldControlProps): ReactNode {
   const strong = resolveStrongFieldType(field);
   const inputClass = variant === 'drawer' ? 'rpd-input' : 'roster-dialog-input';
 
-  // Read-only computed fields (formula / rollup) — NEVER editable or overwritten
-  if (strong === 'formula' || strong === 'rollup') {
+  if (EXTRA_CONTROL_TYPES.has(strong)) {
+    return (
+      <TableFieldControlExtra
+        field={field}
+        value={value}
+        onChange={onChange}
+        composingRef={composingRef}
+        disabled={disabled}
+        inputClass={inputClass}
+        spaceId={spaceId}
+        memberNameMap={memberNameMap}
+        onTriggerButton={onTriggerButton}
+        onAiFill={onAiFill}
+        onSubmitShortcut={onSubmitShortcut}
+      />
+    );
+  }
+
+  if (isComputedField(field)) {
     const formatted = formatCellDisplay(field, value, memberNameMap);
     return (
       <div className="tables-computed-readonly">
-        <span className="tables-computed-badge">
-          {strong === 'formula' ? '公式' : '汇总'}
-        </span>
+        <span className="tables-computed-badge">{getStrongFieldLabel(strong)}</span>
         <span className="tables-computed-value tabular-nums">
-          {formatted || '（自动计算）'}
+          {formatted || '（系统自动生成）'}
         </span>
       </div>
     );
@@ -113,11 +100,7 @@ export function TableFieldControl({
   if (strong === 'boolean') {
     const checked = Boolean(value);
     return (
-      <label
-        className={
-          variant === 'drawer' ? 'rpd-checkbox-row' : 'tables-dialog-checkbox-row'
-        }
-      >
+      <label className={variant === 'drawer' ? 'rpd-checkbox-row' : 'tables-dialog-checkbox-row'}>
         <input
           type="checkbox"
           checked={checked}
@@ -165,12 +148,8 @@ export function TableFieldControl({
           disabled={disabled}
           placeholder="以逗号分隔多个标签"
           onChange={(e) => onChange(parseChoicesInput(e.target.value))}
-          onCompositionStart={() => {
-            composingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            composingRef.current = false;
-          }}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
         />
       );
     }
@@ -214,22 +193,17 @@ export function TableFieldControl({
           disabled={disabled}
           onChange={(e) => {
             const nextStart = e.target.value;
-            if (!nextStart && !end) {
-              onChange(null);
-            } else {
+            if (!nextStart && !end) onChange(null);
+            else {
               onChange({
                 start: nextStart,
                 ...(end ? { end } : {}),
-                ...(parsed?.reminder_at
-                  ? { reminder_at: parsed.reminder_at }
-                  : {}),
+                ...(parsed?.reminder_at ? { reminder_at: parsed.reminder_at } : {}),
               });
             }
           }}
         />
-        <span className="tables-daterange-sep" aria-hidden="true">
-          ~
-        </span>
+        <span className="tables-daterange-sep" aria-hidden="true">~</span>
         <input
           type="date"
           className={inputClass}
@@ -238,15 +212,12 @@ export function TableFieldControl({
           disabled={disabled}
           onChange={(e) => {
             const nextEnd = e.target.value;
-            if (!start && !nextEnd) {
-              onChange(null);
-            } else {
+            if (!start && !nextEnd) onChange(null);
+            else {
               onChange({
                 start: start || nextEnd,
                 ...(nextEnd ? { end: nextEnd } : {}),
-                ...(parsed?.reminder_at
-                  ? { reminder_at: parsed.reminder_at }
-                  : {}),
+                ...(parsed?.reminder_at ? { reminder_at: parsed.reminder_at } : {}),
               });
             }
           }}
@@ -259,11 +230,10 @@ export function TableFieldControl({
     const multiple = Boolean(field.options_json?.multiple);
     const pills = extractMemberPills(value, memberNameMap);
     if (!multiple && spaceMembers.length > 0) {
-      const currentId = pills[0]?.id ?? '';
       return (
         <Select
           ariaLabel={field.name}
-          value={currentId}
+          value={pills[0]?.id ?? ''}
           disabled={disabled}
           onChange={(nextId) => onChange(nextId || null)}
           options={[
@@ -311,35 +281,35 @@ export function TableFieldControl({
         disabled={disabled}
         placeholder="输入成员 ID"
         onChange={(e) => onChange(e.target.value)}
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={() => {
-          composingRef.current = false;
-        }}
+        onCompositionStart={() => { composingRef.current = true; }}
+        onCompositionEnd={() => { composingRef.current = false; }}
       />
     );
   }
 
-  if (strong === 'relation') {
+  if (strong === 'relation' || strong === 'bi_relation') {
     const pills = extractRelationPills(value);
     return (
       <div className="tables-relation-control">
         {pills.length > 0 ? (
           <div className="tables-pill-list">
             {pills.map((pill) => (
-              <span
-                key={pill.id}
-                className="tables-pill is-relation"
-                title={pill.id}
-              >
+              <span key={pill.id} className="tables-pill is-relation" title={pill.id}>
                 {pill.label}
               </span>
             ))}
           </div>
-        ) : (
-          <span className="tables-dialog-hint">暂未关联记录</span>
-        )}
+        ) : null}
+        <input
+          type="text"
+          className={inputClass}
+          value={pills.map((p) => p.id).join(', ')}
+          disabled={disabled}
+          placeholder="输入关联记录 ID（多个以逗号分隔）"
+          onChange={(e) => onChange(e.target.value)}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
+        />
       </div>
     );
   }
@@ -353,7 +323,9 @@ export function TableFieldControl({
           ? 'email'
           : strong === 'url'
             ? 'url'
-            : 'text';
+            : strong === 'phone'
+              ? 'tel'
+              : 'text';
 
   const safeStringValue =
     value === undefined || value === null
@@ -366,7 +338,7 @@ export function TableFieldControl({
     <input
       type={inputType}
       step={strong === 'number' ? 'any' : undefined}
-      className={inputClass}
+      className={`${inputClass}${strong === 'barcode' ? ' tfc-mono-input' : ''}`}
       value={safeStringValue}
       disabled={disabled}
       placeholder={
@@ -374,15 +346,17 @@ export function TableFieldControl({
           ? 'https://example.com'
           : strong === 'email'
             ? 'name@example.com'
-            : `输入${field.name}`
+            : strong === 'phone'
+              ? '+86 138 0000 0000'
+              : strong === 'barcode'
+                ? '输入条码或二维码内容'
+                : strong === 'group'
+                  ? '输入群组名称或 ID'
+                  : `输入${field.name}`
       }
       onChange={(e) => onChange(e.target.value)}
-      onCompositionStart={() => {
-        composingRef.current = true;
-      }}
-      onCompositionEnd={() => {
-        composingRef.current = false;
-      }}
+      onCompositionStart={() => { composingRef.current = true; }}
+      onCompositionEnd={() => { composingRef.current = false; }}
       onKeyDown={(e) => {
         if (isImeEvent(e, composingRef)) return;
         if (onSubmitShortcut && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {

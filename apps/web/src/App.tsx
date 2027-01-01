@@ -29,12 +29,12 @@ import {
 import { AppBootGate } from './components/AppBootGate';
 import {
   CORE_PLUGIN_SECTIONS,
-  matchPublicShareToken,
   matchRouteSpaceSegment,
   MAX_NAV_HISTORY,
   resolveSectionContextTitle,
   SECTION_PLUGIN_MAP,
 } from './lib/appSectionConfig';
+import { resolvePublicShareGate } from './components/PublicShareGate';
 import { resolveFdbUriNavigation } from './lib/fdbUriNavigation';
 import { ChatCanvas } from './views/ChatCanvas';
 import { matchRouteMeetingLink } from './views/meetings/formatters';
@@ -63,11 +63,6 @@ const ExtensionsView = lazy(() =>
 );
 const SettingsView = lazy(() =>
   import('./views/SettingsView').then((m) => ({ default: m.SettingsView })),
-);
-const PublicShareView = lazy(() =>
-  import('./views/PublicShareView').then((m) => ({
-    default: m.PublicShareView,
-  })),
 );
 const CommandPalette = lazy(() =>
   import('./shell/CommandPalette').then((m) => ({
@@ -107,24 +102,8 @@ type OverlayState =
 type RosterLayout = 'expanded' | 'collapsed';
 
 export function App() {
-  const publicShareToken = matchPublicShareToken(window.location.pathname);
-  if (publicShareToken) {
-    return (
-      <Suspense
-        fallback={
-          <div className="app-boot-loading" role="status" aria-live="polite">
-            <span className="app-boot-mark" aria-hidden="true">
-              F
-            </span>
-            <p className="app-boot-text">正在加载分享内容…</p>
-          </div>
-        }
-      >
-        <PublicShareView token={publicShareToken} />
-      </Suspense>
-    );
-  }
-
+  const publicGate = resolvePublicShareGate(window.location.pathname);
+  if (publicGate) return publicGate;
   return <WorkspaceApp />;
 }
 

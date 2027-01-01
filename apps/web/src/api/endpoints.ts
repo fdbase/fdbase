@@ -986,25 +986,7 @@ export function searchKb(
    Structured Multi-Dimensional Tables (split to hooks/tables/tablesApi.ts)
    ========================================================================== */
 
-export {
-  aggregateTable,
-  createTable,
-  createTableField,
-  createTableRecord,
-  deleteTable,
-  deleteTableField,
-  deleteTableRecord,
-  exportTableCsv,
-  getTable,
-  getTableRecord,
-  importTableRecords,
-  listTables,
-  queryTableRecords,
-  updateTable,
-  updateTableField,
-  updateTableRecord,
-  updateTableViews,
-} from '../hooks/tables/tablesApi';
+export * from '../hooks/tables/tablesApi';
 
 /* ==========================================================================
    Extensions: Agent Tools & Unified Global Search

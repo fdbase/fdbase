@@ -1,12 +1,16 @@
 import type { FormEvent } from 'react';
 import type {
-  FieldType,
   SpaceId,
   SpaceMemberSummary,
   SpaceSummary,
+  StrongFieldType,
   TableFieldView,
+  TableSummary,
 } from '../../api/types';
-import type { StarterPreset } from '../../hooks/tables/tableContract';
+import type {
+  FieldOptionsDraftPatch,
+  StarterPreset,
+} from '../../hooks/tables/tableContract';
 import type { TablesModalState } from '../../hooks/useTables';
 import { TableFieldDialogs } from './TableFieldDialogs';
 import { TableMetaDialogs } from './TableMetaDialogs';
@@ -16,6 +20,7 @@ export interface TableDialogsProps {
   modal: TablesModalState;
   spaces: SpaceSummary[];
   effectiveSpaceId: SpaceId;
+  tables: TableSummary[];
   orderedFields: TableFieldView[];
   spaceMembers: SpaceMemberSummary[];
   memberNameMap: ReadonlyMap<string, string>;
@@ -34,8 +39,8 @@ export interface TableDialogsProps {
   onUpdateFieldDialog: (
     patch: Partial<{
       name: string;
-      fieldType: FieldType;
-      choices: string;
+      strongType: StrongFieldType;
+      optionsPatch: FieldOptionsDraftPatch;
       required: boolean;
     }>,
   ) => void;
@@ -69,6 +74,8 @@ export function TableDialogs(props: TableDialogsProps) {
       />
       <TableFieldDialogs
         modal={props.modal}
+        orderedFields={props.orderedFields}
+        tables={props.tables}
         onCloseModal={props.onCloseModal}
         onUpdateFieldDialog={props.onUpdateFieldDialog}
         onSaveFieldSubmit={props.onSaveFieldSubmit}
@@ -77,6 +84,7 @@ export function TableDialogs(props: TableDialogsProps) {
       />
       <TableRecordDialogs
         modal={props.modal}
+        spaceId={props.effectiveSpaceId}
         orderedFields={props.orderedFields}
         spaceMembers={props.spaceMembers}
         memberNameMap={props.memberNameMap}

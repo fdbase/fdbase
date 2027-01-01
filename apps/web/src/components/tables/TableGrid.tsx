@@ -1,29 +1,36 @@
-import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
   Maximize2,
-  MoreHorizontal,
-  Pencil,
   Plus,
-  Trash2,
+  Unlink,
 } from 'lucide-react';
 import type {
   FieldId,
   TableFieldView,
   TableRecordView,
 } from '../../api/types';
-import { isImeEvent } from '../../hooks/tables/tableContract';
+import { buildHierarchyRows, isImeEvent } from '../../hooks/tables/tableContract';
 import type { EditingCellState, TablesPopoverState } from '../../hooks/useTables';
-import { Popover } from '../../primitives';
 import { TableCellRenderer } from './TableCellRenderer';
-import { StrongFieldIcon } from './TableFieldWidgets';
+import { TableGridHeader } from './TableGridHeader';
 
 export interface TableGridProps {
   fields: TableFieldView[];
   records: TableRecordView[];
   loading: boolean;
   hasActiveSearchOrFilter: boolean;
+  hierarchyEnabled: boolean;
   pageOffset: number;
   sortField: string;
   sortDir: 'asc' | 'desc';
@@ -39,11 +46,7 @@ export interface TableGridProps {
   onOpenEditField: (field: TableFieldView) => void;
   onOpenDeleteField: (field: TableFieldView) => void;
   onStartResize: (e: ReactMouseEvent<HTMLDivElement>, field: TableFieldView) => void;
-  onPatchCell: (
-    record: TableRecordView,
-    field: TableFieldView,
-    value: unknown,
-  ) => Promise<boolean>;
+  onPatchCell: (record: TableRecordView, field: TableFieldView, value: unknown) => Promise<boolean>;
   onStartEdit: (record: TableRecordView, field: TableFieldView) => void;
   onUpdateEdit: (value: string) => void;
   onCancelEdit: () => void;
@@ -51,6 +54,11 @@ export interface TableGridProps {
   onSetMultiSelectOpen: (cellKey: string, open: boolean) => void;
   onOpenRecord: (record: TableRecordView) => void;
   onQuickAddRow: () => Promise<void>;
+  onAddChildRecord: (parentRecordId: string) => void;
+  onClearParentRecord: (record: TableRecordView) => Promise<void>;
+  onTriggerButton: (record: TableRecordView, field: TableFieldView) => Promise<void>;
+  onAiFillCell: (record: TableRecordView, field: TableFieldView) => Promise<void>;
+  onBatchAiFill: (field: TableFieldView) => Promise<void>;
 }
 
 interface FocusedCell {
@@ -63,6 +71,7 @@ export function TableGrid({
   records,
   loading,
   hasActiveSearchOrFilter,
+  hierarchyEnabled,
   pageOffset,
   sortField,
   sortDir,
@@ -86,10 +95,38 @@ export function TableGrid({
   onSetMultiSelectOpen,
   onOpenRecord,
   onQuickAddRow,
+  onAddChildRecord,
+  onClearParentRecord,
+  onTriggerButton,
+  onAiFillCell,
+  onBatchAiFill,
 }: TableGridProps) {
   const [focusedCell, setFocusedCell] = useState<FocusedCell | null>(null);
   const [addingPhase, setAddingPhase] = useState<'idle' | 'adding'>('idle');
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const gridRef = useRef<HTMLTableElement | null>(null);
+
+  const displayRows = useMemo(() => {
+    if (!hierarchyEnabled) {
+      return records.map((record) => ({
+        record,
+        depth: 0,
+        hasChildren: false,
+        childCount: 0,
+        isCollapsed: false,
+      }));
+    }
+    return buildHierarchyRows(records, collapsedIds);
+  }, [collapsedIds, hierarchyEnabled, records]);
+
+  const toggleCollapseNode = useCallback((recordId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(recordId)) next.delete(recordId);
+      else next.add(recordId);
+      return next;
+    });
+  }, []);
 
   const focusDomCell = useCallback((rowIdx: number, colIdx: number) => {
     setFocusedCell({ rowIdx, colIdx });
@@ -103,12 +140,12 @@ export function TableGrid({
 
   const moveFocus = useCallback(
     (rowIdx: number, colIdx: number, dRow: number, dCol: number) => {
-      if (records.length === 0 || fields.length === 0) return;
-      const nextRow = Math.max(0, Math.min(records.length - 1, rowIdx + dRow));
+      if (displayRows.length === 0 || fields.length === 0) return;
+      const nextRow = Math.max(0, Math.min(displayRows.length - 1, rowIdx + dRow));
       const nextCol = Math.max(0, Math.min(fields.length - 1, colIdx + dCol));
       focusDomCell(nextRow, nextCol);
     },
-    [fields.length, focusDomCell, records.length],
+    [displayRows.length, fields.length, focusDomCell],
   );
 
   const handleCellKeyDown = useCallback(
@@ -120,36 +157,15 @@ export function TableGrid({
       field: TableFieldView,
     ) => {
       if (isImeEvent(e, cellComposingRef)) return;
-      // If currently editing this cell, let the input handle keys
-      if (
-        editingCell?.recordId === record.id &&
-        editingCell?.fieldKey === field.key
-      ) {
-        return;
-      }
+      if (editingCell?.recordId === record.id && editingCell?.fieldKey === field.key) return;
 
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        moveFocus(rowIdx, colIdx, 1, 0);
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        moveFocus(rowIdx, colIdx, -1, 0);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        moveFocus(rowIdx, colIdx, 0, 1);
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        moveFocus(rowIdx, colIdx, 0, -1);
-      } else if (e.key === 'Tab') {
-        e.preventDefault();
-        moveFocus(rowIdx, colIdx, 0, e.shiftKey ? -1 : 1);
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        onStartEdit(record, field);
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        setFocusedCell(null);
-      }
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveFocus(rowIdx, colIdx, 1, 0); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); moveFocus(rowIdx, colIdx, -1, 0); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); moveFocus(rowIdx, colIdx, 0, 1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); moveFocus(rowIdx, colIdx, 0, -1); }
+      else if (e.key === 'Tab') { e.preventDefault(); moveFocus(rowIdx, colIdx, 0, e.shiftKey ? -1 : 1); }
+      else if (e.key === 'Enter') { e.preventDefault(); onStartEdit(record, field); }
+      else if (e.key === 'Escape') { e.preventDefault(); setFocusedCell(null); }
     },
     [cellComposingRef, editingCell, moveFocus, onStartEdit],
   );
@@ -167,191 +183,158 @@ export function TableGrid({
   return (
     <div className="tables-grid-scroll">
       <table ref={gridRef} className="tables-grid">
-        <thead>
-          <tr>
-            <th className="tables-col-index" scope="col">
-              #
-            </th>
-            {fields.map((field) => {
-              const colW = columnWidths[field.id] ?? field.width_px ?? 180;
-              const isSorted = sortField === field.key;
-              return (
-                <th
-                  key={field.id}
-                  scope="col"
-                  style={{ width: `${colW}px`, minWidth: `${colW}px` }}
-                >
-                  <div className="tables-th-inner">
-                    <button
-                      type="button"
-                      className="tables-th-sort-btn"
-                      onClick={() => onHeaderSortClick(field.key)}
-                      title={`按 ${field.name} 排序`}
-                    >
-                      <span className="tables-th-type-icon" aria-hidden="true">
-                        <StrongFieldIcon field={field} />
-                      </span>
-                      <span className="tables-th-label">{field.name}</span>
-                      {field.required ? (
-                        <span className="tables-th-required">*</span>
-                      ) : null}
-                      {isSorted ? (
-                        <span className="tables-th-sort-indicator">
-                          {sortDir === 'asc' ? (
-                            <ArrowUp size={12} strokeWidth={2} />
-                          ) : (
-                            <ArrowDown size={12} strokeWidth={2} />
-                          )}
-                        </span>
-                      ) : null}
-                    </button>
-
-                    <Popover.Root
-                      open={
-                        popover.kind === 'header_menu' &&
-                        popover.fieldId === field.id
-                      }
-                      onOpenChange={(open) =>
-                        onSetHeaderMenuOpen(field.id, open)
-                      }
-                    >
-                      <Popover.Trigger
-                        className="tables-th-menu-btn"
-                        aria-label={`${field.name} 列设置`}
-                      >
-                        <MoreHorizontal size={13} strokeWidth={1.75} />
-                      </Popover.Trigger>
-                      <Popover.Portal>
-                        <Popover.Positioner
-                          side="bottom"
-                          align="end"
-                          sideOffset={4}
-                        >
-                          <Popover.Popup className="roster-row-menu">
-                            <button
-                              type="button"
-                              className="roster-row-menu-item"
-                              onClick={() => onOpenEditField(field)}
-                            >
-                              <Pencil size={13} strokeWidth={1.75} />
-                              <span>编辑字段</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="roster-row-menu-item is-danger"
-                              onClick={() => onOpenDeleteField(field)}
-                            >
-                              <Trash2 size={13} strokeWidth={1.75} />
-                              <span>删除字段</span>
-                            </button>
-                          </Popover.Popup>
-                        </Popover.Positioner>
-                      </Popover.Portal>
-                    </Popover.Root>
-
-                    <div
-                      className={`tables-col-resizer${resizingFieldId === field.id ? ' is-resizing' : ''}`}
-                      onMouseDown={(e) => onStartResize(e, field)}
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={`调整 ${field.name} 列宽`}
-                    />
-                  </div>
-                </th>
-              );
-            })}
-            <th className="tables-col-add-field" scope="col">
-              <button
-                type="button"
-                className="tables-add-col-btn"
-                onClick={onOpenCreateField}
-                aria-label="添加字段"
-                title="添加字段"
-              >
-                <Plus size={14} strokeWidth={1.8} />
-              </button>
-            </th>
-          </tr>
-        </thead>
+        <TableGridHeader
+          fields={fields}
+          sortField={sortField}
+          sortDir={sortDir}
+          columnWidths={columnWidths}
+          resizingFieldId={resizingFieldId}
+          popover={popover}
+          onHeaderSortClick={onHeaderSortClick}
+          onSetHeaderMenuOpen={onSetHeaderMenuOpen}
+          onOpenCreateField={onOpenCreateField}
+          onOpenEditField={onOpenEditField}
+          onOpenDeleteField={onOpenDeleteField}
+          onStartResize={onStartResize}
+          onBatchAiFill={onBatchAiFill}
+        />
 
         <tbody>
-          {loading && records.length === 0 ? (
+          {loading && displayRows.length === 0 ? (
             <tr className="tables-grid-empty-row">
               <td colSpan={fields.length + 2}>正在加载记录…</td>
             </tr>
-          ) : records.length === 0 ? (
+          ) : displayRows.length === 0 ? (
             <tr className="tables-grid-empty-row">
               <td colSpan={fields.length + 2}>
-                {hasActiveSearchOrFilter
-                  ? '当前筛选条件下没有匹配的记录'
-                  : '暂无记录'}
+                {hasActiveSearchOrFilter ? '当前筛选条件下没有匹配的记录' : '暂无记录'}
               </td>
             </tr>
           ) : (
-            records.map((rec, rowIdx) => (
-              <tr key={rec.id}>
-                <td className="tables-cell-index">
-                  <button
-                    type="button"
-                    className="tables-row-expand-btn"
-                    onClick={() => onOpenRecord(rec)}
-                    aria-label={`查看第 ${pageOffset + rowIdx + 1} 行详情`}
-                    title="展开记录详情"
-                  >
-                    <span className="tables-row-num tabular-nums">
-                      {pageOffset + rowIdx + 1}
-                    </span>
-                    <span className="tables-row-expand-icon">
-                      <Maximize2 size={12} strokeWidth={1.85} />
-                    </span>
-                  </button>
-                </td>
-                {fields.map((field, colIdx) => {
-                  const isFocused =
-                    focusedCell?.rowIdx === rowIdx &&
-                    focusedCell?.colIdx === colIdx;
-                  return (
-                    <td
-                      key={field.id}
-                      tabIndex={0}
-                      data-row={rowIdx}
-                      data-col={colIdx}
-                      className={isFocused ? 'is-focused-cell' : undefined}
-                      onFocus={() => setFocusedCell({ rowIdx, colIdx })}
-                      onKeyDown={(e) =>
-                        handleCellKeyDown(e, rowIdx, colIdx, rec, field)
-                      }
+            displayRows.map((rowItem, rowIdx) => {
+              const { record: rec, depth, hasChildren, isCollapsed } = rowItem;
+              return (
+                <tr key={rec.id}>
+                  <td className="tables-cell-index">
+                    <button
+                      type="button"
+                      className="tables-row-expand-btn"
+                      onClick={() => onOpenRecord(rec)}
+                      aria-label={`查看第 ${pageOffset + rowIdx + 1} 行详情`}
+                      title="展开记录详情"
                     >
-                      <TableCellRenderer
-                        record={rec}
-                        field={field}
-                        editingCell={editingCell}
-                        cellComposingRef={cellComposingRef}
-                        popover={popover}
-                        memberNameMap={memberNameMap}
-                        onPatchCell={onPatchCell}
-                        onStartEdit={onStartEdit}
-                        onUpdateEdit={onUpdateEdit}
-                        onCancelEdit={onCancelEdit}
-                        onCommitEdit={onCommitEdit}
-                        onSetMultiSelectOpen={onSetMultiSelectOpen}
-                        onOpenRecord={onOpenRecord}
-                        onNavigateAfterCommit={(dir) => {
-                          if (dir === 'down') moveFocus(rowIdx, colIdx, 1, 0);
-                          else if (dir === 'right')
-                            moveFocus(rowIdx, colIdx, 0, 1);
-                          else moveFocus(rowIdx, colIdx, 0, -1);
-                        }}
-                      />
-                    </td>
-                  );
-                })}
-                <td className="tables-cell-spacer" />
-              </tr>
-            ))
+                      <span className="tables-row-num tabular-nums">{pageOffset + rowIdx + 1}</span>
+                      <span className="tables-row-expand-icon">
+                        <Maximize2 size={12} strokeWidth={1.85} />
+                      </span>
+                    </button>
+                  </td>
+                  {fields.map((field, colIdx) => {
+                    const isFocused = focusedCell?.rowIdx === rowIdx && focusedCell?.colIdx === colIdx;
+                    const isFirstHierarchyCol = hierarchyEnabled && colIdx === 0;
+                    return (
+                      <td
+                        key={field.id}
+                        tabIndex={0}
+                        data-row={rowIdx}
+                        data-col={colIdx}
+                        className={isFocused ? 'is-focused-cell' : undefined}
+                        onFocus={() => setFocusedCell({ rowIdx, colIdx })}
+                        onKeyDown={(e) => handleCellKeyDown(e, rowIdx, colIdx, rec, field)}
+                      >
+                        <div
+                          className={isFirstHierarchyCol ? 'tfc-tree-cell' : undefined}
+                          style={isFirstHierarchyCol ? ({ '--tree-depth': depth } as CSSProperties) : undefined}
+                        >
+                          {isFirstHierarchyCol ? (
+                            <div className="tfc-tree-controls">
+                              {hasChildren ? (
+                                <button
+                                  type="button"
+                                  className="tfc-tree-caret"
+                                  aria-label={isCollapsed ? '展开子记录' : '折叠子记录'}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleCollapseNode(rec.id);
+                                  }}
+                                >
+                                  {isCollapsed ? (
+                                    <ChevronRight size={12} strokeWidth={2} />
+                                  ) : (
+                                    <ChevronDown size={12} strokeWidth={2} />
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="tfc-tree-caret-spacer" />
+                              )}
+                            </div>
+                          ) : null}
+
+                          <div className={isFirstHierarchyCol ? 'tfc-tree-cell-main' : undefined}>
+                            <TableCellRenderer
+                              record={rec}
+                              field={field}
+                              editingCell={editingCell}
+                              cellComposingRef={cellComposingRef}
+                              popover={popover}
+                              memberNameMap={memberNameMap}
+                              onPatchCell={onPatchCell}
+                              onStartEdit={onStartEdit}
+                              onUpdateEdit={onUpdateEdit}
+                              onCancelEdit={onCancelEdit}
+                              onCommitEdit={onCommitEdit}
+                              onSetMultiSelectOpen={onSetMultiSelectOpen}
+                              onOpenRecord={onOpenRecord}
+                              onTriggerButton={onTriggerButton}
+                              onAiFillCell={onAiFillCell}
+                              onNavigateAfterCommit={(dir) => {
+                                if (dir === 'down') moveFocus(rowIdx, colIdx, 1, 0);
+                                else if (dir === 'right') moveFocus(rowIdx, colIdx, 0, 1);
+                                else moveFocus(rowIdx, colIdx, 0, -1);
+                              }}
+                            />
+                          </div>
+
+                          {isFirstHierarchyCol ? (
+                            <div className="tfc-tree-row-actions">
+                              <button
+                                type="button"
+                                className="tfc-tree-action-btn"
+                                title="添加子记录"
+                                aria-label="添加子记录"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onAddChildRecord(rec.id);
+                                }}
+                              >
+                                <CornerDownRight size={11} strokeWidth={1.9} />
+                              </button>
+                              {rec.parent_record_id ? (
+                                <button
+                                  type="button"
+                                  className="tfc-tree-action-btn"
+                                  title="移出层级"
+                                  aria-label="移出层级"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void onClearParentRecord(rec);
+                                  }}
+                                >
+                                  <Unlink size={11} strokeWidth={1.9} />
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      </td>
+                    );
+                  })}
+                  <td className="tables-cell-spacer" />
+                </tr>
+              );
+            })
           )}
 
-          {/* Quick-Add Row Footer inside Grid */}
           <tr className="tables-quick-add-row">
             <td colSpan={fields.length + 2}>
               <button
@@ -361,9 +344,7 @@ export function TableGrid({
                 onClick={() => void handleQuickAddClick()}
               >
                 <Plus size={13} strokeWidth={2} />
-                <span>
-                  {addingPhase === 'adding' ? '正在新建行…' : '新建行'}
-                </span>
+                <span>{addingPhase === 'adding' ? '正在新建行…' : '新建行'}</span>
               </button>
             </td>
           </tr>

@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
 import { X } from 'lucide-react';
-import type { SpaceMemberSummary, TableFieldView } from '../../api/types';
+import type { SpaceId, SpaceMemberSummary, TableFieldView } from '../../api/types';
 import {
   MAX_BULK_IMPORT_ROWS,
   isComputedField,
@@ -12,6 +12,7 @@ import { StrongFieldIcon, TableFieldControl } from './TableFieldWidgets';
 
 export interface TableRecordDialogsProps {
   modal: TablesModalState;
+  spaceId: SpaceId;
   orderedFields: TableFieldView[];
   spaceMembers: SpaceMemberSummary[];
   memberNameMap: ReadonlyMap<string, string>;
@@ -26,6 +27,7 @@ export interface TableRecordDialogsProps {
 
 export function TableRecordDialogs({
   modal,
+  spaceId,
   orderedFields,
   spaceMembers,
   memberNameMap,
@@ -52,7 +54,9 @@ export function TableRecordDialogs({
           <Dialog.Popup className="roster-dialog-popup">
             <div className="roster-dialog-header">
               <Dialog.Title className="roster-dialog-title">
-                新增记录
+                {modal.kind === 'create_record' && modal.parentRecordId
+                  ? '添加子记录'
+                  : '新增记录'}
               </Dialog.Title>
               <Dialog.Close className="roster-dialog-close" aria-label="关闭">
                 <X size={16} strokeWidth={1.75} />
@@ -86,6 +90,7 @@ export function TableRecordDialogs({
                         composingRef={createRecordComposingRef}
                         disabled={modal.phase === 'submitting'}
                         variant="dialog"
+                        spaceId={spaceId}
                         spaceMembers={spaceMembers}
                         memberNameMap={memberNameMap}
                       />

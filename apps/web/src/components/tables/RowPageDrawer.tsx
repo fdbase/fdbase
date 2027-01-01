@@ -59,6 +59,8 @@ export interface RowPageDrawerProps {
   memberNameMap: ReadonlyMap<string, string>;
   onChangeField: (fieldKey: string, nextVal: unknown) => void;
   onChangeBodyMarkdown: (nextMd: string) => void;
+  onTriggerButton?: (record: TableRecordView, field: TableFieldView) => Promise<void>;
+  onAiFillCell?: (record: TableRecordView, field: TableFieldView) => Promise<void>;
   onSave: (e: FormEvent<HTMLFormElement>) => void;
   onDelete: () => void;
 }
@@ -105,6 +107,8 @@ export function RowPageDrawer({
   memberNameMap,
   onChangeField,
   onChangeBodyMarkdown,
+  onTriggerButton,
+  onAiFillCell,
   onSave,
   onDelete,
 }: RowPageDrawerProps) {
@@ -165,26 +169,19 @@ export function RowPageDrawer({
       await navigator.clipboard.writeText(projection.markdown);
       setNotice({ kind: 'copied' });
     } catch {
-      setNotice({
-        kind: 'error',
-        message: '无法写入剪贴板，请使用「下载 .md」。',
-      });
+      setNotice({ kind: 'error', message: '无法写入剪贴板，请使用「下载 .md」。' });
     }
   }, [resolveMarkdownProjection]);
 
   const handleDownloadMarkdown = useCallback(async () => {
     const projection = await resolveMarkdownProjection();
     if (!projection) return;
-    const blob = new Blob([projection.markdown], {
-      type: 'text/markdown;charset=utf-8',
-    });
+    const blob = new Blob([projection.markdown], { type: 'text/markdown;charset=utf-8' });
     const objectUrl = URL.createObjectURL(blob);
     try {
       const link = document.createElement('a');
       link.href = objectUrl;
-      link.download = projection.filename.endsWith('.md')
-        ? projection.filename
-        : `${projection.filename}.md`;
+      link.download = projection.filename.endsWith('.md') ? projection.filename : `${projection.filename}.md`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -288,8 +285,11 @@ export function RowPageDrawer({
                   composingRef={composingRef}
                   disabled={isBusy}
                   variant="drawer"
+                  spaceId={table.space_id}
                   spaceMembers={spaceMembers}
                   memberNameMap={memberNameMap}
+                  onTriggerButton={onTriggerButton ? () => onTriggerButton(record, field) : undefined}
+                  onAiFill={onAiFillCell ? () => onAiFillCell(record, field) : undefined}
                   onSubmitShortcut={() => formRef.current?.requestSubmit()}
                 />
               </div>

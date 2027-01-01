@@ -6,6 +6,10 @@ import type {
   TableId,
   UserId,
 } from '../../api/types';
+import type { DashboardViewConfig, FormViewConfig } from './tablesActionsTypes';
+
+export type { FieldId, OrgId, RecordId, SpaceId, TableId, UserId };
+export * from './tablesActionsTypes';
 
 export type FieldType =
   | 'text'
@@ -23,7 +27,25 @@ export type StrongFieldType =
   | 'member'
   | 'relation'
   | 'rollup'
-  | 'formula';
+  | 'formula'
+  | 'currency'
+  | 'progress'
+  | 'rating'
+  | 'phone'
+  | 'barcode'
+  | 'location'
+  | 'attachment'
+  | 'stage'
+  | 'group'
+  | 'bi_relation'
+  | 'lookup'
+  | 'created_time'
+  | 'updated_time'
+  | 'created_by'
+  | 'updated_by'
+  | 'auto_number'
+  | 'button'
+  | 'ai_field';
 
 export interface SelectOptionItem {
   label: string;
@@ -41,6 +63,8 @@ export type TableViewKind =
   | 'kanban'
   | 'calendar'
   | 'gallery'
+  | 'gantt'
+  | 'form'
   | 'dashboard';
 
 export type TableFilterLogicOp = 'and' | 'or';
@@ -86,6 +110,7 @@ export interface TableViewConfig {
   group_by_field?: string | null;
   group_by?: TableGroupByConfig | string | null;
   date_field?: string | null;
+  end_date_field?: string | null;
   cover_field?: string | null;
   sort_field?: string | null;
   sort_dir?: string | null;
@@ -93,6 +118,13 @@ export interface TableViewConfig {
   filter_field?: string | null;
   filter_value?: string | null;
   filter_group?: TableFilterGroup | null;
+  hierarchy_enabled?: boolean | null;
+  locked?: boolean | null;
+  owner_user_id?: string | null;
+  hidden_fields?: string[] | null;
+  field_widths?: Record<string, number> | null;
+  form_config?: FormViewConfig | null;
+  dashboard_config?: DashboardViewConfig | null;
   [extraKey: string]: unknown;
 }
 
@@ -184,6 +216,8 @@ export interface TableRecordView {
   data: Record<string, unknown>;
   body_markdown?: string;
   version?: number;
+  row_seq?: number | null;
+  parent_record_id?: string | null;
   created_by?: UserId | null;
   updated_by?: UserId | null;
   created_at: string;
@@ -193,12 +227,15 @@ export interface TableRecordView {
 export interface CreateRecordRequest {
   data: Record<string, unknown>;
   body_markdown?: string;
+  parent_record_id?: string | null;
 }
 
 export interface UpdateRecordRequest {
   data: Record<string, unknown>;
   body_markdown?: string;
   expected_version?: number;
+  parent_record_id?: string | null;
+  clear_parent?: boolean | null;
 }
 
 export interface RecordMarkdownProjection {
@@ -240,60 +277,4 @@ export interface BulkImportRecordsRequest {
 
 export interface BulkImportRecordsResponse {
   inserted: number;
-}
-
-export type AggregateFilterOp =
-  | 'eq'
-  | 'neq'
-  | 'gt'
-  | 'gte'
-  | 'lt'
-  | 'lte'
-  | 'contains';
-
-export interface AggregateFilter {
-  field: string;
-  op: AggregateFilterOp;
-  value: unknown;
-}
-
-export type AggregateTimeBucket = 'day' | 'week' | 'month';
-
-export interface AggregateGroupBy {
-  field: string;
-  time_bucket?: AggregateTimeBucket | null;
-}
-
-export type AggregateMetricOp = 'count' | 'sum' | 'avg' | 'min' | 'max';
-
-export interface AggregateMetric {
-  alias: string;
-  op: AggregateMetricOp;
-  field?: string | null;
-}
-
-export type AggregateSortDir = 'asc' | 'desc';
-
-export interface AggregateSort {
-  by: string;
-  dir?: AggregateSortDir | null;
-}
-
-export interface TableAggregateRequest {
-  filters?: AggregateFilter[];
-  group_by?: AggregateGroupBy | null;
-  metrics: AggregateMetric[];
-  sort?: AggregateSort | null;
-  limit?: number | null;
-}
-
-export interface TableAggregateRow {
-  group: unknown;
-  metrics: Record<string, unknown>;
-}
-
-export interface TableAggregateResponse {
-  table_id: TableId;
-  rows: TableAggregateRow[];
-  total_groups: number;
 }
