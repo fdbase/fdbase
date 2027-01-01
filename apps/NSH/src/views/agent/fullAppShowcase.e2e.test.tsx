@@ -699,6 +699,7 @@ describe("Full-App E2E Real macOS Visual Acceptance Suite (10 PNGs)", () => {
     await app.waitFor("id:approvals-view");
     await app.waitFor("id:meetings-view");
     await app.press("id:showcase-emit-meeting");
+    await app.press("id:meetings-transcript-toggle");
     await app.waitUntil(() => app.texts().join(" ").includes("PG17 单真源已经通过 153 项服务端单测"));
     await app.press("id:meetings-generate-minutes-btn");
     await app.waitFor("id:meetings-minutes-content");

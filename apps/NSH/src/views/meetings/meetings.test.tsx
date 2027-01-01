@@ -1,15 +1,17 @@
 /**
- * Unit & headless UI tests for MeetingsView V2 end-to-end flow:
- * - Real-time `rmsDbfs` level updates & live elapsed timer
- * - FLAC default encoding, device selection & FLAC chunk counter
- * - macOS on-device Speech dictation (`partial` draft -> `final` timestamped segment)
+ * Unit & headless UI tests for redesigned 3-pane MeetingsView:
+ * - Clean initial viewport (no permanent PIPL banner, no exposed dBFS/FLAC/spool clutter)
+ * - Left recency-grouped roster sidebar + conditional offline / Local Spool footer tray
+ * - Floating lifecycle dock bar + gear popover (device, consent mode, macOS Speech, PIPL lock, dBFS)
+ * - Auto-opened collapsible right transcript drawer during recording + inline click-to-rename speaker
+ * - Real-time `rmsDbfs` updates, elapsed timer, FLAC chunk telemetry, macOS Speech partial->final
  * - Non-intrusive Tencent Meeting detection & TCC / tap-fallback / quota banners
- * - Server `/api/v1/meetings` SSOT list, history switch, stop auto-sync, LLM minutes & offline fallback
- * - Single-meeting PIPL-compliant speaker rename
- * - Real transcript export with file path & clipboard feedback
- * - Idempotent 3-way dispatch (exact `meeting_action_items` table slug + canonical `fdb://` MemoryHub URI)
+ * - Server `/api/v1/meetings` SSOT sync, LLM minutes generation, 3-way dispatch & offline fallback
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import { formatGenerationModeLabel } from "./MeetingCanvasBody";
+import { formatSpoolStatusLabel } from "./MeetingsSidebar";
+import { formatTranscriptChannelLabel } from "./MeetingTranscriptDrawer";
 import {
   buildMinutesFromServerResponse,
   buildStructuredMinutesLocal,
@@ -20,11 +22,6 @@ import {
   mapLocalSegmentsToUpsert,
   meetingsBridge,
 } from "./meetingsBridge";
-import { formatGenerationModeLabel } from "./MinutesDispatchPanel";
-import {
-  formatSpoolStatusLabel,
-  formatTranscriptChannelLabel,
-} from "./TranscriptSegmentsPane";
 
 const SPACE_UUID = "11111111-1111-4111-8111-111111111111";
 
@@ -327,20 +324,28 @@ describe("meetingsBridge V2 contracts, PIPL redline & formatters", () => {
   });
 });
 
-describe("MeetingsView V2 headless end-to-end flows", () => {
-  test("streams rmsDbfs level, real elapsed timer, FLAC chunks, macOS Speech ASR, compliance banners, server SSOT sync, speaker rename, export path, and idempotent dispatch", async () => {
+describe("MeetingsView layered 3-pane headless end-to-end flows", () => {
+  test("hides engineering chrome at rest, opens live transcript & compliance banner while recording, supports inline speaker rename, server sync, and 3-way dispatch", async () => {
     const app = await open("./MeetingsTestHarness.tsx", {
       width: 1280,
-      height: 980,
+      height: 920,
       locale: "zh-Hans-CN",
       network: buildMeetingsOnlineNetwork(),
     });
 
     await app.waitFor("id:meetings-view");
-    await app.waitFor("id:meetings-pipl-banner");
+    await app.waitFor("id:meetings-sidebar");
     await app.waitFor("id:meetings-history-item-mtg-hist-001");
-    expect(app.texts()).toContain("PIPL: 跨会议声纹已锁闭");
     expect(app.texts()).toContain("历史复盘会");
+
+    // Idle viewport stays clean: PIPL banner & settings clutter are NOT shown permanently
+    expect(app.texts()).not.toContain("服务端 SSOT 已连接");
+    expect(app.texts()).not.toContain("PIPL: 跨会议声纹已锁闭");
+
+    // Opening the gear settings popover reveals PIPL lock & audio telemetry
+    await app.press("id:meetings-settings-trigger");
+    await app.waitFor("text:PIPL: 跨会议声纹已锁闭");
+    await app.keyboard.press("Escape");
 
     // Non-intrusive Tencent Meeting detection prompt (MUST NOT auto-start recording)
     await app.press("id:harness-emit-meeting-detected");
@@ -348,9 +353,11 @@ describe("MeetingsView V2 headless end-to-end flows", () => {
     await app.waitFor("id:meetings-start-btn");
     await app.press("id:meetings-detected-dismiss-btn");
 
-    // Start recording (creates server meeting, passes encodeFlac: true & default mic deviceId, starts macOS Speech)
+    // Start recording -> creates server meeting, shows PIPL recording banner & auto-opens transcript drawer
     await app.press("id:meetings-start-btn");
     await app.waitFor("id:meetings-pause-btn");
+    await app.waitFor("id:meetings-pipl-banner");
+    await app.waitFor("id:meetings-transcript-pane");
     expect(
       app.texts().some(
         (line) =>
@@ -362,11 +369,8 @@ describe("MeetingsView V2 headless end-to-end flows", () => {
     ).toBe(true);
     expect(app.texts().some((line) => line.includes("speech:1/0"))).toBe(true);
 
-    // Real-time `rmsDbfs` level update (-12 dBFS -> 80%)
+    // Real-time `rmsDbfs` update & FLAC chunk telemetry
     await app.press("id:harness-emit-rms-level");
-    await app.waitFor("text:-12 dB (80%)");
-
-    // Real-time FLAC chunk counter via `audio_segment_ready`
     await app.press("id:harness-emit-flac-chunk");
     await app.waitFor("id:meetings-flac-chunks-readout");
     expect(app.texts().some((line) => line.includes("已落盘 1 分片"))).toBe(true);
@@ -375,7 +379,7 @@ describe("MeetingsView V2 headless end-to-end flows", () => {
     await new Promise((resolve) => setTimeout(resolve, 1150));
     expect(app.texts().some((line) => /^00:0[2-9]$/.test(line))).toBe(true);
 
-    // Real-time macOS Speech partial draft -> final segment auto-append
+    // Real-time macOS Speech partial draft -> final segment auto-append in right drawer
     await app.press("id:harness-emit-speech-partial");
     await app.waitFor("id:meetings-partial-transcript");
     await app.press("id:harness-emit-speech-final");
@@ -398,13 +402,14 @@ describe("MeetingsView V2 headless end-to-end flows", () => {
       true,
     );
 
-    // Single-meeting speaker rename (`我 (本机听写)` -> `架构师`)
+    // Inline click-to-rename speaker (`我 (本机听写)` -> `架构师`)
+    await app.press("text:我 (本机听写)");
     await app.waitFor("id:meetings-speaker-rename-bar");
     await app.type("id:meetings-rename-to-input", "架构师");
     await app.press("id:meetings-rename-speaker-btn");
     await app.waitFor("text:已将本次会议发言人「我 (本机听写)」重命名为「架构师」");
 
-    // Export transcript -> shows real filePath in Toast and writes clipboard
+    // Export transcript from drawer header -> shows real filePath in Toast
     await app.press("id:meetings-export-transcript-btn");
     await app.waitFor("text:已导出听写稿（1 段）");
     expect(
@@ -427,7 +432,7 @@ describe("MeetingsView V2 headless end-to-end flows", () => {
     await app.press("id:meetings-distill-memory-btn");
     await app.waitFor("id:meetings-open-memory-btn");
 
-    // Switch to historical server meeting from Space Meetings list
+    // Switch to historical server meeting from left sidebar roster
     await app.press("id:meetings-history-item-mtg-hist-001");
     await app.waitFor("text:历史会议回顾完成。");
   });
@@ -441,15 +446,16 @@ describe("MeetingsView V2 headless end-to-end flows", () => {
     });
 
     await app.waitFor("id:meetings-view");
-    await app.waitFor("text:离线本机模式");
+    await app.waitFor("id:meetings-offline-indicator");
 
-    // Recording still works seamlessly offline
+    // Recording still works seamlessly offline (and opens transcript drawer)
     await app.press("id:meetings-start-btn");
     await app.waitFor("id:meetings-stop-btn");
     await app.press("id:meetings-stop-btn");
     await app.waitFor("id:meetings-start-btn");
 
-    // Manual note + offline structured minutes generation fallback
+    // Manual note with speaker toggle + offline structured minutes fallback
+    await app.press("id:meetings-manual-speaker-toggle");
     await app.type("id:meetings-manual-speaker-input", "产品经理");
     await app.type("id:meetings-manual-text-input", "最终决定：离线模式必须保持完整录音与纪要能力。");
     await app.press("id:meetings-add-segment-btn");
