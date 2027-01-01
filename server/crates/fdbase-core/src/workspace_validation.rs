@@ -76,6 +76,19 @@ pub(crate) fn validate_title_cache(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
+/// Trims and UTF-8-safely truncates a title to `MAX_TITLE_CACHE_LEN` bytes for `title_cache` sync.
+pub(crate) fn truncate_title_cache(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= MAX_TITLE_CACHE_LEN {
+        return trimmed.to_string();
+    }
+    let mut end = MAX_TITLE_CACHE_LEN;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].to_string()
+}
+
 pub(crate) fn validate_optional_icon(raw: Option<&str>) -> Result<Option<String>, AppError> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(icon) if icon.len() > MAX_ICON_LEN => Err(AppError::BadRequest(format!(

@@ -4,6 +4,8 @@
 //! and lightweight sidebar display caches (`title_cache`, `icon`, `is_pinned`) in `workspace_nodes`
 //! without any cross-module SQL foreign keys.
 
+#[path = "workspace_doc_sync.rs"]
+mod doc_sync;
 #[path = "workspace_validation.rs"]
 mod validation;
 
@@ -36,7 +38,7 @@ use validation::{
     validate_optional_icon, validate_position, validate_title_cache,
 };
 
-const NODE_COLS: &str = "id, org_id, space_id, parent_id, position, provider_plugin, node_kind, \
+pub(super) const NODE_COLS: &str = "id, org_id, space_id, parent_id, position, provider_plugin, node_kind, \
     target_uri, title_cache, icon, cover_url, cover_position, is_pinned, archived_at, \
     created_by, created_at, updated_at";
 

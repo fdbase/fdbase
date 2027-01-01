@@ -5154,6 +5154,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Optimistic lock version conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -29554,6 +29564,14 @@
               "string",
               "null"
             ]
+          },
+          "expected_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional optimistic concurrency check; returns `409 Conflict` if mismatched."
           },
           "folder_id": {
             "oneOf": [

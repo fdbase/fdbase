@@ -13,6 +13,7 @@ mod meetings_extra;
 mod memory;
 pub mod node_dispatch;
 mod workflows;
+mod workspace;
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ use self::memory::{MemoryForgetTool, MemoryIngestTool, MemoryRecallTool};
 use self::workflows::{
     WorkflowGetTool, WorkflowListTool, WorkflowRunStatusTool, WorkflowTriggerTool,
 };
+use self::workspace::{WorkspaceCreatePageTool, WorkspaceListTool, WorkspaceUpdatePageTool};
 
 pub(super) const DEFAULT_TOOL_LIMIT: i64 = 20;
 
@@ -70,6 +72,15 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(KbReadTool {
         kb: Arc::clone(&kb),
     }))?;
+    registry.register(Arc::new(WorkspaceListTool::new(Arc::clone(&core))))?;
+    registry.register(Arc::new(WorkspaceCreatePageTool::new(
+        Arc::clone(&core),
+        Arc::clone(&kb),
+    )))?;
+    registry.register(Arc::new(WorkspaceUpdatePageTool::new(
+        Arc::clone(&core),
+        kb,
+    )))?;
     registry.register(Arc::new(TableListTool {
         tables: Arc::clone(&tables),
     }))?;

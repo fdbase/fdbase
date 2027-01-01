@@ -700,6 +700,7 @@ async fn cross_space_isolation_blocks_chat_kb_tables_search_and_approvals()
             title: Some("Tampered".to_string()),
             folder_id: None,
             content_md: None,
+            expected_version: None,
         }),
     )
     .await?;

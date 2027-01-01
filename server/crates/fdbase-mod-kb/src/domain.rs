@@ -96,6 +96,20 @@ pub(crate) fn normalize_search_limit(limit: i64) -> i64 {
     }
 }
 
+/// Escapes SQL `ILIKE` pattern metacharacters (`\`, `%`, `_`) using `\` as the escape character
+/// so literal queries such as `100%` or `user_id` do not act as wildcards.
+#[must_use]
+pub(crate) fn escape_ilike_pattern(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
 /// Ensures a downloaded markdown document filename ends with `.md`.
 #[must_use]
 pub(crate) fn markdown_download_filename(title: &str) -> String {
@@ -304,5 +318,13 @@ mod tests {
             build_search_snippet("  Empty Doc  ", "   ", "foo"),
             "Empty Doc"
         );
+    }
+
+    #[test]
+    fn escape_ilike_pattern_escapes_backslash_percent_and_underscore() {
+        assert_eq!(escape_ilike_pattern("100%"), r"100\%");
+        assert_eq!(escape_ilike_pattern("user_id"), r"user\_id");
+        assert_eq!(escape_ilike_pattern(r"a\b%c_d"), r"a\\b\%c\_d");
+        assert_eq!(escape_ilike_pattern("中文标题"), "中文标题");
     }
 }

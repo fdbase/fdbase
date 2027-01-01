@@ -253,6 +253,14 @@ impl KbService {
         req: UpdateDocumentRequest,
     ) -> Result<DocumentDetail, AppError> {
         let existing = self.get_document(principal, doc_id).await?;
+        if let Some(expected) = req.expected_version
+            && existing.version != expected
+        {
+            return Err(AppError::Conflict(format!(
+                "document '{doc_id}' version conflict: expected {expected}, actual {}",
+                existing.version
+            )));
+        }
 
         let new_title = match req.title {
             Some(raw) => validate_document_title(&raw)?,
@@ -292,6 +300,7 @@ impl KbService {
                 content_md: &new_content_md,
                 size_bytes: new_size_bytes,
                 updated_by: principal.user_id,
+                expected_version: req.expected_version,
             })
             .await?;
 

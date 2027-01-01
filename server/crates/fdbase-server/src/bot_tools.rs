@@ -99,13 +99,43 @@ fn capability_matches(cap: &str, allowed: &[&str]) -> bool {
 }
 
 /// Returns whether a plugin binding grants read-level access (`enabled` + read/write/wildcard cap),
-/// supporting both plain tokens (`"read"`, `"list"`) and dotted capability names
-/// (`"calendar.events.list"`, `"tables.records.list"`, `"kb.documents.search"`).
+/// supporting plain tokens (`"read"`, `"list"`), dotted capability names
+/// (`"calendar.events.list"`, `"tables.records.list"`), and registered tool names
+/// (`"workspace_list"`, `"kb_search"`, `"kb_read"`).
 #[must_use]
 pub fn binding_allows_read(binding: &BotPluginBindingDto) -> bool {
     const READ_TOKENS: &[&str] = &[
-        "*", "read", "search", "list", "query", "get", "write", "create", "update", "edit",
-        "insert", "append", "mutate", "delete",
+        "*",
+        "read",
+        "search",
+        "list",
+        "query",
+        "get",
+        "write",
+        "create",
+        "update",
+        "edit",
+        "insert",
+        "append",
+        "mutate",
+        "delete",
+        "workspace_list",
+        "workspace_create_page",
+        "workspace_update_page",
+        "kb_search",
+        "kb_read",
+        "kb_search_documents",
+        "kb_read_document",
+        "table_list",
+        "table_query",
+        "table_create_record",
+        "tables_list",
+        "tables_query_rows",
+        "tables_create_row",
+        "calendar_list_events",
+        "calendar_create_event",
+        "meetings_search",
+        "meetings_create_action_item",
     ];
     if !binding.enabled {
         return false;
@@ -117,13 +147,29 @@ pub fn binding_allows_read(binding: &BotPluginBindingDto) -> bool {
 }
 
 /// Returns whether a plugin binding grants write-level access (`enabled` + write/create/update/wildcard cap),
-/// supporting both plain tokens (`"write"`, `"create"`) and dotted capability names
-/// (`"tables.records.update"`, `"calendar.events.create"`).
+/// supporting plain tokens (`"write"`, `"create"`), dotted capability names
+/// (`"tables.records.update"`, `"calendar.events.create"`), and registered write tool names
+/// (`"workspace_create_page"`, `"workspace_update_page"`, `"table_create_record"`).
 #[must_use]
 pub fn binding_allows_write(binding: &BotPluginBindingDto) -> bool {
     const WRITE_TOKENS: &[&str] = &[
-        "*", "write", "create", "insert", "append", "edit", "mutate", "update", "delete", "patch",
+        "*",
+        "write",
+        "create",
+        "insert",
+        "append",
+        "edit",
+        "mutate",
+        "update",
+        "delete",
+        "patch",
         "remove",
+        "workspace_create_page",
+        "workspace_update_page",
+        "table_create_record",
+        "tables_create_row",
+        "calendar_create_event",
+        "meetings_create_action_item",
     ];
     if !binding.enabled {
         return false;
