@@ -1267,9 +1267,12 @@ export type WidgetSurface = "default" | "inverted";
 
 export type WidgetAccent = "neutral" | "cobalt" | "added" | "warning" | "destructive";
 
+export type WidgetDensity = "comfortable" | "compact";
+
 export interface WidgetAppearance {
   surface?: WidgetSurface;
   accent?: WidgetAccent;
+  density?: WidgetDensity;
 }
 
 export interface WidgetAction {
@@ -1387,6 +1390,32 @@ export type WidgetPrimitiveSpec =
   | {
       kind: "checklist";
       items: WidgetChecklistItem[];
+      allow_add?: boolean;
+      empty_text?: string;
+    }
+  | {
+      kind: "quick_input";
+      placeholder?: string;
+      submit_label?: string;
+      submit_command?: string;
+      hint?: string;
+    }
+  | {
+      kind: "mini_table";
+      columns: string[];
+      rows: Record<string, string>[];
+      empty_text?: string;
+    }
+  | {
+      kind: "timeline";
+      nodes: {
+        id?: string;
+        time: string;
+        title: string;
+        subtitle?: string;
+        status?: "done" | "active" | "pending" | "warning";
+        uri?: string;
+      }[];
       empty_text?: string;
     }
   | {
