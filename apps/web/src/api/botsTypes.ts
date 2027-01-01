@@ -35,15 +35,31 @@ export const LOCAL_HARNESS_KINDS = [
 
 export type LocalHarnessKind = (typeof LOCAL_HARNESS_KINDS)[number];
 
+export const LOCAL_WORKTREE_MODES = ['side_by_side', 'always', 'off'] as const;
+
+export type LocalWorktreeMode = (typeof LOCAL_WORKTREE_MODES)[number];
+
 export interface LocalHarnessBinding {
   readonly harness: LocalHarnessKind;
   readonly compute_node_id?: string | null;
   readonly workspace_dir?: string | null;
   readonly fallback_to_cloud: boolean;
+  readonly worktree_mode?: LocalWorktreeMode | null;
+  readonly max_concurrent_tasks?: number | null;
 }
 
 export interface UpdateBotHarnessBindingRequest {
   readonly local_harness_binding: LocalHarnessBinding | null;
+}
+
+export interface BotComputeNodeOption {
+  readonly slug: string;
+  readonly name: string;
+  readonly online: boolean;
+  readonly capabilities: readonly string[];
+  readonly allowed_roots: readonly string[];
+  readonly installed_harnesses: readonly string[];
+  readonly last_seen_at?: string | null;
 }
 
 export interface BotHarnessStatus {
@@ -57,6 +73,7 @@ export interface BotHarnessStatus {
   readonly node_capabilities: readonly string[];
   readonly node_protocol_version?: string | null;
   readonly node_last_seen_at?: string | null;
+  readonly available_nodes?: readonly BotComputeNodeOption[];
 }
 
 export const ALLOWED_HARNESS_ENGINES = [
@@ -183,10 +200,25 @@ export interface BotThreadMessage {
   readonly created_at: string;
 }
 
+export interface BotMessageAttachment {
+  readonly name: string;
+  readonly mime_type: string;
+  readonly size_bytes: number;
+  readonly excerpt?: string | null;
+  readonly blob_id?: string | null;
+}
+
 export interface PostBotThreadMessageRequest {
   readonly content: string;
   readonly mentions?: readonly string[];
   readonly reasoning_effort?: ReasoningEffort | null;
+  readonly model?: string | null;
+  readonly attachments?: readonly BotMessageAttachment[];
+}
+
+export interface CancelBotThreadRunResponse {
+  readonly cancelled: boolean;
+  readonly thread_id: string;
 }
 
 export interface BotTeamTask {

@@ -1,7 +1,12 @@
 import { useState, type KeyboardEvent } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import {
-  DEFAULT_HARNESS_ENGINE, type BotSummary, type LocalHarnessBinding, type LocalHarnessKind,
+  DEFAULT_HARNESS_ENGINE,
+  type BotComputeNodeOption,
+  type BotSummary,
+  type LocalHarnessBinding,
+  type LocalHarnessKind,
+  type LocalWorktreeMode,
 } from '../../api/bots';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
@@ -9,18 +14,23 @@ import {
 } from '../../hooks/botsWorkbenchHelpers';
 import type { CreateBotPayload, CreateRoomPayload } from '../../hooks/useBotsWorkbench';
 import { BaseSwitch, ModalDialog, Select, type SelectOption } from '../../primitives';
-import { BotHarnessBindingFields } from './BotHarnessBindingSection';
+import {
+  BotHarnessBindingFields,
+  DEFAULT_MAX_CONCURRENT_TASKS,
+  DEFAULT_WORKTREE_MODE,
+} from './BotHarnessBindingSection';
 
 export interface CreateBotDialogProps {
   readonly open: boolean;
   readonly saving: boolean;
   readonly engineOptions: SelectOption[];
+  readonly availableNodes?: readonly BotComputeNodeOption[];
   readonly onOpenChange: (open: boolean) => void;
   readonly onSubmit: (payload: CreateBotPayload) => Promise<boolean>;
 }
 
 export function CreateBotDialog({
-  open, saving, engineOptions, onOpenChange, onSubmit,
+  open, saving, engineOptions, availableNodes, onOpenChange, onSubmit,
 }: CreateBotDialogProps) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -34,6 +44,8 @@ export function CreateBotDialog({
   const [computeNodeId, setComputeNodeId] = useState('');
   const [workspaceDir, setWorkspaceDir] = useState('');
   const [fallbackToCloud, setFallbackToCloud] = useState(true);
+  const [worktreeMode, setWorktreeMode] = useState<LocalWorktreeMode>(DEFAULT_WORKTREE_MODE);
+  const [maxConcurrentTasks, setMaxConcurrentTasks] = useState(DEFAULT_MAX_CONCURRENT_TASKS);
 
   const previewSeed = handle.trim() || name.trim() || 'new-colleague';
   const previewHandle = name.trim()
@@ -53,6 +65,8 @@ export function CreateBotDialog({
     setComputeNodeId('');
     setWorkspaceDir('');
     setFallbackToCloud(true);
+    setWorktreeMode(DEFAULT_WORKTREE_MODE);
+    setMaxConcurrentTasks(DEFAULT_MAX_CONCURRENT_TASKS);
   };
 
   const applyPreset = (preset: BotRolePreset) => {
@@ -72,6 +86,8 @@ export function CreateBotDialog({
           compute_node_id: computeNodeId.trim() || null,
           workspace_dir: workspaceDir.trim() || null,
           fallback_to_cloud: fallbackToCloud,
+          worktree_mode: worktreeMode,
+          max_concurrent_tasks: maxConcurrentTasks,
         }
       : null;
     const ok = await onSubmit({
@@ -240,12 +256,17 @@ export function CreateBotDialog({
                 computeNodeId={computeNodeId}
                 workspaceDir={workspaceDir}
                 fallbackToCloud={fallbackToCloud}
+                worktreeMode={worktreeMode}
+                maxConcurrentTasks={maxConcurrentTasks}
+                availableNodes={availableNodes}
                 saving={saving}
                 fieldClassName="bots-field-group"
                 onHarnessChange={setLocalHarness}
                 onComputeNodeIdChange={setComputeNodeId}
                 onWorkspaceDirChange={setWorkspaceDir}
                 onFallbackToCloudChange={setFallbackToCloud}
+                onWorktreeModeChange={setWorktreeMode}
+                onMaxConcurrentTasksChange={setMaxConcurrentTasks}
                 onEnterKey={() => void handleSubmit()}
               />
             ) : null}

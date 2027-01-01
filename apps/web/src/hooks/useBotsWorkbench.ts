@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DEFAULT_HARNESS_ENGINE,
-  createBot, createBotTeamTask, createBotThread, getBotHarnessStatus,
-  listBotBindings, listBotTeamTasks, listBotThreadMessages, listBotThreads,
-  listBots, postBotThreadMessage, updateBot, updateBotHarnessBinding,
+  DEFAULT_HARNESS_ENGINE, cancelBotThreadRun,
+  createBot, createBotTeamTask, createBotThread, extractModelOverrideFromKey,
+  getBotHarnessStatus, listBotBindings, listBotTeamTasks, listBotThreadMessages,
+  listBotThreads, listBots, postBotThreadMessage, updateBot, updateBotHarnessBinding,
   upsertBotBinding,
   type BotBindingRole, type BotCapabilityBinding, type BotHarnessStatus,
   type BotSummary, type BotTeamTask, type BotThreadMessage,
@@ -86,6 +86,7 @@ export function useBotsWorkbench() {
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('medium');
   const [queuedMessages, setQueuedMessages] = useState<readonly QueuedComposerMessage[]>([]);
   const sendAbortRef = useRef<AbortController | null>(null);
+  const activeSendThreadIdRef = useRef<string | null>(null);
   const manualStopRef = useRef(false);
   const { models: gatewayModels, recentKeys: recentModelKeys, markRecentModel } = useGatewayModels();
   const activeModelEntry = useMemo(
@@ -117,16 +118,10 @@ export function useBotsWorkbench() {
   ], [localHarnesses]);
 
   const runMutation = useCallback(async <T,>(nextPhase: WorkbenchPhase, fn: () => Promise<T>): Promise<T | null> => {
-    setPhase(nextPhase);
-    setError(null);
-    try {
-      return await fn();
-    } catch (err) {
-      setError(humanizeApiError(err));
-      return null;
-    } finally {
-      setPhase('idle');
-    }
+    setPhase(nextPhase); setError(null);
+    try { return await fn(); }
+    catch (err) { setError(humanizeApiError(err)); return null; }
+    finally { setPhase('idle'); }
   }, []);
 
   useEffect(() => {
@@ -202,11 +197,7 @@ export function useBotsWorkbench() {
   }, [activeSpaceId, activeThreadId]);
 
   useEffect(() => {
-    if (!activeSpaceId || !inspectedBotId) {
-      setBindings([]);
-      setHarnessStatus(null);
-      return;
-    }
+    if (!activeSpaceId || !inspectedBotId) { setBindings([]); setHarnessStatus(null); return; }
     let cancelled = false;
     void listBotBindings(activeSpaceId, inspectedBotId)
       .then((res) => { if (!cancelled) setBindings(res); })
@@ -312,7 +303,12 @@ export function useBotsWorkbench() {
   const handleQueueMessage = useCallback((rawContent: string) => setQueuedMessages((prev) => enqueueComposerMessage(prev, rawContent)), []);
   const handleRemoveQueued = useCallback((id: string) => setQueuedMessages((prev) => removeQueuedComposerMessage(prev, id)), []);
   const handleClearQueued = useCallback(() => setQueuedMessages([]), []);
-  const handleStopSending = useCallback(() => { manualStopRef.current = true; sendAbortRef.current?.abort(); }, []);
+  const handleStopSending = useCallback(() => {
+    manualStopRef.current = true;
+    sendAbortRef.current?.abort();
+    const targetThreadId = activeSendThreadIdRef.current ?? activeThreadId;
+    if (activeSpaceId && targetThreadId) void cancelBotThreadRun(activeSpaceId, targetThreadId).catch(() => {});
+  }, [activeSpaceId, activeThreadId]);
 
   const handleSendMessage = useCallback(async (rawContent: string): Promise<boolean> => {
     const content = formatQuotedReply(quotedMessage, rawContent);
@@ -320,6 +316,7 @@ export function useBotsWorkbench() {
     manualStopRef.current = false;
     const controller = new AbortController();
     sendAbortRef.current = controller;
+    const modelOverride = extractModelOverrideFromKey(selectedModelKey);
     const result = await runMutation('sending', async () => {
       let targetThreadId = activeThreadId;
       let mentions = extractMentions(content);
@@ -332,19 +329,26 @@ export function useBotsWorkbench() {
         if (mentions.length === 0) mentions = [bot.handle];
       }
       if (!targetThreadId) return false;
-      const appended = await postBotThreadMessage(activeSpaceId, targetThreadId, {
-        content, mentions, reasoning_effort: effortSync.visible ? effortSync.effectiveEffort : undefined,
-      }, controller.signal);
-      setMessages((prev) => appendUniqueMessages(prev, appended));
-      setQuotedMessage(null);
-      bumpThreadPreview(targetThreadId, appended[appended.length - 1]);
-      return true;
+      activeSendThreadIdRef.current = targetThreadId;
+      try {
+        const appended = await postBotThreadMessage(activeSpaceId, targetThreadId, {
+          content, mentions, model: modelOverride,
+          reasoning_effort: effortSync.visible ? effortSync.effectiveEffort : undefined,
+        }, controller.signal);
+        setMessages((prev) => appendUniqueMessages(prev, appended));
+        setQuotedMessage(null);
+        bumpThreadPreview(targetThreadId, appended[appended.length - 1]);
+        return true;
+      } catch (err) {
+        if (manualStopRef.current) return false;
+        throw err;
+      }
     });
-    if (sendAbortRef.current === controller) sendAbortRef.current = null;
+    if (sendAbortRef.current === controller) { sendAbortRef.current = null; activeSendThreadIdRef.current = null; }
     return Boolean(result);
   }, [
     activeSpaceId, activeTarget, activeThreadId, bots, bumpThreadPreview,
-    effortSync.effectiveEffort, effortSync.visible, quotedMessage, runMutation,
+    effortSync.effectiveEffort, effortSync.visible, quotedMessage, runMutation, selectedModelKey,
   ]);
 
   useEffect(() => {

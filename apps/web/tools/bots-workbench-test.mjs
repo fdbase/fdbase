@@ -6,16 +6,21 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_HARNESS_ENGINE,
+  executeCancelBotThreadRun,
+  extractModelOverrideFromKey,
   formatHarnessEngineLabel,
   normalizeBotBinding,
+  normalizeBotHarnessStatus,
   normalizeBotSummary,
   normalizeBotTeamTask,
   normalizeBotThreadMessage,
   normalizeHarnessEngineValue,
+  normalizeLocalHarnessBinding,
   normalizePostMessageResponse,
   toBotBindingInput,
   toCreateBotPayload,
   toCreateTeamTaskPayload,
+  toPostBotThreadMessagePayload,
   toUpdateBotPayload,
 } from '../src/api/botsContract.ts';
 import {
@@ -26,14 +31,18 @@ import {
   applyMentionCandidate,
   buildMentionCandidates,
   buildQuoteExcerpt,
+  countDiffPatchStats,
   deriveBotHandle,
   extractMentions,
   extractSopGraphPreview,
   findDirectThreadForBot,
+  formatHarnessRoutingLabel,
   formatQuotedReply,
   getActiveMentionQuery,
   isImeComposing,
   parseBotMessageTrace,
+  parseDiffPatchBlocks,
+  parseHarnessStatusBlocks,
   parseSopGraphJsonInput,
   validateCronExpr,
 } from '../src/hooks/botsWorkbenchHelpers.ts';
@@ -495,6 +504,218 @@ test('useBotsRealtime reducer handles bot_reply_delta, bot_tool_step, and bot_ac
   assert.equal(clearedApproval.dotByBotId['b-1'], undefined);
 });
 
+test('LocalHarnessBinding and BotHarnessStatus available_nodes normalization', () => {
+  const binding = normalizeLocalHarnessBinding({
+    harness: 'codex',
+    compute_node_id: ' desktop-mac ',
+    workspace_dir: ' /Users/dev/fdbase ',
+    fallback_to_cloud: false,
+    worktree_mode: 'always',
+    max_concurrent_tasks: 6,
+  });
+  assert.deepEqual(binding, {
+    harness: 'codex',
+    compute_node_id: 'desktop-mac',
+    workspace_dir: '/Users/dev/fdbase',
+    fallback_to_cloud: false,
+    worktree_mode: 'always',
+    max_concurrent_tasks: 6,
+  });
+
+  const clamped = normalizeLocalHarnessBinding({
+    harness: 'claude',
+    worktree_mode: 'invalid_mode',
+    max_concurrent_tasks: 99,
+  });
+  assert.equal(clamped?.worktree_mode, undefined);
+  assert.equal(clamped?.max_concurrent_tasks, 16);
+
+  const status = normalizeBotHarnessStatus({
+    bot_id: 'bot-1',
+    bot_slug: 'reviewer',
+    harness_engine: 'codex',
+    local_harness_binding: binding,
+    node_online: true,
+    routing_mode: 'local_ready',
+    status_message: '本地节点在线',
+    node_capabilities: ['node.task.run'],
+    available_nodes: [
+      {
+        slug: 'desktop-mac',
+        name: 'Mac Studio',
+        online: true,
+        capabilities: ['node.task.run', 'git.worktree'],
+        allowed_roots: ['/Users/dev/fdbase', '  '],
+        installed_harnesses: ['Codex', 'Claude'],
+        last_seen_at: '2026-06-01T10:00:00Z',
+      },
+      { slug: '   ', name: 'Ignored invalid node', online: false },
+      {
+        slug: 'linux-box',
+        online: false,
+        capabilities: [],
+        allowed_roots: ['/srv/repo'],
+        installed_harnesses: ['pi'],
+      },
+    ],
+  });
+  assert.equal(status.available_nodes?.length, 2);
+  assert.deepEqual(status.available_nodes?.[0], {
+    slug: 'desktop-mac',
+    name: 'Mac Studio',
+    online: true,
+    capabilities: ['node.task.run', 'git.worktree'],
+    allowed_roots: ['/Users/dev/fdbase'],
+    installed_harnesses: ['codex', 'claude'],
+    last_seen_at: '2026-06-01T10:00:00Z',
+  });
+  assert.equal(status.available_nodes?.[1].name, 'linux-box');
+  assert.equal(status.available_nodes?.[1].online, false);
+});
+
+test('model override extraction, post payload building, and cancelBotThreadRun 404 fallback', async () => {
+  assert.equal(extractModelOverrideFromKey(''), undefined);
+  assert.equal(extractModelOverrideFromKey('prov-anthropic::claude-sonnet-4'), 'claude-sonnet-4');
+  assert.equal(extractModelOverrideFromKey('gpt-4.1'), 'gpt-4.1');
+
+  const payload = toPostBotThreadMessagePayload({
+    content: '@reviewer 检查代码',
+    reasoning_effort: 'high',
+    model: extractModelOverrideFromKey('prov-1::claude-sonnet-4'),
+    attachments: [
+      { name: 'spec.md', mime_type: 'text/markdown', size_bytes: 120, excerpt: '# Spec' },
+    ],
+  });
+  assert.equal(payload.content, '@reviewer 检查代码');
+  assert.equal(payload.reasoning_effort, 'high');
+  assert.equal(payload.model, 'claude-sonnet-4');
+  assert.equal(Array.isArray(payload.attachments), true);
+
+  const autoPayload = toPostBotThreadMessagePayload({
+    content: '你好',
+    model: extractModelOverrideFromKey(''),
+  });
+  assert.equal('model' in autoPayload, false);
+
+  let calledPath = '';
+  const okRes = await executeCancelBotThreadRun('sp/1', 'th-9', async (p) => {
+    calledPath = p;
+    return { cancelled: true, thread_id: 'th-9' };
+  });
+  assert.equal(calledPath, '/api/v1/spaces/sp%2F1/bots/threads/th-9/cancel');
+  assert.deepEqual(okRes, { cancelled: true, thread_id: 'th-9' });
+
+  const notFoundRes = await executeCancelBotThreadRun('sp-1', 'th-old', async () => {
+    const err = Object.assign(new Error('not found'), { status: 404 });
+    throw err;
+  });
+  assert.deepEqual(notFoundRes, { cancelled: false, thread_id: 'th-old' });
+
+  await assert.rejects(
+    executeCancelBotThreadRun('sp-1', 'th-err', async () => {
+      throw Object.assign(new Error('server error'), { status: 500 });
+    }),
+    /server error/,
+  );
+
+  const botsApiSrc = fs.readFileSync(path.join(webSrcDir, 'api/bots.ts'), 'utf8');
+  assert.match(botsApiSrc, /export function cancelBotThreadRun\(/);
+  assert.match(botsApiSrc, /executeCancelBotThreadRun/);
+});
+
+test('parseHarnessStatusBlocks and parseBotMessageTrace strip raw harness_status JSON cleanly', () => {
+  const statusMsg = '本地算力节点「mac-studio」当前离线，已自动降级为云端执行。';
+  const raw = [
+    '```harness_status',
+    JSON.stringify({
+      routing_mode: 'fallback_to_cloud',
+      harness: 'codex',
+      compute_node_id: 'mac-studio',
+      node_online: false,
+      fallback_to_cloud: true,
+      message: statusMsg,
+    }),
+    '```',
+    '',
+    `> ${statusMsg}`,
+    '',
+    '这是云端生成的回复正文。',
+  ].join('\n');
+
+  const parsed = parseBotMessageTrace(raw);
+  assert.equal(parsed.harnessStatuses.length, 1);
+  assert.equal(parsed.harnessStatuses[0].routing_mode, 'fallback_to_cloud');
+  assert.equal(parsed.harnessStatuses[0].compute_node_id, 'mac-studio');
+  assert.equal(parsed.harnessStatuses[0].node_online, false);
+  assert.equal(parsed.harnessStatuses[0].message, statusMsg);
+  assert.equal(parsed.cleanContent, '这是云端生成的回复正文。');
+  assert.equal(parsed.cleanContent.includes('harness_status'), false);
+  assert.equal(formatHarnessRoutingLabel('fallback_to_cloud'), '已回退云端');
+  assert.equal(formatHarnessRoutingLabel('local_ready'), '本机就绪');
+
+  const malformed = parseHarnessStatusBlocks('```harness_status\n{not-json}\n```\n\n继续回答');
+  assert.equal(malformed.harnessStatuses.length, 1);
+  assert.equal(malformed.harnessStatuses[0].message, '{not-json}');
+  assert.equal(malformed.cleanContent, '继续回答');
+});
+
+test('parseDiffPatchBlocks parses JSON diff_patches and unified diffs with +/- line counts', () => {
+  const sampleDiff = [
+    '--- a/src/app.ts',
+    '+++ b/src/app.ts',
+    '@@ -1,3 +1,4 @@',
+    ' const a = 1;',
+    '-const b = 2;',
+    '+const b = 3;',
+    '+const c = 4;',
+  ].join('\n');
+  assert.deepEqual(countDiffPatchStats(sampleDiff), { added: 2, deleted: 1 });
+
+  const jsonRaw = [
+    '已完成代码修改：',
+    '',
+    '```diff_patch',
+    JSON.stringify({
+      node_slug: 'mac-studio',
+      harness: 'codex',
+      summary: '修复超时配置',
+      diff_patches: [{ path: 'src/app.ts', diff: sampleDiff }],
+    }),
+    '```',
+  ].join('\n');
+
+  const parsed = parseBotMessageTrace(jsonRaw);
+  assert.equal(parsed.cleanContent, '已完成代码修改：');
+  assert.equal(parsed.diffPatches.length, 1);
+  assert.equal(parsed.diffPatches[0].node_slug, 'mac-studio');
+  assert.equal(parsed.diffPatches[0].summary, '修复超时配置');
+  assert.equal(parsed.diffPatches[0].patches.length, 1);
+  assert.equal(parsed.diffPatches[0].patches[0].path, 'src/app.ts');
+  assert.equal(parsed.diffPatches[0].patches[0].added, 2);
+  assert.equal(parsed.diffPatches[0].patches[0].deleted, 1);
+
+  const unifiedMulti = parseDiffPatchBlocks(
+    [
+      '```diff_patch',
+      'diff --git a/a.ts b/a.ts',
+      '@@ -1 +1 @@',
+      '-oldA',
+      '+newA',
+      'diff --git a/b.ts b/b.ts',
+      '@@ -1 +1,2 @@',
+      ' keep',
+      '+addB',
+      '```',
+    ].join('\n'),
+  );
+  assert.equal(unifiedMulti.cleanContent, '');
+  assert.equal(unifiedMulti.diffPatches.length, 1);
+  assert.equal(unifiedMulti.diffPatches[0].patches.length, 2);
+  assert.equal(unifiedMulti.diffPatches[0].patches[0].path, 'a.ts');
+  assert.equal(unifiedMulti.diffPatches[0].patches[1].path, 'b.ts');
+  assert.equal(unifiedMulti.diffPatches[0].patches[1].added, 1);
+});
+
 test('thin-view architecture constraints: all bots files <= 400 lines', () => {
   const files = [
     'api/botsTypes.ts',
@@ -510,7 +731,10 @@ test('thin-view architecture constraints: all bots files <= 400 lines', () => {
     'views/bots/BotThreadStream.tsx',
     'views/bots/BotInlineApprovalCard.tsx',
     'views/bots/BotComposer.tsx',
+    'views/bots/BotHarnessBindingSection.tsx',
     'views/bots/BotInspectorDrawer.tsx',
+    'views/bots/BotRichBlocks.tsx',
+    'views/bots/botRichBlocksParser.ts',
     'views/bots/BotTriggersPanel.tsx',
     'views/bots/BotTriggerCreateForm.tsx',
     'views/bots/CreateBotDialog.tsx',

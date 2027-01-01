@@ -248,6 +248,10 @@
   background-color: var(--accent-fill);
 }
 
+.bots-status-dot.is-online {
+  background-color: var(--dot-update);
+}
+
 .bots-status-dot.is-idle {
   background-color: var(--tertiary);
 }
@@ -1668,4 +1672,362 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-8);
+}
+
+.bots-harness-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.bots-inline-link-btn {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  transition: color var(--hover);
+}
+
+.bots-inline-link-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.bots-node-selector,
+.bots-root-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.bots-node-chip,
+.bots-root-chip {
+  max-width: 100%;
+  height: 26px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-root-chip {
+  border-radius: var(--radius-xs);
+  padding: 0 var(--space-8);
+  font-family: var(--mono);
+}
+
+.bots-node-chip:hover:not(:disabled),
+.bots-root-chip:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.bots-node-chip.is-active,
+.bots-root-chip.is-active {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.bots-node-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.bots-node-dot.is-online {
+  background-color: var(--dot-update);
+}
+
+.bots-node-dot.is-offline {
+  background-color: var(--tertiary);
+}
+
+.bots-node-offline-tag {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.bots-node-chip.is-active .bots-node-offline-tag {
+  color: var(--on-accent);
+}
+
+.bots-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+}
+
+.bots-stepper-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.bots-stepper-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.bots-stepper-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.bots-stepper-btn:disabled {
+  color: var(--tertiary);
+  opacity: 0.4;
+}
+
+.bots-stepper-value {
+  min-width: 24px;
+  text-align: center;
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--text);
+}
+
+/* ==========================================================================
+   Rich Message Blocks: harness_status Callout & Collapsible diff_patch Card
+   Strictly Fill OR border (never both), theme.css tokens only.
+   ========================================================================== */
+
+.bots-rich-wrap {
+  width: 100%;
+  max-width: min(640px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.bots-harness-callout {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-tight);
+}
+
+.bots-harness-callout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+
+.bots-harness-callout.is-local .bots-harness-callout-icon {
+  color: var(--added);
+}
+
+.bots-harness-callout.is-fallback .bots-harness-callout-icon {
+  color: var(--attention);
+}
+
+.bots-harness-callout.is-unavailable .bots-harness-callout-icon {
+  color: var(--danger);
+}
+
+.bots-harness-callout-msg {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+}
+
+.bots-harness-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 22px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bots-harness-callout.is-fallback .bots-harness-callout-badge {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.bots-harness-callout.is-unavailable .bots-harness-callout-badge {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.bots-harness-callout-meta {
+  font-family: var(--mono);
+  color: var(--tertiary);
+}
+
+.bots-diff-card {
+  width: 100%;
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.bots-diff-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-12);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.bots-diff-card-summary {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.bots-diff-card-origin {
+  font-family: var(--mono);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.bots-diff-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.bots-diff-file {
+  display: flex;
+  flex-direction: column;
+}
+
+.bots-diff-file-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-8);
+}
+
+.bots-diff-file-toggle {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--text);
+  transition: background-color var(--hover);
+}
+
+.bots-diff-file-toggle:hover {
+  background-color: var(--field);
+}
+
+.bots-diff-chevron,
+.bots-diff-icon {
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.bots-diff-path {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--text);
+}
+
+.bots-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  flex-shrink: 0;
+}
+
+.bots-diff-added {
+  color: var(--added);
+}
+
+.bots-diff-deleted {
+  color: var(--removed);
+}
+
+.bots-diff-copy-btn {
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.bots-diff-copy-btn:hover,
+.bots-diff-copy-btn.is-copied {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.bots-diff-code {
+  margin: 0;
+  padding: var(--space-8) var(--space-12);
+  background-color: var(--code-background);
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  line-height: var(--leading-body);
+}
+
+.bots-diff-code code {
+  display: flex;
+  flex-direction: column;
+}
+
+.bots-diff-line {
+  white-space: pre;
+  color: var(--secondary);
+}
+
+.bots-diff-line.is-add {
+  color: var(--added);
+}
+
+.bots-diff-line.is-del {
+  color: var(--removed);
+}
+
+.bots-diff-line.is-hunk,
+.bots-diff-line.is-meta {
+  color: var(--tertiary);
+}
+
+.bots-sr-copy-helper {
+  position: fixed;
+  opacity: 0;
+  pointer-events: none;
 }
