@@ -35,6 +35,9 @@ pub(crate) fn validate_folder_name(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
+/// Default title assigned when creating a blank page with an empty or whitespace-only title.
+pub const DEFAULT_UNTITLED_DOCUMENT_TITLE: &str = "Untitled";
+
 /// Validates and trims a document title, rejecting empty or whitespace-only values.
 pub(crate) fn validate_document_title(raw: &str) -> Result<String, AppError> {
     let trimmed = raw.trim();
@@ -44,6 +47,18 @@ pub(crate) fn validate_document_title(raw: &str) -> Result<String, AppError> {
         ));
     }
     Ok(trimmed.to_string())
+}
+
+/// Normalizes a document title during instant page creation, defaulting blank or whitespace-only
+/// titles to [`DEFAULT_UNTITLED_DOCUMENT_TITLE`].
+#[must_use]
+pub(crate) fn normalize_create_document_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_UNTITLED_DOCUMENT_TITLE.to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Validates that an uploaded payload does not exceed [`MAX_UPLOAD_BYTES`].
@@ -251,6 +266,16 @@ mod tests {
             validate_document_title("\t\n"),
             Err(AppError::BadRequest(_))
         ));
+
+        assert_eq!(normalize_create_document_title("  方案规格  "), "方案规格");
+        assert_eq!(
+            normalize_create_document_title(""),
+            DEFAULT_UNTITLED_DOCUMENT_TITLE
+        );
+        assert_eq!(
+            normalize_create_document_title("   \t\n "),
+            DEFAULT_UNTITLED_DOCUMENT_TITLE
+        );
         Ok(())
     }
 

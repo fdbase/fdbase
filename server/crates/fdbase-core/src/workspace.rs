@@ -189,6 +189,16 @@ impl WorkspaceService {
             &req.provider_plugin,
             MAX_PROVIDER_PLUGIN_LEN,
         )?;
+        if provider_plugin != CORE_PLUGIN_WORKSPACE
+            && !self
+                .plugins
+                .is_plugin_enabled(principal.org_id, Some(space_id), &provider_plugin)
+                .await?
+        {
+            return Err(AppError::Forbidden(format!(
+                "plugin_disabled: provider plugin '{provider_plugin}' is disabled in space '{space_id}'"
+            )));
+        }
         let node_kind = validate_non_empty_field("node_kind", &req.node_kind, MAX_NODE_KIND_LEN)?;
         let target_uri =
             validate_non_empty_field("target_uri", &req.target_uri, MAX_TARGET_URI_LEN)?;

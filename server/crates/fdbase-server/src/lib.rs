@@ -261,6 +261,7 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::workspace::duplicate_workspace_node),
         )
         .merge(routes::workspace::trash_router())
+        .merge(routes::workspace_create::router())
         .merge(routes::workspace_flow::router())
         // Core Plugin `core.bots` (Named Bots, RBAC Plugin Matrix, Threads, Team MCP & Triggers)
         .merge(routes::bots::router())

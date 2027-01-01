@@ -74,7 +74,9 @@ use fdbase_proto::dto::workflows::{
 };
 use fdbase_proto::dto::workspace::{
     CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
-    UpdateWorkspaceNodeRequest, WorkspaceNode, WorkspaceNodeListResponse, WorkspaceNodeReorderItem,
+    UpdateWorkspaceNodeRequest, WorkspaceCreateMode, WorkspaceCreateNodeOption,
+    WorkspaceCreateOptionGroup, WorkspaceCreateOptionsResponse, WorkspaceNode,
+    WorkspaceNodeListResponse, WorkspaceNodeReorderItem, WorkspacePageTemplate,
 };
 use fdbase_proto::{
     ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus, CalendarEventId,
@@ -104,7 +106,7 @@ use crate::routes::{
     events, ext, ext_catalog, fitout, gateway, kb, local, mcp, meetings, meetings_v2, memory,
     memory_evolution, oidc, plugins, settings, setup, shares, shares_form, skills, spaces, system,
     tables, tables_actions, tables_aggregate, tables_projection, tables_views, updater, wire,
-    workflows, workspace, workspace_flow,
+    workflows, workspace, workspace_create, workspace_flow,
 };
 use openapi_schemas::ExtraSchemasAddon;
 
@@ -215,6 +217,7 @@ impl Modify for BearerSecurityAddon {
         memory_evolution::get_memory_metrics,
         workspace::list_workspace_nodes,
         workspace::list_workspace_memory_projection_nodes,
+        workspace_create::list_workspace_create_options,
         workspace::create_workspace_node,
         workspace::update_workspace_node,
         workspace::delete_workspace_node,
@@ -496,6 +499,11 @@ impl Modify for BearerSecurityAddon {
         // Unified Knowledge Workspace (`core.workspace`)
         WorkspaceNode,
         WorkspaceNodeListResponse,
+        WorkspaceCreateOptionGroup,
+        WorkspaceCreateMode,
+        WorkspaceCreateNodeOption,
+        WorkspacePageTemplate,
+        WorkspaceCreateOptionsResponse,
         CreateWorkspaceNodeRequest,
         UpdateWorkspaceNodeRequest,
         DeleteWorkspaceNodeResponse,

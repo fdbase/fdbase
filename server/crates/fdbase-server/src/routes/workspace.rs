@@ -137,7 +137,7 @@ pub async fn list_workspace_memory_projection_nodes(
         (status = 201, description = "Workspace node created", body = WorkspaceNode),
         (status = 400, description = "Invalid node fields or parent_id", body = ErrorBody),
         (status = 401, description = "Unauthorized", body = ErrorBody),
-        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 403, description = "Forbidden or provider_plugin disabled in space", body = ErrorBody),
         (status = 404, description = "Space not found or core.workspace plugin disabled", body = ErrorBody),
         (status = 409, description = "Active workspace node with the same target_uri already exists", body = ErrorBody)
     )
@@ -149,6 +149,13 @@ pub async fn create_workspace_node(
     Json(req): Json<CreateWorkspaceNodeRequest>,
 ) -> ApiResult<(StatusCode, Json<WorkspaceNode>)> {
     let services = state.require_services()?;
+    crate::routes::workspace_create::require_provider_plugin_enabled(
+        services,
+        &principal,
+        space_id,
+        &req.provider_plugin,
+    )
+    .await?;
     let node = services
         .core
         .workspace

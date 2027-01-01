@@ -89,8 +89,11 @@ pub struct DocumentDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CreateDocumentRequest {
     pub space_id: SpaceId,
+    #[serde(default)]
     pub folder_id: Option<FolderId>,
+    #[serde(default)]
     pub title: String,
+    #[serde(default, alias = "content_markdown")]
     pub content_md: Option<String>,
 }
 

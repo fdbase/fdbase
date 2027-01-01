@@ -44,4 +44,5 @@ pub mod updater;
 pub mod wire;
 pub mod workflows;
 pub mod workspace;
+pub mod workspace_create;
 pub mod workspace_flow;

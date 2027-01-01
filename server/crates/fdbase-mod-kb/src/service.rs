@@ -22,8 +22,8 @@ pub use crate::domain::{
 };
 use crate::domain::{
     build_blob_key, deduplicate_doc_ids, extract_indexable_text, markdown_download_filename,
-    normalize_search_limit, normalize_search_query, validate_document_title, validate_folder_name,
-    validate_upload_size,
+    normalize_create_document_title, normalize_search_limit, normalize_search_query,
+    validate_document_title, validate_folder_name, validate_upload_size,
 };
 use crate::repo::{
     InsertFileDocumentParams, InsertMarkdownDocumentParams, KbRepo, ListDocumentsParams,
@@ -211,7 +211,7 @@ impl KbService {
         principal: &Principal,
         req: CreateDocumentRequest,
     ) -> Result<DocumentDetail, AppError> {
-        let title = validate_document_title(&req.title)?;
+        let title = normalize_create_document_title(&req.title);
 
         self.repo
             .ensure_space_in_org(principal.org_id, req.space_id)

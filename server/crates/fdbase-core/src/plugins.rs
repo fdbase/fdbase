@@ -254,20 +254,57 @@ impl PluginService {
         Ok(summary)
     }
 
+    /// Returns `true` when `plugin_id` is one of the built-in Core Plugins.
+    #[must_use]
+    pub fn is_core_plugin(plugin_id: &str) -> bool {
+        find_core_plugin(plugin_id).is_some()
+    }
+
+    /// Returns explicit non-core plugin enablement overrides stored in `plugin_states`
+    /// for `(org_id, space_id)`, combining org-level defaults with per-space overrides.
+    pub async fn explicit_extension_states(
+        &self,
+        org_id: OrgId,
+        space_id: Option<SpaceId>,
+    ) -> Result<HashMap<String, bool>, AppError> {
+        let (org_states, space_states) = self.load_state_maps(org_id, space_id).await?;
+        let mut ids: HashSet<&str> = HashSet::new();
+        for id in org_states.keys() {
+            if find_core_plugin(id).is_none() {
+                ids.insert(id.as_str());
+            }
+        }
+        for id in space_states.keys() {
+            if find_core_plugin(id).is_none() {
+                ids.insert(id.as_str());
+            }
+        }
+        let mut resolved = HashMap::with_capacity(ids.len());
+        for id in ids {
+            let org_enabled = org_states.get(id).is_none_or(|r| r.enabled);
+            let space_enabled = space_states.get(id).is_none_or(|r| r.enabled);
+            resolved.insert(id.to_string(), org_enabled && space_enabled);
+        }
+        Ok(resolved)
+    }
+
     /// Returns whether `plugin_id` is effectively enabled for `(org_id, space_id)`.
     ///
-    /// Unknown plugin IDs default to `true` so external/non-core modules are unaffected.
+    /// Built-in Core Plugins evaluate defaults + org/space overrides; non-core plugins respect
+    /// explicit `plugin_states` overrides when present and default to `true` otherwise.
     pub async fn is_plugin_enabled(
         &self,
         org_id: OrgId,
         space_id: Option<SpaceId>,
         plugin_id: &str,
     ) -> Result<bool, AppError> {
-        let Some(spec) = find_core_plugin(plugin_id) else {
-            return Ok(true);
-        };
         let (org_states, space_states) = self.load_state_maps(org_id, space_id).await?;
-        Ok(build_summary(spec, &org_states, &space_states).enabled)
+        if let Some(spec) = find_core_plugin(plugin_id) {
+            return Ok(build_summary(spec, &org_states, &space_states).enabled);
+        }
+        let org_enabled = org_states.get(plugin_id).is_none_or(|r| r.enabled);
+        let space_enabled = space_states.get(plugin_id).is_none_or(|r| r.enabled);
+        Ok(org_enabled && space_enabled)
     }
 
     /// Ensures `plugin_id` is enabled for `(org_id, space_id)`, returning `404 NotFound` with a

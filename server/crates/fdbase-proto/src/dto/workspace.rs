@@ -112,3 +112,57 @@ pub struct WorkspaceNodeReorderItem {
 pub struct ReorderWorkspaceNodesRequest {
     pub items: Vec<WorkspaceNodeReorderItem>,
 }
+
+/// Visual grouping of a creatable workspace node option in the `+` type picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceCreateOptionGroup {
+    Core,
+    Extension,
+}
+
+/// Creation workflow mode executed when the user selects a workspace node option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceCreateMode {
+    InstantPage,
+    InstantTable,
+    UploadFile,
+    PluginResource,
+}
+
+/// Single creatable workspace node type discovered dynamically for a space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceCreateNodeOption {
+    pub provider_plugin: String,
+    pub node_kind: String,
+    pub group: WorkspaceCreateOptionGroup,
+    pub create_mode: WorkspaceCreateMode,
+    pub title_zh: String,
+    pub title_en: String,
+    pub description_zh: String,
+    pub description_en: String,
+    pub icon: String,
+    pub supports_children: bool,
+}
+
+/// Starter Markdown page template offered inside empty workspace pages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspacePageTemplate {
+    pub id: String,
+    pub icon: String,
+    pub title_zh: String,
+    pub title_en: String,
+    pub description_zh: String,
+    pub description_en: String,
+    pub suggested_title_zh: String,
+    pub suggested_title_en: String,
+    pub content_markdown: String,
+}
+
+/// Response returned by `GET /api/v1/spaces/{space_id}/workspace/create-options`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceCreateOptionsResponse {
+    pub node_types: Vec<WorkspaceCreateNodeOption>,
+    pub page_templates: Vec<WorkspacePageTemplate>,
+}

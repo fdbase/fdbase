@@ -13911,6 +13911,74 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/workspace/create-options": {
+      "get": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Lists dynamically enabled workspace node creation options and starter Markdown page templates\nfor `space_id`.",
+        "description": "Reflects the space's active Core Plugins (`core.workspace`, `core.tables`) plus any enabled\nextension plugins declaring the `workspace_node` UI slot. Intentionally omits `folder` in\nfavor of Notion-style universal nesting.",
+        "operationId": "list_workspace_create_options",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Enabled workspace node types and starter page templates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceCreateOptionsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/workspace/knowledge-flow": {
       "post": {
         "tags": [
@@ -14179,7 +14247,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Forbidden or provider_plugin disabled in space",
             "content": {
               "application/json": {
                 "schema": {
@@ -21353,8 +21421,7 @@
         "type": "object",
         "description": "Request payload to create a new markdown document in a space.",
         "required": [
-          "space_id",
-          "title"
+          "space_id"
         ],
         "properties": {
           "content_md": {
@@ -33755,6 +33822,94 @@
           "event"
         ]
       },
+      "WorkspaceCreateMode": {
+        "type": "string",
+        "description": "Creation workflow mode executed when the user selects a workspace node option.",
+        "enum": [
+          "instant_page",
+          "instant_table",
+          "upload_file",
+          "plugin_resource"
+        ]
+      },
+      "WorkspaceCreateNodeOption": {
+        "type": "object",
+        "description": "Single creatable workspace node type discovered dynamically for a space.",
+        "required": [
+          "provider_plugin",
+          "node_kind",
+          "group",
+          "create_mode",
+          "title_zh",
+          "title_en",
+          "description_zh",
+          "description_en",
+          "icon",
+          "supports_children"
+        ],
+        "properties": {
+          "create_mode": {
+            "$ref": "#/components/schemas/WorkspaceCreateMode"
+          },
+          "description_en": {
+            "type": "string"
+          },
+          "description_zh": {
+            "type": "string"
+          },
+          "group": {
+            "$ref": "#/components/schemas/WorkspaceCreateOptionGroup"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "node_kind": {
+            "type": "string"
+          },
+          "provider_plugin": {
+            "type": "string"
+          },
+          "supports_children": {
+            "type": "boolean"
+          },
+          "title_en": {
+            "type": "string"
+          },
+          "title_zh": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkspaceCreateOptionGroup": {
+        "type": "string",
+        "description": "Visual grouping of a creatable workspace node option in the `+` type picker.",
+        "enum": [
+          "core",
+          "extension"
+        ]
+      },
+      "WorkspaceCreateOptionsResponse": {
+        "type": "object",
+        "description": "Response returned by `GET /api/v1/spaces/{space_id}/workspace/create-options`.",
+        "required": [
+          "node_types",
+          "page_templates"
+        ],
+        "properties": {
+          "node_types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceCreateNodeOption"
+            }
+          },
+          "page_templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspacePageTemplate"
+            }
+          }
+        }
+      },
       "WorkspaceKnowledgeFlowRequest": {
         "type": "object",
         "required": [
@@ -33956,6 +34111,50 @@
           "position": {
             "type": "number",
             "format": "double"
+          }
+        }
+      },
+      "WorkspacePageTemplate": {
+        "type": "object",
+        "description": "Starter Markdown page template offered inside empty workspace pages.",
+        "required": [
+          "id",
+          "icon",
+          "title_zh",
+          "title_en",
+          "description_zh",
+          "description_en",
+          "suggested_title_zh",
+          "suggested_title_en",
+          "content_markdown"
+        ],
+        "properties": {
+          "content_markdown": {
+            "type": "string"
+          },
+          "description_en": {
+            "type": "string"
+          },
+          "description_zh": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "suggested_title_en": {
+            "type": "string"
+          },
+          "suggested_title_zh": {
+            "type": "string"
+          },
+          "title_en": {
+            "type": "string"
+          },
+          "title_zh": {
+            "type": "string"
           }
         }
       }
