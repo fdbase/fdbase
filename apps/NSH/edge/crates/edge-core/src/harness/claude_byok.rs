@@ -4,14 +4,16 @@
 //! - Requires `ANTHROPIC_API_KEY` unless `allow_personal_cli_opt_in == true`.
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use crate::discovery::{apply_sanitized_extra_env, build_sanitized_env};
+use crate::discovery::{apply_sanitized_extra_env, build_sanitized_env, default_edge_data_dir};
 use crate::error::{EdgeError, EdgeResult};
 use crate::harness::own_memory::{
     build_memory_hub_mcp_server, merge_claude_mcp_config_arg, merge_claude_settings_arg,
@@ -26,6 +28,246 @@ use crate::harness::types::{
     sanitize_extra_args, spawn_stderr_collector, spawn_stdin_json_writer_with_shutdown,
     synthesize_unified_diff,
 };
+
+/// Default TTL for cleaning up expired orphan Claude session config directories (24 hours).
+pub const CLAUDE_SESSION_CONFIG_TTL: Duration = Duration::from_secs(24 * 3600);
+
+/// Byte threshold above which inline `--system-prompt` / `--append-system-prompt` values are
+/// materialized to disk to avoid Windows `claude.cmd` 8191-char / newline CLI crashes.
+const INLINE_PROMPT_MATERIALIZE_THRESHOLD: usize = 512;
+
+fn sanitize_session_dir_key(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "default".to_string()
+    } else {
+        clean
+    }
+}
+
+fn ensure_private_session_dir(dir: &Path) -> EdgeResult<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn write_private_session_file(path: &Path, content: &str) -> EdgeResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Removes expired orphan session directories under `sessions_root` whose modification time is
+/// older than `ttl`, returning the number of removed directories.
+pub fn cleanup_expired_claude_session_dirs(sessions_root: &Path, ttl: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(sessions_root) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= ttl && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Materializes inline `--settings`, `--mcp-config`, and long/multiline `--system-prompt` /
+/// `--append-system-prompt` CLI arguments into fixed-path `0600` files inside a `0700`
+/// per-session directory (`<base_dir>/claude-sessions/<session_key>/`).
+///
+/// Keeps Prompt Cache prefixes stable across turns and prevents Windows `claude.cmd` 8191-char
+/// and newline argument truncation crashes.
+pub fn materialize_claude_cli_args(
+    base_dir: &Path,
+    session_key: &str,
+    args: &mut Vec<String>,
+) -> EdgeResult<Option<PathBuf>> {
+    let sessions_root = base_dir.join("claude-sessions");
+    let _ = cleanup_expired_claude_session_dirs(&sessions_root, CLAUDE_SESSION_CONFIG_TTL);
+    let session_dir = sessions_root.join(sanitize_session_dir_key(session_key));
+    let mut dir_created = false;
+
+    let mut ensure_dir = || -> EdgeResult<()> {
+        if !dir_created {
+            ensure_private_session_dir(&sessions_root)?;
+            ensure_private_session_dir(&session_dir)?;
+            dir_created = true;
+        }
+        Ok(())
+    };
+
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--settings" && i + 1 < args.len() {
+            let val = &args[i + 1];
+            if val.trim_start().starts_with('{') {
+                ensure_dir()?;
+                let file_path = session_dir.join("settings.json");
+                write_private_session_file(&file_path, val)?;
+                out.push("--settings".to_string());
+                out.push(file_path.to_string_lossy().to_string());
+            } else {
+                out.push(arg.clone());
+                out.push(val.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--settings=") {
+            if val.trim_start().starts_with('{') {
+                ensure_dir()?;
+                let file_path = session_dir.join("settings.json");
+                write_private_session_file(&file_path, val)?;
+                out.push("--settings".to_string());
+                out.push(file_path.to_string_lossy().to_string());
+            } else {
+                out.push(arg.clone());
+            }
+            i += 1;
+            continue;
+        }
+        if arg == "--mcp-config" && i + 1 < args.len() {
+            let val = &args[i + 1];
+            if val.trim_start().starts_with('{') {
+                ensure_dir()?;
+                let file_path = session_dir.join("mcp-config.json");
+                write_private_session_file(&file_path, val)?;
+                out.push("--mcp-config".to_string());
+                out.push(file_path.to_string_lossy().to_string());
+            } else {
+                out.push(arg.clone());
+                out.push(val.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--mcp-config=") {
+            if val.trim_start().starts_with('{') {
+                ensure_dir()?;
+                let file_path = session_dir.join("mcp-config.json");
+                write_private_session_file(&file_path, val)?;
+                out.push("--mcp-config".to_string());
+                out.push(file_path.to_string_lossy().to_string());
+            } else {
+                out.push(arg.clone());
+            }
+            i += 1;
+            continue;
+        }
+        if (arg == "--system-prompt" || arg == "--append-system-prompt") && i + 1 < args.len() {
+            let val = &args[i + 1];
+            let needs_file = val.contains('\n')
+                || val.contains('\r')
+                || val.len() > INLINE_PROMPT_MATERIALIZE_THRESHOLD;
+            if needs_file {
+                ensure_dir()?;
+                let (flag, fname) = if arg == "--system-prompt" {
+                    ("--system-prompt-file", "system-prompt.txt")
+                } else {
+                    ("--append-system-prompt-file", "append-system-prompt.txt")
+                };
+                let file_path = session_dir.join(fname);
+                write_private_session_file(&file_path, val)?;
+                out.push(flag.to_string());
+                out.push(file_path.to_string_lossy().to_string());
+            } else {
+                out.push(arg.clone());
+                out.push(val.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--system-prompt=") {
+            let needs_file = val.contains('\n')
+                || val.contains('\r')
+                || val.len() > INLINE_PROMPT_MATERIALIZE_THRESHOLD;
+            if needs_file {
+                ensure_dir()?;
+                let file_path = session_dir.join("system-prompt.txt");
+                write_private_session_file(&file_path, val)?;
+                out.push("--system-prompt-file".to_string());
+                out.push(file_path.to_string_lossy().to_string());
+            } else {
+                out.push(arg.clone());
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--append-system-prompt=") {
+            let needs_file = val.contains('\n')
+                || val.contains('\r')
+                || val.len() > INLINE_PROMPT_MATERIALIZE_THRESHOLD;
+            if needs_file {
+                ensure_dir()?;
+                let file_path = session_dir.join("append-system-prompt.txt");
+                write_private_session_file(&file_path, val)?;
+                out.push("--append-system-prompt-file".to_string());
+                out.push(file_path.to_string_lossy().to_string());
+            } else {
+                out.push(arg.clone());
+            }
+            i += 1;
+            continue;
+        }
+        out.push(arg.clone());
+        i += 1;
+    }
+    *args = out;
+    Ok(dir_created.then_some(session_dir))
+}
 
 /// Enforces ADR-08 Claude Code compliance rules before spawning any child process.
 pub fn build_claude_byok_env(
@@ -297,6 +539,13 @@ impl ClaudeByokAdapter {
             let srv = build_memory_hub_mcp_server(cfg);
             merge_claude_mcp_config_arg(&mut args, &srv)?;
         }
+        let session_key = ctx
+            .request
+            .external_session_id
+            .as_deref()
+            .or(ctx.request.conversation_id.as_deref())
+            .unwrap_or(&ctx.request.run_id);
+        let _ = materialize_claude_cli_args(&default_edge_data_dir(), session_key, &mut args)?;
 
         let state_machine = Arc::new(Mutex::new(RunRaceStateMachine::new()));
         state_machine.lock().await.mark_starting()?;
@@ -1138,5 +1387,66 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(45));
         assert_eq!(usage.cache_read_tokens, Some(80));
         assert_eq!(usage.cache_write_tokens, Some(10));
+    }
+
+    #[test]
+    fn materialize_claude_cli_args_writes_private_fixed_files_and_cleans_orphans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let long_prompt = format!("Line 1\n{}", "a".repeat(600));
+        let mut args = vec![
+            "-p".to_string(),
+            "--settings".to_string(),
+            r#"{"permissions":{"allow":["Read"]}}"#.to_string(),
+            "--mcp-config".to_string(),
+            r#"{"mcpServers":{"hub":{"command":"fdbase"}}}"#.to_string(),
+            "--system-prompt".to_string(),
+            long_prompt.clone(),
+        ];
+
+        let dir = materialize_claude_cli_args(tmp.path(), "conv-42", &mut args)
+            .unwrap()
+            .unwrap();
+        assert!(dir.ends_with("claude-sessions/conv-42"));
+
+        let settings_idx = args.iter().position(|a| a == "--settings").unwrap();
+        let settings_path = PathBuf::from(&args[settings_idx + 1]);
+        assert_eq!(settings_path, dir.join("settings.json"));
+        assert_eq!(
+            std::fs::read_to_string(&settings_path).unwrap(),
+            r#"{"permissions":{"allow":["Read"]}}"#
+        );
+
+        let mcp_idx = args.iter().position(|a| a == "--mcp-config").unwrap();
+        let mcp_path = PathBuf::from(&args[mcp_idx + 1]);
+        assert_eq!(mcp_path, dir.join("mcp-config.json"));
+
+        let sp_idx = args
+            .iter()
+            .position(|a| a == "--system-prompt-file")
+            .unwrap();
+        let sp_path = PathBuf::from(&args[sp_idx + 1]);
+        assert_eq!(sp_path, dir.join("system-prompt.txt"));
+        assert_eq!(std::fs::read_to_string(&sp_path).unwrap(), long_prompt);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            let file_mode = std::fs::metadata(&settings_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+
+        // Cleanup with zero TTL removes orphan session dir
+        let removed = cleanup_expired_claude_session_dirs(
+            &tmp.path().join("claude-sessions"),
+            Duration::ZERO,
+        );
+        assert_eq!(removed, 1);
+        assert!(!dir.exists());
     }
 }
