@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { PanelRight, Trash2 } from 'lucide-react';
 import type {
   CalendarEventId,
   CalendarEventSummary,
@@ -8,6 +8,7 @@ import type {
   UpdateCalendarEventRequest,
 } from '../../api/types';
 import { ModalDialog, type SelectOption } from '../../primitives';
+import { useSidePaneOptional } from '../../shell/sidepane';
 import {
   CalendarEventFormFields,
   type EventFormState,
@@ -126,6 +127,7 @@ export function CalendarEventModal({
   onDelete,
   onNavigateFdbUri,
 }: CalendarEventModalProps) {
+  const sidePane = useSidePaneOptional();
   const [form, setForm] = useState<EventFormState | null>(() =>
     draft ? buildInitialForm(draft) : null,
   );
@@ -350,13 +352,12 @@ export function CalendarEventModal({
               ) : null}
             </div>
             <div className="cal-dialog-footer-actions">
-              <button
-                type="button"
-                className="cal-btn-secondary"
-                onClick={onClose}
-              >
-                取消
-              </button>
+              {draft.editingId && draft.sourceEvent && sidePane ? (
+                <button type="button" className="cal-btn-secondary" onClick={() => { sidePane.openSidePaneTab({ kind: 'calendar_event', title: draft.sourceEvent!.title, uri: `fdb://${draft.sourceEvent!.space_id}/calendar/${draft.editingId}`, payload: { eventId: draft.editingId! } }); onClose(); }}>
+                  <PanelRight size={13} strokeWidth={1.75} /><span>在副屏打开</span>
+                </button>
+              ) : null}
+              <button type="button" className="cal-btn-secondary" onClick={onClose}>取消</button>
               <button
                 type="button"
                 className={isExcludingOnly ? 'cal-btn-danger' : 'cal-btn-primary'}

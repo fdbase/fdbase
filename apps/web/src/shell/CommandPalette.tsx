@@ -55,6 +55,7 @@ import {
   useAppSession,
   useAppWorkspace,
 } from '../state/app-store';
+import { buildSidePaneDescriptorForInspectorTab, useSidePaneOptional } from './sidepane';
 import {
   buildSearchHitEntries,
   groupPaletteEntries,
@@ -102,6 +103,7 @@ export function CommandPalette({
   const { pendingApprovalCount } = useAppApprovals();
   const { toggleTheme, switchToWorkspace, openTeamServerLauncher } =
     useAppActions();
+  const sidePane = useSidePaneOptional();
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const isOpen = controlledOpen ?? uncontrolledOpen;
@@ -360,39 +362,31 @@ export function CommandPalette({
             },
           ]
         : []),
-      ...(onOpenDesktopInspector
+      ...(onOpenDesktopInspector || sidePane
         ? [
             {
-              id: 'action-desktop-inspector',
-              title: '打开桌面工作台',
-              subtitle: '代码变更、终端与额度健康',
-              keywords:
-                'desktop inspector workbench harness 桌面 工作台 检查器 抽屉',
+              id: 'action-sidepane-toggle',
+              title: '切换全局右侧副屏 (⌘J)',
+              subtitle: '在主舞台旁展开或收起多标签副屏',
+              keywords: 'sidepane side pane companion 副屏 侧栏 对比 ⌘J',
               icon: <LayoutPanelLeft size={15} strokeWidth={1.75} />,
-              run: () => {
-                onOpenDesktopInspector('worktree');
-              },
+              run: () => (sidePane ? sidePane.toggleSidePane() : onOpenDesktopInspector?.('worktree')),
             },
             {
               id: 'action-worktree-diff',
-              title: '查看 Worktree Diff',
-              subtitle: '查看本地 Worktree 代码变更',
+              title: '查看代码变更 Diff',
+              subtitle: '在副屏查看代码变更与差异',
               keywords: 'worktree git diff patch 代码 变更 分支 差异',
               icon: <GitBranch size={15} strokeWidth={1.75} />,
-              run: () => {
-                onOpenDesktopInspector('worktree');
-              },
+              run: () => (sidePane ? sidePane.openSidePaneTab(buildSidePaneDescriptorForInspectorTab('worktree')) : onOpenDesktopInspector?.('worktree')),
             },
             {
               id: 'action-usage-fallback',
-              title: '查看额度与 Fallback 状态',
-              subtitle: '额度、降级链与 SSH 节点',
-              keywords:
-                'usage limits fallback health cooldown ssh 额度 降级 冷却 健康',
+              title: '查看运行态与诊断',
+              subtitle: '在副屏查看生效模型、引擎与能力状态',
+              keywords: 'usage limits fallback health cooldown ssh 额度 降级 冷却 健康 诊断',
               icon: <Activity size={15} strokeWidth={1.75} />,
-              run: () => {
-                onOpenDesktopInspector('limits');
-              },
+              run: () => (sidePane ? sidePane.openSidePaneTab(buildSidePaneDescriptorForInspectorTab('limits')) : onOpenDesktopInspector?.('limits')),
             },
           ]
         : []),
@@ -577,6 +571,7 @@ export function CommandPalette({
     onSelectTable,
     onToggleTheme,
     openTeamServerLauncher,
+    sidePane,
     pendingApprovalCount,
     pluginActions,
     resolvedTheme,

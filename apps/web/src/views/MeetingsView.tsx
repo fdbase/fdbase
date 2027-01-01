@@ -526,7 +526,7 @@ export function MeetingsView({
 
             {detailTab === 'notes' ? (
               <MeetingNotesPane
-                draft={draft}
+                meetingId={detail.meeting.id} spaceId={detail.meeting.space_id} draft={draft}
                 generatingMinutes={phase === 'generating_minutes'}
                 busy={busy}
                 lastMinutesResult={lastMinutesResult}

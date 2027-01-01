@@ -1,6 +1,7 @@
-import { Bot, Plus } from 'lucide-react';
+import { Bot, PanelRight, Plus } from 'lucide-react';
 import type { ConversationSummary } from '../../api/types';
 import { CodyncAvatar } from '../../components/codync-avatar';
+import { useSidePaneOptional } from '../../shell/sidepane';
 import { STARTER_PROMPTS, type StarterPrompt } from './types';
 
 interface ChatEmptyStateProps {
@@ -20,6 +21,7 @@ export function ChatEmptyState({
   onCreateConversation,
   onOpenBots,
 }: ChatEmptyStateProps) {
+  const sidePane = useSidePaneOptional();
   return (
     <div className="chat-canvas chat-canvas-empty">
       <div className="chat-empty-state">
@@ -78,6 +80,16 @@ export function ChatEmptyState({
             >
               <Bot size={14} strokeWidth={1.75} />
               <span>专职岗位</span>
+            </button>
+          ) : null}
+          {sidePane ? (
+            <button
+              type="button"
+              className="chat-empty-secondary"
+              onClick={sidePane.openNewTab}
+            >
+              <PanelRight size={14} strokeWidth={1.75} />
+              <span>打开副屏</span>
             </button>
           ) : null}
         </div>
