@@ -2,13 +2,15 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use fdbase_proto::dto::bots::{BotHarnessStatusDto, BotSummary, UpdateBotHarnessBindingRequest};
+use fdbase_proto::dto::bots::{
+    BotComputeNodeOptionDto, BotHarnessStatusDto, BotSummary, UpdateBotHarnessBindingRequest,
+};
 use fdbase_proto::{ErrorBody, SpaceId, SpaceRole};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::auth::AuthPrincipal;
-use crate::bot_executor::resolve_local_harness_routing;
+use crate::bot_executor::{LocalHarnessRoutingStatus, resolve_local_harness_routing};
 use crate::error::ApiResult;
 use crate::routes::bots::authorize_bots_space;
 use crate::state::AppState;
@@ -30,11 +32,17 @@ async fn build_bot_harness_status_dto(
         org_id,
     )
     .await;
-    let node_summary = match bot
-        .local_harness_binding
-        .as_ref()
-        .and_then(|b| b.compute_node_id.as_deref())
-    {
+    let effective_slug = match &routing {
+        LocalHarnessRoutingStatus::LocalReady {
+            node_slug: Some(slug),
+            ..
+        } => Some(slug.as_str()),
+        _ => bot
+            .local_harness_binding
+            .as_ref()
+            .and_then(|b| b.compute_node_id.as_deref()),
+    };
+    let node_summary = match effective_slug {
         Some(slug) => state.compat.node_summary(org_id, slug).await,
         None => None,
     };
@@ -44,6 +52,21 @@ async fn build_bot_harness_status_dto(
         }
         None => (None, Vec::new(), None),
     };
+    let available_nodes: Vec<BotComputeNodeOptionDto> = state
+        .compat
+        .list_org_nodes(org_id)
+        .await
+        .into_iter()
+        .map(|node| BotComputeNodeOptionDto {
+            slug: node.slug,
+            name: node.name,
+            online: node.online,
+            capabilities: node.capabilities,
+            allowed_roots: node.allowed_roots,
+            installed_harnesses: node.installed_harnesses,
+            last_seen_at: Some(node.last_seen_at),
+        })
+        .collect();
 
     BotHarnessStatusDto {
         bot_id: bot.id,
@@ -56,6 +79,7 @@ async fn build_bot_harness_status_dto(
         node_capabilities,
         node_protocol_version,
         node_last_seen_at,
+        available_nodes,
     }
 }
 

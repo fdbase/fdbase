@@ -9701,6 +9701,73 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/cancel": {
+      "post": {
+        "tags": [
+          "Bots"
+        ],
+        "summary": "Cancels any active bot turn execution currently running in a bot thread.",
+        "operationId": "cancel_bot_thread_run",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "thread_id",
+            "in": "path",
+            "description": "Thread ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancellation result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelBotThreadRunResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Thread not found or plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages": {
       "get": {
         "tags": [
@@ -16795,6 +16862,51 @@
           }
         }
       },
+      "BotComputeNodeOptionDto": {
+        "type": "object",
+        "description": "Selectable org compute node surfaced in [`BotHarnessStatusDto::available_nodes`].",
+        "required": [
+          "slug",
+          "name",
+          "online"
+        ],
+        "properties": {
+          "allowed_roots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "installed_harnesses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "BotHarnessStatusDto": {
         "type": "object",
         "description": "Runtime routing status for a bot's local harness binding and target compute node presence.",
@@ -16807,6 +16919,12 @@
           "status_message"
         ],
         "properties": {
+          "available_nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BotComputeNodeOptionDto"
+            }
+          },
           "bot_id": {
             "type": "string",
             "format": "uuid"
@@ -16854,6 +16972,38 @@
           },
           "status_message": {
             "type": "string"
+          }
+        }
+      },
+      "BotMessageAttachmentDto": {
+        "type": "object",
+        "description": "File or text excerpt attached to a user message in a bot collaboration thread.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "blob_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -17782,6 +17932,23 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CancelBotThreadRunResponse": {
+        "type": "object",
+        "description": "Response returned when requesting cancellation of an active bot thread run.",
+        "required": [
+          "cancelled",
+          "thread_id"
+        ],
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "thread_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -21342,12 +21509,28 @@
             "$ref": "#/components/schemas/LocalHarnessKind",
             "description": "Preferred local harness executor on the bound compute node."
           },
+          "max_concurrent_tasks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional maximum concurrent local tasks on the bound compute node (`1..=16`).",
+            "minimum": 0
+          },
           "workspace_dir": {
             "type": [
               "string",
               "null"
             ],
             "description": "Optional preferred workspace directory inside the node's authorized roots."
+          },
+          "worktree_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional Git worktree isolation strategy (`side_by_side` | `always` | `off`)."
           }
         }
       },
@@ -24451,8 +24634,20 @@
           "content"
         ],
         "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BotMessageAttachmentDto"
+            }
+          },
           "content": {
             "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "reasoning_effort": {
             "type": [

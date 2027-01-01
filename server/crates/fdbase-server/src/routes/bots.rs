@@ -11,9 +11,10 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use fdbase_proto::dto::bots::{
     BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
-    BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
-    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
-    SetBotPluginBindingsRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
+    BotThreadSummary, CancelBotThreadRunResponse, CreateBotRequest, CreateBotTeamTaskRequest,
+    CreateBotThreadRequest, EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest,
+    PostBotThreadMessageResponse, SetBotPluginBindingsRequest, UpdateBotRequest,
+    UpdateBotTeamTaskRequest,
 };
 use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::plugins::CORE_PLUGIN_BOTS;
@@ -76,6 +77,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/messages",
             get(list_bot_thread_messages).post(post_bot_thread_message),
+        )
+        .route(
+            "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/cancel",
+            post(cancel_bot_thread_run),
         )
         .route(
             "/api/v1/spaces/{space_id}/bots/team-tasks",
@@ -680,6 +685,41 @@ pub async fn post_bot_thread_message(
     });
 
     Ok((StatusCode::CREATED, Json(resp)))
+}
+
+/// Cancels any active bot turn execution currently running in a bot thread.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/bots/threads/{thread_id}/cancel",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("thread_id" = Uuid, Path, description = "Thread ID")
+    ),
+    responses(
+        (status = 200, description = "Cancellation result", body = CancelBotThreadRunResponse),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Thread not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn cancel_bot_thread_run(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, thread_id)): Path<(SpaceId, Uuid)>,
+) -> ApiResult<Json<CancelBotThreadRunResponse>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    // Verify thread exists within caller's org and space before signalling cancellation.
+    let _ = services
+        .bots
+        .get_thread(&principal, space_id, thread_id)
+        .await?;
+    let cancelled = services.bots.cancel_thread_run(thread_id).await;
+    Ok(Json(CancelBotThreadRunResponse {
+        cancelled,
+        thread_id,
+    }))
 }
 
 // ============================================================================

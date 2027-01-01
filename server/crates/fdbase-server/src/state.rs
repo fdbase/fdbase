@@ -330,7 +330,7 @@ impl AppState {
         }
     }
 
-    /// Cancels all active streams (invoked during graceful shutdown).
+    /// Cancels all active streams and in-flight bot thread runs (invoked during graceful shutdown).
     pub async fn cancel_all_streams(&self) {
         let entries: Vec<ActiveStreamEntry> = {
             let mut guard = self.active_streams.write().await;
@@ -338,6 +338,9 @@ impl AppState {
         };
         for entry in entries {
             entry.cancel.cancel();
+        }
+        if let Some(services) = self.services.as_ref() {
+            services.bots.cancel_all_runs().await;
         }
     }
 }

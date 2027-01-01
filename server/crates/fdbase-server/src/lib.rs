@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod bot_executor;
 mod bot_executor_harness;
+pub mod bot_team_worker;
 pub mod bot_tools;
 mod bot_tools_node;
 pub mod bot_trigger_scheduler;
@@ -41,6 +42,9 @@ use tokio_util::sync::CancellationToken;
 use tower_http::trace::TraceLayer;
 
 pub use auth::{AuthPrincipal, AuthToken};
+pub use bot_team_worker::{
+    BotTeamWorkerConfig, run_single_bot_team_task_tick, spawn_bot_team_worker,
+};
 pub use bot_trigger_scheduler::{
     BotTriggerSchedulerConfig, fire_bot_event_triggers_async, run_single_bot_trigger_tick,
     spawn_bot_trigger_scheduler,
@@ -611,6 +615,14 @@ pub async fn serve_with_listener(state: AppState, listener: TcpListener) -> Resu
 
     tracing::info!(addr = %local_addr, "fdbase-server listening");
 
+    let bot_team_worker = state.services.as_ref().map(|services| {
+        spawn_bot_team_worker(
+            std::sync::Arc::clone(services),
+            BotTeamWorkerConfig::from_env(),
+            shutdown.clone(),
+        )
+    });
+
     let shutdown_for_srv = shutdown.clone();
     let state_for_shutdown = state.clone();
     let graceful_fut = axum::serve(listener, router).with_graceful_shutdown(async move {
@@ -633,6 +645,9 @@ pub async fn serve_with_listener(state: AppState, listener: TcpListener) -> Resu
 
     // Ensure any remaining in-flight streams and tracked tasks drain within a strict 1s ceiling.
     state.cancel_all_streams().await;
+    if let Some(worker) = bot_team_worker {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), worker).await;
+    }
     state.tracker.close();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), state.tracker.wait()).await;
 
@@ -758,6 +773,10 @@ mod tests {
         assert!(doc["paths"]["/api/v1/chat/search"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/spaces/{space_id}/bots/{bot_id}/harness"]["put"].is_object());
+        assert!(
+            doc["paths"]["/api/v1/spaces/{space_id}/bots/threads/{thread_id}/cancel"]["post"]
+                .is_object()
+        );
         assert!(doc["paths"]["/api/v1/extensions/catalog"]["get"].is_object());
         assert!(doc["paths"]["/api/v1/extensions/reload"]["post"].is_object());
         assert!(doc["paths"]["/api/v1/events/stream"].is_object());
@@ -771,7 +790,10 @@ mod tests {
 
         let schemas = &doc["components"]["schemas"];
         for schema_name in [
+            "BotComputeNodeOptionDto",
             "BotHarnessStatusDto",
+            "BotMessageAttachmentDto",
+            "CancelBotThreadRunResponse",
             "UpdateBotHarnessBindingRequest",
             "LocalHarnessBinding",
             "LocalHarnessKind",
@@ -812,6 +834,10 @@ mod tests {
             (
                 "PUT",
                 "/api/v1/spaces/00000000-0000-0000-0000-000000000000/bots/00000000-0000-0000-0000-000000000000/harness",
+            ),
+            (
+                "POST",
+                "/api/v1/spaces/00000000-0000-0000-0000-000000000000/bots/threads/00000000-0000-0000-0000-000000000000/cancel",
             ),
             ("POST", "/api/v1/extensions/reload"),
         ] {

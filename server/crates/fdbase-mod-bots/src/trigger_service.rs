@@ -329,6 +329,8 @@ impl BotsService {
                 PostBotThreadMessageRequest {
                     content: rendered_prompt,
                     reasoning_effort: None,
+                    model: None,
+                    attachments: Vec::new(),
                 },
                 trigger.sop_graph_json.clone(),
             )

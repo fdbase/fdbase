@@ -78,6 +78,12 @@ pub struct LocalHarnessBinding {
     /// When `true` (default), gracefully fall back to cloud execution if the target node is offline.
     #[serde(default = "default_fallback_to_cloud")]
     pub fallback_to_cloud: bool,
+    /// Optional Git worktree isolation strategy (`side_by_side` | `always` | `off`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_mode: Option<String>,
+    /// Optional maximum concurrent local tasks on the bound compute node (`1..=16`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_tasks: Option<u8>,
 }
 
 /// Request payload for setting or clearing a bot's local harness binding.
@@ -86,6 +92,22 @@ pub struct UpdateBotHarnessBindingRequest {
     /// Pass `Some(binding)` to bind/update local harness routing, or `None` to revert to cloud-only.
     #[serde(default)]
     pub local_harness_binding: Option<LocalHarnessBinding>,
+}
+
+/// Selectable org compute node surfaced in [`BotHarnessStatusDto::available_nodes`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotComputeNodeOptionDto {
+    pub slug: String,
+    pub name: String,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub installed_harnesses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<DateTime<Utc>>,
 }
 
 /// Runtime routing status for a bot's local harness binding and target compute node presence.
@@ -105,6 +127,8 @@ pub struct BotHarnessStatusDto {
     pub node_protocol_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_last_seen_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_nodes: Vec<BotComputeNodeOptionDto>,
 }
 
 /// Summary view of a named bot within a space.
@@ -256,12 +280,37 @@ pub struct BotThreadMessageDto {
     pub created_at: DateTime<Utc>,
 }
 
-/// Request to post a user message into a bot thread (triggering `@mention`/`@all` routing).
+/// File or text excerpt attached to a user message in a bot collaboration thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotMessageAttachmentDto {
+    pub name: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob_id: Option<String>,
+}
+
+/// Request to post a user message into a bot thread (triggering `@mention`/`@all` routing).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PostBotThreadMessageRequest {
     pub content: String,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<BotMessageAttachmentDto>,
+}
+
+/// Response returned when requesting cancellation of an active bot thread run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CancelBotThreadRunResponse {
+    pub cancelled: bool,
+    pub thread_id: Uuid,
 }
 
 /// Response returned after posting a message to a bot thread, including concurrent bot replies
@@ -432,4 +481,65 @@ pub struct RunBotTriggerResponse {
     pub trigger: BotTriggerDto,
     pub run: BotTriggerRunDto,
     pub posted_messages: Vec<BotThreadMessageDto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn bots_dtos_support_new_optional_fields_with_legacy_defaults() {
+        let legacy_binding: Result<LocalHarnessBinding, _> = serde_json::from_value(json!({
+            "harness": "claude",
+            "compute_node_id": "mac-studio"
+        }));
+        assert!(legacy_binding.is_ok());
+        if let Ok(binding) = legacy_binding {
+            assert_eq!(binding.worktree_mode, None);
+            assert_eq!(binding.max_concurrent_tasks, None);
+            assert!(binding.fallback_to_cloud);
+        }
+
+        let extended_binding: Result<LocalHarnessBinding, _> = serde_json::from_value(json!({
+            "harness": "codex",
+            "compute_node_id": "mac-studio",
+            "workspace_dir": "repo",
+            "fallback_to_cloud": false,
+            "worktree_mode": "side_by_side",
+            "max_concurrent_tasks": 4
+        }));
+        assert!(extended_binding.is_ok());
+        if let Ok(binding) = extended_binding {
+            assert_eq!(binding.worktree_mode.as_deref(), Some("side_by_side"));
+            assert_eq!(binding.max_concurrent_tasks, Some(4));
+        }
+
+        let req: Result<PostBotThreadMessageRequest, _> = serde_json::from_value(json!({
+            "content": "hello @bot",
+            "model": "gpt-4.1",
+            "attachments": [
+                {
+                    "name": "spec.md",
+                    "mime_type": "text/markdown",
+                    "size_bytes": 128,
+                    "excerpt": "# Spec"
+                }
+            ]
+        }));
+        assert!(req.is_ok());
+        if let Ok(parsed) = req {
+            assert_eq!(parsed.model.as_deref(), Some("gpt-4.1"));
+            assert_eq!(parsed.attachments.len(), 1);
+            assert_eq!(parsed.attachments[0].blob_id, None);
+        }
+
+        let cancel = CancelBotThreadRunResponse {
+            cancelled: true,
+            thread_id: Uuid::new_v4(),
+        };
+        let encoded = serde_json::to_value(&cancel);
+        assert!(encoded.is_ok());
+    }
 }
