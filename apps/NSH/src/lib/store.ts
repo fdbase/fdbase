@@ -11,6 +11,15 @@ import { apiClient, configureApiClient } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
 import { nativeBridge } from "./native";
 import {
+  applyProfileOverride,
+  hasCustomProfileOverride,
+  loadUserProfileOverrides,
+  profileOverrideKey,
+  resetUserProfileOverride,
+  saveUserProfileOverride,
+  userProfileOverrides,
+} from "./profile";
+import {
   applyTypographyTheme,
   DEFAULT_TYPOGRAPHY,
   sanitizeTypographyPrefs,
@@ -29,6 +38,7 @@ import type {
   DesktopPrefs,
   EdgeEventEnvelope,
   LocalServerStatus,
+  LocalUserProfileOverride,
   NotificationDot,
   NotificationItem,
   RouteParams,
@@ -268,12 +278,30 @@ const rawCurrentUser = signal<UserProfile>({
   email: "local@fdbase.local",
   name: "",
 });
-const localizedCurrentUser = computed<UserProfile>(() => localizeUser(rawCurrentUser()));
+const localizedCurrentUser = computed<UserProfile>(() => {
+  const base = localizeUser(rawCurrentUser());
+  const override = userProfileOverrides()[profileOverrideKey(activeServerId(), base.id)];
+  return applyProfileOverride(base, override);
+});
 export const currentUser = Object.assign(() => localizedCurrentUser(), {
   set: (next: UserProfile) => rawCurrentUser.set(next),
   update: (fn: (prev: UserProfile) => UserProfile) =>
     rawCurrentUser.update((prev) => fn(localizeUser(prev))),
 });
+
+export const hasCustomCurrentProfile = computed<boolean>(() =>
+  hasCustomProfileOverride(activeServerId(), rawCurrentUser().id),
+);
+
+export async function updateCurrentUserProfile(
+  patch: Partial<LocalUserProfileOverride>,
+): Promise<void> {
+  await saveUserProfileOverride(activeServerId(), rawCurrentUser().id, patch);
+}
+
+export async function resetCurrentUserProfile(): Promise<void> {
+  await resetUserProfileOverride(activeServerId(), rawCurrentUser().id);
+}
 
 const rawSpaces = signal<SpaceItem[]>([
   {
@@ -1131,6 +1159,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
       Storage.getItem(PREF_SIDEBAR).catch(() => null),
       Storage.getItem(PREF_ROUTE).catch(() => null),
       Storage.getItem(PREF_LOCALE).catch(() => null),
+      loadUserProfileOverrides().catch(() => undefined),
     ]);
     const mode = prefs.appearanceMode ?? savedAppearance;
     if (mode === "light" || mode === "dark" || mode === "system") {
@@ -1415,6 +1444,41 @@ export async function switchServer(serverId: string): Promise<void> {
   } else {
     bootState.set("onboarding");
   }
+}
+
+export async function disconnectRemoteServer(): Promise<void> {
+  const srv = activeServer();
+  if (!srv || srv.isLocal) return;
+
+  const maybeLogout = (apiClient as unknown as { logout?: () => Promise<unknown> }).logout;
+  if (typeof maybeLogout === "function") {
+    await maybeLogout().catch(() => undefined);
+  }
+
+  await nativeBridge.vaultDeleteSecret(`server:${srv.id}:token`).catch(() => undefined);
+
+  if (stopSystemSse) {
+    stopSystemSse();
+    stopSystemSse = null;
+  }
+
+  rawServers.update((list) =>
+    list.map((s) => (s.id === srv.id ? { ...s, hasToken: false } : s)),
+  );
+  authToken.set(null);
+
+  const localSrv = servers().find((s) => s.id === "local" || s.isLocal);
+  if (localSrv) {
+    await switchServer(localSrv.id);
+  } else {
+    bootState.set("onboarding");
+  }
+
+  pushToast({
+    title: t("account.signedOutToast"),
+    description: t("account.signedOutDesc"),
+    severity: "neutral",
+  });
 }
 
 /**

@@ -48,11 +48,30 @@ export type SidebarMode = "expanded" | "rail" | "hidden";
 
 export type NotificationDot = "none" | "unread" | "failed" | "needs-you";
 
+export type UserAvatarTone =
+  | "auto"
+  | "ink"
+  | "slate"
+  | "cobalt"
+  | "sage"
+  | "amber"
+  | "plum";
+
+export interface LocalUserProfileOverride {
+  displayName?: string;
+  avatarDataUrl?: string | null;
+  avatarTone?: UserAvatarTone;
+  statusNote?: string;
+  updatedAt?: string;
+}
+
 export interface UserProfile {
   id: string;
   email: string;
   name: string;
   avatar_url?: string | null;
+  avatar_tone?: UserAvatarTone | null;
+  status_note?: string | null;
   role?: string;
 }
 
