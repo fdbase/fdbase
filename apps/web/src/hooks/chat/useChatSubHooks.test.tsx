@@ -12,15 +12,23 @@ import { installMiniDom } from '../../test/miniDom';
 const mockApi = vi.hoisted(() => ({
   decideApproval: vi.fn(),
   markRecentModel: vi.fn(),
+  listKbDocuments: vi.fn(async (): Promise<DocumentSummary[]> => []),
+  listTables: vi.fn(async () => []),
+  listTools: vi.fn(async () => []),
+  listSkills: vi.fn(async (): Promise<SkillSummary[]> => []),
 }));
 
 vi.mock('../../api/endpoints', () => ({
   decideApproval: mockApi.decideApproval,
+  listKbDocuments: mockApi.listKbDocuments,
+  listTables: mockApi.listTables,
+  listTools: mockApi.listTools,
 }));
 
 vi.mock('../../api/client', () => ({
   humanizeApiError: (err: unknown) =>
     err instanceof Error ? err.message : String(err),
+  listSkills: mockApi.listSkills,
 }));
 
 vi.mock('../useGatewayModels', () => ({
@@ -41,9 +49,11 @@ vi.mock('../useGatewayModels', () => ({
   }),
 }));
 
+import { buildOptimisticTurnPayload } from './chatTurnPayload';
 import { useChatApprovals } from './useChatApprovals';
 import { useChatModels } from './useChatModels';
 import { useChatPopovers } from './useChatPopovers';
+import { useChatSpaceContext } from './useChatSpaceContext';
 import type { MentionResourceItem } from '../../views/chat/types';
 
 function makeConv(id = 'conv-1'): ConversationSummary {
@@ -236,5 +246,76 @@ describe('useChatCanvas Slice 1 extracted sub-hooks', () => {
     });
     expect(onLocalSlash).toHaveBeenCalledWith('new');
     expect(currentDraft).toBe('');
+  });
+
+  it('buildOptimisticTurnPayload composes active skill, table context, citations, and workspace_refs cleanly', () => {
+    const doc: DocumentSummary = {
+      id: 'doc-1', org_id: 'org-1', space_id: 'space-1', title: 'Architecture',
+      kind: 'markdown', mime_type: 'text/markdown', size_bytes: 120,
+      excerpt: 'Overview', version: 1,
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    };
+    const skill: SkillSummary = {
+      id: 'sk-1', org_id: 'org-1', space_id: 'space-1', slug: 'review',
+      name: 'Code Review', description: 'Reviews code', content_md: 'Check edge cases.',
+      triggers: [], scan_status: 'passed', created_by: 'user-1',
+      enabled: true, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    };
+    const turn = buildOptimisticTurnPayload({
+      conversation: makeConv('conv-1'),
+      rawText: '请检查',
+      clearComposer: true,
+      userId: 'user-1',
+      userDisplayName: 'Alice',
+      replyTo: { messageId: 'm-0', author: 'Agent', excerpt: 'prev' },
+      citedDocs: [doc],
+      citedResources: [
+        {
+          id: 'tbl-1', kind: 'table', title: 'Orders', subtitle: 'Orders table',
+          spaceId: 'space-1', uri: 'fdb://space-1/table/tbl-1',
+        },
+      ],
+      activeSkill: skill,
+      selectedProviderId: 'prov-1',
+      selectedModel: 'claude-sonnet-4',
+      reasoningEffort: 'high',
+    });
+
+    expect(turn.displayPrompt).toBe('请检查');
+    expect(turn.contentPayload.content).toContain('[Active Skill: /review - Code Review]');
+    expect(turn.contentPayload.content).toContain('[引用数据表]');
+    expect(turn.contentPayload.referenced_doc_ids).toEqual(['doc-1']);
+    expect(turn.contentPayload.workspace_refs).toEqual(['fdb://space-1/table/tbl-1']);
+    expect(turn.replyToId).toBe('m-0');
+    expect(turn.optimisticUser.metadata_json).toEqual({
+      citations: [{ document_id: 'doc-1', title: 'Architecture', space_id: 'space-1', excerpt: 'Overview' }],
+    });
+  });
+
+  it('useChatSpaceContext loads space resources and filters disabled skills', async () => {
+    mockApi.listSkills.mockResolvedValueOnce([
+      {
+        id: 'sk-on', org_id: 'org-1', space_id: 'space-1', slug: 'on', name: 'Enabled',
+        description: '', content_md: '', triggers: [], scan_status: 'passed', created_by: 'user-1',
+        enabled: true, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'sk-off', org_id: 'org-1', space_id: 'space-1', slug: 'off', name: 'Disabled',
+        description: '', content_md: '', triggers: [], scan_status: 'passed', created_by: 'user-1',
+        enabled: false, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+      },
+    ]);
+
+    let latest: ReturnType<typeof useChatSpaceContext> | null = null;
+    function Harness({ spaceId }: { spaceId: string | null }) {
+      latest = useChatSpaceContext(spaceId);
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<Harness spaceId="space-1" />);
+    });
+
+    expect(latest!.spaceSkills.map((s) => s.id)).toEqual(['sk-on']);
   });
 });
