@@ -129,6 +129,7 @@ export function planGates(changedFiles, { toolTestFiles = null, scriptTestFiles 
 
   let hasTools = false;
   let hasScripts = false;
+  let hasApiClientContract = false;
   let hasWeb = false;
   let hasPlugins = false;
   let hasDesktop = false;
@@ -143,6 +144,13 @@ export function planGates(changedFiles, { toolTestFiles = null, scriptTestFiles 
       hasTools = true;
     } else if (file.startsWith('scripts/')) {
       hasScripts = true;
+    }
+    if (
+      file === 'docs/openapi.json' ||
+      file === 'tools/generate-api-client.mjs' ||
+      file.startsWith('packages/api-client/')
+    ) {
+      hasApiClientContract = true;
     }
     if (file.startsWith('apps/web/')) {
       hasWeb = true;
@@ -191,6 +199,14 @@ export function planGates(changedFiles, { toolTestFiles = null, scriptTestFiles 
     const provided = Array.isArray(scriptTestFiles) ? scriptTestFiles : [];
     const tests = provided.length > 0 ? provided : ['scripts/*.test.mjs'];
     gates.push({ name: 'scripts-test', cmd: 'node', args: ['--test', ...tests] });
+  }
+
+  if (hasApiClientContract) {
+    gates.push({
+      name: 'api-client-check',
+      cmd: 'node',
+      args: ['tools/generate-api-client.mjs', '--check'],
+    });
   }
 
   if (hasGlobalRust) {

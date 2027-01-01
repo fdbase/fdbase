@@ -477,6 +477,26 @@ export function syncApiClient({
   };
 }
 
+/**
+ * Repo-lint integration helper: verifies `packages/api-client/src/generated`
+ * matches `docs/openapi.json` whenever both exist under `rootDir`.
+ */
+export function checkApiClientSync(rootDir = process.cwd()) {
+  const inputPath = path.join(rootDir, 'docs', 'openapi.json');
+  const outDir = path.join(rootDir, 'packages', 'api-client', 'src', 'generated');
+  if (!fs.existsSync(inputPath) || !fs.existsSync(outDir)) return [];
+
+  const result = syncApiClient({ inputPath, outDir, check: true });
+  if (result.ok) return [];
+
+  return result.drifted.map((fileName) => ({
+    rule: 'api-client-sync',
+    file: toPosix(path.join('packages', 'api-client', 'src', 'generated', fileName)),
+    line: 1,
+    message: `Generated @fdbase/api-client file "${fileName}" is out of sync with docs/openapi.json. Fix: run "node tools/generate-api-client.mjs" (or "make api-client") and stage the updated files.`,
+  }));
+}
+
 function parseCliArgs(argv) {
   let check = false;
   let inputPath = DEFAULT_INPUT;

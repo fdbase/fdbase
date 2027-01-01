@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { lintFileSizeRatchet } from './file-size-ratchet.mjs';
+import { checkApiClientSync } from './generate-api-client.mjs';
 import { runIosDesignLint } from './ios-design-lint.mjs';
 import { lintMigrationsDir } from './migrate-lint.mjs';
 import { lintSqlOwnership } from './sql-ownership-lint.mjs';
@@ -2242,6 +2243,7 @@ export function lintRepo({
   findings.push(...lintSqlOwnership({ rootDir }));
   findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
   findings.push(...lintFileSizeRatchet({ rootDir }).filter((f) => !staged || files.includes(f.file)));
+  findings.push(...checkApiClientSync(rootDir));
   findings.push(...checkOfficialPluginBoundary(rootDir));
   findings.push(...runIosDesignLint({ rootDir, checkTokenLiterals: false }).findings);
 

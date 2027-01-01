@@ -143,6 +143,15 @@ test('monorepo subprojects (plugins, desktop, ios, site, scripts) route to scope
     ['repo-lint', 'scripts-test'],
   );
   assert.deepEqual(scriptGates[1].args, ['--test', 'scripts/seed-demo.test.mjs']);
+
+  for (const trigger of ['docs/openapi.json', 'packages/api-client/src/index.ts']) {
+    const apiGates = planGates([trigger]);
+    assert.deepEqual(
+      apiGates.map((g) => g.name),
+      ['repo-lint', 'api-client-check'],
+    );
+    assert.deepEqual(apiGates[1].args, ['tools/generate-api-client.mjs', '--check']);
+  }
 });
 
 test('discoverToolTests finds tools/*-test.mjs, tools/hooks/*-test.mjs, and tools/*-test.py', () => {

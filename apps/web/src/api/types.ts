@@ -1,264 +1,71 @@
 /* ==========================================================================
-   FDBase OpenAPI 3.1 Type Definitions
-   Strictly aligned to docs/openapi.json (v0.1.0).
+   FDBase Web API Type Definitions
+   OpenAPI 3.1 DTOs re-exported from @fdbase/api-client (docs/openapi.json).
+   Only client-only / narrowed UI types remain defined locally below.
    ========================================================================== */
 
-export type OrgId = string;
-export type UserId = string;
-export type SpaceId = string;
-export type ConversationId = string;
-export type ApprovalId = string;
-export type MessageId = string;
-export type ProviderId = string;
-export type SecretId = string;
-export type SessionId = string;
+import type {
+  ApiTokenSummary, ApprovalSummary, AttentionDot, CalendarFreeSlot,
+  ConversationId, ConversationSummary, MemoryConflictBody, MemoryEntryView,
+  MessageId, MessageRole, MessageView, ModelRoleTarget,
+  PublicSharedDocument, ShareLinkSummary, SpaceId, TokenUsage,
+  ToolExecutionOutput,
+} from '@fdbase/api-client';
+
+export type {
+  ApiTokenSummary, ApplyUpdateOutcome, ApplyUpdateRequest, ApplyUpdateResponse,
+  ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus,
+  ApprovalSummary, AttentionDot, AuditLogEntry, AuthResponse,
+  AutoTitleRequest, BackupBlobEntry, BackupRestoreMode, BootstrapSetupTemplatesRequest,
+  BootstrapSetupTemplatesResponse, BootstrappedPresetBot, CalendarConflict, CalendarEventId,
+  CalendarEventOccurrence, CalendarEventStatus, CalendarEventSummary, CalendarEventTransparency,
+  CalendarFreeSlot, CalendarId, CalendarSummary, ChatAttachmentInput,
+  ConversationId, ConversationSummary, CreateApiTokenRequest, CreateApprovalRequest,
+  CreateCalendarEventRequest, CreateCalendarRequest, CreateConversationRequest, CreateDocumentRequest,
+  CreateEncryptedBackupRequest, CreateEncryptedBackupResponse, CreateFolderRequest, CreateMcpServerRequest,
+  CreateMemberRequest, CreateOidcProviderRequest, CreateProviderRequest, CreateShareLinkRequest,
+  CreateSkillRequest, CreateSpaceRequest, DailyUsageBreakdown, DecideApprovalRequest,
+  DetectedLocalProviderInput, DocumentCitation, DocumentDetail, DocumentId,
+  DocumentKind, DocumentSummary, EditMessageAndResendRequest, EncryptedBackupManifest,
+  EnsureDefaultCalendarRequest, ErrorBody, FieldId, FolderId,
+  FolderSummary, FreeBusyResponse, GatewayModelEntry, GatewayModelsResponse,
+  GlobalSearchHit, GlobalSearchResponse, HealthResponse, ImportIcsRequest,
+  ImportIcsResponse, ImportLocalProvidersRequest, ImportLocalProvidersResponse, ImportedProviderResult,
+  KbSearchHit, LoginRequest, McpDiscoveredTool, McpServerSummary,
+  McpSyncResponse, McpToolStats, McpTransport, MeResponse,
+  MemoryAuthorKind, MemoryConflictBody, MemoryDriverKind, MemoryEntryView,
+  MemoryForgetResponse, MemoryIngestRequest, MemoryKind, MemoryProviderConfigView,
+  MemoryRecallHit, MemoryRecallRequest, MemoryRecallResponse, MemoryTier,
+  MemoryUpdateRequest, MemoryVersionView, MessageId, MessageRole,
+  MessageStatus, MessageView, ModelRoleTarget, ModelUsageBreakdown,
+  ModuleMeta, OidcCallbackRequest, OidcProviderSummary, OidcStartRequest,
+  OidcStartResponse, OrgId, OrgSummary, PluginListResponse,
+  PluginSummary, PresetBotPermissionBinding, PresetBotTemplate, PresetBotTriggerTemplate,
+  Principal, ProviderId, ProviderKind, ProviderProbeMode,
+  ProviderSummary, ProviderTestResponse, ProviderUsageBreakdown, PublicOidcProvider,
+  PublicSharedDocument, RecordId, RegenerateMessageRequest, ReleaseArtifact,
+  RemoteSyncReceipt, RestoreBackupReceipt, RestoreMemoryVersionRequest, Role,
+  SecretId, SecretScopeType, SendMessageRequest, SessionId,
+  SessionSummary, SetupInitRequest, SetupInitResponse, SetupStatusResponse,
+  SetupTemplatesResponse, ShareLinkSummary, ShareResourceKind, SignedReleaseManifest,
+  SkillFindingSeverity, SkillScanReport, SkillSecurityFinding, SkillSummary,
+  SpaceId, SpaceMemberSummary, SpaceRole, SpaceSummary,
+  StopStreamResponse, StreamMessageRequest, SyncBackupToRemoteRequest, TableId,
+  TokenUsage, ToolDescriptor, ToolExecutionOutput, ToolRiskLevel,
+  TriggerUpdateRequest, UpdateCalendarEventRequest, UpdateCalendarRequest, UpdateCheckResponse,
+  UpdateConversationRequest, UpdateDocumentRequest, UpdateFolderRequest, UpdateJobId,
+  UpdateJobStatus, UpdateJobSummary, UpdateMcpServerRequest, UpdateMemberRequest,
+  UpdateMemoryProviderConfigRequest, UpdateMode, UpdatePhase, UpdatePluginStateRequest,
+  UpdateProgressSnapshot, UpdateProviderRequest, UpdateSkillRequest, UpdateSpaceRequest,
+  UpsertSpaceMemberRequest, UsageSummary, UserId, UserStatus,
+  UserSummary, VerifyManifestRequest, VerifyManifestResponse, VerifyOrRestoreBackupRequest,
+  VerifyOrRestoreBackupResponse, VersionInfo, WirePluginInfo,
+} from '@fdbase/api-client';
+
 export type OidcProviderId = string;
 export type ApiTokenId = string;
 export type ShareLinkId = string;
-export type UpdateJobId = string;
-export type FolderId = string;
-export type DocumentId = string;
-export type TableId = string;
-export type FieldId = string;
-export type RecordId = string;
-
-export type Role = 'owner' | 'admin' | 'member';
-export type SpaceRole = 'admin' | 'editor' | 'viewer';
-export type UserStatus = 'active' | 'disabled';
-export type SecretScopeType = 'org' | 'space' | 'provider';
-export type ProviderKind =
-  | 'openai_compatible'
-  | 'openai_responses'
-  | 'anthropic'
-  | 'ollama'
-  | 'gemini';
 export type ReasoningEffort = 'off' | 'low' | 'medium' | 'high' | 'auto';
-export type ApprovalRiskLevel = 'low' | 'medium' | 'high' | 'critical';
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
-export type ApprovalDecision = 'approve' | 'reject';
-export type MessageRole = 'user' | 'assistant' | 'system' | 'tool';
-export type MessageStatus = 'streaming' | 'completed' | 'cancelled' | 'failed';
-export type DocumentKind = 'markdown' | 'file';
-export type UpdateMode = 'docker' | 'binary';
-export type UpdateJobStatus =
-  | 'pending'
-  | 'backing_up'
-  | 'applying'
-  | 'verifying'
-  | 'succeeded'
-  | 'rolled_back'
-  | 'failed';
-
-export interface ErrorBody {
-  code: string;
-  message: string;
-}
-
-export interface HealthResponse {
-  status: string;
-  version: string;
-  timestamp: string;
-}
-
-export interface VersionInfo {
-  name: string;
-  version: string;
-  edition: string;
-  api_version: string;
-}
-
-export interface ModuleMeta {
-  id: string;
-  name: string;
-  version: string;
-}
-
-export interface Principal {
-  user_id: UserId;
-  org_id: OrgId;
-  role: Role;
-  email: string;
-  display_name: string;
-  session_id: SessionId;
-}
-
-export interface SetupStatusResponse {
-  initialized: boolean;
-  site_name?: string | null;
-}
-
-export interface SetupInitRequest {
-  site_name: string;
-  admin_email: string;
-  admin_display_name: string;
-  admin_password: string;
-  default_space_name: string;
-}
-
-export interface SetupInitResponse {
-  token: string;
-  user: UserSummary;
-  org: OrgSummary;
-  default_space: SpaceSummary;
-}
-
-export interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-export interface AuthResponse {
-  token: string;
-  expires_at: string;
-  user: UserSummary;
-  org: OrgSummary;
-}
-
-export interface MeResponse {
-  user: UserSummary;
-  org: OrgSummary;
-}
-
-export interface UserSummary {
-  id: UserId;
-  org_id: OrgId;
-  email: string;
-  display_name: string;
-  role: Role;
-  status: UserStatus;
-  avatar_color: string;
-  created_at: string;
-}
-
-export interface OrgSummary {
-  id: OrgId;
-  slug: string;
-  name: string;
-  brand_json: unknown;
-  created_at: string;
-}
-
-export interface CreateMemberRequest {
-  email: string;
-  display_name: string;
-  password: string;
-  role: Role;
-  avatar_color?: string | null;
-}
-
-export interface UpdateMemberRequest {
-  display_name?: string | null;
-  role?: Role | null;
-  status?: UserStatus | null;
-  avatar_color?: string | null;
-}
-
-export interface SpaceSummary {
-  id: SpaceId;
-  org_id: OrgId;
-  slug: string;
-  name: string;
-  description: string;
-  accent_color: string;
-  is_default: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface SpaceMemberSummary {
-  space_id: SpaceId;
-  user_id: UserId;
-  email: string;
-  display_name: string;
-  avatar_color: string;
-  role: SpaceRole;
-  created_at: string;
-}
-
-export interface CreateSpaceRequest {
-  name: string;
-  slug?: string | null;
-  description?: string | null;
-  accent_color?: string | null;
-}
-
-export interface UpdateSpaceRequest {
-  name?: string | null;
-  description?: string | null;
-  accent_color?: string | null;
-}
-
-export interface UpsertSpaceMemberRequest {
-  user_id: UserId;
-  role: SpaceRole;
-}
-
-export interface ProviderSummary {
-  id: ProviderId;
-  org_id: OrgId;
-  name: string;
-  kind: ProviderKind;
-  base_url: string;
-  default_model: string;
-  models: string[];
-  has_api_key: boolean;
-  is_default: boolean;
-  enabled: boolean;
-  sort_order?: number;
-  extra_headers?: Record<string, string>;
-  extra_body?: Record<string, unknown>;
-  model_overrides?: Record<string, unknown>;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateProviderRequest {
-  name: string;
-  kind: ProviderKind;
-  base_url: string;
-  default_model: string;
-  models?: string[] | null;
-  api_key?: string | null;
-  is_default?: boolean | null;
-  enabled?: boolean | null;
-  extra_headers?: Record<string, string> | null;
-  extra_body?: Record<string, unknown> | null;
-  model_overrides?: Record<string, unknown> | null;
-  sort_order?: number | null;
-  clone_secret_from_provider_id?: ProviderId | null;
-}
-
-export interface UpdateProviderRequest {
-  name?: string | null;
-  kind?: ProviderKind | null;
-  base_url?: string | null;
-  default_model?: string | null;
-  models?: string[] | null;
-  api_key?: string | null;
-  is_default?: boolean | null;
-  enabled?: boolean | null;
-  extra_headers?: Record<string, string> | null;
-  extra_body?: Record<string, unknown> | null;
-  model_overrides?: Record<string, unknown> | null;
-  sort_order?: number | null;
-}
-
-export type ProviderProbeMode = 'inference' | 'models';
-
-export interface ProviderTestResponse {
-  ok: boolean;
-  latency_ms: number;
-  message: string;
-  ttft_ms?: number | null;
-  probe_mode?: ProviderProbeMode | null;
-  upstream_request_id?: string | null;
-  tested_model?: string | null;
-  error_code?: string | null;
-  http_status?: number | null;
-  resolved_url?: string | null;
-  remediation?: string | null;
-}
-
 export interface FetchProviderModelsResponse {
   ok: boolean;
   models: string[];
@@ -272,110 +79,6 @@ export interface GatewayModelCapabilities {
   thinking: boolean;
   vision: boolean;
   tool_use: boolean;
-}
-
-export interface GatewayModelEntry {
-  id: string;
-  display_name: string;
-  provider_id: ProviderId;
-  provider_name: string;
-  provider_kind: string;
-  capabilities: GatewayModelCapabilities;
-  context_window: number;
-  max_output_tokens?: number | null;
-  supported_effort_levels: string[];
-  default_effort?: string | null;
-  is_default: boolean;
-  has_override?: boolean;
-}
-
-export interface GatewayModelsResponse {
-  models: GatewayModelEntry[];
-}
-
-export interface ModelUsageBreakdown {
-  model: string;
-  requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-}
-
-export interface DailyUsageBreakdown {
-  day: string;
-  requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-}
-
-export interface ProviderUsageBreakdown {
-  provider_id?: string | null;
-  provider_name: string;
-  requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-}
-
-export interface UsageSummary {
-  total_requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-  by_model: ModelUsageBreakdown[];
-  by_day?: DailyUsageBreakdown[];
-  by_provider?: ProviderUsageBreakdown[];
-}
-
-export interface ApprovalSummary {
-  id: ApprovalId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  conversation_id?: ConversationId | null;
-  action_kind: string;
-  title: string;
-  summary: string;
-  payload_json: unknown;
-  risk_level: ApprovalRiskLevel;
-  status: ApprovalStatus;
-  requested_by?: UserId | null;
-  decided_by?: UserId | null;
-  decision_note?: string | null;
-  created_at: string;
-  decided_at?: string | null;
-  expires_at?: string | null;
-}
-
-export interface CreateApprovalRequest {
-  space_id: SpaceId;
-  conversation_id?: ConversationId | null;
-  action_kind: string;
-  title: string;
-  summary: string;
-  payload_json?: unknown;
-  risk_level?: ApprovalRiskLevel | null;
-  expires_at?: string | null;
-}
-
-export interface DecideApprovalRequest {
-  decision: ApprovalDecision;
-  note?: string | null;
-}
-
-export interface AuditLogEntry {
-  id: number;
-  org_id: OrgId;
-  space_id?: SpaceId | null;
-  actor_user_id?: UserId | null;
-  action: string;
-  target_type: string;
-  target_id?: string | null;
-  detail_json: unknown;
-  ip_addr?: string | null;
-  created_at: string;
-}
-
-export interface ModelRoleTarget {
-  provider_id?: ProviderId | null;
-  model?: string | null;
-  reasoning_effort?: string | null;
 }
 
 export type ModelRoleValue = ModelRoleTarget | string | null;
@@ -403,103 +106,12 @@ export interface UpdateSystemSettingsRequest {
   model_roles?: ModelRoleAssignments | null;
 }
 
-export interface ConversationSummary {
-  id: ConversationId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  title: string;
-  agent_name: string;
-  agent_color: string;
-  provider_id?: ProviderId | null;
-  model_override?: string | null;
-  last_message_preview: string;
-  last_message_at?: string | null;
-  pending_approval_count: number;
-  pending_approval_title?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateConversationRequest {
-  space_id: SpaceId;
-  title?: string | null;
-  agent_name?: string | null;
-  agent_color?: string | null;
-  provider_id?: ProviderId | null;
-  model_override?: string | null;
-}
-
-export interface UpdateConversationRequest {
-  title?: string | null;
-  provider_id?: ProviderId | null;
-  model_override?: string | null;
-}
-
-export interface MessageView {
-  id: MessageId;
-  conversation_id: ConversationId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  role: MessageRole;
-  author_user_id?: UserId | null;
-  author_name: string;
-  content: string;
-  reply_to_id?: MessageId | null;
-  approval_id?: ApprovalId | null;
-  status: MessageStatus;
-  metadata_json: unknown;
-  created_at: string;
-}
-
 export type ChatAttachmentKind = 'image' | 'pdf' | 'code' | 'document';
-
-export interface ChatAttachmentInput {
-  kind: ChatAttachmentKind;
-  name: string;
-  mime_type?: string | null;
-  size_bytes?: number | null;
-  blob_key?: string | null;
-  extracted_text?: string | null;
-}
-
-export interface SendMessageRequest {
-  content: string;
-  reply_to_id?: MessageId | null;
-  provider_id?: ProviderId | null;
-  model_override?: string | null;
-  referenced_doc_ids?: DocumentId[];
-  reasoning_effort?: ReasoningEffort | null;
-}
 
 /**
  * Streaming send request matching `server/crates/fdbase-server/src/routes/chat.rs::StreamMessageRequest`
  * (`#[serde(flatten)] base: SendMessageRequest` + `attachments` + `workspace_refs`).
  */
-export interface StreamMessageRequest extends SendMessageRequest {
-  workspace_refs?: string[];
-  attachments?: ChatAttachmentInput[];
-}
-
-export interface EditMessageAndResendRequest {
-  content: string;
-  provider_id?: ProviderId | null;
-  model_override?: string | null;
-  referenced_doc_ids?: DocumentId[];
-  workspace_refs?: string[];
-  attachments?: ChatAttachmentInput[];
-  reasoning_effort?: ReasoningEffort | null;
-}
-
-export interface RegenerateMessageRequest {
-  provider_id?: ProviderId | null;
-  model_override?: string | null;
-  reasoning_effort?: ReasoningEffort | null;
-}
-
-export interface AutoTitleRequest {
-  force?: boolean;
-}
-
 export interface ChatMessageSearchHit {
   message_id: MessageId;
   conversation_id: ConversationId;
@@ -524,15 +136,6 @@ export interface CompactionRecord {
   tokens_after?: number | null;
   redaction_count?: number | null;
   anchor_message_id?: MessageId | null;
-}
-
-export interface StopStreamResponse { stopped: boolean; }
-
-export interface TokenUsage {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens?: number;
-  context_window?: number | null;
 }
 
 export type ChatStreamEvent =
@@ -584,8 +187,6 @@ export type ChatStreamEvent =
       code: string;
       message: string;
     };
-
-export type AttentionDot = 'none' | 'unread' | 'pending_approval' | 'failed';
 
 export interface BotReplyDeltaEvent {
   type: 'bot_reply_delta';
@@ -686,140 +287,9 @@ export type SystemEvent =
       timestamp: string;
     };
 
-export interface ReleaseArtifact {
-  os: string;
-  arch: string;
-  url: string;
-  sha256: string;
-  signature_b64: string;
-  size_bytes: number;
-}
-
-export interface SignedReleaseManifest {
-  version: string;
-  channel: string;
-  min_compatible_version: string;
-  published_at: string;
-  seq?: number;
-  expires_at?: string | null;
-  key_id?: string | null;
-  notes_md: string;
-  artifacts: ReleaseArtifact[];
-}
-
-export interface UpdateCheckResponse {
-  current_version: string;
-  latest_version?: string | null;
-  update_available: boolean;
-  notes_md: string;
-  channel: string;
-  published_at?: string | null;
-}
-
-export interface UpdateJobSummary {
-  id: UpdateJobId;
-  from_version: string;
-  to_version: string;
-  mode: UpdateMode;
-  status: UpdateJobStatus;
-  backup_ref?: string | null;
-  error_message?: string | null;
-  started_by?: UserId | null;
-  started_at: string;
-  finished_at?: string | null;
-}
-
-export interface TriggerUpdateRequest {
-  target_version?: string | null;
-  mode?: UpdateMode | null;
-}
-
 /* ==========================================================================
    Knowledge Base & Files (v0.2.0)
    ========================================================================== */
-
-export interface FolderSummary {
-  id: FolderId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  parent_id?: FolderId | null;
-  name: string;
-  created_by?: UserId | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateFolderRequest {
-  space_id: SpaceId;
-  parent_id?: FolderId | null;
-  name: string;
-}
-
-export interface UpdateFolderRequest {
-  name?: string | null;
-  parent_id?: FolderId | null;
-}
-
-export interface DocumentSummary {
-  id: DocumentId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  folder_id?: FolderId | null;
-  title: string;
-  kind: DocumentKind;
-  mime_type: string;
-  size_bytes: number;
-  excerpt: string;
-  version: number;
-  created_by?: UserId | null;
-  updated_by?: UserId | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface DocumentDetail {
-  id: DocumentId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  folder_id?: FolderId | null;
-  title: string;
-  kind: DocumentKind;
-  mime_type: string;
-  size_bytes: number;
-  blob_key?: string | null;
-  content_md: string;
-  version: number;
-  created_by?: UserId | null;
-  updated_by?: UserId | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateDocumentRequest {
-  space_id: SpaceId;
-  folder_id?: FolderId | null;
-  title: string;
-  content_md?: string | null;
-}
-
-export interface UpdateDocumentRequest {
-  title?: string | null;
-  folder_id?: FolderId | null;
-  content_md?: string | null; expected_version?: number | null;
-}
-
-export interface KbSearchHit {
-  document: DocumentSummary;
-  snippet: string;
-  rank: number;
-}
-
-export interface DocumentCitation {
-  document_id: DocumentId;
-  title: string;
-  space_id: SpaceId;
-  excerpt: string;
-}
 
 /* ==========================================================================
    Structured Multi-Dimensional Tables (v0.3.0 — split to tablesApiTypes.ts)
@@ -835,178 +305,19 @@ export * from '../hooks/tables/tablesApiTypes';
    Extensions: Agent Tool Registry & Unified Global Search (v0.4.0)
    ========================================================================== */
 
-export type ToolRiskLevel = 'read_only' | 'write_requires_approval';
-
-export interface ToolDescriptor {
-  name: string;
-  module_id: string;
-  description: string;
-  risk_level: ToolRiskLevel;
-  parameters_schema: unknown;
-}
-
-export interface ToolExecutionOutput {
-  tool_name: string;
-  ok: boolean;
-  summary: string;
-  result_json: unknown;
-}
-
-export interface GlobalSearchHit {
-  uri: string;
-  module_id: string;
-  kind: string;
-  id: string;
-  space_id: SpaceId;
-  title: string;
-  snippet: string;
-}
-
-export interface GlobalSearchResponse {
-  query: string;
-  hits: GlobalSearchHit[];
-}
-
 /* ==========================================================================
    Core Plugins (v0.5.0)
    ========================================================================== */
-
-export interface PluginSummary {
-  id: string; // 'core.chat' | 'core.bots' | 'core.workspace' | 'core.tables' | 'core.meetings' | 'core.workflows' | 'core.calendar'
-  module_id: string; // 'chat' | 'bots' | 'workspace' | 'tables' | 'meetings' | 'workflows' | 'calendar'
-  name: string;
-  description: string;
-  category: string; // 'core'
-  default_enabled: boolean;
-  org_enabled: boolean;
-  space_override: boolean | null;
-  enabled: boolean;
-  updated_at?: string | null;
-}
-
-export interface PluginListResponse {
-  space_id?: string | null;
-  plugins: PluginSummary[];
-}
-
-export interface UpdatePluginStateRequest {
-  plugin_id: string;
-  space_id?: string | null;
-  enabled?: boolean | null; // null clears space override to inherit org
-}
 
 /* ==========================================================================
    Enterprise OIDC SSO, Sessions, Scoped API Tokens & Share Links (T15)
    ========================================================================== */
 
-export interface PublicOidcProvider {
-  id: OidcProviderId;
-  slug: string;
-  display_name: string;
-}
-
-export interface OidcStartRequest {
-  redirect_uri: string;
-}
-
-export interface OidcStartResponse {
-  authorization_url: string;
-  state: string;
-}
-
-export interface OidcCallbackRequest {
-  code: string;
-  state: string;
-}
-
-export interface OidcProviderSummary {
-  id: OidcProviderId;
-  org_id: OrgId;
-  slug: string;
-  display_name: string;
-  issuer_url: string;
-  client_id: string;
-  has_client_secret: boolean;
-  scopes: string;
-  auto_provision: boolean;
-  enabled: boolean;
-  allow_private?: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateOidcProviderRequest {
-  slug: string;
-  display_name: string;
-  issuer_url: string;
-  client_id: string;
-  client_secret?: string | null;
-  scopes?: string | null;
-  auto_provision?: boolean | null;
-  enabled?: boolean | null;
-  allow_private?: boolean | null;
-}
-
-export interface SessionSummary {
-  id: SessionId;
-  user_agent?: string | null;
-  ip_addr?: string | null;
-  is_current: boolean;
-  expires_at: string;
-  created_at: string;
-}
-
 export type ApiTokenScope = 'read' | 'write';
-
-export interface ApiTokenSummary {
-  id: ApiTokenId;
-  org_id: OrgId;
-  user_id: UserId;
-  name: string;
-  token_prefix: string;
-  scopes: string[];
-  expires_at: string;
-  last_used_at?: string | null;
-  revoked_at?: string | null;
-  created_at: string;
-}
-
-export interface CreateApiTokenRequest {
-  name: string;
-  scopes?: ApiTokenScope[];
-  expires_in_days?: number | null;
-}
 
 export interface CreateApiTokenResponse {
   token: string;
   summary: ApiTokenSummary;
-}
-
-export type ShareResourceKind = 'kb_document' | 'table';
-
-export interface ShareLinkSummary {
-  id: ShareLinkId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  resource_kind: ShareResourceKind;
-  resource_id: string;
-  token_prefix: string;
-  title: string;
-  has_passcode: boolean;
-  expires_at?: string | null;
-  revoked_at?: string | null;
-  access_count: number;
-  created_by: UserId;
-  created_at: string;
-}
-
-export interface CreateShareLinkRequest {
-  space_id: SpaceId;
-  resource_kind: ShareResourceKind;
-  resource_id: string;
-  title?: string | null;
-  passcode?: string | null;
-  expires_in_hours?: number | null;
 }
 
 export interface CreateShareLinkResponse {
@@ -1017,13 +328,6 @@ export interface CreateShareLinkResponse {
 
 export interface PublicShareAccessRequest {
   passcode?: string | null;
-}
-
-export interface PublicSharedDocument {
-  id: string;
-  title: string;
-  content: string;
-  updated_at: string;
 }
 
 export interface PublicSharedTable {
@@ -1052,292 +356,15 @@ export type PublicShareContent =
    Extensions Center: MCP Connectors, Space SKILL.md & Wire v2 Plugins (T19)
    ========================================================================== */
 
-export type McpTransport = 'http' | 'stdio';
-
-export interface McpDiscoveredTool {
-  name: string;
-  description: string;
-  input_schema: Record<string, unknown>;
-  read_only?: boolean;
-}
-
-export interface McpToolStats {
-  call_count?: number;
-  error_count?: number;
-  avg_latency_ms?: number;
-  last_latency_ms?: number;
-  last_error?: string | null;
-  last_called_at?: string | null;
-}
-
-export interface McpServerSummary {
-  id: string;
-  org_id: OrgId;
-  space_id: SpaceId | null;
-  name: string;
-  transport: McpTransport;
-  endpoint_url: string | null;
-  command: string | null;
-  args: string[];
-  has_headers_secret: boolean;
-  enabled: boolean;
-  allow_private: boolean;
-  consecutive_failures: number;
-  circuit_open_until: string | null;
-  last_error: string | null;
-  last_healthy_at: string | null;
-  discovered_tools: McpDiscoveredTool[];
-  disabled_tools?: string[];
-  tool_stats?: Record<string, McpToolStats>;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateMcpServerRequest {
-  space_id?: SpaceId | null;
-  name: string;
-  transport: McpTransport;
-  endpoint_url?: string | null;
-  command?: string | null;
-  args?: string[];
-  headers_json?: Record<string, string> | null;
-  enabled?: boolean;
-  allow_private?: boolean;
-  disabled_tools?: string[] | null;
-}
-
-export interface UpdateMcpServerRequest {
-  name?: string;
-  endpoint_url?: string | null;
-  command?: string | null;
-  args?: string[];
-  headers_json?: Record<string, string> | null;
-  enabled?: boolean;
-  allow_private?: boolean;
-  reset_circuit?: boolean;
-  disabled_tools?: string[] | null;
-}
-
-export interface McpSyncResponse {
-  server: McpServerSummary;
-  tools_synced: number;
-  ok?: boolean;
-  error?: string | null;
-}
-
-export interface WirePluginInfo {
-  plugin_id: string;
-  version: string;
-  tools: string[];
-  connected_at: string;
-  capabilities?: string[];
-  healthy?: boolean;
-  last_heartbeat_at?: string | null;
-}
-
-export type SkillFindingSeverity = 'critical' | 'high' | 'medium';
-
-export interface SkillSecurityFinding {
-  rule_id: string;
-  severity: SkillFindingSeverity;
-  category: string;
-  line: number;
-  snippet: string;
-  description: string;
-  remediation: string;
-}
-
-export interface SkillScanReport {
-  safe: boolean;
-  findings?: SkillSecurityFinding[];
-}
-
-export interface SkillSummary {
-  id: string;
-  org_id: OrgId;
-  space_id: SpaceId;
-  slug: string;
-  name: string;
-  description: string;
-  content_md: string;
-  triggers: string[];
-  enabled: boolean;
-  scan_status: string;
-  created_by: UserId | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateSkillRequest {
-  space_id: SpaceId;
-  slug: string;
-  name: string;
-  description?: string;
-  content_md: string;
-  triggers?: string[];
-  enabled?: boolean;
-}
-
-export interface UpdateSkillRequest {
-  name?: string;
-  description?: string;
-  content_md?: string;
-  triggers?: string[];
-  enabled?: boolean;
-}
-
 /* ==========================================================================
    Calendar & Scheduling (T29)
    ========================================================================== */
-
-export type CalendarId = string;
-export type CalendarEventId = string;
-export type CalendarEventStatus = 'confirmed' | 'tentative' | 'cancelled';
-export type CalendarEventTransparency = 'opaque' | 'transparent';
-
-export interface CalendarSummary {
-  id: CalendarId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  name: string;
-  description: string;
-  color: string;
-  timezone: string;
-  is_default: boolean;
-  created_by?: UserId | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateCalendarRequest {
-  space_id: SpaceId;
-  name: string;
-  description?: string | null;
-  color?: string | null;
-  timezone?: string | null;
-}
-
-export interface EnsureDefaultCalendarRequest {
-  space_id: SpaceId;
-}
-
-export interface UpdateCalendarRequest {
-  name?: string | null;
-  description?: string | null;
-  color?: string | null;
-  timezone?: string | null;
-}
-
-export interface CalendarEventSummary {
-  id: CalendarEventId;
-  calendar_id: CalendarId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  title: string;
-  description: string;
-  location: string;
-  starts_at: string;
-  ends_at: string;
-  all_day: boolean;
-  timezone: string;
-  rrule?: string | null;
-  status: CalendarEventStatus;
-  transparency?: CalendarEventTransparency;
-  exdates?: string[];
-  attendees: string[];
-  linked_uris: string[];
-  external_uid?: string | null;
-  created_by?: UserId | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CalendarEventOccurrence {
-  event_id: CalendarEventId;
-  calendar_id: CalendarId;
-  space_id: SpaceId;
-  title: string;
-  location: string;
-  starts_at: string;
-  ends_at: string;
-  all_day: boolean;
-  status: CalendarEventStatus;
-  transparency?: CalendarEventTransparency;
-  is_recurring: boolean;
-  rrule?: string | null;
-}
-
-export interface CreateCalendarEventRequest {
-  calendar_id: CalendarId;
-  title: string;
-  description?: string | null;
-  location?: string | null;
-  starts_at: string;
-  ends_at: string;
-  all_day?: boolean | null;
-  timezone?: string | null;
-  rrule?: string | null;
-  status?: CalendarEventStatus | null;
-  transparency?: CalendarEventTransparency | null;
-  exdates?: string[] | null;
-  attendees?: string[] | null;
-  linked_uris?: string[] | null;
-}
-
-export interface UpdateCalendarEventRequest {
-  calendar_id?: CalendarId | null;
-  title?: string | null;
-  description?: string | null;
-  location?: string | null;
-  starts_at?: string | null;
-  ends_at?: string | null;
-  all_day?: boolean | null;
-  timezone?: string | null;
-  rrule?: string | null;
-  status?: CalendarEventStatus | null;
-  transparency?: CalendarEventTransparency | null;
-  exdates?: string[] | null;
-  attendees?: string[] | null;
-  linked_uris?: string[] | null;
-}
-
-export interface CalendarConflict {
-  event_a: CalendarEventOccurrence;
-  event_b: CalendarEventOccurrence;
-  overlap_start: string;
-  overlap_end: string;
-}
-
-export interface FreeBusyResponse {
-  space_id: SpaceId;
-  range_start: string;
-  range_end: string;
-  occurrences: CalendarEventOccurrence[];
-  conflicts: CalendarConflict[];
-  truncated?: boolean;
-}
-
-export interface CalendarFreeSlot {
-  starts_at: string;
-  ends_at: string;
-}
 
 export interface FreeSlotsResponse {
   space_id: SpaceId;
   timezone: string;
   duration_minutes: number;
   slots: CalendarFreeSlot[];
-}
-
-export interface ImportIcsRequest {
-  calendar_id: CalendarId;
-  ics_content: string;
-}
-
-export interface ImportIcsResponse {
-  imported_count: number;
-  updated_count: number;
-  events: CalendarEventSummary[];
 }
 
 /* ==========================================================================
@@ -1350,373 +377,17 @@ export * from './meetingsTypes';
    MemoryHub: Pluggable Space Memory & Provenance (ADR-0002 Step 3 & ADR-0006 P1)
    ========================================================================== */
 
-export type MemoryKind =
-  | 'fact'
-  | 'preference'
-  | 'decision'
-  | 'procedure'
-  | 'episode';
-
-export type MemoryTier = 'hot_index' | 'cold_note';
-
-export type MemoryAuthorKind =
-  | 'user'
-  | 'agent_hitl'
-  | 'dream'
-  | 'import'
-  | 'system';
-
-export type MemoryDriverKind = 'builtin.space' | 'mcp';
-
-export interface MemoryEntryView {
-  id: string;
-  org_id: OrgId;
-  space_id: SpaceId;
-  provider_id: string;
-  strategy_skill_slug: string;
-  kind: MemoryKind;
-  tier?: MemoryTier;
-  topic_path?: string;
-  summary_line?: string;
-  content_fingerprint?: string;
-  author_kind?: MemoryAuthorKind;
-  token_estimate?: number;
-  redaction_count?: number;
-  version_rev?: number;
-  content: string;
-  source_uri: string;
-  source_label: string;
-  tags: string[];
-  created_by?: UserId | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface MemoryIngestRequest {
-  kind?: MemoryKind;
-  content: string;
-  source_uri: string;
-  source_label?: string | null;
-  tags?: string[];
-  strategy_skill_slug?: string | null;
-  tier?: MemoryTier;
-  topic_path?: string | null;
-  summary_line?: string | null;
-  author_kind?: MemoryAuthorKind;
-}
-
-export interface MemoryRecallRequest {
-  query: string;
-  limit?: number;
-  kind?: MemoryKind;
-  include_external_mcp?: boolean;
-}
-
-export interface MemoryRecallHit {
-  entry: MemoryEntryView;
-  score: number;
-  matched_via: string;
-}
-
-export interface MemoryRecallResponse {
-  hits: MemoryRecallHit[];
-  active_driver: MemoryDriverKind;
-  external_fallback_notice?: string | null;
-}
-
-export interface MemoryUpdateRequest {
-  content?: string;
-  kind?: MemoryKind;
-  tags?: string[];
-  source_label?: string;
-  tier?: MemoryTier;
-  topic_path?: string;
-  summary_line?: string;
-  expected_rev?: number;
-}
-
-export interface MemoryVersionView {
-  id: string;
-  entry_id: string;
-  version_rev: number;
-  content: string;
-  summary_line: string;
-  tier: MemoryTier;
-  topic_path: string;
-  author_kind: MemoryAuthorKind;
-  actor_user_id?: UserId | null;
-  change_reason: string;
-  created_at: string;
-}
-
-export interface RestoreMemoryVersionRequest {
-  version_rev: number;
-}
-
-export interface MemoryConflictBody {
-  error: string;
-  expected_rev: number;
-  current_rev: number;
-  latest: MemoryEntryView;
-}
-
 export type UpdateSpaceMemoryResult =
   | { ok: true; entry: MemoryEntryView }
   | { ok: false; conflict: MemoryConflictBody };
-
-export interface MemoryForgetResponse {
-  forgotten: boolean;
-  entry_id: string;
-  provider_id: string;
-}
-
-export interface MemoryProviderConfigView {
-  space_id: SpaceId;
-  active_driver: MemoryDriverKind;
-  mcp_server_id?: string | null;
-  strategy_skill_slug: string;
-  memory_rev?: number;
-  hot_token_cap?: number;
-  index_token_cap?: number;
-  updated_at?: string | null;
-}
-
-export interface UpdateMemoryProviderConfigRequest {
-  active_driver: MemoryDriverKind;
-  mcp_server_id?: string | null;
-  strategy_skill_slug?: string | null;
-  hot_token_cap?: number | null;
-  index_token_cap?: number | null;
-}
 
 /* ==========================================================================
    60s Onboarding: Preset Bot Templates & Batch Local Provider Import (P2-1)
    ========================================================================== */
 
-export interface PresetBotTriggerTemplate {
-  name: string;
-  kind: string;
-  cron_expr: string;
-  prompt_template: string;
-  enabled: boolean;
-  require_hitl: boolean;
-}
-
-export interface PresetBotPermissionBinding {
-  plugin_id: string;
-  plugin_driver: string;
-  allowed_capabilities: string[];
-  required_role: string;
-  hitl_required: boolean;
-}
-
-export interface PresetBotTemplate {
-  template_id: string;
-  slug: string;
-  name: string;
-  description: string;
-  avatar_emoji: string;
-  system_prompt: string;
-  harness_engine: string;
-  permission_matrix: PresetBotPermissionBinding[];
-  default_trigger: PresetBotTriggerTemplate;
-}
-
-export interface SetupTemplatesResponse {
-  templates: PresetBotTemplate[];
-}
-
-export interface BootstrapSetupTemplatesRequest {
-  space_id: SpaceId;
-  template_ids?: string[];
-  model?: string | null;
-}
-
-export interface BootstrappedPresetBot {
-  template_id: string;
-  bot: Record<string, unknown>;
-  trigger: Record<string, unknown>;
-  bindings_applied: number;
-}
-
-export interface BootstrapSetupTemplatesResponse {
-  space_id: SpaceId;
-  created: BootstrappedPresetBot[];
-}
-
-export interface DetectedLocalProviderInput {
-  source_tool: string;
-  name: string;
-  kind: ProviderKind;
-  base_url: string;
-  default_model: string;
-  models?: string[] | null;
-  api_key?: string | null;
-  is_default?: boolean | null;
-}
-
-export interface ImportLocalProvidersRequest {
-  providers: DetectedLocalProviderInput[];
-  skip_duplicates?: boolean;
-}
-
-export interface ImportedProviderResult {
-  source_tool: string;
-  name: string;
-  kind: ProviderKind;
-  status: string;
-  api_key_hint?: string | null;
-  provider?: ProviderSummary | null;
-  reason?: string | null;
-}
-
-export interface ImportLocalProvidersResponse {
-  imported_count: number;
-  skipped_count: number;
-  failed_count: number;
-  results: ImportedProviderResult[];
-}
-
 /* ==========================================================================
    Auto-Incremental Updater & Encrypted Backup/Restore/Sync (P2-2)
    ========================================================================== */
-
-export type UpdatePhase =
-  | 'idle'
-  | 'checking'
-  | 'downloading'
-  | 'verifying'
-  | 'staged'
-  | 'applying'
-  | 'health_probing'
-  | 'completed'
-  | 'rolled_back'
-  | 'failed';
-
-export interface UpdateProgressSnapshot {
-  phase: UpdatePhase;
-  current_version: string;
-  target_version?: string | null;
-  downloaded_bytes: number;
-  total_bytes?: number | null;
-  progress_percent: number;
-  staged_path?: string | null;
-  backup_path?: string | null;
-  rollback_performed: boolean;
-  last_error?: string | null;
-  updated_at: string;
-}
-
-export interface VerifyManifestRequest {
-  manifest_raw_b64: string;
-  detached_signature_b64: string;
-  public_key_override?: string | null;
-  require_expires_at?: boolean;
-}
-
-export interface VerifyManifestResponse {
-  verified: boolean;
-  manifest: SignedReleaseManifest;
-  evaluation: unknown;
-}
-
-export interface ApplyUpdateRequest {
-  target_version: string;
-  artifact_url: string;
-  expected_sha256: string;
-  signature_b64: string;
-  public_key_override?: string | null;
-  target_binary_path: string;
-  healthz_url?: string | null;
-  health_timeout_secs?: number | null;
-  mode?: UpdateMode | null;
-}
-
-export interface ApplyUpdateOutcome {
-  phase: UpdatePhase;
-  target_version: string;
-  backup_path: string;
-  rollback_performed: boolean;
-  message: string;
-}
-
-export interface ApplyUpdateResponse {
-  outcome: ApplyUpdateOutcome;
-  job?: UpdateJobSummary | null;
-}
-
-export interface BackupBlobEntry {
-  key: string;
-  size_bytes: number;
-  sha256: string;
-}
-
-export interface EncryptedBackupManifest {
-  format_version: number;
-  created_at: string;
-  source_instance: string;
-  fdbase_version: string;
-  pg_dump_included: boolean;
-  pg_dump_size_bytes: number;
-  pg_dump_sha256?: string | null;
-  blob_count: number;
-  total_blob_bytes: number;
-  blobs: BackupBlobEntry[];
-  manifest_digest_sha256: string;
-}
-
-export interface CreateEncryptedBackupRequest {
-  passphrase: string;
-  source_instance?: string | null;
-  filename?: string | null;
-  include_pg_dump?: boolean;
-  include_blobs?: boolean;
-}
-
-export interface CreateEncryptedBackupResponse {
-  backup_filename: string;
-  backup_path: string;
-  archive_size_bytes: number;
-  archive_sha256: string;
-  manifest: EncryptedBackupManifest;
-}
-
-export type BackupRestoreMode = 'verify_only' | 'restore';
-
-export interface VerifyOrRestoreBackupRequest {
-  passphrase: string;
-  backup_filename?: string | null;
-  archive_b64?: string | null;
-  mode: BackupRestoreMode;
-  restore_subdir?: string | null;
-}
-
-export interface RestoreBackupReceipt {
-  manifest: EncryptedBackupManifest;
-  restored_blobs: number;
-  pg_dump_restored_path?: string | null;
-}
-
-export interface VerifyOrRestoreBackupResponse {
-  verified: boolean;
-  mode: BackupRestoreMode;
-  manifest: EncryptedBackupManifest;
-  restore_receipt?: RestoreBackupReceipt | null;
-}
-
-export interface SyncBackupToRemoteRequest {
-  backup_filename: string;
-  remote_url: string;
-  remote_bearer_token: string;
-}
-
-export interface RemoteSyncReceipt {
-  remote_url: string;
-  status_code: number;
-  archive_size_bytes: number;
-  archive_sha256: string;
-  synced_at: string;
-}
 
 export * from './workflows';
 export type {

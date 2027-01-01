@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_INPUT,
   DEFAULT_OUT_DIR,
+  checkApiClientSync,
   generateApiClientFiles,
   renderSchemaType,
   syncApiClient,
@@ -263,4 +264,22 @@ test('real repository packages/api-client generated files are in sync with docs/
   );
   assert.ok(res.stats.schemaCount >= 440, `expected >= 440 schemas, got ${res.stats.schemaCount}`);
   assert.ok(res.stats.pathCount >= 195, `expected >= 195 paths, got ${res.stats.pathCount}`);
+
+  // Repo-lint helper checkApiClientSync reports 0 findings on synced repo and catches drift in temp dir
+  assert.deepEqual(checkApiClientSync(path.resolve(MODULE_DIR, '..')), []);
+  const dir = makeTempDir('fdbase-api-client-lint-');
+  try {
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'packages', 'api-client', 'src', 'generated'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'docs', 'openapi.json'),
+      JSON.stringify({ openapi: '3.1.0', info: { version: '0.1.0' }, components: { schemas: {} }, paths: {} }),
+      'utf8',
+    );
+    const findings = checkApiClientSync(dir);
+    assert.ok(findings.length > 0);
+    assert.equal(findings[0].rule, 'api-client-sync');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
