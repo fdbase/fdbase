@@ -26,12 +26,10 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
       {feedback.kind === 'error' ? <div className="settings-notice is-error" role="alert">{feedback.message}</div> : null}
       {feedback.kind === 'notice' ? <div className="settings-notice is-success" role="status">{feedback.message}</div> : null}
 
-      <h3 className="settings-section-title">本机偏好</h3>
       <div className="settings-card" data-settings-anchor="appearance-device-theme">
         <div className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-title">当前设备主题</span>
-            <span className="settings-row-sub">仅保存在当前浏览器与设备，切换后即时生效。</span>
           </div>
           <div className="settings-segmented" role="group" aria-label="当前设备主题">
             {THEME_OPTIONS.map((opt) => (
@@ -49,7 +47,6 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
         </div>
       </div>
 
-      <h3 className="settings-section-title">组织默认设置</h3>
       <form
         className="settings-card"
         data-settings-anchor="appearance-org-theme"
@@ -59,7 +56,6 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
         <div className="settings-row">
           <div className="settings-row-info">
             <label className="settings-row-title" htmlFor="settings-default-theme">组织默认主题</label>
-            <span className="settings-row-sub">成员未手动指定设备主题时，默认采用此配色方案。</span>
           </div>
           <div className="settings-control-col">
             <Select
@@ -78,9 +74,7 @@ export function AppearanceSection({ isAdmin }: { isAdmin: boolean }) {
         </div>
         {isAdmin ? (
           <div className="settings-row">
-            <div className="settings-row-info">
-              <span className="settings-row-sub">保存后将作为组织默认外观偏好同步给新会话。</span>
-            </div>
+            <div className="settings-row-info" />
             <div className="settings-row-actions">
               <button type="submit" className="settings-action-btn is-primary" disabled={isSaving || isLoading || !settings}>
                 {isSaving ? '保存中…' : '保存默认主题'}
