@@ -1978,16 +1978,56 @@ export const apiClient = {
     spaceId: string,
     onEvent: (ev: SystemEvent) => void,
     onResync?: () => void,
-  ): () => void {
+    opts?: {
+      onStateChange?: (state: {
+        status: "connecting" | "connected" | "reconnecting" | "offline";
+        consecutiveFailures: number;
+        lastError?: string | null;
+      }) => void;
+    },
+  ): (() => void) & { reconnectNow: () => void } {
     let closed = false;
     let sinceRev = 0;
     let attempt = 0;
+    let manualReconnect = false;
     let controller: AbortController | null = null;
+    let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+    let sleepResolve: (() => void) | null = null;
     const delays = [1000, 2000, 5000, 10000];
+
+    const wakeSleep = () => {
+      if (sleepTimer) {
+        clearTimeout(sleepTimer);
+        sleepTimer = null;
+      }
+      if (sleepResolve) {
+        const resolve = sleepResolve;
+        sleepResolve = null;
+        resolve();
+      }
+    };
+
+    const waitMs = (ms: number) =>
+      new Promise<void>((resolve) => {
+        sleepResolve = resolve;
+        sleepTimer = setTimeout(() => {
+          sleepTimer = null;
+          sleepResolve = null;
+          resolve();
+        }, ms);
+      });
 
     const loop = async () => {
       while (!closed) {
+        if (attempt === 0) {
+          opts?.onStateChange?.({
+            status: "connecting",
+            consecutiveFailures: 0,
+            lastError: null,
+          });
+        }
         controller = new AbortController();
+        let lastError: string | null = null;
         try {
           const origin = getApiOrigin();
           const token = clientConfig.getToken();
@@ -2006,6 +2046,11 @@ export const apiClient = {
           }
           if (res.ok) {
             attempt = 0;
+            opts?.onStateChange?.({
+              status: "connected",
+              consecutiveFailures: 0,
+              lastError: null,
+            });
             await consumeSse(
               res,
               (eventType, data, id) => {
@@ -2027,22 +2072,44 @@ export const apiClient = {
               },
               controller.signal,
             );
+          } else {
+            lastError = `HTTP ${res.status}`;
           }
-        } catch {
-          // retry with backoff unless closed
+        } catch (err) {
+          if (!closed && !manualReconnect) {
+            lastError = err instanceof Error ? err.message : String(err);
+          }
         }
         if (closed) break;
-        const delay = delays[Math.min(attempt, delays.length - 1)];
+        if (manualReconnect) {
+          manualReconnect = false;
+          attempt = 0;
+          continue;
+        }
         attempt += 1;
-        await new Promise((r) => setTimeout(r, delay));
+        opts?.onStateChange?.({
+          status: attempt >= delays.length ? "offline" : "reconnecting",
+          consecutiveFailures: attempt,
+          lastError,
+        });
+        const delay = delays[Math.min(attempt - 1, delays.length - 1)];
+        await waitMs(delay);
       }
     };
 
     void loop();
-    return () => {
+    const stop = (() => {
       closed = true;
+      wakeSleep();
+      controller?.abort();
+    }) as (() => void) & { reconnectNow: () => void };
+    stop.reconnectNow = () => {
+      if (closed) return;
+      manualReconnect = true;
+      wakeSleep();
       controller?.abort();
     };
+    return stop;
   },
 
   /* ── Composable Home Canvases & Table Aggregations (ADR-0004) ────── */

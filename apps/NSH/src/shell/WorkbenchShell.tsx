@@ -1,13 +1,20 @@
 /**
  * WorkbenchShell — Pixel-exact Codync 3-column chrome shell:
- * 46px `TitleBarChrome` + 64px `Sidebar` NavRail + inset 16px rounded `SplitCard` (`pr-2 pb-2`)
+ * 46px `TitleBarChrome` + adaptive `Sidebar` NavRail + inset 16px rounded `SplitCard` (`pr-2 pb-2`)
  * with whisper-fast 110ms GPU route settle (`createMotion`, honors macOS Reduce Motion).
+ * ZC-17 & ZC-31:
+ * - Zen mode keeps a transparent `h-7` (28px) `<TitleBar>` drag strip + hover exit button.
+ * - Quit Guard dynamically covers both active recordings and active background/streaming runs.
  */
-import { createMotion, effect, type JSX, View } from "nsh";
+import { createMotion, effect, type JSX, Text, View } from "nsh";
+import { Button, TitleBar } from "nsh/base";
 import { Application } from "nsh/desktop";
 import { t } from "../lib/i18n";
+import { getWorkbenchShortcutLabel } from "../lib/shortcuts";
 import {
+  activeRecording,
   activeRoute,
+  activeRunCount,
   bootState,
   prepareAppShutdown,
   quitConfirmOpen,
@@ -15,7 +22,7 @@ import {
   zenMode,
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
-import { G2, ToneButton, ToneDialog, ToneToastHost } from "../ui";
+import { G2, MOTION, ToneButton, ToneDialog, ToneIcon, ToneToastHost } from "../ui";
 import { LocaleTransitionEffect } from "../ui/LocaleTransitionEffect";
 import { WorkbenchViewRouter } from "../views";
 import { CommandPalette } from "./CommandPalette";
@@ -46,9 +53,52 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
     lastRoute = cur;
   });
 
+  const quitTitle = () => {
+    const rec = activeRecording();
+    const runs = activeRunCount();
+    if (rec && runs > 0) return t("quit.recordingAndRunsTitle");
+    if (runs > 0) return t("quit.activeRunsTitle");
+    return t("quit.recordingTitle");
+  };
+
+  const quitDescription = () => {
+    const rec = activeRecording();
+    const runs = activeRunCount();
+    if (rec && runs > 0) return t("quit.recordingAndRunsDesc", { count: runs });
+    if (runs > 0) return t("quit.activeRunsDesc", { count: runs });
+    return t("quit.recordingDesc");
+  };
+
+  const quitKeepLabel = () =>
+    activeRecording() && activeRunCount() === 0 ? t("quit.keepRecording") : t("quit.keepWorking");
+
   return (
     <View testID="workbench-shell" class="flex-1 bg-chrome font-sans">
-      <If when={!zenMode()}>
+      <If
+        when={!zenMode()}
+        else={
+          <TitleBar
+            testID="zen-titlebar"
+            class="h-7 flex-row items-center justify-end bg-transparent px-3 select-none"
+          >
+            <Button
+              accessibilityLabel={t("zen.exitHint", {
+                shortcut: getWorkbenchShortcutLabel("toggleZen"),
+              })}
+              testID="zen-exit-btn"
+              onPress={() => zenMode.set(false)}
+              style={MOTION.press}
+              class="h-6 flex-row items-center gap-1.5 rounded-full bg-tint-field/70 hover:bg-tint-strong px-2.5 opacity-60 hover:opacity-100 transition-opacity duration-150"
+            >
+              <ToneIcon name="minimize-2" size={12} class="tint-ink-secondary" />
+              <Text class="text-xs text-ink-secondary">{t("zen.exit")}</Text>
+              <Text class="text-xs text-ink-tertiary tabular-nums">
+                {getWorkbenchShortcutLabel("toggleZen")}
+              </Text>
+            </Button>
+          </TitleBar>
+        }
+      >
         <TitleBarChrome />
       </If>
 
@@ -86,23 +136,25 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
       <QuickCaptureWindow />
       <ProfileEditorDialog />
 
-      {/* Active Recording Quit Guard */}
+      {/* Active Recording & Active Runs Quit Guard */}
       <ToneDialog
         open={quitConfirmOpen()}
         role="alertdialog"
-        title={t("quit.recordingTitle")}
-        description={t("quit.recordingDesc")}
+        title={quitTitle()}
+        description={quitDescription()}
         onClose={() => quitConfirmOpen.set(false)}
         footer={
           <>
             <ToneButton
               variant="ghost"
-              label={t("quit.keepRecording")}
+              label={quitKeepLabel()}
+              testID="quit-guard-keep-btn"
               onPress={() => quitConfirmOpen.set(false)}
             />
             <ToneButton
               variant="danger"
               label={t("quit.stopAndQuit")}
+              testID="quit-guard-confirm-btn"
               onPress={() => {
                 quitConfirmOpen.set(false);
                 void prepareAppShutdown().finally(() => Application.quit());

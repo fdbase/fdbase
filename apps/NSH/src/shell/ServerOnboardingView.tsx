@@ -1,13 +1,14 @@
 /**
  * ServerOnboardingView — Handles non-ready boot states cleanly:
- * - `booting`: local server startup indicator
+ * - `booting`: local server startup indicator with live `localServerStatus().phase` (ZC-27)
  * - `local_failed`: real error surface + Retry Local Server + switch to remote
  * - `onboarding`: remote server sign-in (OIDC PKCE, Pair Code, API Token, Email/Password)
- *   with strict server-list update BEFORE `activeServerId` switch and non-empty credential guard.
+ *   with strict server-list update BEFORE `activeServerId` switch, non-empty credential guard,
+ *   and reactive `bootError` sync (ZC-27).
  */
-import { effect, type JSX, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, signal, Text, View } from "nsh";
 import { apiClient } from "../lib/api";
-import { t } from "../lib/i18n";
+import { type MessageKey, t } from "../lib/i18n";
 import { nativeBridge } from "../lib/native";
 import {
   activeServer,
@@ -17,12 +18,20 @@ import {
   bootState,
   hydrateBootstrapData,
   hydrateServersAndBootstrap,
+  localServerStatus,
   pendingPairLink,
   servers,
   switchServer,
 } from "../lib/store";
-import type { ServerProbeResult } from "../lib/types";
+import type { LocalServerStatus, ServerProbeResult } from "../lib/types";
 import { G2, ToneButton, ToneInput } from "../ui";
+
+const PHASE_LABEL_KEYS: Record<LocalServerStatus["phase"], MessageKey> = {
+  stopped: "onboarding.phase.stopped",
+  starting: "onboarding.phase.starting",
+  running: "onboarding.phase.running",
+  error: "onboarding.phase.error",
+};
 
 export function ServerOnboardingView(): JSX.Element {
   const initialSrv = activeServer();
@@ -36,7 +45,9 @@ export function ServerOnboardingView(): JSX.Element {
   const oidcBusySlug = signal<string | null>(null);
   const oidcPending = signal(false);
   const probed = signal<ServerProbeResult | null>(null);
-  const errorMsg = signal<string | null>(bootError());
+  const errorMsg = signal<string | null>(null);
+  // ZC-27: Reactively derive displayed error from local form validation or async `bootError` without writing signals inside an effect.
+  const displayedError = computed<string | null>(() => errorMsg() ?? bootError());
 
   // Apply incoming `fdb://pair` deep-link parameters automatically
   effect(() => {
@@ -79,6 +90,7 @@ export function ServerOnboardingView(): JSX.Element {
     if (!targetOrigin) return;
     probing.set(true);
     errorMsg.set(null);
+    bootError.set(null);
     try {
       const res = await nativeBridge.serversProbe(targetOrigin);
       probed.set(res);
@@ -97,6 +109,7 @@ export function ServerOnboardingView(): JSX.Element {
     if (!targetOrigin) return;
     oidcBusySlug.set(providerSlug);
     errorMsg.set(null);
+    bootError.set(null);
     try {
       const saved = await upsertAndSelectRemoteServer(targetOrigin);
       const started = await nativeBridge.oidcStart(saved.id, providerSlug);
@@ -121,6 +134,7 @@ export function ServerOnboardingView(): JSX.Element {
 
     busy.set(true);
     errorMsg.set(null);
+    bootError.set(null);
     try {
       const probe = await nativeBridge.serversProbe(targetOrigin);
       probed.set(probe);
@@ -173,11 +187,16 @@ export function ServerOnboardingView(): JSX.Element {
     }
   };
 
+  const phaseLabel = () => t(PHASE_LABEL_KEYS[localServerStatus().phase] ?? "onboarding.phase.starting");
+
   return (
     <View testID="server-onboarding-view" class="flex-1 bg-background items-center justify-center p-8">
       <If when={bootState() === "booting"}>
-        <View testID="boot-loading-state" class="w-[380px] max-w-full gap-3 items-center">
+        <View testID="boot-loading-state" class="w-[380px] max-w-full gap-2 items-center">
           <Text class="text-base font-medium text-foreground">{t("onboarding.booting")}</Text>
+          <Text testID="boot-phase-label" class="text-xs text-ink-secondary">
+            {phaseLabel()}
+          </Text>
         </View>
       </If>
 
@@ -283,9 +302,9 @@ export function ServerOnboardingView(): JSX.Element {
                 onChange={(v) => password.set(v)}
               />
             </View>
-            <If when={Boolean(errorMsg())}>
+            <If when={Boolean(displayedError())}>
               <Text testID="onboarding-error" class="text-xs text-destructive">
-                {errorMsg()}
+                {displayedError()}
               </Text>
             </If>
             <View class="flex-row items-center justify-between pt-1">
