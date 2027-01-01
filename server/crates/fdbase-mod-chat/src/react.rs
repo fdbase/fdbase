@@ -5,25 +5,21 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
-use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest};
-use fdbase_proto::dto::chat::{ChatStreamEvent, ConversationSummary, MessageView};
-use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
+use fdbase_proto::dto::approvals::CreateApprovalRequest;
+use fdbase_proto::dto::chat::{ChatStreamEvent, ConversationSummary};
 use fdbase_proto::dto::ext::{ToolDescriptor, ToolExecutionOutput, ToolInvocation, ToolRiskLevel};
-use fdbase_proto::{
-    AppError, ConversationId, MessageId, MessageRole, MessageStatus, Principal, ProviderId, SpaceId,
-};
+use fdbase_proto::{AppError, MessageId, MessageRole, Principal, ProviderId, SpaceId};
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{
-    ChatCitationContext, ChatEventBridge, ChatHistoryMessage, ChatLlmBridge, ChatToolBridge,
-    LlmStreamChunk, LlmToolCall, LlmTurnMessage, LlmTurnOutput, StreamUsage,
+    ChatCitationContext, ChatHistoryMessage, ChatLlmBridge, ChatToolBridge, LlmStreamChunk,
+    LlmToolCall, LlmTurnMessage, LlmTurnOutput, StreamUsage,
 };
 use crate::domain::{
-    ToolTraceStep, UsageAccumulator, build_citation_system_context, build_resume_plan,
-    build_resumed_metadata, build_tool_system_context, build_write_tool_approval_request,
-    make_preview,
+    ToolTraceStep, UsageAccumulator, build_citation_system_context, build_tool_system_context,
+    build_write_tool_approval_request,
 };
 use crate::guard::{GuardDecision, MAX_REACT_STEPS, RepeatToolGuard};
 use crate::p02::{
@@ -31,6 +27,11 @@ use crate::p02::{
     build_workspace_refs_system_context,
 };
 use crate::repo::ChatRepo;
+
+#[path = "react_resume.rs"]
+mod react_resume;
+
+pub(crate) use react_resume::resume_after_approval;
 
 /// Outcome of driving an LLM stream alongside a `CancellationToken`.
 #[derive(Debug)]
@@ -43,9 +44,15 @@ pub(crate) enum StreamDriveOutcome {
     },
     Cancelled {
         partial_content: String,
+        partial_thinking: String,
+        thinking_elapsed_ms: u64,
+        usage: Option<StreamUsage>,
     },
     Failed {
         partial_content: String,
+        partial_thinking: String,
+        thinking_elapsed_ms: u64,
+        usage: Option<StreamUsage>,
         error: AppError,
     },
 }
@@ -100,9 +107,13 @@ enum PumpOutcome<T> {
     },
     Cancelled {
         partial_content: String,
+        partial_thinking: String,
+        thinking_elapsed_ms: u64,
     },
     Failed {
         partial_content: String,
+        partial_thinking: String,
+        thinking_elapsed_ms: u64,
         error: AppError,
     },
 }
@@ -124,6 +135,8 @@ where
     if cancel.is_cancelled() {
         return PumpOutcome::Cancelled {
             partial_content: accumulated,
+            partial_thinking: accumulated_thinking,
+            thinking_elapsed_ms,
         };
     }
 
@@ -199,6 +212,8 @@ where
     if was_cancelled || cancel.is_cancelled() {
         return PumpOutcome::Cancelled {
             partial_content: accumulated,
+            partial_thinking: accumulated_thinking,
+            thinking_elapsed_ms,
         };
     }
     match llm_result {
@@ -210,10 +225,14 @@ where
         },
         Some(Err(error)) => PumpOutcome::Failed {
             partial_content: accumulated,
+            partial_thinking: accumulated_thinking,
+            thinking_elapsed_ms,
             error,
         },
         None => PumpOutcome::Failed {
             partial_content: accumulated,
+            partial_thinking: accumulated_thinking,
+            thinking_elapsed_ms,
             error: AppError::Internal("LLM stream terminated without returning a result".into()),
         },
     }
@@ -264,14 +283,26 @@ pub(crate) async fn drive_llm_stream(
             thinking_elapsed_ms,
             usage: result,
         },
-        PumpOutcome::Cancelled { partial_content } => {
-            StreamDriveOutcome::Cancelled { partial_content }
-        }
+        PumpOutcome::Cancelled {
+            partial_content,
+            partial_thinking,
+            thinking_elapsed_ms,
+        } => StreamDriveOutcome::Cancelled {
+            partial_content,
+            partial_thinking,
+            thinking_elapsed_ms,
+            usage: None,
+        },
         PumpOutcome::Failed {
             partial_content,
+            partial_thinking,
+            thinking_elapsed_ms,
             error,
         } => StreamDriveOutcome::Failed {
             partial_content,
+            partial_thinking,
+            thinking_elapsed_ms,
+            usage: None,
             error,
         },
     }
@@ -287,7 +318,8 @@ pub(crate) async fn run_explicit_tool_command(
         return Err(AppError::BadRequest("agent tools are not enabled".into()));
     };
     let Some(descriptor) = tool_bridge
-        .list_tools()
+        .list_tools_for_space(params.principal, params.conv.space_id)
+        .await?
         .into_iter()
         .find(|d| d.name == invocation.tool_name)
     else {
@@ -316,6 +348,7 @@ pub(crate) async fn run_explicit_tool_command(
         )));
     }
 
+    let tool_name_for_err = invocation.tool_name.clone();
     let _ = params
         .stream_tx
         .send(ChatStreamEvent::ToolStarted {
@@ -326,9 +359,28 @@ pub(crate) async fn run_explicit_tool_command(
 
     let started = Instant::now();
     let args_clone = invocation.arguments.clone();
-    let output = tool_bridge
+    let output = match tool_bridge
         .invoke_tool(params.principal, params.conv.space_id, invocation)
-        .await?;
+        .await
+    {
+        Ok(out) => out,
+        Err(err) => {
+            let err_msg = err.to_string();
+            let failed_output = ToolExecutionOutput {
+                tool_name: tool_name_for_err,
+                ok: false,
+                summary: err_msg.clone(),
+                result_json: json!({ "ok": false, "error": err_msg }),
+            };
+            let _ = params
+                .stream_tx
+                .send(ChatStreamEvent::ToolCompleted {
+                    output: failed_output,
+                })
+                .await;
+            return Err(err);
+        }
+    };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
     let _ = params
         .stream_tx
@@ -517,9 +569,27 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
                     }
                     result
                 }
-                PumpOutcome::Cancelled { partial_content } => {
+                PumpOutcome::Cancelled {
+                    partial_content,
+                    partial_thinking,
+                    thinking_elapsed_ms,
+                } => {
+                    if !partial_thinking.is_empty() {
+                        if !final_thinking.is_empty() {
+                            final_thinking.push('\n');
+                        }
+                        final_thinking.push_str(&partial_thinking);
+                        total_thinking_elapsed_ms =
+                            total_thinking_elapsed_ms.saturating_add(thinking_elapsed_ms);
+                    }
+                    let partial_usage = (step_idx > 0).then(|| usage_acc.into_stream_usage());
                     return Ok(ReactOutcome::Stream(
-                        StreamDriveOutcome::Cancelled { partial_content },
+                        StreamDriveOutcome::Cancelled {
+                            partial_content,
+                            partial_thinking: final_thinking,
+                            thinking_elapsed_ms: total_thinking_elapsed_ms,
+                            usage: partial_usage,
+                        },
                         tool_outputs,
                         tool_trace,
                         compactions,
@@ -527,11 +597,25 @@ pub(crate) async fn run_react_loop(params: ReactParams<'_>) -> Result<ReactOutco
                 }
                 PumpOutcome::Failed {
                     partial_content,
+                    partial_thinking,
+                    thinking_elapsed_ms,
                     error,
                 } => {
+                    if !partial_thinking.is_empty() {
+                        if !final_thinking.is_empty() {
+                            final_thinking.push('\n');
+                        }
+                        final_thinking.push_str(&partial_thinking);
+                        total_thinking_elapsed_ms =
+                            total_thinking_elapsed_ms.saturating_add(thinking_elapsed_ms);
+                    }
+                    let partial_usage = (step_idx > 0).then(|| usage_acc.into_stream_usage());
                     return Ok(ReactOutcome::Stream(
                         StreamDriveOutcome::Failed {
                             partial_content,
+                            partial_thinking: final_thinking,
+                            thinking_elapsed_ms: total_thinking_elapsed_ms,
+                            usage: partial_usage,
                             error,
                         },
                         tool_outputs,
@@ -717,6 +801,17 @@ async fn execute_readonly_tool_call(
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let err_msg = err.to_string();
             let err_json = json!({ "ok": false, "error": err_msg });
+            let failed_output = ToolExecutionOutput {
+                tool_name: call.name.clone(),
+                ok: false,
+                summary: err_msg.clone(),
+                result_json: err_json.clone(),
+            };
+            let _ = stream_tx
+                .send(ChatStreamEvent::ToolCompleted {
+                    output: failed_output,
+                })
+                .await;
             tool_trace.push(ToolTraceStep::failed(
                 Some(call.id.clone()),
                 &call.name,
@@ -734,127 +829,86 @@ async fn execute_readonly_tool_call(
     }
 }
 
-/// Resumes a suspended HITL conversation turn after an approval decision (`Approved` or `Rejected`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn resume_after_approval(
-    repo: &ChatRepo,
-    principal: &Principal,
-    conversation_id: ConversationId,
-    approval: &ApprovalSummary,
-    tool_output: Option<&ToolExecutionOutput>,
-    llm: Arc<dyn ChatLlmBridge>,
-    tools: Option<Arc<dyn ChatToolBridge>>,
-    events: Arc<dyn ChatEventBridge>,
-) -> Result<MessageView, AppError> {
-    let conv = repo
-        .get_conversation(principal.org_id, conversation_id)
-        .await?;
-    let history = repo
-        .load_history_for_llm(principal.org_id, conversation_id, None)
-        .await?;
-
-    let mut messages: Vec<LlmTurnMessage> = history
-        .into_iter()
-        .map(|h| LlmTurnMessage::text(h.role, h.content))
-        .collect();
-
-    let (resume_prompt, fallback_text, trace_step) = build_resume_plan(approval, tool_output);
-    messages.push(LlmTurnMessage::text(MessageRole::System, resume_prompt));
-
-    let readonly_tools: Vec<ToolDescriptor> = match tools.as_ref() {
-        Some(tb) => tb
-            .list_tools_for_space(principal, conv.space_id)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| d.risk_level == ToolRiskLevel::ReadOnly)
-            .collect(),
-        None => Vec::new(),
-    };
-
-    let (delta_tx, mut delta_rx) = mpsc::channel::<String>(64);
-    let llm_res = llm
-        .stream_turn_with_tools(
-            principal,
-            conv.space_id,
-            conv.provider_id,
-            conv.model_override.as_deref(),
-            messages,
-            readonly_tools,
-            CancellationToken::new(),
-            delta_tx,
-        )
-        .await;
-
-    let mut streamed = String::new();
-    while let Ok(chunk) = delta_rx.try_recv() {
-        streamed.push_str(&chunk);
-    }
-
-    let (content, usage_opt) = match llm_res {
-        Ok(turn) => {
-            let text = if !turn.content.trim().is_empty() {
-                turn.content
-            } else if !streamed.trim().is_empty() {
-                streamed
-            } else {
-                fallback_text
-            };
-            (text, Some(turn.usage))
-        }
-        Err(err) => {
-            tracing::warn!(
-                approval_id = %approval.id,
-                conversation_id = %conversation_id,
-                error = %err,
-                "LLM resume after approval failed; persisting deterministic fallback summary"
-            );
-            (fallback_text, None)
-        }
-    };
-
-    let metadata = build_resumed_metadata(approval, &trace_step, tool_output, usage_opt.as_ref());
-    let persisted = repo
-        .insert_message(
-            conversation_id,
-            principal.org_id,
-            conv.space_id,
-            MessageRole::Assistant,
-            None,
-            &conv.agent_name,
-            &content,
-            None,
-            Some(approval.id),
-            MessageStatus::Completed,
-            metadata,
-        )
-        .await?;
-
-    let preview = make_preview(&content);
-    repo.touch_conversation_preview(
-        conversation_id,
-        principal.org_id,
-        &preview,
-        persisted.created_at,
-    )
-    .await?;
-
-    if let Ok(updated_conv) = repo
-        .get_conversation(principal.org_id, conversation_id)
-        .await
-    {
-        events.emit(SystemEvent::ConversationUpdated {
-            conversation: updated_conv,
-            attention_dot: AttentionDot::Unread,
-        });
-    }
-
-    Ok(persisted)
-}
-
 #[cfg(test)]
 mod tests {
+    use fdbase_proto::{OrgId, Role, SessionId, UserId};
+
     use super::*;
+
+    struct AlwaysFailToolBridge;
+
+    impl ChatToolBridge for AlwaysFailToolBridge {
+        fn list_tools(&self) -> Vec<ToolDescriptor> {
+            Vec::new()
+        }
+
+        fn invoke_tool<'a>(
+            &'a self,
+            _principal: &'a Principal,
+            _space_id: SpaceId,
+            invocation: ToolInvocation,
+        ) -> crate::bridge::BoxFuture<'a, Result<ToolExecutionOutput, AppError>> {
+            Box::pin(async move {
+                Err(AppError::Internal(format!(
+                    "tool '{}' failed",
+                    invocation.tool_name
+                )))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_readonly_tool_call_emits_failed_tool_completed_event_on_error() {
+        let principal = Principal {
+            user_id: UserId::new(),
+            org_id: OrgId::new(),
+            role: Role::Owner,
+            email: "owner@fdbase.local".to_string(),
+            display_name: "Owner".to_string(),
+            session_id: SessionId::new(),
+        };
+        let space_id = SpaceId::new();
+        let bridge = AlwaysFailToolBridge;
+        let call = LlmToolCall {
+            id: "call_err_1".to_string(),
+            name: "kb_search".to_string(),
+            arguments: json!({ "query": "broken" }),
+        };
+        let mut messages = Vec::new();
+        let mut outputs = Vec::new();
+        let mut trace = Vec::new();
+        let (tx, mut rx) = mpsc::channel(8);
+
+        execute_readonly_tool_call(
+            &principal,
+            space_id,
+            &bridge,
+            &call,
+            &mut messages,
+            &mut outputs,
+            &mut trace,
+            &tx,
+        )
+        .await;
+        drop(tx);
+
+        let mut events = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            events.push(ev);
+        }
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0],
+            ChatStreamEvent::ToolStarted { tool_name, .. } if tool_name == "kb_search"
+        ));
+        assert!(matches!(
+            &events[1],
+            ChatStreamEvent::ToolCompleted { output }
+                if output.tool_name == "kb_search" && !output.ok
+        ));
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0].status, "failed");
+    }
 
     #[tokio::test]
     async fn pump_llm_chunk_stream_emits_thinking_delta_with_elapsed_ms_before_text() {

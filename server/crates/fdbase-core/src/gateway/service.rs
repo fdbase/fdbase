@@ -697,6 +697,7 @@ impl GatewayService {
                     finish_reason: raw.finish_reason,
                     context_window: override_ctx_window
                         .or_else(|| context_window_for_model(&model)),
+                    model,
                     cache_usage,
                     fallback_notice,
                     thought_signatures: raw.thought_signatures,

@@ -27,6 +27,18 @@ use crate::zeroclaw::{self, ChatEngine};
 use super::ChatService;
 
 impl ChatService {
+    pub(super) async fn emit_stream_error(
+        stream_tx: &mpsc::Sender<ChatStreamEvent>,
+        err: &AppError,
+    ) {
+        let _ = stream_tx
+            .send(ChatStreamEvent::Error {
+                code: err.error_code().to_string(),
+                message: err.to_string(),
+            })
+            .await;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn finalize_approval_gate<F>(
         &self,
@@ -48,9 +60,12 @@ impl ChatService {
             Err(err) => {
                 self.fail_assistant_message(
                     principal,
+                    conv.id,
                     assistant_msg_id,
+                    "",
                     &err,
                     failure_trace,
+                    &events,
                     stream_tx,
                 )
                 .await;
@@ -59,7 +74,7 @@ impl ChatService {
         };
 
         let (assistant_text, metadata) = build_message(&approval);
-        let finalized = self
+        let finalized = match self
             .repo
             .finalize_assistant_message(
                 assistant_msg_id,
@@ -69,12 +84,24 @@ impl ChatService {
                 MessageStatus::Completed,
                 metadata,
             )
-            .await?;
+            .await
+        {
+            Ok(msg) => msg,
+            Err(err) => {
+                Self::emit_stream_error(stream_tx, &err).await;
+                return Err(err);
+            }
+        };
 
         let preview = make_preview(&assistant_text);
-        self.repo
+        if let Err(err) = self
+            .repo
             .touch_conversation_preview(conv.id, principal.org_id, &preview, finalized.created_at)
-            .await?;
+            .await
+        {
+            Self::emit_stream_error(stream_tx, &err).await;
+            return Err(err);
+        }
 
         let _ = stream_tx
             .send(ChatStreamEvent::ApprovalRequired { approval })
@@ -91,150 +118,32 @@ impl ChatService {
         Ok(finalized)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn finalize_stream_outcome(
+    #[allow(clippy::too_many_arguments)] // reason: marks streaming assistant row failed while preserving partial content and emitting SSE error + attention dot
+    pub(super) async fn fail_assistant_message(
         &self,
         principal: &Principal,
         conversation_id: ConversationId,
         assistant_msg_id: MessageId,
-        user_content: &str,
-        citation_dtos: &[DocumentCitation],
-        tool_outputs: &[ToolExecutionOutput],
-        tool_trace: &[ToolTraceStep],
-        outcome: StreamDriveOutcome,
-        events: Arc<dyn ChatEventBridge>,
-        stream_tx: &mpsc::Sender<ChatStreamEvent>,
-    ) -> Result<MessageView, AppError> {
-        let (status, content, metadata, attention_dot, usage_opt, err_to_return) = match outcome {
-            StreamDriveOutcome::Completed {
-                content,
-                thinking,
-                thinking_elapsed_ms,
-                usage,
-            } => {
-                let token_usage = usage.to_token_usage();
-                let metadata = build_completed_metadata(
-                    &usage,
-                    &token_usage,
-                    &thinking,
-                    thinking_elapsed_ms,
-                    citation_dtos,
-                    tool_outputs,
-                    tool_trace,
-                );
-                (
-                    MessageStatus::Completed,
-                    content,
-                    metadata,
-                    AttentionDot::Unread,
-                    Some(token_usage),
-                    None,
-                )
-            }
-            StreamDriveOutcome::Cancelled { partial_content } => (
-                MessageStatus::Cancelled,
-                partial_content,
-                build_cancelled_metadata(citation_dtos, tool_outputs, tool_trace),
-                AttentionDot::None,
-                None,
-                None,
-            ),
-            StreamDriveOutcome::Failed {
-                partial_content,
-                error,
-            } => (
-                MessageStatus::Failed,
-                partial_content,
-                build_failed_metadata(&error, tool_trace),
-                AttentionDot::Failed,
-                None,
-                Some(error),
-            ),
-        };
-
-        if let Some(error) = err_to_return {
-            let _ = self
-                .repo
-                .finalize_assistant_message(
-                    assistant_msg_id,
-                    principal.org_id,
-                    &content,
-                    None,
-                    status,
-                    metadata,
-                )
-                .await;
-            let _ = stream_tx
-                .send(ChatStreamEvent::Error {
-                    code: error.error_code().to_string(),
-                    message: error.to_string(),
-                })
-                .await;
-            self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
-                .await;
-            return Err(error);
-        }
-
-        let finalized = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                &content,
-                None,
-                status,
-                metadata,
-            )
-            .await?;
-        let preview = resolve_preview(&content, user_content);
-        self.repo
-            .touch_conversation_preview(
-                conversation_id,
-                principal.org_id,
-                &preview,
-                finalized.created_at,
-            )
-            .await?;
-
-        let event = if status == MessageStatus::Cancelled {
-            ChatStreamEvent::Cancelled
-        } else {
-            ChatStreamEvent::Completed {
-                message: finalized.clone(),
-                usage: usage_opt,
-            }
-        };
-        let _ = stream_tx.send(event).await;
-        self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
-            .await;
-        Ok(finalized)
-    }
-
-    pub(super) async fn fail_assistant_message(
-        &self,
-        principal: &Principal,
-        assistant_msg_id: MessageId,
+        partial_content: &str,
         err: &AppError,
         tool_trace: &[ToolTraceStep],
+        events: &Arc<dyn ChatEventBridge>,
         stream_tx: &mpsc::Sender<ChatStreamEvent>,
     ) {
-        let metadata = build_failed_metadata(err, tool_trace);
+        let metadata = build_failed_metadata(err, "", 0, None, &[], &[], tool_trace);
         let _ = self
             .repo
             .finalize_assistant_message(
                 assistant_msg_id,
                 principal.org_id,
-                "",
+                partial_content,
                 None,
                 MessageStatus::Failed,
                 metadata,
             )
             .await;
-        let _ = stream_tx
-            .send(ChatStreamEvent::Error {
-                code: err.error_code().to_string(),
-                message: err.to_string(),
-            })
+        Self::emit_stream_error(stream_tx, err).await;
+        self.emit_conversation_updated(principal, conversation_id, AttentionDot::Failed, events)
             .await;
     }
 
@@ -258,6 +167,7 @@ impl ChatService {
         &self,
         principal: &Principal,
         conv: &ConversationSummary,
+        user_message_id: Option<MessageId>,
         user_content: &str,
         assistant_msg_id: MessageId,
         citations: &[ChatCitationContext],
@@ -276,13 +186,54 @@ impl ChatService {
     ) -> Result<MessageView, AppError> {
         let conversation_id = conv.id;
         let citation_dtos: Vec<_> = citations.iter().map(|c| c.citation.clone()).collect();
-        let parsed_tool = detect_tool_command(user_content)?;
+        let parsed_tool = match detect_tool_command(user_content) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                self.fail_assistant_message(
+                    principal,
+                    conversation_id,
+                    assistant_msg_id,
+                    "",
+                    &err,
+                    &[],
+                    &events,
+                    &stream_tx,
+                )
+                .await;
+                return Err(err);
+            }
+        };
         let _ = stream_tx
             .send(ChatStreamEvent::MessageStarted {
                 message_id: assistant_msg_id,
                 conversation_id,
+                user_message_id,
             })
             .await;
+
+        if cancel.is_cancelled() {
+            return self
+                .finalize_stream_outcome_p02(
+                    principal,
+                    conversation_id,
+                    assistant_msg_id,
+                    user_content,
+                    &citation_dtos,
+                    &[],
+                    &[],
+                    &[],
+                    extra_assistant_metadata.as_ref(),
+                    StreamDriveOutcome::Cancelled {
+                        partial_content: String::new(),
+                        partial_thinking: String::new(),
+                        thinking_elapsed_ms: 0,
+                        usage: None,
+                    },
+                    events,
+                    &stream_tx,
+                )
+                .await;
+        }
 
         if let Some(trigger) = detect_approval_trigger(user_content) {
             let approval_req = CreateApprovalRequest {
@@ -335,22 +286,33 @@ impl ChatService {
             compaction_tx: compaction_tx.as_ref(),
         };
 
-        let react_outcome = if let Some(invocation) = parsed_tool {
-            match react::run_explicit_tool_command(params, invocation).await {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    self.fail_assistant_message(principal, assistant_msg_id, &err, &[], &stream_tx)
-                        .await;
-                    return Err(err);
-                }
-            }
+        let react_res = if let Some(invocation) = parsed_tool {
+            react::run_explicit_tool_command(params, invocation).await
         } else {
             match self.effective_engine() {
                 ChatEngine::ZeroClaw => {
                     let options = self.zeroclaw_options.clone().unwrap_or_default();
-                    zeroclaw::run_zeroclaw_loop(params, &options).await?
+                    zeroclaw::run_zeroclaw_loop(params, &options).await
                 }
-                ChatEngine::React => react::run_react_loop(params).await?,
+                ChatEngine::React => react::run_react_loop(params).await,
+            }
+        };
+
+        let react_outcome = match react_res {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                self.fail_assistant_message(
+                    principal,
+                    conversation_id,
+                    assistant_msg_id,
+                    "",
+                    &err,
+                    &[],
+                    &events,
+                    &stream_tx,
+                )
+                .await;
+                return Err(err);
             }
         };
 
@@ -449,6 +411,22 @@ impl ChatService {
         tools: Option<Arc<dyn ChatToolBridge>>,
         events: Arc<dyn ChatEventBridge>,
     ) -> Result<MessageView, AppError> {
+        if approval.org_id != principal.org_id {
+            return Err(AppError::Forbidden(format!(
+                "approval '{}' does not belong to caller organization",
+                approval.id
+            )));
+        }
+        let conv = self
+            .repo
+            .get_conversation(principal.org_id, conversation_id)
+            .await?;
+        if conv.space_id != approval.space_id {
+            return Err(AppError::Forbidden(format!(
+                "conversation '{conversation_id}' belongs to space '{}', refusing to resume approval '{}' from space '{}'",
+                conv.space_id, approval.id, approval.space_id
+            )));
+        }
         match self.effective_engine() {
             ChatEngine::ZeroClaw => {
                 let options = self.zeroclaw_options.clone().unwrap_or_default();
@@ -497,23 +475,6 @@ impl ChatService {
         events: Arc<dyn ChatEventBridge>,
         stream_tx: &mpsc::Sender<ChatStreamEvent>,
     ) -> Result<MessageView, AppError> {
-        if compactions.is_empty() && extra_metadata.is_none() {
-            return self
-                .finalize_stream_outcome(
-                    principal,
-                    conversation_id,
-                    assistant_msg_id,
-                    user_content,
-                    citation_dtos,
-                    tool_outputs,
-                    tool_trace,
-                    outcome,
-                    events,
-                    stream_tx,
-                )
-                .await;
-        }
-
         let (status, content, mut metadata, attention_dot, usage_opt, err_to_return) = match outcome
         {
             StreamDriveOutcome::Completed {
@@ -541,21 +502,44 @@ impl ChatService {
                     None,
                 )
             }
-            StreamDriveOutcome::Cancelled { partial_content } => (
+            StreamDriveOutcome::Cancelled {
+                partial_content,
+                partial_thinking,
+                thinking_elapsed_ms,
+                usage,
+            } => (
                 MessageStatus::Cancelled,
                 partial_content,
-                build_cancelled_metadata(citation_dtos, tool_outputs, tool_trace),
+                build_cancelled_metadata(
+                    &partial_thinking,
+                    thinking_elapsed_ms,
+                    usage.as_ref(),
+                    citation_dtos,
+                    tool_outputs,
+                    tool_trace,
+                ),
                 AttentionDot::None,
                 None,
                 None,
             ),
             StreamDriveOutcome::Failed {
                 partial_content,
+                partial_thinking,
+                thinking_elapsed_ms,
+                usage,
                 error,
             } => (
                 MessageStatus::Failed,
                 partial_content,
-                build_failed_metadata(&error, tool_trace),
+                build_failed_metadata(
+                    &error,
+                    &partial_thinking,
+                    thinking_elapsed_ms,
+                    usage.as_ref(),
+                    citation_dtos,
+                    tool_outputs,
+                    tool_trace,
+                ),
                 AttentionDot::Failed,
                 None,
                 Some(error),
@@ -581,18 +565,13 @@ impl ChatService {
                     metadata,
                 )
                 .await;
-            let _ = stream_tx
-                .send(ChatStreamEvent::Error {
-                    code: error.error_code().to_string(),
-                    message: error.to_string(),
-                })
-                .await;
+            Self::emit_stream_error(stream_tx, &error).await;
             self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
                 .await;
             return Err(error);
         }
 
-        let finalized = self
+        let finalized = match self
             .repo
             .finalize_assistant_message(
                 assistant_msg_id,
@@ -602,16 +581,28 @@ impl ChatService {
                 status,
                 metadata,
             )
-            .await?;
+            .await
+        {
+            Ok(msg) => msg,
+            Err(err) => {
+                Self::emit_stream_error(stream_tx, &err).await;
+                return Err(err);
+            }
+        };
         let preview = resolve_preview(&content, user_content);
-        self.repo
+        if let Err(err) = self
+            .repo
             .touch_conversation_preview(
                 conversation_id,
                 principal.org_id,
                 &preview,
                 finalized.created_at,
             )
-            .await?;
+            .await
+        {
+            Self::emit_stream_error(stream_tx, &err).await;
+            return Err(err);
+        }
 
         let event = if status == MessageStatus::Cancelled {
             ChatStreamEvent::Cancelled

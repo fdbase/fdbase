@@ -18896,7 +18896,8 @@
           "image",
           "pdf",
           "code",
-          "document"
+          "document",
+          "other"
         ]
       },
       "ChatMessageSearchHitDto": {
@@ -18961,6 +18962,16 @@
                 "type": "string",
                 "enum": [
                   "message_started"
+                ]
+              },
+              "user_message_id": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MessageId"
+                  }
                 ]
               }
             }

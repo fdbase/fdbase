@@ -19,6 +19,8 @@ pub(crate) const DEFAULT_MESSAGE_LIMIT: i64 = 50;
 pub(crate) const MAX_MESSAGE_LIMIT: i64 = 200;
 pub(crate) const HISTORY_CONTEXT_LIMIT: i64 = 50;
 pub(crate) const PREVIEW_MAX_CHARS: usize = 120;
+pub(crate) const MAX_PERSISTED_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_PERSISTED_TOOL_SUMMARY_CHARS: usize = 1_024;
 
 /// Single tool-execution step persisted inside `messages.metadata_json.tool_trace`
 /// and rendered by the frontend `ThinkingRow` component.
@@ -507,30 +509,124 @@ pub(crate) fn build_completed_metadata(
     metadata
 }
 
-/// Builds the `metadata_json` payload for a cancelled assistant message.
+/// Bounds an arbitrary JSON value to at most `max_bytes` of serialized UTF-8 so oversized tool
+/// outputs never bloat a single PG17 `messages.metadata_json` row to megabytes.
+#[must_use]
+pub(crate) fn bound_json_value_for_metadata(val: &Value, max_bytes: usize) -> Value {
+    let Ok(serialized) = serde_json::to_string(val) else {
+        return json!({ "_truncated": true, "reason": "unserializable_json" });
+    };
+    if serialized.len() <= max_bytes {
+        return val.clone();
+    }
+    let preview_budget = max_bytes.saturating_sub(256).min(4_096);
+    json!({
+        "_truncated": true,
+        "original_bytes": serialized.len(),
+        "preview": truncate_chars(&serialized, preview_budget),
+    })
+}
+
+fn sanitize_tool_output_for_metadata(output: &ToolExecutionOutput) -> ToolExecutionOutput {
+    ToolExecutionOutput {
+        tool_name: output.tool_name.clone(),
+        ok: output.ok,
+        summary: truncate_chars(&output.summary, MAX_PERSISTED_TOOL_SUMMARY_CHARS),
+        result_json: bound_json_value_for_metadata(
+            &output.result_json,
+            MAX_PERSISTED_TOOL_OUTPUT_BYTES,
+        ),
+    }
+}
+
+fn sanitize_tool_trace_step_for_metadata(step: &ToolTraceStep) -> ToolTraceStep {
+    ToolTraceStep {
+        id: step.id.clone(),
+        tool_name: step.tool_name.clone(),
+        status: step.status.clone(),
+        arguments: step
+            .arguments
+            .as_ref()
+            .map(|args| bound_json_value_for_metadata(args, MAX_PERSISTED_TOOL_OUTPUT_BYTES)),
+        summary: step
+            .summary
+            .as_deref()
+            .map(|s| truncate_chars(s, MAX_PERSISTED_TOOL_SUMMARY_CHARS)),
+        duration_ms: step.duration_ms,
+        output: step
+            .output
+            .as_ref()
+            .map(|out| bound_json_value_for_metadata(out, MAX_PERSISTED_TOOL_OUTPUT_BYTES)),
+    }
+}
+
+fn attach_usage_and_thinking(
+    metadata: &mut Value,
+    thinking: &str,
+    thinking_elapsed_ms: u64,
+    usage_opt: Option<&StreamUsage>,
+) {
+    let Some(obj) = metadata.as_object_mut() else {
+        return;
+    };
+    if let Some(usage) = usage_opt {
+        let token_usage = usage.to_token_usage();
+        obj.insert("model".to_string(), json!(usage.model));
+        obj.insert("prompt_tokens".to_string(), json!(usage.prompt_tokens));
+        obj.insert(
+            "completion_tokens".to_string(),
+            json!(usage.completion_tokens),
+        );
+        obj.insert("total_tokens".to_string(), json!(token_usage.total_tokens));
+        obj.insert("latency_ms".to_string(), json!(usage.latency_ms));
+        if let Some(ctx_win) = token_usage.context_window {
+            obj.insert("context_window".to_string(), json!(ctx_win));
+        }
+    }
+    if !thinking.trim().is_empty() {
+        obj.insert("thinking".to_string(), json!(thinking));
+        obj.insert(
+            "thinking_elapsed_ms".to_string(),
+            json!(thinking_elapsed_ms),
+        );
+    }
+}
+
+/// Builds the `metadata_json` payload for a cancelled assistant message, preserving partial
+/// thinking, token usage, citations, tool outputs, and tool trace.
 #[must_use]
 pub(crate) fn build_cancelled_metadata(
+    thinking: &str,
+    thinking_elapsed_ms: u64,
+    usage: Option<&StreamUsage>,
     citation_dtos: &[DocumentCitation],
     tool_outputs: &[ToolExecutionOutput],
     tool_trace: &[ToolTraceStep],
 ) -> Value {
     let mut metadata = json!({ "cancelled": true });
+    attach_usage_and_thinking(&mut metadata, thinking, thinking_elapsed_ms, usage);
     attach_optional_context(&mut metadata, citation_dtos, tool_outputs, tool_trace);
     metadata
 }
 
-/// Builds the `metadata_json` payload for a failed assistant message.
+/// Builds the `metadata_json` payload for a failed assistant message, preserving partial thinking,
+/// token usage, citations, tool outputs, and tool trace.
 #[must_use]
-pub(crate) fn build_failed_metadata(error: &AppError, tool_trace: &[ToolTraceStep]) -> Value {
+pub(crate) fn build_failed_metadata(
+    error: &AppError,
+    thinking: &str,
+    thinking_elapsed_ms: u64,
+    usage: Option<&StreamUsage>,
+    citation_dtos: &[DocumentCitation],
+    tool_outputs: &[ToolExecutionOutput],
+    tool_trace: &[ToolTraceStep],
+) -> Value {
     let mut metadata = json!({
         "error_code": error.error_code(),
         "error_message": error.to_string(),
     });
-    if !tool_trace.is_empty()
-        && let Some(obj) = metadata.as_object_mut()
-    {
-        obj.insert("tool_trace".to_string(), json!(tool_trace));
-    }
+    attach_usage_and_thinking(&mut metadata, thinking, thinking_elapsed_ms, usage);
+    attach_optional_context(&mut metadata, citation_dtos, tool_outputs, tool_trace);
     metadata
 }
 
@@ -544,6 +640,10 @@ pub(crate) fn build_suspended_metadata(
     tool_outputs: &[ToolExecutionOutput],
     tool_trace: &[ToolTraceStep],
 ) -> Value {
+    let sanitized_trace: Vec<ToolTraceStep> = tool_trace
+        .iter()
+        .map(sanitize_tool_trace_step_for_metadata)
+        .collect();
     let mut metadata = json!({
         "approval_id": approval.id,
         "action_kind": approval.action_kind,
@@ -552,9 +652,9 @@ pub(crate) fn build_suspended_metadata(
         "pending_tool_call": {
             "id": call.id,
             "name": descriptor.name,
-            "arguments": call.arguments,
+            "arguments": bound_json_value_for_metadata(&call.arguments, MAX_PERSISTED_TOOL_OUTPUT_BYTES),
         },
-        "tool_trace": tool_trace,
+        "tool_trace": sanitized_trace,
     });
     attach_optional_context(&mut metadata, citation_dtos, tool_outputs, &[]);
     metadata
@@ -568,30 +668,22 @@ pub(crate) fn build_resumed_metadata(
     tool_output: Option<&ToolExecutionOutput>,
     usage_opt: Option<&StreamUsage>,
 ) -> Value {
+    let sanitized_step = sanitize_tool_trace_step_for_metadata(trace_step);
     let mut metadata = json!({
         "approval_id": approval.id,
         "approval_status": approval.status,
         "react_state": "resumed_after_approval",
-        "tool_trace": [trace_step],
+        "tool_trace": [sanitized_step],
     });
     if let Some(output) = tool_output
         && let Some(obj) = metadata.as_object_mut()
     {
-        obj.insert("tool_calls".to_string(), json!([output]));
-    }
-    if let Some(usage) = usage_opt
-        && let Some(obj) = metadata.as_object_mut()
-    {
-        let token_usage: TokenUsage = usage.to_token_usage();
-        obj.insert("model".to_string(), json!(usage.model));
-        obj.insert("prompt_tokens".to_string(), json!(usage.prompt_tokens));
         obj.insert(
-            "completion_tokens".to_string(),
-            json!(usage.completion_tokens),
+            "tool_calls".to_string(),
+            json!([sanitize_tool_output_for_metadata(output)]),
         );
-        obj.insert("total_tokens".to_string(), json!(token_usage.total_tokens));
-        obj.insert("latency_ms".to_string(), json!(usage.latency_ms));
     }
+    attach_usage_and_thinking(&mut metadata, "", 0, usage_opt);
     metadata
 }
 
@@ -608,10 +700,18 @@ fn attach_optional_context(
         obj.insert("citations".to_string(), json!(citation_dtos));
     }
     if !tool_outputs.is_empty() {
-        obj.insert("tool_calls".to_string(), json!(tool_outputs));
+        let sanitized: Vec<ToolExecutionOutput> = tool_outputs
+            .iter()
+            .map(sanitize_tool_output_for_metadata)
+            .collect();
+        obj.insert("tool_calls".to_string(), json!(sanitized));
     }
     if !tool_trace.is_empty() {
-        obj.insert("tool_trace".to_string(), json!(tool_trace));
+        let sanitized: Vec<ToolTraceStep> = tool_trace
+            .iter()
+            .map(sanitize_tool_trace_step_for_metadata)
+            .collect();
+        obj.insert("tool_trace".to_string(), json!(sanitized));
     }
 }
 
@@ -790,5 +890,65 @@ mod tests {
             json!({ "title": "Standup" }),
         );
         assert_eq!(step.summary.as_deref(), Some(msg.as_str()));
+    }
+
+    #[test]
+    fn metadata_builders_bound_oversized_tool_outputs_and_preserve_partial_state() {
+        let huge_payload = json!({ "blob": "x".repeat(128 * 1024) });
+        let bounded = bound_json_value_for_metadata(&huge_payload, MAX_PERSISTED_TOOL_OUTPUT_BYTES);
+        assert_eq!(bounded["_truncated"], json!(true));
+        let encoded = serde_json::to_string(&bounded).unwrap_or_default();
+        assert!(
+            encoded.len() < MAX_PERSISTED_TOOL_OUTPUT_BYTES,
+            "truncated metadata payload must stay bounded, got {} bytes",
+            encoded.len()
+        );
+
+        let usage = StreamUsage {
+            prompt_tokens: 100,
+            completion_tokens: 40,
+            latency_ms: 250,
+            model: "claude-sonnet-4-5".to_string(),
+            context_window: Some(200_000),
+        };
+        let trace = vec![ToolTraceStep::from_output(
+            Some("c1".to_string()),
+            json!({ "q": "test" }),
+            &ToolExecutionOutput {
+                tool_name: "kb_search".to_string(),
+                ok: true,
+                summary: "ok".to_string(),
+                result_json: huge_payload,
+            },
+            15,
+        )];
+        let cancelled_meta =
+            build_cancelled_metadata("thinking partial", 42, Some(&usage), &[], &[], &trace);
+        assert_eq!(cancelled_meta["cancelled"], json!(true));
+        assert_eq!(cancelled_meta["thinking"], json!("thinking partial"));
+        assert_eq!(cancelled_meta["thinking_elapsed_ms"], json!(42));
+        assert_eq!(cancelled_meta["model"], json!("claude-sonnet-4-5"));
+        assert_eq!(cancelled_meta["context_window"], json!(200_000));
+        assert_eq!(
+            cancelled_meta["tool_trace"][0]["output"]["_truncated"],
+            json!(true)
+        );
+
+        let failed_meta = build_failed_metadata(
+            &AppError::Internal("upstream timeout".into()),
+            "partial thought",
+            88,
+            Some(&usage),
+            &[],
+            &[],
+            &trace,
+        );
+        assert_eq!(failed_meta["thinking"], json!("partial thought"));
+        assert_eq!(failed_meta["model"], json!("claude-sonnet-4-5"));
+        assert_eq!(failed_meta["context_window"], json!(200_000));
+        assert_eq!(
+            failed_meta["tool_trace"][0]["output"]["_truncated"],
+            json!(true)
+        );
     }
 }

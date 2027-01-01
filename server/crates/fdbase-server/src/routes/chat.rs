@@ -74,6 +74,7 @@ pub enum ChatAttachmentKindDto {
     Code,
     #[serde(alias = "file", alias = "workspace_ref")]
     Document,
+    Other,
 }
 
 impl From<ChatAttachmentKindDto> for ChatAttachmentKind {
@@ -83,6 +84,7 @@ impl From<ChatAttachmentKindDto> for ChatAttachmentKind {
             ChatAttachmentKindDto::Pdf => Self::Pdf,
             ChatAttachmentKindDto::Code => Self::Code,
             ChatAttachmentKindDto::Document => Self::Document,
+            ChatAttachmentKindDto::Other => Self::Other,
         }
     }
 }
@@ -266,22 +268,29 @@ pub(super) async fn resolve_workspace_refs(
                 let content_excerpt = if !doc.content_md.trim().is_empty() {
                     truncate_utf8(doc.content_md.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES)
                 } else if let Some(blob_key) = doc.blob_key.as_deref() {
-                    match services.blobs.get(blob_key).await {
-                        Ok(bytes) if bytes.len() <= MAX_FILE_BLOB_PREVIEW_BYTES => {
-                            match std::str::from_utf8(&bytes) {
-                                Ok(text) => {
-                                    truncate_utf8(text.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES)
+                    if is_blob_size_previewable(doc.size_bytes) {
+                        match services.blobs.get(blob_key).await {
+                            Ok(bytes) if bytes.len() <= MAX_FILE_BLOB_PREVIEW_BYTES => {
+                                match std::str::from_utf8(&bytes) {
+                                    Ok(text) => {
+                                        truncate_utf8(text.trim(), MAX_WORKSPACE_REF_EXCERPT_BYTES)
+                                    }
+                                    Err(_) => format!(
+                                        "[Binary file '{}' ({}, {} bytes, blob_key={})]",
+                                        doc.title, doc.mime_type, doc.size_bytes, blob_key
+                                    ),
                                 }
-                                Err(_) => format!(
-                                    "[Binary file '{}' ({}, {} bytes, blob_key={})]",
-                                    doc.title, doc.mime_type, doc.size_bytes, blob_key
-                                ),
                             }
+                            Ok(_) | Err(_) => format!(
+                                "[File '{}' ({}, {} bytes, blob_key={})]",
+                                doc.title, doc.mime_type, doc.size_bytes, blob_key
+                            ),
                         }
-                        Ok(_) | Err(_) => format!(
+                    } else {
+                        format!(
                             "[File '{}' ({}, {} bytes, blob_key={})]",
                             doc.title, doc.mime_type, doc.size_bytes, blob_key
-                        ),
+                        )
                     }
                 } else {
                     format!(
@@ -650,6 +659,15 @@ pub async fn stream_message(
     let task_cancel = cancel.clone();
     let base_req = req.base;
     state.tracker.spawn(async move {
+        let Some(_conv_lock) = task_state
+            .acquire_conversation_stream_lock(id, &task_cancel)
+            .await
+        else {
+            let _ = tx.send(ChatStreamEvent::Cancelled).await;
+            task_state.clear_stream(id, stream_id).await;
+            return;
+        };
+
         let bridge = Arc::clone(&task_services.chat_bridge);
         let result = task_services
             .chat
@@ -672,6 +690,7 @@ pub async fn stream_message(
         if let Err(err) = result {
             tracing::debug!(conversation_id = %id, error = %err, "chat stream task ended with error");
         }
+        drop(_conv_lock);
         task_state.clear_stream(id, stream_id).await;
     });
 
@@ -710,70 +729,101 @@ pub async fn regenerate_latest_message(
     let (services, _) = require_chat_conv_access(&state, &principal, id, SpaceRole::Editor).await?;
 
     let req = body.map(|Json(v)| v).unwrap_or_default();
-    let history = services
-        .chat
-        .list_messages(&principal, id, DEFAULT_MESSAGE_LIMIT, None)
-        .await?;
-
-    let target_user_msg = if let Some(mid) = req.message_id {
-        history
-            .iter()
-            .find(|m| m.id == mid && m.role == MessageRole::User)
-            .or_else(|| history.iter().rev().find(|m| m.role == MessageRole::User))
-    } else {
-        history.iter().rev().find(|m| m.role == MessageRole::User)
-    };
-
-    let content = req
+    let edited_content = req
         .content
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| target_user_msg.map(|m| m.content.clone()))
-        .ok_or_else(|| {
-            AppError::BadRequest("no user message found in conversation to regenerate".into())
-        })?;
+        .map(str::to_string);
 
-    let _ = state.cancel_stream(id).await;
-    let send_req = SendMessageRequest {
-        content,
-        reply_to_id: target_user_msg.map(|m| m.id),
-        provider_id: req.provider_id,
-        model_override: req.model_override,
-        referenced_doc_ids: Vec::new(),
-        reasoning_effort: req.reasoning_effort,
+    let target_msg = match req.message_id {
+        Some(mid) => {
+            let msg = services.chat.get_message(&principal, id, mid).await?;
+            if edited_content.is_some() && msg.role != MessageRole::User {
+                return Err(AppError::BadRequest(
+                    "only user messages can be edited and resent".into(),
+                )
+                .into());
+            }
+            msg
+        }
+        None => services
+            .chat
+            .find_last_user_message(&principal, id)
+            .await?
+            .ok_or_else(|| {
+                AppError::BadRequest("no user message found in conversation to regenerate".into())
+            })?,
     };
 
+    let _ = state.cancel_stream(id).await;
     let (stream_id, cancel) = state.register_stream(id).await;
     let (tx, rx) = mpsc::channel::<ChatStreamEvent>(STREAM_CHANNEL_CAPACITY);
-    let (_compaction_tx, compaction_rx) =
+    let (compaction_tx, compaction_rx) =
         mpsc::channel::<CompactionRecord>(COMPACTION_CHANNEL_CAPACITY);
 
     let task_state = state.clone();
     let task_services = Arc::clone(services);
     let task_cancel = cancel.clone();
+    let target_id = target_msg.id;
     state.tracker.spawn(async move {
+        let Some(_conv_lock) = task_state
+            .acquire_conversation_stream_lock(id, &task_cancel)
+            .await
+        else {
+            let _ = tx.send(ChatStreamEvent::Cancelled).await;
+            task_state.clear_stream(id, stream_id).await;
+            return;
+        };
+
         let bridge = Arc::clone(&task_services.chat_bridge);
-        let result = task_services
-            .chat
-            .send_message_stream_with_citations_and_tools(
-                &principal,
-                id,
-                send_req,
-                Vec::new(),
-                task_cancel,
-                bridge.clone(),
-                bridge.clone(),
-                bridge.clone(),
-                Some(bridge),
-                tx.clone(),
-            )
-            .await;
+        let result = if let Some(new_content) = edited_content {
+            task_services
+                .chat
+                .edit_message_and_resend(
+                    &principal,
+                    id,
+                    target_id,
+                    new_content,
+                    req.provider_id,
+                    req.model_override,
+                    req.reasoning_effort,
+                    Vec::new(),
+                    RichMessageContext::default(),
+                    task_cancel,
+                    bridge.clone(),
+                    bridge.clone(),
+                    bridge.clone(),
+                    Some(bridge),
+                    tx.clone(),
+                    Some(compaction_tx),
+                )
+                .await
+        } else {
+            task_services
+                .chat
+                .regenerate_message(
+                    &principal,
+                    id,
+                    target_id,
+                    req.provider_id,
+                    req.model_override,
+                    req.reasoning_effort,
+                    task_cancel,
+                    bridge.clone(),
+                    bridge.clone(),
+                    bridge.clone(),
+                    Some(bridge),
+                    tx.clone(),
+                    Some(compaction_tx),
+                )
+                .await
+        };
 
         if let Err(err) = result {
             tracing::debug!(conversation_id = %id, error = %err, "chat regenerate stream ended with error");
         }
+        drop(_conv_lock);
         task_state.clear_stream(id, stream_id).await;
     });
 
@@ -785,6 +835,12 @@ pub async fn regenerate_latest_message(
             .interval(Duration::from_secs(15))
             .text("keep-alive"),
     ))
+}
+
+/// Returns `true` when `size_bytes` is non-negative and within [`MAX_FILE_BLOB_PREVIEW_BYTES`],
+/// preventing large file blobs from being loaded into memory before size checks.
+pub(crate) fn is_blob_size_previewable(size_bytes: i64) -> bool {
+    usize::try_from(size_bytes).is_ok_and(|sz| sz <= MAX_FILE_BLOB_PREVIEW_BYTES)
 }
 
 /// Mounts all chat conversation, message streaming, edit/regenerate, search, and compaction routes.
@@ -912,5 +968,33 @@ mod tests {
         );
         assert_eq!(parsed.workspace_refs.len(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn chat_attachment_kind_dto_supports_other_variant() -> Result<(), serde_json::Error> {
+        let parsed: ChatAttachmentKindDto = serde_json::from_str(r#""other""#)?;
+        assert_eq!(parsed, ChatAttachmentKindDto::Other);
+        assert_eq!(ChatAttachmentKind::from(parsed), ChatAttachmentKind::Other);
+        Ok(())
+    }
+
+    #[test]
+    fn blob_size_preview_guard_blocks_oversized_and_negative_files_before_read() {
+        assert!(is_blob_size_previewable(0));
+        assert!(is_blob_size_previewable(MAX_FILE_BLOB_PREVIEW_BYTES as i64));
+        assert!(!is_blob_size_previewable(
+            (MAX_FILE_BLOB_PREVIEW_BYTES as i64) + 1
+        ));
+        assert!(!is_blob_size_previewable(500 * 1024 * 1024));
+        assert!(!is_blob_size_previewable(-1));
+    }
+
+    #[test]
+    fn search_pagination_clamps_negative_and_oversized_bounds() {
+        assert_eq!(clamp_search_pagination(None, None), (20, 0));
+        assert_eq!(clamp_search_pagination(Some(-50), Some(-10)), (1, 0));
+        assert_eq!(clamp_search_pagination(Some(0), Some(0)), (1, 0));
+        assert_eq!(clamp_search_pagination(Some(42), Some(15)), (42, 15));
+        assert_eq!(clamp_search_pagination(Some(9999), Some(5)), (100, 5));
     }
 }

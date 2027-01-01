@@ -100,6 +100,7 @@ pub struct AppState {
     /// strictly in `fdbase local` mode.
     pub local_bootstrap_token: Option<String>,
     active_streams: Arc<RwLock<HashMap<ConversationId, ActiveStreamEntry>>>,
+    conversation_locks: Arc<RwLock<HashMap<ConversationId, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 /// Backwards-compatible alias for [`AppState`].
@@ -118,6 +119,7 @@ impl AppState {
             shutdown: CancellationToken::new(),
             local_bootstrap_token: None,
             active_streams: Arc::new(RwLock::new(HashMap::new())),
+            conversation_locks: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -251,6 +253,7 @@ impl AppState {
             shutdown,
             local_bootstrap_token: None,
             active_streams: Arc::new(RwLock::new(HashMap::new())),
+            conversation_locks: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -320,6 +323,38 @@ impl AppState {
         }
     }
 
+    /// Acquires a per-conversation exclusive lock to prevent superseded streams from interleaving
+    /// database mutations or preview updates with a newly started turn. Returns `None` immediately
+    /// if `cancel` is triggered before or while waiting for the lock.
+    pub async fn acquire_conversation_stream_lock(
+        &self,
+        conversation_id: ConversationId,
+        cancel: &CancellationToken,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let lock = {
+            let mut guard = self.conversation_locks.write().await;
+            Arc::clone(
+                guard
+                    .entry(conversation_id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            owned = lock.lock_owned() => {
+                if cancel.is_cancelled() {
+                    None
+                } else {
+                    Some(owned)
+                }
+            }
+        }
+    }
+
     /// Removes the active stream entry only if it matches `stream_id`.
     pub async fn clear_stream(&self, conversation_id: ConversationId, stream_id: Uuid) {
         let mut guard = self.active_streams.write().await;
@@ -328,6 +363,14 @@ impl AppState {
             .is_some_and(|entry| entry.stream_id == stream_id)
         {
             guard.remove(&conversation_id);
+        }
+        drop(guard);
+        let mut locks = self.conversation_locks.write().await;
+        if locks
+            .get(&conversation_id)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            locks.remove(&conversation_id);
         }
     }
 
@@ -409,5 +452,53 @@ mod tests {
             resolve_web_dist_dir_with(|_| None, |_| false),
             PathBuf::from("../apps/web/dist")
         );
+    }
+
+    #[tokio::test]
+    async fn conversation_stream_lock_serializes_turns_and_aborts_when_cancelled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let state = AppState::stateless(PlatformConfig::from_lookup(|_| None)?);
+        let conv_id = ConversationId::new();
+
+        let cancel1 = CancellationToken::new();
+        let guard1 = state
+            .acquire_conversation_stream_lock(conv_id, &cancel1)
+            .await;
+        assert!(guard1.is_some());
+
+        // Pre-cancelled token never acquires the lock.
+        let cancel_pre = CancellationToken::new();
+        cancel_pre.cancel();
+        assert!(
+            state
+                .acquire_conversation_stream_lock(conv_id, &cancel_pre)
+                .await
+                .is_none()
+        );
+
+        // Waiting token aborts immediately if cancelled while another stream holds the lock.
+        let cancel_wait = CancellationToken::new();
+        let state_clone = state.clone();
+        let cancel_wait_clone = cancel_wait.clone();
+        let waiter = tokio::spawn(async move {
+            state_clone
+                .acquire_conversation_stream_lock(conv_id, &cancel_wait_clone)
+                .await
+                .is_some()
+        });
+        tokio::task::yield_now().await;
+        cancel_wait.cancel();
+        assert_eq!(waiter.await.ok(), Some(false));
+
+        // Once guard1 is dropped, a fresh stream acquires cleanly.
+        drop(guard1);
+        let cancel2 = CancellationToken::new();
+        assert!(
+            state
+                .acquire_conversation_stream_lock(conv_id, &cancel2)
+                .await
+                .is_some()
+        );
+        Ok(())
     }
 }

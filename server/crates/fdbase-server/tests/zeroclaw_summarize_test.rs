@@ -140,6 +140,7 @@ fn ok_turn_response(text: &str) -> ModelTurnResponse {
             total_tokens: 58,
             latency_ms: 8,
             model: "test-z05".to_string(),
+            context_window: None,
         },
         finish_reason: "stop".to_string(),
     }

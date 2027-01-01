@@ -229,6 +229,7 @@ impl AgentModelProvider for ChatLlmModelProvider {
                     total_tokens: prompt_tokens.saturating_add(completion_tokens),
                     latency_ms,
                     model: turn.usage.model,
+                    context_window: turn.usage.context_window,
                 },
                 finish_reason: turn.finish_reason,
             })
@@ -495,8 +496,9 @@ impl AgentToolRegistry for ChatToolBridgeRegistry {
     }
 }
 
-/// Bridges ZeroClaw [`AgentEvent`]s onto `ChatStreamEvent` while accumulating partial streamed text
-/// and structured context-compaction notices so cancellation and compaction metadata are preserved.
+/// Bridges ZeroClaw [`AgentEvent`]s onto `ChatStreamEvent` while accumulating partial streamed text,
+/// thinking, tool execution records, token usage, and structured context-compaction notices so
+/// cancellation, failure, and compaction metadata are preserved.
 pub(crate) struct ChatStreamEventSink {
     stream_tx: mpsc::Sender<ChatStreamEvent>,
     streamed_text: Arc<Mutex<String>>,
@@ -505,6 +507,8 @@ pub(crate) struct ChatStreamEventSink {
     thinking_elapsed_ms: Arc<Mutex<u64>>,
     compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
     compactions: Arc<Mutex<Vec<CompactionRecord>>>,
+    tool_records: Arc<Mutex<Vec<AgentToolExecutionRecord>>>,
+    recorded_usage: Arc<Mutex<Option<AgentUsage>>>,
 }
 
 impl ChatStreamEventSink {
@@ -517,6 +521,8 @@ impl ChatStreamEventSink {
             thinking_elapsed_ms: Arc::new(Mutex::new(0)),
             compaction_tx: None,
             compactions: Arc::new(Mutex::new(Vec::new())),
+            tool_records: Arc::new(Mutex::new(Vec::new())),
+            recorded_usage: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -541,6 +547,14 @@ impl ChatStreamEventSink {
     pub(crate) fn take_compactions(&self) -> Vec<CompactionRecord> {
         std::mem::take(&mut *self.compactions.locked())
     }
+
+    pub(crate) fn take_tool_records(&self) -> Vec<AgentToolExecutionRecord> {
+        std::mem::take(&mut *self.tool_records.locked())
+    }
+
+    pub(crate) fn recorded_usage(&self) -> Option<AgentUsage> {
+        self.recorded_usage.locked().clone()
+    }
 }
 
 impl AgentEventSink for ChatStreamEventSink {
@@ -552,6 +566,8 @@ impl AgentEventSink for ChatStreamEventSink {
         let thinking_elapsed_ms = Arc::clone(&self.thinking_elapsed_ms);
         let compaction_tx = self.compaction_tx.clone();
         let compactions = Arc::clone(&self.compactions);
+        let tool_records = Arc::clone(&self.tool_records);
+        let recorded_usage = Arc::clone(&self.recorded_usage);
         Box::pin(async move {
             match event {
                 AgentEvent::ThinkingDelta { text } => {
@@ -593,6 +609,7 @@ impl AgentEventSink for ChatStreamEventSink {
                         .await;
                 }
                 AgentEvent::ToolCompleted { record } => {
+                    tool_records.locked().push(record.clone());
                     let output = record
                         .metadata
                         .and_then(|meta| serde_json::from_value::<ToolExecutionOutput>(meta).ok())
@@ -649,9 +666,15 @@ impl AgentEventSink for ChatStreamEventSink {
                 AgentEvent::LoopGuardNotice { severity, message } => {
                     tracing::warn!(?severity, message = %message, "zeroclaw chat loop guard notice");
                 }
+                AgentEvent::Usage { usage } => {
+                    let mut guard = recorded_usage.locked();
+                    match guard.as_mut() {
+                        Some(acc) => acc.accumulate(&usage),
+                        None => *guard = Some(usage),
+                    }
+                }
                 AgentEvent::ApprovalRequired { .. }
                 | AgentEvent::SopStepChanged { .. }
-                | AgentEvent::Usage { .. }
                 | AgentEvent::Finished { .. } => {}
             }
         })
@@ -775,7 +798,7 @@ pub(crate) fn agent_usage_to_stream_usage(usage: &AgentUsage) -> StreamUsage {
         } else {
             usage.model.clone()
         },
-        context_window: None,
+        context_window: usage.context_window,
     }
 }
 

@@ -244,6 +244,15 @@ pub async fn edit_message_and_resend(
     let task_services = Arc::clone(services);
     let task_cancel = cancel.clone();
     state.tracker.spawn(async move {
+        let Some(_conv_lock) = task_state
+            .acquire_conversation_stream_lock(id, &task_cancel)
+            .await
+        else {
+            let _ = tx.send(ChatStreamEvent::Cancelled).await;
+            task_state.clear_stream(id, stream_id).await;
+            return;
+        };
+
         let bridge = Arc::clone(&task_services.chat_bridge);
         let result = task_services
             .chat
@@ -268,14 +277,9 @@ pub async fn edit_message_and_resend(
             .await;
 
         if let Err(err) = result {
-            let _ = tx
-                .send(ChatStreamEvent::Error {
-                    code: err.error_code().to_string(),
-                    message: err.to_string(),
-                })
-                .await;
             tracing::debug!(conversation_id = %id, error = %err, "edit_message_and_resend task ended with error");
         }
+        drop(_conv_lock);
         task_state.clear_stream(id, stream_id).await;
     });
 
@@ -342,6 +346,15 @@ pub async fn regenerate_message(
     let task_services = Arc::clone(services);
     let task_cancel = cancel.clone();
     state.tracker.spawn(async move {
+        let Some(_conv_lock) = task_state
+            .acquire_conversation_stream_lock(id, &task_cancel)
+            .await
+        else {
+            let _ = tx.send(ChatStreamEvent::Cancelled).await;
+            task_state.clear_stream(id, stream_id).await;
+            return;
+        };
+
         let bridge = Arc::clone(&task_services.chat_bridge);
         let result = task_services
             .chat
@@ -363,14 +376,9 @@ pub async fn regenerate_message(
             .await;
 
         if let Err(err) = result {
-            let _ = tx
-                .send(ChatStreamEvent::Error {
-                    code: err.error_code().to_string(),
-                    message: err.to_string(),
-                })
-                .await;
             tracing::debug!(conversation_id = %id, error = %err, "regenerate_message task ended with error");
         }
+        drop(_conv_lock);
         task_state.clear_stream(id, stream_id).await;
     });
 
@@ -429,6 +437,14 @@ pub async fn auto_title_conversation(
     Ok(Json(updated))
 }
 
+/// Clamps full-text search pagination bounds: `limit` in `1..=100` (default 20), `offset >= 0`.
+#[must_use]
+pub(crate) fn clamp_search_pagination(limit: Option<i64>, offset: Option<i64>) -> (i64, i64) {
+    let clamped_limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, 100);
+    let clamped_offset = offset.unwrap_or(0).max(0);
+    (clamped_limit, clamped_offset)
+}
+
 /// Full-text searches chat messages scoped strictly to the specified Space.
 #[utoipa::path(
     get,
@@ -459,8 +475,7 @@ pub async fn search_messages(
         .require_space_access(&principal, query.space_id, SpaceRole::Viewer)
         .await?;
 
-    let limit = query.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
-    let offset = query.offset.unwrap_or(0);
+    let (limit, offset) = clamp_search_pagination(query.limit, query.offset);
     let result = services
         .chat
         .search_messages(

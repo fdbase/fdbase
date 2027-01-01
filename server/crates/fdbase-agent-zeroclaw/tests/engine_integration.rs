@@ -75,6 +75,7 @@ impl AgentModelProvider for ScriptedModel {
                         total_tokens: 15,
                         latency_ms: 5,
                         model: "mock-neon".to_string(),
+                        context_window: None,
                     },
                     finish_reason: "stop".to_string(),
                 });
@@ -240,6 +241,7 @@ fn turn_usage(prompt: u64, completion: u64) -> AgentUsage {
         total_tokens: prompt + completion,
         latency_ms: 10,
         model: "mock-neon".to_string(),
+        context_window: None,
     }
 }
 

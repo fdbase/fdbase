@@ -192,6 +192,8 @@ pub struct AgentUsage {
     pub total_tokens: u64,
     pub latency_ms: u64,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 impl AgentUsage {
@@ -210,6 +212,9 @@ impl AgentUsage {
         self.latency_ms = self.latency_ms.saturating_add(other.latency_ms);
         if !other.model.is_empty() {
             self.model.clone_from(&other.model);
+        }
+        if other.context_window.is_some() {
+            self.context_window = other.context_window;
         }
     }
 }

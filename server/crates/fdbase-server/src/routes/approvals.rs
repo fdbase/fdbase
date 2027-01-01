@@ -15,8 +15,8 @@ use fdbase_proto::dto::approvals::{
 };
 use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::{
-    AppError, ApprovalDecision, ApprovalId, ApprovalStatus, ErrorBody, SpaceId, SpaceRole,
-    ToolExecutionOutput, WorkflowRunId, WorkflowStepRunId,
+    AppError, ApprovalDecision, ApprovalId, ApprovalStatus, ConversationId, ErrorBody, Principal,
+    SpaceId, SpaceRole, ToolExecutionOutput, WorkflowRunId, WorkflowStepRunId,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -25,7 +25,87 @@ use uuid::Uuid;
 use crate::auth::AuthPrincipal;
 use crate::bot_tools::TOOL_NODE_RUN_TASK;
 use crate::error::ApiResult;
-use crate::state::AppState;
+use crate::state::{AppState, RuntimeServices};
+
+fn extract_payload_conversation_id(payload: &serde_json::Value) -> Option<ConversationId> {
+    payload
+        .get("conversation_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| raw.parse::<ConversationId>().ok())
+}
+
+/// Verifies that `conversation_id` belongs to `expected_space_id` within `principal.org_id`
+/// and that `principal` holds at least `required_role` on that space.
+async fn verify_conversation_in_space_for_approval(
+    services: &RuntimeServices,
+    principal: &Principal,
+    conversation_id: ConversationId,
+    expected_space_id: SpaceId,
+    required_role: SpaceRole,
+) -> Result<(), AppError> {
+    let conv = services
+        .chat
+        .get_conversation(principal, conversation_id)
+        .await?;
+    if conv.space_id != expected_space_id {
+        return Err(AppError::Forbidden(format!(
+            "conversation '{conversation_id}' does not belong to space '{expected_space_id}'"
+        )));
+    }
+    services
+        .core
+        .spaces
+        .require_space_access(principal, conv.space_id, required_role)
+        .await?;
+    Ok(())
+}
+
+/// Resolves and strictly authorizes the chat conversation to resume after an approval decision,
+/// never blindly trusting `payload_json["conversation_id"]`.
+async fn resolve_verified_resume_conversation(
+    services: &RuntimeServices,
+    principal: &Principal,
+    existing: &ApprovalSummary,
+    approval: &ApprovalSummary,
+) -> Result<Option<ConversationId>, AppError> {
+    let payload_conv_id = extract_payload_conversation_id(&approval.payload_json);
+    if let (Some(explicit), Some(in_payload)) = (approval.conversation_id, payload_conv_id)
+        && explicit != in_payload
+    {
+        return Err(AppError::Forbidden(format!(
+            "approval '{}' conversation_id mismatch between column and payload",
+            approval.id
+        )));
+    }
+    let Some(conv_id) = approval.conversation_id.or(payload_conv_id) else {
+        return Ok(None);
+    };
+    match services.chat.get_conversation(principal, conv_id).await {
+        Ok(conv) => {
+            if conv.space_id != existing.space_id {
+                return Err(AppError::Forbidden(format!(
+                    "conversation '{conv_id}' belongs to space '{}', refusing cross-space resume for approval '{}' in space '{}'",
+                    conv.space_id, approval.id, existing.space_id
+                )));
+            }
+            services
+                .core
+                .spaces
+                .require_space_access(principal, conv.space_id, SpaceRole::Admin)
+                .await?;
+            Ok(Some(conv_id))
+        }
+        Err(AppError::NotFound(_)) => {
+            tracing::warn!(
+                approval_id = %approval.id,
+                conversation_id = %conv_id,
+                "linked conversation no longer exists; skipping post-approval chat resume"
+            );
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
 
 /// Query parameters for `GET /api/v1/approvals`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -93,6 +173,36 @@ pub async fn create_approval(
         .spaces
         .require_space_access(&principal, req.space_id, SpaceRole::Editor)
         .await?;
+    if let Some(conv_id) = req.conversation_id {
+        verify_conversation_in_space_for_approval(
+            services,
+            &principal,
+            conv_id,
+            req.space_id,
+            SpaceRole::Editor,
+        )
+        .await?;
+    }
+    if let Some(payload) = req.payload_json.as_ref()
+        && let Some(payload_conv_id) = extract_payload_conversation_id(payload)
+    {
+        if let Some(explicit) = req.conversation_id
+            && explicit != payload_conv_id
+        {
+            return Err(AppError::Forbidden(format!(
+                "payload_json.conversation_id '{payload_conv_id}' does not match conversation_id '{explicit}'"
+            ))
+            .into());
+        }
+        verify_conversation_in_space_for_approval(
+            services,
+            &principal,
+            payload_conv_id,
+            req.space_id,
+            SpaceRole::Editor,
+        )
+        .await?;
+    }
     let approval = services
         .core
         .approvals
@@ -220,6 +330,21 @@ pub async fn decide_approval(
         None
     };
 
+    let should_resume_chat = existing.action_kind.starts_with("tool.")
+        || existing
+            .payload_json
+            .get("react_suspended")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+
+    // Pre-verify any linked chat conversation BEFORE committing the approval status transition
+    // so cross-space IDOR attempts via `conversation_id` or `payload_json["conversation_id"]`
+    // are rejected with 403 Forbidden without mutating approval state or executing tools.
+    if should_resume_chat {
+        let _ = resolve_verified_resume_conversation(services, &principal, &existing, &existing)
+            .await?;
+    }
+
     let approval = services
         .core
         .approvals
@@ -229,19 +354,11 @@ pub async fn decide_approval(
     let (bot_thread_id, bot_sender_id) =
         extract_bot_approval_thread_context(&approval.payload_json);
 
-    let resume_conversation_id = approval.conversation_id.or_else(|| {
-        approval
-            .payload_json
-            .get("conversation_id")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|raw| raw.parse::<fdbase_proto::ConversationId>().ok())
-    });
-    let should_resume_chat = existing.action_kind.starts_with("tool.")
-        || existing
-            .payload_json
-            .get("react_suspended")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+    let resume_conversation_id = if should_resume_chat {
+        resolve_verified_resume_conversation(services, &principal, &existing, &approval).await?
+    } else {
+        None
+    };
 
     if approval.status == ApprovalStatus::Approved
         && let Some(prepared) = prepared_bot_table_create
@@ -603,6 +720,25 @@ mod tests {
         assert_eq!(
             extract_bot_approval_thread_context(&malformed),
             (None, None)
+        );
+    }
+
+    #[test]
+    fn extract_payload_conversation_id_parses_uuid_and_rejects_malformed_values() {
+        let conv_id = ConversationId::new();
+        assert_eq!(
+            extract_payload_conversation_id(&serde_json::json!({ "conversation_id": conv_id })),
+            Some(conv_id)
+        );
+        assert_eq!(
+            extract_payload_conversation_id(
+                &serde_json::json!({ "conversation_id": "not-a-uuid" })
+            ),
+            None
+        );
+        assert_eq!(
+            extract_payload_conversation_id(&serde_json::json!({})),
+            None
         );
     }
 }

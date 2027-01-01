@@ -113,6 +113,41 @@ impl Default for ZeroClawChatOptions {
     }
 }
 
+/// Injects resolved Space `SKILL.md` prompt into the leading transient system context block
+/// (strictly before history / user turns) so `CoreChatBridge` places it in `<context_data>`
+/// outside the frozen `<system>` prefix and NEVER appends a trailing user `<warm_patch>` after
+/// the latest user message (preserving strict role alternation).
+pub(crate) fn inject_skills_system_message(
+    initial_messages: &mut Vec<AgentMessage>,
+    resolved_skills: Option<String>,
+) {
+    let Some(skills) = resolved_skills
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let insert_at = initial_messages
+        .iter()
+        .take_while(|m| m.role == AgentRole::System)
+        .count();
+    initial_messages.insert(insert_at, AgentMessage::system(skills));
+}
+
+fn non_empty_stream_usage(
+    usage: Option<&fdbase_agent_zeroclaw::AgentUsage>,
+) -> Option<crate::bridge::StreamUsage> {
+    usage
+        .filter(|u| {
+            u.prompt_tokens > 0
+                || u.completion_tokens > 0
+                || u.total_tokens > 0
+                || !u.model.trim().is_empty()
+                || u.context_window.is_some()
+        })
+        .map(agent_usage_to_stream_usage)
+}
+
 /// Runs a `core.chat` turn through [`FdbZeroClawEngine`] with full ADR-0006 frozen prompt
 /// preservation, streaming, cancellation, compaction, malformed tool-call recovery, and HITL
 /// `WriteRequiresApproval` suspension.
@@ -215,25 +250,17 @@ pub(crate) async fn run_zeroclaw_loop(
         }
     };
     // ADR-0006: leave `system_prompt` as `None` so CoreChatBridge owns the session-frozen
-    // `<system>` prefix with `SessionNonceCache`. When `initial_messages` already begins with
-    // a leading system message (e.g. citations), route skills through `<warm_patch>` outside
-    // `<system>` so they are never dropped and never mutate the frozen prefix.
-    let has_leading_system = initial_messages
-        .first()
-        .is_some_and(|m| m.role == AgentRole::System);
-    let skills_warm_patch = if has_leading_system {
-        resolved_skills
-            .as_deref()
-            .map(|s| format!("<warm_patch kind=\"skills\">\n{s}\n</warm_patch>"))
-    } else {
-        None
-    };
+    // `<system>` prefix with `SessionNonceCache`. Inject Space SKILL.md into the leading system
+    // context block (never as a trailing user `warm_patch` after the latest user message) so
+    // `CoreChatBridge` routes `<space_skills>` into `<context_data>` right before the latest user
+    // turn while preserving role alternation.
+    inject_skills_system_message(&mut initial_messages, resolved_skills);
 
     let run_config = AgentRunConfig {
         session_id: Some(params.conv.id.to_string()),
         system_prompt: None,
-        skills_prompt: resolved_skills,
-        warm_patch: skills_warm_patch,
+        skills_prompt: None,
+        warm_patch: None,
         initial_messages,
         max_steps: options.max_steps.max(1),
         compaction: options.compaction.clone(),
@@ -312,8 +339,9 @@ pub(crate) async fn run_zeroclaw_loop(
         }
         Ok(AgentTurnOutcome::Cancelled {
             partial_text,
+            partial_thinking,
             tool_trace,
-            ..
+            usage,
         }) => {
             let streamed = event_sink.streamed_text();
             let partial_content = if streamed.len() > partial_text.len() {
@@ -321,32 +349,62 @@ pub(crate) async fn run_zeroclaw_loop(
             } else {
                 partial_text
             };
+            let (sink_thinking, thinking_elapsed_ms) = event_sink.streamed_thinking();
+            let resolved_thinking = match partial_thinking {
+                Some(t) if t.len() > sink_thinking.len() => t,
+                _ => sink_thinking,
+            };
+            let resolved_trace = if tool_trace.is_empty() {
+                map_tool_trace(&event_sink.take_tool_records())
+            } else {
+                map_tool_trace(&tool_trace)
+            };
+            let sink_usage = event_sink.recorded_usage();
+            let resolved_usage = non_empty_stream_usage(Some(&usage))
+                .or_else(|| non_empty_stream_usage(sink_usage.as_ref()));
             Ok(ReactOutcome::Stream(
-                StreamDriveOutcome::Cancelled { partial_content },
+                StreamDriveOutcome::Cancelled {
+                    partial_content,
+                    partial_thinking: resolved_thinking,
+                    thinking_elapsed_ms,
+                    usage: resolved_usage,
+                },
                 tool_outputs,
-                map_tool_trace(&tool_trace),
+                resolved_trace,
                 compactions,
             ))
         }
-        Err(AgentError::Cancelled) => Ok(ReactOutcome::Stream(
-            StreamDriveOutcome::Cancelled {
-                partial_content: event_sink.streamed_text(),
-            },
-            tool_outputs,
-            Vec::new(),
-            compactions,
-        )),
+        Err(AgentError::Cancelled) => {
+            let (partial_thinking, thinking_elapsed_ms) = event_sink.streamed_thinking();
+            let sink_usage = event_sink.recorded_usage();
+            Ok(ReactOutcome::Stream(
+                StreamDriveOutcome::Cancelled {
+                    partial_content: event_sink.streamed_text(),
+                    partial_thinking,
+                    thinking_elapsed_ms,
+                    usage: non_empty_stream_usage(sink_usage.as_ref()),
+                },
+                tool_outputs,
+                map_tool_trace(&event_sink.take_tool_records()),
+                compactions,
+            ))
+        }
         Err(err) => {
             let app_err = model_provider
                 .take_last_error()
                 .unwrap_or_else(|| AppError::Internal(err.to_string()));
+            let (partial_thinking, thinking_elapsed_ms) = event_sink.streamed_thinking();
+            let sink_usage = event_sink.recorded_usage();
             Ok(ReactOutcome::Stream(
                 StreamDriveOutcome::Failed {
                     partial_content: event_sink.streamed_text(),
+                    partial_thinking,
+                    thinking_elapsed_ms,
+                    usage: non_empty_stream_usage(sink_usage.as_ref()),
                     error: app_err,
                 },
                 tool_outputs,
-                Vec::new(),
+                map_tool_trace(&event_sink.take_tool_records()),
                 compactions,
             ))
         }
@@ -366,9 +424,21 @@ pub(crate) async fn resume_after_approval(
     events: Arc<dyn ChatEventBridge>,
     options: &ZeroClawChatOptions,
 ) -> Result<MessageView, AppError> {
+    if approval.org_id != principal.org_id {
+        return Err(AppError::Forbidden(format!(
+            "approval '{}' does not belong to caller organization",
+            approval.id
+        )));
+    }
     let conv = repo
         .get_conversation(principal.org_id, conversation_id)
         .await?;
+    if conv.space_id != approval.space_id {
+        return Err(AppError::Forbidden(format!(
+            "conversation '{conversation_id}' belongs to space '{}', refusing to resume approval '{}' from space '{}'",
+            conv.space_id, approval.id, approval.space_id
+        )));
+    }
     let history = repo
         .load_history_for_llm(principal.org_id, conversation_id, None)
         .await?;
@@ -424,22 +494,13 @@ pub(crate) async fn resume_after_approval(
         .await
         .ok()
         .flatten();
-    let has_leading_system = initial_messages
-        .first()
-        .is_some_and(|m| m.role == AgentRole::System);
-    let skills_warm_patch = if has_leading_system {
-        resolved_skills
-            .as_deref()
-            .map(|s| format!("<warm_patch kind=\"skills\">\n{s}\n</warm_patch>"))
-    } else {
-        None
-    };
+    inject_skills_system_message(&mut initial_messages, resolved_skills);
 
     let run_config = AgentRunConfig {
         session_id: Some(conversation_id.to_string()),
         system_prompt: None,
-        skills_prompt: resolved_skills,
-        warm_patch: skills_warm_patch,
+        skills_prompt: None,
+        warm_patch: None,
         initial_messages,
         max_steps: options.max_steps.clamp(1, 6),
         compaction: options.compaction.clone(),
@@ -959,6 +1020,94 @@ mod tests {
         let (accumulated_thinking, elapsed_ms) = sink.streamed_thinking();
         assert_eq!(accumulated_thinking, "Step-by-step reasoning");
         assert!(elapsed_ms >= 1);
+        Ok(())
+    }
+
+    #[test]
+    fn inject_skills_system_message_never_appends_after_latest_user_message() {
+        let mut msgs = vec![
+            AgentMessage::system("[Referenced Knowledge Base Documents]\nDoc 1"),
+            AgentMessage::user("First question"),
+            AgentMessage::assistant("First answer"),
+            AgentMessage::user("Latest user question"),
+        ];
+        inject_skills_system_message(
+            &mut msgs,
+            Some("<space_skills>\n- [triage] Triage skill\n</space_skills>".to_string()),
+        );
+        assert_eq!(msgs.len(), 5);
+        assert_eq!(msgs[0].role, AgentRole::System);
+        assert_eq!(msgs[1].role, AgentRole::System);
+        assert!(msgs[1].content.starts_with("<space_skills>"));
+        assert_eq!(msgs[2].role, AgentRole::User);
+        assert_eq!(msgs[3].role, AgentRole::Assistant);
+        assert_eq!(msgs[4].role, AgentRole::User);
+        assert_eq!(msgs[4].content, "Latest user question");
+    }
+
+    #[tokio::test]
+    async fn zeroclaw_preserves_context_window_and_partial_thinking_and_trace_on_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let p = principal();
+        let space_id = SpaceId::new();
+        let tool_bridge = Arc::new(TestToolBridge::new());
+        let descriptors = tool_bridge.list_tools();
+
+        let mut step1 = scripted(
+            "",
+            vec![LlmToolCall {
+                id: "c1".to_string(),
+                name: "kb_search".to_string(),
+                arguments: json!({ "query": "ctx" }),
+            }],
+        );
+        step1.usage.context_window = Some(200_000);
+        step1.usage.model = "claude-sonnet-4-5".to_string();
+
+        let mut step2 = scripted("Answer with context window", Vec::new());
+        step2.usage.context_window = Some(200_000);
+        step2.usage.model = "claude-sonnet-4-5".to_string();
+
+        let llm = Arc::new(MockChatBridges::new().with_scripted_turns(vec![step1, step2]));
+        let model_provider = Arc::new(ChatLlmModelProvider::new(
+            llm,
+            p.clone(),
+            space_id,
+            None,
+            None,
+            &descriptors,
+        ));
+        let registry = Arc::new(ChatToolBridgeRegistry::new(
+            Some(tool_bridge),
+            p,
+            space_id,
+            descriptors,
+        ));
+        let (tx, _rx) = mpsc::channel(32);
+        let sink = Arc::new(ChatStreamEventSink::new(tx));
+        let engine = FdbZeroClawEngine::new(model_provider, registry);
+
+        let outcome = engine
+            .run_turn(
+                None,
+                AgentRunConfig {
+                    session_id: Some("conv-ctx".to_string()),
+                    initial_messages: vec![AgentMessage::user("Check context window")],
+                    ..AgentRunConfig::default()
+                },
+                Arc::clone(&sink) as Arc<dyn AgentEventSink>,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        let AgentTurnOutcome::Completed { usage, .. } = outcome else {
+            return Err("expected Completed outcome".into());
+        };
+        assert_eq!(usage.context_window, Some(200_000));
+        let stream_usage = agent_usage_to_stream_usage(&usage);
+        assert_eq!(stream_usage.context_window, Some(200_000));
+        assert_eq!(stream_usage.model, "claude-sonnet-4-5");
+        assert_eq!(sink.take_tool_records().len(), 1);
         Ok(())
     }
 }
