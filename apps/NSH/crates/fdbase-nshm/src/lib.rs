@@ -6,6 +6,7 @@
 
 pub mod app_state;
 pub mod audio;
+pub mod audio_export;
 pub mod deep_link;
 pub mod desktop_shell;
 pub mod events;
@@ -2626,19 +2627,11 @@ impl Edge {
 
     /// Detects active Tencent Meeting audio sessions (read-only; NEVER auto-starts recording).
     pub async fn audio_meeting_sessions() -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let sessions = with_ctx(dirs, |ctx| async move {
-            let a = ctx.audio.clone();
-            tokio::task::spawn_blocking(move || a.detect_meeting_sessions())
-                .await
-                .map_err(|e| ("AUDIO_UNAVAILABLE".to_string(), e.to_string()))?
-                .map_err(|e| ("AUDIO_UNAVAILABLE".to_string(), e.to_string()))
+        let payload = with_ctx(capture_nsh_dirs(), |ctx| async move {
+            crate::audio_export::detect_meeting_sessions_payload(ctx.audio.clone()).await
         })
         .await?;
-        to_json_string(&serde_json::json!({
-            "sessions": sessions,
-            "autoRecordStarted": false,
-        }))
+        to_json_string(&payload)
     }
 
     /// Returns the localized PIPL meeting recording compliance notice string (`"zh"` or `"en"`).
@@ -2648,8 +2641,7 @@ impl Edge {
 
     /// Lists offline spooled audio recordings waiting for upload for `server_id`.
     pub async fn audio_spool_list(server_id: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
-        let items = with_ctx(dirs, move |ctx| async move {
+        let items = with_ctx(capture_nsh_dirs(), move |ctx| async move {
             crate::audio::spool_list(ctx.audio.clone(), server_id)
                 .await
                 .map_err(|e| ("AUDIO_UNAVAILABLE".to_string(), e))
@@ -2658,15 +2650,13 @@ impl Edge {
         to_json_string(&items)
     }
 
-    /// Retries uploading a spooled meeting audio file to the server's built-in `/api/v1/meetings`
-    /// endpoints, optionally attaching directly to an existing `meeting_id` to avoid duplicate records.
+    /// Retries uploading a spooled meeting audio file to `/api/v1/meetings` (or existing `meeting_id`).
     pub async fn audio_spool_retry(
         server_id: String,
         id: String,
         meeting_id: Option<String>,
     ) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
-        with_ctx(dirs, move |ctx| async move {
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
             crate::audio::spool_retry_for_meeting(
                 ctx.audio.clone(),
                 ctx.state.clone(),
@@ -2682,8 +2672,7 @@ impl Edge {
 
     /// Permanently deletes a spooled audio recording by `server_id` and `id`.
     pub async fn audio_spool_delete(server_id: String, id: String) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
-        with_ctx(dirs, move |ctx| async move {
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
             crate::audio::spool_delete(ctx.audio.clone(), server_id, id)
                 .await
                 .map(|_| ())

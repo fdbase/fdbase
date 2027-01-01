@@ -210,6 +210,24 @@ public final class VoiceCaptureShellController {
 
     public func startRecording(
         server: ServerProfile,
+        activeSpace: SpaceSummary?,
+        availableSpaces: [SpaceSummary],
+        using container: AppContainer
+    ) async {
+        let targetSpace = VoiceCaptureToneBridge.preferredCaptureSpace(
+            activeSpace: activeSpace,
+            availableSpaces: availableSpaces
+        )
+        await startRecording(
+            server: server,
+            preferredSpaceID: CaptureSessionSyncClient.validUUID(targetSpace?.id),
+            preferredSpaceSlug: targetSpace?.slug,
+            using: container
+        )
+    }
+
+    public func startRecording(
+        server: ServerProfile,
         preferredSpaceID: String? = nil,
         preferredSpaceSlug: String? = nil,
         using container: AppContainer

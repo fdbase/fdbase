@@ -2,39 +2,30 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { humanizeApiError } from '../api/client';
 import {
   createMeeting,
-  createMeetingActionItem,
   deleteMeeting,
-  deleteMeetingActionItem,
   downloadMeetingAudio,
-  extractMeetingActions,
   generateMeetingMinutes,
   getMeeting,
   listMeetings,
   renameMeetingSpeaker,
   updateMeeting,
-  updateMeetingActionItem,
   uploadMeetingAudio,
   upsertMeetingSegments,
 } from '../api/meetings';
 import type {
-  CreateMeetingActionItemRequest,
   CreateMeetingRequest,
-  ExtractMeetingActionsRequest,
-  ExtractMeetingActionsResponse,
   GenerateMeetingMinutesRequest,
   GenerateMeetingMinutesResponse,
-  MeetingActionItemId,
-  MeetingActionItemSummary,
   MeetingDetail,
   MeetingId,
   MeetingStatus,
   MeetingSummary,
   SpaceId,
-  UpdateMeetingActionItemRequest,
   UpdateMeetingRequest,
   UpsertMeetingSegmentsRequest,
 } from '../api/types';
 import { useAppRealtime } from '../state/app-store';
+import { useMeetingActionItems } from './useMeetingActionItems';
 
 export type MeetingStatusFilter = 'all' | MeetingStatus;
 export type MeetingsPhase =
@@ -52,15 +43,10 @@ export interface UseMeetingsOptions {
   onSelectedMeetingChange?: (id: MeetingId | null) => void;
 }
 
-function mergeMeetingIntoList(
-  prev: MeetingSummary[],
-  summary: MeetingSummary,
-): MeetingSummary[] {
-  const exists = prev.some((m) => m.id === summary.id);
-  if (!exists) {
-    return [summary, ...prev];
-  }
-  return prev.map((m) => (m.id === summary.id ? summary : m));
+function mergeMeetingIntoList(prev: MeetingSummary[], summary: MeetingSummary): MeetingSummary[] {
+  return prev.some((m) => m.id === summary.id)
+    ? prev.map((m) => (m.id === summary.id ? summary : m))
+    : [summary, ...prev];
 }
 
 export function useMeetings(
@@ -81,8 +67,6 @@ export function useMeetings(
   const [detail, setDetail] = useState<MeetingDetail | null>(null);
   const [lastMinutesResult, setLastMinutesResult] =
     useState<GenerateMeetingMinutesResponse | null>(null);
-  const [lastExtractResult, setLastExtractResult] =
-    useState<ExtractMeetingActionsResponse | null>(null);
   const [phase, setPhase] = useState<MeetingsPhase>('idle');
   const [error, setError] = useState<string | null>(null);
 
@@ -169,6 +153,16 @@ export function useMeetings(
     [],
   );
 
+  const {
+    lastExtractResult,
+    setLastExtractResult,
+    clearLastExtractResult,
+    extractActions: handleExtractActions,
+    createActionItem: handleCreateActionItem,
+    updateActionItem: handleUpdateActionItem,
+    deleteActionItem: handleDeleteActionItem,
+  } = useMeetingActionItems({ setPhase, setError, loadDetail, loadList });
+
   useEffect(() => {
     setLastMinutesResult(null);
     setLastExtractResult(null);
@@ -179,7 +173,7 @@ export function useMeetings(
     const controller = new AbortController();
     void loadDetail(selectedMeetingId, controller.signal);
     return () => controller.abort();
-  }, [loadDetail, selectedMeetingId]);
+  }, [loadDetail, selectedMeetingId, setLastExtractResult]);
 
   const lastResyncEpochRef = useRef(resyncEpoch);
   useEffect(() => {
@@ -369,90 +363,6 @@ export function useMeetings(
     [],
   );
 
-  const handleExtractActions = useCallback(
-    async (
-      meetingId: MeetingId,
-      req: ExtractMeetingActionsRequest = { create: true },
-    ): Promise<ExtractMeetingActionsResponse> => {
-      setPhase('extracting_actions');
-      setError(null);
-      try {
-        const res = await extractMeetingActions(meetingId, req);
-        setLastExtractResult(res);
-        if (res.created.length > 0) {
-          await Promise.all([loadDetail(meetingId), loadList()]);
-        }
-        return res;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [loadDetail, loadList],
-  );
-
-  const handleCreateActionItem = useCallback(
-    async (
-      meetingId: MeetingId,
-      req: CreateMeetingActionItemRequest,
-    ): Promise<MeetingActionItemSummary> => {
-      setPhase('saving');
-      setError(null);
-      try {
-        const created = await createMeetingActionItem(meetingId, req);
-        await Promise.all([loadDetail(meetingId), loadList()]);
-        return created;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [loadDetail, loadList],
-  );
-
-  const handleUpdateActionItem = useCallback(
-    async (
-      meetingId: MeetingId,
-      itemId: MeetingActionItemId,
-      req: UpdateMeetingActionItemRequest,
-    ): Promise<MeetingActionItemSummary> => {
-      setPhase('saving');
-      setError(null);
-      try {
-        const updated = await updateMeetingActionItem(meetingId, itemId, req);
-        await Promise.all([loadDetail(meetingId), loadList()]);
-        return updated;
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [loadDetail, loadList],
-  );
-
-  const handleDeleteActionItem = useCallback(
-    async (meetingId: MeetingId, itemId: MeetingActionItemId): Promise<void> => {
-      setPhase('saving');
-      setError(null);
-      try {
-        await deleteMeetingActionItem(meetingId, itemId);
-        await Promise.all([loadDetail(meetingId), loadList()]);
-      } catch (err) {
-        setError(humanizeApiError(err));
-        throw err;
-      } finally {
-        setPhase('idle');
-      }
-    },
-    [loadDetail, loadList],
-  );
-
   return {
     statusFilter,
     setStatusFilter,
@@ -467,7 +377,7 @@ export function useMeetings(
     lastMinutesResult,
     clearLastMinutesResult: () => setLastMinutesResult(null),
     lastExtractResult,
-    clearLastExtractResult: () => setLastExtractResult(null),
+    clearLastExtractResult,
     phase,
     error,
     clearError: () => setError(null),

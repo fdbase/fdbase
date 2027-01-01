@@ -7,7 +7,12 @@ import {
 } from 'react';
 import { Mic, Pause, Play, Square, X } from 'lucide-react';
 import { ActionTooltip } from '../../primitives';
-import { formatClockSec, pad2 } from './formatters';
+import {
+  buildRecordingFilename,
+  formatClockSec,
+  isMediaRecorderSupported,
+  pickSupportedMimeType,
+} from './formatters';
 
 export interface WebMeetingRecorderProps {
   disabled: boolean;
@@ -25,45 +30,6 @@ type RecorderPhase =
 
 const METER_BAR_COUNT = 12;
 const IDLE_BARS = Array.from({ length: METER_BAR_COUNT }, () => 0.12);
-
-function isMediaRecorderSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof navigator !== 'undefined' &&
-    Boolean(navigator.mediaDevices?.getUserMedia) &&
-    typeof MediaRecorder !== 'undefined'
-  );
-}
-
-function pickSupportedMimeType(): string {
-  if (typeof MediaRecorder === 'undefined') return 'audio/webm';
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg;codecs=opus',
-  ];
-  for (const mime of candidates) {
-    if (
-      typeof MediaRecorder.isTypeSupported === 'function' &&
-      MediaRecorder.isTypeSupported(mime)
-    ) {
-      return mime;
-    }
-  }
-  return '';
-}
-
-function buildRecordingFilename(mimeType: string): string {
-  const now = new Date();
-  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
-  const ext = mimeType.includes('mp4')
-    ? 'm4a'
-    : mimeType.includes('ogg')
-      ? 'ogg'
-      : 'webm';
-  return `meeting-recording-${stamp}.${ext}`;
-}
 
 export function WebMeetingRecorder({
   disabled,

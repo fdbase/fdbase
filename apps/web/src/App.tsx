@@ -25,10 +25,17 @@ import {
   useAppSession,
   useAppWorkspace,
 } from './state/app-store';
+import { AppBootGate } from './components/AppBootGate';
+import {
+  CORE_PLUGIN_SECTIONS,
+  matchPublicShareToken,
+  matchRouteSpaceSegment,
+  MAX_NAV_HISTORY,
+  resolveSectionContextTitle,
+  SECTION_PLUGIN_MAP,
+} from './lib/appSectionConfig';
 import { ChatCanvas } from './views/ChatCanvas';
-import { LoginView } from './views/LoginView';
 import { matchRouteMeetingLink } from './views/meetings/formatters';
-import { SetupView } from './views/SetupView';
 import './styles/app.css';
 
 const BotsMatrixView = lazy(() =>
@@ -70,51 +77,6 @@ const MemoryInspectorDrawer = lazy(() =>
     default: m.MemoryInspectorDrawer,
   })),
 );
-
-const PUBLIC_SHARE_PATH_RE = /^\/share\/([^/]+)$/;
-const SPACE_PATH_RE = /^\/spaces\/([^/]+)(?:\/|$)/;
-
-function matchRouteSpaceSegment(pathname: string): string | null {
-  const match = SPACE_PATH_RE.exec(pathname);
-  if (!match?.[1]) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return match[1];
-  }
-}
-
-function matchPublicShareToken(pathname: string): string | null {
-  const match = PUBLIC_SHARE_PATH_RE.exec(pathname);
-  if (!match?.[1]) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return match[1];
-  }
-}
-
-const SECTION_PLUGIN_MAP: Partial<Record<NavSection, string>> = {
-  chat: 'core.chat',
-  bots: 'core.bots',
-  kb: 'core.workspace',
-  tables: 'core.tables',
-  meetings: 'core.meetings',
-  workflows: 'core.workflows',
-  calendar: 'core.calendar',
-};
-
-const CORE_PLUGIN_SECTIONS: NavSection[] = [
-  'chat',
-  'bots',
-  'kb',
-  'tables',
-  'meetings',
-  'workflows',
-  'calendar',
-];
-
-const MAX_NAV_HISTORY = 50;
 
 interface FdbUriNavigationTarget {
   spaceSegment: string;
@@ -891,102 +853,34 @@ function WorkspaceApp() {
     ],
   );
 
-  if (bootState === 'loading' || bootState === 'local_starting') {
+  if (
+    bootState === 'loading' ||
+    bootState === 'local_starting' ||
+    bootState === 'local_failed' ||
+    bootState === 'setup' ||
+    bootState === 'unauthenticated'
+  ) {
     return (
-      <div className="app-boot-loading" role="status" aria-live="polite">
-        <span className="app-boot-mark" aria-hidden="true">
-          F
-        </span>
-        <p className="app-boot-text">
-          {bootState === 'local_starting'
-            ? '正在准备本机工作区…'
-            : '正在连接 FDBase…'}
-        </p>
-      </div>
+      <AppBootGate
+        bootState={bootState}
+        siteName={setupStatus?.site_name}
+        versionLabel={versionLabel}
+        sessionExpired={sessionExpired}
+        bootError={bootError}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={toggleTheme}
+        onCompleteSetup={completeSetup}
+        onCompleteLogin={completeLogin}
+        onRetryLocalWorkspace={retryLocalWorkspace}
+        onOpenTeamServerLauncher={openTeamServerLauncher}
+      />
     );
   }
 
-  if (bootState === 'local_failed') {
-    return (
-      <div className="app-boot-loading" role="alert" aria-live="assertive">
-        <div className="app-boot-retry-card">
-          <span className="app-boot-mark" aria-hidden="true">
-            F
-          </span>
-          <h1 className="app-boot-retry-title">无法启动本机工作区</h1>
-          <p className="app-boot-retry-desc">
-            请稍后重试，或直接连接团队服务器继续工作。
-          </p>
-          <div className="app-boot-retry-actions">
-            <button
-              type="button"
-              className="app-boot-retry-btn is-primary"
-              onClick={() => void retryLocalWorkspace()}
-            >
-              重试
-            </button>
-            <button
-              type="button"
-              className="app-boot-retry-btn"
-              onClick={() => void openTeamServerLauncher()}
-            >
-              连接团队服务器
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (bootState === 'setup') {
-    return (
-      <TooltipProvider>
-        <SetupView
-          versionLabel={versionLabel}
-          resolvedTheme={resolvedTheme}
-          onToggleTheme={toggleTheme}
-          onComplete={completeSetup}
-        />
-      </TooltipProvider>
-    );
-  }
-
-  if (bootState === 'unauthenticated') {
-    return (
-      <TooltipProvider>
-        <LoginView
-          siteName={setupStatus?.site_name}
-          versionLabel={versionLabel}
-          sessionExpired={sessionExpired}
-          initialError={bootError}
-          resolvedTheme={resolvedTheme}
-          onToggleTheme={toggleTheme}
-          onComplete={completeLogin}
-        />
-      </TooltipProvider>
-    );
-  }
-
-  const contextTitle =
-    effectiveSection === 'chat'
-      ? selectedConversation?.title || '对话工作台'
-      : effectiveSection === 'approvals'
-        ? '系统设置 · 审批记录'
-        : effectiveSection === 'bots'
-          ? '多 Bot 协作'
-          : effectiveSection === 'kb'
-            ? '知识工作区'
-            : effectiveSection === 'tables'
-              ? '多维表格'
-              : effectiveSection === 'calendar'
-                ? '日程日历'
-                : effectiveSection === 'meetings'
-                  ? '会议录音与纪要'
-                  : effectiveSection === 'workflows'
-                    ? '工作流引擎'
-                    : effectiveSection === 'extensions'
-                      ? '扩展中心'
-                      : '系统设置';
+  const contextTitle = resolveSectionContextTitle(
+    effectiveSection,
+    selectedConversation?.title,
+  );
 
   const contextAvatarSeed =
     effectiveSection === 'chat' && selectedConversation

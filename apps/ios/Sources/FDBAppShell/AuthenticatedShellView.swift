@@ -193,17 +193,12 @@ struct AuthenticatedShellView: View {
     }
 
     private func startVoiceRecording(tabs: WorkspaceTabCoordinator) async {
-        let knownSpaces = tabs.spacesViewModel.spaces.isEmpty
-            ? tabs.hubViewModel.spaces
-            : tabs.spacesViewModel.spaces
-        let targetSpace = VoiceCaptureToneBridge.preferredCaptureSpace(
-            activeSpace: tabs.spacesViewModel.activeSpace,
-            availableSpaces: knownSpaces
-        )
         await tabs.voiceController.startRecording(
             server: server,
-            preferredSpaceID: targetSpace?.id,
-            preferredSpaceSlug: targetSpace?.slug,
+            activeSpace: tabs.spacesViewModel.activeSpace,
+            availableSpaces: tabs.spacesViewModel.spaces.isEmpty
+                ? tabs.hubViewModel.spaces
+                : tabs.spacesViewModel.spaces,
             using: container
         )
     }
@@ -735,17 +730,12 @@ private struct WorkspaceControlPlaneBannerBar: View {
                         model: VoiceCaptureToneBridge.statusBarModel(from: voice.snapshot),
                         onStart: {
                             Task {
-                                let knownSpaces = tabs.spacesViewModel.spaces.isEmpty
-                                    ? tabs.hubViewModel.spaces
-                                    : tabs.spacesViewModel.spaces
-                                let targetSpace = VoiceCaptureToneBridge.preferredCaptureSpace(
-                                    activeSpace: tabs.spacesViewModel.activeSpace,
-                                    availableSpaces: knownSpaces
-                                )
                                 await voice.startRecording(
                                     server: server,
-                                    preferredSpaceID: targetSpace?.id,
-                                    preferredSpaceSlug: targetSpace?.slug,
+                                    activeSpace: tabs.spacesViewModel.activeSpace,
+                                    availableSpaces: tabs.spacesViewModel.spaces.isEmpty
+                                        ? tabs.hubViewModel.spaces
+                                        : tabs.spacesViewModel.spaces,
                                     using: container
                                 )
                             }
