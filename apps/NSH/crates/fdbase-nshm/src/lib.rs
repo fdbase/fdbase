@@ -25,7 +25,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use axum::http::Method;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use nsh_core::prelude::*;
@@ -35,14 +34,16 @@ use edge_core::compute_node::{LocalCapabilities, read_reqwest_body_bounded};
 use edge_core::credentials::{delete_secret_async, get_secret_async, set_secret_async};
 use edge_core::folder_trust::FolderTrustLevel;
 use edge_core::ipc::{
-    AddServerRequest, BindNodeRequest, PersistedServerPolicy, SetCapabilitiesRequest,
+    AddServerRequest, BindNodeRequest, CancelLocalRunRequest, PersistedServerPolicy,
+    RespondLocalPermissionRequest, SetCapabilitiesRequest, StartLocalRunRequest,
+    SteerLocalRunRequest,
 };
 use edge_core::pty::{PtyEvent, PtySpawnConfig};
 use edge_core::services::{
     ServiceError, compute_supervisor as cs_svc, desktop as desk_svc, diagnostics as diag_svc,
     fallback_usage as fb_svc, harness_mgmt as hm_svc, probe_pair as probe_svc,
-    pty_shim as shim_svc, servers as srv_svc, ssh as ssh_svc, watch_folders as watch_svc,
-    worktrees_trust as wt_svc,
+    pty_shim as shim_svc, run_orchestrator as run_svc, servers as srv_svc, ssh as ssh_svc,
+    watch_folders as watch_svc, worktrees_trust as wt_svc,
 };
 use edge_core::ssh_node::SshNodeTarget;
 use edge_core::tls::build_http_client;
@@ -104,10 +105,6 @@ where
     .await
     .map_err(|e| js_err("RUNTIME_TASK_FAILED", e))?
     .map_err(|(code, msg)| js_err(&code, msg))
-}
-
-fn encode_seg(s: &str) -> String {
-    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
 fn parse_trust_level(raw: &str) -> Result<FolderTrustLevel, JsError> {
@@ -1017,16 +1014,18 @@ impl Edge {
     /// explicitly blocked env keys, mounted MCP servers, MemoryHub bridge status, permission mode,
     /// sandbox roots, `configEpoch`, and three-tier hot-reload `effectScopes`.
     pub async fn harness_inspect_effective_runtime(req_json: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
         let raw: Value = parse_json_arg(&req_json)?;
-        let val = with_ctx(dirs, move |ctx| async move {
+        let snap = with_ctx(capture_nsh_dirs(), move |ctx| async move {
             let default_sid = resolve_default_server_id(&ctx).await;
-            let payload = prepare_run_start_payload(raw, &default_sid);
-            ctx.dispatch_in_memory(Method::POST, "/v1/harness/inspect-runtime", Some(payload))
+            let req: StartLocalRunRequest =
+                serde_json::from_value(prepare_run_start_payload(raw, &default_sid))
+                    .map_err(|e| ("INVALID_INPUT".to_string(), format!("invalid request: {e}")))?;
+            run_svc::inspect_effective_runtime(&ctx.state, &req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
-        to_json_string(&val)
+        to_json_string(&snap)
     }
 
     /// Returns SemVer floor diagnostics, Claude BYOK vs OAuth distinction, copyable remediation
@@ -1155,13 +1154,15 @@ impl Edge {
     /// Accepts optional `serverId` (defaulting safely to the active or `"local"` server while
     /// preserving `edge-core`'s non-loopback `http://` `INSECURE_ORIGIN` guardrail).
     pub async fn run_start(req_json: String) -> Result<String, JsError> {
-        let dirs = capture_nsh_dirs();
         let raw: Value = parse_json_arg(&req_json)?;
-        let val = with_ctx(dirs, move |ctx| async move {
+        let val = with_ctx(capture_nsh_dirs(), move |ctx| async move {
             let default_sid = resolve_default_server_id(&ctx).await;
-            let payload = prepare_run_start_payload(raw, &default_sid);
-            ctx.dispatch_in_memory(Method::POST, "/v1/runs/start", Some(payload))
+            let req: StartLocalRunRequest =
+                serde_json::from_value(prepare_run_start_payload(raw, &default_sid))
+                    .map_err(|e| ("INVALID_INPUT".to_string(), format!("invalid request: {e}")))?;
+            run_svc::start_local_run(&ctx.state, req)
                 .await
+                .map_err(ServiceError::into_code_message)
         })
         .await?;
         to_json_string(&val)
@@ -1173,30 +1174,30 @@ impl Edge {
         prompt: String,
         mode: Option<String>,
     ) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
-        let body = serde_json::json!({
-            "prompt": prompt,
-            "mode": mode.unwrap_or_else(|| "steer".to_string()),
-        });
-        with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/runs/{}/steer", encode_seg(&run_id));
-            ctx.dispatch_in_memory(Method::POST, &path, Some(body))
+        let req = SteerLocalRunRequest {
+            prompt,
+            mode: Some(mode.unwrap_or_else(|| "steer".to_string())),
+            server_id: None,
+        };
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            run_svc::steer_local_run(&ctx.state, &run_id, req)
                 .await
-                .map(|_| ())
+                .map_err(ServiceError::into_code_message)
         })
         .await
     }
 
     /// Cancels an active local harness run.
     pub async fn run_cancel(run_id: String, reason: Option<String>) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
-        let body =
-            serde_json::json!({ "reason": reason.unwrap_or_else(|| "user_cancelled".to_string()) });
-        with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/runs/{}/cancel", encode_seg(&run_id));
-            ctx.dispatch_in_memory(Method::POST, &path, Some(body))
+        let req = CancelLocalRunRequest {
+            reason: Some(reason.unwrap_or_else(|| "user_cancelled".to_string())),
+            server_id: None,
+        };
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            run_svc::cancel_local_run(&ctx.state, &run_id, Some(req))
                 .await
                 .map(|_| ())
+                .map_err(ServiceError::into_code_message)
         })
         .await
     }
@@ -1204,7 +1205,6 @@ impl Edge {
     /// Resolves an inline HITL permission prompt (`approve_once` | `allow_session` | `allow_workspace` | `deny`)
     /// with optional denial feedback `reason`/`note` injected into the next turn context (`ZC-12`).
     pub async fn run_respond_permission(req_json: String) -> Result<(), JsError> {
-        let dirs = capture_nsh_dirs();
         let mut raw: Value = parse_json_arg(&req_json)?;
         let run_id = raw
             .get("runId")
@@ -1225,11 +1225,13 @@ impl Edge {
                 Value::String(normalized.to_string()),
             );
         }
-        with_ctx(dirs, move |ctx| async move {
-            let path = format!("/v1/runs/{}/permission", encode_seg(&run_id));
-            ctx.dispatch_in_memory(Method::POST, &path, Some(raw))
+        let req: RespondLocalPermissionRequest = serde_json::from_value(raw)
+            .map_err(|e| js_err("INVALID_INPUT", format!("invalid permission request: {e}")))?;
+        with_ctx(capture_nsh_dirs(), move |ctx| async move {
+            run_svc::respond_local_permission(&ctx.state, &run_id, req)
                 .await
                 .map(|_| ())
+                .map_err(ServiceError::into_code_message)
         })
         .await
     }
@@ -4085,6 +4087,7 @@ fn normalize_usage_limit(snap: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::Method;
     use tempfile::tempdir;
 
     #[test]

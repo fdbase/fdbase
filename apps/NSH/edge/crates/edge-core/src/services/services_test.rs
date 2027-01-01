@@ -17,15 +17,16 @@ use crate::error::EdgeResult;
 use crate::fallback::{FallbackPolicy, FallbackProfile, FallbackRouter};
 use crate::folder_trust::{FolderTrustLevel, FolderTrustStore, PermissionRuleKind};
 use crate::ipc::{
-    AddServerRequest, BindNodeRequest, EdgeEventReplayRing, IpcAppState, PersistedServerPolicy,
-    PreviewPairRequest, ProbeServerRequest, SetCapabilitiesRequest,
+    AddServerRequest, BindNodeRequest, CancelLocalRunRequest, EdgeEventReplayRing, IpcAppState,
+    PersistedServerPolicy, PreviewPairRequest, ProbeServerRequest, RespondLocalPermissionRequest,
+    SetCapabilitiesRequest, StartLocalRunRequest, SteerLocalRunRequest,
 };
 use crate::lifecycle::ShutdownController;
 use crate::pty::{PtyManager, PtySpawnConfig};
 use crate::quick_ask::{QuickAskClarifyRequest, QuickAskManager, QuickAskStreamRequest};
 use crate::services::{
     ServiceError, compute_supervisor, desktop, diagnostics, fallback_usage, harness_mgmt,
-    probe_pair, pty_shim, servers, ssh, watch_folders, worktrees_trust,
+    probe_pair, pty_shim, run_orchestrator, servers, ssh, watch_folders, worktrees_trust,
 };
 use crate::ssh_node::{SshHostKeyPolicy, SshNodeRegistry, SshNodeTarget};
 use crate::task_executor::LocalTaskExecutor;
@@ -766,5 +767,96 @@ async fn zero_ipc_compute_supervisor_and_desktop_snapshot_enforce_security_guard
     assert!(snap.compute.bound);
     assert!(!snap.compute.enabled);
     assert_eq!(snap.compute.state, "stopped");
+    Ok(())
+}
+
+#[tokio::test]
+async fn zero_ipc_run_orchestrator_enforces_origin_trust_and_missing_run_contracts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state = make_test_state(dir.path())?;
+
+    // 1. Insecure remote http:// workspace rejected with 403 INSECURE_ORIGIN on inspect/start.
+    let _ = servers::add_server(
+        &state,
+        AddServerRequest {
+            id: Some("srv-insec".into()),
+            name: "Insecure".into(),
+            url: "http://remote.example.com".into(),
+            api_token: None,
+            pinned_cert_spki_sha256: None,
+        },
+    )
+    .await
+    .map_err(|e| e.message)?;
+    let insec_req: StartLocalRunRequest = serde_json::from_value(serde_json::json!({
+        "serverId": "srv-insec",
+        "runId": "run-insec-1",
+        "engine": "claude",
+        "prompt": "hi",
+        "cwd": dir.path().to_string_lossy(),
+    }))?;
+    let insec_err = match run_orchestrator::inspect_effective_runtime(&state, &insec_req).await {
+        Err(e) => e,
+        Ok(_) => return Err("expected INSECURE_ORIGIN 403".into()),
+    };
+    assert_eq!(insec_err.status, StatusCode::FORBIDDEN);
+    assert_eq!(insec_err.code, "INSECURE_ORIGIN");
+    assert_eq!(
+        insec_err.body.as_ref().and_then(|v| v.get("code")),
+        Some(&serde_json::json!("INSECURE_ORIGIN"))
+    );
+
+    // 2. Disabled localCliAgents -> 403 TOOL_GROUP_DISABLED.
+    let disabled_req: StartLocalRunRequest = serde_json::from_value(serde_json::json!({
+        "runId": "run-disabled-1",
+        "engine": "claude",
+        "prompt": "hi",
+        "cwd": dir.path().to_string_lossy(),
+    }))?;
+    let disabled_err = match run_orchestrator::start_local_run(&state, disabled_req).await {
+        Err(e) => e,
+        Ok(_) => return Err("expected TOOL_GROUP_DISABLED 403".into()),
+    };
+    assert_eq!(disabled_err.status, StatusCode::FORBIDDEN);
+    assert_eq!(disabled_err.code, "TOOL_GROUP_DISABLED");
+
+    // 3. Steer / permission on missing run -> 404; cancel on missing run -> Ok(false).
+    let steer_missing = run_orchestrator::steer_local_run(
+        &state,
+        "no-such-run",
+        SteerLocalRunRequest {
+            prompt: "continue".into(),
+            mode: Some("steer".into()),
+            server_id: None,
+        },
+    )
+    .await;
+    assert!(matches!(steer_missing, Err(ref e) if e.status == StatusCode::NOT_FOUND));
+
+    let perm_missing = run_orchestrator::respond_local_permission(
+        &state,
+        "no-such-run",
+        RespondLocalPermissionRequest {
+            request_id: "req-1".into(),
+            decision: "allow_once".into(),
+            reason: None,
+            server_id: None,
+        },
+    )
+    .await;
+    assert!(matches!(perm_missing, Err(ref e) if e.status == StatusCode::NOT_FOUND));
+
+    let cancelled = run_orchestrator::cancel_local_run(
+        &state,
+        "no-such-run",
+        Some(CancelLocalRunRequest {
+            reason: Some("test".into()),
+            server_id: None,
+        }),
+    )
+    .await
+    .map_err(|e| e.message)?;
+    assert!(!cancelled);
     Ok(())
 }

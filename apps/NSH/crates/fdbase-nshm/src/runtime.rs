@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request};
 use http_body_util::BodyExt;
@@ -237,7 +236,6 @@ pub struct InitEdgeOptions {
 /// Live in-process runtime holding all FDBase edge, audio, PG17, OIDC, and cap-std subsystems.
 pub struct LiveEdgeContext {
     pub state: Arc<IpcAppState>,
-    pub router: Router,
     pub audio: Arc<AudioEngine>,
     pub audio_capture_meta: Mutex<Option<ActiveCaptureMeta>>,
     pub speech: Arc<SpeechSupervisor>,
@@ -520,13 +518,10 @@ impl LiveEdgeContext {
         watch_manager.start_all_enabled().await;
         resume_persisted_compute_nodes(&state).await;
 
-        let router = build_ipc_router(state.clone(), None);
-
         let app_state = Arc::new(AppStateStore::open(&data_dir));
 
         Ok(Arc::new(Self {
             state,
-            router,
             audio,
             audio_capture_meta: Mutex::new(None),
             speech,
@@ -580,8 +575,9 @@ impl LiveEdgeContext {
         Ok(updated)
     }
 
-    /// Invokes an `edge-core` handler directly in-process via `tower::ServiceExt::oneshot`
-    /// (ZERO sockets, ZERO UDS/Named Pipe, ZERO HTTP wire I/O).
+    /// Test/parity helper that invokes an `edge-core` Axum IPC route directly via
+    /// `tower::ServiceExt::oneshot` (lazily constructing the router so production startup pays
+    /// zero Axum `Router` overhead; production `fdbase-nshm` calls `edge_core::services::*` directly).
     pub async fn dispatch_in_memory(
         &self,
         method: Method,
@@ -607,9 +603,7 @@ impl LiveEdgeContext {
         let req = builder
             .body(req_body)
             .map_err(|e| ("INTERNAL_ERROR".to_string(), e.to_string()))?;
-        let resp = self
-            .router
-            .clone()
+        let resp = build_ipc_router(self.state.clone(), None)
             .oneshot(req)
             .await
             .map_err(|e| ("INTERNAL_ERROR".to_string(), e.to_string()))?;

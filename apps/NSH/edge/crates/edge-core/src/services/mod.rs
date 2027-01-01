@@ -14,6 +14,7 @@ pub mod fallback_usage;
 pub mod harness_mgmt;
 pub mod probe_pair;
 pub mod pty_shim;
+pub mod run_orchestrator;
 pub mod servers;
 pub mod ssh;
 pub mod watch_folders;
