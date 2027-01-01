@@ -24194,6 +24194,13 @@
               "type": "string"
             }
           },
+          "parent_plugin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional ADR-0008 parent plugin ID (depth <= 2; must target a top-level container plugin\nsuch as `core.workspace` or `core.agent` / `core.chat`, never self or another child)."
+          },
           "permissions": {
             "$ref": "#/components/schemas/PermissionsSpec"
           },
@@ -27089,7 +27096,7 @@
       },
       "PluginSummary": {
         "type": "object",
-        "description": "Effective plugin switch state combining default, org-level setting, and optional space override.",
+        "description": "Effective plugin switch state combining default, org-level setting, optional space override,\nand parent-child cascade under ADR-0008.",
         "required": [
           "id",
           "module_id",
@@ -27098,6 +27105,8 @@
           "category",
           "default_enabled",
           "org_enabled",
+          "self_enabled",
+          "effective_enabled",
           "enabled"
         ],
         "properties": {
@@ -27110,8 +27119,13 @@
           "description": {
             "type": "string"
           },
+          "effective_enabled": {
+            "type": "boolean",
+            "description": "Cascaded effective state (`parent.effective_enabled && self_enabled` for children;\n`self_enabled` for top-level parents)."
+          },
           "enabled": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Backward-compatible alias that is always equal to `effective_enabled`."
           },
           "id": {
             "type": "string"
@@ -27124,6 +27138,17 @@
           },
           "org_enabled": {
             "type": "boolean"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Canonical parent plugin ID (`None` for top-level parent containers, `Some(parent)` for\ndepth-2 child plugins)."
+          },
+          "self_enabled": {
+            "type": "boolean",
+            "description": "This plugin's own evaluated toggle state (`org_enabled && space_override.unwrap_or(true)`),\npreserved independently even when its parent container is disabled."
           },
           "space_override": {
             "type": [

@@ -542,6 +542,7 @@ mod tests {
             ui_slots,
             widgets: Vec::new(),
             depends_on: vec![CORE_PLUGIN_WORKSPACE.to_string()],
+            parent_plugin: Some(CORE_PLUGIN_WORKSPACE.to_string()),
         }
     }
 

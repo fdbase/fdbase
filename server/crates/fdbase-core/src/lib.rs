@@ -63,6 +63,7 @@ impl CoreServices {
         let auth = AuthService::new(db.clone(), vault.clone(), audit.clone());
         let setup = SetupService::new(db.clone(), auth.clone(), audit.clone());
         let spaces = SpaceService::new(db.clone(), audit.clone());
+        plugins::validate_builtin_plugin_hierarchy()?;
         let plugins = PluginService::new(db.clone(), spaces.clone(), audit.clone());
         let gateway = GatewayService::new(db.clone(), secrets.clone(), audit.clone())?;
         let approvals = ApprovalService::new(db.clone(), audit.clone(), events.clone());

@@ -3,10 +3,12 @@
 //! Kept in a dedicated module alongside `manifest.rs` to respect the file-size ratchet while
 //! preserving 100% backward compatibility with existing `fdbase-extension.json` v2 manifests.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use fdbase_proto::AppError;
-use fdbase_proto::dto::plugins::module_id_for_plugin;
+use fdbase_proto::dto::plugins::{
+    is_child_core_plugin, module_id_for_plugin, normalize_core_plugin_id,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -252,6 +254,88 @@ pub fn validate_constitution(manifest: &ManifestV2) -> Result<(), AppError> {
     }
 
     validate_depends_on(&manifest.id, &manifest.depends_on)?;
+    validate_parent_plugin(&manifest.id, manifest.parent_plugin.as_deref())?;
+
+    Ok(())
+}
+
+/// Validates ADR-0008 two-layer `parent_plugin` declaration on a single manifest:
+/// - Must be a valid dot-namespaced manifest ID
+/// - Must not reference self (including canonical/alias equivalence)
+/// - Any `core.*` parent must exist and be a top-level parent container (`core.workspace`,
+///   `core.chat`, `core.agent`), rejecting core child plugins to enforce depth `<= 2`.
+pub fn validate_parent_plugin(
+    manifest_id: &str,
+    parent_plugin: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(parent) = parent_plugin else {
+        return Ok(());
+    };
+
+    if parent.is_empty() || parent != parent.trim() || !is_valid_manifest_id(parent) {
+        return Err(AppError::BadRequest(format!(
+            "invalid parent_plugin id '{parent}': must match ^[a-z0-9][a-z0-9._-]{{1,127}}$"
+        )));
+    }
+    if parent.starts_with('.')
+        || parent.ends_with('.')
+        || parent.contains("..")
+        || !parent.contains('.')
+    {
+        return Err(AppError::BadRequest(format!(
+            "invalid parent_plugin id '{parent}': must be a dot-namespaced plugin id (e.g. 'core.workspace' or 'core.agent')"
+        )));
+    }
+
+    let normalized_self = normalize_core_plugin_id(manifest_id);
+    let normalized_parent = normalize_core_plugin_id(parent);
+    if parent == manifest_id || normalized_parent == normalized_self {
+        return Err(AppError::BadRequest(format!(
+            "parent_plugin must not reference self ('{manifest_id}')"
+        )));
+    }
+
+    if parent.starts_with("core.") {
+        if module_id_for_plugin(parent).is_none() {
+            return Err(AppError::BadRequest(format!(
+                "parent_plugin references unknown core plugin '{parent}'"
+            )));
+        }
+        if is_child_core_plugin(parent) {
+            return Err(AppError::BadRequest(format!(
+                "parent_plugin '{parent}' violates strict two-layer hierarchy (depth <= 2): cannot attach under child plugin '{parent}'"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates strict two-layer (`depth <= 2`) `parent_plugin` relationships across a set of
+/// manifests (rejecting grandchildren where an extension targets another extension that itself
+/// declares `parent_plugin`, as well as cycles).
+pub fn validate_manifest_parent_hierarchy(manifests: &[&ManifestV2]) -> Result<(), AppError> {
+    let mut parent_by_id: HashMap<&str, Option<&str>> = HashMap::with_capacity(manifests.len());
+    for manifest in manifests {
+        validate_parent_plugin(&manifest.id, manifest.parent_plugin.as_deref())?;
+        let canonical_id = normalize_core_plugin_id(&manifest.id);
+        let canonical_parent = manifest
+            .parent_plugin
+            .as_deref()
+            .map(normalize_core_plugin_id);
+        parent_by_id.insert(canonical_id, canonical_parent);
+    }
+
+    for (&id, &parent_opt) in &parent_by_id {
+        let Some(parent_id) = parent_opt else {
+            continue;
+        };
+        if let Some(Some(grandparent)) = parent_by_id.get(parent_id) {
+            return Err(AppError::BadRequest(format!(
+                "manifest '{id}' violates strict two-layer hierarchy (depth <= 2): parent_plugin '{parent_id}' is itself a child of '{grandparent}'"
+            )));
+        }
+    }
 
     Ok(())
 }
@@ -353,6 +437,7 @@ mod tests {
             ui_slots: Vec::new(),
             widgets: Vec::new(),
             depends_on: Vec::new(),
+            parent_plugin: None,
         }
     }
 
@@ -630,6 +715,106 @@ mod tests {
         let mut dup = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
         dup.depends_on = vec!["core.workspace".to_string(), "core.workspace".to_string()];
         assert!(dup.validate().is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn parent_plugin_validates_two_layer_hierarchy_and_rejects_children_and_self()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Valid top-level core parents (snake_case & camelCase alias)
+        for valid_parent in ["core.workspace", "core.chat", "core.agent", "ext.host"] {
+            let raw = json!({
+                "schema_version": "fdbase.ext/v2",
+                "id": "ext.child-tool",
+                "slug": "child-tool",
+                "version": "1.0.0",
+                "name": { "en": "Child Tool" },
+                "license": "Apache-2.0",
+                "parentPlugin": valid_parent,
+                "runtime": {
+                    "tier": "sidecar",
+                    "transport": "reverse_ws"
+                }
+            });
+            let parsed: ManifestV2 = serde_json::from_value(raw)?;
+            parsed.validate()?;
+            assert_eq!(parsed.parent_plugin.as_deref(), Some(valid_parent));
+        }
+
+        // 2. Self-parenting must be rejected
+        let mut self_parent = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        self_parent.parent_plugin = Some(self_parent.id.clone());
+        assert!(self_parent.validate().is_err());
+
+        // 3. Targeting ANY core child plugin (canonical or ADR-0008 alias) must be rejected (depth > 2)
+        for child_parent in [
+            "core.tables",
+            "core.meetings",
+            "core.calendar",
+            "core.bots",
+            "core.agent.bots",
+            "core.workflows",
+            "core.agent.workflows",
+            "core.agent.harness",
+        ] {
+            let mut m = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+            m.parent_plugin = Some(child_parent.to_string());
+            assert!(
+                m.validate().is_err(),
+                "expected child parent_plugin '{child_parent}' to be rejected"
+            );
+        }
+
+        // 4. Unknown core.* or malformed parent_plugin IDs must be rejected
+        for bad_parent in [
+            "",
+            "   ",
+            " core.workspace",
+            "core.workspace ",
+            "workspace",
+            "Core.Workspace",
+            "core..workspace",
+            ".core.workspace",
+            "core.workspace.",
+            "core.nonexistent",
+        ] {
+            let mut m = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+            m.parent_plugin = Some(bad_parent.to_string());
+            assert!(
+                m.validate().is_err(),
+                "expected malformed/unknown parent_plugin '{bad_parent}' to be rejected"
+            );
+        }
+
+        // 5. Cross-manifest validation rejects grandchildren targeting an external child plugin & cycles
+        let mut ext_parent = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        ext_parent.id = "ext.host-suite".to_string();
+        ext_parent.parent_plugin = None;
+
+        let mut ext_child = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        ext_child.id = "ext.suite-child".to_string();
+        ext_child.parent_plugin = Some("ext.host-suite".to_string());
+
+        let mut ext_grandchild = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        ext_grandchild.id = "ext.suite-grandchild".to_string();
+        ext_grandchild.parent_plugin = Some("ext.suite-child".to_string());
+
+        validate_manifest_parent_hierarchy(&[&ext_parent, &ext_child])?;
+        assert!(
+            validate_manifest_parent_hierarchy(&[&ext_parent, &ext_child, &ext_grandchild])
+                .is_err()
+        );
+
+        let mut cycle_a = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        cycle_a.id = "ext.cycle-a".to_string();
+        cycle_a.parent_plugin = Some("ext.cycle-b".to_string());
+
+        let mut cycle_b = base_manifest(RuntimeTier::Sidecar, TransportType::ReverseWs);
+        cycle_b.id = "ext.cycle-b".to_string();
+        cycle_b.parent_plugin = Some("ext.cycle-a".to_string());
+
+        assert!(validate_manifest_parent_hierarchy(&[&cycle_a, &cycle_b]).is_err());
 
         Ok(())
     }

@@ -213,6 +213,7 @@ fn build_media_manifest(
         ui_slots: vec![UiSlot::WorkspaceNode, UiSlot::EditorEmbed],
         widgets: Vec::new(),
         depends_on: vec![CORE_PLUGIN_WORKSPACE.to_string()],
+        parent_plugin: Some(CORE_PLUGIN_WORKSPACE.to_string()),
     }
 }
 

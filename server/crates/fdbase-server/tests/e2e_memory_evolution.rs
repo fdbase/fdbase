@@ -66,7 +66,7 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(plugins.plugins.len(), 7);
+    assert_eq!(plugins.plugins.len(), 8);
     assert!(
         plugins
             .plugins

@@ -460,12 +460,15 @@ mod tests {
         let summary = plugins::PluginSummary {
             id: plugins::CORE_PLUGIN_WORKSPACE.to_string(),
             module_id: "workspace".to_string(),
+            parent_id: None,
             name: "知识工作区".to_string(),
             description: "统一目录树、Markdown 文档与基础文件".to_string(),
             category: "core".to_string(),
             default_enabled: true,
             org_enabled: true,
             space_override: Some(false),
+            self_enabled: false,
+            effective_enabled: false,
             enabled: false,
             updated_at: Some(now),
         };

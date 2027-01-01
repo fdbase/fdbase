@@ -606,6 +606,7 @@ mod tests {
             ui_slots: Vec::new(),
             widgets: Vec::new(),
             depends_on: Vec::new(),
+            parent_plugin: None,
         };
         Ok(serde_json::to_vec_pretty(&manifest)?)
     }

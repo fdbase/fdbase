@@ -15,8 +15,10 @@ use fdbase_ext::{ManifestV2, WirePluginInfo};
 use fdbase_proto::dto::ext_catalog::{UnifiedExtensionCatalogResponse, UnifiedExtensionEntry};
 use fdbase_proto::dto::mcp::McpTransport;
 use fdbase_proto::dto::plugins::{
-    CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHAT, CORE_PLUGIN_MEETINGS,
-    CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE, PluginSummary,
+    CORE_PLUGIN_AGENT, CORE_PLUGIN_AGENT_BOTS, CORE_PLUGIN_AGENT_HARNESS,
+    CORE_PLUGIN_AGENT_WORKFLOWS, CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHAT,
+    CORE_PLUGIN_MEETINGS, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
+    PluginSummary,
 };
 use fdbase_proto::{AppError, ErrorBody, Role, SpaceId, SpaceRole};
 use serde::{Deserialize, Serialize};
@@ -372,16 +374,22 @@ fn scan_local_extension_manifests(data_dir: &Path) -> Vec<String> {
 
 fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
     let (grade, capabilities, ui_slots, network_policy) = match plugin.id.as_str() {
-        CORE_PLUGIN_CHAT => (
+        CORE_PLUGIN_CHAT | CORE_PLUGIN_AGENT => (
             "G0",
             vec!["agent", "tools", "ui"],
             vec!["chat_artifact", "context_action"],
             "none",
         ),
-        CORE_PLUGIN_BOTS => (
+        CORE_PLUGIN_BOTS | CORE_PLUGIN_AGENT_BOTS => (
             "G0",
             vec!["agent", "tools", "ui"],
             vec!["standalone_page", "inspector", "chat_artifact"],
+            "none",
+        ),
+        CORE_PLUGIN_AGENT_HARNESS => (
+            "G1",
+            vec!["agent", "tools", "ui"],
+            vec!["chat_artifact", "inspector"],
             "none",
         ),
         CORE_PLUGIN_WORKSPACE => (
@@ -411,7 +419,7 @@ fn map_core_plugin(plugin: PluginSummary) -> UnifiedExtensionEntry {
         CORE_PLUGIN_MEETINGS | CORE_PLUGIN_CALENDAR => {
             ("G0", vec!["data", "tools", "ui"], vec!["inspector"], "none")
         }
-        CORE_PLUGIN_WORKFLOWS => (
+        CORE_PLUGIN_WORKFLOWS | CORE_PLUGIN_AGENT_WORKFLOWS => (
             "G1",
             vec!["agent", "tools", "ui"],
             vec!["standalone_page", "inspector"],

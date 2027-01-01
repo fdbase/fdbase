@@ -38,6 +38,7 @@ pub use manifest::{
     PermissionsSpec, PgIsolationMode, PluginCapabilitySlot, PluginDriver, PluginGrade,
     PluginWidgetDecl, PluginWidgetQuickActions, ResourceQuotaSpec, RuntimeSpec, RuntimeTier,
     TransportType, UiSlot, VaultSecretDecl, validate_constitution,
+    validate_manifest_parent_hierarchy, validate_parent_plugin,
 };
 pub use mcp::{
     MCP_CIRCUIT_FAILURE_THRESHOLD, MCP_CIRCUIT_OPEN_DURATION_SECS, MCP_PROTOCOL_VERSION,

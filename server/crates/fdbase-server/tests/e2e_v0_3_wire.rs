@@ -149,6 +149,7 @@ fn build_valid_alpha_manifest() -> ManifestV2 {
         ui_slots: Vec::new(),
         widgets: Vec::new(),
         depends_on: Vec::new(),
+        parent_plugin: None,
     }
 }
 
