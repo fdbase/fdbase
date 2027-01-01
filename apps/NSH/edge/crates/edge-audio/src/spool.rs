@@ -22,6 +22,8 @@ pub struct SpooledAudioEntry {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub space_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting_id: Option<String>,
     pub mime_type: String,
     pub filename: String,
     pub size_bytes: u64,
@@ -325,6 +327,15 @@ impl MeetingAudioSpool {
         params: SaveSpooledAudioParams<'_>,
         channel_layout: Option<ChannelLayout>,
     ) -> AudioResult<SpooledAudioEntry> {
+        self.save_bytes_with_layout_and_meeting(params, channel_layout, None)
+    }
+
+    pub fn save_bytes_with_layout_and_meeting(
+        &self,
+        params: SaveSpooledAudioParams<'_>,
+        channel_layout: Option<ChannelLayout>,
+        meeting_id: Option<String>,
+    ) -> AudioResult<SpooledAudioEntry> {
         let SaveSpooledAudioParams {
             server_id,
             title,
@@ -334,6 +345,11 @@ impl MeetingAudioSpool {
             duration_ms,
             capture_mode,
         } = params;
+        let normalized_meeting_id = meeting_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(128).collect::<String>());
         if bytes.is_empty() {
             return Err(AudioError::Spool("audio payload must not be empty".into()));
         }
@@ -369,6 +385,7 @@ impl MeetingAudioSpool {
             server_id: safe_server,
             title: title.trim().chars().take(200).collect(),
             space_slug,
+            meeting_id: normalized_meeting_id,
             mime_type: mime_type.to_string(),
             filename,
             size_bytes: bytes.len() as u64,

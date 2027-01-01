@@ -1,11 +1,22 @@
 /**
  * MeetingRecorderBar — PIPL-compliant one-click recording controls (Dual-Track / Mic-only),
- * Pause / Resume / Stop, elapsed timer, and real-time audio level meter.
+ * audio input device selector, on-device macOS Speech dictation toggle, Pause / Resume / Stop,
+ * live elapsed timer, FLAC chunk telemetry, and real-time audio level meter.
  */
 import { type JSX, Text, View } from "nsh";
+import type { SelectItem } from "nsh/base";
 import { resolvedLocale } from "../../lib/i18n";
 import type { AudioDevice } from "../../lib/types";
-import { G2, ToneBadge, ToneButton, ToneIcon, ToneInput, ToneSegmented } from "../../ui";
+import {
+  G2,
+  ToneBadge,
+  ToneButton,
+  ToneIcon,
+  ToneInput,
+  ToneSegmented,
+  ToneSwitch,
+} from "../../ui";
+import { StyledSelect } from "../workspace/StyledSelect";
 import {
   type CaptureMode,
   type ConsentMode,
@@ -26,10 +37,25 @@ export interface MeetingRecorderBarProps {
   durationSec: () => number;
   levelDb: () => number;
   devices: () => AudioDevice[];
+  selectedDeviceId: () => string;
+  onSelectDevice: (deviceId: string) => void;
+  speechAvailable: () => boolean;
+  speechEnabled: () => boolean;
+  speechActive: () => boolean;
+  speechBackend: () => string;
+  onToggleSpeech: (enabled: boolean) => void;
+  flacChunkCount: () => number;
+  flacChunkBytes: () => number;
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
+}
+
+function formatChunkBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function MeetingRecorderBar(props: MeetingRecorderBarProps): JSX.Element {
@@ -67,11 +93,37 @@ export function MeetingRecorderBar(props: MeetingRecorderBarProps): JSX.Element 
     },
   ];
 
+  const deviceItems = (): SelectItem[] => {
+    const list = props.devices();
+    const items: SelectItem[] = [
+      {
+        value: "__default__",
+        title: isZh() ? "系统默认输入设备" : "System Default Input",
+      },
+    ];
+    for (const dev of list) {
+      const tag =
+        dev.kind === "system_loopback" || dev.kind === "system"
+          ? isZh()
+            ? "系统回环"
+            : "Loopback"
+          : isZh()
+            ? "麦克风"
+            : "Mic";
+      const suffix = dev.isDefault ? (isZh() ? " · 默认" : " · Default") : "";
+      items.push({
+        value: dev.id,
+        title: `${dev.name} (${tag}${suffix})`,
+      });
+    }
+    return items;
+  };
+
   return (
     <View
       testID="meetings-recorder-bar"
       style={G2}
-      class="rounded-[16px] bg-surface border border-border p-4 gap-4"
+      class="rounded-[16px] bg-surface border border-border p-4 gap-3.5"
     >
       {/* Top Row: Meeting Title + Status Badges + Primary Record Controls */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
@@ -79,7 +131,9 @@ export function MeetingRecorderBar(props: MeetingRecorderBarProps): JSX.Element 
           <ToneInput
             testID="meetings-title-input"
             value={props.title()}
-            placeholder={isZh() ? "输入会议主题（如：Q1 架构评审同步）" : "Meeting title (e.g. Q1 Architecture Sync)"}
+            placeholder={
+              isZh() ? "输入会议主题（如：Q1 架构评审同步）" : "Meeting title (e.g. Q1 Architecture Sync)"
+            }
             onChange={(val) => props.onTitleChange(val)}
             prefix={<ToneIcon name="mic" size={14} class="tint-ink-tertiary" />}
           />
@@ -150,7 +204,7 @@ export function MeetingRecorderBar(props: MeetingRecorderBarProps): JSX.Element 
                 variant="danger"
                 size="sm"
                 disabled={props.busy()}
-                label={isZh() ? "停止并落盘" : "Stop & Save"}
+                label={isZh() ? "停止并同步" : "Stop & Sync"}
                 onPress={() => props.onStop()}
               />
             </View>
@@ -158,7 +212,7 @@ export function MeetingRecorderBar(props: MeetingRecorderBarProps): JSX.Element 
         </View>
       </View>
 
-      {/* Row 2: Capture Mode + Consent Mode + PIPL Hard-Lock Indicator */}
+      {/* Row 2: Capture Mode + Consent Mode + Audio Input Device Selector */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
         <View class="flex-row items-center gap-2 flex-wrap">
           <ToneSegmented
@@ -179,20 +233,88 @@ export function MeetingRecorderBar(props: MeetingRecorderBarProps): JSX.Element 
           />
         </View>
 
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row items-center gap-2 flex-wrap">
+          <View class="w-[220px]">
+            <StyledSelect
+              testID="meetings-device-select"
+              items={deviceItems()}
+              value={props.selectedDeviceId() || "__default__"}
+              placeholder={isZh() ? "选择音频输入设备" : "Select audio device"}
+              accessibilityLabel={isZh() ? "音频输入设备" : "Audio input device"}
+              onChange={(val) => {
+                if (props.recording()) return;
+                props.onSelectDevice(!val || val === "__default__" ? "" : val);
+              }}
+            />
+          </View>
           <ToneBadge
             label={isZh() ? "PIPL: 跨会议声纹已锁闭" : "PIPL: Cross-Meeting Voiceprint Locked Off"}
             tone="accent"
           />
-          <If when={props.devices().length > 0}>
-            <Text class="text-xs text-ink-tertiary tabular-nums">
-              {isZh() ? `${props.devices().length} 个音频设备` : `${props.devices().length} audio devices`}
+        </View>
+      </View>
+
+      {/* Row 3: Real-time macOS On-Device Speech Dictation Toggle & FLAC Telemetry */}
+      <View class="flex-row items-center justify-between gap-3 flex-wrap rounded-[12px] bg-background border border-border px-3 py-2">
+        <View class="flex-row items-center gap-2.5 flex-wrap">
+          <ToneSwitch
+            testID="meetings-speech-toggle"
+            size="sm"
+            checked={props.speechAvailable() && props.speechEnabled()}
+            disabled={!props.speechAvailable()}
+            accessibilityLabel={
+              isZh() ? "实时本机听写（macOS Speech）" : "Real-time On-Device Dictation (macOS Speech)"
+            }
+            onChange={(checked) => props.onToggleSpeech(checked)}
+          />
+          <Text class="text-xs font-medium text-foreground">
+            {isZh() ? "实时本机听写（macOS Speech）" : "Live On-Device Dictation (macOS Speech)"}
+          </Text>
+          <If
+            when={props.speechAvailable()}
+            else={
+              <Text testID="meetings-speech-unavailable-hint" class="text-xs text-ink-tertiary">
+                {isZh()
+                  ? "本机听写不可用，可手动记录要点或录后云端同步"
+                  : "On-device speech unavailable; add notes manually or sync after recording"}
+              </Text>
+            }
+          >
+            <ToneBadge
+              label={
+                props.speechActive()
+                  ? isZh()
+                    ? "实时听写中"
+                    : "Listening"
+                  : props.speechEnabled()
+                    ? isZh()
+                      ? `就绪 (${props.speechBackend() || "macOS Speech"})`
+                      : `Ready (${props.speechBackend() || "macOS Speech"})`
+                    : isZh()
+                      ? "已关闭"
+                      : "Off"
+              }
+              tone={props.speechActive() ? "success" : "neutral"}
+            />
+          </If>
+        </View>
+
+        <View class="flex-row items-center gap-2">
+          <ToneBadge label="FLAC 无损压缩" tone="neutral" />
+          <If when={props.flacChunkCount() > 0}>
+            <Text
+              testID="meetings-flac-chunks-readout"
+              class="text-xs font-mono text-ink-secondary tabular-nums"
+            >
+              {isZh()
+                ? `已落盘 ${props.flacChunkCount()} 分片 · ${formatChunkBytes(props.flacChunkBytes())}`
+                : `${props.flacChunkCount()} FLAC chunks · ${formatChunkBytes(props.flacChunkBytes())}`}
             </Text>
           </If>
         </View>
       </View>
 
-      {/* Row 3: Real-time Audio Level Meter */}
+      {/* Row 4: Real-time Audio Level Meter */}
       <View class="gap-1.5">
         <View class="flex-row items-center justify-between">
           <Text class="text-xs text-ink-secondary">

@@ -342,6 +342,11 @@ impl AudioEngine {
         self.recovered_on_startup.load(Ordering::Relaxed)
     }
 
+    /// Root directory where live recordings, chunks, spool, and transcript exports are stored.
+    pub fn recordings_dir(&self) -> &std::path::Path {
+        &self.recordings_dir
+    }
+
     /// Optional root PID excluded from system loopback capture (prevents self-capture feedback).
     pub fn excluded_root_pid(&self) -> Option<u32> {
         self.excluded_root_pid

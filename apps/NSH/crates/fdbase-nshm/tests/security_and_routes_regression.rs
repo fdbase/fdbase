@@ -11,6 +11,7 @@ use edge_audio::{AudioChannelLayout, RecordingConsentMode, StopCaptureResult};
 use edge_core::folder_trust::{FolderTrustLevel, FolderTrustStore};
 use fdbase_nshm::audio::{
     ActiveCaptureMeta, persist_stop_result_to_spool, spool_list, spool_retry,
+    spool_retry_for_meeting,
 };
 use fdbase_nshm::file_upload::{UploadLocalFileRequest, read_local_file_base64, upload_local_file};
 use fdbase_nshm::is_strict_loopback_url;
@@ -388,6 +389,7 @@ async fn p1_n6_audio_spool_retry_uses_builtin_meetings_and_audio_endpoints() {
             server_id: "srv-meetings".to_string(),
             title: "Architecture Review".to_string(),
             space_slug: Some("default".to_string()),
+            meeting_id: None,
             capture_mode: CaptureMode::SystemAndMic,
             consent_mode: RecordingConsentMode::ExplicitBanner,
         },
@@ -411,6 +413,49 @@ async fn p1_n6_audio_spool_retry_uses_builtin_meetings_and_audio_endpoints() {
             .expect("list")
             .is_empty()
     );
+
+    // Verify spool_retry_for_meeting skips POST /api/v1/meetings when meeting_id is already bound.
+    created_hit.store(false, Ordering::SeqCst);
+    audio_hit.store(false, Ordering::SeqCst);
+    let bound_saved = persist_stop_result_to_spool(
+        &ctx.audio,
+        &StopCaptureResult {
+            session_id: "cap-meetings-2".to_string(),
+            wav_path: wav_path.to_string_lossy().to_string(),
+            flac_path: None,
+            channel_layout: AudioChannelLayout::DualTrackLr,
+            consent_mode: RecordingConsentMode::ExplicitBanner,
+            enable_cross_meeting_voiceprint: false,
+            segments: Vec::new(),
+            duration_ms: 3_000,
+            size_bytes: wav_bytes.len() as u64,
+            tcc_permission_suspected: false,
+        },
+        &ActiveCaptureMeta {
+            server_id: "srv-meetings".to_string(),
+            title: "Bound Meeting".to_string(),
+            space_slug: Some("default".to_string()),
+            meeting_id: Some(meeting_uuid.to_string()),
+            capture_mode: CaptureMode::SystemAndMic,
+            consent_mode: RecordingConsentMode::ExplicitBanner,
+        },
+    )
+    .await
+    .expect("spool save bound")
+    .expect("entry bound");
+
+    spool_retry_for_meeting(
+        ctx.audio.clone(),
+        ctx.state.clone(),
+        "srv-meetings".to_string(),
+        bound_saved.id,
+        None,
+    )
+    .await
+    .expect("bound spool retry ok");
+    assert!(!created_hit.load(Ordering::SeqCst));
+    assert!(audio_hit.load(Ordering::SeqCst));
+
     ctx.shutdown().await;
     srv.abort();
 }

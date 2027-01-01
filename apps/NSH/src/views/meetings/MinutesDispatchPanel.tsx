@@ -1,16 +1,25 @@
 /**
- * MinutesDispatchPanel — Structured meeting minutes preview & 3-way dispatch:
+ * MinutesDispatchPanel — Structured meeting minutes preview (LLM / Heuristic / Offline),
+ * template selector, and idempotent 3-way dispatch:
  * 1) Save structured minutes as a Space Page
- * 2) Batch-write extracted action items into a Space Table
- * 3) Distill key decisions into MemoryHub with `fdb://` provenance
+ * 2) Batch-write extracted action items into the exact `meeting_action_items` Space Table
+ * 3) Distill key decisions into MemoryHub with canonical `fdb://{spaceId}/meetings/{meetingId}` provenance
  */
 import { type JSX, Text, View } from "nsh";
+import type { SelectItem } from "nsh/base";
 import { resolvedLocale } from "../../lib/i18n";
+import type { MeetingMinutesTemplate } from "../../lib/types";
 import { G2, ToneBadge, ToneButton, ToneEmpty } from "../../ui";
-import type { StructuredMeetingMinutesPayload } from "./meetingsBridge";
+import { StyledSelect } from "../workspace/StyledSelect";
+import type {
+  MinutesGenerationMode,
+  StructuredMeetingMinutesPayload,
+} from "./meetingsBridge";
 
 export interface MinutesDispatchPanelProps {
   minutes: () => StructuredMeetingMinutesPayload | null;
+  template: () => MeetingMinutesTemplate;
+  onTemplateChange: (tpl: MeetingMinutesTemplate) => void;
   generating: () => boolean;
   savingPage: () => boolean;
   savingTable: () => boolean;
@@ -28,39 +37,80 @@ export interface MinutesDispatchPanelProps {
   onOpenMemory?: () => void;
 }
 
+export function formatGenerationModeLabel(
+  mode: MinutesGenerationMode | undefined,
+  isZh: boolean,
+): { label: string; tone: "accent" | "warning" | "neutral" } {
+  switch (mode) {
+    case "llm":
+      return { label: isZh ? "AI Gateway LLM 生成" : "AI Gateway LLM", tone: "accent" };
+    case "heuristic_fallback":
+      return {
+        label: isZh ? "服务端规则降级抽取" : "Server Heuristic Fallback",
+        tone: "warning",
+      };
+    default:
+      return { label: isZh ? "本机离线抽取" : "Local Offline", tone: "neutral" };
+  }
+}
+
 export function MinutesDispatchPanel(props: MinutesDispatchPanelProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
+
+  const templateItems = (): SelectItem[] => [
+    { value: "general", title: isZh() ? "通用纪要" : "General" },
+    { value: "standup", title: isZh() ? "日常例会" : "Standup" },
+    { value: "review", title: isZh() ? "方案评审" : "Review" },
+    { value: "interview", title: isZh() ? "访谈纪要" : "Interview" },
+    { value: "one_on_one", title: isZh() ? "1:1 沟通" : "1:1 Sync" },
+  ];
+
+  const modeBadge = () =>
+    formatGenerationModeLabel(props.minutes()?.generationMode, isZh());
 
   return (
     <View testID="meetings-minutes-pane" class="gap-4 flex-1 min-w-0">
       <View style={G2} class="rounded-[16px] bg-surface border border-border p-4 gap-4">
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="gap-0.5">
+        <View class="flex-row items-center justify-between gap-2 flex-wrap">
+          <View class="gap-0.5 flex-1 min-w-[180px]">
             <Text class="text-base font-semibold text-foreground">
               {isZh() ? "结构化纪要与闭环分发" : "Structured Minutes & Dispatch"}
             </Text>
             <Text class="text-xs text-ink-tertiary">
               {isZh()
-                ? "一键生成纪要并同步至 Space Page、待办 Table 与 MemoryHub"
-                : "Generate minutes and dispatch to Space Page, Action Table, and MemoryHub"}
+                ? "优先走服务端 AI Gateway 生成，离线时自动降级本机抽取"
+                : "Prefers server AI Gateway LLM with automatic local offline fallback"}
             </Text>
           </View>
-          <ToneButton
-            testID="meetings-generate-minutes-btn"
-            variant="secondary"
-            size="sm"
-            disabled={props.generating() || !props.hasSegments()}
-            label={
-              props.generating()
-                ? isZh()
-                  ? "生成中..."
-                  : "Generating..."
-                : isZh()
-                  ? "一键生成结构化纪要"
-                  : "Generate Minutes"
-            }
-            onPress={() => props.onGenerateMinutes()}
-          />
+          <View class="flex-row items-center gap-2 shrink-0">
+            <View class="w-[126px]">
+              <StyledSelect
+                testID="meetings-template-select"
+                items={templateItems()}
+                value={props.template()}
+                accessibilityLabel={isZh() ? "纪要模板" : "Minutes template"}
+                onChange={(val) => {
+                  if (val) props.onTemplateChange(val as MeetingMinutesTemplate);
+                }}
+              />
+            </View>
+            <ToneButton
+              testID="meetings-generate-minutes-btn"
+              variant="secondary"
+              size="sm"
+              disabled={props.generating() || !props.hasSegments()}
+              label={
+                props.generating()
+                  ? isZh()
+                    ? "生成中..."
+                    : "Generating..."
+                  : isZh()
+                    ? "一键生成结构化纪要"
+                    : "Generate Minutes"
+              }
+              onPress={() => props.onGenerateMinutes()}
+            />
+          </View>
         </View>
 
         <If
@@ -70,13 +120,25 @@ export function MinutesDispatchPanel(props: MinutesDispatchPanelProps): JSX.Elem
               title={isZh() ? "尚未生成结构化纪要" : "Minutes not generated yet"}
               description={
                 isZh()
-                  ? "录音或添加听写分段后，点击「一键生成结构化纪要」即可自动提炼摘要、关键决策与待办清单。"
-                  : "Once transcript segments are ready, generate minutes to extract summary, decisions, and action items."
+                  ? "录音或添加听写分段后，选择模板并点击「一键生成结构化纪要」即可自动提炼摘要、关键决策与待办清单。"
+                  : "Once transcript segments are ready, select a template and generate structured summary, decisions, and action items."
               }
             />
           }
         >
           <View testID="meetings-minutes-content" class="gap-4">
+            {/* Generation Mode & Provenance Strip */}
+            <View class="flex-row items-center justify-between gap-2 flex-wrap">
+              <View testID="meetings-generation-mode-badge">
+                <ToneBadge label={modeBadge().label} tone={modeBadge().tone} />
+              </View>
+              <If when={Boolean(props.minutes()?.meetingId)}>
+                <Text class="text-xs font-mono text-ink-tertiary truncate">
+                  {`ID: ${props.minutes()!.meetingId}`}
+                </Text>
+              </If>
+            </View>
+
             {/* Summary */}
             <View class="rounded-[12px] bg-background border border-border p-3 gap-1.5">
               <View class="flex-row items-center justify-between gap-2">
@@ -87,7 +149,7 @@ export function MinutesDispatchPanel(props: MinutesDispatchPanelProps): JSX.Elem
                   testID="meetings-save-page-btn"
                   variant="secondary"
                   size="sm"
-                  disabled={props.savingPage()}
+                  disabled={props.savingPage() || Boolean(props.savedPageId())}
                   label={
                     props.savedPageId()
                       ? isZh()
@@ -136,7 +198,11 @@ export function MinutesDispatchPanel(props: MinutesDispatchPanelProps): JSX.Elem
                   testID="meetings-write-table-btn"
                   variant="secondary"
                   size="sm"
-                  disabled={props.savingTable() || props.minutes()!.actionItems.length === 0}
+                  disabled={
+                    props.savingTable() ||
+                    props.savedTableCount() > 0 ||
+                    props.minutes()!.actionItems.length === 0
+                  }
                   label={
                     props.savedTableCount() > 0
                       ? isZh()
@@ -200,7 +266,11 @@ export function MinutesDispatchPanel(props: MinutesDispatchPanelProps): JSX.Elem
                   testID="meetings-distill-memory-btn"
                   variant="secondary"
                   size="sm"
-                  disabled={props.savingMemory() || props.minutes()!.decisions.length === 0}
+                  disabled={
+                    props.savingMemory() ||
+                    props.savedMemoryCount() > 0 ||
+                    props.minutes()!.decisions.length === 0
+                  }
                   label={
                     props.savedMemoryCount() > 0
                       ? isZh()

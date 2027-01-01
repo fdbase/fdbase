@@ -1,23 +1,41 @@
 /**
- * Typed bridge for Wave 1 `fdbase-nshm/src/audio.rs` & `edge-audio/src/minutes.rs`
- * capabilities, combining `nativeBridge` with the extended native audio methods
- * (`audioPause`, `audioResume`, `audioExportTranscript`, `audioBuildMinutesPayload`,
- * `audioMeetingSessions`, `audioComplianceNotice`).
+ * Typed bridge for Wave 1+ `fdbase-nshm/src/audio.rs`, `fdbase-nshm/src/speech.rs`,
+ * and `edge-audio/src/minutes.rs` capabilities, combining `nativeBridge` with extended
+ * native audio methods (`audioPause`, `audioResume`, `audioExportTranscript`,
+ * `audioBuildMinutesPayload`, `audioMeetingSessions`, `audioComplianceNotice`) and
+ * macOS on-device speech dictation (`speechDictationStatus/Start/Stop/Cancel`).
  *
  * PIPL Compliance Redline: `enableCrossMeetingVoiceprint` is permanently hard-locked to `false`.
  */
 import * as rawFdbaseNative from "fdbase-native";
-import { nativeBridge } from "../../lib/native";
-import type { AudioDevice, AudioSpoolItem, AudioStatus, EdgeEventEnvelope } from "../../lib/types";
+import { type NativeSpeechDictationStatus, nativeBridge } from "../../lib/native";
+import type {
+  AudioDevice,
+  AudioSpoolItem,
+  AudioStatus,
+  EdgeEventEnvelope,
+  GenerateMeetingMinutesResponse,
+  MeetingConsentMode,
+  MeetingDetail,
+  MeetingMinutesTemplate,
+  MeetingSegmentChannel,
+  MeetingTranscriptSegmentDto,
+  UpsertTranscriptSegmentItem,
+} from "../../lib/types";
 
 export type CaptureMode = "mic" | "system_and_mic";
 export type ConsentMode = "explicit_banner" | "announced" | "local_private";
+export type MinutesGenerationMode = "llm" | "heuristic_fallback" | "local_offline";
 
 export interface ExtendedAudioStatus extends AudioStatus {
   active?: boolean;
   paused?: boolean;
   sessionId?: string | null;
   serverId?: string | null;
+  startedAtMs?: number | null;
+  tapFallbackReason?: string | null;
+  meetingId?: string | null;
+  lastSpoolId?: string | null;
   tccPermissionSuspected?: boolean;
 }
 
@@ -42,6 +60,7 @@ export interface MeetingTranscriptExport {
   segmentCount: number;
   segments: TranscriptSegment[];
   markdown: string;
+  filePath?: string | null;
 }
 
 export interface MeetingActionItem {
@@ -55,11 +74,15 @@ export interface MeetingActionItem {
 
 export interface StructuredMeetingMinutesPayload {
   sessionId: string;
+  meetingId?: string | null;
   title: string;
   spaceSlug: string;
   consentMode: string;
   enableCrossMeetingVoiceprint: false;
   generatedAt: string;
+  generationMode?: MinutesGenerationMode;
+  template?: MeetingMinutesTemplate;
+  syncedMemoryCount?: number;
   summary: string;
   decisions: string[];
   actionItems: MeetingActionItem[];
@@ -87,9 +110,12 @@ export interface MeetingsAudioBridge {
     consentMode: ConsentMode;
     enableCrossMeetingVoiceprint: false;
     deviceId?: string;
+    encodeFlac?: boolean;
     title?: string;
     spaceSlug?: string;
     serverId?: string;
+    meetingId?: string;
+    targetProcessBundleId?: string;
   }): Promise<ExtendedAudioStatus>;
   pause(): Promise<ExtendedAudioStatus>;
   resume(): Promise<ExtendedAudioStatus>;
@@ -111,8 +137,12 @@ export interface MeetingsAudioBridge {
     segments: TranscriptSegment[];
   }): Promise<StructuredMeetingMinutesPayload>;
   spoolList(serverId: string): Promise<AudioSpoolItem[]>;
-  spoolRetry(serverId: string, id: string): Promise<void>;
+  spoolRetry(serverId: string, id: string, meetingId?: string | null): Promise<void>;
   spoolDelete(serverId: string, id: string): Promise<void>;
+  speechDictationStatus(): Promise<NativeSpeechDictationStatus>;
+  speechDictationStart(opts?: { locale?: string }): Promise<NativeSpeechDictationStatus>;
+  speechDictationStop(): Promise<NativeSpeechDictationStatus>;
+  speechDictationCancel(): Promise<NativeSpeechDictationStatus>;
   complianceNotice(locale: string): string;
   onEvent(listener: (event: EdgeEventEnvelope) => void): () => void;
 }
@@ -159,9 +189,225 @@ export function levelDbToPercent(levelDb: number | undefined): number {
   return Math.round(((clamped + 60) / 60) * 100);
 }
 
+export function mapConsentToServer(mode: ConsentMode): MeetingConsentMode {
+  if (mode === "announced") return "announced_notice";
+  if (mode === "local_private") return "local_private";
+  return "explicit_banner";
+}
+
+export function mapConsentFromServer(raw?: string | null): ConsentMode {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  if (normalized === "announced_notice" || normalized === "announced") return "announced";
+  if (normalized === "local_private") return "local_private";
+  return "explicit_banner";
+}
+
+export function normalizeSegmentChannel(channel?: string | null): MeetingSegmentChannel {
+  switch ((channel ?? "").trim().toLowerCase()) {
+    case "mic":
+      return "mic";
+    case "system":
+      return "system";
+    case "dual_lr":
+      return "dual_lr";
+    default:
+      return "mixed";
+  }
+}
+
+export function mapServerSegmentToLocal(seg: MeetingTranscriptSegmentDto): TranscriptSegment {
+  return {
+    segmentId: seg.id || `seg-${seg.seq}`,
+    index: seg.seq,
+    startMs: Number(seg.start_ms ?? 0),
+    endMs: Number(seg.end_ms ?? 0),
+    channel: normalizeSegmentChannel(seg.channel),
+    speakerLabel: seg.speaker_label?.trim() ? seg.speaker_label : null,
+    text: seg.text ?? "",
+    confidence: typeof seg.confidence === "number" ? seg.confidence : null,
+  };
+}
+
+export function mapLocalSegmentsToUpsert(
+  segments: TranscriptSegment[],
+): UpsertTranscriptSegmentItem[] {
+  return segments
+    .filter((s) => s.text.trim().length > 0)
+    .map((s, idx) => ({
+      seq: idx,
+      start_ms: Math.max(0, Math.round(s.startMs)),
+      end_ms: Math.max(Math.max(0, Math.round(s.startMs)), Math.round(s.endMs)),
+      channel: normalizeSegmentChannel(s.channel),
+      speaker_label: s.speakerLabel?.trim() ?? "",
+      text: s.text.trim(),
+      confidence: typeof s.confidence === "number" ? s.confidence : null,
+    }));
+}
+
+export function buildMinutesFromServerResponse(
+  resp: GenerateMeetingMinutesResponse,
+  spaceSlug: string,
+  consentMode: ConsentMode,
+  template: MeetingMinutesTemplate,
+): StructuredMeetingMinutesPayload {
+  const detail = resp.detail;
+  const meeting = detail.meeting;
+  const meetingId = meeting.id;
+  const title = meeting.title || "Meeting Recording";
+  const summary = meeting.summary_md?.trim() || detail.notes_md?.trim() || `会议「${title}」纪要已生成。`;
+  const decisions = Array.isArray(resp.decisions) ? resp.decisions.filter((d) => d.trim().length > 0) : [];
+  const rawItems =
+    detail.action_items && detail.action_items.length > 0
+      ? detail.action_items
+      : resp.created_action_items ?? [];
+  const actionItems: MeetingActionItem[] = rawItems.map((it) => ({
+    title: it.title,
+    owner: it.assignee_name ?? null,
+    dueDate: it.due_at ?? null,
+    priority: it.priority || "medium",
+    status: it.status || "open",
+    sourceSegmentId: it.id,
+  }));
+  const generatedAt = meeting.updated_at || new Date().toISOString();
+  const markdown =
+    detail.notes_md?.trim() ||
+    buildMinutesMarkdown(title, summary, decisions, actionItems);
+  const generationMode: MinutesGenerationMode =
+    resp.generation_mode === "llm" ? "llm" : "heuristic_fallback";
+
+  return {
+    sessionId: meetingId,
+    meetingId,
+    title,
+    spaceSlug,
+    consentMode,
+    enableCrossMeetingVoiceprint: false,
+    generatedAt,
+    generationMode,
+    template,
+    syncedMemoryCount: resp.synced_memory_count ?? 0,
+    summary,
+    decisions,
+    actionItems,
+    pagePayload: {
+      spaceSlug,
+      title: `${title} — 会议纪要`,
+      markdown,
+      metadata: {
+        source: "server_meetings_v2",
+        meetingId,
+        template,
+        generationMode,
+        consentMode,
+        enableCrossMeetingVoiceprint: false,
+        generatedAt,
+      },
+    },
+    tableRows: actionItems.map((item) => ({
+      title: item.title,
+      owner: item.owner ?? "待认领",
+      dueDate: item.dueDate ?? "",
+      priority: item.priority,
+      status: item.status,
+      meetingTitle: title,
+      sessionId: meetingId,
+      sourceSegmentId: item.sourceSegmentId ?? "",
+    })),
+    memoryProposals: decisions.map((content) => ({
+      spaceSlug,
+      kind: "decision",
+      content,
+      sourceSessionId: meetingId,
+      enableCrossMeetingVoiceprint: false,
+    })),
+  };
+}
+
+export function buildMinutesFromLoadedDetail(
+  detail: MeetingDetail,
+  spaceSlug: string,
+  consentMode: ConsentMode,
+): StructuredMeetingMinutesPayload | null {
+  const summary = detail.meeting.summary_md?.trim() ?? "";
+  const notes = detail.notes_md?.trim() ?? "";
+  const items = detail.action_items ?? [];
+  if (!summary && !notes && items.length === 0) return null;
+
+  const title = detail.meeting.title || "Meeting Recording";
+  const meetingId = detail.meeting.id;
+  const actionItems: MeetingActionItem[] = items.map((it) => ({
+    title: it.title,
+    owner: it.assignee_name ?? null,
+    dueDate: it.due_at ?? null,
+    priority: it.priority || "medium",
+    status: it.status || "open",
+    sourceSegmentId: it.id,
+  }));
+  const effectiveSummary = summary || notes;
+  const markdown = notes || buildMinutesMarkdown(title, effectiveSummary, [], actionItems);
+
+  return {
+    sessionId: meetingId,
+    meetingId,
+    title,
+    spaceSlug,
+    consentMode,
+    enableCrossMeetingVoiceprint: false,
+    generatedAt: detail.meeting.updated_at || new Date().toISOString(),
+    generationMode: detail.meeting.summary_status === "completed" ? "llm" : "heuristic_fallback",
+    summary: effectiveSummary,
+    decisions: [],
+    actionItems,
+    pagePayload: {
+      spaceSlug,
+      title: `${title} — 会议纪要`,
+      markdown,
+      metadata: {
+        source: "server_meetings_v2",
+        meetingId,
+        consentMode,
+        enableCrossMeetingVoiceprint: false,
+      },
+    },
+    tableRows: actionItems.map((item) => ({
+      title: item.title,
+      owner: item.owner ?? "待认领",
+      dueDate: item.dueDate ?? "",
+      priority: item.priority,
+      status: item.status,
+      meetingTitle: title,
+      sessionId: meetingId,
+      sourceSegmentId: item.sourceSegmentId ?? "",
+    })),
+    memoryProposals: [],
+  };
+}
+
+function buildMinutesMarkdown(
+  title: string,
+  summary: string,
+  decisions: string[],
+  actionItems: MeetingActionItem[],
+): string {
+  let pageMd = `# ${title} — 会议纪要\n\n## 摘要\n\n${summary}\n\n`;
+  if (decisions.length > 0) {
+    pageMd += "## 关键结论\n\n";
+    for (const d of decisions) pageMd += `- ${d}\n`;
+    pageMd += "\n";
+  }
+  if (actionItems.length > 0) {
+    pageMd += "## 待办事项\n\n";
+    for (const item of actionItems) {
+      pageMd += `- [ ] ${item.title}（负责人：${item.owner || "待认领"}）\n`;
+    }
+    pageMd += "\n";
+  }
+  return pageMd;
+}
+
 /**
  * Deterministic structured minutes builder mirroring `edge-audio/src/minutes.rs`
- * used as fallback when native `audioBuildMinutesPayload` is unavailable in headless mode.
+ * used as fallback when server LLM or native `audioBuildMinutesPayload` is unavailable.
  */
 export function buildStructuredMinutesLocal(req: {
   sessionId?: string;
@@ -220,19 +466,7 @@ export function buildStructuredMinutesLocal(req: {
       ? summaryLines.join(" ")
       : `会议「${title}」已完成离线录音与分段记录。`;
 
-  let pageMd = `# ${title} — 会议纪要\n\n## 摘要\n\n${summary}\n\n`;
-  if (decisions.length > 0) {
-    pageMd += "## 关键结论\n\n";
-    for (const d of decisions) pageMd += `- ${d}\n`;
-    pageMd += "\n";
-  }
-  if (actionItems.length > 0) {
-    pageMd += "## 待办事项\n\n";
-    for (const item of actionItems) {
-      pageMd += `- [ ] ${item.title}（负责人：${item.owner || "待认领"}）\n`;
-    }
-    pageMd += "\n";
-  }
+  const pageMd = buildMinutesMarkdown(title, summary, decisions, actionItems);
 
   return {
     sessionId,
@@ -241,6 +475,7 @@ export function buildStructuredMinutesLocal(req: {
     consentMode: req.consentMode,
     enableCrossMeetingVoiceprint: false,
     generatedAt,
+    generationMode: "local_offline",
     summary,
     decisions,
     actionItems,
@@ -280,15 +515,26 @@ const defaultMeetingsBridge: MeetingsAudioBridge = {
   listDevices: () => nativeBridge.audioListDevices(),
   status: () => nativeBridge.audioStatus() as Promise<ExtendedAudioStatus>,
   start: async (req) => {
+    const payload = {
+      ...req,
+      encodeFlac: req.encodeFlac ?? true,
+      enableCrossMeetingVoiceprint: false as const,
+    };
     const raw = await invokeRawOptional<ExtendedAudioStatus>("audioStart", [
-      JSON.stringify({ ...req, enableCrossMeetingVoiceprint: false }),
+      JSON.stringify(payload),
     ]);
     if (raw) return raw;
     return (await nativeBridge.audioStart({
       mode: req.mode,
-      consentMode: req.consentMode === "local_private" ? "explicit_banner" : req.consentMode,
+      consentMode: req.consentMode,
       enableCrossMeetingVoiceprint: false,
       deviceId: req.deviceId,
+      encodeFlac: req.encodeFlac ?? true,
+      title: req.title,
+      spaceSlug: req.spaceSlug,
+      serverId: req.serverId,
+      meetingId: req.meetingId,
+      targetProcessBundleId: req.targetProcessBundleId,
     })) as ExtendedAudioStatus;
   },
   pause: async () => {
@@ -311,16 +557,23 @@ const defaultMeetingsBridge: MeetingsAudioBridge = {
     if (raw) return raw;
     const segs = req.segments ?? [];
     const durationMs = segs.reduce((max, s) => Math.max(max, s.endMs), 0);
+    const sid = req.sessionId ?? `cap-${Date.now()}`;
+    const title = req.title ?? "Meeting Recording";
+    const lines = segs.map(
+      (s) =>
+        `- **[${formatTimestampMs(s.startMs)}] ${s.speakerLabel || s.channel}**: ${s.text}`,
+    );
     return {
-      sessionId: req.sessionId ?? `cap-${Date.now()}`,
-      title: req.title ?? "Meeting Recording",
+      sessionId: sid,
+      title,
       consentMode: req.consentMode ?? "explicit_banner",
       enableCrossMeetingVoiceprint: false,
       generatedAt: new Date().toISOString(),
       durationMs,
       segmentCount: segs.length,
       segments: segs,
-      markdown: segs.map((s) => `- **[${formatTimestampMs(s.startMs)}]**: ${s.text}`).join("\n"),
+      markdown: `# ${title}\n\n${lines.join("\n")}`,
+      filePath: null,
     };
   },
   buildMinutesPayload: async (req) => {
@@ -328,12 +581,31 @@ const defaultMeetingsBridge: MeetingsAudioBridge = {
       "audioBuildMinutesPayload",
       [JSON.stringify({ ...req, enableCrossMeetingVoiceprint: false })],
     );
-    if (raw) return raw;
+    if (raw) return { ...raw, generationMode: "local_offline" };
     return buildStructuredMinutesLocal(req);
   },
   spoolList: (serverId) => nativeBridge.audioSpoolList(serverId),
-  spoolRetry: (serverId, id) => nativeBridge.audioSpoolRetry(serverId, id),
+  spoolRetry: (serverId, id, meetingId) =>
+    nativeBridge.audioSpoolRetry(serverId, id, meetingId ?? null),
   spoolDelete: (serverId, id) => nativeBridge.audioSpoolDelete(serverId, id),
+  speechDictationStatus: async () => {
+    try {
+      return await nativeBridge.speechDictationStatus();
+    } catch {
+      return {
+        available: false,
+        active: false,
+        generation: 0,
+        backend: "unavailable",
+        locale: null,
+        transcript: "",
+        helperPath: null,
+      };
+    }
+  },
+  speechDictationStart: (opts) => nativeBridge.speechDictationStart(opts),
+  speechDictationStop: () => nativeBridge.speechDictationStop(),
+  speechDictationCancel: () => nativeBridge.speechDictationCancel(),
   complianceNotice: (locale) => {
     const edge = getRawEdge();
     if (typeof edge?.audioComplianceNotice === "function") {
@@ -345,8 +617,8 @@ const defaultMeetingsBridge: MeetingsAudioBridge = {
       }
     }
     return locale.startsWith("zh")
-      ? "PIPL 录音合规提示：录音前请明确告知所有参会人；跨会议声纹识别已永久锁定关闭，音频默认仅存本机离线队列。"
-      : "PIPL Recording Notice: Please inform all participants before recording. Cross-meeting voiceprint is permanently locked off and audio stays in local offline spool by default.";
+      ? "PIPL 录音合规提示：录音前请明确告知所有参会人；跨会议声纹识别已永久锁定关闭，音频默认采用无损 FLAC 压缩并优先落盘本机离线队列。"
+      : "PIPL Recording Notice: Please inform all participants before recording. Cross-meeting voiceprint is permanently locked off and audio uses lossless FLAC saved to local spool by default.";
   },
   onEvent: (listener) => {
     try {
