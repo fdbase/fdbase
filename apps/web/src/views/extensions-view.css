@@ -611,3 +611,59 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   P2-3: ManifestV2 Sandbox Permission Review Modal & External Bridge Guides
+   ========================================================================== */
+
+.ext-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-12);
+}
+
+.ext-guide-card {
+  margin-bottom: 0;
+}
+
+.ext-manifest-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-10);
+}
+
+.ext-manifest-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+}
+
+.ext-manifest-block-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ext-manifest-secret-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
+.ext-manifest-confirm-box {
+  padding: var(--space-10) var(--space-12);
+  border-radius: var(--radius-s);
+  background-color: var(--attention-tint);
+  color: var(--text);
+}
+
+@media (max-width: 820px) {
+  .ext-guide-grid,
+  .ext-manifest-grid {
+    grid-template-columns: 1fr;
+  }
+}

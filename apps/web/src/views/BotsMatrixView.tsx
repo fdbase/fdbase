@@ -1,10 +1,13 @@
 import { useCallback, useMemo, useRef } from 'react';
 import {
   Clock,
+  Cloud,
+  Laptop,
   ListTodo,
   PanelRight,
   X,
 } from 'lucide-react';
+import { formatHarnessEngineLabel } from '../api/bots';
 import { CodyncAvatar } from '../components/codync-avatar';
 import { useBotsWorkbench } from '../hooks/useBotsWorkbench';
 import { ActionTooltip } from '../primitives';
@@ -68,6 +71,28 @@ export function BotsMatrixView() {
       ? '输入消息，键入 @ 提及同事，Enter 发送、Shift+Enter 换行…'
       : '请先选择或创建协作房间 / AI 同事…';
 
+  const targetBotForBadge = wb.activeBot ?? wb.inspectedBot;
+  const activeLocalBinding =
+    wb.harnessStatus?.bot_id === targetBotForBadge?.id
+      ? wb.harnessStatus?.local_harness_binding ?? targetBotForBadge?.local_harness_binding ?? null
+      : targetBotForBadge?.local_harness_binding ?? null;
+  const badgeNodeOnline =
+    wb.harnessStatus?.bot_id === targetBotForBadge?.id
+      ? wb.harnessStatus.node_online
+      : false;
+  const targetBadgeLabel = activeLocalBinding
+    ? `本机 · ${formatHarnessEngineLabel(activeLocalBinding.harness)}${activeLocalBinding.compute_node_id ? ` @ ${activeLocalBinding.compute_node_id}` : ''}`
+    : targetBotForBadge
+      ? `云端 · ${formatHarnessEngineLabel(targetBotForBadge.harness_engine ?? targetBotForBadge.model_hint)}`
+      : null;
+  const targetBadgeHint = activeLocalBinding
+    ? badgeNodeOnline
+      ? '本机算力节点在线，将优先在本机 Harness 执行'
+      : activeLocalBinding.fallback_to_cloud
+        ? '本机节点暂未在线，触发时将自动回退云端执行'
+        : '本机节点暂未在线，且已禁用云端回退'
+    : '当前由服务端云端引擎执行';
+
   return (
     <div className="bots-view">
       <BotsRosterSidebar
@@ -112,6 +137,35 @@ export function BotsMatrixView() {
           </div>
 
           <div className="bots-header-actions">
+            {targetBadgeLabel ? (
+              <ActionTooltip label={targetBadgeHint} side="bottom">
+                <button
+                  type="button"
+                  className={`bots-target-badge${activeLocalBinding ? ' is-local' : ''}`}
+                  onClick={() => wb.setInspectorMode('bot')}
+                  aria-label={`当前执行目标：${targetBadgeLabel}`}
+                >
+                  {activeLocalBinding ? (
+                    <Laptop size={12} strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <Cloud size={12} strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                  <span className="truncate">{targetBadgeLabel}</span>
+                  {activeLocalBinding ? (
+                    <span
+                      className={`bots-status-dot ${
+                        badgeNodeOnline
+                          ? 'is-done'
+                          : activeLocalBinding.fallback_to_cloud
+                            ? 'is-waiting'
+                            : 'is-failed'
+                      }`}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                </button>
+              </ActionTooltip>
+            ) : null}
             <ActionTooltip label="定时与事件值班" side="bottom">
               <button
                 type="button"
@@ -211,6 +265,7 @@ export function BotsMatrixView() {
             bots={wb.bots}
             inspectedBot={wb.inspectedBot}
             bindings={wb.bindings}
+            harnessStatus={wb.harnessStatus}
             teamTasks={wb.teamTasks}
             triggers={wb.triggers}
             runsByTriggerId={wb.runsByTriggerId}
@@ -224,6 +279,7 @@ export function BotsMatrixView() {
             onSwitchMode={(mode) => wb.setInspectorMode(mode)}
             onSelectInspectedBot={wb.setInspectedBotId}
             onUpdateBot={wb.handleUpdateBot}
+            onUpdateHarnessBinding={wb.handleUpdateHarnessBinding}
             onUpsertBinding={wb.handleUpsertBinding}
             onCreateTeamTask={wb.handleCreateTeamTask}
             onCreateTrigger={wb.handleCreateTrigger}

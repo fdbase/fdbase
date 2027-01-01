@@ -3,8 +3,10 @@ import {
   ALLOWED_HARNESS_ENGINES,
   ALLOWED_PLUGIN_DRIVERS,
   DEFAULT_HARNESS_ENGINE,
+  LOCAL_HARNESS_KINDS,
   type BotBindingRole,
   type BotCapabilityBinding,
+  type BotHarnessStatus,
   type BotPluginBindingInput,
   type BotSummary,
   type BotTeamTask,
@@ -12,6 +14,8 @@ import {
   type BotThreadSummary,
   type CreateBotRequest,
   type CreateBotTeamTaskRequest,
+  type LocalHarnessBinding,
+  type LocalHarnessKind,
   type UpdateBotRequest,
   type UpsertBotBindingRequest,
 } from './botsTypes.ts';
@@ -19,6 +23,58 @@ import {
 export * from './botsTypes.ts';
 
 type RawRecord = Record<string, unknown>;
+
+export function normalizeLocalHarnessKind(raw?: string | null): LocalHarnessKind {
+  const norm = (raw ?? '').trim().toLowerCase();
+  if ((LOCAL_HARNESS_KINDS as readonly string[]).includes(norm)) {
+    return norm as LocalHarnessKind;
+  }
+  return 'zeroclaw';
+}
+
+export function normalizeLocalHarnessBinding(
+  raw: unknown,
+): LocalHarnessBinding | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const obj = raw as RawRecord;
+  if (typeof obj.harness !== 'string' || !obj.harness.trim()) return null;
+  return {
+    harness: normalizeLocalHarnessKind(obj.harness),
+    compute_node_id:
+      typeof obj.compute_node_id === 'string' && obj.compute_node_id.trim()
+        ? obj.compute_node_id.trim()
+        : null,
+    workspace_dir:
+      typeof obj.workspace_dir === 'string' && obj.workspace_dir.trim()
+        ? obj.workspace_dir.trim()
+        : null,
+    fallback_to_cloud:
+      typeof obj.fallback_to_cloud === 'boolean' ? obj.fallback_to_cloud : true,
+  };
+}
+
+export function normalizeBotHarnessStatus(raw: RawRecord): BotHarnessStatus {
+  return {
+    bot_id: String(raw.bot_id ?? ''),
+    bot_slug: String(raw.bot_slug ?? ''),
+    harness_engine: normalizeHarnessEngineValue(
+      typeof raw.harness_engine === 'string' ? raw.harness_engine : undefined,
+    ),
+    local_harness_binding: normalizeLocalHarnessBinding(raw.local_harness_binding),
+    node_online: Boolean(raw.node_online),
+    routing_mode: String(raw.routing_mode ?? 'cloud_only'),
+    status_message: String(raw.status_message ?? ''),
+    node_capabilities: Array.isArray(raw.node_capabilities)
+      ? raw.node_capabilities.map((c) => String(c))
+      : [],
+    node_protocol_version:
+      typeof raw.node_protocol_version === 'string'
+        ? raw.node_protocol_version
+        : null,
+    node_last_seen_at:
+      typeof raw.node_last_seen_at === 'string' ? raw.node_last_seen_at : null,
+  };
+}
 
 export function normalizeHarnessEngineValue(raw?: string | null): string {
   const norm = (raw ?? '').trim().toLowerCase();
@@ -121,6 +177,7 @@ export function normalizeBotSummary(raw: RawRecord): BotSummary {
     description:
       typeof raw.description === 'string' && raw.description ? raw.description : undefined,
     harness_engine: harnessEngine,
+    local_harness_binding: normalizeLocalHarnessBinding(raw.local_harness_binding),
     model,
     model_hint: modelHint,
     system_prompt:
@@ -149,6 +206,9 @@ export function toCreateBotPayload(req: CreateBotRequest): Record<string, unknow
   if (req.description !== undefined) payload.description = req.description;
   if (req.system_prompt !== undefined) payload.system_prompt = req.system_prompt;
   if (harness !== undefined) payload.harness_engine = harness;
+  if (req.local_harness_binding !== undefined && req.local_harness_binding !== null) {
+    payload.local_harness_binding = req.local_harness_binding;
+  }
   if (model !== undefined) payload.model = model;
   if (req.enabled !== undefined) payload.enabled = req.enabled;
   return payload;
@@ -171,6 +231,9 @@ export function toUpdateBotPayload(req: UpdateBotRequest): Record<string, unknow
     } else {
       payload.model = hint;
     }
+  }
+  if (req.local_harness_binding !== undefined) {
+    payload.local_harness_binding = req.local_harness_binding;
   }
   if (req.model !== undefined) payload.model = req.model;
   return payload;

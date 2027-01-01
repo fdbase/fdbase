@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -7,20 +8,36 @@ import {
 } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
+  Bot,
+  Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
+  Cpu,
   Eye,
   EyeOff,
   Loader2,
   Moon,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import { humanizeApiError, setStoredToken } from '../api/client';
-import { createProvider, initSetup, testProvider } from '../api/endpoints';
-import type { ProviderKind, SetupInitResponse } from '../api/types';
+import {
+  bootstrapSetupTemplates,
+  createProvider,
+  importLocalProviders,
+  initSetup,
+  listSetupTemplates,
+  testProvider,
+} from '../api/endpoints';
+import type {
+  DetectedLocalProviderInput,
+  ImportLocalProvidersResponse,
+  PresetBotTemplate,
+  ProviderKind,
+  SetupInitResponse,
+} from '../api/types';
 import { ActionTooltip, Select } from '../primitives';
 import './auth-views.css';
 
@@ -30,6 +47,16 @@ export interface SetupViewProps {
   onToggleTheme?: () => void;
   onComplete: (res: SetupInitResponse) => void;
 }
+
+type WizardStep = 1 | 2 | 3;
+type ProviderConfigMode = 'import' | 'manual';
+type SetupBusyPhase =
+  | 'idle'
+  | 'initializing'
+  | 'importing_providers'
+  | 'testing_manual_provider'
+  | 'loading_templates'
+  | 'bootstrapping_bots';
 
 type SetupProviderProtocol =
   | 'openai_compatible'
@@ -48,27 +75,12 @@ interface SetupFieldErrors {
   provider_default_model?: string;
 }
 
-type SetupPhase =
-  | { kind: 'idle' }
-  | { kind: 'initializing' }
-  | { kind: 'creating_provider'; setupRes: SetupInitResponse }
-  | {
-      kind: 'testing_provider';
-      setupRes: SetupInitResponse;
-      providerId: string;
-    }
-  | {
-      kind: 'provider_ready';
-      setupRes: SetupInitResponse;
-      latencyMs: number;
-      message: string;
-    }
-  | {
-      kind: 'provider_failed';
-      setupRes: SetupInitResponse;
-      providerId?: string;
-      reason: string;
-    };
+interface LocalImportCandidate extends DetectedLocalProviderInput {
+  id: string;
+  selected: boolean;
+  hint: string;
+  urlPlaceholder: string;
+}
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -88,7 +100,7 @@ const PROVIDER_DEFAULTS: Record<
   },
   anthropic: {
     name: 'Anthropic',
-    model: 'claude-3-5-sonnet-latest',
+    model: 'claude-sonnet-4-20250514',
     apiKind: 'anthropic',
   },
   ollama: {
@@ -98,12 +110,135 @@ const PROVIDER_DEFAULTS: Record<
   },
 };
 
+const INITIAL_LOCAL_IMPORT_CANDIDATES: LocalImportCandidate[] = [
+  {
+    id: 'ollama',
+    selected: true,
+    source_tool: 'ollama',
+    name: 'Ollama 本机模型',
+    kind: 'ollama',
+    base_url: '',
+    default_model: 'qwen2.5:7b',
+    api_key: '',
+    is_default: true,
+    hint: '本机免密钥推理，适合离线值班与隐私文档处理',
+    urlPlaceholder: '输入本机 Ollama 接口地址（端口 11434）',
+  },
+  {
+    id: 'claude-code',
+    selected: false,
+    source_tool: 'claude_code',
+    name: 'Anthropic (Claude Code)',
+    kind: 'anthropic',
+    base_url: '',
+    default_model: 'claude-sonnet-4-20250514',
+    api_key: '',
+    is_default: false,
+    hint: '导入后密钥经 Vault 加密，界面仅保留脱敏指纹',
+    urlPlaceholder: '输入 Anthropic API Base URL',
+  },
+  {
+    id: 'codex',
+    selected: false,
+    source_tool: 'codex',
+    name: 'OpenAI (Codex)',
+    kind: 'openai_compatible',
+    base_url: '',
+    default_model: 'gpt-4.1-mini',
+    api_key: '',
+    is_default: false,
+    hint: '兼容 OpenAI / Codex CLI 接口配置',
+    urlPlaceholder: '输入 OpenAI 兼容接口 Base URL',
+  },
+  {
+    id: 'lm-studio',
+    selected: false,
+    source_tool: 'lm_studio',
+    name: 'LM Studio 本机服务',
+    kind: 'openai_compatible',
+    base_url: '',
+    default_model: 'local-model',
+    api_key: '',
+    is_default: false,
+    hint: '本机 OpenAI 兼容端点，无需外网密钥',
+    urlPlaceholder: '输入本机 LM Studio 接口地址（端口 1234）',
+  },
+];
+
+const FALLBACK_PRESET_TEMPLATES: PresetBotTemplate[] = [
+  {
+    template_id: 'daily_inbox_briefing',
+    slug: 'daily-briefing',
+    name: '晨间信息与任务巡检官',
+    description:
+      '每日自动汇总空间未完成任务、知识库更新与待审批事项，生成简洁晨报。',
+    avatar_emoji: '📋',
+    system_prompt: '你是空间值班巡检官，每日汇总重点进展与阻塞项。',
+    harness_engine: 'builtin',
+    permission_matrix: [
+      {
+        plugin_id: 'core.kb',
+        plugin_driver: 'builtin',
+        allowed_capabilities: ['read'],
+        required_role: 'member',
+        hitl_required: false,
+      },
+      {
+        plugin_id: 'core.tasks',
+        plugin_driver: 'builtin',
+        allowed_capabilities: ['read', 'write'],
+        required_role: 'member',
+        hitl_required: true,
+      },
+    ],
+    default_trigger: {
+      name: '工作日早 9 点晨报',
+      kind: 'cron',
+      cron_expr: '0 9 * * 1-5',
+      prompt_template: '请汇总过去 24 小时的空间变更与今日高优事项。',
+      enabled: true,
+      require_hitl: false,
+    },
+  },
+  {
+    template_id: 'knowledge_curator',
+    slug: 'knowledge-curator',
+    name: '知识库整理与审批守门员',
+    description:
+      '定期扫描新增对话沉淀与待审变更，按空间规范归档并触发 HITL 确认。',
+    avatar_emoji: '🛡️',
+    system_prompt: '你是知识库与审批值班助手，负责沉淀结构化结论并守好写入审批。',
+    harness_engine: 'builtin',
+    permission_matrix: [
+      {
+        plugin_id: 'core.kb',
+        plugin_driver: 'builtin',
+        allowed_capabilities: ['read', 'write'],
+        required_role: 'member',
+        hitl_required: true,
+      },
+    ],
+    default_trigger: {
+      name: '每周五知识库盘点',
+      kind: 'cron',
+      cron_expr: '0 17 * * 5',
+      prompt_template: '梳理本周关键结论，列出建议归档的文档草稿。',
+      enabled: true,
+      require_hitl: true,
+    },
+  },
+];
+
 export function SetupView({
   versionLabel,
   resolvedTheme = 'light',
   onToggleTheme,
   onComplete,
 }: SetupViewProps) {
+  const [step, setStep] = useState<WizardStep>(1);
+  const [setupRes, setSetupRes] = useState<SetupInitResponse | null>(null);
+
+  // Step 1: Admin + First Space
   const [siteName, setSiteName] = useState('FDBase');
   const [adminEmail, setAdminEmail] = useState('');
   const [adminDisplayName, setAdminDisplayName] = useState('');
@@ -112,10 +247,18 @@ export function SetupView({
   const [passwordVisibility, setPasswordVisibility] = useState<
     'hidden' | 'visible'
   >('hidden');
+  const [fieldErrors, setFieldErrors] = useState<SetupFieldErrors>({});
+  const [busyPhase, setBusyPhase] = useState<SetupBusyPhase>('idle');
 
-  const [providerSection, setProviderSection] = useState<
-    'collapsed' | 'expanded'
-  >('collapsed');
+  // Step 2: Model Provider (Batch Local Import OR Manual Single Provider)
+  const [providerMode, setProviderMode] =
+    useState<ProviderConfigMode>('import');
+  const [importCandidates, setImportCandidates] = useState<
+    LocalImportCandidate[]
+  >(INITIAL_LOCAL_IMPORT_CANDIDATES);
+  const [importResult, setImportResult] =
+    useState<ImportLocalProvidersResponse | null>(null);
+
   const [providerName, setProviderName] = useState(
     PROVIDER_DEFAULTS.openai_compatible.name,
   );
@@ -126,36 +269,73 @@ export function SetupView({
     PROVIDER_DEFAULTS.openai_compatible.model,
   );
   const [providerApiKey, setProviderApiKey] = useState('');
+  const [manualResult, setManualResult] = useState<{
+    ok: boolean;
+    message: string;
+    latencyMs?: number;
+    providerId?: string;
+  } | null>(null);
 
-  const [fieldErrors, setFieldErrors] = useState<SetupFieldErrors>({});
+  // Step 3: Preset Duty Bot Templates
+  const [templates, setTemplates] = useState<PresetBotTemplate[]>([]);
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
+
+  const step1Busy = busyPhase === 'initializing';
+  const importBusy = busyPhase === 'importing_providers';
+  const manualBusy = busyPhase === 'testing_manual_provider';
+  const templatesLoading = busyPhase === 'loading_templates';
+  const bootstrapBusy = busyPhase === 'bootstrapping_bots';
+
   const [serverError, setServerError] = useState<string | null>(null);
-  const [setupPhase, setSetupPhase] = useState<SetupPhase>({ kind: 'idle' });
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
   const isComposingRef = useRef(false);
-  const redirectTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (redirectTimerRef.current !== null) {
-        window.clearTimeout(redirectTimerRef.current);
-      }
-    };
+  const loadTemplates = useCallback(async () => {
+    setBusyPhase('loading_templates');
+    try {
+      const res = await listSetupTemplates();
+      const items =
+        res.templates.length > 0 ? res.templates : FALLBACK_PRESET_TEMPLATES;
+      setTemplates(items);
+      setSelectedTemplateIds(items.slice(0, 2).map((t) => t.template_id));
+    } catch {
+      setTemplates(FALLBACK_PRESET_TEMPLATES);
+      setSelectedTemplateIds(
+        FALLBACK_PRESET_TEMPLATES.map((t) => t.template_id),
+      );
+    } finally {
+      setBusyPhase('idle');
+    }
   }, []);
 
-  const isBusy =
-    setupPhase.kind === 'initializing' ||
-    setupPhase.kind === 'creating_provider' ||
-    setupPhase.kind === 'testing_provider';
+  useEffect(() => {
+    if (step === 3 && templates.length === 0 && !templatesLoading) {
+      void loadTemplates();
+    }
+  }, [step, templates.length, templatesLoading, loadTemplates]);
 
-  const setupCompleted =
-    setupPhase.kind === 'creating_provider' ||
-    setupPhase.kind === 'testing_provider' ||
-    setupPhase.kind === 'provider_ready' ||
-    setupPhase.kind === 'provider_failed';
+  const clearFieldError = (field: keyof SetupFieldErrors) => {
+    if (fieldErrors[field]) {
+      setFieldErrors((prev) => ({ ...prev, [field]: undefined }));
+    }
+    if (serverError) {
+      setServerError(null);
+    }
+  };
 
-  const providerEnabled = providerSection === 'expanded';
+  const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (
+      (event.key === 'Enter' || event.key === 'Escape') &&
+      (isComposingRef.current ||
+        event.nativeEvent.isComposing ||
+        event.keyCode === 229)
+    ) {
+      event.preventDefault();
+    }
+  };
 
-  const validate = (): SetupFieldErrors => {
+  const validateStep1 = (): SetupFieldErrors => {
     const errors: SetupFieldErrors = {};
     if (!siteName.trim()) {
       errors.site_name = '请输入站点名称。';
@@ -175,26 +355,92 @@ export function SetupView({
     if (!defaultSpaceName.trim()) {
       errors.default_space_name = '请输入默认空间名称。';
     }
-    if (providerEnabled) {
-      if (!providerName.trim()) {
-        errors.provider_name = '请输入模型服务名称。';
-      }
-      if (!providerBaseUrl.trim()) {
-        errors.provider_base_url = '请输入模型服务 Base URL。';
-      }
-      if (!providerDefaultModel.trim()) {
-        errors.provider_default_model = '请输入默认模型标识。';
-      }
-    }
     return errors;
   };
 
-  const clearFieldError = (field: keyof SetupFieldErrors) => {
-    if (fieldErrors[field]) {
-      setFieldErrors((prev) => ({ ...prev, [field]: undefined }));
+  const handleStep1Submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isComposingRef.current || step1Busy) return;
+
+    const errors = validateStep1();
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      return;
     }
-    if (serverError) {
-      setServerError(null);
+
+    setFieldErrors({});
+    setServerError(null);
+    setNoticeMessage(null);
+    setBusyPhase('initializing');
+    try {
+      const response = await initSetup({
+        site_name: siteName.trim(),
+        admin_email: adminEmail.trim(),
+        admin_display_name: adminDisplayName.trim(),
+        admin_password: adminPassword,
+        default_space_name: defaultSpaceName.trim(),
+      });
+      setStoredToken(response.token);
+      setSetupRes(response);
+      setNoticeMessage(
+        `已创建管理员与默认空间「${response.default_space.name}」，接下来配置模型服务。`,
+      );
+      setStep(2);
+      void loadTemplates();
+    } catch (err) {
+      setServerError(humanizeApiError(err));
+      setBusyPhase('idle');
+    }
+  };
+
+  const updateCandidate = (
+    id: string,
+    patch: Partial<LocalImportCandidate>,
+  ) => {
+    setImportCandidates((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    );
+  };
+
+  const handleBatchImport = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isComposingRef.current || importBusy) return;
+    const chosen = importCandidates.filter((item) => item.selected);
+    if (chosen.length === 0) {
+      setServerError('请至少勾选一个本机模型服务，或点击「跳过此步」。');
+      return;
+    }
+    const missingUrl = chosen.find((item) => !item.base_url.trim());
+    if (missingUrl) {
+      setServerError(`请填写「${missingUrl.name}」的接口 Base URL。`);
+      return;
+    }
+
+    setServerError(null);
+    setNoticeMessage(null);
+    setBusyPhase('importing_providers');
+    try {
+      const res = await importLocalProviders({
+        providers: chosen.map((item) => ({
+          source_tool: item.source_tool,
+          name: item.name.trim(),
+          kind: item.kind,
+          base_url: item.base_url.trim(),
+          default_model: item.default_model.trim(),
+          models: [item.default_model.trim()],
+          api_key: item.api_key?.trim() ? item.api_key.trim() : null,
+          is_default: item.is_default ?? false,
+        })),
+        skip_duplicates: true,
+      });
+      setImportResult(res);
+      setNoticeMessage(
+        `批量安全导入完成：成功 ${res.imported_count} 项，跳过 ${res.skipped_count} 项，失败 ${res.failed_count} 项。`,
+      );
+    } catch (err) {
+      setServerError(humanizeApiError(err));
+    } finally {
+      setBusyPhase('idle');
     }
   };
 
@@ -213,15 +459,34 @@ export function SetupView({
     }
   };
 
-  const runProviderVerification = async (
-    setupRes: SetupInitResponse,
-    existingProviderId?: string,
+  const handleManualProviderSubmit = async (
+    event: FormEvent<HTMLFormElement>,
   ) => {
-    let providerId = existingProviderId;
+    event.preventDefault();
+    if (isComposingRef.current || manualBusy) return;
 
-    if (!providerId) {
-      setSetupPhase({ kind: 'creating_provider', setupRes });
-      try {
+    const errors: SetupFieldErrors = {};
+    if (!providerName.trim()) {
+      errors.provider_name = '请输入模型服务名称。';
+    }
+    if (!providerBaseUrl.trim()) {
+      errors.provider_base_url = '请输入模型服务 Base URL。';
+    }
+    if (!providerDefaultModel.trim()) {
+      errors.provider_default_model = '请输入默认模型标识。';
+    }
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      return;
+    }
+
+    setFieldErrors({});
+    setServerError(null);
+    setNoticeMessage(null);
+    setBusyPhase('testing_manual_provider');
+    try {
+      let providerId = manualResult?.providerId;
+      if (!providerId) {
         const created = await createProvider({
           name: providerName.trim(),
           kind: PROVIDER_DEFAULTS[providerProtocol].apiKind,
@@ -233,117 +498,64 @@ export function SetupView({
           enabled: true,
         });
         providerId = created.id;
-      } catch (err) {
-        setSetupPhase({
-          kind: 'provider_failed',
-          setupRes,
-          reason: humanizeApiError(err),
-        });
-        return;
       }
-    }
 
-    setSetupPhase({ kind: 'testing_provider', setupRes, providerId });
-    try {
       const testRes = await testProvider(providerId);
-      if (testRes.ok) {
-        setSetupPhase({
-          kind: 'provider_ready',
-          setupRes,
-          latencyMs: testRes.latency_ms,
-          message: testRes.message,
-        });
-        redirectTimerRef.current = window.setTimeout(() => {
-          onComplete(setupRes);
-        }, 900);
-      } else {
-        setSetupPhase({
-          kind: 'provider_failed',
-          setupRes,
-          providerId,
-          reason: testRes.message || '模型服务连通性验证未通过。',
-        });
-      }
-    } catch (err) {
-      setSetupPhase({
-        kind: 'provider_failed',
-        setupRes,
+      setManualResult({
+        ok: testRes.ok,
+        message: testRes.message,
+        latencyMs: testRes.latency_ms,
         providerId,
-        reason: humanizeApiError(err),
       });
-    }
-  };
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (
-      event.key === 'Enter' &&
-      (isComposingRef.current ||
-        event.nativeEvent.isComposing ||
-        event.keyCode === 229)
-    ) {
-      event.preventDefault();
-    }
-  };
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (isComposingRef.current || isBusy) return;
-
-    if (setupPhase.kind === 'provider_failed') {
-      await runProviderVerification(setupPhase.setupRes, setupPhase.providerId);
-      return;
-    }
-
-    if (setupPhase.kind === 'provider_ready') {
-      onComplete(setupPhase.setupRes);
-      return;
-    }
-
-    const errors = validate();
-    if (Object.keys(errors).length > 0) {
-      setFieldErrors(errors);
-      return;
-    }
-
-    setFieldErrors({});
-    setServerError(null);
-    setSetupPhase({ kind: 'initializing' });
-
-    try {
-      const response = await initSetup({
-        site_name: siteName.trim(),
-        admin_email: adminEmail.trim(),
-        admin_display_name: adminDisplayName.trim(),
-        admin_password: adminPassword,
-        default_space_name: defaultSpaceName.trim(),
-      });
-
-      if (!providerEnabled) {
-        setSetupPhase({ kind: 'idle' });
-        onComplete(response);
-        return;
+      if (testRes.ok) {
+        setNoticeMessage(
+          `模型服务连通测试通过（${testRes.latency_ms} ms），可进入下一步启用值班机器人。`,
+        );
+      } else {
+        setServerError(testRes.message || '模型服务连通性验证未通过。');
       }
-
-      setStoredToken(response.token);
-      await runProviderVerification(response);
     } catch (err) {
       setServerError(humanizeApiError(err));
-      setSetupPhase({ kind: 'idle' });
+    } finally {
+      setBusyPhase('idle');
     }
   };
 
-  const submitLabel =
-    setupPhase.kind === 'initializing'
-      ? '正在初始化管理员账号…'
-      : setupPhase.kind === 'creating_provider'
-        ? '正在保存模型服务…'
-        : setupPhase.kind === 'testing_provider'
-          ? '正在测试模型连通性…'
-          : setupPhase.kind === 'provider_ready'
-            ? '立即进入工作台'
-            : providerEnabled
-              ? '完成初始化并测试连通性'
-              : '完成初始化并进入';
+  const toggleTemplateSelection = (templateId: string) => {
+    setSelectedTemplateIds((prev) =>
+      prev.includes(templateId)
+        ? prev.filter((id) => id !== templateId)
+        : [...prev, templateId],
+    );
+  };
+
+  const handleBootstrapAndFinish = async () => {
+    if (!setupRes || bootstrapBusy) return;
+    if (selectedTemplateIds.length === 0) {
+      onComplete(setupRes);
+      return;
+    }
+
+    setServerError(null);
+    setNoticeMessage(null);
+    setBusyPhase('bootstrapping_bots');
+    try {
+      const res = await bootstrapSetupTemplates({
+        space_id: setupRes.default_space.id,
+        template_ids: selectedTemplateIds,
+      });
+      setNoticeMessage(
+        `已为空间启用 ${res.created.length} 个预置值班机器人，正在进入工作台…`,
+      );
+      onComplete(setupRes);
+    } catch (err) {
+      setServerError(humanizeApiError(err));
+    } finally {
+      setBusyPhase('idle');
+    }
+  };
+
+  const selectedImportCount = importCandidates.filter((c) => c.selected).length;
 
   return (
     <div className="auth-viewport">
@@ -380,15 +592,48 @@ export function SetupView({
         <header className="auth-header">
           <span className="auth-badge">
             <ShieldCheck size={13} strokeWidth={1.75} />
-            <span>首次初始化</span>
+            <span>60 秒极速上手</span>
           </span>
           <h1 id="setup-title" className="auth-title">
-            配置你的工作台
+            {step === 1
+              ? '创建管理员与首个空间'
+              : step === 2
+                ? '接入或导入模型服务'
+                : '一键启用预置值班机器人'}
           </h1>
           <p className="auth-subtitle">
-            创建首个管理员账号与默认隔离空间，完成后即刻进入 FDBase。
+            {step === 1
+              ? '先建立隔离空间与管理员凭证，随后可批量导入本机模型并启用值班机器人。'
+              : step === 2
+                ? '支持一键安全导入本机已配置的模型服务（自动脱敏加密），或手动添加单一接口。'
+                : '勾选即用的实用值班机器人，自动绑定定时巡检触发器与最小权限矩阵。'}
           </p>
         </header>
+
+        {/* 3-Step Progress Indicator */}
+        <ol className="setup-stepper" aria-label="初始化步骤">
+          {[
+            { num: 1 as const, label: '空间与账号' },
+            { num: 2 as const, label: '模型服务' },
+            { num: 3 as const, label: '值班机器人' },
+          ].map((item) => {
+            const isDone = step > item.num;
+            const isActive = step === item.num;
+            return (
+              <li
+                key={item.num}
+                className={`setup-step-item${
+                  isActive ? ' is-active' : isDone ? ' is-done' : ''
+                }`}
+              >
+                <span className="setup-step-num tabular-nums">
+                  {isDone ? <Check size={12} strokeWidth={2.2} /> : item.num}
+                </span>
+                <span className="setup-step-label">{item.label}</span>
+              </li>
+            );
+          })}
+        </ol>
 
         {serverError ? (
           <div
@@ -405,7 +650,7 @@ export function SetupView({
           </div>
         ) : null}
 
-        {setupPhase.kind === 'provider_ready' ? (
+        {noticeMessage ? (
           <div
             className="auth-banner auth-banner-success"
             role="status"
@@ -416,240 +661,412 @@ export function SetupView({
               strokeWidth={1.75}
               className="auth-banner-icon"
             />
-            <span>
-              模型服务连通测试通过（
-              <span className="tabular-nums">{setupPhase.latencyMs}ms</span>
-              ），正在进入工作台…
-            </span>
+            <span>{noticeMessage}</span>
           </div>
         ) : null}
 
-        {setupPhase.kind === 'provider_failed' ? (
-          <div
-            className="auth-provider-result is-failed"
-            role="alert"
-            aria-live="polite"
+        {/* STEP 1: Admin + First Space */}
+        {step === 1 ? (
+          <form
+            className="auth-form"
+            onSubmit={handleStep1Submit}
+            onKeyDown={handleFormKeyDown}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
+            noValidate
           >
-            <div className="auth-provider-result-head">
-              <AlertCircle
-                size={15}
-                strokeWidth={1.75}
-                className="auth-banner-icon"
-              />
-              <span>
-                管理员与默认空间已初始化成功，但模型服务连通测试失败：
-                {setupPhase.reason}
-              </span>
-            </div>
-            <div className="auth-provider-result-actions">
-              <button
-                type="button"
-                className="auth-secondary-btn"
-                onClick={() =>
-                  void runProviderVerification(
-                    setupPhase.setupRes,
-                    setupPhase.providerId,
-                  )
-                }
-              >
-                <RefreshCw size={13} strokeWidth={1.75} />
-                <span>重试测试</span>
-              </button>
-              <button
-                type="button"
-                className="auth-continue-btn"
-                onClick={() => onComplete(setupPhase.setupRes)}
-              >
-                仍进入工作台，稍后在设置调整
-              </button>
-            </div>
-          </div>
-        ) : null}
+            <div className="auth-field-row">
+              <div className="auth-field">
+                <label htmlFor="setup-site-name" className="auth-label">
+                  站点名称
+                </label>
+                <input
+                  id="setup-site-name"
+                  type="text"
+                  className="auth-input"
+                  value={siteName}
+                  onChange={(e) => {
+                    setSiteName(e.target.value);
+                    clearFieldError('site_name');
+                  }}
+                  placeholder="FDBase"
+                  autoComplete="organization"
+                  disabled={step1Busy}
+                  aria-invalid={Boolean(fieldErrors.site_name)}
+                />
+                {fieldErrors.site_name ? (
+                  <p className="auth-field-error">{fieldErrors.site_name}</p>
+                ) : null}
+              </div>
 
-        <form
-          className="auth-form"
-          onSubmit={handleSubmit}
-          onKeyDown={handleKeyDown}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            isComposingRef.current = false;
-          }}
-          noValidate
-        >
-          <div className="auth-field-row">
+              <div className="auth-field">
+                <label htmlFor="setup-space-name" className="auth-label">
+                  首个空间名称
+                </label>
+                <input
+                  id="setup-space-name"
+                  type="text"
+                  className="auth-input"
+                  value={defaultSpaceName}
+                  onChange={(e) => {
+                    setDefaultSpaceName(e.target.value);
+                    clearFieldError('default_space_name');
+                  }}
+                  placeholder="默认空间"
+                  disabled={step1Busy}
+                  aria-invalid={Boolean(fieldErrors.default_space_name)}
+                />
+                {fieldErrors.default_space_name ? (
+                  <p className="auth-field-error">
+                    {fieldErrors.default_space_name}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+
             <div className="auth-field">
-              <label htmlFor="setup-site-name" className="auth-label">
-                站点名称
+              <label htmlFor="setup-email" className="auth-label">
+                管理员邮箱
               </label>
               <input
-                id="setup-site-name"
-                type="text"
+                id="setup-email"
+                type="email"
                 className="auth-input"
-                value={siteName}
+                value={adminEmail}
                 onChange={(e) => {
-                  setSiteName(e.target.value);
-                  clearFieldError('site_name');
+                  setAdminEmail(e.target.value);
+                  clearFieldError('admin_email');
                 }}
-                placeholder="FDBase"
-                autoComplete="organization"
-                disabled={isBusy || setupCompleted}
-                aria-invalid={Boolean(fieldErrors.site_name)}
+                placeholder="admin@company.com"
+                autoComplete="email"
+                autoFocus
+                disabled={step1Busy}
+                aria-invalid={Boolean(fieldErrors.admin_email)}
               />
-              {fieldErrors.site_name ? (
-                <p className="auth-field-error">{fieldErrors.site_name}</p>
+              {fieldErrors.admin_email ? (
+                <p className="auth-field-error">{fieldErrors.admin_email}</p>
               ) : null}
             </div>
 
             <div className="auth-field">
-              <label htmlFor="setup-space-name" className="auth-label">
-                默认空间名称
+              <label htmlFor="setup-display-name" className="auth-label">
+                管理员显示名
               </label>
               <input
-                id="setup-space-name"
+                id="setup-display-name"
                 type="text"
                 className="auth-input"
-                value={defaultSpaceName}
+                value={adminDisplayName}
                 onChange={(e) => {
-                  setDefaultSpaceName(e.target.value);
-                  clearFieldError('default_space_name');
+                  setAdminDisplayName(e.target.value);
+                  clearFieldError('admin_display_name');
                 }}
-                placeholder="默认空间"
-                disabled={isBusy || setupCompleted}
-                aria-invalid={Boolean(fieldErrors.default_space_name)}
+                placeholder="例如：陈明"
+                autoComplete="name"
+                disabled={step1Busy}
+                aria-invalid={Boolean(fieldErrors.admin_display_name)}
               />
-              {fieldErrors.default_space_name ? (
+              {fieldErrors.admin_display_name ? (
                 <p className="auth-field-error">
-                  {fieldErrors.default_space_name}
+                  {fieldErrors.admin_display_name}
                 </p>
               ) : null}
             </div>
-          </div>
 
-          <div className="auth-field">
-            <label htmlFor="setup-email" className="auth-label">
-              管理员邮箱
-            </label>
-            <input
-              id="setup-email"
-              type="email"
-              className="auth-input"
-              value={adminEmail}
-              onChange={(e) => {
-                setAdminEmail(e.target.value);
-                clearFieldError('admin_email');
-              }}
-              placeholder="admin@company.com"
-              autoComplete="email"
-              autoFocus
-              disabled={isBusy || setupCompleted}
-              aria-invalid={Boolean(fieldErrors.admin_email)}
-            />
-            {fieldErrors.admin_email ? (
-              <p className="auth-field-error">{fieldErrors.admin_email}</p>
-            ) : null}
-          </div>
-
-          <div className="auth-field">
-            <label htmlFor="setup-display-name" className="auth-label">
-              管理员显示名
-            </label>
-            <input
-              id="setup-display-name"
-              type="text"
-              className="auth-input"
-              value={adminDisplayName}
-              onChange={(e) => {
-                setAdminDisplayName(e.target.value);
-                clearFieldError('admin_display_name');
-              }}
-              placeholder="例如：陈明"
-              autoComplete="name"
-              disabled={isBusy || setupCompleted}
-              aria-invalid={Boolean(fieldErrors.admin_display_name)}
-            />
-            {fieldErrors.admin_display_name ? (
-              <p className="auth-field-error">
-                {fieldErrors.admin_display_name}
-              </p>
-            ) : null}
-          </div>
-
-          <div className="auth-field">
-            <div className="auth-label-row">
-              <label htmlFor="setup-password" className="auth-label">
-                管理员密码
-              </label>
-              <span className="auth-hint tabular-nums">至少 8 位字符</span>
+            <div className="auth-field">
+              <div className="auth-label-row">
+                <label htmlFor="setup-password" className="auth-label">
+                  管理员密码
+                </label>
+                <span className="auth-hint tabular-nums">至少 8 位字符</span>
+              </div>
+              <div className="auth-input-wrap">
+                <input
+                  id="setup-password"
+                  type={passwordVisibility === 'visible' ? 'text' : 'password'}
+                  className="auth-input auth-input-with-action"
+                  value={adminPassword}
+                  onChange={(e) => {
+                    setAdminPassword(e.target.value);
+                    clearFieldError('admin_password');
+                  }}
+                  placeholder="输入高强度密码"
+                  autoComplete="new-password"
+                  disabled={step1Busy}
+                  aria-invalid={Boolean(fieldErrors.admin_password)}
+                />
+                <button
+                  type="button"
+                  className="auth-input-toggle"
+                  onClick={() =>
+                    setPasswordVisibility((prev) =>
+                      prev === 'visible' ? 'hidden' : 'visible',
+                    )
+                  }
+                  aria-label={
+                    passwordVisibility === 'visible' ? '隐藏密码' : '显示密码'
+                  }
+                  disabled={step1Busy}
+                >
+                  {passwordVisibility === 'visible' ? (
+                    <EyeOff size={15} strokeWidth={1.75} />
+                  ) : (
+                    <Eye size={15} strokeWidth={1.75} />
+                  )}
+                </button>
+              </div>
+              {fieldErrors.admin_password ? (
+                <p className="auth-field-error">{fieldErrors.admin_password}</p>
+              ) : null}
             </div>
-            <div className="auth-input-wrap">
-              <input
-                id="setup-password"
-                type={passwordVisibility === 'visible' ? 'text' : 'password'}
-                className="auth-input auth-input-with-action"
-                value={adminPassword}
-                onChange={(e) => {
-                  setAdminPassword(e.target.value);
-                  clearFieldError('admin_password');
-                }}
-                placeholder="输入高强度密码"
-                autoComplete="new-password"
-                disabled={isBusy || setupCompleted}
-                aria-invalid={Boolean(fieldErrors.admin_password)}
-              />
+
+            <button type="submit" className="auth-submit" disabled={step1Busy}>
+              {step1Busy ? (
+                <>
+                  <Loader2
+                    size={16}
+                    strokeWidth={1.75}
+                    className="auth-spinner"
+                  />
+                  <span>正在创建管理员与空间…</span>
+                </>
+              ) : (
+                <>
+                  <span>创建并继续配置模型</span>
+                  <ArrowRight size={15} strokeWidth={1.75} />
+                </>
+              )}
+            </button>
+          </form>
+        ) : null}
+
+        {/* STEP 2: Quick Provider Setup / Batch Safe Local Import */}
+        {step === 2 ? (
+          <div className="setup-step-body">
+            <div
+              className="setup-mode-tabs"
+              role="tablist"
+              aria-label="模型配置方式"
+            >
               <button
                 type="button"
-                className="auth-input-toggle"
-                onClick={() =>
-                  setPasswordVisibility((prev) =>
-                    prev === 'visible' ? 'hidden' : 'visible',
-                  )
-                }
-                aria-label={
-                  passwordVisibility === 'visible' ? '隐藏密码' : '显示密码'
-                }
-                disabled={isBusy || setupCompleted}
+                role="tab"
+                aria-selected={providerMode === 'import'}
+                className={`setup-mode-tab${
+                  providerMode === 'import' ? ' is-active' : ''
+                }`}
+                onClick={() => {
+                  setProviderMode('import');
+                  setServerError(null);
+                }}
               >
-                {passwordVisibility === 'visible' ? (
-                  <EyeOff size={15} strokeWidth={1.75} />
-                ) : (
-                  <Eye size={15} strokeWidth={1.75} />
-                )}
+                <Sparkles size={13} strokeWidth={1.75} />
+                <span>本机模型批量安全导入</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={providerMode === 'manual'}
+                className={`setup-mode-tab${
+                  providerMode === 'manual' ? ' is-active' : ''
+                }`}
+                onClick={() => {
+                  setProviderMode('manual');
+                  setServerError(null);
+                }}
+              >
+                <Cpu size={13} strokeWidth={1.75} />
+                <span>手动配置单一服务</span>
               </button>
             </div>
-            {fieldErrors.admin_password ? (
-              <p className="auth-field-error">{fieldErrors.admin_password}</p>
-            ) : null}
-          </div>
 
-          <div className="auth-optional-panel">
-            <button
-              type="button"
-              className="auth-optional-toggle"
-              aria-expanded={providerEnabled}
-              disabled={isBusy || setupCompleted}
-              onClick={() =>
-                setProviderSection((prev) =>
-                  prev === 'expanded' ? 'collapsed' : 'expanded',
-                )
-              }
-            >
-              <span className="auth-optional-toggle-title">
-                {providerEnabled ? (
-                  <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                )}
-                <span>配置首个模型服务（可选）</span>
-              </span>
-              <span className="auth-optional-toggle-meta">
-                {providerEnabled ? '初始化后自动测试连通' : '稍后配置'}
-              </span>
-            </button>
+            {providerMode === 'import' ? (
+              <form
+                className="auth-form"
+                onSubmit={handleBatchImport}
+                onKeyDown={handleFormKeyDown}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  isComposingRef.current = false;
+                }}
+              >
+                <div className="setup-import-list">
+                  {importCandidates.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`setup-import-card${
+                        item.selected ? ' is-selected' : ''
+                      }`}
+                    >
+                      <label className="setup-import-head">
+                        <input
+                          type="checkbox"
+                          checked={item.selected}
+                          disabled={importBusy}
+                          onChange={(e) =>
+                            updateCandidate(item.id, {
+                              selected: e.target.checked,
+                            })
+                          }
+                        />
+                        <div className="setup-import-title-wrap">
+                          <span className="setup-import-title">
+                            {item.name}
+                          </span>
+                          <span className="setup-import-hint">{item.hint}</span>
+                        </div>
+                        <span className="setup-mono-chip">{item.kind}</span>
+                      </label>
 
-            {providerEnabled ? (
-              <div className="auth-optional-body">
+                      {item.selected ? (
+                        <div className="setup-import-fields">
+                          <input
+                            type="url"
+                            className="auth-input"
+                            value={item.base_url}
+                            onChange={(e) =>
+                              updateCandidate(item.id, {
+                                base_url: e.target.value,
+                              })
+                            }
+                            placeholder={item.urlPlaceholder}
+                            aria-label={`${item.name} Base URL`}
+                            disabled={importBusy}
+                          />
+                          <div className="auth-field-row">
+                            <input
+                              type="text"
+                              className="auth-input"
+                              value={item.default_model}
+                              onChange={(e) =>
+                                updateCandidate(item.id, {
+                                  default_model: e.target.value,
+                                })
+                              }
+                              placeholder="默认模型"
+                              aria-label={`${item.name} 默认模型`}
+                              disabled={importBusy}
+                            />
+                            <input
+                              type="password"
+                              className="auth-input"
+                              value={item.api_key ?? ''}
+                              onChange={(e) =>
+                                updateCandidate(item.id, {
+                                  api_key: e.target.value,
+                                })
+                              }
+                              placeholder={
+                                item.kind === 'ollama'
+                                  ? '本机免密钥'
+                                  : 'API Key（可选）'
+                              }
+                              aria-label={`${item.name} API Key`}
+                              autoComplete="off"
+                              disabled={importBusy}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+
+                {importResult ? (
+                  <div className="setup-import-summary">
+                    {importResult.results.map((row) => (
+                      <div
+                        key={`${row.source_tool}-${row.name}`}
+                        className="setup-import-result-row"
+                      >
+                        <span className="setup-import-result-name">
+                          {row.name}
+                        </span>
+                        <span className="setup-import-result-meta">
+                          {row.api_key_hint ? (
+                            <code className="setup-mono-chip">
+                              {row.api_key_hint}
+                            </code>
+                          ) : null}
+                          <span
+                            className={`setup-status-chip${
+                              row.status === 'imported'
+                                ? ' is-ok'
+                                : row.status === 'failed'
+                                  ? ' is-fail'
+                                  : ''
+                            }`}
+                          >
+                            {row.status === 'imported'
+                              ? '已安全导入'
+                              : row.status === 'skipped'
+                                ? '已存在跳过'
+                                : row.reason || '失败'}
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                <div className="setup-wizard-actions">
+                  <button
+                    type="submit"
+                    className="auth-submit"
+                    disabled={importBusy || selectedImportCount === 0}
+                  >
+                    {importBusy ? (
+                      <>
+                        <Loader2
+                          size={15}
+                          strokeWidth={1.75}
+                          className="auth-spinner"
+                        />
+                        <span>正在安全导入…</span>
+                      </>
+                    ) : (
+                      <span>
+                        批量安全导入所选模型（{selectedImportCount}）
+                      </span>
+                    )}
+                  </button>
+
+                  <div className="setup-wizard-secondary-row">
+                    <button
+                      type="button"
+                      className="auth-continue-btn"
+                      disabled={importBusy}
+                      onClick={() => {
+                        setServerError(null);
+                        setStep(3);
+                      }}
+                    >
+                      {importResult
+                        ? '下一步：启用预置值班机器人 →'
+                        : '跳过此步，直接选择值班机器人'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <form
+                className="auth-form"
+                onSubmit={handleManualProviderSubmit}
+                onKeyDown={handleFormKeyDown}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  isComposingRef.current = false;
+                }}
+                noValidate
+              >
                 <div className="auth-field-row">
                   <div className="auth-field">
                     <label htmlFor="setup-provider-name" className="auth-label">
@@ -665,7 +1082,7 @@ export function SetupView({
                         clearFieldError('provider_name');
                       }}
                       placeholder="例如：OpenAI"
-                      disabled={isBusy}
+                      disabled={manualBusy}
                       aria-invalid={Boolean(fieldErrors.provider_name)}
                     />
                     {fieldErrors.provider_name ? (
@@ -690,7 +1107,7 @@ export function SetupView({
                       onChange={(val) =>
                         handleProtocolChange(val as SetupProviderProtocol)
                       }
-                      disabled={isBusy}
+                      disabled={manualBusy}
                       options={[
                         {
                           value: 'openai_compatible',
@@ -721,7 +1138,7 @@ export function SetupView({
                       clearFieldError('provider_base_url');
                     }}
                     placeholder="输入模型服务接口 Base URL"
-                    disabled={isBusy}
+                    disabled={manualBusy}
                     aria-invalid={Boolean(fieldErrors.provider_base_url)}
                   />
                   {fieldErrors.provider_base_url ? (
@@ -749,7 +1166,7 @@ export function SetupView({
                         clearFieldError('provider_default_model');
                       }}
                       placeholder="gpt-4o-mini"
-                      disabled={isBusy}
+                      disabled={manualBusy}
                       aria-invalid={Boolean(fieldErrors.provider_default_model)}
                     />
                     {fieldErrors.provider_default_model ? (
@@ -760,10 +1177,7 @@ export function SetupView({
                   </div>
 
                   <div className="auth-field">
-                    <label
-                      htmlFor="setup-provider-key"
-                      className="auth-label"
-                    >
+                    <label htmlFor="setup-provider-key" className="auth-label">
                       API Key
                     </label>
                     <input
@@ -776,31 +1190,165 @@ export function SetupView({
                         providerProtocol === 'ollama' ? '本地可留空' : 'sk-...'
                       }
                       autoComplete="off"
-                      disabled={isBusy}
+                      disabled={manualBusy}
                     />
                   </div>
                 </div>
-              </div>
-            ) : null}
-          </div>
 
-          {setupPhase.kind !== 'provider_failed' ? (
-            <button type="submit" className="auth-submit" disabled={isBusy}>
-              {isBusy ? (
-                <>
-                  <Loader2
-                    size={16}
-                    strokeWidth={1.75}
-                    className="auth-spinner"
-                  />
-                  <span>{submitLabel}</span>
-                </>
-              ) : (
-                <span>{submitLabel}</span>
-              )}
-            </button>
-          ) : null}
-        </form>
+                <div className="setup-wizard-actions">
+                  <button
+                    type="submit"
+                    className="auth-submit"
+                    disabled={manualBusy}
+                  >
+                    {manualBusy ? (
+                      <>
+                        <Loader2
+                          size={15}
+                          strokeWidth={1.75}
+                          className="auth-spinner"
+                        />
+                        <span>正在保存并测试连通性…</span>
+                      </>
+                    ) : manualResult?.providerId && !manualResult.ok ? (
+                      <>
+                        <RefreshCw size={14} strokeWidth={1.75} />
+                        <span>重试连通测试</span>
+                      </>
+                    ) : (
+                      <span>保存并测试连通性</span>
+                    )}
+                  </button>
+
+                  <div className="setup-wizard-secondary-row">
+                    <button
+                      type="button"
+                      className="auth-continue-btn"
+                      disabled={manualBusy}
+                      onClick={() => {
+                        setServerError(null);
+                        setStep(3);
+                      }}
+                    >
+                      {manualResult?.ok
+                        ? '下一步：启用预置值班机器人 →'
+                        : '跳过此步，稍后在设置调整'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </div>
+        ) : null}
+
+        {/* STEP 3: One-Click Bootstrap 2 Preset Duty Bot Templates */}
+        {step === 3 ? (
+          <div className="setup-step-body">
+            {templatesLoading && templates.length === 0 ? (
+              <div className="setup-loading-box">
+                <Loader2
+                  size={16}
+                  strokeWidth={1.75}
+                  className="auth-spinner"
+                />
+                <span>正在加载预置值班机器人模板…</span>
+              </div>
+            ) : (
+              <div className="setup-template-list">
+                {templates.slice(0, 2).map((tpl) => {
+                  const isChecked = selectedTemplateIds.includes(
+                    tpl.template_id,
+                  );
+                  return (
+                    <label
+                      key={tpl.template_id}
+                      className={`setup-template-card${
+                        isChecked ? ' is-selected' : ''
+                      }`}
+                    >
+                      <div className="setup-template-top">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={bootstrapBusy}
+                          onChange={() =>
+                            toggleTemplateSelection(tpl.template_id)
+                          }
+                        />
+                        <div className="setup-template-info">
+                          <div className="setup-template-title-row">
+                            <Bot size={14} strokeWidth={1.75} />
+                            <span className="setup-template-name">
+                              {tpl.name}
+                            </span>
+                            <span className="setup-mono-chip">
+                              /{tpl.slug}
+                            </span>
+                          </div>
+                          <p className="setup-template-desc">
+                            {tpl.description}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="setup-template-meta">
+                        <span className="setup-mono-chip tabular-nums">
+                          Cron: {tpl.default_trigger.cron_expr}
+                        </span>
+                        <span className="setup-status-chip">
+                          {tpl.permission_matrix.length} 项权限绑定
+                        </span>
+                        {tpl.default_trigger.require_hitl ? (
+                          <span className="setup-status-chip is-ok">
+                            HITL 写入审批
+                          </span>
+                        ) : null}
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="setup-wizard-actions">
+              <button
+                type="button"
+                className="auth-submit"
+                disabled={bootstrapBusy || !setupRes}
+                onClick={() => void handleBootstrapAndFinish()}
+              >
+                {bootstrapBusy ? (
+                  <>
+                    <Loader2
+                      size={15}
+                      strokeWidth={1.75}
+                      className="auth-spinner"
+                    />
+                    <span>正在一键启用值班机器人…</span>
+                  </>
+                ) : selectedTemplateIds.length > 0 ? (
+                  <span>
+                    一键启用 {selectedTemplateIds.length} 个值班机器人并进入工作台
+                  </span>
+                ) : (
+                  <span>立即进入工作台</span>
+                )}
+              </button>
+
+              <div className="setup-wizard-secondary-row">
+                <button
+                  type="button"
+                  className="auth-continue-btn"
+                  disabled={bootstrapBusy || !setupRes}
+                  onClick={() => {
+                    if (setupRes) onComplete(setupRes);
+                  }}
+                >
+                  暂不启用，直接进入工作台
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         <footer className="auth-footer">
           <span>单实例安全底座 · Argon2id</span>

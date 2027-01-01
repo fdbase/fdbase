@@ -11,6 +11,7 @@ import type {
   CreateShareLinkRequest,
   CreateShareLinkResponse,
   CreateSkillRequest,
+  EditMessageAndResendRequest,
   ErrorBody,
   McpServerSummary,
   McpSyncResponse,
@@ -25,6 +26,7 @@ import type {
   MemoryTier,
   MemoryUpdateRequest,
   MemoryVersionView,
+  MessageId,
   UpdateSpaceMemoryResult,
   OidcProviderId,
   OidcProviderSummary,
@@ -35,6 +37,7 @@ import type {
   PublicShareContent,
   RecordId,
   RecordMarkdownProjection,
+  RegenerateMessageRequest,
   SendMessageRequest,
   SessionId,
   SessionSummary,
@@ -436,14 +439,13 @@ function dispatchSseFrame(
   }
 }
 
-export async function streamChatMessage(
-  conversationId: ConversationId,
-  body: SendMessageRequest,
+async function streamChatSsePost(
+  path: string,
+  body: unknown,
   onEvent: (ev: ChatStreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   await ensureDesktopApiReady();
-  const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`;
   const headers = new Headers({
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
@@ -519,6 +521,38 @@ export async function streamChatMessage(
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function streamChatMessage(
+  conversationId: ConversationId,
+  body: SendMessageRequest,
+  onEvent: (ev: ChatStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/stream`;
+  return streamChatSsePost(path, body, onEvent, signal);
+}
+
+export async function editMessageAndResend(
+  conversationId: ConversationId,
+  messageId: MessageId,
+  body: EditMessageAndResendRequest,
+  onEvent: (ev: ChatStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/edit`;
+  return streamChatSsePost(path, body, onEvent, signal);
+}
+
+export async function regenerateMessage(
+  conversationId: ConversationId,
+  messageId: MessageId,
+  body: RegenerateMessageRequest,
+  onEvent: (ev: ChatStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/regenerate`;
+  return streamChatSsePost(path, body, onEvent, signal);
 }
 
 const SSE_RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000] as const;

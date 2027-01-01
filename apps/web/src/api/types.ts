@@ -381,13 +381,69 @@ export interface MessageView {
   created_at: string;
 }
 
+export type ChatAttachmentKind = 'image' | 'file' | 'workspace_ref';
+
+export interface ChatAttachmentInput {
+  kind: ChatAttachmentKind;
+  name: string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  data_url?: string | null;
+  text_excerpt?: string | null;
+  source_uri?: string | null;
+}
+
 export interface SendMessageRequest {
   content: string;
   reply_to_id?: MessageId | null;
   provider_id?: ProviderId | null;
   model_override?: string | null;
   referenced_doc_ids?: DocumentId[];
+  referenced_uris?: string[];
+  attachments?: ChatAttachmentInput[];
   reasoning_effort?: ReasoningEffort | null;
+}
+
+export interface EditMessageAndResendRequest {
+  content: string;
+  provider_id?: ProviderId | null;
+  model_override?: string | null;
+  referenced_doc_ids?: DocumentId[];
+  referenced_uris?: string[];
+  attachments?: ChatAttachmentInput[];
+  reasoning_effort?: ReasoningEffort | null;
+}
+
+export interface RegenerateMessageRequest {
+  provider_id?: ProviderId | null;
+  model_override?: string | null;
+  reasoning_effort?: ReasoningEffort | null;
+}
+
+export interface AutoTitleRequest {
+  force?: boolean;
+}
+
+export interface ChatMessageSearchHit {
+  message_id: MessageId;
+  conversation_id: ConversationId;
+  conversation_title: string;
+  space_id: SpaceId;
+  role: MessageRole;
+  author_name: string;
+  snippet: string;
+  created_at: string;
+}
+
+export interface SearchChatMessagesResponse {
+  hits: ChatMessageSearchHit[];
+  total: number;
+}
+
+export interface CompactionRecord {
+  summary: string;
+  compacted_count: number;
+  created_at: string;
 }
 
 export interface StopStreamResponse {
@@ -1880,6 +1936,337 @@ export interface UpdateMemoryProviderConfigRequest {
   strategy_skill_slug?: string | null;
   hot_token_cap?: number | null;
   index_token_cap?: number | null;
+}
+
+/* ==========================================================================
+   Channels Approval Cards & Callbacks (P1-3)
+   ========================================================================== */
+
+export type ChannelBindingId = string;
+export type ChannelCardId = string;
+export type ChannelProviderKind =
+  | 'telegram'
+  | 'slack'
+  | 'webhook'
+  | 'feishu'
+  | 'wecom'
+  | 'discord'
+  | (string & {});
+
+export type ApprovalActionKind = 'approve' | 'reject' | 'comment';
+
+export interface ChannelBindingSummary {
+  id: ChannelBindingId;
+  org_id: OrgId;
+  space_id: SpaceId;
+  provider_kind: ChannelProviderKind;
+  display_name: string;
+  external_chat_id: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateChannelBindingRequest {
+  space_id: SpaceId;
+  provider_kind: ChannelProviderKind;
+  display_name: string;
+  external_chat_id: string;
+  webhook_url?: string | null;
+  signing_secret?: string | null;
+}
+
+export interface ChannelImCardSummary {
+  id: ChannelCardId;
+  org_id: OrgId;
+  space_id: SpaceId;
+  channel_id: ChannelBindingId;
+  approval_id: ApprovalId;
+  title: string;
+  summary: string;
+  status: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DispatchApprovalNotificationRequest {
+  channel_id: ChannelBindingId;
+  approval_id: ApprovalId;
+  title?: string | null;
+  summary?: string | null;
+  ttl_secs?: number | null;
+}
+
+export interface OutboundApprovalCard {
+  card_id: ChannelCardId;
+  channel_id: ChannelBindingId;
+  space_id: SpaceId;
+  approval_id: ApprovalId;
+  provider_kind: ChannelProviderKind;
+  external_chat_id: string;
+  title: string;
+  summary: string;
+  rendered_markdown: string;
+  action_token: string;
+  available_actions: ApprovalActionKind[];
+  expires_at: string;
+  signed_timestamp: number;
+  callback_signature: string;
+}
+
+export interface ApprovalCallbackAction {
+  action: ApprovalActionKind;
+  approval_id: ApprovalId;
+  actor_external_id: string;
+  channel_id: ChannelBindingId;
+  callback_token: string;
+  comment?: string | null;
+}
+
+export interface ApprovalCallbackRequest {
+  action: ApprovalCallbackAction;
+  timestamp: number;
+  nonce: string;
+  signature: string;
+}
+
+export interface ApprovalCallbackResponse {
+  card: ChannelImCardSummary;
+  action: ApprovalCallbackAction;
+  verified: boolean;
+  approval_bridged: boolean;
+  approval_status?: ApprovalStatus | null;
+  bridge_error?: string | null;
+}
+
+/* ==========================================================================
+   60s Onboarding: Preset Bot Templates & Batch Local Provider Import (P2-1)
+   ========================================================================== */
+
+export interface PresetBotTriggerTemplate {
+  name: string;
+  kind: string;
+  cron_expr: string;
+  prompt_template: string;
+  enabled: boolean;
+  require_hitl: boolean;
+}
+
+export interface PresetBotPermissionBinding {
+  plugin_id: string;
+  plugin_driver: string;
+  allowed_capabilities: string[];
+  required_role: string;
+  hitl_required: boolean;
+}
+
+export interface PresetBotTemplate {
+  template_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  avatar_emoji: string;
+  system_prompt: string;
+  harness_engine: string;
+  permission_matrix: PresetBotPermissionBinding[];
+  default_trigger: PresetBotTriggerTemplate;
+}
+
+export interface SetupTemplatesResponse {
+  templates: PresetBotTemplate[];
+}
+
+export interface BootstrapSetupTemplatesRequest {
+  space_id: SpaceId;
+  template_ids?: string[];
+  model?: string | null;
+}
+
+export interface BootstrappedPresetBot {
+  template_id: string;
+  bot: Record<string, unknown>;
+  trigger: Record<string, unknown>;
+  bindings_applied: number;
+}
+
+export interface BootstrapSetupTemplatesResponse {
+  space_id: SpaceId;
+  created: BootstrappedPresetBot[];
+}
+
+export interface DetectedLocalProviderInput {
+  source_tool: string;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  models?: string[] | null;
+  api_key?: string | null;
+  is_default?: boolean | null;
+}
+
+export interface ImportLocalProvidersRequest {
+  providers: DetectedLocalProviderInput[];
+  skip_duplicates?: boolean;
+}
+
+export interface ImportedProviderResult {
+  source_tool: string;
+  name: string;
+  kind: ProviderKind;
+  status: string;
+  api_key_hint?: string | null;
+  provider?: ProviderSummary | null;
+  reason?: string | null;
+}
+
+export interface ImportLocalProvidersResponse {
+  imported_count: number;
+  skipped_count: number;
+  failed_count: number;
+  results: ImportedProviderResult[];
+}
+
+/* ==========================================================================
+   Auto-Incremental Updater & Encrypted Backup/Restore/Sync (P2-2)
+   ========================================================================== */
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'staged'
+  | 'applying'
+  | 'health_probing'
+  | 'completed'
+  | 'rolled_back'
+  | 'failed';
+
+export interface UpdateProgressSnapshot {
+  phase: UpdatePhase;
+  current_version: string;
+  target_version?: string | null;
+  downloaded_bytes: number;
+  total_bytes?: number | null;
+  progress_percent: number;
+  staged_path?: string | null;
+  backup_path?: string | null;
+  rollback_performed: boolean;
+  last_error?: string | null;
+  updated_at: string;
+}
+
+export interface VerifyManifestRequest {
+  manifest_raw_b64: string;
+  detached_signature_b64: string;
+  public_key_override?: string | null;
+  require_expires_at?: boolean;
+}
+
+export interface VerifyManifestResponse {
+  verified: boolean;
+  manifest: SignedReleaseManifest;
+  evaluation: unknown;
+}
+
+export interface ApplyUpdateRequest {
+  target_version: string;
+  artifact_url: string;
+  expected_sha256: string;
+  signature_b64: string;
+  public_key_override?: string | null;
+  target_binary_path: string;
+  healthz_url?: string | null;
+  health_timeout_secs?: number | null;
+  mode?: UpdateMode | null;
+}
+
+export interface ApplyUpdateOutcome {
+  phase: UpdatePhase;
+  target_version: string;
+  backup_path: string;
+  rollback_performed: boolean;
+  message: string;
+}
+
+export interface ApplyUpdateResponse {
+  outcome: ApplyUpdateOutcome;
+  job?: UpdateJobSummary | null;
+}
+
+export interface BackupBlobEntry {
+  key: string;
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface EncryptedBackupManifest {
+  format_version: number;
+  created_at: string;
+  source_instance: string;
+  fdbase_version: string;
+  pg_dump_included: boolean;
+  pg_dump_size_bytes: number;
+  pg_dump_sha256?: string | null;
+  blob_count: number;
+  total_blob_bytes: number;
+  blobs: BackupBlobEntry[];
+  manifest_digest_sha256: string;
+}
+
+export interface CreateEncryptedBackupRequest {
+  passphrase: string;
+  source_instance?: string | null;
+  filename?: string | null;
+  include_pg_dump?: boolean;
+  include_blobs?: boolean;
+}
+
+export interface CreateEncryptedBackupResponse {
+  backup_filename: string;
+  backup_path: string;
+  archive_size_bytes: number;
+  archive_sha256: string;
+  manifest: EncryptedBackupManifest;
+}
+
+export type BackupRestoreMode = 'verify_only' | 'restore';
+
+export interface VerifyOrRestoreBackupRequest {
+  passphrase: string;
+  backup_filename?: string | null;
+  archive_b64?: string | null;
+  mode: BackupRestoreMode;
+  restore_subdir?: string | null;
+}
+
+export interface RestoreBackupReceipt {
+  manifest: EncryptedBackupManifest;
+  restored_blobs: number;
+  pg_dump_restored_path?: string | null;
+}
+
+export interface VerifyOrRestoreBackupResponse {
+  verified: boolean;
+  mode: BackupRestoreMode;
+  manifest: EncryptedBackupManifest;
+  restore_receipt?: RestoreBackupReceipt | null;
+}
+
+export interface SyncBackupToRemoteRequest {
+  backup_filename: string;
+  remote_url: string;
+  remote_bearer_token: string;
+}
+
+export interface RemoteSyncReceipt {
+  remote_url: string;
+  status_code: number;
+  archive_size_bytes: number;
+  archive_sha256: string;
+  synced_at: string;
 }
 
 export * from './gitkb';
