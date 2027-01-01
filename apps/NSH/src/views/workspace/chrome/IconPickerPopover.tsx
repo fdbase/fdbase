@@ -1,6 +1,6 @@
 /**
  * IconPickerPopover — Pure monochrome linear ToneIcon picker for Workspace pages & tables.
- * Organized by 5 semantic categories with CJK IME-guarded search, Random (`tone:<name>`), and Remove.
+ * Organized by 5 semantic categories with CJK IME-guarded search, Random (monochrome ToneIconName), and Remove.
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button, Popover } from "nsh/base";
@@ -31,19 +31,16 @@ export function parseToneIconName(icon: string | null | undefined): ToneIconName
   return isToneIconName(name) ? name : null;
 }
 
-export function pickRandomIcon(current?: string | null): string {
+export function pickRandomIcon(current?: string | null): ToneIconName {
   const currentName = parseToneIconName(current);
-  const candidates = MONO_ICON_NAMES.filter(
-    (name) => name !== currentName && `tone:${name}` !== current,
-  );
+  const candidates = MONO_ICON_NAMES.filter((name) => name !== currentName);
   const pool = candidates.length > 0 ? candidates : MONO_ICON_NAMES;
-  const picked = pool[Math.floor(Math.random() * pool.length)] ?? "file-text";
-  return `tone:${picked}`;
+  return pool[Math.floor(Math.random() * pool.length)] ?? "file-text";
 }
 
 /**
- * Renders a monochrome `ToneIcon` for any valid `tone:<name>` (or legacy `icon:<name>`) value.
- * Gracefully falls back to `<ToneIcon name="file-text" />` for legacy non-tone icon values.
+ * Renders a monochrome `ToneIcon` for any valid `ToneIconName` (or legacy `tone:<name>` / `icon:<name>`).
+ * Gracefully falls back to `<ToneIcon name="file-text" />` for legacy non-icon values without rendering Emoji.
  */
 export function ChromeIconView(props: {
   icon: string | null | undefined;
@@ -204,7 +201,6 @@ export function IconPickerPopover(props: IconPickerPopoverProps): JSX.Element {
             <View class="flex-row flex-wrap gap-1.5" testID="icon-picker-mono-grid">
               <Each of={visibleItems()} key={(item) => item.id}>
                 {(item) => {
-                  const value = () => `tone:${item().id}`;
                   const isSelected = () => selectedName() === item().id;
                   return (
                     <Button
@@ -215,7 +211,7 @@ export function IconPickerPopover(props: IconPickerPopoverProps): JSX.Element {
                       class={`h-9 w-9 rounded-[8px] items-center justify-center active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring ${
                         isSelected() ? "bg-tint-strong border border-outline" : "hover:bg-tint-field"
                       }`}
-                      onPress={() => handlePick(value())}
+                      onPress={() => handlePick(item().id)}
                     >
                       <ToneIcon name={item().id} size={18} class="tint-foreground" />
                     </Button>

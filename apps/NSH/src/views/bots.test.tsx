@@ -1,8 +1,9 @@
 /**
  * Headless unit & UI integration tests for native NSH `BotsView`
  * (AI Colleagues & Collaborative Rooms Workbench).
- * Covers roster rendering, bot/room switching, `@mention` insertion,
- * 30s bot creation, RBAC permissions drawer saving, and `team-tasks` display.
+ * Covers roster separation, bot/room switching, `@mention` insertion,
+ * 30s hire wizard with bindings, confirm-danger deletion, full profile & 3-tier RBAC,
+ * autonomous duty triggers, streaming isolation, and deep-linking.
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
 import type {
@@ -146,6 +147,19 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         },
       ],
     }),
+    "GET */api/v1/skills*": jsonResp({
+      skills: [
+        {
+          id: "skill-release-check",
+          slug: "release-checklist",
+          name: "发布前门禁核查",
+          description: "自动检查 OpenAPI 契约与单元测试覆盖率。",
+          version: "1.2.0",
+          enabled: true,
+          source: "workspace",
+        },
+      ],
+    }),
     "GET */api/v1/spaces/default/bots": jsonResp(SAMPLE_BOTS),
     "POST */api/v1/spaces/default/bots": jsonResp(
       {
@@ -158,7 +172,7 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         system_prompt: "你是知识研究员",
         harness_engine: "zeroclaw",
         model: null,
-        avatar_emoji: null,
+        avatar_emoji: "📚",
         enabled: true,
         created_by: "user-1",
         created_at: "2026-04-02T10:30:00.000Z",
@@ -168,9 +182,21 @@ function buildBotsNetwork(): Record<string, StubResponse> {
     ),
     "PATCH */api/v1/spaces/default/bots/bot-dev": jsonResp({
       ...SAMPLE_BOTS[0],
+      name: "研发搭子",
+      description: "专注发布门禁与代码评审",
       harness_engine: "codex",
       updated_at: "2026-04-02T10:40:00.000Z",
     }),
+    "PATCH */api/v1/spaces/default/bots/bot-data": jsonResp({
+      ...SAMPLE_BOTS[1],
+      model: "gpt-5",
+      updated_at: "2026-04-02T10:41:00.000Z",
+    }),
+    "DELETE */api/v1/spaces/default/bots/bot-data": {
+      status: 204,
+      headers: {},
+      body: "",
+    },
     "GET */api/v1/spaces/default/bots/bot-dev/bindings": jsonResp([
       {
         id: "bind-1",
@@ -186,6 +212,7 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         updated_at: "2026-04-02T08:00:00.000Z",
       },
     ]),
+    "GET */api/v1/spaces/default/bots/bot-data/bindings": jsonResp([]),
     "PUT */api/v1/spaces/default/bots/bot-dev/bindings": jsonResp([
       {
         id: "bind-1",
@@ -214,22 +241,50 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         updated_at: "2026-04-02T10:40:00.000Z",
       },
     ]),
+    "PUT */api/v1/spaces/default/bots/bot-researcher/bindings": jsonResp([
+      {
+        id: "bind-res-1",
+        org_id: "org-1",
+        bot_id: "bot-researcher",
+        plugin_id: "core.kb",
+        plugin_driver: "builtin",
+        allowed_capabilities: ["read", "write"],
+        required_role: "member",
+        hitl_required: false,
+        enabled: true,
+        created_at: "2026-04-02T10:30:00.000Z",
+        updated_at: "2026-04-02T10:30:00.000Z",
+      },
+    ]),
+    "POST */api/v1/spaces/default/bots/bot-dev/bindings/evaluate": jsonResp({
+      allowed: true,
+      hitl_required: true,
+      reason: "策略要求写入前人工审批",
+    }),
     "GET */api/v1/spaces/default/bots/threads": jsonResp(SAMPLE_THREADS),
     "POST */api/v1/spaces/default/bots/threads": jsonResp(
       {
-        id: "th-direct-dev",
+        id: "th-direct-researcher",
         org_id: "org-1",
         space_id: "default",
-        title: "与 研发搭子 直聊",
-        participant_bot_ids: ["bot-dev"],
+        title: "与 知识研究员 直聊",
+        participant_bot_ids: ["bot-researcher"],
         summarizer_bot_id: null,
         rev: 0,
         created_by: "user-1",
-        created_at: "2026-04-02T10:15:00.000Z",
-        updated_at: "2026-04-02T10:15:00.000Z",
+        created_at: "2026-04-02T10:30:00.000Z",
+        updated_at: "2026-04-02T10:30:00.000Z",
       },
       201,
     ),
+    "DELETE */api/v1/spaces/default/bots/threads/th-release": {
+      status: 204,
+      headers: {},
+      body: "",
+    },
+    "POST */api/v1/spaces/default/bots/threads/th-release/cancel": jsonResp({
+      cancelled: true,
+    }),
     "GET */api/v1/approvals?space_id=default": jsonResp([
       {
         id: "apr-bot-1",
@@ -252,7 +307,7 @@ function buildBotsNetwork(): Record<string, StubResponse> {
       status: "approved",
       created_at: "2026-04-02T09:51:00.000Z",
     }),
-    "GET */api/v1/spaces/default/bots/threads/th-release/messages": jsonResp([
+    "GET */api/v1/spaces/default/bots/threads/th-release/messages*": jsonResp([
       {
         id: "msg-1",
         org_id: "org-1",
@@ -281,7 +336,7 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         created_at: "2026-04-02T09:51:00.000Z",
       },
     ]),
-    "GET */api/v1/spaces/default/bots/threads/th-direct-data/messages": jsonResp([
+    "GET */api/v1/spaces/default/bots/threads/th-direct-data/messages*": jsonResp([
       {
         id: "msg-data-1",
         org_id: "org-1",
@@ -289,13 +344,15 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         sender_type: "bot",
         sender_user_id: null,
         sender_bot_id: "bot-data",
-        content: "台账字段巡检已完成，无异常记录。",
+        content:
+          "<think>正在逐列校验台账 12 个关键字段与空值约束</think>\n台账字段巡检已完成，无异常记录。",
         mentioned_bot_slugs: [],
         is_summary: false,
         rev: 1,
         created_at: "2026-04-02T09:30:00.000Z",
       },
     ]),
+    "GET */api/v1/spaces/default/bots/threads/th-direct-researcher/messages*": jsonResp([]),
     "POST */api/v1/spaces/default/bots/threads/th-release/messages": jsonResp({
       user_message: {
         id: "msg-3",
@@ -328,7 +385,7 @@ function buildBotsNetwork(): Record<string, StubResponse> {
       summary_message: null,
       rev: 4,
     }),
-    "GET */api/v1/spaces/default/bots/team-tasks": jsonResp([
+    "GET */api/v1/spaces/default/bots/team-tasks*": jsonResp([
       {
         id: "task-1",
         org_id: "org-1",
@@ -363,6 +420,21 @@ function buildBotsNetwork(): Record<string, StubResponse> {
       },
       201,
     ),
+    "PATCH */api/v1/spaces/default/bots/team-tasks/task-1": jsonResp({
+      id: "task-1",
+      org_id: "org-1",
+      space_id: "default",
+      thread_id: "th-release",
+      from_bot_id: "bot-dev",
+      to_bot_id: "bot-data",
+      title: "核对 Q2 指标台账差异",
+      payload: {},
+      status: "completed",
+      result_text: "正在比对 12 条台账记录",
+      created_by: "user-1",
+      created_at: "2026-04-02T09:40:00.000Z",
+      updated_at: "2026-04-02T10:25:00.000Z",
+    }),
     "GET */api/v1/spaces/default/bots/triggers": jsonResp([
       {
         id: "trig-existing",
@@ -377,9 +449,13 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         prompt_template: "巡检台账异常",
         sop_graph_json: {
           nodes: [
-            { step: 1, title: "拉取台账数据" },
-            { step: 2, title: "核对字段异常" },
-            { step: 3, title: "生成巡检摘要" },
+            { id: "n1", step: 1, title: "拉取台账数据" },
+            { id: "n2", step: 2, title: "核对字段异常" },
+            { id: "n3", step: 3, title: "生成巡检摘要" },
+          ],
+          wires: [
+            { from_step: 1, to_step: 2 },
+            { from_step: 2, to_step: 3 },
           ],
         },
         enabled: true,
@@ -390,6 +466,88 @@ function buildBotsNetwork(): Record<string, StubResponse> {
         created_by: "user-1",
         created_at: "2026-04-02T08:00:00.000Z",
         updated_at: "2026-04-02T09:00:00.000Z",
+      },
+    ]),
+    "PATCH */api/v1/spaces/default/bots/triggers/trig-existing": jsonResp({
+      id: "trig-existing",
+      org_id: "org-1",
+      space_id: "default",
+      bot_id: "bot-data",
+      thread_id: "th-direct-data",
+      name: "每小时台账巡检（已调优）",
+      kind: "cron",
+      cron_expr: "0 * * * *",
+      event_type: null,
+      prompt_template: "巡检台账异常",
+      sop_graph_json: {
+        nodes: [
+          { step: 1, title: "拉取台账数据" },
+          { step: 2, title: "核对字段异常" },
+          { step: 3, title: "生成巡检摘要" },
+        ],
+      },
+      enabled: true,
+      require_hitl: false,
+      last_run_at: "2026-04-02T09:00:00.000Z",
+      next_run_at: "2026-04-02T11:00:00.000Z",
+      last_status: "succeeded",
+      created_by: "user-1",
+      created_at: "2026-04-02T08:00:00.000Z",
+      updated_at: "2026-04-02T10:28:00.000Z",
+    }),
+    "POST */api/v1/spaces/default/bots/triggers/trig-existing/run": jsonResp({
+      trigger: {
+        id: "trig-existing",
+        org_id: "org-1",
+        space_id: "default",
+        bot_id: "bot-data",
+        thread_id: "th-direct-data",
+        name: "每小时台账巡检",
+        kind: "cron",
+        cron_expr: "0 * * * *",
+        event_type: null,
+        prompt_template: "巡检台账异常",
+        enabled: true,
+        require_hitl: false,
+        last_run_at: "2026-04-02T10:36:00.000Z",
+        next_run_at: "2026-04-02T11:00:00.000Z",
+        last_status: "succeeded",
+        created_by: "user-1",
+        created_at: "2026-04-02T08:00:00.000Z",
+        updated_at: "2026-04-02T10:36:00.000Z",
+      },
+      run: {
+        id: "run-existing-1",
+        org_id: "org-1",
+        space_id: "default",
+        trigger_id: "trig-existing",
+        bot_id: "bot-data",
+        thread_id: "th-direct-data",
+        status: "succeeded",
+        trigger_source: "manual",
+        summary: "沙箱试跑完成，已产出巡检报告",
+        error_message: null,
+        output_message_id: "msg-data-1",
+        started_at: "2026-04-02T10:36:00.000Z",
+        finished_at: "2026-04-02T10:36:02.000Z",
+      },
+      posted_messages: [],
+    }),
+    "GET */api/v1/spaces/default/bots/triggers/trig-existing/runs*": jsonResp([
+      {
+        id: "run-existing-1",
+        org_id: "org-1",
+        space_id: "default",
+        trigger_id: "trig-existing",
+        bot_id: "bot-data",
+        thread_id: "th-direct-data",
+        status: "succeeded",
+        trigger_source: "manual",
+        summary: "沙箱试跑完成，已产出巡检报告",
+        error_message: null,
+        output_message_id: "msg-data-1",
+        started_at: "2026-04-02T10:36:00.000Z",
+        finished_at: "2026-04-02T10:36:02.000Z",
       },
     ]),
     "POST */api/v1/spaces/default/bots/bot-dev/triggers": jsonResp(
@@ -602,13 +760,11 @@ describe("botsData pure helpers", () => {
     expect(BOT_TRIGGER_EVENT_LABELS["file.ingested"]).toBe("新文件入库");
     expect(BOT_TRIGGER_EVENT_LABELS["webhook.received"]).toBe("Webhook 到达");
 
-    // Valid cron expressions
     expect(validateCronExpr("0 9 * * *").valid).toBe(true);
     expect(validateCronExpr("0 * * * *").valid).toBe(true);
     expect(validateCronExpr("*/15 9-18 * * 1-5").valid).toBe(true);
     expect(validateCronExpr("0,30 8,20 1 * *").valid).toBe(true);
 
-    // Invalid cron expressions
     expect(validateCronExpr("").valid).toBe(false);
     expect(validateCronExpr("0 9 * *").valid).toBe(false);
     expect(validateCronExpr("0 9 * * * *").valid).toBe(false);
@@ -814,7 +970,6 @@ describe("botsData pure helpers", () => {
     expect(dots2["bot-dev"]).toBe("pending_approval");
     expect(dots2["th-1"]).toBe("pending_approval");
 
-    // bot_thinking_delta parsing & reducer
     const parsedThinking = parseBotSystemEvent({
       rev: 11,
       type: "bot_thinking_delta",
@@ -864,12 +1019,10 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     expect(app.texts()).toContain("@dev-buddy");
     expect(app.texts()).toContain("已核对完毕，所有 core.bots 路由均在契约内。");
 
-    // Clicking a bot with an existing 1:1 direct thread switches directly to it
     await app.press("id:bots-bot-bot-data");
     await app.waitFor("id:bots-msg-msg-data-1");
     expect(app.texts()).toContain("台账字段巡检已完成，无异常记录。");
 
-    // Clicking back to the multi-bot room restores room messages
     await app.press("id:bots-thread-th-release");
     await app.waitFor("id:bots-msg-msg-1");
   });
@@ -927,7 +1080,6 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-view");
     await app.waitFor("id:bots-bot-bot-dev");
 
-    // Settings & 8-capability RBAC matrix drawer
     await app.press("id:bots-open-settings-btn");
     await app.waitFor("id:bots-settings-drawer");
     await app.waitFor("id:bots-cap-row-core.kb");
@@ -939,7 +1091,6 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("text:已保存 研发搭子 设定与权限");
     await app.press("id:bots-settings-close-btn");
 
-    // Team Tasks drawer
     await app.press("id:bots-open-tasks-btn");
     await app.waitFor("id:bots-tasks-drawer");
     await app.waitFor("id:bots-task-item-task-1");
@@ -958,38 +1109,31 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-view");
     await app.waitFor("id:bots-bot-bot-data");
 
-    // Roster shows restrained duty indicator for bot-data (has enabled cron trigger)
     await app.waitFor("id:bots-duty-bot-data");
     expect(app.texts()).toContain("值班中");
 
-    // Open Triggers drawer via top header shortcut
     await app.press("id:bots-open-triggers-btn");
     await app.waitFor("id:bots-triggers-drawer");
 
-    // Switching to bot-data shows restrained SOP summary for triggers carrying sop_graph_json
     await app.press("id:bots-triggers-pick-bot-data");
     await app.waitFor("id:bots-trigger-sop-trig-existing");
     expect(app.texts()).toContain("SOP · 3 步");
     expect(app.texts()).toContain("拉取台账数据 → 核对字段异常 → 生成巡检摘要");
     await app.press("id:bots-triggers-pick-bot-dev");
 
-    // Open collapsible 30s create form and apply 'daily-brief' preset
     await app.press("id:bots-trigger-new-btn");
     await app.waitFor("id:bots-trigger-create-form");
     await app.press("id:bots-trigger-preset-daily-brief");
     await app.press("id:bots-trigger-create-submit");
 
-    // New trigger card appears and bot-dev now shows on-duty indicator in roster
     await app.waitFor("id:bots-trigger-card-trig-daily");
     await app.waitFor("id:bots-duty-bot-dev");
     expect(app.texts()).toContain("每日早报");
     expect(app.texts()).toContain("0 9 * * *");
 
-    // Toggle enabled switch (PATCH /triggers/trig-daily)
     await app.press("id:bots-trigger-toggle-trig-daily");
     await app.waitFor("text:已停用触发器：每日早报");
 
-    // Run trigger now (POST /triggers/trig-daily/run) -> run history & chat message sync
     await app.press("id:bots-trigger-run-trig-daily");
     await app.waitFor("id:bots-trigger-run-row-run-1");
     await app.waitFor("id:bots-msg-msg-trig-1");
@@ -1007,30 +1151,25 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-view");
     await app.waitFor("id:bots-msg-msg-2");
 
-    // 1. Collapsible tool_trace pill expands to show Chinese sentence steps
     await app.waitFor("id:bots-msg-msg-2-trace-0-toggle");
     await app.press("id:bots-msg-msg-2-trace-0-toggle");
     await app.waitFor("id:bots-msg-msg-2-trace-0-list");
     expect(app.texts()).toContain("检索空间知识库");
     expect(app.texts()).toContain("写入数据表待人工审批");
 
-    // 2. Standalone code block card one-click copy switches to 已复制
     await app.waitFor("id:bots-msg-msg-2-code-2-copy");
     await app.press("id:bots-msg-msg-2-code-2-copy");
     await app.waitFor("text:已复制");
 
-    // 3. Message quote reply opens composer quote banner and can be dismissed
     await app.press("id:bots-msg-msg-2-quote");
     await app.waitFor("id:bots-quote-banner");
     await app.press("id:bots-quote-clear");
     expect(app.shows("id:bots-quote-banner")).toBe(false);
 
-    // 4. Inline HITL approval card calls POST /api/v1/approvals/apr-bot-1/decide
     await app.waitFor("id:inline-approval-apr-bot-1");
     await app.press("id:approval-approve-apr-bot-1");
     await app.waitFor("text:已批准操作");
 
-    // 5. Real-time SSE bot_reply_delta & bot_tool_step render live streaming bubble
     await app.press("id:harness-emit-delta");
     await app.waitFor("id:bots-stream-bot-dev");
     expect(app.texts().join(" ")).toContain("正在实时吐字检查发布清单…");
@@ -1038,12 +1177,12 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.press("id:harness-emit-tool-step");
     await app.waitFor("id:bots-stream-bot-dev-live-trace");
 
-    // 6. bot_activity sets Three Dots indicator on thread and clears on selection
+    // 1:1 direct thread activity surfaces on the bot row dot and clears on opening direct chat
     await app.press("id:harness-emit-activity");
-    await app.waitFor("id:bots-thread-dot-th-direct-data");
-    await app.press("id:bots-thread-th-direct-data");
+    await app.waitFor("id:bots-dot-bot-data");
+    await app.press("id:bots-bot-bot-data");
     await app.waitFor("id:bots-msg-msg-data-1");
-    expect(app.shows("id:bots-thread-dot-th-direct-data")).toBe(false);
+    expect(app.shows("id:bots-dot-bot-data")).toBe(false);
   });
 
   test("ZCode UX in BotsStreamPane: ReasoningBlock streaming & auto-collapse, ToolGroupBlock read grouping, ModelSelector + ThoughtLevel sync, and queued follow-up", async () => {
@@ -1056,7 +1195,6 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.waitFor("id:bots-view");
     await app.waitFor("id:bots-thread-th-release");
 
-    // 1. ModelSelector + ThoughtLevel sync in Bots composer
     await app.waitUntil(() => app.texts().includes("Claude Sonnet 4.5"));
     expect(app.texts()).toContain("中");
     await app.waitFor("id:bots-context-usage");
@@ -1072,20 +1210,17 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     await app.press("id:bots-effort-cycle");
     await app.waitUntil(() => app.texts().includes("低"));
 
-    // 2. bot_thinking_delta renders expanded ReasoningBlock while streaming and auto-collapses when done
     await app.press("id:harness-emit-thinking-start");
     await app.waitFor("id:bots-stream-bot-dev-reasoning");
     await app.waitFor("id:bots-stream-bot-dev-reasoning-content");
     expect(app.texts().join(" ")).toContain("正在分析版本发布清单和契约变更");
 
-    // 3. Queued follow-up message while bot stream is active
     await app.type("id:bots-composer-input", "请顺便检查变更日志");
     await app.waitFor("id:bots-enqueue-btn");
     await app.press("id:bots-enqueue-btn");
     await app.waitFor("id:bots-queue-bar");
     expect(app.texts()).toContain("请顺便检查变更日志");
 
-    // 4. Consecutive read/search bot_tool_step events group into ToolGroupBlock
     await app.press("id:harness-emit-read-group");
     await app.waitFor("id:bots-stream-bot-dev-live-group-toggle");
     expect(app.texts().join(" ")).toContain("已读取 2 项资源");
@@ -1094,9 +1229,246 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     expect(app.texts()).toContain("检索发布规范文档");
     expect(app.texts()).toContain("读取变更日志");
 
-    // 5. Finishing bot_thinking_delta auto-collapses ReasoningBlock into compact elapsed summary
     await app.press("id:harness-emit-thinking-done");
     await app.waitUntil(() => !app.shows("id:bots-stream-bot-dev-reasoning-content"));
     expect(app.texts().join(" ")).toContain("已思考 3.4s");
+  });
+
+  // ── New E2E UI Regression Tests (7 Scenarios) ─────────────────────────
+
+  test("1. strictly separates 1:1 direct threads from group rooms and filters by pending_approval / duty", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+
+    // 1:1 direct thread `th-direct-data` must NOT appear in upper rooms list
+    expect(app.shows("id:bots-thread-th-direct-data")).toBe(false);
+    expect(app.shows("id:bots-bot-bot-data")).toBe(true);
+
+    // Duty filter shows only bot-data (has enabled cron trigger) and hides bot-dev
+    await app.press("id:bots-filter-duty");
+    expect(app.shows("id:bots-bot-bot-data")).toBe(true);
+    expect(app.shows("id:bots-bot-bot-dev")).toBe(false);
+
+    // Emit pending_approval dot -> filter by pending_approval -> dot persists even after opening thread
+    await app.press("id:bots-filter-all");
+    await app.press("id:harness-emit-pending-approval");
+    await app.waitFor("id:bots-dot-bot-data");
+    await app.press("id:bots-filter-pending_approval");
+    expect(app.shows("id:bots-bot-bot-data")).toBe(true);
+    expect(app.shows("id:bots-bot-bot-dev")).toBe(false);
+
+    // Opening the direct chat must NOT clear pending_approval dot
+    await app.press("id:bots-bot-bot-data");
+    await app.waitFor("id:bots-msg-msg-data-1");
+    expect(app.shows("id:bots-dot-bot-data")).toBe(true);
+  });
+
+  test("2. zero-friction hire wizard pins ZeroClaw, pre-checks recommended capabilities, saves bindings, and opens 1:1 chat", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-new-bot-btn");
+
+    await app.press("id:bots-new-bot-btn");
+    await app.waitFor("id:bots-create-bot-dialog");
+    await app.waitFor("id:bots-create-capabilities-section");
+    await app.press("id:bots-preset-researcher");
+    await app.waitFor("id:bots-create-cap-core.kb");
+
+    await app.press("id:bots-create-bot-submit");
+    await app.waitFor("id:bots-bot-bot-researcher");
+    // Auto-opened 1:1 direct chat with the newly hired researcher
+    await app.waitUntil(() => app.texts().includes("与 知识研究员 直聊"));
+  });
+
+  test("3. deletes a colleague and a collaborative room via ConfirmDangerDialog two-step confirmation", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+
+    // Delete group room via roster trash button + ConfirmDangerDialog
+    await app.press("id:bots-thread-delete-th-release");
+    await app.waitFor("id:bots-confirm-danger-dialog");
+    await app.press("id:bots-confirm-danger-confirm");
+    await app.waitFor("text:已删除群聊：版本发布评审群");
+    expect(app.shows("id:bots-thread-th-release")).toBe(false);
+
+    // Delete colleague via Settings danger zone + ConfirmDangerDialog
+    await app.press("id:bots-bot-bot-data");
+    await app.press("id:bots-open-settings-btn");
+    await app.waitFor("id:bots-settings-delete-btn");
+    await app.press("id:bots-settings-delete-btn");
+    await app.waitFor("id:bots-confirm-danger-dialog");
+    await app.press("id:bots-confirm-danger-confirm");
+    await app.waitFor("text:已删除同事：数据台账助理");
+    expect(app.shows("id:bots-bot-bot-data")).toBe(false);
+  });
+
+  test("4. Inspector full profile edit, 3-tier RBAC, dry-run access evaluator, space skills, and team-task completion", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-open-settings-btn");
+
+    await app.press("id:bots-open-settings-btn");
+    await app.waitFor("id:bots-section-identity");
+    await app.waitFor("id:bots-skill-item-skill-release-check");
+
+    // Expand prompt & adjust 3-tier RBAC level + HITL toggle
+    await app.press("id:bots-settings-prompt-toggle");
+    await app.waitFor("id:bots-settings-prompt-input");
+    await app.press("id:bots-cap-level-core.kb-admin");
+    await app.press("id:bots-cap-hitl-core.kb");
+
+    // Dry-run RBAC evaluator
+    await app.press("id:bots-rbac-eval-toggle");
+    await app.waitFor("id:bots-rbac-eval-run");
+    await app.press("id:bots-rbac-eval-run");
+    await app.waitFor("id:bots-rbac-eval-result");
+    expect(app.texts()).toContain("策略要求写入前人工审批");
+
+    await app.press("id:bots-settings-save-btn");
+    await app.waitFor("text:已保存 研发搭子 设定与权限");
+
+    // Switch to Team Tasks tab and mark task-1 completed
+    await app.press("id:bots-drawer-tab-tasks");
+    await app.waitFor("id:bots-task-complete-task-1");
+    await app.press("id:bots-task-complete-task-1");
+    await app.waitFor("text:已更新协作任务状态");
+    expect(app.texts()).toContain("已完成");
+  });
+
+  test("5. trigger edit backfill, Cron human preview, sandbox run, and output_message_id jump", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.press("id:bots-open-triggers-btn");
+    await app.waitFor("id:bots-triggers-drawer");
+
+    await app.press("id:bots-triggers-pick-bot-data");
+    await app.waitFor("id:bots-trigger-edit-trig-existing");
+
+    // Edit existing trigger -> form backfills name & shows cron human preview
+    await app.press("id:bots-trigger-edit-trig-existing");
+    await app.waitFor("id:bots-trigger-create-form");
+    await app.press("id:bots-trigger-cron-mode-advanced");
+    await app.waitFor("id:bots-trigger-cron-preview");
+    expect(app.texts()).toContain("每小时整点");
+    await app.press("id:bots-trigger-create-submit");
+    await app.waitFor("text:已更新触发器：每小时台账巡检（已调优）");
+
+    // Sandbox run with input_context & jump to output_message_id
+    await app.press("id:bots-trigger-sandbox-toggle-trig-existing");
+    await app.waitFor("id:bots-trigger-sandbox-input-trig-existing");
+    await app.type("id:bots-trigger-sandbox-input-trig-existing", "仅校验近 1 小时台账变更");
+    await app.press("id:bots-trigger-sandbox-run-trig-existing");
+    await app.waitFor("id:bots-trigger-run-toggle-run-existing-1");
+    await app.press("id:bots-trigger-run-toggle-run-existing-1");
+    await app.waitFor("id:bots-trigger-run-jump-run-existing-1");
+    await app.press("id:bots-trigger-run-jump-run-existing-1");
+    await app.waitFor("id:bots-msg-msg-data-1");
+  });
+
+  test("6. historical <think> reasoning block, multi-bot streaming tool isolation, stop generation, and approval collapse", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-msg-msg-2");
+
+    // Historical <think> in th-direct-data is collapsed by default and expands on click
+    await app.press("id:bots-bot-bot-data");
+    await app.waitFor("id:bots-msg-msg-data-1-reasoning-toggle");
+    expect(app.shows("id:bots-msg-msg-data-1-reasoning-content")).toBe(false);
+    await app.press("id:bots-msg-msg-data-1-reasoning-toggle");
+    await app.waitFor("id:bots-msg-msg-data-1-reasoning-content");
+    expect(app.texts().join(" ")).toContain("正在逐列校验台账 12 个关键字段与空值约束");
+
+    // Switch back to multi-bot room -> emit parallel streams for bot-dev & bot-data
+    await app.press("id:bots-thread-th-release");
+    await app.waitFor("id:bots-msg-msg-2");
+    await app.press("id:harness-emit-multi-bot");
+    await app.waitFor("id:bots-stream-bot-dev");
+    await app.waitFor("id:bots-stream-bot-data");
+    await app.waitFor("id:bots-stream-bot-dev-live-trace");
+    await app.waitFor("id:bots-stream-bot-data-live-trace");
+
+    // Stop generation clears active streaming drafts in the room
+    await app.waitFor("id:bots-stop-btn");
+    await app.press("id:bots-stop-btn");
+    await app.waitUntil(() => !app.shows("id:bots-stream-bot-dev"));
+    expect(app.shows("id:bots-stream-bot-data")).toBe(false);
+
+    // Approving inline card collapses it to compact single-line bar with 已批准
+    await app.waitFor("id:approval-approve-apr-bot-1");
+    await app.press("id:approval-approve-apr-bot-1");
+    await app.waitFor("text:已批准");
+    expect(app.shows("id:approval-approve-apr-bot-1")).toBe(false);
+  });
+
+  test("7. 1:1 direct chat hides @all, isolates queued messages per thread, and honors { botId, drawerTab } deep-link", async () => {
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildBotsNetwork(),
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-thread-th-release");
+
+    // Queue a message in th-release while streaming
+    await app.press("id:harness-emit-delta");
+    await app.waitFor("id:bots-stream-bot-dev");
+    await app.type("id:bots-composer-input", "仅属于发布群的排队追问");
+    await app.waitFor("id:bots-enqueue-btn");
+    await app.press("id:bots-enqueue-btn");
+    await app.waitFor("id:bots-clear-queue-btn");
+    expect(app.texts()).toContain("仅属于发布群的排队追问");
+
+    // Switch to 1:1 direct chat -> queue is isolated (not leaked) and @all is hidden
+    await app.press("id:bots-bot-bot-data");
+    await app.waitFor("id:bots-msg-msg-data-1");
+    expect(app.shows("id:bots-clear-queue-btn")).toBe(false);
+    await app.press("id:bots-mention-trigger");
+    await app.waitFor("id:bots-mention-picker");
+    expect(app.shows("id:bots-mention-all")).toBe(false);
+
+    // Switch back to th-release -> queued message is still preserved and clearable
+    await app.press("id:bots-thread-th-release");
+    await app.waitFor("id:bots-clear-queue-btn");
+    await app.press("id:bots-clear-queue-btn");
+    expect(app.shows("id:bots-clear-queue-btn")).toBe(false);
+
+    // Deep-link { botId: "bot-data", drawerTab: "settings" } lands on bot-data & opens Settings drawer
+    await app.press("id:harness-deeplink-bot-drawer");
+    await app.waitFor("id:bots-settings-drawer");
+    await app.waitFor("id:bots-msg-msg-data-1");
+    expect(app.texts()).toContain("数据台账助理 · @table-assistant");
   });
 });

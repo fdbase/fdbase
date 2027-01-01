@@ -26,16 +26,26 @@ import type {
   CanvasResolveResponse,
   CanvasSourcesResponse,
   ChatMessage,
+  ChatMessageAttachment,
   ChatStreamEvent,
   ConversationItem,
   CreateBotRequest,
   CreateBotTeamTaskRequest,
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
+  CreateMcpServerRequest,
+  CreateProviderRequest,
+  CreateSkillRequest,
   CreateWorkspaceNodeRequest,
+  FitoutInstallSummary,
   GatewayModelItem,
   GatewayModelsResponse,
+  ImportFitoutRequest,
+  InvokeMcpToolRequest,
   KbNode,
+  McpServerSummary,
+  McpSyncResponse,
+  McpToolCallResponse,
   MemoryAuthorKind,
   MemoryConflictBody,
   MemoryDreamRun,
@@ -44,17 +54,25 @@ import type {
   MemoryEntry,
   MemoryGovernanceState,
   MemoryImportReport,
+  MemoryKind,
   MemoryMetricsSummary,
+  MemoryProviderConfig,
+  MemoryRecallHit,
+  MemoryRecallResult,
   MemoryTier,
   MemoryVersionView,
   PluginItem,
   PostBotThreadMessageResponse,
+  ProviderSummary,
+  ProviderTestResponse,
   ReasoningEffortLevel,
   RecordMarkdownProjection,
   ReorderWorkspaceNodeItem,
   RunBotTriggerRequest,
   RunBotTriggerResponse,
   SearchHit,
+  SkillScanReport,
+  SkillSummary,
   SpaceItem,
   SystemEvent,
   TableAggregateRequest,
@@ -69,7 +87,12 @@ import type {
   UnifiedExtensionEntry,
   UpdateBotRequest,
   UpdateBotTriggerRequest,
+  UpdateMcpServerRequest,
+  UpdateMemoryProviderConfigRequest,
+  UpdateProviderRequest,
+  UpdateSkillRequest,
   UpdateWorkspaceNodeRequest,
+  UsageSummary,
   WorkspaceNode,
 } from "./types";
 
@@ -262,13 +285,17 @@ interface ServerTableRecord {
 interface ServerMemoryEntry {
   id: string;
   space_id: string;
+  provider_id?: string;
+  strategy_skill_slug?: string;
   kind?: string;
   category?: string;
   tier?: string;
   topic_path?: string;
   summary_line?: string;
+  content_fingerprint?: string;
   version_rev?: number;
   token_estimate?: number;
+  redaction_count?: number;
   author_kind?: string;
   content: string;
   source_uri?: string | null;
@@ -366,11 +393,75 @@ function mapServerField(f: ServerTableField): TableField {
   };
 }
 
-function normalizeTableViewMode(raw: unknown): TableSavedView["viewMode"] {
-  if (raw === "grid" || raw === "kanban" || raw === "gallery" || raw === "calendar") {
+type MappedTableViewMode = TableSavedView["viewMode"] | "dashboard";
+
+interface ExtendedMappedTableSavedView extends Omit<TableSavedView, "viewMode"> {
+  viewMode: MappedTableViewMode;
+  kind?: MappedTableViewMode;
+  filter_group?: Record<string, unknown> | null;
+  filterGroup?: Record<string, unknown> | null;
+  sorts?: Array<{ field: string; dir: "asc" | "desc" }>;
+  group_by?: { field: string; collapsed_groups?: string[] } | string | null;
+  groupBy?: { field: string; collapsed_groups?: string[] } | string | null;
+  frozen_columns?: string[];
+  hidden_columns?: string[];
+  dashboard?: Record<string, unknown>;
+}
+
+function normalizeTableViewMode(raw: unknown): MappedTableViewMode {
+  if (
+    raw === "grid" ||
+    raw === "kanban" ||
+    raw === "gallery" ||
+    raw === "calendar" ||
+    raw === "dashboard"
+  ) {
     return raw;
   }
   return "grid";
+}
+
+function normalizeSavedSorts(raw: unknown): Array<{ field: string; dir: "asc" | "desc" }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Array<{ field: string; dir: "asc" | "desc" }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const field = typeof rec.field === "string" ? rec.field.trim() : "";
+    if (!field) continue;
+    const rawDir = typeof rec.dir === "string" ? rec.dir.toLowerCase() : "asc";
+    const dir: "asc" | "desc" =
+      rawDir === "desc" || rawDir === "descending" ? "desc" : "asc";
+    out.push({ field, dir });
+  }
+  return out;
+}
+
+function normalizeSavedGroupBy(
+  raw: unknown,
+): { field: string; collapsed_groups: string[] } | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? { field: trimmed, collapsed_groups: [] } : null;
+  }
+  if (typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    const field = typeof rec.field === "string" ? rec.field.trim() : "";
+    if (!field) return null;
+    const rawCollapsed = rec.collapsed_groups ?? rec.collapsedGroups;
+    const collapsed_groups = Array.isArray(rawCollapsed)
+      ? rawCollapsed.filter((g): g is string => typeof g === "string")
+      : [];
+    return { field, collapsed_groups };
+  }
+  return undefined;
+}
+
+function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.filter((item): item is string => typeof item === "string");
 }
 
 function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | undefined {
@@ -380,7 +471,7 @@ function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | un
       ? summary.views
       : null;
   if (!source) return undefined;
-  const out: TableSavedView[] = [];
+  const out: ExtendedMappedTableSavedView[] = [];
   for (let i = 0; i < source.length; i += 1) {
     const raw = source[i];
     if (!raw || typeof raw !== "object") continue;
@@ -415,16 +506,84 @@ function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | un
         : rawDir === "descending" || rawDir === "desc"
           ? "descending"
           : null;
-    out.push({
+
+    const rawFilterGroup = obj.filter_group ?? obj.filterGroup;
+    const filter_group =
+      rawFilterGroup && typeof rawFilterGroup === "object"
+        ? (rawFilterGroup as Record<string, unknown>)
+        : rawFilterGroup === null
+          ? null
+          : undefined;
+    const sorts = normalizeSavedSorts(obj.sorts);
+    const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field);
+    const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
+    const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
+    const dashboard =
+      obj.dashboard && typeof obj.dashboard === "object"
+        ? (obj.dashboard as Record<string, unknown>)
+        : undefined;
+
+    const mapped: ExtendedMappedTableSavedView = {
       id,
       name,
       viewMode,
+      kind: viewMode,
       filterField,
       filterValue,
       searchQuery,
       sortKey,
       sortDirection,
-    });
+      ...(filter_group !== undefined ? { filter_group, filterGroup: filter_group } : {}),
+      ...(sorts !== undefined ? { sorts } : {}),
+      ...(group_by !== undefined ? { group_by, groupBy: group_by } : {}),
+      ...(frozen_columns !== undefined ? { frozen_columns } : {}),
+      ...(hidden_columns !== undefined ? { hidden_columns } : {}),
+      ...(dashboard !== undefined ? { dashboard } : {}),
+    };
+    out.push(mapped);
+  }
+  return out as unknown as TableSavedView[];
+}
+
+function serializeSavedViewForServer(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const obj = raw as Record<string, unknown>;
+  const viewMode = normalizeTableViewMode(obj.viewMode ?? obj.kind);
+  const rawFilterGroup = obj.filter_group ?? obj.filterGroup;
+  const filter_group =
+    rawFilterGroup && typeof rawFilterGroup === "object" ? rawFilterGroup : undefined;
+  const sorts = normalizeSavedSorts(obj.sorts);
+  const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field);
+  const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
+  const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
+
+  const out: Record<string, unknown> = {
+    ...obj,
+    viewMode,
+    kind: viewMode,
+  };
+  if (filter_group !== undefined) {
+    out.filter_group = filter_group;
+  } else {
+    delete out.filter_group;
+  }
+  delete out.filterGroup;
+
+  if (sorts !== undefined) {
+    out.sorts = sorts;
+  }
+  if (group_by !== undefined && group_by !== null) {
+    out.group_by = group_by;
+  } else if (group_by === null) {
+    delete out.group_by;
+  }
+  delete out.groupBy;
+
+  if (frozen_columns !== undefined) {
+    out.frozen_columns = frozen_columns;
+  }
+  if (hidden_columns !== undefined) {
+    out.hidden_columns = hidden_columns;
   }
   return out;
 }
@@ -504,6 +663,11 @@ function normalizeMemoryAuthorKind(raw?: string): MemoryAuthorKind | undefined {
   }
 }
 
+function normalizeMemoryDriverKind(raw?: string): MemoryDriverKind | undefined {
+  if (raw === "builtin.space" || raw === "mcp") return raw;
+  return undefined;
+}
+
 function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
   const tags = Array.isArray(raw.tags) ? raw.tags : [];
   const normalizedKind = mapMemoryKindToCategory(raw.kind ?? raw.category);
@@ -517,6 +681,10 @@ function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
     summary_line: typeof raw.summary_line === "string" ? raw.summary_line : undefined,
     version_rev: typeof raw.version_rev === "number" ? raw.version_rev : undefined,
     token_estimate: typeof raw.token_estimate === "number" ? raw.token_estimate : undefined,
+    redaction_count: typeof raw.redaction_count === "number" ? raw.redaction_count : undefined,
+    provider_id: typeof raw.provider_id === "string" ? raw.provider_id : undefined,
+    strategy_skill_slug: typeof raw.strategy_skill_slug === "string" ? raw.strategy_skill_slug : undefined,
+    content_fingerprint: typeof raw.content_fingerprint === "string" ? raw.content_fingerprint : undefined,
     author_kind: normalizeMemoryAuthorKind(raw.author_kind),
     content: raw.content,
     pinned: raw.pinned ?? tags.includes("pinned"),
@@ -992,17 +1160,18 @@ export const apiClient = {
     tableId: string,
     views: unknown[],
   ): Promise<{ table_id: string; views: unknown[] }> => {
+    const serializedViews = views.map(serializeSavedViewForServer);
     const raw = await request<{ table_id?: string; views?: unknown[] } | unknown[]>(
       "PATCH",
       `/api/v1/tables/${encodeURIComponent(tableId)}/views`,
-      { views },
+      { views: serializedViews },
     );
     if (Array.isArray(raw)) {
       return { table_id: tableId, views: raw };
     }
     return {
       table_id: raw?.table_id ?? tableId,
-      views: Array.isArray(raw?.views) ? raw.views : views,
+      views: Array.isArray(raw?.views) ? raw.views : serializedViews,
     };
   },
 
@@ -1156,19 +1325,64 @@ export const apiClient = {
     return { entries: list.map(mapMemoryEntry) };
   },
 
-  recallMemory: async (spaceId: string, query: string, limit = 20): Promise<{ entries: MemoryEntry[] }> => {
-    const raw = await request<ServerMemoryEntry[] | { hits?: { entry?: ServerMemoryEntry }[] }>(
+  recallMemory: async (
+    spaceId: string,
+    query: string,
+    limit = 20,
+    kind?: MemoryKind,
+  ): Promise<MemoryRecallResult> => {
+    const raw = await request<
+      | ServerMemoryEntry[]
+      | {
+          hits?: { entry?: ServerMemoryEntry; score?: number; matched_via?: string }[];
+          active_driver?: string;
+          external_fallback_notice?: string | null;
+        }
+    >(
       "POST",
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/recall`,
-      { query, limit },
+      { query, limit, ...(kind !== undefined ? { kind } : {}) },
     );
-    if (Array.isArray(raw)) return { entries: raw.map(mapMemoryEntry) };
-    const entries = (raw.hits ?? [])
-      .map((h) => h.entry)
-      .filter((e): e is ServerMemoryEntry => Boolean(e))
-      .map(mapMemoryEntry);
-    return { entries };
+    if (Array.isArray(raw)) {
+      const entries = raw.map(mapMemoryEntry);
+      return {
+        entries,
+        hits: entries.map((entry) => ({ entry, score: 1, matched_via: "legacy" })),
+      };
+    }
+    const hits: MemoryRecallHit[] = [];
+    for (const h of raw.hits ?? []) {
+      if (!h.entry) continue;
+      hits.push({
+        entry: mapMemoryEntry(h.entry),
+        score: typeof h.score === "number" ? h.score : 0,
+        matched_via: typeof h.matched_via === "string" ? h.matched_via : "",
+      });
+    }
+    return {
+      entries: hits.map((h) => h.entry),
+      hits,
+      active_driver: normalizeMemoryDriverKind(raw.active_driver),
+      external_fallback_notice:
+        raw.external_fallback_notice !== undefined ? raw.external_fallback_notice : null,
+    };
   },
+
+  getMemoryConfig: (spaceId: string): Promise<MemoryProviderConfig> =>
+    request<MemoryProviderConfig>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/config`,
+    ),
+
+  updateMemoryConfig: (
+    spaceId: string,
+    body: UpdateMemoryProviderConfigRequest,
+  ): Promise<MemoryProviderConfig> =>
+    request<MemoryProviderConfig>(
+      "PUT",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/config`,
+      body,
+    ),
 
   createMemory: (
     spaceId: string,
@@ -1447,6 +1661,16 @@ export const apiClient = {
         role: (m.role as ChatMessage["role"]) ?? "assistant",
         content: String(m.content ?? ""),
         bot_name: m.author_name ? String(m.author_name) : undefined,
+        metadata:
+          m.metadata && typeof m.metadata === "object"
+            ? (m.metadata as Record<string, unknown>)
+            : undefined,
+        attachments: Array.isArray(m.attachments)
+          ? (m.attachments as ChatMessageAttachment[])
+          : undefined,
+        workspace_refs: Array.isArray(m.workspace_refs)
+          ? (m.workspace_refs as string[])
+          : undefined,
         created_at: String(m.created_at ?? ""),
       })),
     };
@@ -1644,6 +1868,66 @@ export const apiClient = {
     };
   },
 
+  listMcpServers: async (spaceId?: string): Promise<McpServerSummary[]> => {
+    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<
+      McpServerSummary[] | { servers?: McpServerSummary[]; items?: McpServerSummary[] }
+    >("GET", `/api/v1/mcp/servers${q}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.servers ?? raw.items ?? [];
+  },
+
+  createMcpServer: (payload: CreateMcpServerRequest): Promise<McpServerSummary> =>
+    request<McpServerSummary>("POST", "/api/v1/mcp/servers", payload),
+
+  updateMcpServer: (id: string, payload: UpdateMcpServerRequest): Promise<McpServerSummary> =>
+    request<McpServerSummary>("PATCH", `/api/v1/mcp/servers/${encodeURIComponent(id)}`, payload),
+
+  deleteMcpServer: (id: string): Promise<void> =>
+    request<void>("DELETE", `/api/v1/mcp/servers/${encodeURIComponent(id)}`),
+
+  syncMcpServer: (id: string): Promise<McpSyncResponse> =>
+    request<McpSyncResponse>("POST", `/api/v1/mcp/servers/${encodeURIComponent(id)}/sync`),
+
+  invokeMcpTool: (id: string, payload: InvokeMcpToolRequest): Promise<McpToolCallResponse> =>
+    request<McpToolCallResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(id)}/invoke`,
+      payload,
+    ),
+
+  listSkills: async (spaceId?: string): Promise<SkillSummary[]> => {
+    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<
+      SkillSummary[] | { skills?: SkillSummary[]; items?: SkillSummary[] }
+    >("GET", `/api/v1/skills${q}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.skills ?? raw.items ?? [];
+  },
+
+  createSkill: (payload: CreateSkillRequest): Promise<SkillSummary> =>
+    request<SkillSummary>("POST", "/api/v1/skills", payload),
+
+  updateSkill: (id: string, payload: UpdateSkillRequest): Promise<SkillSummary> =>
+    request<SkillSummary>("PATCH", `/api/v1/skills/${encodeURIComponent(id)}`, payload),
+
+  deleteSkill: (id: string): Promise<void> =>
+    request<void>("DELETE", `/api/v1/skills/${encodeURIComponent(id)}`),
+
+  scanSkill: (contentMd: string): Promise<SkillScanReport> =>
+    request<SkillScanReport>("POST", "/api/v1/skills/scan", { content_md: contentMd }),
+
+  listFitoutInstalls: async (spaceId: string): Promise<FitoutInstallSummary[]> => {
+    const raw = await request<
+      FitoutInstallSummary[] | { installs?: FitoutInstallSummary[]; items?: FitoutInstallSummary[] }
+    >("GET", `/api/v1/fitout/installs?space_id=${encodeURIComponent(spaceId)}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.installs ?? raw.items ?? [];
+  },
+
+  importFitout: (payload: ImportFitoutRequest): Promise<FitoutInstallSummary> =>
+    request<FitoutInstallSummary>("POST", "/api/v1/fitout/import", payload),
+
   /* ── Streaming Chat Turn SSE ──────────────────────────────────────── */
   async streamChat(
     conversationId: string,
@@ -1654,6 +1938,8 @@ export const apiClient = {
       provider_id?: string | null;
       model_override?: string | null;
       reasoning_effort?: ReasoningEffortLevel | null;
+      attachments?: ChatMessageAttachment[];
+      workspace_refs?: string[];
     },
     onEvent: (ev: ChatStreamEvent) => void,
     signal?: AbortSignal,
@@ -1928,7 +2214,40 @@ export const apiClient = {
       body,
     ),
 
-  /* ── ZCode Gateway Models Catalog ─────────────────────────────────── */
+  /* ── ZCode Gateway Models Catalog & Providers ─────────────────────── */
+  listProviders: (signal?: AbortSignal) =>
+    request<ProviderSummary[]>("GET", "/api/v1/providers", undefined, { signal }),
+
+  createProvider: (req: CreateProviderRequest, signal?: AbortSignal) =>
+    request<ProviderSummary>("POST", "/api/v1/providers", req, { signal }),
+
+  updateProvider: (id: string, req: UpdateProviderRequest, signal?: AbortSignal) =>
+    request<ProviderSummary>(
+      "PATCH",
+      `/api/v1/providers/${encodeURIComponent(id)}`,
+      req,
+      { signal },
+    ),
+
+  deleteProvider: (id: string, signal?: AbortSignal) =>
+    request<void>("DELETE", `/api/v1/providers/${encodeURIComponent(id)}`, undefined, { signal }),
+
+  testProvider: (id: string, signal?: AbortSignal) =>
+    request<ProviderTestResponse>(
+      "POST",
+      `/api/v1/providers/${encodeURIComponent(id)}/test`,
+      undefined,
+      { signal },
+    ),
+
+  getUsageSummary: (days = 30, signal?: AbortSignal) =>
+    request<UsageSummary>(
+      "GET",
+      `/api/v1/usage?days=${encodeURIComponent(String(days))}`,
+      undefined,
+      { signal },
+    ),
+
   listGatewayModels: async (signal?: AbortSignal): Promise<GatewayModelsResponse> => {
     try {
       const raw = await request<GatewayModelsResponse | GatewayModelItem[]>(

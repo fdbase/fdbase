@@ -1,5 +1,6 @@
-import { type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  AppWindow,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -19,9 +20,11 @@ import {
   Mail,
   Maximize2,
   MoreHorizontal,
+  PanelRight,
   Pencil,
   Plus,
   Search,
+  SlidersHorizontal,
   Table2,
   Tags,
   Trash2,
@@ -38,6 +41,11 @@ import type {
 } from '../api/types';
 import { RowPageDrawer } from '../components/tables/RowPageDrawer';
 import { TableMultiViews } from '../components/tables/TableMultiViews';
+import {
+  evaluateWebFilterGroup,
+  type WebFilterGroup,
+  WorkspaceAndOrFilterBar,
+} from '../components/workspace/WorkspaceAndOrFilterBar';
 import {
   FIELD_TYPE_OPTIONS,
   PAGE_SIZE,
@@ -224,6 +232,29 @@ export function TablesView({
 }: TablesViewProps) {
   const { spaces } = useAppState();
   const state = useTables({ spaces, selectedTableId, onSelectTable });
+  const [andOrOpen, setAndOrOpen] = useState(false);
+  const [andOrGroup, setAndOrGroup] = useState<WebFilterGroup>({
+    op: 'and',
+    conditions: [],
+  });
+  const [rowViewMode, setRowViewMode] = useState<'peek' | 'modal'>('peek');
+  const modalBodyComposingRef = useRef(false);
+
+  const displayedRecords = useMemo(
+    () => evaluateWebFilterGroup(state.records, andOrGroup),
+    [state.records, andOrGroup],
+  );
+  const activeAndOrCount = useMemo(
+    () =>
+      andOrGroup.conditions.filter(
+        (c) =>
+          Boolean(c.fieldKey) &&
+          (c.operator === 'is_empty' ||
+            c.operator === 'is_not_empty' ||
+            c.value.trim().length > 0),
+      ).length,
+    [andOrGroup],
+  );
 
   const { modal, popover } = state;
 
@@ -797,6 +828,49 @@ export function TablesView({
 
               <button
                 type="button"
+                className={`tables-btn-secondary${andOrOpen || activeAndOrCount > 0 ? ' is-active' : ''}`}
+                onClick={() => setAndOrOpen((prev) => !prev)}
+                title="展开 AND / OR 多条件组合筛选栏"
+              >
+                <SlidersHorizontal size={13} strokeWidth={1.75} />
+                <span>
+                  {activeAndOrCount > 0
+                    ? `组合筛选 (${activeAndOrCount})`
+                    : '组合筛选'}
+                </span>
+              </button>
+
+              <div
+                className="ws-row-mode-switch"
+                role="radiogroup"
+                aria-label="行详情打开方式"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={rowViewMode === 'peek'}
+                  className={`ws-row-mode-btn${rowViewMode === 'peek' ? ' is-active' : ''}`}
+                  onClick={() => setRowViewMode('peek')}
+                  title="侧边 Peek 抽屉预览"
+                >
+                  <PanelRight size={12} strokeWidth={1.8} />
+                  <span>侧栏</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={rowViewMode === 'modal'}
+                  className={`ws-row-mode-btn${rowViewMode === 'modal' ? ' is-active' : ''}`}
+                  onClick={() => setRowViewMode('modal')}
+                  title="居中弹窗打开行即页面"
+                >
+                  <AppWindow size={12} strokeWidth={1.8} />
+                  <span>弹窗</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
                 className="tables-btn-secondary"
                 onClick={state.openCreateFieldDialog}
               >
@@ -846,6 +920,15 @@ export function TablesView({
               </button>
             </div>
           </div>
+
+          {andOrOpen ? (
+            <WorkspaceAndOrFilterBar
+              fields={state.orderedFields}
+              group={andOrGroup}
+              onChange={setAndOrGroup}
+              onClose={() => setAndOrOpen(false)}
+            />
+          ) : null}
 
           {state.canvasError ? (
             <div className="tables-banner-error" role="alert">
@@ -989,16 +1072,18 @@ export function TablesView({
                       正在加载记录…
                     </td>
                   </tr>
-                ) : state.records.length === 0 ? (
+                ) : displayedRecords.length === 0 ? (
                   <tr className="tables-grid-empty-row">
                     <td colSpan={state.orderedFields.length + 2}>
-                      {state.effectiveQuery || state.hasActiveFilter
+                      {state.effectiveQuery ||
+                      state.hasActiveFilter ||
+                      activeAndOrCount > 0
                         ? '当前筛选条件下没有匹配的记录'
                         : '暂无记录，点击右上角「+ 新增记录」或「导入」添加数据'}
                     </td>
                   </tr>
                 ) : (
-                  state.records.map((rec, idx) => (
+                  displayedRecords.map((rec, idx) => (
                     <tr key={rec.id}>
                       <td className="tables-cell-index">
                         <button
@@ -1030,7 +1115,7 @@ export function TablesView({
             <TableMultiViews
               viewKind={state.activeViewKind}
               fields={state.orderedFields}
-              records={state.records}
+              records={displayedRecords}
               loading={state.loadingRecords}
               onOpenRecord={state.openRecordDetailSheet}
             />
@@ -1725,8 +1810,8 @@ export function TablesView({
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* Row-as-Page Right-Side Drawer (ADR-0002) */}
-      {state.tableDetail ? (
+      {/* Row-as-Page: Side Peek Drawer OR Centered Modal (W29) */}
+      {state.tableDetail && rowViewMode === 'peek' ? (
         <RowPageDrawer
           open={modal.kind === 'detail_sheet'}
           onOpenChange={(open) => {
@@ -1744,6 +1829,118 @@ export function TablesView({
           onSave={(e) => void state.handleSaveDetailSheet(e)}
           onDelete={() => void state.handleDeleteDetailRecord()}
         />
+      ) : null}
+
+      {state.tableDetail && rowViewMode === 'modal' ? (
+        <Dialog.Root
+          open={modal.kind === 'detail_sheet'}
+          onOpenChange={(open) => {
+            if (!open) state.closeModal();
+          }}
+        >
+          <Dialog.Portal>
+            <Dialog.Backdrop className="roster-dialog-backdrop" />
+            <Dialog.Popup className="roster-dialog-popup ws-row-modal-popup">
+              <div className="roster-dialog-header">
+                <Dialog.Title className="roster-dialog-title">
+                  {state.tableDetail.table.name} · 行即页面
+                </Dialog.Title>
+                <div className="ws-filter-actions">
+                  <button
+                    type="button"
+                    className="ws-block-chip-btn"
+                    onClick={() => setRowViewMode('peek')}
+                  >
+                    <PanelRight size={13} strokeWidth={1.8} />
+                    <span>切换侧栏 Peek</span>
+                  </button>
+                  <Dialog.Close className="roster-dialog-close" aria-label="关闭">
+                    <X size={16} strokeWidth={1.75} />
+                  </Dialog.Close>
+                </div>
+              </div>
+
+              {modal.kind === 'detail_sheet' ? (
+                <form
+                  onSubmit={(e) => void state.handleSaveDetailSheet(e)}
+                  className="ws-row-modal-scroll"
+                >
+                  {modal.error ? (
+                    <div className="roster-dialog-error" role="alert">
+                      {modal.error}
+                    </div>
+                  ) : null}
+
+                  <div className="ws-row-modal-props">
+                    {state.orderedFields.map((field) => (
+                      <div key={field.id} className="roster-dialog-field">
+                        <span className="roster-dialog-label">{field.name}</span>
+                        {renderFormControl(
+                          field,
+                          modal.draft[field.key],
+                          (nextVal) => state.updateDetailDraft(field.key, nextVal),
+                          modalBodyComposingRef,
+                          modal.phase !== 'idle',
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="roster-dialog-field">
+                    <label
+                      htmlFor="tbl-row-modal-body"
+                      className="roster-dialog-label"
+                    >
+                      关联正文（Markdown）
+                    </label>
+                    <textarea
+                      id="tbl-row-modal-body"
+                      className="ws-row-modal-body-textarea"
+                      value={modal.bodyMarkdown}
+                      disabled={modal.phase !== 'idle'}
+                      placeholder="记录该行的详细说明、会议纪要或 fdb-embed 嵌入…"
+                      onChange={(e) =>
+                        state.updateDetailBodyMarkdown(e.target.value)
+                      }
+                      onCompositionStart={() => {
+                        modalBodyComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        modalBodyComposingRef.current = false;
+                      }}
+                    />
+                  </div>
+
+                  <div className="roster-dialog-footer">
+                    <button
+                      type="button"
+                      className="roster-dialog-btn is-danger"
+                      disabled={modal.phase !== 'idle'}
+                      onClick={() => void state.handleDeleteDetailRecord()}
+                    >
+                      {modal.phase === 'deleting' ? '删除中…' : '删除记录'}
+                    </button>
+                    <div className="ws-filter-actions">
+                      <Dialog.Close
+                        className="roster-dialog-btn"
+                        disabled={modal.phase !== 'idle'}
+                      >
+                        关闭
+                      </Dialog.Close>
+                      <button
+                        type="submit"
+                        className="roster-dialog-btn is-primary"
+                        disabled={modal.phase !== 'idle'}
+                      >
+                        {modal.phase === 'saving' ? '保存中…' : '保存更改'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              ) : null}
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
       ) : null}
     </div>
   );

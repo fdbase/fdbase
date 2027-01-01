@@ -1,0 +1,236 @@
+/**
+ * EmptyPageStarter (W4) — Restrained Tone UI starter bar mounted strictly via `<If when={isVisible()}>`
+ * below an empty page's title. Lets the user keep typing seamlessly, convert the page in-place to a
+ * database table, upload a file, or apply one of 3 starter templates (Meeting Notes / Project Spec / Weekly Review).
+ */
+import { type JSX, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { G2, MOTION, ToneIcon, type ToneIconName } from "../../../ui";
+import { editorCopy } from "./editorI18n";
+
+export type StarterTemplateId = "meeting" | "prd" | "weekly";
+export type PageTemplateId = "meeting-notes" | "project-spec" | "weekly-review";
+
+export interface PageTemplateDef {
+  id: PageTemplateId;
+  templateId: StarterTemplateId;
+  icon: ToneIconName;
+  title: string;
+  description: string;
+  suggestedTitle: string;
+  markdown: string;
+}
+
+export function getEmptyPageTemplates(): readonly PageTemplateDef[] {
+  const copy = editorCopy();
+  return [
+    {
+      id: "meeting-notes",
+      templateId: "meeting",
+      icon: "calendar",
+      title: copy.tplMeetingTitle,
+      description: copy.tplMeetingDesc,
+      suggestedTitle: copy.tplMeetingTitle,
+      markdown: [
+        `## ${copy.tplMeetingTitle}`,
+        "",
+        "- 时间：",
+        "- 参会人：",
+        "",
+        "### 讨论议程",
+        "",
+        "1. ",
+        "",
+        "### 核心结论",
+        "",
+        "> [!NOTE]",
+        "> 在此记录本次会议达成的关键决策。",
+        "",
+        "### 跟进待办",
+        "",
+        "- [ ] 明确负责人与截止时间",
+      ].join("\n"),
+    },
+    {
+      id: "project-spec",
+      templateId: "prd",
+      icon: "file-text",
+      title: copy.tplSpecTitle,
+      description: copy.tplSpecDesc,
+      suggestedTitle: copy.tplSpecTitle,
+      markdown: [
+        "## 背景与目标",
+        "",
+        "简述本次项目的核心问题、目标用户与衡量指标。",
+        "",
+        "## 范围与方案",
+        "",
+        "- 核心能力：",
+        "- 非目标边界：",
+        "",
+        "## 里程碑",
+        "",
+        "| 阶段 | 目标 | 负责人 | 截止日期 |",
+        "| --- | --- | --- | --- |",
+        "| M1 | 方案评审 | | |",
+        "| M2 | 开发联调 | | |",
+        "",
+        "## 风险与应对",
+        "",
+        "- ",
+      ].join("\n"),
+    },
+    {
+      id: "weekly-review",
+      templateId: "weekly",
+      icon: "target",
+      title: copy.tplWeeklyTitle,
+      description: copy.tplWeeklyDesc,
+      suggestedTitle: copy.tplWeeklyTitle,
+      markdown: [
+        "## 本周进展",
+        "",
+        "- ",
+        "",
+        "## 关键指标与复盘",
+        "",
+        "- 做得好的地方：",
+        "- 需要改进的地方：",
+        "",
+        "## 阻塞与待协调",
+        "",
+        "- ",
+        "",
+        "## 下周计划",
+        "",
+        "- [ ] ",
+      ].join("\n"),
+    },
+  ];
+}
+
+export interface EmptyPageStarterProps {
+  visible?: boolean;
+  onConvertToTable?: () => void;
+  onUploadFile?: () => void;
+  onApplyTemplate?: (template: PageTemplateDef) => void;
+  tablesEnabled?: boolean;
+  filesEnabled?: boolean;
+  testID?: string;
+}
+
+export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
+  const templatesOpen = signal<boolean>(false);
+
+  const isVisible = () => props.visible !== false;
+  const tablesEnabled = () => props.tablesEnabled !== false;
+  const filesEnabled = () => props.filesEnabled !== false;
+
+  return (
+    <If when={isVisible()}>
+      <View
+        testID={props.testID ?? "empty-page-starter"}
+        class="flex-col gap-2.5 py-2"
+      >
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text testID="empty-starter-prompt" class="text-xs text-ink-tertiary">
+            {editorCopy().starterPrompt}
+          </Text>
+
+          <If when={tablesEnabled()}>
+            <Button
+              testID="empty-starter-table"
+              accessibilityLabel={editorCopy().starterTable}
+              style={MOTION.press}
+              class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={() => {
+                templatesOpen.set(false);
+                props.onConvertToTable?.();
+              }}
+            >
+              <ToneIcon name="table-2" size={13} class="tint-ink-secondary" />
+              <Text class="text-xs font-medium text-foreground">
+                {editorCopy().starterTable}
+              </Text>
+            </Button>
+          </If>
+
+          <If when={filesEnabled()}>
+            <Button
+              testID="empty-starter-file"
+              accessibilityLabel={editorCopy().starterUpload}
+              style={MOTION.press}
+              class="h-7 px-2.5 rounded-[7px] bg-tint-field hover:bg-tint-strong active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring"
+              onPress={() => {
+                templatesOpen.set(false);
+                props.onUploadFile?.();
+              }}
+            >
+              <ToneIcon name="upload" size={13} class="tint-ink-secondary" />
+              <Text class="text-xs font-medium text-foreground">
+                {editorCopy().starterUpload}
+              </Text>
+            </Button>
+          </If>
+
+          <Button
+            testID="empty-starter-templates"
+            accessibilityLabel={editorCopy().starterTemplate}
+            selected={templatesOpen()}
+            style={MOTION.press}
+            class={`h-7 px-2.5 rounded-[7px] active:scale-[0.98] flex-row items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-ring ${
+              templatesOpen()
+                ? "bg-tint-strong border border-outline"
+                : "bg-tint-field hover:bg-tint-strong"
+            }`}
+            onPress={() => templatesOpen.update((open) => !open)}
+          >
+            <ToneIcon
+              name="sparkles"
+              size={13}
+              class={templatesOpen() ? "tint-foreground" : "tint-ink-secondary"}
+            />
+            <Text class="text-xs font-medium text-foreground">
+              {editorCopy().starterTemplate}
+            </Text>
+          </Button>
+        </View>
+
+        <If when={templatesOpen()}>
+          <View
+            testID="empty-starter-template-picker"
+            style={{ ...G2, ...MOTION.popover }}
+            class="rounded-[12px] bg-surface border border-border p-3 flex-col gap-2"
+          >
+            <Text class="text-xs font-medium text-ink-tertiary">
+              {editorCopy().starterTemplatesHeading}
+            </Text>
+            <View class="flex-row flex-wrap gap-2">
+              <Each of={getEmptyPageTemplates()} key={(tpl) => tpl.id}>
+                {(tpl) => (
+                  <Button
+                    testID={`empty-starter-template-${tpl().id}`}
+                    accessibilityLabel={tpl().title}
+                    style={MOTION.press}
+                    class="flex-1 min-w-[180px] p-2.5 rounded-[9px] bg-background border border-border hover:bg-tint-field active:scale-[0.99] flex-col items-start gap-1 focus-visible:outline-2 focus-visible:outline-ring"
+                    onPress={() => {
+                      const picked = tpl();
+                      templatesOpen.set(false);
+                      props.onApplyTemplate?.(picked);
+                    }}
+                  >
+                    <View class="flex-row items-center gap-1.5">
+                      <ToneIcon name={tpl().icon} size={14} class="tint-ink-secondary" />
+                      <Text class="text-sm font-medium text-foreground">{tpl().title}</Text>
+                    </View>
+                    <Text class="text-xs text-ink-tertiary">{tpl().description}</Text>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+}

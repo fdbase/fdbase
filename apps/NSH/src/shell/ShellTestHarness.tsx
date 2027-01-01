@@ -7,7 +7,9 @@ import {
   activeRoute,
   activeRouteParams,
   activeServer,
+  activeServerId,
   activeSpace,
+  appearanceMode,
   authToken,
   bootError,
   bootState,
@@ -25,6 +27,7 @@ import {
   prepareAppShutdown,
   pushNotification,
   requestNewItem,
+  servers,
   toastUndo,
 } from "../lib/store";
 import { ToneButton, ToneInput } from "../ui";
@@ -70,6 +73,21 @@ function ShellHarness() {
     vaultSetSecret: async (key, val) => {
       testLog.set(`vault:${key}:${val}`);
     },
+    vaultDeleteSecret: async (key) => {
+      testLog.set(`vaultDel:${key}`);
+      return true;
+    },
+    localServerEnsureReady: async () => ({
+      phase: "running",
+      url: "http://127.0.0.1:8787",
+      dataDir: "/tmp/fdbase-test",
+      bundledAvailable: true,
+      token: "tok_local_ready",
+    }),
+    localServerExchangeSession: async () => ({
+      token: "tok_local_ready",
+      user: { id: "local-owner", email: "local@fdbase.local", name: "" },
+    }),
     oidcStart: async (serverId, providerSlug) => {
       testLog.set(`oidcStart:${serverId}:${providerSlug}`);
       return {
@@ -105,6 +123,8 @@ function ShellHarness() {
           <Text testID="current-space">{`space:${activeSpace()?.name ?? ""}`}</Text>
           <Text testID="current-server">{`server:${activeServer()?.name ?? ""}|${activeServer()?.origin ?? ""}`}</Text>
           <Text testID="current-user">{`user:${currentUser().name}`}</Text>
+          <Text testID="appearance-state">{`appearance:${appearanceMode()}`}</Text>
+          <Text testID="profile-meta">{`profile:${currentUser().avatar_tone ?? "auto"}|${currentUser().status_note ?? ""}|${currentUser().avatar_url ? "img" : "monogram"}`}</Text>
           <Text testID="boot-state">{`boot:${bootState()}`}</Text>
           <Text testID="inspector-state">{`inspector:${inspectorOpen() ? "open" : "closed"}`}</Text>
           <Text testID="new-item-state">{`new:${newItemRequest().route}:${newItemRequest().seq}`}</Text>
@@ -215,6 +235,31 @@ function ShellHarness() {
               onPress={() => {
                 testLog.set("shutdown");
                 void prepareAppShutdown();
+              }}
+            />
+            <ToneButton
+              variant="secondary"
+              label="进入远程实例"
+              testID="enter-remote-server"
+              onPress={() => {
+                servers.set([
+                  {
+                    id: "local",
+                    name: "",
+                    origin: "http://127.0.0.1:8787",
+                    isLocal: true,
+                    hasToken: true,
+                  },
+                  {
+                    id: "srv-remote-1",
+                    name: "Remote Team",
+                    origin: "https://remote.fdbase.test",
+                    isLocal: false,
+                    hasToken: true,
+                  },
+                ]);
+                activeServerId.set("srv-remote-1");
+                authToken.set("tok_remote_live");
               }}
             />
             <ToneButton

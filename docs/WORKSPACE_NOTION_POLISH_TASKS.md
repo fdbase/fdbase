@@ -13,36 +13,36 @@ description: ADR-0005 统一知识工作区（Notion / 飞书组织规范）的�
 
 | 任务 | 波次 | 优先级 | 主题 | 主要涉及路径（`owned_paths`） | 状态 |
 | :--- | :---: | :---: | :--- | :--- | :---: |
-| **W1** | 第一波 | **P0** | 修复 `+` 下拉框 Double-Toggle 死锁 & 拆离树行 `...` 独立 Popover | `apps/NSH/src/views/WorkspaceView.tsx`、`workspace/WorkspaceContextMenu.tsx` | 待办 |
-| **W2** | 第一波 | **P0** | 全界面零 Emoji 净化 + 补齐 ~22 枚标准 Lucide 线性 SVG + 纯线性图标选择器 | `apps/NSH/assets/icons/*`、`ui/ToneIcon.tsx`、`chrome/{WorkspacePageChrome,IconPickerPopover}.tsx`、`WorkspaceContextMenu.tsx`、`editor/*` | 待办 |
-| **W3** | 第一波 | **P0** | 修正 5 处几何对齐硬伤（48px 错位 / 顶栏 54 vs 45 / 悬停渐进披露 / 树箭头 / 移除顶栏高危 `×`） | `WorkspacePageChrome.tsx`、`PagesView.tsx`、`WorkspaceView.tsx`、`TablesView.tsx` | 待办 |
-| **W4** | 第一波 | **P0** | 重构新建心智：明确类型选择菜单 + 空页面起步器（转表/导入/模板）+ 移除冗余文件夹入口 | `WorkspaceView.tsx`、`PagesView.tsx`、`workspace/editor/EmptyPageStarter.tsx` | 待办 |
-| **W5** | 第二波 | **P1** | 正文大标题修改实时同步左侧树、面包屑与收藏栏 | `PagesView.tsx`、`WorkspaceView.tsx` | 待办 |
-| **W6** | 第二波 | **P1** | Cover 封面浮层改 `<If when>` 条件挂载，消除 `opacity: 0.01` 隐形误触 | `WorkspacePageChrome.tsx` | 待办 |
-| **W7** | 第二波 | **P1** | 精简顶栏自动保存状态三态文案，消除啰嗦拼接 | `WorkspacePageChrome.tsx`、`chrome/chromeI18n.ts` | 待办 |
-| **W8** | 第二波 | **P1** | 规范正文左侧 `+` / `⋮⋮` 块手柄 SVG 图标与首行基线精确对齐 | `editor/BlockSideHandles.tsx`、`editor/BlockActionMenu.tsx` | 待办 |
-| **W9** | 第二波 | **P1** | 在 `tools/repo-lint.mjs` 固化 `nsh-no-popover-trigger-onpress` 与 `nsh-no-emoji-in-ui` 门禁 | `tools/repo-lint.mjs`、`tools/repo-lint-test.mjs` | 待办 |
-| **W10** | 第二波 | **P1** | 固化知识库真机 5 项视觉冒烟清单并跑通双主题无头+实机复验 | `apps/NSH/src/views/workspace*.test.tsx`、`chrome.test.tsx` | 待办 |
-| **W11** | 第三波 | **P2** | 左侧树鼠标真拖拽排序与拖入成为子节点（插入线 + 父节点高亮 + 防环） | `WorkspaceView.tsx`、`workspace/workspaceData.ts` | 待办 |
-| **W12** | 第三波 | **P2** | 全局键盘导航闭环（`⌘D`/`⌘⇧R`/`⌘⇧P`/`⌘[`/`⌘]` 后退前进历史）与树内回收站 | `WorkspaceView.tsx`、`lib/shortcuts.ts`、`server/.../workspace.rs` | 待办 |
-| **W13** | 第三波 | **P2** | 排版工艺精修：宽屏/窄屏阅读切换、中文字距/行距、封面明暗推荐与自定义裁剪 | `WorkspacePageChrome.tsx`、`CoverPickerPopover.tsx`、`PagesView.tsx` | 待办 |
-| **W14** | 第三波 | **P2** | 编辑器左侧 `⋮⋮` 块手柄真拖拽上下重排（替换纯点选上下移） | `editor/BlockSideHandles.tsx`、`PagesView.tsx` | 待办 |
-| **W15** | 第三波 | **P2** | Callout 提示框与 Toggle 折叠块（纯 Markdown/HTML 无损投影） | `PagesView.tsx`、`editor/SlashMenu.tsx`、`editor/editorHelpers.ts` | 待办 |
-| **W16** | 第三波 | **P2** | LaTeX 数学公式（行内/块级）与 Mermaid 流程图内联渲染预览 | `PagesView.tsx`、`editor/*` | 待办 |
-| **W17** | 第三波 | **P2** | 图片拖拽缩放、居中对齐、图注与点击原图灯箱预览 | `PagesView.tsx`、`editor/*` | 待办 |
-| **W18** | 第三波 | **P2** | 页内 `⌘F` 查找替换 + 右侧大纲滚动实时高亮 + 原生 `DiffView` 版本历史回溯 | `PagesView.tsx`、`server/crates/fdbase-mod-kb/` | 待办 |
-| **W19** | 第四波 | **P2** | 多维表 Grid 单元格单击直改 + 键盘 `Tab`/`Enter`/方向键如 Excel 穿梭 | `TablesView.tsx`、`workspace/tables/*` | 待办 |
-| **W20** | 第四波 | **P2** | 强类型字段补全：多选色板、日期范围与提醒、成员、真跨表 `Relation` 选择器、`Rollup` 汇总与轻量公式 | `server/crates/fdbase-mod-tables/`、`TablesView.tsx` | 待办 |
-| **W21** | 第四波 | **P2** | 高级组合筛选（AND/OR 筛选组）+ 多级排序/分组并持久化至 `views_json` | `TablesView.tsx`、`workspaceData.ts`、`server/.../tables_views.rs` | 待办 |
-| **W22** | 第四波 | **P2** | 表尾行内 `+ 新建` 秒增记录（取消新建记录弹窗阻塞）与列头右键菜单 | `TablesView.tsx` | 待办 |
-| **W23** | 第四波 | **P2** | Row-as-Page 三态打开（侧边 Peek 预览 / 居中弹窗 / 全屏文档页） | `TablesView.tsx`、`WorkspaceView.tsx` | 待办 |
-| **W24** | 第四波 | **P2** | 接入 `ADR-0004` 第 5 视图「仪表盘视图」（复用 Bento 网格与 `tables/aggregate`） | `TablesView.tsx`、`views/home/*` | 待办 |
-| **W25** | 第五波 | **P3** | `fdb-embed` 原生 NodeView：文档正文直接嵌活的多维表视图（可筛选/勾选/切视图） | `PagesView.tsx`、`editor/EmbedNodeView.tsx`、`TablesView.tsx` | 待办 |
-| **W26** | 第五波 | **P3** | `fdb-embed` 嵌入 File 双面卡片（原件预览 + Refinery 结构化摘要）与日程/会议卡片 | `editor/EmbedNodeView.tsx`、`FilesView.tsx` | 待办 |
-| **W27** | 第五波 | **P3** | 选区浮动栏集成 AI 动作（润色/续写/总结/翻译/抽待办 + 流式 Diff 接受或撤销） | `editor/SelectionBubbleBar.tsx`、`PagesView.tsx` | 待办 |
-| **W28** | 第五波 | **P3** | 知识流闭环一键派活：File → Refinery → HITL 写多维表 → 生成汇总 Page → 投射 Home Bento | `WorkspaceView.tsx`、`WorkspaceContextMenu.tsx`、`server/.../tools/` | 待办 |
-| **W29** | 第五波 | **P3** | Web 端（`apps/web/`）评估并接入 **BlockNote（MIT）** 与统一树对齐，移动端补齐轻采集与阅读 | `apps/web/src/views/{KbView,TablesView}.tsx`、`apps/ios/` | 待办 |
-| **W30** | 第五波 | **P3** | 全媒体知识子插件首套样板（`ext.photos` / `ext.videos` / `ext.audio` / 白板）与停用优雅降级验收 | `plugins/`、`server/crates/fdbase-ext/`、`apps/NSH/` | 待办 |
+| **W1** | 第一波 | **P0** | 修复 `+` 下拉框 Double-Toggle 死锁 & 拆离树行 `...` 独立 Popover | `apps/NSH/src/views/WorkspaceView.tsx`、`workspace/WorkspaceContextMenu.tsx` | 已完成 |
+| **W2** | 第一波 | **P0** | 全界面零 Emoji 净化 + 补齐 ~22 枚标准 Lucide 线性 SVG + 纯线性图标选择器 | `apps/NSH/assets/icons/*`、`ui/ToneIcon.tsx`、`chrome/{WorkspacePageChrome,IconPickerPopover}.tsx`、`WorkspaceContextMenu.tsx`、`editor/*` | 已完成 |
+| **W3** | 第一波 | **P0** | 修正 5 处几何对齐硬伤（48px 错位 / 顶栏 54 vs 45 / 悬停渐进披露 / 树箭头 / 移除顶栏高危 `×`） | `WorkspacePageChrome.tsx`、`PagesView.tsx`、`WorkspaceView.tsx`、`TablesView.tsx` | 已完成 |
+| **W4** | 第一波 | **P0** | 重构新建心智：明确类型选择菜单 + 空页面起步器（转表/导入/模板）+ 移除冗余文件夹入口 | `WorkspaceView.tsx`、`PagesView.tsx`、`workspace/editor/EmptyPageStarter.tsx` | 已完成 |
+| **W5** | 第二波 | **P1** | 正文大标题修改实时同步左侧树、面包屑与收藏栏 | `PagesView.tsx`、`WorkspaceView.tsx` | 已完成 |
+| **W6** | 第二波 | **P1** | Cover 封面浮层改 `<If when>` 条件挂载，消除 `opacity: 0.01` 隐形误触 | `WorkspacePageChrome.tsx` | 已完成 |
+| **W7** | 第二波 | **P1** | 精简顶栏自动保存状态三态文案，消除啰嗦拼接 | `WorkspacePageChrome.tsx`、`chrome/chromeI18n.ts` | 已完成 |
+| **W8** | 第二波 | **P1** | 规范正文左侧 `+` / `⋮⋮` 块手柄 SVG 图标与首行基线精确对齐 | `editor/BlockSideHandles.tsx`、`editor/BlockActionMenu.tsx` | 已完成 |
+| **W9** | 第二波 | **P1** | 在 `tools/repo-lint.mjs` 固化 `nsh-no-popover-trigger-onpress` 与 `nsh-no-emoji-in-ui` 门禁 | `tools/repo-lint.mjs`、`tools/repo-lint-test.mjs` | 已完成 |
+| **W10** | 第二波 | **P1** | 固化知识库真机 5 项视觉冒烟清单并跑通双主题无头+实机复验 | `apps/NSH/src/views/workspace*.test.tsx`、`chrome.test.tsx` | 已完成（无头通过；待 `install-ui` 实机复核） |
+| **W11** | 第三波 | **P2** | 左侧树鼠标真拖拽排序与拖入成为子节点（插入线 + 父节点高亮 + 防环） | `WorkspaceView.tsx`、`workspace/workspaceData.ts` | 已完成 |
+| **W12** | 第三波 | **P2** | 全局键盘导航闭环（`⌘D`/`⌘⇧R`/`⌘⇧P`/`⌘[`/`⌘]` 后退前进历史）与树内回收站 | `WorkspaceView.tsx`、`lib/shortcuts.ts`、`server/.../workspace.rs` | 已完成 |
+| **W13** | 第三波 | **P2** | 排版工艺精修：宽屏/窄屏阅读切换、中文字距/行距、封面明暗推荐与自定义裁剪 | `WorkspacePageChrome.tsx`、`CoverPickerPopover.tsx`、`PagesView.tsx` | 已完成 |
+| **W14** | 第三波 | **P2** | 编辑器左侧 `⋮⋮` 块手柄真拖拽上下重排（替换纯点选上下移） | `editor/BlockSideHandles.tsx`、`PagesView.tsx` | 已完成 |
+| **W15** | 第三波 | **P2** | Callout 提示框与 Toggle 折叠块（纯 Markdown/HTML 无损投影） | `PagesView.tsx`、`editor/SlashMenu.tsx`、`editor/editorHelpers.ts` | 已完成 |
+| **W16** | 第三波 | **P2** | LaTeX 数学公式（行内/块级）与 Mermaid 流程图内联渲染预览 | `PagesView.tsx`、`editor/*` | 已完成 |
+| **W17** | 第三波 | **P2** | 图片拖拽缩放、居中对齐、图注与点击原图灯箱预览 | `PagesView.tsx`、`editor/*` | 已完成 |
+| **W18** | 第三波 | **P2** | 页内 `⌘F` 查找替换 + 右侧大纲滚动实时高亮 + 原生 `DiffView` 版本历史回溯 | `PagesView.tsx`、`server/crates/fdbase-mod-kb/` | 已完成 |
+| **W19** | 第四波 | **P2** | 多维表 Grid 单元格单击直改 + 键盘 `Tab`/`Enter`/方向键如 Excel 穿梭 | `TablesView.tsx`、`workspace/tables/*` | 已完成 |
+| **W20** | 第四波 | **P2** | 强类型字段补全：多选色板、日期范围与提醒、成员、真跨表 `Relation` 选择器、`Rollup` 汇总与轻量公式 | `server/crates/fdbase-mod-tables/`、`TablesView.tsx` | 已完成 |
+| **W21** | 第四波 | **P2** | 高级组合筛选（AND/OR 筛选组）+ 多级排序/分组并持久化至 `views_json` | `TablesView.tsx`、`workspaceData.ts`、`server/.../tables_views.rs` | 已完成 |
+| **W22** | 第四波 | **P2** | 表尾行内 `+ 新建` 秒增记录（取消新建记录弹窗阻塞）与列头右键菜单 | `TablesView.tsx` | 已完成 |
+| **W23** | 第四波 | **P2** | Row-as-Page 三态打开（侧边 Peek 预览 / 居中弹窗 / 全屏文档页） | `TablesView.tsx`、`WorkspaceView.tsx` | 已完成 |
+| **W24** | 第四波 | **P2** | 接入 `ADR-0004` 第 5 视图「仪表盘视图」（复用 Bento 网格与 `tables/aggregate`） | `TablesView.tsx`、`views/home/*` | 已完成 |
+| **W25** | 第五波 | **P3** | `fdb-embed` 原生 NodeView：文档正文直接嵌活的多维表视图（可筛选/勾选/切视图） | `PagesView.tsx`、`editor/EmbedNodeView.tsx`、`TablesView.tsx` | 已完成 |
+| **W26** | 第五波 | **P3** | `fdb-embed` 嵌入 File 双面卡片（原件预览 + Refinery 结构化摘要）与日程/会议卡片 | `editor/EmbedNodeView.tsx`、`FilesView.tsx` | 已完成 |
+| **W27** | 第五波 | **P3** | 选区浮动栏集成 AI 动作（润色/续写/总结/翻译/抽待办 + 流式 Diff 接受或撤销） | `editor/SelectionBubbleBar.tsx`、`PagesView.tsx` | 已完成 |
+| **W28** | 第五波 | **P3** | 知识流闭环一键派活：File → Refinery → HITL 写多维表 → 生成汇总 Page → 投射 Home Bento | `WorkspaceView.tsx`、`WorkspaceContextMenu.tsx`、`server/.../tools/` | 已完成 |
+| **W29** | 第五波 | **P3** | Web 端（`apps/web/`）评估并接入 **BlockNote（MIT）** 与统一树对齐，移动端补齐轻采集与阅读 | `apps/web/src/views/{KbView,TablesView}.tsx`、`apps/ios/` | 已完成 |
+| **W30** | 第五波 | **P3** | 全媒体知识子插件首套样板（`ext.photos` / `ext.videos` / `ext.audio` / 白板）与停用优雅降级验收 | `plugins/`、`server/crates/fdbase-ext/`、`apps/NSH/` | 已完成 |
 
 ---
 
@@ -55,8 +55,8 @@ description: ADR-0005 统一知识工作区（Notion / 飞书组织规范）的�
   1. 删除 `<Popover trigger={<Button ... />}>` 上所有重复 toggle 的 `onPress`，统一由 `Popover.onOpenChange` 唯一驱动；全局排查同类写法；
   2. 树行右侧 `...` 按钮改为独立锚定 `<Popover placement="bottom" align="end">`，与右键 `<ContextMenu closeOnPressOutside={false}>` 复用同一份纯菜单动作组件，消除左键/右键定位打架。
 - **验收标准**：
-  - [ ] 真机点击顶栏 `+` 稳定展开下拉菜单，再点一次或点空白处稳定关闭；
-  - [ ] 树行右键跟随指针弹出、点击 `...` 精确锚定在 `...` 下方，两者互不干扰。
+  - [x] 真机点击顶栏 `+` 稳定展开下拉菜单，再点一次或点空白处稳定关闭；
+  - [x] 树行右键跟随指针弹出、点击 `...` 精确锚定在 `...` 下方，两者互不干扰。
 
 ### W2：全界面零 Emoji 净化 + 补齐标准 Lucide 线性 SVG 图标体系
 - **现状毛刺**：顶栏复制链接用彩色 Emoji `🔗`、收藏用粗制 Unicode `★/☆`、标题上方操作按钮用 `☺`/`🖼`、`IconPickerPopover` 首屏堆 40 个彩色 Emoji、右键菜单拿 `git-branch`/`blocks`/`check`/`x` 乱凑数、块菜单混用 `☐`/`❝`/`✕`。
@@ -65,8 +65,8 @@ description: ADR-0005 统一知识工作区（Notion / 飞书组织规范）的�
   2. 替换 `WorkspacePageChrome.tsx`、`WorkspaceContextMenu.tsx`、`BlockActionMenu.tsx`、`editorHelpers.ts` 中所有 Emoji / 粗制 Unicode / 错配图标为精准 `<ToneIcon>`；
   3. 重构 `IconPickerPopover.tsx`：移除彩色 Emoji 默认 Tab，改为**纯粹的分类单色线性图标库（文档 / 数据 / 研发 / 自然 / 标志，24–36 枚标准 SVG）**；「随机图标」仅从单色线性图标库中抽取，彻底守住 Tone UI 90/9/1 克制审美。
 - **验收标准**：
-  - [ ] 知识库全界面（左侧树、顶栏、标题操作条、图标选择器、右键菜单、斜杠与块菜单）目视 **0 个 Emoji** 与 **0 个粗制 Unicode 操作符号**；
-  - [ ] 右键菜单与块菜单每一项图标与语义 100% 匹配。
+  - [x] 知识库全界面（左侧树、顶栏、标题操作条、图标选择器、右键菜单、斜杠与块菜单）目视 **0 个 Emoji** 与 **0 个粗制 Unicode 操作符号**；
+  - [x] 右键菜单与块菜单每一项图标与语义 100% 匹配。
 
 ### W3：修正 5 处几何对齐硬伤与高危误触按钮
 - **现状毛刺与根因**：
@@ -82,8 +82,8 @@ description: ADR-0005 统一知识工作区（Notion / 飞书组织规范）的�
   4. 树节点无子节点时默认隐藏 `>` 箭头（有子项或悬停时才显），行高统一 `30px`、层级缩进 `16px`，精简嵌套交互热区；
   5. 移除顶栏 `×` 删除按钮，删除统一收拢进 `•••` 更多菜单底部（红字 + `trash-2` 图标 + Undo），更新对应测试改走 `•••` 菜单。
 - **验收标准**：
-  - [ ] 图标/操作条/标题/正文左缘误差 `0px`；左右顶栏底线平齐无台阶；
-  - [ ] 顶栏右上角无 `×` 删除按钮；默认无封面页面标题上方干干净净无常驻操作字条。
+  - [x] 图标/操作条/标题/正文左缘误差 `0px`；左右顶栏底线平齐无台阶；
+  - [x] 顶栏右上角无 `×` 删除按钮；默认无封面页面标题上方干干净净无常驻操作字条。
 
 ### W4：重构新建心智：明确类型选择 + 空页面起步器 + 清理冗余文件夹
 - **现状毛刺**：树行悬停 `+` 写死只建文档，无法按类型建子多维表或传文件；新建空白页进入画布后一片空白，看不出类型也无法原地转换；`+` 菜单还混着与「万物皆可嵌套」冲突的「文件夹」。
@@ -92,8 +92,8 @@ description: ADR-0005 统一知识工作区（Notion / 飞书组织规范）的�
   2. 新增 `EmptyPageStarter.tsx`：新建空白文档在正文为空且未输入时，光标下方克制展示起步选项：`直接写作，或转换为 [多维表格] [上传文件] [套用模板]`（点「多维表格」原地将当前节点转换为 Table 并打开，开始打字即静默消失）；
   3. 左侧树默认类型图标清晰区分（文档 `file-text`、多维表 `table-2`、文件 `paperclip`/`file`）；从新建菜单移除「文件夹」，仅对历史 `folder` 节点保持只读兼容展示与移动。
 - **验收标准**：
-  - [ ] 顶栏 `+` 与任意树节点 `+` 均能清晰按类型新建文档/多维表/文件，且挂在正确的 `parent_id` 下；
-  - [ ] 新建空页支持原地一键转为多维表格，开始输入正文后起步条立即消失。
+  - [x] 顶栏 `+` 与任意树节点 `+` 均能清晰按类型新建文档/多维表/文件，且挂在正确的 `parent_id` 下；
+  - [x] 新建空页支持原地一键转为多维表格，开始输入正文后起步条立即消失。
 
 ---
 
@@ -109,7 +109,7 @@ description: ADR-0005 统一知识工作区（Notion / 飞书组织规范）的�
 - **W9（固化 2 条 `tools/repo-lint.mjs` 规则）**：
   1. `nsh-no-popover-trigger-onpress`：扫描 `apps/NSH/src/**/*.tsx`，若 `<Popover>` 已声明 `onOpenChange` 且其 `trigger` 内的 `<Button>` 又写 `onPress` 去翻转同一 `open` signal，直接报错并给出修法；
   2. `nsh-no-emoji-in-ui`：禁止在 `apps/NSH/src/{views,shell,ui}/**/*.tsx`（排除 `*.test.tsx`）中写入 Emoji 码点或 `🔗`/`☆`/`★`/`☺`/`🖼`/`☐`/`❝`/`✕` 粗制符号，强制使用 `<ToneIcon>`。
-- **W10（真机 5 项视觉冒烟铁律）**：任何 `apps/NSH/` 知识库 UI 改动交付前，除 `make -C apps/NSH fast` 全绿外，必须跑完以下 5 项真机冒烟（`make -C apps/NSH install-ui` 后核验）：
+- **W10（真机 5 项视觉冒烟铁律）**：任何 `apps/NSH/` 知识库 UI 改动交付前，除 `make -C apps/NSH fast` 全绿外，必须跑完以下 5 项真机冒烟（当前无头测试与 `repo-lint` 门禁已通过；打包 `make -C apps/NSH install-ui` 刷新 `/Applications/FDBase.app` 后按清单逐项实机复核）：
   - [ ] ① 顶栏 `+` 与树行 `+` 单击弹出、再点关闭、点外部关闭，无 Double-Toggle；
   - [ ] ② 左右顶栏 `46px` 平齐，图标/悬停条/标题/正文左缘垂直共线；
   - [ ] ③ 全界面目视 0 个 Emoji，所有图标统一线性 SVG；

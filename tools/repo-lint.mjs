@@ -72,6 +72,13 @@ const WORKFLOW_FILE_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
 const USES_LINE_RE = /^\s*(?:-\s*)?uses\s*:\s*(.+)$/;
 const PINNED_SHA_RE = /@[0-9a-f]{40}$/;
 
+const NSH_POPOVER_SOURCE_RE = /^apps\/NSH\/src\/.*\.tsx$/;
+const NSH_UI_SOURCE_RE = /^apps\/NSH\/src\/(?:views|shell|ui)\/.*\.tsx$/;
+const NSH_EMOJI_OR_GLYPH_TEST_RE =
+  /[\p{Extended_Pictographic}\u{1F517}\u{2606}\u{2605}\u{263A}\u{1F5BC}\u{2610}\u{275D}\u{2715}\u{22EE}]/u;
+const NSH_EMOJI_OR_GLYPH_RE =
+  /[\p{Extended_Pictographic}\u{1F517}\u{2606}\u{2605}\u{263A}\u{1F5BC}\u{2610}\u{275D}\u{2715}\u{22EE}]\uFE0F?/gu;
+
 const DOC_BUDGET_LIMITS = new Map([
   ['AGENTS.md', 80],
   ['server/crates/AGENTS.md', 70],
@@ -1385,6 +1392,419 @@ export function checkOfficialPluginBoundary(rootDir = process.cwd()) {
   return findings;
 }
 
+function lineNumberAt(content, offset) {
+  let line = 1;
+  const end = Math.min(offset, content.length);
+  for (let i = 0; i < end; i++) {
+    if (content.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function hasDisableNextLine(origLines, lineNum, ruleName) {
+  if (lineNum < 2) return false;
+  const prev = origLines[lineNum - 2] ?? '';
+  const m = /(?:\/\/|\/\*)\s*repo-lint-disable-next-line\s+([^*\r\n]+)/.exec(prev);
+  if (!m) return false;
+  const tokens = m[1].trim().split(/[\s,]+/);
+  return tokens.includes(ruleName);
+}
+
+function findSameLineQuoteEnd(src, startIdx, quote) {
+  const len = src.length;
+  let j = startIdx + 1;
+  while (j < len) {
+    const ch = src[j];
+    if (ch === '\\' && j + 1 < len) {
+      j += 2;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') return -1;
+    if (ch === quote) return j;
+    j += 1;
+  }
+  return -1;
+}
+
+function isJsStringStart(src, i) {
+  const ch = src[i];
+  return ch === '"' || (ch === "'" && !(i > 0 && /[A-Za-z0-9_$]/.test(src[i - 1])));
+}
+
+/**
+ * Advances past JS string/template-literal tokens when scanning TSX/JS.
+ * Returns the next index if consumed, or -1 if `src[i]` is normal code.
+ */
+function skipJsLiteralOrTemplateToken(src, i, state) {
+  const len = src.length;
+  const ch = src[i];
+  const next = i + 1 < len ? src[i + 1] : '';
+
+  if (state.inTemplate) {
+    if (ch === '\\' && i + 1 < len) return i + 2;
+    if (ch === '`') {
+      state.inTemplate = false;
+      return i + 1;
+    }
+    if (ch === '$' && next === '{') {
+      state.templateBraceStack.push(1);
+      state.inTemplate = false;
+      return i + 2;
+    }
+    return i + 1;
+  }
+
+  if (isJsStringStart(src, i)) {
+    const end = findSameLineQuoteEnd(src, i, ch);
+    if (end !== -1) return end + 1;
+    return -1;
+  }
+
+  if (ch === '`' && src.indexOf('`', i + 1) !== -1) {
+    state.inTemplate = true;
+    return i + 1;
+  }
+
+  if (state.templateBraceStack.length > 0) {
+    if (ch === '{') {
+      state.templateBraceStack[state.templateBraceStack.length - 1] += 1;
+      return i + 1;
+    }
+    if (ch === '}') {
+      state.templateBraceStack[state.templateBraceStack.length - 1] -= 1;
+      if (state.templateBraceStack[state.templateBraceStack.length - 1] === 0) {
+        state.templateBraceStack.pop();
+        state.inTemplate = true;
+      }
+      return i + 1;
+    }
+  }
+
+  return -1;
+}
+
+function spaceOutPreservingNewlines(src, start, end) {
+  let res = '';
+  for (let i = start; i < end; i++) {
+    const ch = src[i];
+    res += ch === '\n' || ch === '\r' ? ch : ' ';
+  }
+  return res;
+}
+
+/**
+ * Strips `//` line comments and `/* ... *\/` block comments from JS/TS/TSX
+ * while preserving exact string length, character offsets, and line numbers.
+ */
+function stripJsCommentsPreservingLines(content) {
+  const out = [];
+  const len = content.length;
+  const state = { inTemplate: false, templateBraceStack: [] };
+  let i = 0;
+
+  while (i < len) {
+    const litNext = skipJsLiteralOrTemplateToken(content, i, state);
+    if (litNext >= 0) {
+      out.push(content.slice(i, litNext));
+      i = litNext;
+      continue;
+    }
+
+    const ch = content[i];
+    const next = i + 1 < len ? content[i + 1] : '';
+
+    // Line comment `// ...` (avoid stripping URL scheme `://` in JSX text)
+    if (ch === '/' && next === '/' && !(i > 0 && content[i - 1] === ':')) {
+      let j = i + 2;
+      while (j < len && content[j] !== '\n' && content[j] !== '\r') j += 1;
+      out.push(' '.repeat(j - i));
+      i = j;
+      continue;
+    }
+
+    // Block comment `/* ... */`
+    if (ch === '/' && next === '*') {
+      let j = i + 2;
+      while (j < len) {
+        if (content[j] === '*' && j + 1 < len && content[j + 1] === '/') {
+          j += 2;
+          break;
+        }
+        j += 1;
+      }
+      out.push(spaceOutPreservingNewlines(content, i, j));
+      i = j;
+      continue;
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join('');
+}
+
+/**
+ * Consumes a brace-balanced `{ ... }` expression in comment-stripped TSX,
+ * respecting strings, template literals, and nested `${...}` / `{...}`.
+ */
+function consumeJsxBraceExpr(src, openBraceIndex) {
+  const len = src.length;
+  if (openBraceIndex >= len || src[openBraceIndex] !== '{') return null;
+
+  let i = openBraceIndex + 1;
+  let depth = 1;
+  const state = { inTemplate: false, templateBraceStack: [] };
+
+  while (i < len) {
+    const litNext = skipJsLiteralOrTemplateToken(src, i, state);
+    if (litNext >= 0) {
+      i = litNext;
+      continue;
+    }
+    if (src[i] === '{') {
+      depth += 1;
+    } else if (src[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          inner: src.slice(openBraceIndex + 1, i),
+          innerStart: openBraceIndex + 1,
+          endIndex: i + 1,
+        };
+      }
+    }
+    i += 1;
+  }
+
+  return null;
+}
+
+function parseJsxTagAttrs(src, startIndex) {
+  const len = src.length;
+  const attrs = new Map();
+  let j = startIndex;
+
+  while (j < len) {
+    while (j < len && /\s/.test(src[j])) j += 1;
+    if (j >= len) return null;
+
+    if (src[j] === '>') return { attrs, endIndex: j + 1 };
+    if (src[j] === '/' && j + 1 < len && src[j + 1] === '>') {
+      return { attrs, endIndex: j + 2 };
+    }
+
+    if (src[j] === '{') {
+      const expr = consumeJsxBraceExpr(src, j);
+      if (!expr) return null;
+      j = expr.endIndex;
+      continue;
+    }
+
+    const nameMatch = /^[A-Za-z_$][A-Za-z0-9_$-]*/.exec(src.slice(j));
+    if (!nameMatch) return null;
+
+    const attrName = nameMatch[0];
+    const attrStart = j;
+    j += attrName.length;
+    while (j < len && /\s/.test(src[j])) j += 1;
+
+    if (j < len && src[j] === '=') {
+      j += 1;
+      while (j < len && /\s/.test(src[j])) j += 1;
+      if (j >= len) return null;
+
+      if (src[j] === '{') {
+        const expr = consumeJsxBraceExpr(src, j);
+        if (!expr) return null;
+        attrs.set(attrName, {
+          kind: 'expr',
+          value: expr.inner,
+          valueStart: expr.innerStart,
+          attrStart,
+        });
+        j = expr.endIndex;
+      } else if (src[j] === '"' || src[j] === "'") {
+        const quote = src[j];
+        const strStart = j + 1;
+        j += 1;
+        while (j < len && src[j] !== quote) {
+          if (src[j] === '\\' && j + 1 < len) j += 2;
+          else j += 1;
+        }
+        attrs.set(attrName, {
+          kind: 'string',
+          value: src.slice(strStart, j),
+          valueStart: strStart,
+          attrStart,
+        });
+        if (j < len) j += 1;
+      } else {
+        return null;
+      }
+    } else {
+      attrs.set(attrName, { kind: 'boolean', value: true, valueStart: attrStart, attrStart });
+    }
+  }
+
+  return null;
+}
+
+function findTriggerOnPressAttrs(triggerSrc) {
+  const results = [];
+  const len = triggerSrc.length;
+  const state = { inTemplate: false, templateBraceStack: [] };
+  let i = 0;
+
+  while (i < len) {
+    const litNext = skipJsLiteralOrTemplateToken(triggerSrc, i, state);
+    if (litNext >= 0) {
+      i = litNext;
+      continue;
+    }
+
+    if (
+      triggerSrc.startsWith('onPress', i) &&
+      !(i > 0 && /[A-Za-z0-9_$-]/.test(triggerSrc[i - 1])) &&
+      !/[A-Za-z0-9_$-]/.test(triggerSrc[i + 7] ?? '')
+    ) {
+      let j = i + 7;
+      while (j < len && /\s/.test(triggerSrc[j])) j += 1;
+      if (j < len && triggerSrc[j] === '=') {
+        j += 1;
+        while (j < len && /\s/.test(triggerSrc[j])) j += 1;
+        if (j < len && triggerSrc[j] === '{') {
+          const expr = consumeJsxBraceExpr(triggerSrc, j);
+          if (expr) {
+            results.push({ attrStart: i, ...expr });
+            i = expr.endIndex;
+            continue;
+          }
+        }
+        results.push({ attrStart: i, inner: '', innerStart: j, endIndex: j });
+        i = j;
+        continue;
+      }
+    }
+
+    i += 1;
+  }
+
+  return results;
+}
+
+export function checkNshNoPopoverTriggerOnPress(relPath, content) {
+  const p = toPosix(relPath);
+  if (
+    !NSH_POPOVER_SOURCE_RE.test(p) ||
+    isTestSourcePath(p) ||
+    /TestHarness\.tsx$/.test(p)
+  ) {
+    return [];
+  }
+  if (!content.includes('<Popover')) return [];
+
+  const findings = [];
+  const origLines = content.split(/\r?\n/);
+  const stripped = stripJsCommentsPreservingLines(content);
+  const len = stripped.length;
+  const state = { inTemplate: false, templateBraceStack: [] };
+  let i = 0;
+
+  while (i < len) {
+    const litNext = skipJsLiteralOrTemplateToken(stripped, i, state);
+    if (litNext >= 0) {
+      i = litNext;
+      continue;
+    }
+
+    if (
+      stripped.startsWith('<Popover', i) &&
+      !(i > 0 && /[A-Za-z0-9_$.]/.test(stripped[i - 1])) &&
+      i + 8 < len &&
+      /[\s/>]/.test(stripped[i + 8])
+    ) {
+      const popoverLine = lineNumberAt(content, i);
+      const parsed = parseJsxTagAttrs(stripped, i + 8);
+      if (parsed) {
+        const onOpenChangeAttr = parsed.attrs.get('onOpenChange');
+        const triggerAttr = parsed.attrs.get('trigger');
+        if (
+          onOpenChangeAttr &&
+          onOpenChangeAttr.kind !== 'boolean' &&
+          triggerAttr?.kind === 'expr'
+        ) {
+          const triggerLine = lineNumberAt(content, triggerAttr.attrStart);
+          for (const onPressAttr of findTriggerOnPressAttrs(triggerAttr.value)) {
+            const absOffset = triggerAttr.valueStart + onPressAttr.attrStart;
+            const onPressLine = lineNumberAt(content, absOffset);
+            if (
+              hasDisableNextLine(origLines, onPressLine, 'nsh-no-popover-trigger-onpress') ||
+              hasDisableNextLine(origLines, triggerLine, 'nsh-no-popover-trigger-onpress') ||
+              hasDisableNextLine(origLines, popoverLine, 'nsh-no-popover-trigger-onpress')
+            ) {
+              continue;
+            }
+            findings.push({
+              rule: 'nsh-no-popover-trigger-onpress',
+              file: p,
+              line: onPressLine,
+              message: `<Popover> with onOpenChange must not attach onPress on its trigger element — clicking fires both onPress and Popover's built-in toggle in the same frame, causing a Double-Toggle deadlock (false -> true -> false). Fix: remove onPress from the trigger element and let Popover.onOpenChange solely control open state (or opt out with "// repo-lint-disable-next-line nsh-no-popover-trigger-onpress" only if strictly required).`,
+            });
+          }
+        }
+        i = parsed.endIndex;
+        continue;
+      }
+      i += 8;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return findings;
+}
+
+export function checkNshNoEmojiInUi(relPath, content) {
+  const p = toPosix(relPath);
+  if (
+    !NSH_UI_SOURCE_RE.test(p) ||
+    isTestSourcePath(p) ||
+    /TestHarness\.tsx$/.test(p)
+  ) {
+    return [];
+  }
+  if (!NSH_EMOJI_OR_GLYPH_TEST_RE.test(content)) return [];
+
+  const findings = [];
+  const origLines = content.split(/\r?\n/);
+  const stripped = stripJsCommentsPreservingLines(content);
+  const lines = stripped.split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNum = i + 1;
+    if (hasDisableNextLine(origLines, lineNum, 'nsh-no-emoji-in-ui')) continue;
+
+    NSH_EMOJI_OR_GLYPH_RE.lastIndex = 0;
+    const matches = [...lines[i].matchAll(NSH_EMOJI_OR_GLYPH_RE)];
+    if (matches.length === 0) continue;
+
+    const unique = [...new Set(matches.map((m) => m[0]))];
+    const formatted = unique
+      .map((g) => `"${g}" (U+${g.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')})`)
+      .join(', ');
+    findings.push({
+      rule: 'nsh-no-emoji-in-ui',
+      file: p,
+      line: lineNum,
+      message: `Forbidden emoji or raw Unicode UI glyph ${formatted} in NSH UI source. Fix: Use monochrome <ToneIcon name='...' /> instead (see docs/design/visual-language.md and apps/NSH/AGENTS.md; opt out only if strictly needed with "// repo-lint-disable-next-line nsh-no-emoji-in-ui").`,
+    });
+  }
+
+  return findings;
+}
+
 export function lintRepo({
   rootDir = process.cwd(),
   staged = false,
@@ -1438,6 +1858,8 @@ export function lintRepo({
     findings.push(...checkNoArchiveBacklink(relPath, content));
     findings.push(...checkDecisionsLogIntegrity(relPath, content));
     findings.push(...checkActionsPinSha(relPath, content));
+    findings.push(...checkNshNoPopoverTriggerOnPress(relPath, content));
+    findings.push(...checkNshNoEmojiInUi(relPath, content));
 
     if (isProdSourcePath(relPath)) {
       if (useGitDiffForTodo) {

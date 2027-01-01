@@ -1,748 +1,213 @@
 /**
  * Reactive state, real server + zero-IPC harness/Git/worktree/PTY controllers,
- * and pure reducers for the FDBase NSH Agent Workbench.
+ * workspace asset preview, attachments, compaction, search & smart thread management
+ * for the FDBase NSH Agent Workbench.
  */
-import { type Accessor, batch, computed, type Signal, signal, Storage } from "nsh";
+import { type Accessor, batch, Clipboard, computed, effect, type Signal, signal } from "nsh";
+import { FileDialog } from "nsh/desktop";
+import {
+  aiConfigRevision,
+  defaultReasoningEffort,
+  hydrateAiSettingsPrefs,
+  preferredDefaultModelId,
+} from "../../lib/aiSettingsPrefs";
 import { apiClient } from "../../lib/api";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
-  activeRecording,
-  activeRouteParams,
-  activeServerId,
-  activeSpaceId,
-  dataRefreshTick,
-  inspectorOpen as globalInspectorOpen,
-  pushNotification,
-  pushToast,
-  toastUndo,
+  activeRecording, activeRouteParams, activeServerId, activeSpaceId, dataRefreshTick,
+  inspectorOpen as globalInspectorOpen, navigate, pushNotification, pushToast, toastUndo,
 } from "../../lib/store";
 import type {
-  ApprovalItem,
-  BotItem,
-  ChatMessage,
-  ChatToolCall,
-  ConversationItem,
-  EdgeEventEnvelope,
-  FallbackProfile,
-  GatewayModelItem,
-  GitStatusInfo,
-  HarnessAgentInfo,
-  ReasoningEffortLevel,
-  UsageLimitInfo,
-  WorktreeInfo,
+  ApprovalItem, BotItem, ChatMessage, ChatMessageAttachment, ConversationItem,
+  EdgeEventEnvelope, FallbackProfile, GatewayModelItem, GitStatusInfo, HarnessAgentInfo,
+  ReasoningEffortLevel, UsageLimitInfo, WorktreeInfo,
 } from "../../lib/types";
-import { animateAgentLayout } from "./motionPresets";
+import type { PreviewAssetItem, PreviewTableColumn, PreviewTableRow } from "./AssetPreviewPane";
 import {
-  cycleNextEffort,
-  dequeueFollowUp,
-  enqueueFollowUp,
-  getSupportedEffortLevels,
-  removeQueuedFollowUp,
-  resolveDefaultGatewayModel,
-  syncEffortForModel,
-  type QueuedMessageItem,
+  deriveAutoConversationTitle, extractFdbResourceRefs, type FdbResourceKind, type FdbResourceRef,
+  formatConversationAsMarkdown, isDefaultConversationTitle, type MentionCandidate,
+} from "./chatWorkspaceRefs";
+import {
+  appendCompactionRecord, applyEdgeEventToMessages, clearPersistedTranscript, type CompactionRecord,
+  extractCompactionRecords, isCompactionMessage, mergeConversationMessages,
+  type PendingPermissionRequest, type PermissionDecision, prepareMessagesForRegenerate,
+  readPersistedTranscript, truncateMessagesForEdit, writePersistedTranscript,
+} from "./edgeEventReducer";
+import {
+  BUILTIN_ZEROCLAW_ID, clearThreadDraft, extractMentions, formatHarnessAgentName,
+  readPinnedThreadIds, readPreferredEngine, readThreadDraft, resolveDefaultEngineSelection,
+  sortAvailableHarnesses, togglePinnedThreadId, writePinnedThreadIds, writePreferredEngine,
+  writeThreadDraft,
+} from "./engineSelection";
+import { animateAgentLayout } from "./motionPresets";
+import type { StreamStage } from "./StreamStatusStrip";
+import type { ThreadSearchHit } from "./ThreadSearchHitList";
+import {
+  cycleNextEffort, dequeueFollowUp, enqueueFollowUp, getSupportedEffortLevels,
+  type QueuedMessageItem, removeQueuedFollowUp, resolveDefaultGatewayModel, syncEffortForModel,
 } from "./zcodeChatModel";
 
-export interface PendingPermissionRequest {
-  requestId: string;
-  runId: string;
-  toolName: string;
-  title: string;
-  payloadPreview: string;
-  riskLevel: "low" | "medium" | "high";
-  status: "pending" | "submitting" | "approve_once" | "allow_workspace" | "deny";
-  error?: string | null;
-}
+export * from "./edgeEventReducer";
+export * from "./engineSelection";
 
-export type PermissionDecision = "approve_once" | "allow_workspace" | "deny";
-
-export type InspectorTab = "diff" | "terminal" | "worktrees";
-
-export interface DiffFileEntry {
-  path: string;
-  kind: "staged" | "modified" | "untracked";
-  status?: string;
+export type InspectorTab = "preview" | "diff" | "terminal" | "worktrees";
+export interface DiffFileEntry { path: string; kind: "staged" | "modified" | "untracked"; status?: string; }
+export interface AgentAttachmentItem {
+  id: string; name: string; sizeBytes?: number; kind?: "image" | "pdf" | "code" | "file";
+  uploading?: boolean; uri?: string; localPath?: string;
 }
 
 export interface AgentWorkbenchStore {
-  conversations: Signal<ConversationItem[]>;
-  activeConversationId: Signal<string>;
-  bots: Signal<BotItem[]>;
-  selectedEngineId: Signal<string>;
-  harnesses: Signal<HarnessAgentInfo[]>;
-  gatewayModels: Signal<GatewayModelItem[]>;
-  selectedModelId: Signal<string | null>;
-  recentModelIds: Signal<string[]>;
-  reasoningEffort: Signal<ReasoningEffortLevel>;
-  queuedMessages: Signal<QueuedMessageItem[]>;
-  contextUsedTokens: Signal<number>;
-  messages: Signal<ChatMessage[]>;
-  pendingPermissions: Signal<PendingPermissionRequest[]>;
-  serverApprovals: Signal<ApprovalItem[]>;
-  streaming: Signal<boolean>;
-  activeRunId: Signal<string | null>;
-  repoRoot: Signal<string>;
-  terminalCwd: Signal<string>;
-  gitStatus: Signal<GitStatusInfo | null>;
-  selectedDiffPath: Signal<string | null>;
-  diffThreadId: Signal<string | null>;
-  worktrees: Signal<WorktreeInfo[]>;
-  activeWorktreeThreadId: Signal<string | null>;
-  diffPatch: Signal<string>;
-  diffLayout: Signal<"split" | "unified">;
+  conversations: Signal<ConversationItem[]>; activeConversationId: Signal<string>;
+  bots: Signal<BotItem[]>; selectedEngineId: Signal<string>; harnesses: Signal<HarnessAgentInfo[]>;
+  gatewayModels: Signal<GatewayModelItem[]>; selectedModelId: Signal<string | null>;
+  recentModelIds: Signal<string[]>; reasoningEffort: Signal<ReasoningEffortLevel>;
+  queuedMessages: Signal<QueuedMessageItem[]>; contextUsedTokens: Signal<number>;
+  messages: Signal<ChatMessage[]>; pendingPermissions: Signal<PendingPermissionRequest[]>;
+  serverApprovals: Signal<ApprovalItem[]>; streaming: Signal<boolean>; activeRunId: Signal<string | null>;
+  repoRoot: Signal<string>; terminalCwd: Signal<string>; gitStatus: Signal<GitStatusInfo | null>;
+  selectedDiffPath: Signal<string | null>; diffThreadId: Signal<string | null>;
+  worktrees: Signal<WorktreeInfo[]>; activeWorktreeThreadId: Signal<string | null>;
+  diffPatch: Signal<string>; diffLayout: Signal<"split" | "unified">;
   diffStats: Signal<{ added: number; deleted: number }>;
-  fallbackProfiles: Signal<FallbackProfile[]>;
-  usageLimits: Signal<UsageLimitInfo[]>;
+  fallbackProfiles: Signal<FallbackProfile[]>; usageLimits: Signal<UsageLimitInfo[]>;
   voiceDictationActive: Signal<boolean>;
   voiceDictationTranscript: Signal<{ seq: number; text: string } | null>;
-  threadError: Signal<string | null>;
-  inspectorOpen: Signal<boolean>;
-  inspectorTab: Signal<InspectorTab>;
-  loadingThreads: Signal<boolean>;
-  loadingDiff: Signal<boolean>;
-  loadingWorktrees: Signal<boolean>;
-  invertedMessages: Accessor<ChatMessage[]>;
-  activeConversation: Accessor<ConversationItem | null>;
-  availableHarnesses: Accessor<HarnessAgentInfo[]>;
-  selectedModel: Accessor<GatewayModelItem | null>;
-  supportedEffortLevels: Accessor<ReasoningEffortLevel[]>;
-  selectedEngineLabel: Accessor<string>;
-  diffFiles: Accessor<DiffFileEntry[]>;
-  loadAll(): Promise<void>;
-  loadThreads(): Promise<void>;
-  loadGatewayModels(): Promise<void>;
-  selectGatewayModel(model: GatewayModelItem): void;
-  selectEngine(engineId: string): void;
-  cycleReasoningEffort(): void;
-  enqueueMessage(promptText: string): void;
-  removeQueuedMessage(id: string): void;
+  threadError: Signal<string | null>; inspectorOpen: Signal<boolean>; inspectorTab: Signal<InspectorTab>;
+  loadingThreads: Signal<boolean>; loadingDiff: Signal<boolean>; loadingWorktrees: Signal<boolean>;
+  attachments: Signal<AgentAttachmentItem[]>; workspaceMentions: Signal<MentionCandidate[]>;
+  previewAsset: Signal<PreviewAssetItem | null>; previewLoading: Signal<boolean>;
+  previewError: Signal<string | null>; pinnedThreadIds: Signal<string[]>;
+  activeDraft: Signal<string>; streamStartedAt: Signal<number | null>;
+  invertedMessages: Accessor<ChatMessage[]>; activeConversation: Accessor<ConversationItem | null>;
+  availableHarnesses: Accessor<HarnessAgentInfo[]>; selectedModel: Accessor<GatewayModelItem | null>;
+  supportedEffortLevels: Accessor<ReasoningEffortLevel[]>; selectedEngineLabel: Accessor<string>;
+  diffFiles: Accessor<DiffFileEntry[]>; compactions: Accessor<CompactionRecord[]>;
+  streamStage: Accessor<StreamStage>; activeToolName: Accessor<string | null>;
+  loadAll(): Promise<void>; loadThreads(): Promise<void>; loadGatewayModels(): Promise<void>;
+  loadWorkspaceMentions(): Promise<void>; selectGatewayModel(model: GatewayModelItem): void;
+  selectEngine(engineId: string): void; cycleReasoningEffort(): void;
+  enqueueMessage(promptText: string): void; removeQueuedMessage(id: string): void;
   selectConversation(id: string): Promise<void>;
   createNewThread(title?: string): Promise<ConversationItem | null>;
-  renameThread(id: string, title: string): Promise<void>;
-  deleteThread(id: string): void;
-  sendPrompt(promptText: string): Promise<void>;
-  steerActiveRun(promptText: string): Promise<void>;
+  renameThread(id: string, title: string): Promise<void>; deleteThread(id: string): void;
+  sendPrompt(promptText: string): Promise<void>; steerActiveRun(promptText: string): Promise<void>;
   cancelActiveRun(): Promise<void>;
   respondPermission(requestId: string, decision: PermissionDecision): Promise<void>;
   decideServerApproval(approval: ApprovalItem, decision: "approved" | "rejected"): Promise<void>;
   toggleVoiceDictation(): Promise<void>;
   dispatchVoiceDictation(transcript: string): Promise<string | null>;
   onVoiceTranscript(listener: (text: string) => void): () => void;
-  loadWorktrees(): Promise<void>;
-  createWorktree(threadId: string, baseRef?: string): Promise<void>;
+  loadWorktrees(): Promise<void>; createWorktree(threadId: string, baseRef?: string): Promise<void>;
   loadDiff(threadId?: string | null, filePath?: string | null): Promise<void>;
   cleanupWorktree(threadId: string, force?: boolean): Promise<void>;
-  openWorktreeInTerminal(worktreePath: string): void;
-  loadLimitsAndFallback(): Promise<void>;
+  openWorktreeInTerminal(worktreePath: string): void; loadLimitsAndFallback(): Promise<void>;
   handleEdgeEvent(ev: EdgeEventEnvelope): void;
+  pickAndAttachLocalFile(): Promise<AgentAttachmentItem | null>;
+  removeAttachment(id: string): void; clearAttachments(): void;
+  openFdbAssetPreview(ref: FdbResourceRef): Promise<void>;
+  refreshAssetPreview(): Promise<void>; openPreviewInWorkspace(): void;
+  editMessageAndResend(messageId: string, nextContent: string): Promise<void>;
+  regenerateLastReply(assistantMessageId?: string): Promise<void>;
+  compactActiveConversation(): Promise<CompactionRecord | null>;
+  togglePinThread(id: string): void; setActiveDraft(text: string): void;
+  searchThreadsAndMessages(query: string): Promise<ThreadSearchHit[]>;
+  exportActiveConversationMarkdown(): Promise<string>;
+  acceptCurrentDiff(): Promise<void>; rejectCurrentDiff(): Promise<void>;
   dispose(): void;
 }
 
-/** Extracts `@slug` and `@all` mentions from a prompt string. */
-export function extractMentions(text: string): string[] {
-  const matches = text.match(/@([a-zA-Z0-9_-]+)/g) ?? [];
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const m of matches) {
-    const slug = m.slice(1).toLowerCase();
-    if (!seen.has(slug)) {
-      seen.add(slug);
-      result.push(slug);
-    }
-  }
-  return result;
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "bmp"]);
+const CODE_EXTS = new Set([
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "rs", "py", "go", "java", "kt", "swift", "c", "cc",
+  "cpp", "h", "hpp", "cs", "rb", "php", "sh", "zsh", "bash", "sql", "json", "yaml", "yml",
+  "toml", "xml", "html", "css", "scss", "md", "txt", "csv",
+]);
+
+function extractFileExt(name: string): string {
+  const clean = name.trim().toLowerCase();
+  const idx = clean.lastIndexOf(".");
+  return idx > 0 && idx < clean.length - 1 ? clean.slice(idx + 1) : "";
 }
-
-/** Appends `@slug ` or `@all ` cleanly to an existing composer string. */
-export function appendMentionToken(current: string, handle: string): string {
-  const token = `@${handle} `;
-  if (!current.trim()) return token;
-  if (current.endsWith("@")) return `${current.slice(0, -1)}${token}`;
-  if (current.endsWith(" ")) return `${current}${token}`;
-  return `${current} ${token}`;
+function inferAttachmentKind(name: string): AgentAttachmentItem["kind"] {
+  const ext = extractFileExt(name);
+  return ext === "pdf" ? "pdf" : IMAGE_EXTS.has(ext) ? "image" : CODE_EXTS.has(ext) ? "code" : "file";
 }
-
-const LOCAL_TRANSCRIPT_PREFIX = "fdbase.agent.transcript.";
-const MAX_PERSISTED_LOCAL_MESSAGES = 200;
-
-export const BUILTIN_ZEROCLAW_ID = "zeroclaw";
-export const BUILTIN_ZEROCLAW_ENGINE_ID = `harness:${BUILTIN_ZEROCLAW_ID}`;
-export const PREFERRED_ENGINE_STORAGE_KEY = "fdbase.agent.preferredEngine.v1";
-
-const FLAGSHIP_HARNESS_IDS = new Set([BUILTIN_ZEROCLAW_ID, "claude", "codex", "pi"]);
-
-export function isBuiltinZeroClawHarness(agent: Pick<HarnessAgentInfo, "id">): boolean {
-  return agent.id.trim().toLowerCase() === BUILTIN_ZEROCLAW_ID;
+function makeSlug(raw: string, fallback: string): string {
+  return raw.trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, "-").replace(/^-+|-+$/g, "") || fallback;
 }
-
-export function formatHarnessAgentName(agent: Pick<HarnessAgentInfo, "id" | "name">): string {
-  if (isBuiltinZeroClawHarness(agent)) {
-    return "FDBase 内置";
-  }
-  return agent.name?.trim() || agent.id;
+function buildExcerptSnippet(content: string, queryLower: string): string {
+  const compact = content.replace(/\s+/g, " ").trim();
+  const idx = compact.toLowerCase().indexOf(queryLower);
+  if (idx < 0) return compact.slice(0, 96);
+  const start = Math.max(0, idx - 24);
+  const end = Math.min(compact.length, idx + queryLower.length + 56);
+  return `${start > 0 ? "…" : ""}${compact.slice(start, end)}${end < compact.length ? "…" : ""}`;
 }
-
-/**
- * Normalizes engine identifiers for `<EngineIcon>` so built-in `zeroclaw` / `harness:zeroclaw`
- * reuses `apps/NSH/assets/icons/agents/fdbase.svg` without extra icon wrappers.
- */
-export function resolveAgentEngineIconId(engineId: string | null | undefined): string {
-  if (!engineId) return "space:default";
-  const trimmed = engineId.trim();
-  if (!trimmed) return "space:default";
-  const norm = trimmed.toLowerCase();
-  const bare = norm.startsWith("harness:") ? norm.slice("harness:".length) : norm;
-  if (
-    bare === BUILTIN_ZEROCLAW_ID ||
-    bare.startsWith(`${BUILTIN_ZEROCLAW_ID}-`) ||
-    bare.startsWith(`${BUILTIN_ZEROCLAW_ID}_`) ||
-    bare === "builtin"
-  ) {
-    return "fdbase";
-  }
-  return trimmed;
-}
-
-export function sortAvailableHarnesses(
-  list: HarnessAgentInfo[],
-  preferredEngineId?: string | null,
-): HarnessAgentInfo[] {
-  const preferredAgentId =
-    preferredEngineId && preferredEngineId.startsWith("harness:")
-      ? preferredEngineId.slice("harness:".length).toLowerCase()
-      : null;
-  const ready = list
-    .filter((h) => h.available)
-    .map((h) => ({
-      ...h,
-      name: formatHarnessAgentName(h),
-    }));
-  const hasExternal = ready.some((h) => !isBuiltinZeroClawHarness(h));
-
-  return [...ready].sort((a, b) => {
-    const aId = a.id.toLowerCase();
-    const bId = b.id.toLowerCase();
-    const aPref = preferredAgentId !== null && aId === preferredAgentId;
-    const bPref = preferredAgentId !== null && bId === preferredAgentId;
-    if (aPref !== bPref) return aPref ? -1 : 1;
-
-    if (!hasExternal) {
-      const aBuiltin = isBuiltinZeroClawHarness(a);
-      const bBuiltin = isBuiltinZeroClawHarness(b);
-      if (aBuiltin !== bBuiltin) return aBuiltin ? -1 : 1;
-    }
-
-    const aFlagship = FLAGSHIP_HARNESS_IDS.has(aId) || a.tier === "L1";
-    const bFlagship = FLAGSHIP_HARNESS_IDS.has(bId) || b.tier === "L1";
-    if (aFlagship !== bFlagship) return aFlagship ? -1 : 1;
-
-    return 0;
-  });
-}
-
-export function resolveDefaultEngineSelection(params: {
-  harnesses: HarnessAgentInfo[];
-  hasLocalWorkspace: boolean;
-  preferredEngineId: string | null;
-  currentEngineId: string;
-  userTouched: boolean;
-}): string {
-  const available = params.harnesses.filter((h) => h.available);
-  const hasBuiltin = available.some((h) => isBuiltinZeroClawHarness(h));
-  const hasExternal = available.some((h) => !isBuiltinZeroClawHarness(h));
-  const isSelectable = (engineId: string): boolean => {
-    if (!engineId || engineId === "space:default") return true;
-    if (engineId.startsWith("harness:")) {
-      const target = engineId.slice("harness:".length).toLowerCase();
-      return available.some((h) => h.id.toLowerCase() === target);
-    }
-    return true;
-  };
-
-  if (params.userTouched && isSelectable(params.currentEngineId)) {
-    return params.currentEngineId;
-  }
-  if (params.preferredEngineId && isSelectable(params.preferredEngineId)) {
-    return params.preferredEngineId;
-  }
-  if (params.hasLocalWorkspace && !hasExternal && hasBuiltin) {
-    return BUILTIN_ZEROCLAW_ENGINE_ID;
-  }
-  if (params.currentEngineId.startsWith("harness:") && !isSelectable(params.currentEngineId)) {
-    return params.hasLocalWorkspace && !hasExternal && hasBuiltin
-      ? BUILTIN_ZEROCLAW_ENGINE_ID
-      : "space:default";
-  }
-  return params.currentEngineId;
-}
-
-async function readPreferredEngine(): Promise<string | null> {
+async function copyTextSafe(text: string): Promise<void> {
   try {
-    const raw = await Storage.getItem(PREFERRED_ENGINE_STORAGE_KEY);
-    const trimmed = typeof raw === "string" ? raw.trim() : "";
-    return trimmed || null;
-  } catch {
-    return null;
-  }
+    if (typeof Clipboard.writeText === "function") await Clipboard.writeText(text);
+    else if (typeof Clipboard.write === "function") await Clipboard.write({ text });
+  } catch { /* ignore headless clipboard unavailability */ }
 }
-
-function writePreferredEngine(engineId: string): void {
-  try {
-    void Storage.setItem(PREFERRED_ENGINE_STORAGE_KEY, engineId.trim()).catch(() => undefined);
-  } catch {
-    // ignore storage unavailable in headless mode
-  }
+function buildCompactionSummary(regular: readonly ChatMessage[], isEn: boolean): string {
+  const samples = regular.slice(-4).map((m) => {
+    const snippet = m.content.replace(/\s+/g, " ").trim().slice(0, 56);
+    return snippet ? `${m.role === "user" ? (isEn ? "Q" : "问") : (isEn ? "A" : "答")}: ${snippet}` : "";
+  }).filter(Boolean);
+  return samples.length > 0
+    ? samples.join(" · ")
+    : isEn ? `Compacted ${regular.length} earlier messages.` : `已整理 ${regular.length} 条历史消息。`;
 }
-
-export interface FallbackNotice {
-  fromEngine: string;
-  toEngine: string;
-  reason: string;
-}
-
-export interface EdgeEventApplyResult {
-  messages: ChatMessage[];
-  permissions: PendingPermissionRequest[];
-  finished: boolean;
-  diffPatch?: string;
-  usageUpdated?: boolean;
-  fallbackNotice?: FallbackNotice;
-}
-
-function formatPayloadValue(val: unknown): string {
-  if (val === undefined || val === null) return "";
-  if (typeof val === "string") return val;
-  try {
-    return JSON.stringify(val, null, 2);
-  } catch {
-    return String(val);
-  }
-}
-
-/** Merges server-fetched messages with persisted local harness messages without duplicates. */
-export function mergeConversationMessages(
-  serverMsgs: ChatMessage[],
-  localMsgs: ChatMessage[],
-): ChatMessage[] {
-  if (localMsgs.length === 0) return serverMsgs;
-  if (serverMsgs.length === 0) return localMsgs;
-  const seen = new Set(serverMsgs.map((m) => m.id));
-  const merged = [...serverMsgs];
-  for (const lm of localMsgs) {
-    if (!seen.has(lm.id)) {
-      seen.add(lm.id);
-      merged.push(lm);
-    }
-  }
-  return merged.sort((a, b) => a.created_at.localeCompare(b.created_at));
-}
-
-async function readPersistedTranscript(convId: string): Promise<ChatMessage[]> {
-  if (!convId) return [];
-  try {
-    const raw = await Storage.getItem(`${LOCAL_TRANSCRIPT_PREFIX}${convId}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed as ChatMessage[];
-  } catch {
-    return [];
-  }
-}
-
-function writePersistedTranscript(convId: string, list: ChatMessage[]): void {
-  if (!convId) return;
-  try {
-    const trimmed = list.slice(-MAX_PERSISTED_LOCAL_MESSAGES).map((m) => ({
-      ...m,
-      streaming: false,
-    }));
-    void Storage.setItem(`${LOCAL_TRANSCRIPT_PREFIX}${convId}`, JSON.stringify(trimmed)).catch(
-      () => undefined,
-    );
-  } catch {
-    // ignore storage unavailable in headless mode
-  }
-}
-
-function clearPersistedTranscript(convId: string): void {
-  if (!convId) return;
-  try {
-    void Storage.setItem(`${LOCAL_TRANSCRIPT_PREFIX}${convId}`, "[]").catch(() => undefined);
-  } catch {
-    // ignore
-  }
-}
-
-/** Applies a single EdgeEvent envelope to workbench message / permission state. */
-export function applyEdgeEventToMessages(
-  messages: ChatMessage[],
-  permissions: PendingPermissionRequest[],
-  ev: EdgeEventEnvelope,
-  conversationId: string,
-): EdgeEventApplyResult {
-  const payload = ev.payload ?? {};
-  const runId = String(payload.runId ?? payload.run_id ?? "");
-  const rawEvType = ev.event_type.toLowerCase();
-
-  if (rawEvType === "local_run_fallback") {
-    const fromEngine = String(payload.fromEngine ?? payload.fromProfileId ?? "");
-    const toEngine = String(payload.toEngine ?? payload.toProfileId ?? "");
-    const reason = String(payload.reason ?? "");
-    return {
-      messages,
-      permissions,
-      finished: false,
-      fallbackNotice: { fromEngine, toEngine, reason },
-    };
-  }
-
-  let evType = rawEvType;
-  if (rawEvType === "local_run_event") {
-    const innerType =
-      typeof payload.type === "string"
-        ? payload.type.toLowerCase()
-        : typeof payload.kind === "string"
-          ? payload.kind.toLowerCase()
-          : "";
-    if (innerType) {
-      evType = innerType;
-    } else if (
-      typeof payload.text === "string" ||
-      typeof payload.delta === "string" ||
-      typeof payload.content === "string"
-    ) {
-      evType = "text_delta";
-    }
-  }
-
-  const ensureAssistantMsg = (list: ChatMessage[]): ChatMessage[] => {
-    const last = list[list.length - 1];
-    if (last && last.role === "assistant" && (last.streaming || (runId && last.id === `run-${runId}`))) {
-      return list;
-    }
-    return [
-      ...list,
-      {
-        id: runId ? `run-${runId}` : `msg-${Date.now()}`,
-        conversation_id: conversationId,
-        role: "assistant",
-        content: "",
-        streaming: true,
-        tool_calls: [],
-        created_at: new Date().toISOString(),
-      },
-    ];
-  };
-
-  if (
-    evType === "run.delta" ||
-    evType === "local_run_delta" ||
-    evType === "text_delta" ||
-    evType === "delta" ||
-    evType === "output_delta" ||
-    evType === "stdout" ||
-    evType === "assistant_delta"
-  ) {
-    const chunk = String(payload.text ?? payload.delta ?? payload.content ?? "");
-    if (!chunk) return { messages, permissions, finished: false };
-    const base = ensureAssistantMsg(messages);
-    const updated = base.map((m, idx) =>
-      idx === base.length - 1
-        ? {
-            ...m,
-            content: `${m.content}${chunk}`,
-            thinking_done: m.thinking ? true : m.thinking_done,
-            streaming: true,
-          }
-        : m,
-    );
-    return { messages: updated, permissions, finished: false };
-  }
-
-  if (evType === "run.thinking" || evType === "thinking_delta") {
-    const chunk = String(payload.text ?? payload.delta ?? "");
-    const elapsedMs = typeof payload.elapsed_ms === "number" ? payload.elapsed_ms : undefined;
-    if (!chunk && elapsedMs === undefined) return { messages, permissions, finished: false };
-    const base = ensureAssistantMsg(messages);
-    const updated = base.map((m, idx) =>
-      idx === base.length - 1
-        ? {
-            ...m,
-            thinking: `${m.thinking ?? ""}${chunk}`,
-            thinking_done: Boolean(payload.done),
-            thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms,
-            streaming: true,
-          }
-        : m,
-    );
-    return { messages: updated, permissions, finished: false };
-  }
-
-  if (evType === "run.tool_call" || evType === "tool_call") {
-    const toolId = String(payload.toolCallId ?? payload.tool_call_id ?? `tool-${Date.now()}`);
-    const toolName = String(payload.toolName ?? payload.tool_name ?? "tool");
-    const statusRaw = typeof payload.status === "string" ? payload.status.toLowerCase() : "";
-    const status: ChatToolCall["status"] =
-      statusRaw === "failed" || statusRaw === "error"
-        ? "failed"
-        : statusRaw === "completed" || statusRaw === "done"
-          ? "completed"
-          : "running";
-    const summary =
-      typeof payload.summary === "string" && payload.summary.trim()
-        ? payload.summary.trim()
-        : status === "failed"
-          ? t("agent.status.failed")
-          : status === "completed"
-            ? t("agent.status.done")
-            : t("agent.status.running");
-    const rawArgs = payload.args ?? payload.input ?? payload.arguments;
-    const args =
-      rawArgs !== undefined && rawArgs !== null ? formatPayloadValue(rawArgs) : undefined;
-    const base = ensureAssistantMsg(messages);
-    const nextTool: ChatToolCall = {
-      id: toolId,
-      name: toolName,
-      status,
-      summary,
-      args,
-      started_at: ev.ts_ms || Date.now(),
-    };
-    const updated = base.map((m, idx) => {
-      if (idx !== base.length - 1) return m;
-      const existing = m.tool_calls ?? [];
-      const found = existing.some((tc) => tc.id === toolId);
-      return {
-        ...m,
-        tool_calls: found
-          ? existing.map((tc) => (tc.id === toolId ? { ...tc, ...nextTool } : tc))
-          : [...existing, nextTool],
-      };
-    });
-    return { messages: updated, permissions, finished: false };
-  }
-
-  if (evType === "run.tool_result" || evType === "tool_result") {
-    const toolId = String(payload.toolCallId ?? payload.tool_call_id ?? "");
-    const toolName = String(payload.toolName ?? payload.tool_name ?? "tool");
-    const isErr = Boolean(payload.isError ?? payload.is_error);
-    const output =
-      payload.output !== undefined && payload.output !== null
-        ? formatPayloadValue(payload.output)
-        : undefined;
-    const durationRaw = payload.duration_ms ?? payload.durationMs;
-    const explicitDuration = typeof durationRaw === "number" ? durationRaw : undefined;
-    const base = ensureAssistantMsg(messages);
-    const nextStatus: ChatToolCall["status"] = isErr ? "failed" : "completed";
-    const nextSummary = isErr ? t("agent.status.failed") : t("agent.status.done");
-    const resultSummary =
-      typeof payload.summary === "string" && payload.summary.trim()
-        ? payload.summary.trim()
-        : undefined;
-    const updated = base.map((m, idx) => {
-      if (idx !== base.length - 1) return m;
-      const calls = m.tool_calls ?? [];
-      let matched = false;
-      const mapped = calls.map((tc) => {
-        if (tc.id === toolId || (!toolId && !matched && tc.status === "running")) {
-          matched = true;
-          const computedDur =
-            explicitDuration ??
-            (tc.started_at && ev.ts_ms >= tc.started_at ? ev.ts_ms - tc.started_at : tc.duration_ms);
-          const hasDescriptiveSummary =
-            Boolean(tc.summary) &&
-            tc.summary !== t("agent.status.running") &&
-            tc.summary !== t("agent.status.done") &&
-            tc.summary !== t("agent.status.failed");
-          return {
-            ...tc,
-            status: nextStatus,
-            summary: resultSummary ?? (hasDescriptiveSummary ? tc.summary : nextSummary),
-            output,
-            error: isErr ? output ?? t("agent.status.failed") : undefined,
-            duration_ms: computedDur,
-          };
-        }
-        return tc;
-      });
-      if (!matched && toolId) {
-        mapped.push({
-          id: toolId,
-          name: toolName,
-          status: nextStatus,
-          summary: nextSummary,
-          output,
-          error: isErr ? output ?? t("agent.status.failed") : undefined,
-          duration_ms: explicitDuration,
-        });
-      }
-      return {
-        ...m,
-        tool_calls: mapped,
-      };
-    });
-    return { messages: updated, permissions, finished: false };
-  }
-
-  if (evType === "permission.requested" || evType === "permission_request") {
-    const requestId = String(payload.requestId ?? payload.request_id ?? `perm-${Date.now()}`);
-    if (permissions.some((p) => p.requestId === requestId)) {
-      return { messages, permissions, finished: false };
-    }
-    const riskRaw = String(payload.riskLevel ?? payload.risk_level ?? payload.rawKind ?? "medium").toLowerCase();
-    const riskLevel: "low" | "medium" | "high" =
-      riskRaw === "low" || riskRaw === "high" ? riskRaw : "medium";
-    const previewSource =
-      payload.payloadPreview ?? payload.command ?? payload.input ?? payload.description ?? "";
-    const nextPerm: PendingPermissionRequest = {
-      requestId,
-      runId,
-      toolName: String(payload.toolName ?? payload.tool_name ?? "workspace.exec"),
-      title: String(payload.title ?? payload.description ?? t("agent.err.execCmd")),
-      payloadPreview: formatPayloadValue(previewSource),
-      riskLevel,
-      status: "pending",
-    };
-    return { messages, permissions: [...permissions, nextPerm], finished: false };
-  }
-
-  if (evType === "run.diff_patch" || evType === "diff_patch") {
-    const patch = String(payload.diff ?? payload.patch ?? "");
-    return { messages, permissions, finished: false, diffPatch: patch || undefined };
-  }
-
-  if (evType === "usage" || evType === "run.usage") {
-    return { messages, permissions, finished: false, usageUpdated: true };
-  }
-
-  if (
-    evType === "done" ||
-    evType === "run.completed" ||
-    evType === "run_completed" ||
-    evType === "run.cancelled" ||
-    evType === "run_cancelled"
-  ) {
-    const finalContent = typeof payload.content === "string" ? payload.content : "";
-    const base = finalContent && messages.length === 0 ? ensureAssistantMsg(messages) : messages;
-    const updated = base.map((m, idx) => {
-      if (idx !== base.length - 1 || m.role !== "assistant") return m;
-      return {
-        ...m,
-        content: m.content || finalContent,
-        thinking_done: m.thinking ? true : m.thinking_done,
-        streaming: false,
-        tool_calls: (m.tool_calls ?? []).map((tc) =>
-          tc.status === "running"
-            ? { ...tc, status: "completed" as const, summary: t("agent.status.done") }
-            : tc,
-        ),
-      };
-    });
-    return {
-      messages: updated,
-      permissions,
-      finished: true,
-      usageUpdated: Boolean(payload.usage),
-    };
-  }
-
-  if (evType === "error" || evType === "run.failed" || evType === "run_failed") {
-    const errMsg = String(
-      payload.message ?? payload.error ?? payload.code ?? t("agent.err.execFailed"),
-    );
-    const recoverable = payload.recoverable === true;
-    const base = ensureAssistantMsg(messages);
-    const updated = base.map((m, idx) => {
-      if (idx !== base.length - 1 || m.role !== "assistant") return m;
-      const suffix = errMsg ? t("agent.err.inlinePrefix", { msg: errMsg }) : "";
-      return {
-        ...m,
-        content: `${m.content}${suffix}`,
-        thinking_done: m.thinking && !recoverable ? true : m.thinking_done,
-        streaming: recoverable,
-        tool_calls: recoverable
-          ? m.tool_calls
-          : (m.tool_calls ?? []).map((tc) =>
-              tc.status === "running"
-                ? { ...tc, status: "failed" as const, summary: t("agent.status.failed") }
-                : tc,
-            ),
-      };
-    });
-    return { messages: updated, permissions, finished: !recoverable };
-  }
-
-  return { messages, permissions, finished: false };
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 export function createAgentWorkbenchStore(): AgentWorkbenchStore {
-  const conversations = signal<ConversationItem[]>([]);
-  const activeConversationId = signal<string>(activeRouteParams().conversationId ?? "");
-  const bots = signal<BotItem[]>([]);
-  const harnesses = signal<HarnessAgentInfo[]>([]);
-  const selectedEngineId = signal<string>("space:default");
-  const preferredEngineId = signal<string | null>(null);
-  const gatewayModels = signal<GatewayModelItem[]>([]);
-  const selectedModelId = signal<string | null>(null);
-  const recentModelIds = signal<string[]>([]);
-  const reasoningEffort = signal<ReasoningEffortLevel>("medium");
-  const queuedMessages = signal<QueuedMessageItem[]>([]);
-  const contextUsedTokens = signal<number>(0);
-  const messages = signal<ChatMessage[]>([]);
-  const pendingPermissions = signal<PendingPermissionRequest[]>([]);
-  const serverApprovals = signal<ApprovalItem[]>([]);
-  const streaming = signal<boolean>(false);
-  const activeRunId = signal<string | null>(null);
-  const repoRoot = signal<string>("");
-  const terminalCwd = signal<string>("");
-  const gitStatus = signal<GitStatusInfo | null>(null);
-  const selectedDiffPath = signal<string | null>(null);
-  const diffThreadId = signal<string | null>(null);
-  const worktrees = signal<WorktreeInfo[]>([]);
-  const activeWorktreeThreadId = signal<string | null>(null);
-  const diffPatch = signal<string>("");
-  const diffLayout = signal<"split" | "unified">("split");
-  const diffStats = signal<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
-  const fallbackProfiles = signal<FallbackProfile[]>([]);
-  const usageLimits = signal<UsageLimitInfo[]>([]);
-  const voiceDictationActive = signal<boolean>(false);
-  const voiceDictationTranscript = signal<{ seq: number; text: string } | null>(null);
-  const threadError = signal<string | null>(null);
-  const inspectorOpen = globalInspectorOpen;
-  const inspectorTab = signal<InspectorTab>("diff");
-  const loadingThreads = signal<boolean>(false);
-  const loadingDiff = signal<boolean>(false);
-  const loadingWorktrees = signal<boolean>(false);
-
-  let streamAbort: AbortController | null = null;
-  let activeRunConversationId: string | null = null;
-  let engineTouched = false;
-  let voiceSeq = 0;
-  let lastDispatchedPrompt = "";
-  let lastDispatchedAt = 0;
+  const conversations = signal<ConversationItem[]>([]), activeConversationId = signal<string>(activeRouteParams().conversationId ?? "");
+  const bots = signal<BotItem[]>([]), harnesses = signal<HarnessAgentInfo[]>([]);
+  const selectedEngineId = signal<string>("space:default"), preferredEngineId = signal<string | null>(null);
+  const gatewayModels = signal<GatewayModelItem[]>([]), selectedModelId = signal<string | null>(null);
+  const recentModelIds = signal<string[]>([]), reasoningEffort = signal<ReasoningEffortLevel>(defaultReasoningEffort());
+  const queuedMessages = signal<QueuedMessageItem[]>([]), contextUsedTokens = signal<number>(0);
+  const messages = signal<ChatMessage[]>([]), pendingPermissions = signal<PendingPermissionRequest[]>([]);
+  const serverApprovals = signal<ApprovalItem[]>([]), streaming = signal<boolean>(false);
+  const activeRunId = signal<string | null>(null), repoRoot = signal<string>(""), terminalCwd = signal<string>("");
+  const gitStatus = signal<GitStatusInfo | null>(null), selectedDiffPath = signal<string | null>(null);
+  const diffThreadId = signal<string | null>(null), worktrees = signal<WorktreeInfo[]>([]);
+  const activeWorktreeThreadId = signal<string | null>(null), diffPatch = signal<string>("");
+  const diffLayout = signal<"split" | "unified">("split"), diffStats = signal<{ added: number; deleted: number }>({ added: 0, deleted: 0 });
+  const fallbackProfiles = signal<FallbackProfile[]>([]), usageLimits = signal<UsageLimitInfo[]>([]);
+  const voiceDictationActive = signal<boolean>(false), voiceDictationTranscript = signal<{ seq: number; text: string } | null>(null);
+  const threadError = signal<string | null>(null), inspectorOpen = globalInspectorOpen, inspectorTab = signal<InspectorTab>("diff");
+  const loadingThreads = signal<boolean>(false), loadingDiff = signal<boolean>(false), loadingWorktrees = signal<boolean>(false);
+  const attachments = signal<AgentAttachmentItem[]>([]), workspaceMentions = signal<MentionCandidate[]>([]);
+  const previewAsset = signal<PreviewAssetItem | null>(null), previewLoading = signal<boolean>(false), previewError = signal<string | null>(null);
+  const pinnedThreadIds = signal<string[]>([]), activeDraft = signal<string>(""), streamStartedAt = signal<number | null>(null);
+  let streamAbort: AbortController | null = null, activeRunConversationId: string | null = null, engineTouched = false;
+  let voiceSeq = 0, previewSeq = 0, lastPreviewRef: FdbResourceRef | null = null, lastDispatchedPrompt = "", lastDispatchedAt = 0;
   const voiceTranscriptListeners = new Set<(text: string) => void>();
   const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const localTranscripts = new Map<string, ChatMessage[]>();
+  const draftCache = new Map<string, string>();
+  const isEn = () => resolvedLocale() === "en";
+  const failToast = (title: string, err: unknown) =>
+    pushToast({ title, description: errorMessage(err), severity: "danger" });
+  const patchMsg = (id: string, fn: (m: ChatMessage) => ChatMessage) =>
+    messages.update((list) => list.map((m) => (m.id === id ? fn(m) : m)));
 
   const emitVoiceTranscript = (text: string) => {
     const clean = text.trim();
     if (!clean) return;
     voiceSeq += 1;
     voiceDictationTranscript.set({ seq: voiceSeq, text: clean });
-    for (const listener of voiceTranscriptListeners) {
-      listener(clean);
-    }
+    for (const listener of voiceTranscriptListeners) listener(clean);
   };
-
   const onVoiceTranscript = (listener: (text: string) => void): (() => void) => {
     voiceTranscriptListeners.add(listener);
-    return () => {
-      voiceTranscriptListeners.delete(listener);
-    };
+    return () => { voiceTranscriptListeners.delete(listener); };
   };
-
   const persistLocalMessages = (convId: string, list: ChatMessage[]) => {
     if (!convId) return;
     localTranscripts.set(convId, list);
@@ -753,229 +218,213 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const activeConversation = computed<ConversationItem | null>(
     () => conversations().find((c) => c.id === activeConversationId()) ?? conversations()[0] ?? null,
   );
-  const availableHarnesses = computed<HarnessAgentInfo[]>(() =>
-    sortAvailableHarnesses(harnesses(), preferredEngineId()),
-  );
+  const availableHarnesses = computed<HarnessAgentInfo[]>(() => sortAvailableHarnesses(harnesses(), preferredEngineId()));
   const selectedModel = computed<GatewayModelItem | null>(() => {
     const id = selectedModelId();
-    if (!id) return null;
-    return gatewayModels().find((m) => m.id === id) ?? null;
+    return id ? gatewayModels().find((m) => m.id === id) ?? null : null;
   });
   const supportedEffortLevels = computed<ReasoningEffortLevel[]>(() => {
-    if (selectedEngineId().startsWith("harness:")) {
-      return ["off", "low", "medium", "high"];
-    }
+    if (selectedEngineId().startsWith("harness:")) return ["off", "low", "medium", "high"];
     const model = selectedModel();
-    if (!model) {
-      return gatewayModels().length > 0 ? [] : ["off", "low", "medium", "high"];
-    }
-    return getSupportedEffortLevels(model);
+    return model ? getSupportedEffortLevels(model) : gatewayModels().length > 0 ? [] : ["off", "low", "medium", "high"];
   });
   const selectedEngineLabel = computed<string>(() => {
     const id = selectedEngineId();
     if (id === "space:default") {
       const model = selectedModel();
-      if (model) return model.display_name || model.id;
-      return t("agent.spaceModel");
+      return model ? model.display_name || model.id : t("agent.spaceModel");
     }
     if (id.startsWith("harness:")) {
       const agentId = id.slice("harness:".length);
       const matched = harnesses().find((h) => h.id === agentId);
-      if (matched) return formatHarnessAgentName(matched);
-      return agentId.toLowerCase() === BUILTIN_ZEROCLAW_ID ? "FDBase 内置" : agentId;
+      return matched ? formatHarnessAgentName(matched) : agentId.toLowerCase() === BUILTIN_ZEROCLAW_ID ? "FDBase 内置" : agentId;
     }
     return bots().find((b) => b.id === id)?.name ?? t("agent.spaceModel");
+  });
+  const compactions = computed<CompactionRecord[]>(() => extractCompactionRecords(messages()));
+  const activeToolName = computed<string | null>(() => {
+    const list = messages();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
+      if (m.role !== "assistant") continue;
+      const calls = m.tool_calls ?? [];
+      for (let j = calls.length - 1; j >= 0; j -= 1) if (calls[j].status === "running") return calls[j].name;
+      if (!m.streaming) break;
+    }
+    return null;
+  });
+  const streamStage = computed<StreamStage>(() => {
+    if (!streaming()) return queuedMessages().length > 0 ? "queued" : "responding";
+    if (activeToolName()) return "tooling";
+    const last = messages()[messages().length - 1];
+    return last && last.role === "assistant" && last.thinking && !last.thinking_done && !last.content ? "thinking" : "responding";
+  });
+  const diffFiles = computed<DiffFileEntry[]>(() => {
+    const st = gitStatus();
+    if (!st || !st.isGitRepo) return [];
+    const seen = new Set<string>(), out: DiffFileEntry[] = [];
+    const pushBucket = (rawList: unknown[], kind: DiffFileEntry["kind"], fallback: string) => {
+      for (const raw of rawList) {
+        const path = typeof raw === "string" ? raw : raw && typeof raw === "object" && "path" in raw ? String((raw as { path?: unknown }).path ?? "") : "";
+        const status = raw && typeof raw === "object" && "status" in raw && typeof (raw as { status?: unknown }).status === "string" ? (raw as { status: string }).status : fallback;
+        if (path.trim() && !seen.has(path)) { seen.add(path); out.push({ path, kind, status }); }
+      }
+    };
+    pushBucket((st.staged ?? []) as unknown[], "staged", "S");
+    pushBucket((st.unstaged ?? []) as unknown[], "modified", "M");
+    pushBucket((st.untracked ?? []) as unknown[], "untracked", "U");
+    return out;
   });
 
   const loadGatewayModels = async () => {
     try {
-      const res = await apiClient.listGatewayModels();
-      const list = res.models ?? [];
+      await hydrateAiSettingsPrefs().catch(() => undefined);
+      const list = (await apiClient.listGatewayModels()).models ?? [];
       batch(() => {
         gatewayModels.set(list);
         if (list.length > 0) {
           const curId = selectedModelId();
           const current = curId ? list.find((m) => m.id === curId) : null;
-          const nextModel = current ?? resolveDefaultGatewayModel(list);
+          const preferredId = preferredDefaultModelId();
+          const preferred =
+            !current && preferredId ? list.find((m) => m.id === preferredId) ?? null : null;
+          const nextModel = current ?? preferred ?? resolveDefaultGatewayModel(list);
           if (nextModel) {
             selectedModelId.set(nextModel.id);
-            reasoningEffort.set(syncEffortForModel(nextModel, reasoningEffort()));
+            const baseEffort = current ? reasoningEffort() : defaultReasoningEffort();
+            reasoningEffort.set(syncEffortForModel(nextModel, baseEffort));
           }
         }
       });
-    } catch {
-      // keep existing catalog if unavailable
-    }
+    } catch { /* keep existing catalog if unavailable */ }
   };
 
+  const loadWorkspaceMentions = async () => {
+    const spaceId = activeSpaceId();
+    if (!spaceId) { workspaceMentions.set([]); return; }
+    const [wsRes, kbRes, tblRes] = await Promise.all([
+      apiClient.listWorkspaceNodes(spaceId).catch(() => ({ nodes: [] })),
+      apiClient.listKbTree(spaceId).catch(() => ({ nodes: [] })),
+      apiClient.listTables(spaceId).catch(() => ({ tables: [] })),
+    ]);
+    const seenUri = new Set<string>();
+    const out: MentionCandidate[] = [];
+    const add = (kind: FdbResourceKind, id: string, title: string, uriHint?: string, subtitle?: string) => {
+      const uri = (uriHint ? extractFdbResourceRefs(uriHint)[0]?.uri : undefined) ?? `fdb://${kind}/${id}`;
+      if (!id || seenUri.has(uri)) return;
+      seenUri.add(uri);
+      out.push({ id: uri, group: "workspace", slug: makeSlug(title, id), label: title.trim() || id, subtitle: subtitle ?? kind, resourceKind: kind, insertText: `${uri} ` });
+    };
+    for (const n of wsRes.nodes) {
+      if (!n.archived_at && (n.node_kind === "page" || n.node_kind === "table" || n.node_kind === "file")) add(n.node_kind as FdbResourceKind, n.id, n.title_cache, n.target_uri);
+    }
+    for (const kb of kbRes.nodes) if (kb.kind === "page" || kb.kind === "file") add(kb.kind, kb.id, kb.title);
+    for (const tbl of tblRes.tables) add("table", tbl.id, tbl.name, undefined, tbl.description ?? "table");
+    workspaceMentions.set(out);
+  };
+
+  let disposed = false;
+  let lastAiConfigRev = aiConfigRevision();
+  const stopAiConfigEffect: unknown = effect(() => {
+    const rev = aiConfigRevision();
+    if (disposed || rev === 0 || rev === lastAiConfigRev) {
+      lastAiConfigRev = rev;
+      return;
+    }
+    lastAiConfigRev = rev;
+    queueMicrotask(() => {
+      if (!disposed) {
+        void loadGatewayModels();
+      }
+    });
+  });
+
   const selectGatewayModel = (model: GatewayModelItem) => {
-    engineTouched = true;
-    writePreferredEngine("space:default");
+    engineTouched = true; writePreferredEngine("space:default");
     batch(() => {
-      preferredEngineId.set("space:default");
-      selectedEngineId.set("space:default");
-      selectedModelId.set(model.id);
+      preferredEngineId.set("space:default"); selectedEngineId.set("space:default"); selectedModelId.set(model.id);
       recentModelIds.update((prev) => [model.id, ...prev.filter((id) => id !== model.id)].slice(0, 5));
       reasoningEffort.set(syncEffortForModel(model, reasoningEffort()));
     });
   };
-
   const selectEngine = (engineId: string) => {
-    engineTouched = true;
-    writePreferredEngine(engineId);
-    batch(() => {
-      preferredEngineId.set(engineId);
-      selectedEngineId.set(engineId);
-      if (engineId === "space:default") {
-        selectedModelId.set(null);
-      }
-    });
+    engineTouched = true; writePreferredEngine(engineId);
+    batch(() => { preferredEngineId.set(engineId); selectedEngineId.set(engineId); if (engineId === "space:default") selectedModelId.set(null); });
   };
-
-  const cycleReasoningEffort = () => {
-    const supported = supportedEffortLevels();
-    if (supported.length === 0) return;
-    reasoningEffort.set(cycleNextEffort(supported, reasoningEffort()));
-  };
-
-  const enqueueMessage = (promptText: string) => {
-    const trimmed = promptText.trim();
-    if (!trimmed) return;
-    queuedMessages.update((prev) => enqueueFollowUp(prev, trimmed));
-  };
-
-  const removeQueuedMessage = (id: string) => {
-    queuedMessages.update((prev) => removeQueuedFollowUp(prev, id));
-  };
-
+  const cycleReasoningEffort = () => { const s = supportedEffortLevels(); if (s.length > 0) reasoningEffort.set(cycleNextEffort(s, reasoningEffort())); };
+  const enqueueMessage = (promptText: string) => { const trimmed = promptText.trim(); if (trimmed) queuedMessages.update((p) => enqueueFollowUp(p, trimmed)); };
+  const removeQueuedMessage = (id: string) => queuedMessages.update((p) => removeQueuedFollowUp(p, id));
   const drainNextQueuedMessage = () => {
     if (streaming()) return;
     const { next, rest } = dequeueFollowUp(queuedMessages());
     if (!next) return;
     queuedMessages.set(rest);
-    queueMicrotask(() => {
-      void sendPrompt(next.text);
-    });
+    queueMicrotask(() => { void sendPrompt(next.text); });
   };
-  const diffFiles = computed<DiffFileEntry[]>(() => {
-    const st = gitStatus();
-    if (!st || !st.isGitRepo) return [];
-    const seen = new Set<string>();
-    const out: DiffFileEntry[] = [];
-    const unwrap = (item: unknown): { path: string; status?: string } | null => {
-      if (typeof item === "string" && item.trim()) return { path: item };
-      if (item && typeof item === "object" && "path" in item) {
-        const rec = item as { path?: unknown; status?: unknown };
-        if (typeof rec.path === "string" && rec.path.trim()) {
-          return {
-            path: rec.path,
-            status: typeof rec.status === "string" ? rec.status : undefined,
-          };
-        }
-      }
-      return null;
-    };
-    for (const raw of (st.staged ?? []) as unknown[]) {
-      const entry = unwrap(raw);
-      if (entry && !seen.has(entry.path)) {
-        seen.add(entry.path);
-        out.push({ path: entry.path, kind: "staged", status: entry.status ?? "S" });
-      }
-    }
-    for (const raw of (st.unstaged ?? []) as unknown[]) {
-      const entry = unwrap(raw);
-      if (entry && !seen.has(entry.path)) {
-        seen.add(entry.path);
-        out.push({ path: entry.path, kind: "modified", status: entry.status ?? "M" });
-      }
-    }
-    for (const raw of (st.untracked ?? []) as unknown[]) {
-      const entry = unwrap(raw);
-      if (entry && !seen.has(entry.path)) {
-        seen.add(entry.path);
-        out.push({ path: entry.path, kind: "untracked", status: "U" });
-      }
-    }
-    return out;
-  });
+  const setActiveDraft = (text: string) => {
+    activeDraft.set(text);
+    const convId = activeConversationId();
+    if (!convId) return;
+    if (text.trim()) draftCache.set(convId, text); else draftCache.delete(convId);
+    void writeThreadDraft(convId, text);
+  };
+  const togglePinThread = (id: string) => { const next = togglePinnedThreadId(pinnedThreadIds(), id); pinnedThreadIds.set(next); void writePinnedThreadIds(next); };
 
   const selectConversation = async (id: string) => {
     activeConversationId.set(id);
-    conversations.update((list) =>
-      list.map((c) => (c.id === id ? { ...c, unread: false } : c)),
-    );
-    if (!id) {
-      messages.set([]);
-      return;
-    }
+    conversations.update((list) => list.map((c) => (c.id === id ? { ...c, unread: false } : c)));
+    if (!id) { batch(() => { messages.set([]); activeDraft.set(""); }); return; }
+    const cachedDraft = draftCache.get(id);
+    if (cachedDraft !== undefined) activeDraft.set(cachedDraft);
     const cachedLocal = localTranscripts.get(id);
-    const [serverRes, persistedLocal] = await Promise.all([
+    const [serverRes, persistedLocal, persistedDraft] = await Promise.all([
       apiClient.listMessages(id).catch(() => ({ messages: [] as ChatMessage[] })),
       cachedLocal !== undefined ? Promise.resolve(cachedLocal) : readPersistedTranscript(id),
+      cachedDraft !== undefined ? Promise.resolve(cachedDraft) : readThreadDraft(id),
     ]);
-    if (cachedLocal === undefined && persistedLocal.length > 0) {
-      localTranscripts.set(id, persistedLocal);
-    }
+    if (cachedLocal === undefined && persistedLocal.length > 0) localTranscripts.set(id, persistedLocal);
+    if (cachedDraft === undefined && persistedDraft) draftCache.set(id, persistedDraft);
     if (activeConversationId() !== id) return;
-    messages.set(mergeConversationMessages(serverRes.messages, persistedLocal));
+    batch(() => { messages.set(mergeConversationMessages(serverRes.messages, persistedLocal)); activeDraft.set(persistedDraft); });
   };
 
   const loadThreads = async () => {
     loadingThreads.set(true);
     try {
       const spaceId = activeSpaceId();
-      const [convRes, botRes, harnessList, approvalsRes, trustedFolders, savedPreferred] = await Promise.all([
+      const [convRes, botRes, harnessList, approvalsRes, trustedFolders, savedPreferred, savedPinned] = await Promise.all([
         apiClient.listConversations(spaceId).catch(() => ({ conversations: [] as ConversationItem[] })),
         apiClient.listBots(spaceId).catch(() => ({ bots: [] as BotItem[] })),
         nativeBridge.harnessRegistry().catch(() => [] as HarnessAgentInfo[]),
         apiClient.listApprovals(spaceId).catch(() => ({ approvals: [] as ApprovalItem[] })),
         nativeBridge.trustList().catch(() => []),
         readPreferredEngine(),
+        readPinnedThreadIds(),
       ]);
-
       const nextRepoRoot = repoRoot() || trustedFolders[0]?.path || "";
       const effectivePreferred = preferredEngineId() ?? savedPreferred;
       const nextEngine = resolveDefaultEngineSelection({
-        harnesses: harnessList,
-        hasLocalWorkspace: Boolean(nextRepoRoot.trim()),
-        preferredEngineId: effectivePreferred,
-        currentEngineId: selectedEngineId(),
-        userTouched: engineTouched,
+        harnesses: harnessList, hasLocalWorkspace: Boolean(nextRepoRoot.trim()),
+        preferredEngineId: effectivePreferred, currentEngineId: selectedEngineId(), userTouched: engineTouched,
       });
-
       batch(() => {
-        conversations.set(convRes.conversations);
-        bots.set(botRes.bots);
-        harnesses.set(harnessList);
+        conversations.set(convRes.conversations); bots.set(botRes.bots); harnesses.set(harnessList);
         serverApprovals.set(approvalsRes.approvals.filter((a) => a.status === "pending"));
+        pinnedThreadIds.set(savedPinned);
         if (!repoRoot() && trustedFolders.length > 0) {
           repoRoot.set(trustedFolders[0].path);
           if (!terminalCwd()) terminalCwd.set(trustedFolders[0].path);
         }
-        if (effectivePreferred !== preferredEngineId()) {
-          preferredEngineId.set(effectivePreferred);
-        }
-        if (nextEngine !== selectedEngineId()) {
-          selectedEngineId.set(nextEngine);
-        }
+        if (effectivePreferred !== preferredEngineId()) preferredEngineId.set(effectivePreferred);
+        if (nextEngine !== selectedEngineId()) selectedEngineId.set(nextEngine);
       });
-
       const paramId = activeRouteParams().conversationId;
       const targetId =
-        paramId && convRes.conversations.some((c) => c.id === paramId)
-          ? paramId
-          : convRes.conversations.some((c) => c.id === activeConversationId())
-            ? activeConversationId()
+        paramId && convRes.conversations.some((c) => c.id === paramId) ? paramId
+          : convRes.conversations.some((c) => c.id === activeConversationId()) ? activeConversationId()
             : convRes.conversations[0]?.id ?? "";
-
-      if (targetId && targetId !== activeConversationId()) {
-        await selectConversation(targetId);
-      } else if (targetId && messages().length === 0) {
-        await selectConversation(targetId);
-      }
-    } finally {
-      loadingThreads.set(false);
-    }
+      if (targetId && (targetId !== activeConversationId() || messages().length === 0)) await selectConversation(targetId);
+    } finally { loadingThreads.set(false); }
   };
 
   const createNewThread = async (title?: string): Promise<ConversationItem | null> => {
@@ -984,161 +433,140 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     try {
       const created = await apiClient.createConversation(activeSpaceId(), { title: label });
       animateAgentLayout(160);
-      batch(() => {
-        conversations.update((list) => [created, ...list]);
-        activeConversationId.set(created.id);
-        messages.set([]);
-      });
+      batch(() => { conversations.update((list) => [created, ...list]); activeConversationId.set(created.id); messages.set([]); activeDraft.set(""); });
       return created;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      threadError.set(msg);
-      pushToast({
-        title: t("agent.err.createThreadFailed"),
-        description: msg,
-        severity: "danger",
-      });
-      return null;
-    }
+    } catch (err) { threadError.set(errorMessage(err)); failToast(t("agent.err.createThreadFailed"), err); return null; }
   };
-
   const renameThread = async (id: string, title: string) => {
     const clean = title.trim();
     if (!clean) return;
     const prev = conversations();
-    conversations.update((list) =>
-      list.map((c) => (c.id === id ? { ...c, title: clean } : c)),
-    );
+    conversations.update((list) => list.map((c) => (c.id === id ? { ...c, title: clean } : c)));
     try {
       const updated = await apiClient.updateConversation(id, { title: clean });
-      conversations.update((list) =>
-        list.map((c) => (c.id === id ? { ...c, ...updated } : c)),
-      );
-    } catch {
-      // Keep optimistic rename if offline; restore only on explicit server rejection
-      if (prev.length === 0) conversations.set(prev);
-    }
+      conversations.update((list) => list.map((c) => (c.id === id ? { ...c, ...updated } : c)));
+    } catch { if (prev.length === 0) conversations.set(prev); }
   };
-
   const deleteThread = (id: string) => {
     const target = conversations().find((c) => c.id === id);
     if (!target) return;
-    const prevList = conversations();
-    const prevActive = activeConversationId();
-    const prevMessages = messages();
+    const prevList = conversations(), prevActive = activeConversationId(), prevMessages = messages();
     const remaining = prevList.filter((c) => c.id !== id);
-
     animateAgentLayout(160);
-    batch(() => {
-      conversations.set(remaining);
-      if (prevActive === id) {
-        activeConversationId.set(remaining[0]?.id ?? "");
-        messages.set([]);
-      }
-    });
-
+    batch(() => { conversations.set(remaining); if (prevActive === id) { activeConversationId.set(remaining[0]?.id ?? ""); messages.set([]); } });
     const existingTimer = pendingDeleteTimers.get(id);
     if (existingTimer) clearTimeout(existingTimer);
-
-    const timer = setTimeout(() => {
-      pendingDeleteTimers.delete(id);
-      localTranscripts.delete(id);
-      clearPersistedTranscript(id);
-      void apiClient.deleteConversation(id).catch(() => undefined);
-    }, 5500);
-    pendingDeleteTimers.set(id, timer);
-
+    pendingDeleteTimers.set(id, setTimeout(() => {
+      pendingDeleteTimers.delete(id); localTranscripts.delete(id); draftCache.delete(id);
+      clearPersistedTranscript(id); void clearThreadDraft(id); void apiClient.deleteConversation(id).catch(() => undefined);
+    }, 5500));
     toastUndo(t("pages.deletedToast", { title: target.title }), () => {
       const pending = pendingDeleteTimers.get(id);
-      if (pending) {
-        clearTimeout(pending);
-        pendingDeleteTimers.delete(id);
-      }
+      if (pending) { clearTimeout(pending); pendingDeleteTimers.delete(id); }
       animateAgentLayout(160);
-      batch(() => {
-        conversations.set(prevList);
-        activeConversationId.set(prevActive);
-        messages.set(prevMessages);
-      });
+      batch(() => { conversations.set(prevList); activeConversationId.set(prevActive); messages.set(prevMessages); });
     });
+    if (activeConversationId() && activeConversationId() !== prevActive) void selectConversation(activeConversationId());
+  };
 
-    if (activeConversationId() && activeConversationId() !== prevActive) {
-      void selectConversation(activeConversationId());
+  const pickAndAttachLocalFile = async (): Promise<AgentAttachmentItem | null> => {
+    let picked: string | null = null;
+    try { picked = await FileDialog.openFile(); } catch (err) {
+      failToast(isEn() ? "Unable to open file picker" : "无法打开文件选择器", err);
+      return null;
+    }
+    if (!picked) return null;
+    const filename = picked.split(/[/\\]/).pop()?.trim() || picked;
+    const tempId = `att-${Date.now()}-${attachments().length}`;
+    const optimistic: AgentAttachmentItem = { id: tempId, name: filename, kind: inferAttachmentKind(filename), uploading: true, localPath: picked };
+    attachments.update((list) => [...list, optimistic]);
+    try {
+      const node = await apiClient.uploadKbLocalFile(activeSpaceId(), picked, null, { serverId: activeServerId() || undefined, filename });
+      const resolved: AgentAttachmentItem = {
+        id: node.id, name: node.title || filename, sizeBytes: node.size_bytes ?? undefined,
+        kind: inferAttachmentKind(node.title || filename), uploading: false, uri: `fdb://file/${node.id}`, localPath: picked,
+      };
+      attachments.update((list) => list.map((item) => (item.id === tempId ? resolved : item)));
+      pushToast({ title: isEn() ? `Attached ${resolved.name}` : `已添加附件：${resolved.name}`, severity: "success" });
+      return resolved;
+    } catch (err) {
+      const fallback: AgentAttachmentItem = { ...optimistic, uploading: false };
+      attachments.update((list) => list.map((item) => (item.id === tempId ? fallback : item)));
+      pushToast({ title: isEn() ? `Attached locally (${filename})` : `已附加本地文件引用（${filename}）`, description: errorMessage(err), severity: "warning" });
+      return fallback;
     }
   };
+  const removeAttachment = (id: string) => attachments.update((list) => list.filter((item) => item.id !== id));
+  const clearAttachments = () => attachments.set([]);
 
   const sendPrompt = async (promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed) return;
-
     let convId = activeConversationId();
     if (!convId) {
-      const created = await createNewThread(trimmed.slice(0, 28));
+      const created = await createNewThread(deriveAutoConversationTitle(trimmed) || trimmed.slice(0, 28));
       if (!created) return;
       convId = created.id;
+    } else {
+      const cur = conversations().find((c) => c.id === convId);
+      if (cur && isDefaultConversationTitle(cur.title)) {
+        const autoTitle = deriveAutoConversationTitle(trimmed);
+        if (autoTitle) {
+          conversations.update((list) => list.map((c) => (c.id === convId ? { ...c, title: autoTitle } : c)));
+          void apiClient.updateConversation(convId, { title: autoTitle }).catch(() => undefined);
+        }
+      }
     }
 
+    const pendingAttachments = attachments();
+    const msgAttachments: ChatMessageAttachment[] = pendingAttachments.map((a) => ({
+      id: a.id, name: a.name, ...(a.sizeBytes !== undefined ? { size_bytes: a.sizeBytes } : {}), ...(a.uri ? { uri: a.uri } : {}),
+    }));
+    const refSet = new Set<string>(extractFdbResourceRefs(trimmed).map((r) => r.uri));
+    for (const a of pendingAttachments) if (a.uri) refSet.add(a.uri);
+    const workspaceRefs = [...refSet];
     const mentions = extractMentions(trimmed);
     const nowIso = new Date().toISOString();
-
     const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
-      conversation_id: convId,
-      role: "user",
-      content: trimmed,
-      created_at: nowIso,
+      id: `user-${Date.now()}`, conversation_id: convId, role: "user", content: trimmed, created_at: nowIso,
+      ...(msgAttachments.length > 0 ? { attachments: msgAttachments } : {}),
+      ...(workspaceRefs.length > 0 ? { workspace_refs: workspaceRefs } : {}),
     };
-
     const assistantId = `asst-${Date.now() + 1}`;
     const engine = selectedEngineId();
     const isLocalHarness = engine.startsWith("harness:");
     const agentId = isLocalHarness ? engine.slice("harness:".length) : engine;
-
-    const placeholderAssistant: ChatMessage = {
-      id: assistantId,
-      conversation_id: convId,
-      role: "assistant",
-      bot_name: selectedEngineLabel(),
-      content: "",
-      streaming: true,
-      tool_calls: [],
-      created_at: nowIso,
+    const placeholder: ChatMessage = {
+      id: assistantId, conversation_id: convId, role: "assistant", bot_name: selectedEngineLabel(),
+      content: "", streaming: true, tool_calls: [], created_at: nowIso,
     };
-
+    draftCache.delete(convId);
+    void clearThreadDraft(convId);
     batch(() => {
-      messages.update((list) => [...list, userMsg, placeholderAssistant]);
-      streaming.set(true);
+      if (pendingAttachments.length > 0) attachments.set([]);
+      activeDraft.set(""); messages.update((list) => [...list, userMsg, placeholder]);
+      streaming.set(true); streamStartedAt.set(Date.now());
     });
 
     if (isLocalHarness) {
       activeRunConversationId = convId;
       persistLocalMessages(convId, messages());
+      const suffix = pendingAttachments.length > 0
+        ? `\n\n${pendingAttachments.map((a) => `[Attachment: ${a.name} (${a.uri ?? a.localPath ?? a.id})]`).join("\n")}` : "";
       try {
         const res = await nativeBridge.runStart({
-          agentId,
-          prompt: trimmed,
-          cwd: repoRoot().trim() || ".",
-          threadId: activeWorktreeThreadId() ?? convId,
-          conversationId: convId,
-          serverId: activeServerId() || undefined,
-          model: selectedModelId() || undefined,
+          agentId, prompt: `${trimmed}${suffix}`, cwd: repoRoot().trim() || ".",
+          threadId: activeWorktreeThreadId() ?? convId, conversationId: convId,
+          serverId: activeServerId() || undefined, model: selectedModelId() || undefined,
         });
         activeRunId.set(res.runId);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const failedList = messages().map((m) =>
-          m.id === assistantId
-            ? { ...m, streaming: false, content: t("agent.err.engineStartInline", { msg }) }
-            : m,
-        );
-        batch(() => {
-          messages.set(failedList);
-          streaming.set(false);
-          activeRunId.set(null);
-        });
+        const msg = errorMessage(err);
+        const failed = messages().map((m) => (m.id === assistantId ? { ...m, streaming: false, content: t("agent.err.engineStartInline", { msg }) } : m));
+        batch(() => { messages.set(failed); streaming.set(false); streamStartedAt.set(null); activeRunId.set(null); });
         activeRunConversationId = null;
-        persistLocalMessages(convId, failedList);
-        pushToast({ title: t("agent.err.engineStartToast"), description: msg, severity: "danger" });
+        persistLocalMessages(convId, failed);
+        failToast(t("agent.err.engineStartToast"), err);
       }
       return;
     }
@@ -1152,162 +580,62 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       await apiClient.streamChat(
         convId,
         {
-          content: trimmed,
-          bot_id: engine === "space:default" ? null : agentId,
-          mentions,
-          provider_id: activeModel?.provider_id ?? undefined,
-          model_override: activeModel?.id ?? selectedModelId() ?? undefined,
+          content: trimmed, bot_id: engine === "space:default" ? null : agentId, mentions,
+          provider_id: activeModel?.provider_id ?? undefined, model_override: activeModel?.id ?? selectedModelId() ?? undefined,
           reasoning_effort: supportedEfforts.length > 0 ? reasoningEffort() : undefined,
+          ...(msgAttachments.length > 0 ? { attachments: msgAttachments } : {}),
+          ...(workspaceRefs.length > 0 ? { workspace_refs: workspaceRefs } : {}),
         },
         (ev) => {
           if (ev.type === "thinking_delta") {
             const chunk = ev.delta ?? ev.text ?? "";
-            if (thinkingStartedAt === null) {
-              thinkingStartedAt = Date.now() - (ev.elapsed_ms ?? 0);
-            }
-            const elapsedMs =
-              typeof ev.elapsed_ms === "number" && ev.elapsed_ms > 0
-                ? ev.elapsed_ms
-                : Math.max(100, Date.now() - thinkingStartedAt);
-            messages.update((list) =>
-              list.map((m) =>
-                m.id === assistantId
-                  ? {
-                      ...m,
-                      thinking: `${m.thinking ?? ""}${chunk}`,
-                      thinking_elapsed_ms: elapsedMs,
-                      thinking_done: false,
-                    }
-                  : m,
-              ),
-            );
+            if (thinkingStartedAt === null) thinkingStartedAt = Date.now() - (ev.elapsed_ms ?? 0);
+            const elapsedMs = typeof ev.elapsed_ms === "number" && ev.elapsed_ms > 0 ? ev.elapsed_ms : Math.max(100, Date.now() - thinkingStartedAt);
+            patchMsg(assistantId, (m) => ({ ...m, thinking: `${m.thinking ?? ""}${chunk}`, thinking_elapsed_ms: elapsedMs, thinking_done: false }));
           } else if (ev.type === "delta") {
-            const hasText = Boolean(ev.text);
-            const hasThinking = Boolean(ev.thinking);
-            if (hasThinking && thinkingStartedAt === null) {
-              thinkingStartedAt = Date.now();
-            }
-            const elapsedMs =
-              thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
-            messages.update((list) =>
-              list.map((m) =>
-                m.id === assistantId
-                  ? {
-                      ...m,
-                      content: `${m.content}${ev.text}`,
-                      thinking: ev.thinking ? `${m.thinking ?? ""}${ev.thinking}` : m.thinking,
-                      thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms,
-                      thinking_done: hasText && (m.thinking || hasThinking) ? true : m.thinking_done,
-                    }
-                  : m,
-              ),
-            );
+            if (ev.thinking && thinkingStartedAt === null) thinkingStartedAt = Date.now();
+            const elapsedMs = thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
+            patchMsg(assistantId, (m) => ({
+              ...m, content: `${m.content}${ev.text}`, thinking: ev.thinking ? `${m.thinking ?? ""}${ev.thinking}` : m.thinking,
+              thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms, thinking_done: Boolean(ev.text) && Boolean(m.thinking || ev.thinking) ? true : m.thinking_done,
+            }));
           } else if (ev.type === "tool_started") {
-            const startedTool: ChatToolCall = {
-              ...ev.tool,
-              started_at: ev.tool.started_at ?? Date.now(),
-            };
-            messages.update((list) =>
-              list.map((m) =>
-                m.id === assistantId
-                  ? { ...m, tool_calls: [...(m.tool_calls ?? []), startedTool] }
-                  : m,
-              ),
-            );
+            patchMsg(assistantId, (m) => ({ ...m, tool_calls: [...(m.tool_calls ?? []), { ...ev.tool, started_at: ev.tool.started_at ?? Date.now() }] }));
           } else if (ev.type === "tool_completed") {
-            messages.update((list) =>
-              list.map((m) =>
-                m.id === assistantId
-                  ? {
-                      ...m,
-                      tool_calls: (m.tool_calls ?? []).map((tc) => {
-                        if (tc.id !== ev.tool.id) return tc;
-                        const durationMs =
-                          ev.tool.duration_ms ??
-                          (tc.started_at ? Math.max(1, Date.now() - tc.started_at) : tc.duration_ms);
-                        return { ...tc, ...ev.tool, duration_ms: durationMs };
-                      }),
-                    }
-                  : m,
-              ),
-            );
+            patchMsg(assistantId, (m) => ({
+              ...m,
+              tool_calls: (m.tool_calls ?? []).map((tc) => tc.id === ev.tool.id ? { ...tc, ...ev.tool, duration_ms: ev.tool.duration_ms ?? (tc.started_at ? Math.max(1, Date.now() - tc.started_at) : tc.duration_ms) } : tc),
+            }));
           } else if (ev.type === "approval_required") {
-            messages.update((list) =>
-              list.map((m) => (m.id === assistantId ? { ...m, approval: ev.approval } : m)),
-            );
-            pushNotification({
-              title: ev.approval.title,
-              body: ev.approval.tool_name,
-              severity: "needs-you",
-              category: "approvals",
-              route: "agent",
-              params: { conversationId: convId },
-            });
+            patchMsg(assistantId, (m) => ({ ...m, approval: ev.approval }));
+            pushNotification({ title: ev.approval.title, body: ev.approval.tool_name, severity: "needs-you", category: "approvals", route: "agent", params: { conversationId: convId } });
+          } else if (ev.type === "compaction") {
+            const next = appendCompactionRecord(messages(), { conversationId: convId, summary: ev.summary ?? "", compactedCount: ev.compacted_count, createdAt: ev.created_at });
+            messages.set(next.messages);
+            persistLocalMessages(convId, next.messages);
           } else if (ev.type === "completed") {
-            const elapsedMs =
-              thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
-            const totalUsed =
-              ev.usage?.total_tokens ??
-              ev.usage?.input_tokens ??
-              ev.usage?.prompt_tokens ??
-              undefined;
+            const elapsedMs = thinkingStartedAt !== null ? Math.max(100, Date.now() - thinkingStartedAt) : undefined;
+            const totalUsed = ev.usage?.total_tokens ?? ev.usage?.input_tokens ?? ev.usage?.prompt_tokens;
             batch(() => {
-              messages.update((list) =>
-                list.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        content: ev.message?.content ?? m.content,
-                        thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms,
-                        thinking_done: m.thinking ? true : m.thinking_done,
-                        streaming: false,
-                      }
-                    : m,
-                ),
-              );
-              if (typeof totalUsed === "number" && Number.isFinite(totalUsed) && totalUsed > 0) {
-                contextUsedTokens.set(totalUsed);
-              }
-              streaming.set(false);
+              patchMsg(assistantId, (m) => ({ ...m, content: ev.message?.content ?? m.content, thinking_elapsed_ms: elapsedMs ?? m.thinking_elapsed_ms, thinking_done: m.thinking ? true : m.thinking_done, streaming: false }));
+              if (typeof totalUsed === "number" && Number.isFinite(totalUsed) && totalUsed > 0) contextUsedTokens.set(totalUsed);
+              streaming.set(false); streamStartedAt.set(null);
             });
           } else if (ev.type === "error") {
             batch(() => {
-              messages.update((list) =>
-                list.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        content: `${m.content}${t("agent.err.inlinePrefix", { msg: ev.message })}`,
-                        thinking_done: m.thinking ? true : m.thinking_done,
-                        streaming: false,
-                      }
-                    : m,
-                ),
-              );
-              streaming.set(false);
+              patchMsg(assistantId, (m) => ({ ...m, content: `${m.content}${t("agent.err.inlinePrefix", { msg: ev.message })}`, thinking_done: m.thinking ? true : m.thinking_done, streaming: false }));
+              streaming.set(false); streamStartedAt.set(null);
             });
           }
         },
         streamAbort.signal,
       );
-      streaming.set(false);
+      batch(() => { streaming.set(false); streamStartedAt.set(null); });
       drainNextQueuedMessage();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
       batch(() => {
-        messages.update((list) =>
-          list.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  content: m.content || t("agent.err.connectInline", { msg }),
-                  thinking_done: m.thinking ? true : m.thinking_done,
-                  streaming: false,
-                }
-              : m,
-          ),
-        );
-        streaming.set(false);
+        patchMsg(assistantId, (m) => ({ ...m, content: m.content || t("agent.err.connectInline", { msg: errorMessage(err) }), thinking_done: m.thinking ? true : m.thinking_done, streaming: false }));
+        streaming.set(false); streamStartedAt.set(null);
       });
     }
   };
@@ -1319,27 +647,10 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     try {
       await nativeBridge.runSteer(runId, trimmed, "append");
       const convId = activeRunConversationId ?? activeConversationId();
-      const steerMsg: ChatMessage = {
-        id: `steer-${Date.now()}`,
-        conversation_id: convId,
-        role: "user",
-        content: trimmed,
-        created_at: new Date().toISOString(),
-      };
-      if (convId === activeConversationId()) {
-        const nextList = [...messages(), steerMsg];
-        messages.set(nextList);
-        persistLocalMessages(convId, nextList);
-      } else if (convId) {
-        persistLocalMessages(convId, [...(localTranscripts.get(convId) ?? []), steerMsg]);
-      }
-    } catch (err) {
-      pushToast({
-        title: t("agent.err.steerFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
+      const steerMsg: ChatMessage = { id: `steer-${Date.now()}`, conversation_id: convId, role: "user", content: trimmed, created_at: new Date().toISOString() };
+      if (convId === activeConversationId()) { const next = [...messages(), steerMsg]; messages.set(next); persistLocalMessages(convId, next); }
+      else if (convId) persistLocalMessages(convId, [...(localTranscripts.get(convId) ?? []), steerMsg]);
+    } catch (err) { failToast(t("agent.err.steerFailed"), err); }
   };
 
   const cancelActiveRun = async () => {
@@ -1347,248 +658,212 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     streamAbort?.abort();
     streamAbort = null;
     try {
-      if (runId) {
-        await nativeBridge.runCancel(runId, "user_cancelled");
-      } else if (activeConversationId()) {
-        await apiClient.stopConversation(activeConversationId()).catch(() => undefined);
-      }
+      if (runId) await nativeBridge.runCancel(runId, "user_cancelled");
+      else if (activeConversationId()) await apiClient.stopConversation(activeConversationId()).catch(() => undefined);
     } finally {
       const finishedConv = activeRunConversationId;
       activeRunConversationId = null;
       const settled = messages().map((m) => (m.streaming ? { ...m, streaming: false } : m));
-      batch(() => {
-        streaming.set(false);
-        activeRunId.set(null);
-        messages.set(settled);
-      });
-      if (finishedConv && finishedConv === activeConversationId()) {
-        persistLocalMessages(finishedConv, settled);
+      batch(() => { streaming.set(false); streamStartedAt.set(null); activeRunId.set(null); messages.set(settled); });
+      if (finishedConv && finishedConv === activeConversationId()) persistLocalMessages(finishedConv, settled);
+    }
+  };
+
+  const editMessageAndResend = async (messageId: string, nextContent: string) => {
+    const res = truncateMessagesForEdit(messages(), messageId, nextContent);
+    if (!res.found || !res.editedMessage) return;
+    if (streaming()) await cancelActiveRun();
+    messages.set(res.prefixMessages);
+    if (activeConversationId()) persistLocalMessages(activeConversationId(), res.prefixMessages);
+    await sendPrompt(res.editedMessage.content);
+  };
+  const regenerateLastReply = async (assistantMessageId?: string) => {
+    const res = prepareMessagesForRegenerate(messages(), assistantMessageId);
+    if (!res.ok || !res.prompt) return;
+    if (streaming()) await cancelActiveRun();
+    messages.set(res.prefixMessages);
+    if (activeConversationId()) persistLocalMessages(activeConversationId(), res.prefixMessages);
+    await sendPrompt(res.prompt);
+  };
+  const compactActiveConversation = async (): Promise<CompactionRecord | null> => {
+    const convId = activeConversationId();
+    const regular = messages().filter((m) => !isCompactionMessage(m));
+    if (!convId || regular.length === 0) return null;
+    const next = appendCompactionRecord(messages(), { conversationId: convId, summary: buildCompactionSummary(regular, isEn()), compactedCount: regular.length });
+    messages.set(next.messages);
+    persistLocalMessages(convId, next.messages);
+    pushToast({ title: isEn() ? `Compacted ${regular.length} messages` : `已压缩 ${regular.length} 条历史消息`, severity: "neutral" });
+    return next.record;
+  };
+
+  const openFdbAssetPreview = async (ref: FdbResourceRef) => {
+    lastPreviewRef = ref;
+    const seq = ++previewSeq;
+    animateAgentLayout(180);
+    batch(() => { inspectorOpen.set(true); inspectorTab.set("preview"); previewLoading.set(true); previewError.set(null); });
+    try {
+      let item: PreviewAssetItem;
+      if (ref.kind === "page") {
+        const node = await apiClient.getKbNode(ref.id);
+        item = { uri: ref.uri, kind: "page", id: node.id, title: node.title || ref.id, content: node.content_markdown ?? node.excerpt ?? "", updatedAt: node.updated_at };
+      } else if (ref.kind === "table") {
+        const [table, recs] = await Promise.all([apiClient.getTable(ref.id), apiClient.listTableRecords(ref.id, { limit: 50 })]);
+        const columns: PreviewTableColumn[] = table.fields.map((f) => ({ key: f.key, label: f.name || f.key, align: f.type === "number" ? "right" : "left" }));
+        const rows: PreviewTableRow[] = recs.records.map((r) => {
+          const row: PreviewTableRow = {};
+          for (const [k, v] of Object.entries(r.cells ?? {})) row[k] = Array.isArray(v) ? v.join(", ") : v;
+          return row;
+        });
+        item = { uri: ref.uri, kind: "table", id: table.id, title: table.name || ref.id, subtitle: table.description, columns, rows, totalRows: recs.total, updatedAt: table.updated_at };
+      } else {
+        const node = await apiClient.getKbNode(ref.id);
+        const ext = extractFileExt(node.title || "");
+        const isCode = CODE_EXTS.has(ext) || Boolean(node.mime_type?.startsWith("text/"));
+        const content = isCode ? await apiClient.fetchKbFileText(ref.id).catch(() => node.content_markdown ?? node.excerpt ?? "") : node.content_markdown ?? node.excerpt ?? "";
+        item = { uri: ref.uri, kind: isCode ? "code" : "file", id: node.id, title: node.title || ref.id, subtitle: node.mime_type ?? null, content, language: ext || null, sizeBytes: node.size_bytes ?? null, updatedAt: node.updated_at };
+      }
+      if (seq === previewSeq) batch(() => { previewAsset.set(item); previewLoading.set(false); previewError.set(null); });
+    } catch (err) {
+      if (seq !== previewSeq) return;
+      batch(() => { previewLoading.set(false); previewError.set(errorMessage(err)); });
+      failToast(isEn() ? "Failed to load asset preview" : "加载资产预览失败", err);
+    }
+  };
+  const refreshAssetPreview = async () => { if (lastPreviewRef) await openFdbAssetPreview(lastPreviewRef); };
+  const openPreviewInWorkspace = () => {
+    const asset = previewAsset();
+    if (!asset) return;
+    if (asset.kind === "page") navigate("pages", { pageId: asset.id });
+    else if (asset.kind === "table") navigate("tables", { tableId: asset.id });
+    else navigate("files", { fileId: asset.id });
+  };
+  const searchThreadsAndMessages = async (query: string): Promise<ThreadSearchHit[]> => {
+    const q = query.trim();
+    if (!q) return [];
+    const lower = q.toLowerCase(), convById = new Map(conversations().map((c) => [c.id, c])), hits: ThreadSearchHit[] = [], seen = new Set<string>();
+    for (const c of conversations()) {
+      if (c.title.toLowerCase().includes(lower)) {
+        const key = `title:${c.id}`;
+        seen.add(key);
+        hits.push({ id: key, conversationId: c.id, conversationTitle: c.title, matchedIn: "title", updatedAt: c.updated_at });
       }
     }
+    const scan = (convId: string, list: readonly ChatMessage[]) => {
+      const conv = convById.get(convId);
+      for (const m of list) {
+        if (isCompactionMessage(m) || !m.content.toLowerCase().includes(lower)) continue;
+        const key = `msg:${convId}:${m.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        hits.push({ id: key, conversationId: convId, conversationTitle: conv?.title ?? convId, snippet: buildExcerptSnippet(m.content, lower), matchedIn: "message", updatedAt: m.created_at || conv?.updated_at });
+      }
+    };
+    const activeId = activeConversationId();
+    if (activeId) scan(activeId, messages());
+    for (const [convId, list] of localTranscripts.entries()) if (convId !== activeId) scan(convId, list);
+    const remote = await apiClient.search(q, activeSpaceId()).catch(() => ({ items: [] }));
+    for (const item of remote.items) {
+      if (item.kind !== "conversation") continue;
+      const convId = item.params?.conversationId ?? item.id, key = `remote:${convId}`;
+      if (!convId || seen.has(`title:${convId}`) || seen.has(key)) continue;
+      seen.add(key);
+      hits.push({ id: key, conversationId: convId, conversationTitle: item.title || convById.get(convId)?.title || convId, snippet: item.subtitle, matchedIn: item.subtitle ? "message" : "title", updatedAt: convById.get(convId)?.updated_at });
+    }
+    return hits;
+  };
+  const exportActiveConversationMarkdown = async (): Promise<string> => {
+    const conv = activeConversation() ?? { title: t("common.newConversation"), updated_at: new Date().toISOString() };
+    const markdown = formatConversationAsMarkdown(conv, messages(), { includeThinking: false, includeToolCalls: true });
+    await copyTextSafe(markdown);
+    pushToast({ title: isEn() ? "Copied conversation as Markdown" : "已复制对话为 Markdown", severity: "success" });
+    return markdown;
   };
 
   const respondPermission = async (requestId: string, decision: PermissionDecision) => {
     const target = pendingPermissions().find((p) => p.requestId === requestId);
     if (!target) return;
-    pendingPermissions.update((list) =>
-      list.map((p) => (p.requestId === requestId ? { ...p, status: "submitting", error: null } : p)),
-    );
+    pendingPermissions.update((list) => list.map((p) => (p.requestId === requestId ? { ...p, status: "submitting", error: null } : p)));
     try {
-      await nativeBridge.runRespondPermission({
-        runId: target.runId,
-        requestId,
-        decision,
-      });
+      await nativeBridge.runRespondPermission({ runId: target.runId, requestId, decision });
       animateAgentLayout(160);
-      pendingPermissions.update((list) =>
-        list.map((p) => (p.requestId === requestId ? { ...p, status: decision } : p)),
-      );
+      pendingPermissions.update((list) => list.map((p) => (p.requestId === requestId ? { ...p, status: decision } : p)));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      pendingPermissions.update((list) =>
-        list.map((p) =>
-          p.requestId === requestId ? { ...p, status: "pending", error: msg } : p,
-        ),
-      );
+      pendingPermissions.update((list) => list.map((p) => (p.requestId === requestId ? { ...p, status: "pending", error: errorMessage(err) } : p)));
     }
   };
-
-  const decideServerApproval = async (
-    approval: ApprovalItem,
-    decision: "approved" | "rejected",
-  ) => {
+  const decideServerApproval = async (approval: ApprovalItem, decision: "approved" | "rejected") => {
     try {
       const updated = await apiClient.decideApproval(approval.id, decision);
       animateAgentLayout(160);
       batch(() => {
-        messages.update((list) =>
-          list.map((m) => (m.approval?.id === approval.id ? { ...m, approval: updated } : m)),
-        );
+        messages.update((list) => list.map((m) => (m.approval?.id === approval.id ? { ...m, approval: updated } : m)));
         serverApprovals.update((list) => list.filter((a) => a.id !== approval.id));
       });
-    } catch (err) {
-      pushToast({
-        title: t("agent.err.approvalFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
+    } catch (err) { failToast(t("agent.err.approvalFailed"), err); }
   };
 
   const dispatchVoiceDictation = async (transcript: string): Promise<string | null> => {
     const clean = transcript.trim();
     if (!clean) return null;
-    const engine = selectedEngineId().startsWith("harness:")
-      ? selectedEngineId().slice("harness:".length)
-      : undefined;
+    const engine = selectedEngineId().startsWith("harness:") ? selectedEngineId().slice("harness:".length) : undefined;
     try {
-      const res = await nativeBridge.voiceDictationDispatch({
-        transcript: clean,
-        cwd: repoRoot().trim() || ".",
-        engine,
-        threadId: activeWorktreeThreadId() ?? (activeConversationId() || undefined),
-      });
+      const res = await nativeBridge.voiceDictationDispatch({ transcript: clean, cwd: repoRoot().trim() || ".", engine, threadId: activeWorktreeThreadId() ?? (activeConversationId() || undefined) });
       if (!res.accepted || !res.prompt) return null;
-      lastDispatchedPrompt = res.prompt;
-      lastDispatchedAt = Date.now();
+      lastDispatchedPrompt = res.prompt; lastDispatchedAt = Date.now();
       emitVoiceTranscript(res.prompt);
       return res.prompt;
-    } catch (err) {
-      pushToast({
-        title: t("agent.voice.dispatchFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-      return null;
-    }
+    } catch (err) { failToast(t("agent.voice.dispatchFailed"), err); return null; }
   };
-
   const toggleVoiceDictation = async () => {
     if (voiceDictationActive()) {
       try {
         const stopped = await nativeBridge.audioStop();
-        const maybeTranscript =
-          stopped && typeof (stopped as unknown as Record<string, unknown>).transcript === "string"
-            ? String((stopped as unknown as Record<string, unknown>).transcript).trim()
-            : "";
-        if (maybeTranscript) {
-          await dispatchVoiceDictation(maybeTranscript);
-        }
-      } finally {
-        batch(() => {
-          voiceDictationActive.set(false);
-          activeRecording.set(false);
-        });
-      }
+        const text = stopped && typeof (stopped as unknown as Record<string, unknown>).transcript === "string" ? String((stopped as unknown as Record<string, unknown>).transcript).trim() : "";
+        if (text) await dispatchVoiceDictation(text);
+      } finally { batch(() => { voiceDictationActive.set(false); activeRecording.set(false); }); }
       return;
     }
     try {
-      const status = await nativeBridge.voiceDictationStatus();
-      if (!status.available || !status.readyForDispatch) {
-        pushToast({
-          title: t("agent.voiceStartA11y"),
-          description: t("agent.voice.unavailable"),
-          severity: "warning",
-        });
-        return;
-      }
-    } catch {
-      pushToast({
-        title: t("agent.voiceStartA11y"),
-        description: t("agent.voice.unavailable"),
-        severity: "warning",
-      });
-      return;
-    }
+      const st = await nativeBridge.voiceDictationStatus();
+      if (!st.available || !st.readyForDispatch) { pushToast({ title: t("agent.voiceStartA11y"), description: t("agent.voice.unavailable"), severity: "warning" }); return; }
+    } catch { pushToast({ title: t("agent.voiceStartA11y"), description: t("agent.voice.unavailable"), severity: "warning" }); return; }
     try {
-      await nativeBridge.audioStart({
-        mode: "mic",
-        consentMode: "explicit_banner",
-        enableCrossMeetingVoiceprint: false,
-      });
-      batch(() => {
-        voiceDictationActive.set(true);
-        activeRecording.set(true);
-      });
-    } catch (err) {
-      pushToast({
-        title: t("agent.err.micFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
+      await nativeBridge.audioStart({ mode: "mic", consentMode: "explicit_banner", enableCrossMeetingVoiceprint: false });
+      batch(() => { voiceDictationActive.set(true); activeRecording.set(true); });
+    } catch (err) { failToast(t("agent.err.micFailed"), err); }
   };
 
   const loadWorktrees = async () => {
     const root = repoRoot().trim();
-    if (!root) {
-      worktrees.set([]);
-      return;
-    }
+    if (!root) { worktrees.set([]); return; }
     loadingWorktrees.set(true);
-    try {
-      const list = await nativeBridge.worktreeList(root);
-      worktrees.set(list);
-    } catch {
-      // keep current list
-    } finally {
-      loadingWorktrees.set(false);
-    }
+    try { worktrees.set(await nativeBridge.worktreeList(root)); } catch { /* keep current list */ } finally { loadingWorktrees.set(false); }
   };
-
   const createWorktree = async (threadId: string, baseRef?: string) => {
-    const cleanId = threadId.trim();
-    const root = repoRoot().trim();
+    const cleanId = threadId.trim(), root = repoRoot().trim();
     if (!cleanId || !root) return;
     try {
-      const created = await nativeBridge.worktreeCreate({
-        repoRoot: root,
-        threadId: cleanId,
-        baseRef: baseRef?.trim() || undefined,
-      });
+      const created = await nativeBridge.worktreeCreate({ repoRoot: root, threadId: cleanId, baseRef: baseRef?.trim() || undefined });
       animateAgentLayout(160);
-      batch(() => {
-        worktrees.update((list) => [created, ...list.filter((w) => w.threadId !== created.threadId)]);
-        activeWorktreeThreadId.set(created.threadId);
-      });
-    } catch (err) {
-      pushToast({
-        title: t("agent.err.createWorktreeFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
-    }
+      batch(() => { worktrees.update((list) => [created, ...list.filter((w) => w.threadId !== created.threadId)]); activeWorktreeThreadId.set(created.threadId); });
+    } catch (err) { failToast(t("agent.err.createWorktreeFailed"), err); }
   };
-
   const loadDiff = async (threadId?: string | null, filePath?: string | null) => {
     const root = repoRoot().trim();
-    if (!root) {
-      batch(() => {
-        gitStatus.set(null);
-        diffPatch.set("");
-        diffStats.set({ added: 0, deleted: 0 });
-      });
-      return;
-    }
+    if (!root) { batch(() => { gitStatus.set(null); diffPatch.set(""); diffStats.set({ added: 0, deleted: 0 }); }); return; }
     const targetThread = threadId !== undefined ? threadId : diffThreadId();
     const targetFile = filePath !== undefined ? filePath : selectedDiffPath();
-    batch(() => {
-      diffThreadId.set(targetThread);
-      selectedDiffPath.set(targetFile);
-      loadingDiff.set(true);
-    });
+    batch(() => { diffThreadId.set(targetThread); selectedDiffPath.set(targetFile); loadingDiff.set(true); });
     try {
       if (!targetThread) {
-        const [st, diff] = await Promise.all([
-          nativeBridge.gitStatus(root).catch(() => null),
-          nativeBridge.gitDiff(root, targetFile ? { path: targetFile } : undefined),
-        ]);
-        batch(() => {
-          if (st) gitStatus.set(st);
-          diffPatch.set(diff.patch ?? "");
-          diffStats.set({
-            added: diff.stats?.added ?? 0,
-            deleted: diff.stats?.deleted ?? 0,
-          });
-        });
+        const [st, diff] = await Promise.all([nativeBridge.gitStatus(root).catch(() => null), nativeBridge.gitDiff(root, targetFile ? { path: targetFile } : undefined)]);
+        batch(() => { if (st) gitStatus.set(st); diffPatch.set(diff.patch ?? ""); diffStats.set({ added: diff.stats?.added ?? 0, deleted: diff.stats?.deleted ?? 0 }); });
         return;
       }
-
       const res = await nativeBridge.worktreeDiff(root, targetThread);
-      batch(() => {
-        diffPatch.set(res.patch ?? "");
-        diffStats.set(res.stats ?? { added: 0, deleted: 0 });
-      });
-    } catch {
-      batch(() => {
-        diffPatch.set("");
-        diffStats.set({ added: 0, deleted: 0 });
-      });
-    } finally {
-      loadingDiff.set(false);
-    }
+      batch(() => { diffPatch.set(res.patch ?? ""); diffStats.set(res.stats ?? { added: 0, deleted: 0 }); });
+    } catch { batch(() => { diffPatch.set(""); diffStats.set({ added: 0, deleted: 0 }); }); } finally { loadingDiff.set(false); }
   };
-
   const cleanupWorktree = async (threadId: string, force = false) => {
     const root = repoRoot().trim();
     if (!root) return;
@@ -1600,35 +875,27 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
         if (activeWorktreeThreadId() === threadId) activeWorktreeThreadId.set(null);
         if (diffThreadId() === threadId) diffThreadId.set(null);
       });
-    } catch (err) {
-      pushToast({
-        title: t("agent.err.cleanupWorktreeFailed"),
-        description: err instanceof Error ? err.message : String(err),
-        severity: "danger",
-      });
+    } catch (err) { failToast(t("agent.err.cleanupWorktreeFailed"), err); }
+  };
+  const acceptCurrentDiff = async () => {
+    await loadDiff();
+    pushToast({ title: isEn() ? "Workspace changes accepted" : "已采纳当前工作区变更", severity: "success" });
+  };
+  const rejectCurrentDiff = async () => {
+    const wtId = diffThreadId();
+    if (wtId) {
+      await cleanupWorktree(wtId, true); await loadDiff(null, null);
+      pushToast({ title: isEn() ? "Worktree changes discarded" : "已清理该 Worktree 变更", severity: "neutral" });
+      return;
     }
+    await loadDiff();
+    pushToast({ title: isEn() ? "Refreshed diff — revert main workspace in Terminal" : "已刷新差异，主工作区回退请在终端执行 git restore", severity: "warning" });
   };
-
-  const openWorktreeInTerminal = (worktreePath: string) => {
-    animateAgentLayout(180);
-    batch(() => {
-      terminalCwd.set(worktreePath);
-      inspectorTab.set("terminal");
-      inspectorOpen.set(true);
-    });
-  };
-
+  const openWorktreeInTerminal = (worktreePath: string) => { animateAgentLayout(180); batch(() => { terminalCwd.set(worktreePath); inspectorTab.set("terminal"); inspectorOpen.set(true); }); };
   const loadLimitsAndFallback = async () => {
-    const [profiles, limits] = await Promise.all([
-      nativeBridge.fallbackStatus().catch(() => [] as FallbackProfile[]),
-      nativeBridge.usageLimits().catch(() => [] as UsageLimitInfo[]),
-    ]);
-    batch(() => {
-      fallbackProfiles.set(profiles);
-      usageLimits.set(limits);
-    });
+    const [profiles, limits] = await Promise.all([nativeBridge.fallbackStatus().catch(() => [] as FallbackProfile[]), nativeBridge.usageLimits().catch(() => [] as UsageLimitInfo[])]);
+    batch(() => { fallbackProfiles.set(profiles); usageLimits.set(limits); });
   };
-
   const handleEdgeEvent = (ev: EdgeEventEnvelope) => {
     if (ev.event_type === "voice_dictation_transcript" || ev.event_type === "asr_transcript") {
       const raw = String(ev.payload?.transcript ?? ev.payload?.text ?? "").trim();
@@ -1637,160 +904,66 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     }
     if (ev.event_type === "voice_dictation_dispatched") {
       const prompt = String(ev.payload?.prompt ?? ev.payload?.transcript ?? "").trim();
-      if (prompt) {
-        if (prompt === lastDispatchedPrompt && Date.now() - lastDispatchedAt < 500) {
-          return;
-        }
-        emitVoiceTranscript(prompt);
-      }
+      if (prompt && !(prompt === lastDispatchedPrompt && Date.now() - lastDispatchedAt < 500)) emitVoiceTranscript(prompt);
       return;
     }
-
-    const payloadConvId =
-      typeof ev.payload?.conversationId === "string" && ev.payload.conversationId.trim()
-        ? ev.payload.conversationId.trim()
-        : "";
+    const payloadConvId = typeof ev.payload?.conversationId === "string" && ev.payload.conversationId.trim() ? ev.payload.conversationId.trim() : "";
     const targetConvId = payloadConvId || activeRunConversationId || activeConversationId();
     const isActiveConv = !targetConvId || targetConvId === activeConversationId();
     const baseMessages = isActiveConv ? messages() : (localTranscripts.get(targetConvId) ?? []);
-
-    const applied = applyEdgeEventToMessages(
-      baseMessages,
-      pendingPermissions(),
-      ev,
-      targetConvId,
-    );
-
+    const applied = applyEdgeEventToMessages(baseMessages, pendingPermissions(), ev, targetConvId);
     batch(() => {
       if (applied.messages !== baseMessages) {
-        if (isActiveConv) {
-          messages.set(applied.messages);
-        }
-        if (targetConvId) {
-          persistLocalMessages(targetConvId, applied.messages);
-        }
+        if (isActiveConv) messages.set(applied.messages);
+        if (targetConvId) persistLocalMessages(targetConvId, applied.messages);
       }
-      if (applied.permissions !== pendingPermissions()) {
-        pendingPermissions.set(applied.permissions);
-      }
-      if (applied.diffPatch) {
-        diffPatch.set(applied.diffPatch);
-      }
-      if (applied.finished) {
-        streaming.set(false);
-        activeRunId.set(null);
-        activeRunConversationId = null;
-      }
+      if (applied.permissions !== pendingPermissions()) pendingPermissions.set(applied.permissions);
+      if (applied.diffPatch) diffPatch.set(applied.diffPatch);
+      if (applied.finished) { streaming.set(false); streamStartedAt.set(null); activeRunId.set(null); activeRunConversationId = null; }
     });
-
-    if (applied.finished) {
-      drainNextQueuedMessage();
-    }
-
+    if (applied.finished) drainNextQueuedMessage();
     if (applied.fallbackNotice) {
-      pushToast({
-        title: t("agent.fallback.switched", {
-          from: applied.fallbackNotice.fromEngine || "primary",
-          to: applied.fallbackNotice.toEngine || "fallback",
-        }),
-        description: applied.fallbackNotice.reason || undefined,
-        severity: "warning",
-      });
+      pushToast({ title: t("agent.fallback.switched", { from: applied.fallbackNotice.fromEngine || "primary", to: applied.fallbackNotice.toEngine || "fallback" }), description: applied.fallbackNotice.reason || undefined, severity: "warning" });
       void loadLimitsAndFallback();
-    } else if (applied.usageUpdated) {
-      void loadLimitsAndFallback();
-    }
+    } else if (applied.usageUpdated) void loadLimitsAndFallback();
   };
-
   const dispose = () => {
+    disposed = true;
+    if (typeof stopAiConfigEffect === "function") {
+      (stopAiConfigEffect as () => void)();
+    }
     streamAbort?.abort();
     streamAbort = null;
     voiceTranscriptListeners.clear();
-    for (const timer of pendingDeleteTimers.values()) {
-      clearTimeout(timer);
-    }
+    for (const timer of pendingDeleteTimers.values()) clearTimeout(timer);
     pendingDeleteTimers.clear();
   };
-
   const loadAll = async () => {
     void dataRefreshTick();
-    await Promise.all([loadThreads(), loadGatewayModels(), loadLimitsAndFallback()]);
-    if (repoRoot()) {
-      await Promise.all([loadWorktrees(), loadDiff()]);
-    }
+    await Promise.all([loadThreads(), loadGatewayModels(), loadLimitsAndFallback(), loadWorkspaceMentions()]);
+    if (repoRoot()) await Promise.all([loadWorktrees(), loadDiff()]);
   };
 
   return {
-    conversations,
-    activeConversationId,
-    bots,
-    selectedEngineId,
-    harnesses,
-    gatewayModels,
-    selectedModelId,
-    recentModelIds,
-    reasoningEffort,
-    queuedMessages,
-    contextUsedTokens,
-    messages,
-    pendingPermissions,
-    serverApprovals,
-    streaming,
-    activeRunId,
-    repoRoot,
-    terminalCwd,
-    gitStatus,
-    selectedDiffPath,
-    diffThreadId,
-    worktrees,
-    activeWorktreeThreadId,
-    diffPatch,
-    diffLayout,
-    diffStats,
-    fallbackProfiles,
-    usageLimits,
-    voiceDictationActive,
-    voiceDictationTranscript,
-    threadError,
-    inspectorOpen,
-    inspectorTab,
-    loadingThreads,
-    loadingDiff,
-    loadingWorktrees,
-    invertedMessages,
-    activeConversation,
-    availableHarnesses,
-    selectedModel,
-    supportedEffortLevels,
-    selectedEngineLabel,
-    diffFiles,
-    loadAll,
-    loadThreads,
-    loadGatewayModels,
-    selectGatewayModel,
-    selectEngine,
-    cycleReasoningEffort,
-    enqueueMessage,
-    removeQueuedMessage,
-    selectConversation,
-    createNewThread,
-    renameThread,
-    deleteThread,
-    sendPrompt,
-    steerActiveRun,
-    cancelActiveRun,
-    respondPermission,
-    decideServerApproval,
-    toggleVoiceDictation,
-    dispatchVoiceDictation,
-    onVoiceTranscript,
-    loadWorktrees,
-    createWorktree,
-    loadDiff,
-    cleanupWorktree,
-    openWorktreeInTerminal,
-    loadLimitsAndFallback,
-    handleEdgeEvent,
-    dispose,
+    conversations, activeConversationId, bots, selectedEngineId, harnesses, gatewayModels,
+    selectedModelId, recentModelIds, reasoningEffort, queuedMessages, contextUsedTokens,
+    messages, pendingPermissions, serverApprovals, streaming, activeRunId, repoRoot, terminalCwd,
+    gitStatus, selectedDiffPath, diffThreadId, worktrees, activeWorktreeThreadId, diffPatch,
+    diffLayout, diffStats, fallbackProfiles, usageLimits, voiceDictationActive,
+    voiceDictationTranscript, threadError, inspectorOpen, inspectorTab, loadingThreads,
+    loadingDiff, loadingWorktrees, attachments, workspaceMentions, previewAsset, previewLoading,
+    previewError, pinnedThreadIds, activeDraft, streamStartedAt,
+    invertedMessages, activeConversation, availableHarnesses, selectedModel, supportedEffortLevels,
+    selectedEngineLabel, diffFiles, compactions, streamStage, activeToolName,
+    loadAll, loadThreads, loadGatewayModels, loadWorkspaceMentions, selectGatewayModel, selectEngine,
+    cycleReasoningEffort, enqueueMessage, removeQueuedMessage, selectConversation, createNewThread,
+    renameThread, deleteThread, sendPrompt, steerActiveRun, cancelActiveRun, respondPermission,
+    decideServerApproval, toggleVoiceDictation, dispatchVoiceDictation, onVoiceTranscript,
+    loadWorktrees, createWorktree, loadDiff, cleanupWorktree, openWorktreeInTerminal,
+    loadLimitsAndFallback, handleEdgeEvent, pickAndAttachLocalFile, removeAttachment,
+    clearAttachments, openFdbAssetPreview, refreshAssetPreview, openPreviewInWorkspace,
+    editMessageAndResend, regenerateLastReply, compactActiveConversation, togglePinThread,
+    setActiveDraft, searchThreadsAndMessages, exportActiveConversationMarkdown,
+    acceptCurrentDiff, rejectCurrentDiff, dispose,
   };
 }

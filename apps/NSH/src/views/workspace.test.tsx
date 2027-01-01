@@ -7,13 +7,19 @@ import { en } from "../lib/i18n/locales/en";
 import { zhCN } from "../lib/i18n/locales/zh-CN";
 import type { KbNode, TableRecord, TableSchema, WorkspaceNode } from "../lib/types";
 import {
+  applyAdvancedTableQuery,
   buildFlatMoveDestinations,
   buildKbTreeItems,
   buildRecordMarkdownProjection,
+  buildReorderItemsAfterDrop,
   buildWorkspaceBreadcrumbs,
   buildWorkspaceTreeItems,
+  canDropWorkspaceNode,
   computeSiblingReorderItems,
   computeTableAggregations,
+  computeTreeDropPlan,
+  CREATABLE_WORKSPACE_KINDS,
+  createNavHistory,
   detectCodeLanguage,
   detectFilePreviewKind,
   extractMarkdownHeadings,
@@ -22,11 +28,17 @@ import {
   findBacklinks,
   formatCellValue,
   formatShortDateTime,
+  getCurrentNavNodeId,
   getSiblingMoveState,
+  goBackNavHistory,
+  goForwardNavHistory,
   groupRecordsByCalendar,
   groupRecordsByKanban,
   isDescendantOrSelf,
   parseRelationLinks,
+  partitionWorkspaceTrash,
+  pruneNavHistory,
+  pushNavHistory,
   sortAndFilterRecords,
   synthesizeWorkspaceNodesFromFallback,
   WORKSPACE_EMPTY_CHILD_PREFIX,
@@ -605,6 +617,151 @@ describe("workspaceData pure helpers", () => {
       expect(extractPlaceholders(en[key])).toEqual(extractPlaceholders(zhCN[key]));
     }
   });
+
+  test("W11/W12/W21 helpers: computeTreeDropPlan cycle safety, pruneNavHistory, and advanced table query", () => {
+    const tree: WorkspaceNode[] = [
+      {
+        id: "n-1",
+        space_id: "default",
+        parent_id: null,
+        position: 1000,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://default/page/1",
+        title_cache: "Root A",
+        is_pinned: false,
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+      {
+        id: "n-2",
+        space_id: "default",
+        parent_id: null,
+        position: 2000,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://default/page/2",
+        title_cache: "Root B",
+        is_pinned: false,
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+      {
+        id: "n-1a",
+        space_id: "default",
+        parent_id: "n-1",
+        position: 1000,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://default/page/1a",
+        title_cache: "Child A1",
+        is_pinned: false,
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+      {
+        id: "n-file",
+        space_id: "default",
+        parent_id: null,
+        position: 3000,
+        provider_plugin: "core.kb",
+        node_kind: "file",
+        target_uri: "fdb://default/file/f1",
+        title_cache: "File",
+        is_pinned: false,
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+    ];
+
+    // Cycle & self-drop & non-nestable file drops return null
+    expect(computeTreeDropPlan(tree, "n-1", "n-1", "before")).toBeNull();
+    expect(computeTreeDropPlan(tree, "n-1", "n-1a", "inside")).toBeNull();
+    expect(computeTreeDropPlan(tree, "n-1", "n-1a", "after")).toBeNull();
+    expect(computeTreeDropPlan(tree, "n-2", "n-file", "inside")).toBeNull();
+
+    // Valid sibling reorder before
+    const beforePlan = computeTreeDropPlan(tree, "n-2", "n-1", "before");
+    expect(beforePlan?.parent_id).toBeNull();
+    expect(beforePlan?.orderedIds).toEqual(["n-2", "n-1", "n-file"]);
+    expect(beforePlan?.items.map((i) => i.position)).toEqual([1000, 2000, 3000]);
+
+    // Valid nesting inside another page
+    const insidePlan = computeTreeDropPlan(tree, "n-2", "n-1", "inside");
+    expect(insidePlan?.parent_id).toBe("n-1");
+    expect(insidePlan?.orderedIds).toEqual(["n-1a", "n-2"]);
+
+    // W11 canDropWorkspaceNode & buildReorderItemsAfterDrop cycle guard + cross-parent reorder
+    expect(canDropWorkspaceNode(tree, "n-1", "n-1", "before")).toBe(false);
+    expect(canDropWorkspaceNode(tree, "n-1", "n-1a", "inside")).toBe(false);
+    expect(canDropWorkspaceNode(tree, "n-2", "n-1", "inside")).toBe(true);
+    const dropItems = buildReorderItemsAfterDrop(tree, "n-2", "n-1", "inside");
+    expect(dropItems).not.toBeNull();
+    expect(dropItems?.find((i) => i.id === "n-2")).toEqual({
+      id: "n-2",
+      parent_id: "n-1",
+      sort_order: 1,
+    });
+    // W4 CREATABLE_WORKSPACE_KINDS omits legacy folder
+    expect(CREATABLE_WORKSPACE_KINDS.map((k) => k.kind)).toEqual(["page", "table", "file"]);
+    // W12 partitionWorkspaceTrash splits active vs archived nodes
+    const partitioned = partitionWorkspaceTrash([
+      tree[0],
+      { ...tree[1], archived_at: "2027-01-01T00:00:00Z" },
+    ]);
+    expect(partitioned.active.map((n) => n.id)).toEqual(["n-1"]);
+    expect(partitioned.trashed.map((n) => n.id)).toEqual(["n-2"]);
+
+    // Navigation history pruning & back/forward
+    let nav = createNavHistory();
+    nav = pushNavHistory(nav, "n-1");
+    nav = pushNavHistory(nav, "n-2");
+    nav = pushNavHistory(nav, "n-1a");
+    nav = goBackNavHistory(nav);
+    expect(getCurrentNavNodeId(nav)).toBe("n-2");
+    nav = goForwardNavHistory(nav);
+    expect(getCurrentNavNodeId(nav)).toBe("n-1a");
+    const pruned = pruneNavHistory(nav, new Set(["n-1", "n-1a"]));
+    expect(pruned.entries).toEqual(["n-1", "n-1a"]);
+    expect(getCurrentNavNodeId(pruned)).toBe("n-1a");
+
+    // W21 Advanced AND/OR filter groups + multi-level sort
+    const fields: TableSchema["fields"] = [
+      { key: "title", name: "Title", type: "text" },
+      { key: "status", name: "Status", type: "select" },
+      { key: "points", name: "Points", type: "number" },
+    ];
+    const records: TableRecord[] = [
+      {
+        id: "r1",
+        table_id: "t1",
+        cells: { title: "Alpha", status: "Done", points: 3 },
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+      {
+        id: "r2",
+        table_id: "t1",
+        cells: { title: "Beta", status: "Todo", points: 8 },
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+      {
+        id: "r3",
+        table_id: "t1",
+        cells: { title: "Gamma", status: "Done", points: 5 },
+        updated_at: "2027-01-01T00:00:00Z",
+      },
+    ];
+    const queried = applyAdvancedTableQuery(records, fields, {
+      filterGroup: {
+        op: "or",
+        conditions: [
+          { field: "status", op: "eq", value: "Done" },
+          { field: "points", op: "gte", value: 8 },
+        ],
+      },
+      sorts: [
+        { field: "status", dir: "asc" },
+        { field: "points", dir: "desc" },
+      ],
+    });
+    expect(queried.map((r) => r.id)).toEqual(["r3", "r1", "r2"]);
+  });
 });
 
 describe("Knowledge & Data Workbench views (headless UI against real API contracts)", () => {
@@ -653,7 +810,7 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.waitFor("id:page-editor-canvas");
     await app.waitFor("id:pages-rich-editor");
     expect(app.count("id:pages-sidebar")).toBe(0);
-    expect(app.texts()).toContain("已保存");
+    expect(app.texts().some((txt) => txt.startsWith("已编辑") || txt === "已保存")).toBe(true);
 
     await app.press("id:workspace-search-toggle");
     await app.waitFor("id:workspace-tree-search");
@@ -1097,7 +1254,8 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.waitFor("id:workspace-favorites-section");
     await app.waitFor("id:workspace-favorite-wn-1");
     expect(app.texts()).toContain("收藏");
-    expect(app.texts()).toContain("🚀");
+    // W2 zero-Emoji: legacy emoji icon falls back to monochrome ToneIcon
+    expect(app.texts()).not.toContain("🚀");
 
     // Collapse and re-expand Favorites section
     await app.press("id:workspace-favorites-toggle");
@@ -1110,9 +1268,15 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.waitFor("id:workspace-empty-child-wn-1");
     expect(app.texts()).toContain("内无子页面");
 
-    // Hover wn-1 and click `+` micro-button -> creates subpage with parent_id = "wn-1"
+    // Hover wn-1 and click `+` micro-button -> opens W4 CreateNodeMenu (no Folder) -> creates subpage with parent_id = "wn-1"
     await app.hover("id:workspace-node-row-wn-1");
     await app.press("id:workspace-node-add-wn-1");
+    await app.waitFor("id:workspace-create-node-menu");
+    await app.waitFor("id:workspace-create-page");
+    await app.waitFor("id:workspace-create-table");
+    await app.waitFor("id:workspace-create-file");
+    expect(app.accessibility("id:workspace-create-folder")).toBeNull();
+    await app.press("id:workspace-create-page");
     await app.waitFor("id:workspace-node-wn-sub-1");
     expect(createdNodes.length).toBe(1);
     expect(createdNodes[0].parent_id).toBe("wn-1");
@@ -1486,5 +1650,279 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.press("id:tables-view-tab-dashboard");
     await app.waitFor("id:table-dashboard-view");
     await app.waitFor("text:12");
+  });
+
+  test("WorkspaceView W1/W4/W12/W28: topbar `+` Popover toggles cleanly (no Folder), `...` Popover dispatches AI pipeline, and Trash Drawer restores & permanently deletes", async () => {
+    const restoreCalls: string[] = [];
+    const permanentDeleteCalls: string[] = [];
+
+    let archivedNodes = [
+      {
+        id: "wn-trash-1",
+        space_id: "default",
+        parent_id: null,
+        position: 5000,
+        provider_plugin: "core.kb",
+        node_kind: "page",
+        target_uri: "fdb://default/page/doc-2",
+        title_cache: "已归档会议纪要",
+        icon: null,
+        is_pinned: false,
+        archived_at: "2026-04-03T09:15:00.000Z",
+        updated_at: "2026-04-03T09:15:00.000Z",
+      },
+      {
+        id: "wn-trash-2",
+        space_id: "default",
+        parent_id: null,
+        position: 6000,
+        provider_plugin: "core.tables",
+        node_kind: "table",
+        target_uri: "fdb://default/table/tbl-1",
+        title_cache: "废弃冲刺表",
+        icon: null,
+        is_pinned: false,
+        archived_at: "2026-04-03T08:00:00.000Z",
+        updated_at: "2026-04-03T08:00:00.000Z",
+      },
+    ];
+
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      platform: "macos",
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes/trash": () =>
+          jsonResp({ nodes: archivedNodes }),
+        "POST */api/v1/spaces/default/workspace/nodes/*/restore": (req) => {
+          const parts = req.url.split("/");
+          const nodeId = parts[parts.length - 2] ?? "wn-trash-1";
+          restoreCalls.push(nodeId);
+          const found = archivedNodes.find((n) => n.id === nodeId);
+          archivedNodes = archivedNodes.filter((n) => n.id !== nodeId);
+          return jsonResp({
+            ...(found ?? archivedNodes[0]),
+            id: nodeId,
+            archived_at: null,
+          });
+        },
+        "DELETE */api/v1/spaces/default/workspace/nodes/*/permanent": (req) => {
+          const parts = req.url.split("/");
+          const nodeId = parts[parts.length - 2] ?? "wn-trash-2";
+          permanentDeleteCalls.push(nodeId);
+          archivedNodes = archivedNodes.filter((n) => n.id !== nodeId);
+          return jsonResp({ deleted: true, id: nodeId });
+        },
+        "GET */api/v1/spaces/default/workspace/nodes*": jsonResp({
+          nodes: [
+            {
+              id: "wn-1",
+              space_id: "default",
+              parent_id: null,
+              position: 1000,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-1",
+              title_cache: "桌面端设计",
+              icon: null,
+              is_pinned: false,
+              updated_at: "2026-04-02T10:00:00.000Z",
+            },
+          ],
+        }),
+        "GET */api/v1/plugins*": jsonResp({
+          plugins: [
+            { id: "core.kb", module_id: "kb", name: "KB", description: "", enabled: true },
+            { id: "core.tables", module_id: "tables", name: "Tables", description: "", enabled: true },
+          ],
+        }),
+      },
+    });
+
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-node-wn-1");
+    await app.waitFor("id:workspace-sidebar-topbar");
+
+    // 1. W1 & W4: Topbar `+` Popover opens cleanly on single press (no double-toggle) and omits Folder
+    await app.press("id:workspace-create-menu-btn");
+    await app.waitFor("id:workspace-create-node-menu");
+    await app.waitFor("id:workspace-create-page");
+    await app.waitFor("id:workspace-create-table");
+    await app.waitFor("id:workspace-create-file");
+    expect(app.accessibility("id:workspace-create-folder")).toBeNull();
+    // Second press closes cleanly (wait for Popover exit transition to finish)
+    await app.press("id:workspace-create-menu-btn");
+    await app.waitUntil(() => app.accessibility("id:workspace-create-node-menu") === null);
+
+    // 2. W12: Trash Drawer opens, lists archived nodes, restores one, and inline-confirms permanent delete
+    await app.press("id:workspace-trash-btn");
+    await app.waitFor("id:workspace-trash-drawer");
+    await app.waitFor("id:workspace-trash-item-wn-trash-1");
+    await app.waitFor("id:workspace-trash-item-wn-trash-2");
+
+    // Restore wn-trash-1 -> appears in active tree
+    await app.press("id:workspace-trash-restore-wn-trash-1");
+    await app.waitFor("text:已还原「已归档会议纪要」");
+    expect(restoreCalls).toEqual(["wn-trash-1"]);
+    expect(app.accessibility("id:workspace-trash-item-wn-trash-1")).toBeNull();
+
+    // Inline confirmation for permanent delete on wn-trash-2 (no native confirm)
+    await app.press("id:workspace-trash-delete-wn-trash-2");
+    await app.waitFor("id:workspace-trash-confirm-bar-wn-trash-2");
+    await app.press("id:workspace-trash-confirm-delete-wn-trash-2");
+    await app.waitFor("text:已永久删除「废弃冲刺表」");
+    expect(permanentDeleteCalls).toEqual(["wn-trash-2"]);
+    expect(app.accessibility("id:workspace-trash-item-wn-trash-2")).toBeNull();
+
+    // Close Trash drawer & verify restored node is visible in active tree
+    await app.press("id:workspace-trash-close");
+    await app.waitFor("id:workspace-node-wn-trash-1");
+
+    // 3. W1 & W28: Row `...` Popover opens independently & dispatches AI knowledge pipeline
+    await app.hover("id:workspace-node-row-wn-1");
+    await app.press("id:workspace-node-more-wn-1");
+    await app.waitFor("id:ctx-ai-pipeline-wn-1");
+    await app.press("id:ctx-ai-pipeline-wn-1");
+    await app.waitFor("text:已派发「桌面端设计」AI 知识流管道");
+    expect(app.texts()).toContain("active:agent");
+  });
+
+  test("WorkspaceView W3/W4/W5/W10/W12: safe `•••` delete (no top-bar ×), live title sync to tree/breadcrumbs/favorites, resource plugin menu, and `<` `>` nav history", async () => {
+    const patchCalls: { url: string; body: Record<string, unknown> }[] = [];
+
+    const app = await open("./workspace/WorkspaceTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      platform: "macos",
+      locale: "zh-Hans-CN",
+      network: {
+        ...buildTestNetwork(),
+        "GET */api/v1/spaces/default/workspace/nodes*": jsonResp({
+          nodes: [
+            {
+              id: "wn-1",
+              space_id: "default",
+              parent_id: null,
+              position: 1000,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-1",
+              title_cache: "桌面端设计",
+              icon: "file-text",
+              is_pinned: true,
+              updated_at: "2026-04-02T10:00:00.000Z",
+            },
+            {
+              id: "wn-2",
+              space_id: "default",
+              parent_id: null,
+              position: 2000,
+              provider_plugin: "core.kb",
+              node_kind: "page",
+              target_uri: "fdb://default/page/doc-2",
+              title_cache: "视觉规范",
+              icon: "sparkles",
+              is_pinned: false,
+              updated_at: "2026-04-02T09:00:00.000Z",
+            },
+          ],
+        }),
+        "GET */api/v1/kb/documents/doc-2": jsonResp({
+          id: "doc-2",
+          space_id: "default",
+          folder_id: null,
+          title: "视觉规范",
+          kind: "markdown",
+          mime_type: "text/markdown",
+          content_md: "# 视觉规范\n\n细节说明。",
+          updated_at: "2026-04-02T09:00:00.000Z",
+        }),
+        "GET */api/v1/plugins*": jsonResp({
+          plugins: [
+            { id: "core.kb", module_id: "kb", name: "KB", description: "", enabled: true },
+            { id: "core.tables", module_id: "tables", name: "Tables", description: "", enabled: true },
+            {
+              id: "ext.whiteboard",
+              module_id: "whiteboard",
+              name: "白板画布",
+              description: "自由构图与流程图协作",
+              category: "knowledge",
+              enabled: true,
+            },
+          ],
+        }),
+        "PATCH */api/v1/workspace/nodes/*": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as Record<string, unknown>;
+          patchCalls.push({ url: req.url, body });
+          const id = req.url.split("/").pop() ?? "wn-1";
+          return jsonResp({
+            id,
+            space_id: "default",
+            parent_id: null,
+            position: id === "wn-2" ? 2000 : 1000,
+            provider_plugin: "core.kb",
+            node_kind: "page",
+            target_uri: `fdb://default/page/${id === "wn-2" ? "doc-2" : "doc-1"}`,
+            title_cache: typeof body.title_cache === "string" ? body.title_cache : "桌面端设计",
+            icon: "file-text",
+            is_pinned: id === "wn-1",
+            updated_at: "2026-04-02T12:00:00.000Z",
+          });
+        },
+        "PATCH */api/v1/kb/documents/*": jsonResp({
+          id: "doc-1",
+          space_id: "default",
+          title: "实时标题同步",
+          kind: "markdown",
+          updated_at: "2026-04-02T12:00:00.000Z",
+        }),
+        "DELETE */api/v1/workspace/nodes/*": jsonResp({ deleted: true }),
+      },
+    });
+
+    await app.press("id:harness-nav-workspace");
+    await app.waitFor("id:workspace-node-wn-1");
+    await app.waitFor("id:workspace-node-wn-2");
+    await app.waitFor("id:pages-title-input");
+
+    // 1. W4: Top-bar `+` menu lists enabled space resource plugin (`ext.whiteboard`) alongside Page/Table/File, no Folder
+    await app.press("id:workspace-create-menu-btn");
+    await app.waitFor("id:workspace-create-node-menu");
+    await app.waitFor("id:workspace-create-plugin-ext.whiteboard");
+    expect(app.accessibility("id:workspace-create-folder")).toBeNull();
+    await app.press("id:workspace-create-menu-btn");
+    await app.waitUntil(() => app.accessibility("id:workspace-create-node-menu") === null);
+
+    // 2. W5: Editing document title in PageEditorCanvas syncs live to left tree, breadcrumbs, and Favorites
+    await app.clear("id:pages-title-input");
+    await app.type("id:pages-title-input", "实时标题同步");
+    await app.waitFor("text:实时标题同步");
+    expect(app.texts()).toContain("实时标题同步");
+    // Wait for debounced PATCH title_cache sync
+    await app.waitFor("id:pages-breadcrumb-current");
+    expect(
+      patchCalls.some((c) => c.url.endsWith("/wn-1") && c.body.title_cache === "实时标题同步"),
+    ).toBe(true);
+
+    // 3. W12: `<` `>` nav history buttons navigate back & forward between selected nodes
+    await app.press("id:workspace-node-wn-2");
+    await app.waitFor("id:workspace-page-canvas-doc-2");
+    await app.press("id:workspace-nav-back");
+    await app.waitFor("id:workspace-page-canvas-doc-1");
+    await app.press("id:workspace-nav-forward");
+    await app.waitFor("id:workspace-page-canvas-doc-2");
+
+    // 4. W3: No dangerous top-bar `×` delete button; delete lives safely inside `•••` More menu with Undo
+    expect(app.accessibility("id:pages-delete-btn")).toBeNull();
+    await app.press("id:chrome-more-btn");
+    await app.waitFor("id:chrome-more-menu");
+    await app.waitFor("id:pages-delete-btn");
+    await app.press("id:pages-delete-btn");
+    await app.waitFor("text:撤销");
+    expect(app.accessibility("id:workspace-node-wn-2")).toBeNull();
+    await app.press("text:撤销");
+    await app.waitFor("id:workspace-node-wn-2");
   });
 });

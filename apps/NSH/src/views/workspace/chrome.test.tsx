@@ -1,8 +1,10 @@
 /**
- * Behavioral unit & headless UI tests for Notion 1:1 Page Chrome (M2) & Editor Block Handles (M3):
- * - 6 Nano Banana built-in art covers + 8 restrained CSS gradients + custom URL validation
- * - Unified `WorkspacePageChrome` (45px minimal top bar, Cover pick/reposition/remove, Icon pick/remove, Pin, More menu)
- * - ProseMirror top-level block operations & `RichEditor` `contentLayer` `+` / `⋮⋮` `BlockSideHandles` + `BlockActionMenu`
+ * Behavioral unit & headless UI tests for Notion 1:1 Page Chrome (W2, W3, W6, W7, W13) & Editor Block Handles:
+ * - 6 Nano Banana built-in art covers + 8 restrained CSS gradients + light/dark theme hints + custom URL validation
+ * - Monochrome linear ToneIcon picker (5 categories, zero Emoji, search/filter, random ToneIconName, remove)
+ * - Unified `WorkspacePageChrome` (46px top bar, concise 3-state autosave, `<` `>` nav history, conditional cover overlay,
+ *   hover-disclosed Add Icon / Add Cover strip, safe `•••` delete menu, pageWidth & fontSize controls)
+ * - ProseMirror top-level block operations & `RichEditor` `contentLayer` block handles
  * - `TableCanvas` shared `WorkspacePageChrome` & Notion Gallery preview headers
  */
 import {
@@ -16,15 +18,19 @@ import {
   TaskList,
 } from "nsh/base";
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
-import { formatChromeTimestamp } from "./chrome/chromeI18n";
+import { localePreference, setLocalePreference } from "../../lib/i18n";
+import { isToneIconName } from "../../ui/ToneIcon";
+import { formatChromeSaveStatus, formatChromeTimestamp } from "./chrome/chromeI18n";
 import {
   clampCoverPosition,
   COVER_GRADIENT_PRESETS,
   COVER_IMAGE_PRESETS,
+  filterCoversByTheme,
   normalizeCustomCoverUrl,
   pickRandomCover,
   resolveCoverSource,
 } from "./chrome/coverPresets";
+import { ICON_CATALOG } from "./chrome/iconCatalog";
 import { parseToneIconName, pickRandomIcon } from "./chrome/IconPickerPopover";
 import {
   deleteBlock,
@@ -168,7 +174,7 @@ function buildChromeTestNetwork(): Record<string, StubResponse> {
           id: "rec-1",
           table_id: "tbl-collect",
           data: { title: "Notion 视觉对齐参考", status: "设计", score: 9 },
-          body_markdown: "全宽 200px 封面横幅与 45px 极简顶栏细节记录。",
+          body_markdown: "全宽 200px 封面横幅与 46px 极简顶栏细节记录。",
           updated_at: "2026-05-01T09:00:00.000Z",
         },
         {
@@ -184,8 +190,8 @@ function buildChromeTestNetwork(): Record<string, StubResponse> {
   };
 }
 
-describe("Cover presets, Icon helpers, and timestamp formatting", () => {
-  test("registers all 6 Nano Banana built-in covers and 8 restrained CSS gradients", () => {
+describe("Cover presets, monochrome Icon helpers, and 3-state autosave formatting", () => {
+  test("registers all 6 Nano Banana covers and 8 restrained gradients with light/dark theme hints", () => {
     expect(COVER_IMAGE_PRESETS.map((p) => p.id)).toEqual([
       "preset:dusk",
       "preset:mist",
@@ -197,26 +203,34 @@ describe("Cover presets, Icon helpers, and timestamp formatting", () => {
     expect(COVER_GRADIENT_PRESETS.length).toBe(8);
 
     for (const preset of COVER_IMAGE_PRESETS) {
+      expect(["light", "dark", "both"]).toContain(preset.themeHint);
       const resolved = resolveCoverSource(preset.id);
       expect(resolved.kind).toBe("preset");
       if (resolved.kind === "preset") {
         expect(resolved.preset.assetPath).toBe(`assets/covers/cover-${preset.slug}.jpg`);
         expect(Boolean(resolved.asset)).toBe(true);
       }
-      // Static assetPath string also resolves back to the bundled ImageAsset
       expect(resolveCoverSource(preset.assetPath).kind).toBe("preset");
     }
 
     for (const grad of COVER_GRADIENT_PRESETS) {
+      expect(["light", "dark", "both"]).toContain(grad.themeHint);
       const resolved = resolveCoverSource(grad.id);
       expect(resolved.kind).toBe("gradient");
       if (resolved.kind === "gradient") {
         expect(resolved.css.startsWith("linear-gradient(")).toBe(true);
       }
     }
+
+    const lightCovers = filterCoversByTheme(COVER_IMAGE_PRESETS, "light");
+    const darkCovers = filterCoversByTheme(COVER_IMAGE_PRESETS, "dark");
+    expect(lightCovers.length).toBeGreaterThan(0);
+    expect(darkCovers.length).toBeGreaterThan(0);
+    expect(lightCovers.every((c) => c.themeHint === "light" || c.themeHint === "both")).toBe(true);
+    expect(darkCovers.every((c) => c.themeHint === "dark" || c.themeHint === "both")).toBe(true);
   });
 
-  test("normalizes custom cover URLs safely, clamps position, and avoids repeating random covers", () => {
+  test("normalizes URLs safely, clamps position, picks monochrome ToneIconName, and formats 3-state save copy", () => {
     expect(normalizeCustomCoverUrl("https://cdn.example.com/cover.jpg")).toBe(
       "https://cdn.example.com/cover.jpg",
     );
@@ -239,12 +253,48 @@ describe("Cover presets, Icon helpers, and timestamp formatting", () => {
       expect(next.startsWith("preset:")).toBe(true);
     }
 
+    // Monochrome icon catalog & helpers (W2)
+    expect(ICON_CATALOG.length).toBe(5);
+    for (const cat of ICON_CATALOG) {
+      expect(cat.items.length).toBeGreaterThan(0);
+      for (const item of cat.items) {
+        expect(isToneIconName(item.id)).toBe(true);
+      }
+    }
+
+    expect(parseToneIconName("brain")).toBe("brain");
+    expect(parseToneIconName("tone:brain")).toBe("brain");
     expect(parseToneIconName("icon:brain")).toBe("brain");
     expect(parseToneIconName("icon:invalid-name")).toBeNull();
-    expect(parseToneIconName("🚀")).toBeNull();
-    expect(pickRandomIcon("📄")).not.toBe("📄");
-    expect(formatChromeTimestamp("2026-05-01T10:30:00.000Z").length).toBeGreaterThan(0);
+    expect(parseToneIconName("not-an-icon")).toBeNull();
+
+    for (let i = 0; i < 6; i += 1) {
+      const picked = pickRandomIcon("brain");
+      expect(picked).not.toBe("brain");
+      expect(isToneIconName(picked)).toBe(true);
+    }
+
+    // Concise 3-state autosave copy (W7) in both zh-CN and en
+    const ts = "2026-05-01T10:30:00.000Z";
+    const formattedTs = formatChromeTimestamp(ts);
+    expect(formattedTs.length).toBeGreaterThan(0);
     expect(formatChromeTimestamp("not-a-date")).toBe("");
+    const prevLocale = localePreference();
+    try {
+      setLocalePreference("zh-CN", false);
+      expect(formatChromeSaveStatus("saving", ts)).toBe("保存中…");
+      expect(formatChromeSaveStatus("dirty", ts)).toBe("• 未保存");
+      expect(formatChromeSaveStatus("saved", ts)).toBe(`已编辑 ${formattedTs}`);
+      expect(formatChromeSaveStatus("saved", null)).toBe("已保存");
+
+      setLocalePreference("en", false);
+      expect(formatChromeSaveStatus("saving", ts)).toBe("Saving…");
+      expect(formatChromeSaveStatus("dirty", ts)).toBe("• Unsaved");
+      expect(formatChromeSaveStatus("saved", ts)).toBe(`Edited ${formattedTs}`);
+      expect(formatChromeSaveStatus("saved", null)).toBe("Saved");
+    } finally {
+      setLocalePreference(prevLocale, false);
+    }
   });
 });
 
@@ -296,35 +346,29 @@ describe("ProseMirror top-level block side-handle operations", () => {
       let blocks = listTopLevelBlocks(session.getJSON());
       expect(blocks.length).toBe(3);
 
-      // Boundary checks: first block cannot move up; last block cannot move down
       expect(moveBlockUp(session, blocks[0])).toBe(false);
       expect(moveBlockDown(session, blocks[2])).toBe(false);
 
-      // Move Beta up -> [Beta, Alpha, Gamma]
       expect(moveBlockUp(session, blocks[1])).toBe(true);
       expect(getSessionMarkdown(session).indexOf("Beta")).toBeLessThan(
         getSessionMarkdown(session).indexOf("Alpha"),
       );
 
-      // Move Beta back down -> [Alpha, Beta, Gamma]
       blocks = listTopLevelBlocks(session.getJSON());
       expect(moveBlockDown(session, blocks[0])).toBe(true);
       expect(getSessionMarkdown(session).indexOf("Alpha")).toBeLessThan(
         getSessionMarkdown(session).indexOf("Beta"),
       );
 
-      // Duplicate Alpha -> 4 blocks
       blocks = listTopLevelBlocks(session.getJSON());
       expect(duplicateBlock(session, blocks[0])).toBe(true);
       blocks = listTopLevelBlocks(session.getJSON());
       expect(blocks.length).toBe(4);
 
-      // Delete duplicated second block -> back to 3 blocks
       expect(deleteBlock(session, blocks[1])).toBe(true);
       blocks = listTopLevelBlocks(session.getJSON());
       expect(blocks.length).toBe(3);
 
-      // Insert block below Alpha with `/` trigger
       const inserted = insertBlockBelowWithSlash(session, blocks[0], true);
       expect(inserted.applied).toBe(true);
       expect(inserted.slashRange).not.toBeNull();
@@ -332,9 +376,10 @@ describe("ProseMirror top-level block side-handle operations", () => {
       expect(blocks.length).toBe(4);
       expect(findTopLevelBlockAtPos(session.getJSON(), blocks[1].pos + 1)?.index).toBe(1);
 
-      // Caret sits cleanly in the newly inserted block
       session.run(setTextSelection(blocks[1].pos + 1));
-      expect(findTopLevelBlockAtPos(session.getJSON(), session.selection.anchor ?? 0)?.index).toBe(1);
+      expect(findTopLevelBlockAtPos(session.getJSON(), session.selection.anchor ?? 0)?.index).toBe(
+        1,
+      );
     } finally {
       session.dispose();
     }
@@ -342,8 +387,92 @@ describe("ProseMirror top-level block side-handle operations", () => {
 });
 
 describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
-  test("switches Nano Banana covers, CSS gradients, repositions, removes cover, and toggles Icon / Pin / More menu", async () => {
+  test("verifies W2/W3/W6/W7/W13 chrome contract: 3-state save, nav history, width/font toggles, safe delete, conditional cover overlay", async () => {
+    const app = await open("./chrome/ChromeTestHarness.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 820,
+      locale: "zh-Hans-CN",
+    });
+
+    await app.waitFor("id:workspace-page-chrome");
+    await app.waitFor("id:chrome-top-bar");
+    await app.waitFor("id:chrome-header-inset");
+
+    // 1. W7 concise 3-state autosave copy (no verbose concatenation)
+    const initialTexts = app.texts();
+    expect(initialTexts.some((t) => t.startsWith("已编辑 "))).toBe(true);
+    expect(initialTexts.some((t) => t.includes("上次编辑"))).toBe(false);
+
+    await app.press("id:harness-status-saving");
+    await app.waitFor("text:保存中…");
+
+    await app.press("id:harness-status-dirty");
+    await app.waitFor("text:• 未保存");
+
+    await app.press("id:harness-status-saved");
+    await app.waitUntil(() => app.texts().some((t) => t.startsWith("已编辑 ")));
+
+    // 2. W13 `<` `>` navigation history controls
+    await app.waitFor("id:chrome-nav-history");
+    await app.press("id:chrome-nav-back-btn");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("nav:doc-a")));
+    await app.press("id:chrome-nav-forward-btn");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("nav:doc-b")));
+
+    // 3. W3 hover-disclosed Add Icon / Add Cover strip (hidden by default, no quick-random-cover outside)
+    expect(app.count("id:chrome-hover-actions")).toBe(0);
+    expect(app.count("id:chrome-quick-random-cover-btn")).toBe(0);
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-cover-btn");
+    await app.waitFor("id:chrome-add-icon-btn");
+
+    // 4. Cover picker with light/dark theme filter & Random cover inside picker
+    await app.press("id:chrome-add-cover-btn");
+    await app.waitFor("id:cover-picker-popover");
+    await app.waitFor("id:cover-picker-theme-filter");
+    await app.press("id:cover-theme-filter-dark");
+    await app.waitFor("id:cover-preset-fjord");
+    expect(app.count("id:cover-preset-mist")).toBe(0);
+    await app.press("id:cover-preset-fjord");
+    await app.waitFor("id:chrome-cover-banner");
+
+    // 5. W6 strict conditional cover action overlay (zero opacity:0.01 invisible toolbar when unhovered)
+    await app.hover("id:harness-body-slot");
+    await app.waitUntil(() => app.count("id:chrome-cover-actions") === 0);
+
+    await app.hover("id:chrome-cover-banner");
+    await app.waitFor("id:chrome-cover-actions");
+    await app.press("id:chrome-change-cover-btn");
+    await app.waitFor("id:cover-picker-crop-section");
+    await app.press("id:cover-picker-random-btn");
+    await app.waitFor("id:chrome-cover-banner");
+
+    // 6. W13 reading width toggle, font size selector, version history, and W3 safe delete inside `•••` menu
+    expect(app.count("id:chrome-more-delete")).toBe(0);
+    await app.press("id:chrome-more-btn");
+    await app.waitFor("id:chrome-more-menu");
+    await app.waitFor("id:chrome-more-fontsize-group");
+
+    await app.press("id:chrome-more-fontsize-large");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("font:large")));
+
+    await app.press("id:chrome-more-full-width");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("width:wide")));
+
+    await app.press("id:chrome-more-version-history");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("hist:1")));
+
+    // Re-open `•••` menu and trigger safe destructive Delete
+    await app.press("id:chrome-more-btn");
+    await app.waitFor("id:chrome-more-delete");
+    await app.press("id:chrome-more-delete");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("del:1")));
+  });
+
+  test("switches Nano Banana covers, CSS gradients, repositions, picks monochrome icons, and uses safe `•••` delete on PagesView", async () => {
     const app = await open("./editor/EditorTestHarness.tsx", {
+      platform: "macos",
       width: 1360,
       height: 860,
       locale: "zh-Hans-CN",
@@ -352,9 +481,13 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:workspace-page-chrome");
     await app.waitFor("id:chrome-top-bar");
     expect(app.count("id:pages-save-btn")).toBe(0);
-    expect(app.texts()).toContain("已保存");
+    // W3: dangerous top-bar `×` delete button is completely removed
+    expect(app.count("id:pages-delete-btn")).toBe(0);
+    expect(app.texts().some((t) => t.startsWith("已编辑 "))).toBe(true);
 
-    // 1. Add Nano Banana built-in cover (preset:fjord)
+    // 1. Hover header zone -> Add Nano Banana built-in cover (preset:fjord)
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-cover-btn");
     await app.press("id:chrome-add-cover-btn");
     await app.waitFor("id:cover-picker-popover");
     await app.waitFor("id:cover-preset-fjord");
@@ -362,7 +495,9 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:chrome-cover-banner");
     await app.waitFor("id:chrome-cover-image");
 
-    // 2. Reposition cover (50% -> 35% -> Done)
+    // 2. Hover cover banner -> Reposition cover (50% -> 35% -> Done)
+    await app.hover("id:chrome-cover-banner");
+    await app.waitFor("id:chrome-reposition-cover-btn");
     await app.press("id:chrome-reposition-cover-btn");
     await app.waitFor("id:chrome-reposition-bar");
     await app.press("id:chrome-reposition-up-btn");
@@ -371,6 +506,8 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     expect(app.count("id:chrome-reposition-bar")).toBe(0);
 
     // 3. Switch to restrained CSS gradient cover (gradient:sage)
+    await app.hover("id:chrome-cover-banner");
+    await app.waitFor("id:chrome-change-cover-btn");
     await app.press("id:chrome-change-cover-btn");
     await app.waitFor("id:cover-picker-tab-gradient");
     await app.press("id:cover-picker-tab-gradient");
@@ -378,20 +515,24 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.press("id:cover-gradient-sage");
     await app.waitFor("id:chrome-cover-gradient");
 
-    // 4. Remove cover, then apply one-click random Nano Banana cover
+    // 4. Remove cover, then apply random cover from inside CoverPickerPopover
+    await app.hover("id:chrome-cover-banner");
+    await app.waitFor("id:chrome-remove-cover-btn");
     await app.press("id:chrome-remove-cover-btn");
     expect(app.count("id:chrome-cover-banner")).toBe(0);
-    await app.press("id:chrome-quick-random-cover-btn");
+
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-cover-btn");
+    await app.press("id:chrome-add-cover-btn");
+    await app.waitFor("id:cover-picker-random-btn");
+    await app.press("id:cover-picker-random-btn");
     await app.waitFor("id:chrome-cover-banner");
 
-    // 5. Pick Monochrome Tone icon -> switch category to engineering -> pick brain -> remove icon
+    // 5. W2 Monochrome linear IconPicker: switch category -> pick `brain` -> remove icon (zero Emoji)
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-icon-btn");
     await app.press("id:chrome-add-icon-btn");
     await app.waitFor("id:icon-picker-popover");
-    await app.waitFor("id:icon-picker-mono-file-text");
-    await app.press("id:icon-picker-mono-file-text");
-    await app.waitFor("id:chrome-icon-display");
-
-    await app.press("id:chrome-icon-btn");
     await app.waitFor("id:icon-picker-cat-engineering");
     await app.press("id:icon-picker-cat-engineering");
     await app.waitFor("id:icon-picker-mono-brain");
@@ -403,20 +544,20 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.press("id:icon-picker-remove-btn");
     expect(app.count("id:chrome-icon-display")).toBe(0);
 
-    // 6. Minimal top bar: Pin toggle (☆ -> ★) & More `•••` menu
-    expect(app.texts()).toContain("☆");
+    // 6. Minimal top bar: Monochrome Pin star toggle & More `•••` menu with safe Delete
     await app.press("id:chrome-pin-btn");
-    await app.waitFor("text:★");
 
     await app.press("id:chrome-more-btn");
     await app.waitFor("id:chrome-more-menu");
     await app.waitFor("id:chrome-more-duplicate");
     await app.waitFor("id:chrome-more-random-cover");
-    await app.waitFor("id:chrome-more-delete");
+    // PagesView passes `deleteBtnTestID="pages-delete-btn"`, now safely nested inside `•••` menu
+    await app.waitFor("id:pages-delete-btn");
   });
 
   test("renders editor contentLayer `+` / `⋮⋮` block handles and executes turn-into, move, duplicate, and delete", async () => {
     const app = await open("./editor/EditorTestHarness.tsx", {
+      platform: "macos",
       width: 1360,
       height: 860,
       locale: "zh-Hans-CN",
@@ -427,13 +568,11 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:editor-block-add-btn");
     await app.waitFor("id:editor-block-menu-btn");
 
-    // 1. Open `⋮⋮` block action menu -> turn first paragraph into Heading 2
     await app.press("id:editor-block-menu-btn");
     await app.waitFor("id:block-action-menu");
     await app.press("id:block-action-turn-h2");
     await app.waitUntil(() => app.count("id:block-action-menu") === 0);
 
-    // 2. Move block down -> then back up
     await app.press("id:editor-block-menu-btn");
     await app.waitFor("id:block-action-move-down");
     await app.press("id:block-action-move-down");
@@ -442,7 +581,6 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:block-action-move-up");
     await app.press("id:block-action-move-up");
 
-    // 3. Duplicate block -> delete block
     await app.press("id:editor-block-menu-btn");
     await app.waitFor("id:block-action-duplicate");
     await app.press("id:block-action-duplicate");
@@ -451,15 +589,15 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:block-action-delete");
     await app.press("id:block-action-delete");
 
-    // 4. Click `+` handle -> inserts new block below and opens `/` slash menu
     await app.press("id:editor-block-add-btn");
     await app.waitFor("id:editor-slash-menu");
     await app.press("id:editor-slash-item-quote");
     expect(app.count("id:editor-slash-menu")).toBe(0);
   });
 
-  test("shares WorkspacePageChrome on TableCanvas with Cover, Icon, Pin, single-row View Bar, and Gallery preview cards", async () => {
+  test("shares WorkspacePageChrome on TableCanvas with Cover, Monochrome Icon, Pin, single-row View Bar, and Gallery preview cards", async () => {
     const app = await open("./WorkspaceTestHarness.tsx", {
+      platform: "macos",
       width: 1360,
       height: 860,
       locale: "zh-Hans-CN",
@@ -472,12 +610,16 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:tables-active-name");
     expect(app.texts()).toContain("收集");
 
-    // Apply Nano Banana cover + Emoji icon + Favorite star directly on TableCanvas
+    // Apply Nano Banana cover + Monochrome ToneIcon + Favorite star directly on TableCanvas
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-cover-btn");
     await app.press("id:chrome-add-cover-btn");
     await app.waitFor("id:cover-preset-dusk");
     await app.press("id:cover-preset-dusk");
     await app.waitFor("id:chrome-cover-banner");
 
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-icon-btn");
     await app.press("id:chrome-add-icon-btn");
     await app.waitFor("id:icon-picker-cat-data");
     await app.press("id:icon-picker-cat-data");
@@ -486,7 +628,6 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:chrome-icon-display");
 
     await app.press("id:chrome-pin-btn");
-    await app.waitFor("text:★");
 
     // Switch to Gallery view and verify Notion preview headers on both body & empty cards
     await app.press("id:tables-view-tab-gallery");
@@ -496,7 +637,7 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     expect(app.texts().some((line) => line.includes("全宽 200px 封面横幅"))).toBe(true);
   });
 
-  test("syncs WorkspacePageChrome cover/icon/pin directly to left workspace tree + PG17 and persists Table Saved Views", async () => {
+  test("syncs WorkspacePageChrome cover/monochrome-icon/pin directly to left workspace tree + PG17 and persists Table Saved Views", async () => {
     const patchCalls: { url: string; body: Record<string, unknown> }[] = [];
     const savedViewsCalls: { url: string; body: { views?: unknown[] } }[] = [];
 
@@ -536,6 +677,7 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     ];
 
     const app = await open("./WorkspaceTestHarness.tsx", {
+      platform: "macos",
       width: 1360,
       height: 860,
       locale: "zh-Hans-CN",
@@ -568,12 +710,16 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:workspace-view");
     await app.waitFor("id:workspace-page-chrome");
 
-    // 1. Pick cover + icon + star inside PageEditorCanvas -> syncs instantaneously to tree & PATCH API
+    // 1. Pick cover + monochrome icon + star inside PageEditorCanvas -> syncs instantaneously to tree & PATCH API
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-cover-btn");
     await app.press("id:chrome-add-cover-btn");
     await app.waitFor("id:cover-preset-sage");
     await app.press("id:cover-preset-sage");
     await app.waitFor("id:chrome-cover-banner");
 
+    await app.hover("id:chrome-header-zone");
+    await app.waitFor("id:chrome-add-icon-btn");
     await app.press("id:chrome-add-icon-btn");
     await app.waitFor("id:icon-picker-cat-markers");
     await app.press("id:icon-picker-cat-markers");
@@ -586,7 +732,7 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:workspace-favorite-wn-page-1");
 
     expect(patchCalls.some((c) => c.body.cover_url === "preset:sage")).toBe(true);
-    expect(patchCalls.some((c) => c.body.icon === "tone:rocket")).toBe(true);
+    expect(patchCalls.some((c) => c.body.icon === "rocket")).toBe(true);
     expect(patchCalls.some((c) => c.body.is_pinned === true)).toBe(true);
 
     // 2. Switch to Table node -> save a Saved View -> persists via PATCH /api/v1/tables/{id}/views

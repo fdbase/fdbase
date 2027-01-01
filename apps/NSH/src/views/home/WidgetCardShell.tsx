@@ -1,20 +1,23 @@
 /**
  * WidgetCardShell — Apple G² continuous-corner card shell for Home Bento widgets.
- * Supports `default` / `inverted` Tone UI surfaces, monochrome ToneIcon header,
- * silent right-side actions (+ / ↗ / ... Popover menu), and explicit
- * `loading` / `locked` / `unavailable` / `error` states.
+ * Supports `default` / `inverted` Tone UI surfaces, `comfortable` / `compact` density,
+ * monochrome ToneIcon header with restrained silent-refresh indicator,
+ * inline `WidgetConfigPopover`, edit-mode duplicate/reorder/remove controls,
+ * and explicit `loading` / `locked` / `unavailable` / `error` states.
  */
-import { type JSX, signal, Text, View } from "nsh";
-import { Button, Popover } from "nsh/base";
-import { t } from "../../lib/i18n";
+import { type JSX, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { resolvedLocale, t } from "../../lib/i18n";
 import type {
   CanvasWidgetItem,
   ResolvedWidgetData,
+  WidgetDensity,
   WidgetSize,
   WidgetSurface,
 } from "../../lib/types";
 import { G2, MOTION, ToneButton, ToneIcon } from "../../ui";
 import { ALL_WIDGET_SIZES } from "./defaults";
+import { WidgetConfigPopover } from "./WidgetConfigPopover";
 import {
   dispatchWidgetAction,
   resolveIconName,
@@ -26,39 +29,65 @@ export interface WidgetCardShellProps {
   widget: CanvasWidgetItem;
   resolved?: ResolvedWidgetData | null;
   loading?: boolean;
+  refreshing?: boolean;
   editMode?: boolean;
   dragging?: boolean;
   handlers?: WidgetInteractionHandlers;
   onQuickAdd?: () => void;
   /** Optional alias for `onQuickAdd` (renders `+` only when a handler is provided). */
   onAdd?: () => void;
+  onRename?: (title: string) => void;
   onResize?: (size: WidgetSize) => void;
   onSurfaceChange?: (surface: WidgetSurface) => void;
+  onDensityChange?: (density: WidgetDensity) => void;
+  onDuplicate?: () => void;
+  onRefreshWidget?: () => void;
   onRemove?: () => void;
   onRetry?: () => void;
   onShiftOrder?: (delta: -1 | 1) => void;
 }
 
 export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
-  const menuOpen = signal<boolean>(false);
+  const isZh = () => resolvedLocale() === "zh-CN";
+  const surface = (): WidgetSurface => props.widget.appearance?.surface ?? "default";
+  const density = (): WidgetDensity => props.widget.appearance?.density ?? "comfortable";
+  const isInverted = () => surface() === "inverted";
+  const isCompact = () => density() === "compact";
 
-  const isInverted = () => props.widget.appearance?.surface === "inverted";
   const title = () => props.resolved?.title || props.widget.title || props.widget.source_id;
   const iconName = () => resolveIconName(props.resolved?.icon || props.widget.icon, "blocks");
   const targetUri = () => props.resolved?.uri || props.widget.uri;
   const quickAddHandler = () => props.onQuickAdd ?? props.onAdd;
   const hasMenuActions = () =>
-    Boolean(props.onResize || props.onSurfaceChange || props.onRemove);
+    Boolean(
+      props.onRename ||
+        props.onResize ||
+        props.onSurfaceChange ||
+        props.onDensityChange ||
+        props.onRefreshWidget ||
+        props.onDuplicate ||
+        props.onRemove,
+    );
   const allowedSizes = () =>
     props.widget.supported_sizes?.length ? props.widget.supported_sizes : ALL_WIDGET_SIZES;
 
-  const surfaceClass = () =>
-    isInverted()
-      ? "bg-foreground border border-foreground"
-      : "bg-surface border border-border/60";
+  // Tone UI: Fill or border, never both (only dashed frame in edit mode or elevated ring while dragging)
+  const surfaceClass = () => {
+    if (isInverted()) {
+      if (props.dragging) return "bg-foreground border border-ring shadow-tone-m";
+      if (props.editMode) return "bg-foreground border border-dashed border-background/35";
+      return "bg-foreground";
+    }
+    if (props.dragging) return "bg-surface border border-ring shadow-tone-m";
+    if (props.editMode) return "bg-surface border border-dashed border-outline";
+    return "bg-surface";
+  };
+
+  const densityClass = () => (isCompact() ? "p-3 gap-2" : "p-4 gap-3");
   const titleColor = () => (isInverted() ? "text-background" : "text-foreground");
   // WCAG AA compliant secondary text in both light & dark modes (and inverted surfaces)
   const secondaryColor = () => (isInverted() ? "text-background/80" : "text-ink-secondary");
+  const refreshHintColor = () => (isInverted() ? "text-background/75" : "text-ink-tertiary");
   const headerIconTint = () =>
     isInverted()
       ? "tint-background/85 hover:tint-background"
@@ -67,6 +96,10 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
     isInverted()
       ? "hover:bg-background/15 active:bg-background/25"
       : "hover:bg-tint-field active:bg-tint-strong";
+  const editIconBtnFill = () =>
+    isInverted()
+      ? "bg-background/15 hover:bg-background/25 active:bg-background/30"
+      : "bg-tint-group hover:bg-tint-field active:bg-tint-strong";
 
   const status = () => {
     if (props.loading && !props.resolved) return "loading" as const;
@@ -77,11 +110,9 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
     <View
       testID={`widget-card-${props.widget.id}`}
       style={G2}
-      class={`flex-1 h-full rounded-[20px] p-4 gap-3 overflow-hidden ${surfaceClass()} ${
-        props.dragging ? "border-ring shadow-tone-m" : ""
-      } ${props.editMode ? "border-dashed" : ""}`}
+      class={`flex-1 h-full rounded-[20px] overflow-hidden ${densityClass()} ${surfaceClass()}`}
     >
-      {/* Header Row: Monochrome Icon + Title + Silent Right Actions */}
+      {/* Header Row: Monochrome Icon + Title + Silent Refresh Hint + Right Actions */}
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <ToneIcon
@@ -89,11 +120,26 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
             size={15}
             class={isInverted() ? "tint-background/85" : "tint-ink-secondary"}
           />
-          <Text class={`text-sm font-medium truncate flex-1 ${titleColor()}`}>{title()}</Text>
+          <Text class={`text-sm font-medium truncate ${titleColor()}`}>{title()}</Text>
+          <If when={Boolean(props.refreshing)}>
+            <View
+              testID={`widget-refreshing-${props.widget.id}`}
+              class="flex-row items-center gap-1 shrink-0"
+            >
+              <ToneIcon
+                name="refresh-cw"
+                size={11}
+                class={isInverted() ? "tint-background/75" : "tint-ink-tertiary"}
+              />
+              <Text class={`text-[11px] leading-none ${refreshHintColor()}`}>
+                {isZh() ? "更新中" : "Syncing"}
+              </Text>
+            </View>
+          </If>
         </View>
 
         <If when={!props.editMode}>
-          <View class="flex-row items-center gap-0.5">
+          <View class="flex-row items-center gap-0.5 shrink-0">
             <If when={Boolean(quickAddHandler())}>
               <Button
                 testID={`widget-quick-add-${props.widget.id}`}
@@ -117,134 +163,80 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
               </Button>
             </If>
             <If when={hasMenuActions()}>
-              <Popover
-                open={menuOpen()}
-                onOpenChange={(e) => menuOpen.set(e.open)}
-                placement="bottom"
-                trigger={
-                  <Button
-                    testID={`widget-more-${props.widget.id}`}
-                    accessibilityLabel={t("widget.moreA11y", { title: title() })}
-                    style={MOTION.press}
-                    class={`w-6 h-6 rounded-[8px] items-center justify-center ${iconBtnHover()}`}
-                    onPress={() => menuOpen.set(!menuOpen())}
-                  >
-                    <ToneIcon name="more-horizontal" size={13} class={headerIconTint()} />
-                  </Button>
-                }
-              >
-                <View
-                  style={G2}
-                  class="min-w-[180px] rounded-[14px] bg-popover border border-border/70 p-2 gap-1.5 shadow-tone-m"
-                >
-                  <If when={Boolean(props.onResize)}>
-                    <Text class="text-[11px] font-medium text-ink-secondary px-2 pt-0.5">
-                      {t("widget.menu.resize")}
-                    </Text>
-                    <View class="flex-row flex-wrap gap-1 px-1">
-                      <Each of={allowedSizes()} key={(sz) => sz}>
-                        {(sz) => (
-                          <Button
-                            testID={`widget-menu-size-${props.widget.id}-${sz()}`}
-                            accessibilityLabel={`${t("widget.menu.resize")} ${sz()}`}
-                            class={`px-2 py-1 rounded-[8px] ${
-                              props.widget.size === sz()
-                                ? "bg-foreground"
-                                : "bg-tint-group hover:bg-tint-field"
-                            }`}
-                            onPress={() => {
-                              props.onResize?.(sz());
-                              menuOpen.set(false);
-                            }}
-                          >
-                            <Text
-                              class={`text-[11px] font-medium ${
-                                props.widget.size === sz() ? "text-background" : "text-foreground"
-                              }`}
-                            >
-                              {sz()}
-                            </Text>
-                          </Button>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-
-                  <If when={Boolean(props.onResize && (props.onSurfaceChange || props.onRemove))}>
-                    <View class="h-[1px] bg-border/60 my-0.5" />
-                  </If>
-
-                  <If when={Boolean(props.onSurfaceChange)}>
-                    <Button
-                      testID={`widget-menu-surface-${props.widget.id}`}
-                      accessibilityLabel={
-                        isInverted()
-                          ? t("widget.menu.surfaceDefault")
-                          : t("widget.menu.surfaceInverted")
-                      }
-                      class="flex-row items-center gap-2 px-2 py-1.5 rounded-[8px] hover:bg-tint-field"
-                      onPress={() => {
-                        props.onSurfaceChange?.(isInverted() ? "default" : "inverted");
-                        menuOpen.set(false);
-                      }}
-                    >
-                      <ToneIcon name={isInverted() ? "sun" : "moon"} size={13} class="tint-foreground" />
-                      <Text class="text-xs text-foreground">
-                        {isInverted()
-                          ? t("widget.menu.surfaceDefault")
-                          : t("widget.menu.surfaceInverted")}
-                      </Text>
-                    </Button>
-                  </If>
-
-                  <If when={Boolean(props.onRemove)}>
-                    <Button
-                      testID={`widget-menu-remove-${props.widget.id}`}
-                      accessibilityLabel={t("widget.removeA11y", { title: title() })}
-                      class="flex-row items-center gap-2 px-2 py-1.5 rounded-[8px] hover:bg-tint-field"
-                      onPress={() => {
-                        menuOpen.set(false);
-                        props.onRemove?.();
-                      }}
-                    >
-                      <ToneIcon name="x" size={13} class="tint-destructive" />
-                      <Text class="text-xs text-destructive">{t("widget.menu.remove")}</Text>
-                    </Button>
-                  </If>
-                </View>
-              </Popover>
+              <WidgetConfigPopover
+                widgetId={props.widget.id}
+                title={title()}
+                size={props.widget.size}
+                allowedSizes={allowedSizes()}
+                surface={surface()}
+                density={density()}
+                inverted={isInverted()}
+                onRename={props.onRename}
+                onResize={props.onResize}
+                onSurfaceChange={props.onSurfaceChange}
+                onDensityChange={props.onDensityChange}
+                onRefreshWidget={props.onRefreshWidget}
+                onDuplicate={props.onDuplicate}
+                onRemove={props.onRemove}
+              />
             </If>
           </View>
         </If>
 
-        {/* Edit-Mode Quick Controls (Keyboard-accessible Reorder + Remove) */}
+        {/* Edit-Mode Quick Controls (Duplicate + Keyboard-accessible Reorder + Remove) */}
         <If when={Boolean(props.editMode)}>
-          <View class="flex-row items-center gap-1">
+          <View class="flex-row items-center gap-1 shrink-0">
+            <If when={Boolean(props.onDuplicate)}>
+              <Button
+                testID={`widget-duplicate-${props.widget.id}`}
+                accessibilityLabel={isZh() ? `复制 ${title()}` : `Duplicate ${title()}`}
+                style={MOTION.press}
+                class={`w-6 h-6 rounded-[8px] items-center justify-center ${editIconBtnFill()}`}
+                onPress={() => props.onDuplicate?.()}
+              >
+                <ToneIcon
+                  name="copy"
+                  size={12}
+                  class={isInverted() ? "tint-background" : "tint-foreground"}
+                />
+              </Button>
+            </If>
             <If when={Boolean(props.onShiftOrder)}>
               <Button
                 testID={`widget-shift-prev-${props.widget.id}`}
                 accessibilityLabel={t("widget.moveUpA11y", { title: title() })}
-                class={`w-6 h-6 rounded-[8px] items-center justify-center ${iconBtnHover()}`}
+                style={MOTION.press}
+                class={`w-6 h-6 rounded-[8px] items-center justify-center ${editIconBtnFill()}`}
                 onPress={() => props.onShiftOrder?.(-1)}
               >
-                <ToneIcon name="chevron-left" size={13} class={headerIconTint()} />
+                <ToneIcon
+                  name="chevron-left"
+                  size={13}
+                  class={isInverted() ? "tint-background" : "tint-foreground"}
+                />
               </Button>
               <Button
                 testID={`widget-shift-next-${props.widget.id}`}
                 accessibilityLabel={t("widget.moveDownA11y", { title: title() })}
-                class={`w-6 h-6 rounded-[8px] items-center justify-center ${iconBtnHover()}`}
+                style={MOTION.press}
+                class={`w-6 h-6 rounded-[8px] items-center justify-center ${editIconBtnFill()}`}
                 onPress={() => props.onShiftOrder?.(1)}
               >
-                <ToneIcon name="chevron-right" size={13} class={headerIconTint()} />
+                <ToneIcon
+                  name="chevron-right"
+                  size={13}
+                  class={isInverted() ? "tint-background" : "tint-foreground"}
+                />
               </Button>
             </If>
             <If when={Boolean(props.onRemove)}>
               <Button
                 testID={`widget-remove-${props.widget.id}`}
                 accessibilityLabel={t("widget.removeA11y", { title: title() })}
+                style={MOTION.press}
                 class={`w-6 h-6 rounded-[8px] items-center justify-center ${
                   isInverted()
-                    ? "bg-background/15 hover:bg-background/25"
+                    ? "bg-background/15 hover:bg-background/25 active:bg-background/30"
                     : "bg-destructive/10 hover:bg-destructive/20"
                 }`}
                 onPress={() => props.onRemove?.()}
@@ -291,29 +283,29 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
             testID={`widget-locked-${props.widget.id}`}
           >
             {/* Subtle blurred-data skeleton silhouette (Tone UI 90/9/1 monochrome) */}
-            <View class="gap-2.5 opacity-45 px-1">
+            <View class="gap-2.5 px-1">
               <View
                 style={G2}
                 class={`h-[14px] w-3/4 rounded-[6px] ${
-                  isInverted() ? "bg-background/20" : "bg-tint-strong/60"
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
                 }`}
               />
               <View
                 style={G2}
                 class={`h-[14px] w-full rounded-[6px] ${
-                  isInverted() ? "bg-background/20" : "bg-tint-strong/60"
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
                 }`}
               />
               <View
                 style={G2}
                 class={`h-[14px] w-2/3 rounded-[6px] ${
-                  isInverted() ? "bg-background/20" : "bg-tint-strong/60"
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
                 }`}
               />
               <View
                 style={G2}
                 class={`h-[14px] w-5/6 rounded-[6px] ${
-                  isInverted() ? "bg-background/20" : "bg-tint-strong/60"
+                  isInverted() ? "bg-background/15" : "bg-tint-group"
                 }`}
               />
             </View>
@@ -448,7 +440,9 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
         <If when={status() === "ok" && Boolean(props.resolved?.spec)}>
           <WidgetPrimitiveRenderer
             spec={props.resolved!.spec!}
+            widgetId={props.widget.id}
             inverted={isInverted()}
+            compact={isCompact()}
             handlers={props.handlers}
           />
         </If>
@@ -467,6 +461,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                 <Button
                   testID={`widget-edit-size-${props.widget.id}-${sz()}`}
                   accessibilityLabel={`${t("widget.menu.resize")} ${sz()}`}
+                  style={MOTION.press}
                   class={`px-2 py-0.5 rounded-[7px] ${
                     props.widget.size === sz()
                       ? isInverted()
@@ -479,7 +474,7 @@ export function WidgetCardShell(props: WidgetCardShellProps): JSX.Element {
                   onPress={() => props.onResize?.(sz())}
                 >
                   <Text
-                    class={`text-[11px] font-medium ${
+                    class={`text-[11px] font-medium tabular-nums ${
                       props.widget.size === sz()
                         ? isInverted()
                           ? "text-foreground"

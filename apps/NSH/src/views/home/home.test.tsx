@@ -28,6 +28,7 @@ import {
 } from "./defaults";
 import { buildMonthGrid, filterCalendarSplitItems } from "./primitives/CalendarPrimitive";
 import { flattenChartSeries, formatChartValue, truncateChartLabel } from "./primitives/ChartPrimitive";
+import { clearHomeSwrCache } from "./useHomeCanvasController";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
   return {
@@ -651,5 +652,324 @@ describe("HomeView Polish, Deep Links, Undo & Silent Refresh (T6/T7/T9)", () => 
     await app.waitFor("id:widget-card-w-countdown");
     expect(undoCalledCount).toBe(1);
     expect(app.count("id:widget-loading-w-countdown")).toBe(0);
+  });
+});
+
+describe("Wave 2 Controller & View Integration", () => {
+  test("SWR cache hydrates instantly on remount with zero skeleton flash", async () => {
+    clearHomeSwrCache();
+    const app = await open("./HomeTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildOfflineCanvasNetwork(),
+    });
+
+    await app.waitFor("id:home-view");
+    await app.waitFor("id:home-recent-doc-1");
+
+    // Unmount HomeView, then remount — SWR cache must render cards immediately with 0 skeletons
+    await app.press("id:harness-mode-blank");
+    await app.waitFor("id:harness-blank-view");
+    await app.press("id:harness-mode-home");
+    await app.waitFor("id:home-view");
+
+    expect(app.count("id:widget-card-w-recent-docs")).toBe(1);
+    expect(app.count("id:widget-loading-w-recent-docs")).toBe(0);
+    expect(app.texts().join(" | ")).toContain("桌面端架构");
+    clearHomeSwrCache();
+  });
+
+  test("HomeCommandBar slash commands (/edit, /compact, /focus) and natural-language rename work end-to-end", async () => {
+    clearHomeSwrCache();
+    const app = await open("./HomeTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildOfflineCanvasNetwork(),
+    });
+
+    await app.waitFor("id:home-view");
+    await app.waitFor("id:widget-card-w-countdown");
+
+    // Natural-language rename
+    await app.type("id:home-ai-input", "把倒计时改名为冲刺倒计时");
+    await app.press("id:home-ai-send-btn");
+    await app.waitFor("text:冲刺倒计时");
+
+    // Slash command /edit toggles edit mode on and off
+    await app.type("id:home-ai-input", "/edit");
+    await app.waitFor("id:home-slash-menu");
+    await app.press("id:home-ai-send-btn");
+    await app.waitFor("id:home-done-edit-btn");
+    await app.waitFor("id:home-compact-layout-btn");
+
+    await app.type("id:home-ai-input", "/edit");
+    await app.press("id:home-ai-send-btn");
+    await app.waitFor("id:home-edit-layout-btn");
+
+    // Slash command /compact compacts grid and notifies user
+    await app.type("id:home-ai-input", "/compact");
+    await app.press("id:home-ai-send-btn");
+    await app.waitFor("text:已自动紧致整理桌面布局");
+
+    // Slash command /focus applies Focus template (includes checklist & countdown)
+    await app.type("id:home-ai-input", "/focus");
+    await app.press("id:home-ai-send-btn");
+    await app.waitFor("id:widget-card-w-focus-checklist");
+    await app.waitFor("id:widget-card-w-focus-countdown");
+    clearHomeSwrCache();
+  });
+
+  test("WidgetConfigPopover supports rename, density toggle, duplicate, and targeted single-card refresh", async () => {
+    clearHomeSwrCache();
+    let resolveCalls = 0;
+    let lastResolveCount = 0;
+    const offlineBase = buildOfflineCanvasNetwork();
+    delete offlineBase["GET */api/v1/canvases*"];
+    delete offlineBase["PUT */api/v1/canvases/*"];
+    delete offlineBase["POST */api/v1/canvases/*"];
+
+    const baseCanvas = {
+      id: "cv-micro",
+      space_id: "default",
+      scope_type: "home",
+      title: "主页",
+      revision: 1,
+      is_default: true,
+      updated_at: "2026-04-12T10:00:00Z",
+      layout: {
+        version: 1,
+        columns: 4,
+        widgets: [
+          {
+            id: "w-countdown",
+            source_id: "builtin.countdown",
+            title: "目标倒计时",
+            icon: "bell",
+            size: "1x1" as const,
+            supported_sizes: ["1x1", "2x1"] as ("1x1" | "2x1")[],
+            x: 0,
+            y: 0,
+            appearance: { surface: "inverted" as const, density: "comfortable" as const },
+          },
+        ],
+      },
+    };
+    let canvasState = { ...baseCanvas };
+
+    const app = await open("./HomeTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/canvases*": () => jsonResp({ canvases: [canvasState] }),
+        "PUT */api/v1/canvases/cv-micro": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as { layout?: typeof canvasState.layout };
+          if (body.layout) {
+            canvasState = { ...canvasState, layout: body.layout, revision: canvasState.revision + 1 };
+          }
+          return jsonResp(canvasState);
+        },
+        "POST */api/v1/canvases/cv-micro/resolve": (req) => {
+          resolveCalls += 1;
+          const body = JSON.parse(req.body ?? "{}") as {
+            layout?: { widgets?: CanvasWidgetItem[]; cards?: CanvasWidgetItem[] };
+          };
+          const list = body.layout?.widgets ?? body.layout?.cards ?? canvasState.layout.widgets;
+          lastResolveCount = list.length;
+          return jsonResp({
+            canvas_id: "cv-micro",
+            widgets: list.map((w) => ({
+              widget_id: w.id,
+              status: "ok",
+              title: resolveCalls === 2 ? "目标倒计时·已刷新" : (w.title || "目标倒计时"),
+              spec: {
+                kind: "countdown",
+                label: `刷新批次 #${resolveCalls}`,
+                target_at: new Date(Date.now() + 5 * 86400 * 1000).toISOString(),
+              },
+            })),
+          });
+        },
+        ...offlineBase,
+      },
+    });
+
+    await app.waitFor("id:widget-card-w-countdown");
+
+    // 1. Targeted single-card refresh (resolves only 1 card with zero global skeleton flash)
+    await app.press("id:widget-more-w-countdown");
+    await app.waitFor("id:widget-menu-refresh-w-countdown");
+    await app.press("id:widget-menu-refresh-w-countdown");
+    await app.waitFor("text:目标倒计时·已刷新");
+    expect(lastResolveCount).toBe(1);
+    expect(app.count("id:widget-loading-w-countdown")).toBe(0);
+
+    // 2. Density switch to compact
+    await app.press("id:widget-more-w-countdown");
+    await app.waitFor("id:widget-menu-density-w-countdown-compact");
+    await app.press("id:widget-menu-density-w-countdown-compact");
+
+    // 3. Rename card (app.type appends to prefilled draft title)
+    await app.press("id:widget-more-w-countdown");
+    await app.waitFor("id:widget-menu-rename-input-w-countdown");
+    await app.type("id:widget-menu-rename-input-w-countdown", "·冲刺");
+    await app.press("id:widget-menu-rename-confirm-w-countdown");
+    await app.waitFor("text:目标倒计时·冲刺");
+
+    // 4. Duplicate card
+    await app.press("id:widget-more-w-countdown");
+    await app.waitFor("id:widget-menu-duplicate-w-countdown");
+    await app.press("id:widget-menu-duplicate-w-countdown");
+    await app.waitFor("text:目标倒计时·冲刺 副本");
+    clearHomeSwrCache();
+  });
+
+  test("checklist cards support inline add and isolate toggles across multiple checklist widgets", async () => {
+    clearHomeSwrCache();
+    const offlineBase = buildOfflineCanvasNetwork();
+    delete offlineBase["GET */api/v1/canvases*"];
+    delete offlineBase["PUT */api/v1/canvases/*"];
+    delete offlineBase["POST */api/v1/canvases/*"];
+
+    let canvasState = {
+      id: "cv-chk",
+      space_id: "default",
+      scope_type: "home",
+      title: "主页",
+      revision: 1,
+      is_default: true,
+      updated_at: "2026-04-12T10:00:00Z",
+      layout: {
+        version: 1,
+        columns: 4,
+        widgets: [
+          {
+            id: "w-chk-a",
+            source_id: "builtin.checklist",
+            title: "工作待办",
+            icon: "check",
+            size: "2x1" as const,
+            supported_sizes: ["2x1"] as ("2x1")[],
+            x: 0,
+            y: 0,
+            config: {
+              allow_add: true,
+              items: [{ id: "shared-1", label: "卡片A任务", checked: false }],
+            },
+          },
+          {
+            id: "w-chk-b",
+            source_id: "builtin.checklist",
+            title: "个人待办",
+            icon: "check",
+            size: "2x1" as const,
+            supported_sizes: ["2x1"] as ("2x1")[],
+            x: 2,
+            y: 0,
+            config: {
+              allow_add: true,
+              items: [{ id: "shared-1", label: "卡片B任务", checked: false }],
+            },
+          },
+        ] as CanvasWidgetItem[],
+      },
+    };
+
+    let lastPersistedWidgets: CanvasWidgetItem[] = [...canvasState.layout.widgets];
+
+    const app = await open("./HomeTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/canvases*": () => jsonResp({ canvases: [canvasState] }),
+        "PUT */api/v1/canvases/cv-chk": (req) => {
+          const body = JSON.parse(req.body ?? "{}") as {
+            layout?: { widgets?: CanvasWidgetItem[]; cards?: CanvasWidgetItem[] };
+          };
+          const incoming = body.layout?.widgets ?? body.layout?.cards;
+          if (incoming) {
+            lastPersistedWidgets = incoming;
+            canvasState = {
+              ...canvasState,
+              layout: { ...canvasState.layout, widgets: incoming },
+              revision: canvasState.revision + 1,
+            };
+          }
+          return jsonResp(canvasState);
+        },
+        "POST */api/v1/canvases/cv-chk/resolve": () => jsonResp({ error: "fallback local" }, 500),
+        ...offlineBase,
+      },
+    });
+
+    await app.waitFor("id:widget-card-w-chk-a");
+    await app.waitFor("id:widget-card-w-chk-b");
+    await app.waitFor("text:卡片A任务");
+    await app.waitFor("text:卡片B任务");
+
+    // Add a new item in checklist A via inline input
+    await app.type("id:widget-card-w-chk-a >> id:checklist-add-input", "新增研发任务");
+    await app.press("id:widget-card-w-chk-a >> id:checklist-add-submit");
+    await app.waitFor("text:新增研发任务");
+
+    // Verify checklist A now has 2 items while checklist B remains untouched with 1 item
+    const wA = lastPersistedWidgets.find((w) => w.id === "w-chk-a");
+    const wB = lastPersistedWidgets.find((w) => w.id === "w-chk-b");
+    const itemsA = (wA?.config?.items ?? []) as { id: string; label: string; checked: boolean }[];
+    const itemsB = (wB?.config?.items ?? []) as { id: string; label: string; checked: boolean }[];
+    expect(itemsA.length).toBe(2);
+    expect(itemsB.length).toBe(1);
+
+    // Toggle shared-1 in checklist A — must not mutate checklist B's shared-1
+    await app.press("id:widget-card-w-chk-a >> id:checklist-item-shared-1");
+    await app.waitFor("text:1/2");
+    const afterA = (lastPersistedWidgets.find((w) => w.id === "w-chk-a")?.config?.items ?? []) as { id: string; checked: boolean }[];
+    const afterB = (lastPersistedWidgets.find((w) => w.id === "w-chk-b")?.config?.items ?? []) as { id: string; checked: boolean }[];
+    expect(afterA.find((i) => i.id === "shared-1")?.checked).toBe(true);
+    expect(afterB.find((i) => i.id === "shared-1")?.checked).toBe(false);
+    clearHomeSwrCache();
+  });
+
+  test("multi-canvas page creation, switching, and one-click gallery template application", async () => {
+    clearHomeSwrCache();
+    const app = await open("./HomeTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildOfflineCanvasNetwork(),
+    });
+
+    await app.waitFor("id:home-view");
+    await app.waitFor("id:bento-grid");
+
+    // Trigger new canvas dialog via /new-page slash command
+    await app.type("id:home-ai-input", "/new-page");
+    await app.press("id:home-ai-send-btn");
+    await app.waitFor("id:home-create-canvas-dialog");
+
+    await app.type("id:home-create-canvas-input", "专注桌面");
+    await app.press("id:home-create-canvas-tpl-focus");
+    await app.press("id:home-confirm-create-canvas");
+
+    // Multi-page tabs appear and new focus canvas is active
+    await app.waitFor("id:home-canvas-tabs");
+    await app.waitFor("id:widget-card-w-focus-checklist");
+    expect(app.texts().join(" | ")).toContain("专注桌面");
+
+    // Switch back to the default page
+    await app.press("text:主页");
+    await app.waitFor("id:widget-card-w-calendar-schedule");
+
+    // Open Gallery -> Scene Templates tab and apply Knowledge Cockpit template
+    await app.press("id:home-add-widget-btn");
+    await app.waitFor("id:widget-gallery-sheet");
+    await app.press("text:场景模板");
+    await app.waitFor("id:gallery-apply-template-knowledge");
+    await app.press("id:gallery-apply-template-knowledge");
+    await app.waitFor("id:widget-card-w-kb-workspace-stats");
+    clearHomeSwrCache();
   });
 });

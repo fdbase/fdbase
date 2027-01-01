@@ -14562,6 +14562,247 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions": {
+      "get": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Lists historical snapshots for a KB page ordered newest first.",
+        "operationId": "list_page_versions",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "page_id",
+            "in": "path",
+            "description": "KB page (document) ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DocumentId"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of snapshots to return (1..=200, default 50).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page version snapshots ordered newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageVersionListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Page not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}": {
+      "get": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Fetches a full KB page version snapshot (`title` + `content_md`).",
+        "operationId": "get_page_version",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "page_id",
+            "in": "path",
+            "description": "KB page (document) ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DocumentId"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "description": "Version snapshot ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Full page version snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageVersionDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Page or version snapshot not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/kb/pages/{page_id}/versions/{version_id}/restore": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Restores a KB page to a historical snapshot (saving current state as a snapshot first so\nrestore is always reversible) and asynchronously dispatches `page.updated` bot triggers.",
+        "operationId": "restore_page_version",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "page_id",
+            "in": "path",
+            "description": "KB page (document) ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DocumentId"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "description": "Version snapshot ID to restore",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page restored to historical snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Restore unsupported for non-markdown documents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Page or version snapshot not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/memory": {
       "get": {
         "tags": [
@@ -16086,6 +16327,92 @@
         ]
       }
     },
+    "/api/v1/spaces/{space_id}/workspace/knowledge-flow": {
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "operationId": "run_workspace_knowledge_flow",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceKnowledgeFlowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "HITL preview or completed receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceKnowledgeFlowResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/spaces/{space_id}/workspace/memory-projection": {
       "get": {
         "tags": [
@@ -16376,6 +16703,247 @@
           },
           "404": {
             "description": "Space/node not found or core.workspace plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/workspace/nodes/trash": {
+      "get": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Lists all soft-archived (`archived_at IS NOT NULL`) workspace nodes in a space ordered by\n`archived_at DESC`.",
+        "operationId": "list_trash_workspace_nodes",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Archived workspace nodes ordered newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNodeListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found or core.workspace plugin disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/workspace/nodes/{node_id}/permanent": {
+      "delete": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Permanently deletes an already-archived workspace node from Trash.",
+        "description": "Refuses to purge active (non-archived) nodes so accidental permanent deletes are prevented.",
+        "operationId": "permanent_delete_workspace_node",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "node_id",
+            "in": "path",
+            "description": "Archived workspace node ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceNodeId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Archived workspace node permanently deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermanentDeleteWorkspaceNodeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Workspace node is still active and must be archived first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace node not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{space_id}/workspace/nodes/{node_id}/restore": {
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Restores a soft-archived workspace node by clearing `archived_at`.",
+        "description": "If the node's original `parent_id` no longer exists or is itself archived, `parent_id` is\nautomatically promoted to `NULL` (workspace root).",
+        "operationId": "restore_workspace_node",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "description": "Space ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SpaceId"
+            }
+          },
+          {
+            "name": "node_id",
+            "in": "path",
+            "description": "Archived workspace node ID",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/WorkspaceNodeId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Workspace node restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceNode"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Archived workspace node not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active workspace node with the same target_uri already exists",
             "content": {
               "application/json": {
                 "schema": {
@@ -17185,6 +17753,42 @@
             }
           },
           {
+            "name": "filter_group",
+            "in": "query",
+            "description": "Optional JSON-encoded W21 recursive AND/OR `filter_group`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "sorts",
+            "in": "query",
+            "description": "Optional JSON-encoded W21 multi-level `sorts` array (`[{ field, dir }]`).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "view_id",
+            "in": "query",
+            "description": "Optional saved view ID inside `views_json` to apply its filters/sorts.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "sort_field",
             "in": "query",
             "description": "Optional sort field (`created_at`, `updated_at`, or a schema field key).",
@@ -17651,6 +18255,7 @@
           "Tables"
         ],
         "summary": "Persists saved view configurations (`views_json` array, up to 50 entries) on a structured table.",
+        "description": "Validates W21 recursive `filter_group`, multi-level `sorts`, and `group_by` persistence\nstructures while remaining 100% backward compatible with legacy flat `filters` arrays.",
         "operationId": "update_table_views",
         "parameters": [
           {
@@ -17685,7 +18290,7 @@
             }
           },
           "400": {
-            "description": "Invalid views payload or exceeds 50 views",
+            "description": "Invalid views payload, filter_group, sorts, group_by, or exceeds 50 views",
             "content": {
               "application/json": {
                 "schema": {
@@ -24647,6 +25252,28 @@
           }
         }
       },
+      "HomeBentoWidgetProposal": {
+        "type": "object",
+        "required": [
+          "widget",
+          "pinned"
+        ],
+        "properties": {
+          "canvas_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "widget": {
+            "$ref": "#/components/schemas/CanvasWidget"
+          }
+        }
+      },
       "ImportFitoutRequest": {
         "type": "object",
         "description": "Request payload to import and install a fitout manifest into a space.",
@@ -24747,6 +25374,100 @@
             "type": "string"
           }
         }
+      },
+      "KnowledgeFlowExecutionResult": {
+        "type": "object",
+        "required": [
+          "inserted_record_ids"
+        ],
+        "properties": {
+          "created_page_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              }
+            ]
+          },
+          "created_page_node_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkspaceNodeId"
+              }
+            ]
+          },
+          "inserted_record_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecordId"
+            }
+          },
+          "pinned_canvas_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "KnowledgeFlowPlan": {
+        "type": "object",
+        "required": [
+          "extraction",
+          "proposed_rows"
+        ],
+        "properties": {
+          "extraction": {
+            "$ref": "#/components/schemas/SourceExtractionSummary"
+          },
+          "home_widget": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HomeBentoWidgetProposal"
+              }
+            ]
+          },
+          "proposed_rows": {
+            "type": "array",
+            "items": {}
+          },
+          "proposed_table_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TableId"
+              }
+            ]
+          },
+          "summary_page": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SummaryPageProposal"
+              }
+            ]
+          }
+        }
+      },
+      "KnowledgeFlowStatus": {
+        "type": "string",
+        "enum": [
+          "pending_approval",
+          "completed"
+        ]
       },
       "ListCanvasesResponse": {
         "type": "object",
@@ -27639,6 +28360,125 @@
           }
         }
       },
+      "PageVersionDetail": {
+        "type": "object",
+        "description": "Full snapshot payload for a KB page version, including markdown body for diff/preview.",
+        "required": [
+          "id",
+          "page_id",
+          "space_id",
+          "version_num",
+          "title",
+          "content_md",
+          "char_count",
+          "created_at"
+        ],
+        "properties": {
+          "char_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "content_md": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page_id": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version_num": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "PageVersionListResponse": {
+        "type": "object",
+        "description": "Response envelope returning page version snapshots ordered newest first.",
+        "required": [
+          "versions"
+        ],
+        "properties": {
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageVersionSummary"
+            }
+          }
+        }
+      },
+      "PageVersionSummary": {
+        "type": "object",
+        "description": "Lightweight metadata view of a single KB page snapshot (omits full `content_md`).",
+        "required": [
+          "id",
+          "page_id",
+          "space_id",
+          "version_num",
+          "title",
+          "char_count",
+          "created_at"
+        ],
+        "properties": {
+          "char_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserId"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page_id": {
+            "$ref": "#/components/schemas/DocumentId"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version_num": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "PairCodeCreateResponse": {
         "type": "object",
         "description": "One-time device pairing code returned by `POST /api/v1/auth/pair-codes`.",
@@ -27708,6 +28548,22 @@
           },
           "user": {
             "$ref": "#/components/schemas/UserSummary"
+          }
+        }
+      },
+      "PermanentDeleteWorkspaceNodeResponse": {
+        "type": "object",
+        "description": "Response returned after permanently purging an archived workspace node from Trash.",
+        "required": [
+          "deleted",
+          "id"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/WorkspaceNodeId"
           }
         }
       },
@@ -29852,6 +30708,55 @@
           }
         }
       },
+      "SourceExtractionSummary": {
+        "type": "object",
+        "required": [
+          "source_node_id",
+          "node_kind",
+          "title",
+          "target_uri",
+          "chunk_count",
+          "excerpt",
+          "highlights"
+        ],
+        "properties": {
+          "chunk_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excerpt": {
+            "type": "string"
+          },
+          "highlights": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "node_kind": {
+            "type": "string"
+          },
+          "refinery_doc_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RefineryDocumentId"
+              }
+            ]
+          },
+          "source_node_id": {
+            "$ref": "#/components/schemas/WorkspaceNodeId"
+          },
+          "target_uri": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "SpaceId": {
         "type": "string",
         "format": "uuid",
@@ -30001,6 +30906,25 @@
           },
           "space_id": {
             "$ref": "#/components/schemas/SpaceId"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "SummaryPageProposal": {
+        "type": "object",
+        "required": [
+          "title",
+          "embed_block",
+          "outline_markdown"
+        ],
+        "properties": {
+          "embed_block": {
+            "type": "string"
+          },
+          "outline_markdown": {
+            "type": "string"
           },
           "title": {
             "type": "string"
@@ -33861,6 +34785,65 @@
           "schedule",
           "event"
         ]
+      },
+      "WorkspaceKnowledgeFlowRequest": {
+        "type": "object",
+        "required": [
+          "source_node_id"
+        ],
+        "properties": {
+          "create_summary_page": {
+            "type": "boolean"
+          },
+          "hitl_approved": {
+            "type": "boolean"
+          },
+          "pin_to_home": {
+            "type": "boolean"
+          },
+          "source_node_id": {
+            "$ref": "#/components/schemas/WorkspaceNodeId"
+          },
+          "target_table_id": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TableId"
+              }
+            ]
+          }
+        }
+      },
+      "WorkspaceKnowledgeFlowResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "space_id",
+          "plan"
+        ],
+        "properties": {
+          "execution": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KnowledgeFlowExecutionResult"
+              }
+            ]
+          },
+          "plan": {
+            "$ref": "#/components/schemas/KnowledgeFlowPlan"
+          },
+          "space_id": {
+            "$ref": "#/components/schemas/SpaceId"
+          },
+          "status": {
+            "$ref": "#/components/schemas/KnowledgeFlowStatus"
+          }
+        }
       },
       "WorkspaceNode": {
         "type": "object",

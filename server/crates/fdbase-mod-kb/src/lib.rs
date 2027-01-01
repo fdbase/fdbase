@@ -6,6 +6,7 @@
 mod domain;
 mod repo;
 pub mod service;
+pub mod versions;
 
 pub use fdbase_proto::dto::kb::{
     CreateDocumentRequest, CreateFolderRequest, DocumentCitation, DocumentDetail, DocumentSummary,
@@ -15,6 +16,10 @@ pub use service::{
     DISPLAY_EXCERPT_MAX_CHARS, KbService, MAX_TEXT_EXTRACT_BYTES, MAX_UPLOAD_BYTES,
     PROMPT_CONTEXT_MAX_CHARS, ResolvedCitation, build_search_snippet, is_extractable_text_mime,
     make_excerpt, normalize_mime_type, sanitize_filename, truncate_chars,
+};
+pub use versions::{
+    DEFAULT_VERSION_LIST_LIMIT, MAX_VERSION_LIST_LIMIT, PageVersionDetail, PageVersionListResponse,
+    PageVersionSummary,
 };
 
 use fdbase_proto::{FdbModule, ModuleMeta};
@@ -306,6 +311,52 @@ mod tests {
         assert_eq!(md_name, "微核架构指南 v2.md");
         assert_eq!(md_mime, "text/markdown; charset=utf-8");
         assert_eq!(String::from_utf8(md_bytes)?, updated_doc_a.content_md);
+
+        // 2b. Page version history: auto-snapshot, deduplication, detail fetch & reversible restore
+        let dup_update = service
+            .update_document(
+                &principal,
+                doc_a.id,
+                UpdateDocumentRequest {
+                    title: Some(updated_doc_a.title.clone()),
+                    folder_id: None,
+                    content_md: Some(updated_doc_a.content_md.clone()),
+                },
+            )
+            .await?;
+        assert_eq!(dup_update.content_md, updated_doc_a.content_md);
+
+        let versions = service
+            .list_page_versions(&principal, space_a, doc_a.id, 50)
+            .await?;
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].version_num, 2);
+        assert_eq!(versions[1].version_num, 1);
+
+        let v1_detail = service
+            .get_page_version(&principal, space_a, doc_a.id, versions[1].id)
+            .await?;
+        assert_eq!(v1_detail.title, "微核架构指南");
+        assert!(v1_detail.content_md.contains("三层窄腰架构"));
+
+        let restored_doc = service
+            .restore_page_version(&principal, space_a, doc_a.id, versions[1].id)
+            .await?;
+        assert_eq!(restored_doc.title, "微核架构指南");
+        assert_eq!(restored_doc.content_md, v1_detail.content_md);
+
+        let versions_after_restore = service
+            .list_page_versions(&principal, space_a, doc_a.id, 50)
+            .await?;
+        assert_eq!(versions_after_restore.len(), 3);
+        assert_eq!(versions_after_restore[0].version_num, 3);
+        assert_eq!(versions_after_restore[1].version_num, 2);
+
+        // Restore back to v2 so downstream search assertions test v2 text
+        let re_restored = service
+            .restore_page_version(&principal, space_a, doc_a.id, versions[0].id)
+            .await?;
+        assert_eq!(re_restored.title, "微核架构指南 v2");
 
         // 3. Binary file upload / download + UTF-8 text extraction + blob cleanup on delete
         let text_upload = service
