@@ -103,7 +103,7 @@ export interface OpenApiPaths {
   '/api/v1/providers': { get: { response: ProviderSummary[] }; post: { body: CreateProviderRequest; response: ProviderSummary } };
   '/api/v1/providers/{id}': { patch: { pathParams: { id: ProviderId }; body: UpdateProviderRequest; response: ProviderSummary }; delete: { pathParams: { id: ProviderId }; response: void } };
   '/api/v1/providers/{id}/test': { post: { pathParams: { id: ProviderId }; body: TestProviderRequest | null; response: ProviderTestResponse } };
-  '/api/v1/public/shares/{token}': { post: { pathParams: { token: string }; body: AccessPublicShareRequest; response: PublicShareContent } };
+  '/api/v1/public/shares/{token}': { post: { pathParams: { token: string }; query?: { limit?: number | null; offset?: number | null }; body: AccessPublicShareRequest; response: PublicShareContent } };
   '/api/v1/search': { get: { query: { limit?: number | null; q: string; space_id?: SpaceId | null }; response: GlobalSearchResponse } };
   '/api/v1/settings': { get: { response: SystemSettingsView }; patch: { body: UpdateSystemSettingsRequest; response: SystemSettingsView } };
   '/api/v1/setup/import-local-providers': { post: { body: ImportLocalProvidersRequest; response: ImportLocalProvidersResponse } };
@@ -175,7 +175,7 @@ export interface OpenApiPaths {
   '/api/v1/tables/{id}/fields/{field_id}': { patch: { pathParams: { field_id: FieldId; id: TableId }; body: UpdateFieldRequest; response: TableFieldView }; delete: { pathParams: { field_id: FieldId; id: TableId }; response: void } };
   '/api/v1/tables/{id}/records': { get: { pathParams: { id: TableId }; query?: { filter_field?: string | null; filter_group?: string | null; filter_value?: string | null; limit?: number | null; offset?: number | null; q?: string | null; sort_dir?: string | null; sort_field?: string | null; sorts?: string | null; view_id?: string | null }; response: QueryRecordsResponse }; post: { pathParams: { id: TableId }; body: CreateRecordRequest; response: TableRecordView } };
   '/api/v1/tables/{id}/records/import': { post: { pathParams: { id: TableId }; body: BulkImportRecordsRequest; response: BulkImportRecordsResponse } };
-  '/api/v1/tables/{id}/records/{record_id}': { patch: { pathParams: { id: TableId; record_id: RecordId }; body: UpdateRecordRequest; response: TableRecordView }; delete: { pathParams: { id: TableId; record_id: RecordId }; response: void } };
+  '/api/v1/tables/{id}/records/{record_id}': { get: { pathParams: { id: TableId; record_id: RecordId }; response: TableRecordView }; patch: { pathParams: { id: TableId; record_id: RecordId }; body: UpdateRecordRequest; response: TableRecordView }; delete: { pathParams: { id: TableId; record_id: RecordId }; response: void } };
   '/api/v1/tables/{id}/records/{record_id}/markdown': { get: { pathParams: { id: TableId; record_id: RecordId }; response: RecordMarkdownProjection } };
   '/api/v1/tables/{id}/views': { patch: { pathParams: { id: TableId }; body: UpdateTableViewsRequest; response: UpdateTableViewsResponse } };
   '/api/v1/tools': { get: { query?: { space_id?: SpaceId | null }; response: ToolDescriptor[] } };
