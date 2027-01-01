@@ -497,15 +497,104 @@ a {
   flex: none;
 }
 
-.truncate {
+.truncate,
+.tone-text.tone-text--truncate {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
   overflow: hidden;
   white-space: normal;
   word-break: break-all;
+  flex-shrink: 1000000;
+  min-width: 0;
+  min-width: calc-size(max-content, min(size, 2.5em));
+  max-width: 100%;
+}
+
+/* Secondary text that yields first and hides cleanly below 3em to avoid "A…" fragments. */
+.truncate-first {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-all;
+  flex-shrink: 1000000000000;
   min-width: 0;
   max-width: 100%;
+  clip-path: inset(0 calc(clamp(0px, 3em - 100%, 1px) * 10000) 0 0);
+}
+
+/* Fixed single-line bar words: show whole words or hide whole words without ellipsis. */
+.truncate-whole {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  height: 1lh;
+  line-height: var(--leading-tight);
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Wraps cleanly to a new right-aligned line when remaining inline space falls below 12em. */
+.grow-words {
+  flex: 1 1 12em;
+  min-width: min(12em, 100%);
+  text-align: end;
+  overflow-wrap: break-word;
+}
+
+/* Elastic ModalDialog width: footer buttons widen dialog, non-button children wrap via inline-size containment. */
+.tone-dialog-popup.tone-dialog-popup--fit {
+  width: fit-content;
+  min-width: min(340px, calc(100vw - var(--space-32)));
+  max-width: min(440px, calc(100vw - var(--space-32)));
+}
+
+.tone-dialog-popup.tone-dialog-popup--fit > .tone-dialog-header,
+.tone-dialog-popup.tone-dialog-popup--fit > .tone-dialog-desc,
+.tone-dialog-popup.tone-dialog-popup--fit > .tone-dialog-body {
+  contain: inline-size;
+}
+
+/* ActionMenu fromEnd: keep search input anchored next to trigger when opening upward. */
+.tone-menu-popup.tone-menu-popup--from-end {
+  flex-direction: column-reverse;
+}
+
+.tone-menu-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-8);
+  background-color: var(--field);
+  border-radius: var(--radius-xs);
+}
+
+.tone-menu-search:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.tone-menu-search-input {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-callout);
+  line-height: var(--leading-tight);
+  color: var(--text);
+}
+
+.tone-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.overlay-open .drag {
+  -webkit-app-region: no-drag;
 }
 
 .line-clamp {
