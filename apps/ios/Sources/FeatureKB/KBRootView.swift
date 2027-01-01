@@ -110,6 +110,14 @@ private struct KBContentView: View {
                         )
                     }
 
+                    if let notice = viewModel.nodeNotice {
+                        ToneInlineBanner(
+                            title: "节点提示",
+                            message: notice,
+                            tone: .neutral
+                        )
+                    }
+
                     if let error = viewModel.error {
                         ToneHumanErrorView(error: error) {
                             viewModel.clearError()
@@ -163,9 +171,12 @@ private struct KBContentView: View {
     private var headerSubtitle: String? {
         switch viewModel.pane {
         case .tree:
-            return viewModel.currentPath.isEmpty ? nil : viewModel.currentPath
+            return viewModel.currentDirectoryTitle
         case .document:
-            return viewModel.openedDocument?.path
+            if let docPath = viewModel.openedDocument?.path, docPath.contains("/") {
+                return docPath
+            }
+            return viewModel.currentDirectoryTitle ?? viewModel.selectedSpace?.name
         case .search:
             return viewModel.selectedSpace?.name
         }
@@ -215,6 +226,45 @@ private struct KBContentView: View {
 
     @ViewBuilder
     private var treeContent: some View {
+        if let parentNode = viewModel.currentDirectoryNode, parentNode.resolvedKBDocumentID != nil {
+            ToneCard(padding: 0) {
+                Button {
+                    Task { await viewModel.openCurrentDirectoryDocument() }
+                } label: {
+                    HStack(spacing: ToneTokens.Spacing.space3) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: ToneTokens.TouchTargets.iconMd, weight: .medium))
+                            .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
+                            .frame(width: ToneTokens.TouchTargets.iconLg)
+
+                        VStack(alignment: .leading, spacing: ToneTokens.Spacing.space0_5) {
+                            Text("阅读「\(parentNode.name)」正文")
+                                .toneFont(.base, weight: .medium)
+                                .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+                                .lineLimit(1)
+
+                            Text("当前页面包含子节点，点此打开本页文档")
+                                .toneFont(.xs, weight: .regular)
+                                .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: ToneTokens.Spacing.space2)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: ToneTokens.TouchTargets.iconSm, weight: .medium))
+                            .foregroundStyle(theme.colors.inkFaint.color(for: colorScheme))
+                    }
+                    .padding(.horizontal, ToneTokens.Spacing.space4)
+                    .padding(.vertical, ToneTokens.Spacing.space3)
+                    .frame(minHeight: ToneTokens.TouchTargets.iosMinPt, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("kb_open_current_page_btn")
+            }
+        }
+
         if viewModel.isLoading && viewModel.nodes.isEmpty {
             ToneCard {
                 HStack(spacing: ToneTokens.Spacing.space3) {
@@ -252,7 +302,7 @@ private struct KBContentView: View {
             Task { await viewModel.openNode(node) }
         } label: {
             HStack(spacing: ToneTokens.Spacing.space3) {
-                Image(systemName: node.kind == .directory ? "folder" : "doc.text")
+                Image(systemName: nodeIconName(for: node))
                     .font(.system(size: ToneTokens.TouchTargets.iconMd, weight: .medium))
                     .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
                     .frame(width: ToneTokens.TouchTargets.iconLg)
@@ -264,7 +314,7 @@ private struct KBContentView: View {
                         .lineLimit(1)
 
                     let meta = HumanFormat.joinCalm([
-                        node.kind == .file ? (HumanFormat.mimeTypeLabel(node.mimeType) ?? "") : "文件夹",
+                        nodeKindLabel(for: node),
                         node.sizeBytes > 0 ? HumanFormat.byteSize(node.sizeBytes) : "",
                     ])
                     if !meta.isEmpty {
@@ -287,6 +337,47 @@ private struct KBContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("kb_node_\(node.id)")
+    }
+
+    private func nodeIconName(for node: FileTreeNode) -> String {
+        switch node.workspaceNodeKind {
+        case .memoryProjectionFolder, .memoryProjectionFile:
+            return "brain"
+        case .table:
+            return "tablecells"
+        case .folder:
+            return "folder"
+        case .page:
+            return node.kind == .directory ? "folder" : "doc.text"
+        case .file:
+            return "doc"
+        case .unknown, .none:
+            return node.kind == .directory ? "folder" : "doc.text"
+        }
+    }
+
+    private func nodeKindLabel(for node: FileTreeNode) -> String {
+        switch node.workspaceNodeKind {
+        case .memoryProjectionFolder:
+            return "记忆目录"
+        case .memoryProjectionFile:
+            return "记忆投影"
+        case .table:
+            return "数据表"
+        case .folder:
+            return "文件夹"
+        case .page:
+            if node.kind == .directory {
+                return "页面目录"
+            }
+            return HumanFormat.mimeTypeLabel(node.mimeType) ?? "页面"
+        case .file:
+            return HumanFormat.mimeTypeLabel(node.mimeType) ?? "文件"
+        case .unknown:
+            return node.kind == .directory ? "目录" : "工作区节点"
+        case .none:
+            return node.kind == .file ? (HumanFormat.mimeTypeLabel(node.mimeType) ?? "") : "文件夹"
+        }
     }
 
     @ViewBuilder

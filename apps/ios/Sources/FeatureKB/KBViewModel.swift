@@ -16,6 +16,7 @@ public final class KBViewModel {
     public var selectedSpace: SpaceSummary?
     public var currentPath: String = ""
     public var pathStack: [String] = []
+    public private(set) var currentDirectoryNode: FileTreeNode?
     public var nodes: [FileTreeNode] = []
     public var openedDocument: FileContent?
     public private(set) var openedMarkdownBlocks: [ToneIdentifiedMarkdownBlock] = []
@@ -27,6 +28,7 @@ public final class KBViewModel {
     public var isSearching: Bool = false
     public var isOffline: Bool = false
     public var error: HumanError?
+    public var nodeNotice: String?
 
     private let endpoint: ServerEndpoint
     private let apiClient: any FDBAPIClientProtocol
@@ -35,7 +37,16 @@ public final class KBViewModel {
     private let onOpenDeepLink: (@MainActor (String) -> Void)?
 
     @ObservationIgnored
+    private var directoryNodeStack: [FileTreeNode?] = []
+    @ObservationIgnored
     private var inlineMediaCache: [String: ToneLoadedMedia] = [:]
+
+    public var currentDirectoryTitle: String? {
+        if let name = ResilientDecode.nonBlank(currentDirectoryNode?.name) {
+            return name
+        }
+        return ResilientDecode.nonBlank(currentPath)
+    }
 
     public init(
         endpoint: ServerEndpoint,
@@ -103,20 +114,93 @@ public final class KBViewModel {
         openedDocument = nil
         openedMarkdownBlocks = []
         openedGovernance = nil
+        nodeNotice = nil
         inlineMediaCache.removeAll(keepingCapacity: true)
         searchHits = []
-        await loadTree(space: space, path: "", nextStack: [])
+        await loadTree(space: space, path: "", nextStack: [], directoryNode: nil, nextDirectoryStack: [])
     }
 
     public func openNode(_ node: FileTreeNode) async {
         guard let space = selectedSpace else { return }
-        switch node.kind {
-        case .directory:
+        nodeNotice = nil
+
+        if node.kind == .directory || node.workspaceNodeKind?.isContainerKind == true {
             let nextStack = pathStack + [currentPath]
-            await loadTree(space: space, path: node.path, nextStack: nextStack)
-        case .file:
-            await openFile(spaceSlug: space.slug, path: node.path)
+            let nextDirStack = directoryNodeStack + [currentDirectoryNode]
+            await loadTree(
+                space: space,
+                path: node.path,
+                nextStack: nextStack,
+                directoryNode: node,
+                nextDirectoryStack: nextDirStack
+            )
+            return
         }
+
+        guard let nodeKind = node.workspaceNodeKind else {
+            await openFile(spaceSlug: space.slug, path: node.path)
+            return
+        }
+
+        switch nodeKind {
+        case .page, .file:
+            if let docID = node.resolvedKBDocumentID {
+                await openFile(spaceSlug: space.slug, path: docID)
+            } else {
+                nodeNotice = "「\(node.name)」尚未关联可阅读的文档内容。"
+            }
+        case .table:
+            if let onOpenDeepLink,
+               let deepLink = WorkspaceTargetURI.canonicalDeepLink(for: node, spaceSlug: space.slug) {
+                onOpenDeepLink(deepLink)
+            } else {
+                nodeNotice = "「\(node.name)」为数据表节点，请前往数据表模块查看。"
+            }
+        case .memoryProjectionFile:
+            if let onOpenDeepLink,
+               let deepLink = WorkspaceTargetURI.canonicalDeepLink(for: node, spaceSlug: space.slug) {
+                onOpenDeepLink(deepLink)
+            } else {
+                nodeNotice = "「\(node.name)」为只读记忆投影，请前往记忆模块查看。"
+            }
+        case .folder, .memoryProjectionFolder:
+            let nextStack = pathStack + [currentPath]
+            let nextDirStack = directoryNodeStack + [currentDirectoryNode]
+            await loadTree(
+                space: space,
+                path: node.path,
+                nextStack: nextStack,
+                directoryNode: node,
+                nextDirectoryStack: nextDirStack
+            )
+        case .unknown:
+            if let onOpenDeepLink,
+               let deepLink = WorkspaceTargetURI.canonicalDeepLink(for: node, spaceSlug: space.slug) {
+                onOpenDeepLink(deepLink)
+            } else {
+                nodeNotice = "「\(node.name)」暂不支持在资料库中直接预览。"
+            }
+        }
+    }
+
+    /// Opens the backing KB document of a workspace node (such as a parent page that also has children).
+    public func openNodeDocument(_ node: FileTreeNode) async {
+        guard let space = selectedSpace else { return }
+        nodeNotice = nil
+        if let docID = node.resolvedKBDocumentID {
+            await openFile(spaceSlug: space.slug, path: docID)
+        } else if let onOpenDeepLink,
+                  let deepLink = WorkspaceTargetURI.canonicalDeepLink(for: node, spaceSlug: space.slug) {
+            onOpenDeepLink(deepLink)
+        } else {
+            nodeNotice = "「\(node.name)」尚未关联可阅读的文档内容。"
+        }
+    }
+
+    /// Opens the backing KB document for the currently drilled-into directory node when it is a page with children.
+    public func openCurrentDirectoryDocument() async {
+        guard let directoryNode = currentDirectoryNode else { return }
+        await openNodeDocument(directoryNode)
     }
 
     public func openFile(spaceSlug: String, path: String) async {
@@ -229,7 +313,15 @@ public final class KBViewModel {
         case .tree:
             if let space = selectedSpace, let parentPath = pathStack.last {
                 let remaining = Array(pathStack.dropLast())
-                await loadTree(space: space, path: parentPath, nextStack: remaining)
+                let previousDirectory = directoryNodeStack.last ?? nil
+                let remainingDirStack = directoryNodeStack.isEmpty ? [] : Array(directoryNodeStack.dropLast())
+                await loadTree(
+                    space: space,
+                    path: parentPath,
+                    nextStack: remaining,
+                    directoryNode: previousDirectory,
+                    nextDirectoryStack: remainingDirStack
+                )
                 return true
             }
             return false
@@ -242,6 +334,10 @@ public final class KBViewModel {
 
     public func clearError() {
         error = nil
+    }
+
+    public func clearNodeNotice() {
+        nodeNotice = nil
     }
 
     public func refreshCurrentPane() async {
@@ -353,11 +449,24 @@ public final class KBViewModel {
 
     // MARK: - Private Helpers
 
-    private func loadTree(space: SpaceSummary, path: String, nextStack: [String]) async {
+    private func loadTree(
+        space: SpaceSummary,
+        path: String,
+        nextStack: [String],
+        directoryNode: FileTreeNode? = nil,
+        nextDirectoryStack: [FileTreeNode?]? = nil
+    ) async {
         pane = .tree
         selectedSpace = space
         currentPath = path
         pathStack = nextStack
+        currentDirectoryNode = path.isEmpty ? nil : (directoryNode ?? currentDirectoryNode)
+        if let nextDirectoryStack {
+            directoryNodeStack = nextDirectoryStack
+        } else if path.isEmpty {
+            directoryNodeStack = []
+        }
+        nodeNotice = nil
         isLoading = true
         error = nil
 
@@ -368,8 +477,14 @@ public final class KBViewModel {
                 path: path.isEmpty ? nil : path
             )
             nodes = fetchedNodes.sorted { lhs, rhs in
+                if lhs.isPinned != rhs.isPinned {
+                    return lhs.isPinned
+                }
                 if lhs.kind != rhs.kind {
                     return lhs.kind == .directory
+                }
+                if let lhsPos = lhs.position, let rhsPos = rhs.position, lhsPos != rhsPos {
+                    return lhsPos < rhsPos
                 }
                 return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }

@@ -1636,4 +1636,348 @@ struct URLSessionFDBAPIClientTests {
         #expect(oidcRes.desktopToken == "fdb_live_oidc_token_003")
         #expect(oidcRes.user?.username == "carol@example.com")
     }
+
+    @Test("Workspace target_uri extracts backing KB document IDs across page, file, and kb/doc formats without 404ing on workspace node UUIDs")
+    func workspaceTargetURIExtractsBackingDocumentIDsAcrossFormats() async throws {
+        let spaceID = "11111111-1111-4111-8111-111111111111"
+        let pageNodeID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let fileNodeID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        let kbDocNodeID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        let pageDocID = "22222222-2222-4222-8222-222222222222"
+        let fileDocID = "33333333-3333-4333-8333-333333333333"
+        let kbDocID = "44444444-4444-4444-8444-444444444444"
+
+        let requestedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let pdfBytes = Data("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n".utf8)
+
+        let h = Self.makeHarness { req in
+            requestedPaths.withLock { $0.append(req.url.path) }
+            switch (req.method, req.url.path) {
+            case ("GET", "/api/v1/spaces/\(spaceID)/workspace/nodes"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: """
+                    {
+                      "nodes": [
+                        {
+                          "id": "\(pageNodeID)",
+                          "parent_id": null,
+                          "position": 100.0,
+                          "provider_plugin": "core.workspace",
+                          "node_kind": "page",
+                          "target_uri": "fdb://\(spaceID)/page/\(pageDocID)",
+                          "title_cache": "Product Spec",
+                          "is_pinned": false,
+                          "archived_at": null
+                        },
+                        {
+                          "id": "\(fileNodeID)",
+                          "parent_id": null,
+                          "position": 200.0,
+                          "provider_plugin": "core.workspace",
+                          "node_kind": "file",
+                          "target_uri": "fdb://\(spaceID)/file/\(fileDocID)",
+                          "title_cache": "Launch Deck.pdf",
+                          "is_pinned": false,
+                          "archived_at": null
+                        },
+                        {
+                          "id": "\(kbDocNodeID)",
+                          "parent_id": null,
+                          "position": 300.0,
+                          "provider_plugin": "core.kb",
+                          "node_kind": "page",
+                          "target_uri": "fdb://\(spaceID)/kb/doc/\(kbDocID)",
+                          "title_cache": "Legacy KB Doc",
+                          "is_pinned": true,
+                          "archived_at": null
+                        }
+                      ]
+                    }
+                    """
+                )
+            case ("GET", "/api/v1/kb/documents/\(pageDocID)"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: """
+                    {"id":"\(pageDocID)","title":"Product Spec","content_md":"# Spec","mime_type":"text/markdown","size_bytes":6}
+                    """
+                )
+            case ("GET", "/api/v1/kb/documents/\(kbDocID)"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    json: """
+                    {"id":"\(kbDocID)","title":"Legacy KB Doc","content_md":"# Legacy","mime_type":"text/markdown","size_bytes":8}
+                    """
+                )
+            case ("GET", "/api/v1/kb/documents/\(fileDocID)/download"):
+                return StubHTTPResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/pdf", "ETag": "\"pdf-1\""],
+                    body: pdfBytes
+                )
+            default:
+                return StubHTTPResponse(statusCode: 404, json: #"{"status":404,"code":"not_found"}"#)
+            }
+        }
+        defer { StubURLProtocol.unregister(host: h.host) }
+
+        let rootNodes = try await h.client.fetchSpaceTree(endpoint: h.endpoint, spaceSlug: spaceID, path: nil)
+        #expect(rootNodes.count == 3)
+        // Pinned node sorted first
+        #expect(rootNodes[0].workspaceNodeID == kbDocNodeID)
+        #expect(rootNodes[0].isPinned == true)
+        #expect(rootNodes[0].path == kbDocID)
+        #expect(rootNodes[0].resolvedKBDocumentID == kbDocID)
+
+        let pageNode = try #require(rootNodes.first(where: { $0.workspaceNodeID == pageNodeID }))
+        #expect(pageNode.kind == .file)
+        #expect(pageNode.path == pageDocID)
+        #expect(pageNode.path != pageNodeID)
+        #expect(pageNode.backingDocumentID == pageDocID)
+
+        let fileNode = try #require(rootNodes.first(where: { $0.workspaceNodeID == fileNodeID }))
+        #expect(fileNode.kind == .file)
+        #expect(fileNode.path == fileDocID)
+        #expect(fileNode.path != fileNodeID)
+        #expect(fileNode.backingDocumentID == fileDocID)
+
+        let pageContent = try await h.client.fetchSpaceFile(endpoint: h.endpoint, spaceSlug: spaceID, path: pageNode.path)
+        #expect(pageContent.content == "# Spec")
+
+        let kbDocContent = try await h.client.fetchSpaceFile(endpoint: h.endpoint, spaceSlug: spaceID, path: rootNodes[0].path)
+        #expect(kbDocContent.content == "# Legacy")
+
+        // Direct target_uri passed to downloadSpaceFile also resolves to the real document_id
+        let downloaded = try await h.client.downloadSpaceFile(
+            endpoint: h.endpoint,
+            spaceSlug: spaceID,
+            path: "fdb://\(spaceID)/file/\(fileDocID)"
+        )
+        #expect(downloaded.data == pdfBytes)
+
+        // Verify ZERO requests used any workspace_nodes.id UUID
+        let recorded = requestedPaths.withLock { $0 }
+        #expect(!recorded.contains("/api/v1/kb/documents/\(pageNodeID)"))
+        #expect(!recorded.contains("/api/v1/kb/documents/\(fileNodeID)"))
+        #expect(!recorded.contains("/api/v1/kb/documents/\(kbDocNodeID)"))
+        #expect(recorded.contains("/api/v1/kb/documents/\(pageDocID)"))
+        #expect(recorded.contains("/api/v1/kb/documents/\(kbDocID)"))
+        #expect(recorded.contains("/api/v1/kb/documents/\(fileDocID)/download"))
+
+        // Verify non-KB target_uris are rejected client-side without issuing doomed 404 requests
+        let countBeforeBlocked = requestedPaths.withLock { $0.count }
+        for nonKBURI in [
+            "fdb://\(spaceID)/memory-projection/memory/MEMORY.md",
+            "fdb://\(spaceID)/table/tbl-roadmap",
+            "fdb://\(spaceID)/page/..",
+            "https://evil.example.com/page/\(pageDocID)",
+        ] {
+            #expect(WorkspaceTargetURI.extractKBDocumentID(from: nonKBURI) == nil)
+            await #expect(throws: FDBAppError.self) {
+                _ = try await h.client.fetchSpaceFile(endpoint: h.endpoint, spaceSlug: spaceID, path: nonKBURI)
+            }
+            await #expect(throws: FDBAppError.self) {
+                _ = try await h.client.downloadSpaceFile(endpoint: h.endpoint, spaceSlug: spaceID, path: nonKBURI)
+            }
+        }
+        #expect(requestedPaths.withLock { $0.count } == countBeforeBlocked)
+    }
+
+    @Test("Workspace flat node list filters client-side by parent_id, excludes archived nodes, and handles virtual memory projections")
+    func workspaceTreeClientSideHierarchyAndVirtualMemoryProjection() async throws {
+        let spaceID = "sp-flat-1"
+        let folderID = "node-folder-1"
+        let emptyFolderID = "node-folder-empty"
+        let parentPageID = "node-page-parent"
+        let parentPageDocID = "doc-parent-1"
+        let childPageID = "node-page-child"
+        let childPageDocID = "doc-child-1"
+        let tableNodeID = "node-table-1"
+        let memRootID = "node-mem-root"
+        let memHotID = "node-mem-hot"
+        let memTopicsID = "node-mem-topics"
+        let memColdID = "node-mem-cold"
+        let archivedNodeID = "node-archived-1"
+
+        // Simulate live backend behavior: ALWAYS returns the full flat list regardless of parent_id query param.
+        let flatPayload = """
+        {
+          "nodes": [
+            {
+              "id": "\(folderID)",
+              "parent_id": null,
+              "position": 100.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "folder",
+              "target_uri": "fdb://\(spaceID)/folder/\(folderID)",
+              "title_cache": "Architecture",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(emptyFolderID)",
+              "parent_id": null,
+              "position": 150.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "folder",
+              "target_uri": "fdb://\(spaceID)/folder/\(emptyFolderID)",
+              "title_cache": "Empty Folder",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(parentPageID)",
+              "parent_id": "\(folderID)",
+              "position": 200.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "page",
+              "target_uri": "fdb://\(spaceID)/page/\(parentPageDocID)",
+              "title_cache": "System Overview",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(childPageID)",
+              "parent_id": "\(parentPageID)",
+              "position": 100.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "page",
+              "target_uri": "fdb://\(spaceID)/page/\(childPageDocID)",
+              "title_cache": "Sub Spec",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(tableNodeID)",
+              "parent_id": "\(parentPageID)",
+              "position": 200.0,
+              "provider_plugin": "core.tables",
+              "node_kind": "table",
+              "target_uri": "fdb://\(spaceID)/table/tbl-roadmap",
+              "title_cache": "Q1 Roadmap",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(memRootID)",
+              "parent_id": null,
+              "position": 1000.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "memory_projection_folder",
+              "target_uri": "fdb://\(spaceID)/memory-projection/memory",
+              "title_cache": "memory",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(memHotID)",
+              "parent_id": "\(memRootID)",
+              "position": 1100.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "memory_projection_file",
+              "target_uri": "fdb://\(spaceID)/memory-projection/memory/MEMORY.md",
+              "title_cache": "MEMORY.md",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(memTopicsID)",
+              "parent_id": "\(memRootID)",
+              "position": 1200.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "memory_projection_folder",
+              "target_uri": "fdb://\(spaceID)/memory-projection/memory/topics",
+              "title_cache": "topics",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(memColdID)",
+              "parent_id": "\(memTopicsID)",
+              "position": 1300.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "memory_projection_file",
+              "target_uri": "fdb://\(spaceID)/memory-projection/memory/topics/arch.md",
+              "title_cache": "arch.md",
+              "is_pinned": false,
+              "archived_at": null
+            },
+            {
+              "id": "\(archivedNodeID)",
+              "parent_id": null,
+              "position": 50.0,
+              "provider_plugin": "core.workspace",
+              "node_kind": "page",
+              "target_uri": "fdb://\(spaceID)/page/doc-archived",
+              "title_cache": "Deleted Page",
+              "is_pinned": true,
+              "archived_at": "2026-04-01T00:00:00Z"
+            }
+          ]
+        }
+        """
+
+        let h = Self.makeHarness { req in
+            if req.method == "GET", req.url.path == "/api/v1/spaces/\(spaceID)/workspace/nodes" {
+                return StubHTTPResponse(statusCode: 200, json: flatPayload)
+            }
+            return StubHTTPResponse(statusCode: 404)
+        }
+        defer { StubURLProtocol.unregister(host: h.host) }
+
+        // 1. Root level: only active root nodes (archived node excluded, children excluded)
+        let root = try await h.client.fetchSpaceTree(endpoint: h.endpoint, spaceSlug: spaceID, path: nil)
+        #expect(root.map(\.workspaceNodeID) == [folderID, emptyFolderID, memRootID])
+        #expect(!root.contains(where: { $0.workspaceNodeID == archivedNodeID }))
+        #expect(root[2].kind == .directory)
+        #expect(root[2].workspaceNodeKind == .memoryProjectionFolder)
+        #expect(root[2].isVirtualMemoryProjection == true)
+        #expect(root[2].resolvedKBDocumentID == nil)
+
+        // 2. Drill into empty folder -> empty array (not all root nodes)
+        let emptyChildren = try await h.client.fetchSpaceTree(endpoint: h.endpoint, spaceSlug: spaceID, path: emptyFolderID)
+        #expect(emptyChildren.isEmpty)
+
+        // 3. Drill into Architecture folder -> parentPage is navigable directory AND retains backingDocumentID!
+        let folderChildren = try await h.client.fetchSpaceTree(endpoint: h.endpoint, spaceSlug: spaceID, path: folderID)
+        #expect(folderChildren.count == 1)
+        let parentPage = try #require(folderChildren.first)
+        #expect(parentPage.workspaceNodeID == parentPageID)
+        #expect(parentPage.kind == .directory)
+        #expect(parentPage.path == parentPageID)
+        #expect(parentPage.hasChildren == true)
+        #expect(parentPage.workspaceNodeKind == .page)
+        #expect(parentPage.backingDocumentID == parentPageDocID)
+        #expect(parentPage.resolvedKBDocumentID == parentPageDocID)
+
+        // 4. Drill into parentPage -> leaf child page (with real doc_id) + table node (no KB doc ID)
+        let nestedChildren = try await h.client.fetchSpaceTree(endpoint: h.endpoint, spaceSlug: spaceID, path: parentPage.path)
+        #expect(nestedChildren.count == 2)
+        let childPage = try #require(nestedChildren.first(where: { $0.workspaceNodeID == childPageID }))
+        #expect(childPage.kind == .file)
+        #expect(childPage.path == childPageDocID)
+        #expect(childPage.resolvedKBDocumentID == childPageDocID)
+
+        let tableNode = try #require(nestedChildren.first(where: { $0.workspaceNodeID == tableNodeID }))
+        #expect(tableNode.kind == .file)
+        #expect(tableNode.workspaceNodeKind == .table)
+        #expect(tableNode.resolvedKBDocumentID == nil)
+        #expect(WorkspaceTargetURI.extractTableID(from: tableNode.targetURI) == "tbl-roadmap")
+
+        // 5. Drill into virtual memory projection folder -> MEMORY.md + topics/ -> arch.md
+        let memChildren = try await h.client.fetchSpaceTree(endpoint: h.endpoint, spaceSlug: spaceID, path: memRootID)
+        #expect(memChildren.map(\.name) == ["MEMORY.md", "topics"])
+        #expect(memChildren[0].kind == .file)
+        #expect(memChildren[0].workspaceNodeKind == .memoryProjectionFile)
+        #expect(memChildren[0].resolvedKBDocumentID == nil)
+        #expect(memChildren[1].kind == .directory)
+        #expect(memChildren[1].workspaceNodeKind == .memoryProjectionFolder)
+
+        let topicChildren = try await h.client.fetchSpaceTree(endpoint: h.endpoint, spaceSlug: spaceID, path: memChildren[1].path)
+        #expect(topicChildren.count == 1)
+        #expect(topicChildren[0].name == "arch.md")
+        #expect(topicChildren[0].workspaceNodeKind == .memoryProjectionFile)
+        #expect(topicChildren[0].resolvedKBDocumentID == nil)
+    }
 }

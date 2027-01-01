@@ -616,17 +616,7 @@ private struct SpacesTreeDestinationView: View {
     }
 
     private func treeNodeIcon(for node: FileTreeNode) -> String {
-        guard node.kind == .file else { return "folder" }
-        switch SpaceMediaSafetyPolicy.classify(path: node.path, mimeType: node.mimeType) {
-        case .image:
-            return "photo"
-        case .pdf:
-            return "doc.richtext"
-        case .markdown, .text:
-            return "doc.text"
-        case .unsupportedBinary:
-            return "doc"
-        }
+        SpacesWorkspaceNodeSupport.iconName(for: node)
     }
 }
 
