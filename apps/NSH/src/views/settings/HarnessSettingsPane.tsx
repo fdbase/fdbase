@@ -1,10 +1,12 @@
 /**
- * HarnessSettingsPane — Local CLI Agent Harness diagnostics, L1/L2 engine cards (ZeroClaw pinned),
- * custom ACP CRUD, Own-Memory isolation policy, Trusted Network Proxy/CA, and embedded
- * Effective Runtime Inspector drawer (ZC-23, ZC-30, ZC-32).
+ * HarnessSettingsPane — Clean Local Engines settings view:
+ * - Unified compact engine rows (ZeroClaw pinned first) with click-to-expand details
+ * - Progressive disclosure: executable path hidden behind `SettingsHiddenDetail`, deduplicated
+ *   remediation command snippet, and on-demand Effective Runtime Inspector sheet
+ * - Memory collaboration policy upgraded to 3-column `SettingsOptionCards`
  */
 import { computed, effect, type JSX, signal, Text, View } from "nsh";
-import { FileDialog } from "nsh/desktop";
+import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import { activeServer, activeServerId, activeSpaceId, pushToast } from "../../lib/store";
@@ -15,8 +17,6 @@ import type {
   ConfigEffectScope,
   EffectiveRuntimeSnapshot,
   HarnessAgentInfo,
-  NetworkProxyStateResponse,
-  OwnMemoryDescriptor,
   OwnMemoryMode,
   ServerProfile,
 } from "../../lib/types";
@@ -31,12 +31,19 @@ import {
   ToneEmpty,
   ToneIcon,
   ToneInput,
-  ToneSegmented,
-  type ToneSegmentedItem,
   ToneSheet,
-  ToneSwitch,
 } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
+import {
+  SettingsGroupCard,
+  SettingsPageHeader,
+  SettingsRowIconBadge,
+} from "./SettingsPrimitives";
+import {
+  SettingsHiddenDetail,
+  SettingsOptionCards,
+  type SettingsOptionCardItem,
+} from "./SettingsVisualCards";
 
 export interface HarnessCardModel {
   id: string;
@@ -91,18 +98,19 @@ export function sortHarnessEntries(
   for (const reg of registry) {
     const existing = byId.get(reg.id);
     const builtin = isBuiltinZeroClaw(reg.id);
+    const knownCore = builtin || reg.id in L1_ORDER;
     if (existing) {
-      existing.tier = builtin ? "L1" : reg.tier;
-      existing.isCustomAcp = !builtin && reg.tier !== "L1";
+      existing.tier = knownCore ? "L1" : reg.tier;
+      existing.isCustomAcp = !knownCore && reg.tier !== "L1";
       if (!existing.version && reg.version) existing.version = reg.version;
       continue;
     }
     byId.set(reg.id, {
       id: reg.id,
       displayName: reg.name || reg.id,
-      tier: builtin ? "L1" : reg.tier,
+      tier: knownCore ? "L1" : reg.tier,
       isBuiltin: builtin,
-      isCustomAcp: !builtin && reg.tier !== "L1",
+      isCustomAcp: !knownCore && reg.tier !== "L1",
       binary: reg.command,
       protocol: builtin ? "local" : "acp",
       available: reg.available,
@@ -181,13 +189,6 @@ function healthStatusBadge(status: CliHealthStatus): { label: string; tone: Tone
   return { label: t("settings.harness.status.not_installed"), tone: "neutral" };
 }
 
-function authKindLabel(kind: CliAuthKind): string {
-  if (kind === "builtin") return t("settings.harness.auth.builtin");
-  if (kind === "byok_api_key") return t("settings.harness.auth.byok_api_key");
-  if (kind === "oauth_or_session") return t("settings.harness.auth.oauth_or_session");
-  return t("settings.harness.auth.not_configured");
-}
-
 function memoryHubStateLabel(state: EffectiveRuntimeSnapshot["memoryHub"]["state"]): string {
   if (state === "active") return t("settings.runtime.memoryHub.active");
   if (state === "degraded_noop") return t("settings.runtime.memoryHub.degraded_noop");
@@ -195,32 +196,34 @@ function memoryHubStateLabel(state: EffectiveRuntimeSnapshot["memoryHub"]["state
   return t("settings.runtime.memoryHub.unbound");
 }
 
-function CommandSnippetRow(props: { label: string; command: string; testID: string }): JSX.Element {
-  return (
-    <View class="rounded-sm bg-code-bg px-3 py-2 flex-row items-center justify-between gap-2">
-      <View class="flex-1 min-w-0 gap-0.5">
-        <Text class="text-xs text-ink-tertiary">{props.label}</Text>
-        <Text class="text-xs font-mono text-foreground truncate">{props.command}</Text>
-      </View>
-      <ToneCopyButton
-        text={() => props.command}
-        label={t("agent.code.copy")}
-        copiedLabel={t("agent.code.copied")}
-        testID={props.testID}
-      />
-    </View>
-  );
+function resolveDeduplicatedCommand(card: HarnessCardModel): { label: string; command: string } | null {
+  const primary =
+    card.remediationCommand?.trim() ||
+    (card.healthStatus === "not_installed" ? card.installCmd?.trim() : "") ||
+    (card.isOutdated ? card.upgradeCmd?.trim() : "");
+  if (primary) {
+    return { label: t("settings.harness.remediationTitle"), command: primary };
+  }
+  const byok =
+    card.byokEnvHint?.trim() &&
+    (card.healthStatus === "auth_missing" || card.oauthDetectedButBlocked)
+      ? card.byokEnvHint.trim()
+      : "";
+  if (byok) {
+    return { label: t("settings.harness.byokHint"), command: byok };
+  }
+  return null;
 }
 
 export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
   const diagnostics = signal<CliAgentDiagnostic[]>([]);
-  const ownMemoryDescriptors = signal<OwnMemoryDescriptor[]>([]);
   const registry = signal<HarnessAgentInfo[]>([]);
   const scanning = signal(false);
   const probingId = signal<string | null>(null);
+  const expandedId = signal<string | null>(null);
   const ownMemoryMode = signal<OwnMemoryMode>("fdbase_managed");
 
-  // Custom ACP form state
+  // Custom engine form state
   const acpFormOpen = signal(false);
   const editingAcpId = signal<string | null>(null);
   const acpId = signal("");
@@ -231,7 +234,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
   const savingAcp = signal(false);
   const deleteAcpTarget = signal<HarnessCardModel | null>(null);
 
-  // Effective Runtime Inspector drawer state (ZC-32)
+  // Effective Runtime Inspector drawer state
   const inspectorOpen = signal(false);
   const inspectEngine = signal("zeroclaw");
   const inspectCwd = signal(".");
@@ -239,43 +242,20 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
   const runtimeSnapshot = signal<EffectiveRuntimeSnapshot | null>(null);
   const inspectError = signal<string | null>(null);
 
-  // Trusted Network Proxy & Custom CA state (ZC-23)
-  const proxyState = signal<NetworkProxyStateResponse>({
-    config: { enabled: false },
-    configEpoch: 1,
-    effectScope: "reconnect_required",
-  });
-  const proxyEnabled = signal(false);
-  const httpProxy = signal("");
-  const httpsProxy = signal("");
-  const noProxy = signal("");
-  const customCaPath = signal("");
-  const savingProxy = signal(false);
-
   const policyLocked = computed(() => isLocalCliPolicyLocked(activeServer()));
   const effectiveReadOnly = computed(() => Boolean(props?.readOnly || policyLocked()));
   const cards = computed(() => sortHarnessEntries(diagnostics(), registry()));
-  const l1Cards = computed(() => cards().filter((c) => c.tier === "L1"));
-  const l2Cards = computed(() => cards().filter((c) => c.tier !== "L1"));
 
   const loadAll = async (forceRefresh = false) => {
     scanning.set(true);
     try {
-      const [diagRes, regList, proxyRes, prefs] = await Promise.all([
+      const [diagRes, regList, prefs] = await Promise.all([
         nativeBridge.harnessDiagnostics(forceRefresh).catch(() => ({ updatedAt: "", diagnostics: [], ownMemoryDescriptors: [] })),
         nativeBridge.harnessRegistry().catch(() => [] as HarnessAgentInfo[]),
-        nativeBridge.networkProxyGet().catch(() => proxyState()),
         nativeBridge.appStateGet().catch(() => null),
       ]);
       diagnostics.set(diagRes.diagnostics ?? []);
-      ownMemoryDescriptors.set(diagRes.ownMemoryDescriptors ?? []);
       registry.set(regList);
-      proxyState.set(proxyRes);
-      proxyEnabled.set(Boolean(proxyRes.config.enabled));
-      httpProxy.set(proxyRes.config.httpProxy ?? "");
-      httpsProxy.set(proxyRes.config.httpsProxy ?? "");
-      noProxy.set(proxyRes.config.noProxy ?? "");
-      customCaPath.set(proxyRes.config.customCaPath ?? "");
       if (prefs?.lastRepoRoot) inspectCwd.set(prefs.lastRepoRoot);
       const savedMode = prefs?.extra?.ownMemoryMode;
       if (savedMode === "fdbase_managed" || savedMode === "harness_own" || savedMode === "both_warned") {
@@ -385,112 +365,139 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
     }
   };
 
-  const handlePickCaFile = async () => {
-    if (effectiveReadOnly()) return;
-    try {
-      const picked = await FileDialog.openFile();
-      const path = Array.isArray(picked) ? picked[0] : picked;
-      if (typeof path === "string" && path) customCaPath.set(path);
-    } catch {
-      // cancelled or headless
-    }
-  };
-
-  const handleSaveProxy = async () => {
-    if (effectiveReadOnly()) return;
-    savingProxy.set(true);
-    try {
-      const updated = await nativeBridge.networkProxySet({
-        enabled: proxyEnabled(),
-        httpProxy: httpProxy().trim() || null,
-        httpsProxy: httpsProxy().trim() || null,
-        noProxy: noProxy().trim() || null,
-        customCaPath: customCaPath().trim() || null,
-      });
-      proxyState.set(updated);
-      pushToast({ title: t("settings.network.savedToast"), description: t("settings.network.reconnectNotice"), severity: "success" });
-    } catch (e) {
-      pushToast({ title: t("settings.network.saveFailed"), description: e instanceof Error ? e.message : String(e), severity: "danger" });
-    } finally {
-      savingProxy.set(false);
-    }
-  };
-
-  const ownMemoryOptions = (): readonly ToneSegmentedItem<OwnMemoryMode>[] => [
-    { value: "fdbase_managed", label: t("settings.harness.ownMemory.fdbase_managed") },
-    { value: "harness_own", label: t("settings.harness.ownMemory.harness_own") },
-    { value: "both_warned", label: t("settings.harness.ownMemory.both_warned") },
+  const ownMemoryItems = (): readonly SettingsOptionCardItem<OwnMemoryMode>[] => [
+    {
+      value: "fdbase_managed",
+      title: t("settings.harness.ownMemory.fdbase_managed"),
+      icon: "brain",
+      testID: "harness-memory-fdbase_managed",
+    },
+    {
+      value: "harness_own",
+      title: t("settings.harness.ownMemory.harness_own"),
+      icon: "terminal",
+      testID: "harness-memory-harness_own",
+    },
+    {
+      value: "both_warned",
+      title: t("settings.harness.ownMemory.both_warned"),
+      icon: "layers",
+      testID: "harness-memory-both_warned",
+    },
   ];
 
-  const renderEngineCard = (card: () => HarnessCardModel, isLast: () => boolean) => {
+  const renderEngineRow = (card: () => HarnessCardModel, isLast: () => boolean) => {
     const status = () => healthStatusBadge(card().healthStatus);
-    const remediation = () => {
-      const c = card();
-      if (c.remediationCommand) return c.remediationCommand;
-      if (c.healthStatus === "not_installed" && c.installCmd) return c.installCmd;
-      return c.isOutdated && c.upgradeCmd ? c.upgradeCmd : null;
+    const expanded = () => expandedId() === card().id;
+    const versionText = () => {
+      const raw = (card().parsedSemver ?? card().version ?? "").trim();
+      if (!raw) return "";
+      return raw.startsWith("v") ? raw : `v${raw}`;
     };
+    const fixCmd = () => resolveDeduplicatedCommand(card());
 
     return (
-      <View testID={`harness-card-${card().id}`} class={`px-4 py-3.5 gap-2.5 ${isLast() ? "" : "border-b border-border"}`}>
-        <View class="flex-row items-start justify-between gap-3">
-          <View class="flex-1 min-w-0 flex-row items-start gap-3">
-            <View class="w-7 h-7 rounded-sm bg-tint-field items-center justify-center shrink-0 mt-0.5">
-              <EngineIcon engineId={card().id} size={16} />
+      <View testID={`harness-card-${card().id}`} class={isLast() ? "" : "border-b border-border"}>
+        {/* Clean single-line engine row */}
+        <Button
+          testID={`harness-row-toggle-${card().id}`}
+          accessibilityLabel={card().displayName}
+          onPress={() => {
+            animateAgentLayout(150);
+            expandedId.set(expanded() ? null : card().id);
+          }}
+          class="w-full min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+        >
+          <View class="flex-row items-center gap-3 flex-1 min-w-0">
+            <View class="w-8 h-8 rounded-[8px] bg-tint-field items-center justify-center shrink-0">
+              <EngineIcon engineId={card().id} size={17} />
             </View>
-            <View class="flex-1 min-w-0 gap-1">
-              <View class="flex-row items-center gap-1.5 flex-wrap">
-                <Text class="text-sm font-semibold text-foreground">{card().displayName}</Text>
-                <ToneBadge label={status().label} tone={status().tone} />
-                <ToneBadge label={authKindLabel(card().authKind)} tone="neutral" />
-              </View>
-              <View class="flex-row items-center gap-3 flex-wrap">
-                <Text class="text-xs font-mono text-ink-tertiary">{card().binary}</Text>
-                <If when={Boolean(card().parsedSemver || card().version)}>
-                  <Text class="text-xs font-mono text-ink-secondary tabular-nums">
-                    {`${t("settings.harness.versionLabel")}: ${card().parsedSemver ?? card().version}`}
-                  </Text>
-                </If>
-                <If when={Boolean(card().minSupportedVersion)}>
-                  <Text class={`text-xs font-mono tabular-nums ${card().isOutdated ? "text-attention" : "text-ink-tertiary"}`}>
-                    {`${t("settings.harness.minVersionLabel")}: >= ${card().minSupportedVersion}`}
-                  </Text>
-                </If>
-              </View>
-              <If when={Boolean(card().resolvedPath)}>
-                <Text class="text-xs font-mono text-ink-tertiary truncate">
-                  {`${t("settings.harness.resolvedPathLabel")}: ${card().resolvedPath}`}
-                </Text>
-              </If>
-              <If when={Boolean(card().diagnosticSummary)}>
-                <Text class="text-xs text-ink-secondary">{card().diagnosticSummary}</Text>
-              </If>
-              <If when={card().oauthDetectedButBlocked}>
-                <View class="rounded-sm bg-warning/12 px-2.5 py-1.5 flex-row items-center gap-2">
-                  <ToneIcon name="alert-circle" size={14} class="tint-attention shrink-0" />
-                  <Text class="text-xs text-attention flex-1">{t("settings.harness.oauthBlockedWarning")}</Text>
-                </View>
-              </If>
-            </View>
-          </View>
-
-          <View class="flex-row items-center gap-1 shrink-0">
-            <ToneButton variant="ghost" size="sm" label={t("settings.runtime.inspect")} testID={`harness-inspect-${card().id}`} onPress={() => void runInspectRuntime(card().id)} />
-            <If when={card().isCustomAcp}>
-              <ToneButton variant="ghost" size="sm" label={t("settings.compute.probe")} busy={probingId() === card().id} testID={`harness-probe-acp-${card().id}`} onPress={() => void handleProbeEngine(card().id)} />
-              <If when={!effectiveReadOnly()}>
-                <ToneButton variant="ghost" size="sm" label={t("common.edit")} testID={`harness-edit-acp-${card().id}`} onPress={() => openAcpForm(card())} />
-                <ToneButton variant="ghost" size="sm" label={t("settings.harness.removeCustomAcp")} testID={`harness-remove-acp-${card().id}`} onPress={() => deleteAcpTarget.set(card())} />
-              </If>
+            <Text class="text-sm font-medium text-foreground truncate">{card().displayName}</Text>
+            <If when={Boolean(versionText())}>
+              <Text class="text-xs font-mono tabular-nums text-ink-tertiary shrink-0">
+                {versionText()}
+              </Text>
             </If>
           </View>
-        </View>
+          <View class="flex-row items-center gap-2 shrink-0">
+            <ToneBadge label={status().label} tone={status().tone} />
+            <ToneIcon
+              name={expanded() ? "chevron-down" : "chevron-right"}
+              size={14}
+              class="tint-ink-tertiary"
+            />
+          </View>
+        </Button>
 
-        <If when={Boolean(remediation())}>
-          <CommandSnippetRow label={t("settings.harness.remediationTitle")} command={remediation()!} testID={`harness-copy-fix-${card().id}`} />
-        </If>
-        <If when={Boolean(card().byokEnvHint && (card().healthStatus === "auth_missing" || card().oauthDetectedButBlocked))}>
-          <CommandSnippetRow label={t("settings.harness.byokHint")} command={card().byokEnvHint!} testID={`harness-copy-byok-${card().id}`} />
+        {/* Progressive disclosure detail body */}
+        <If when={expanded()}>
+          <View class="px-4 pb-3.5 pt-2.5 border-t border-border bg-background/40 gap-3">
+            <If when={card().oauthDetectedButBlocked}>
+              <View class="rounded-[8px] bg-warning/12 px-3 py-2 flex-row items-center gap-2">
+                <ToneIcon name="alert-circle" size={14} class="tint-attention shrink-0" />
+                <Text class="text-xs text-attention flex-1">{t("settings.harness.oauthBlockedWarning")}</Text>
+              </View>
+            </If>
+
+            <If when={Boolean(fixCmd())}>
+              <View class="rounded-[8px] bg-code-bg px-3 py-2 flex-row items-center justify-between gap-2">
+                <Text class="text-xs font-mono text-foreground flex-1 truncate">
+                  {fixCmd()!.command}
+                </Text>
+                <ToneCopyButton
+                  text={() => fixCmd()?.command ?? ""}
+                  label={t("agent.code.copy")}
+                  copiedLabel={t("agent.code.copied")}
+                  testID={`harness-copy-fix-${card().id}`}
+                />
+              </View>
+            </If>
+
+            <If when={Boolean(card().resolvedPath)}>
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-ink-tertiary">{t("settings.harness.resolvedPathLabel")}</Text>
+                <SettingsHiddenDetail
+                  label={card().binary}
+                  value={card().resolvedPath ?? ""}
+                  testID={`harness-path-${card().id}`}
+                />
+              </View>
+            </If>
+
+            <View class="flex-row items-center justify-end gap-1.5 flex-wrap">
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                label={t("settings.compute.probe")}
+                busy={probingId() === card().id}
+                testID={`harness-probe-acp-${card().id}`}
+                onPress={() => void handleProbeEngine(card().id)}
+              />
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                label={t("settings.runtime.inspect")}
+                testID={`harness-inspect-${card().id}`}
+                onPress={() => void runInspectRuntime(card().id)}
+              />
+              <If when={card().isCustomAcp && !effectiveReadOnly()}>
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  label={t("common.edit")}
+                  testID={`harness-edit-acp-${card().id}`}
+                  onPress={() => openAcpForm(card())}
+                />
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  label={t("common.remove")}
+                  testID={`harness-remove-acp-${card().id}`}
+                  onPress={() => deleteAcpTarget.set(card())}
+                />
+              </If>
+            </View>
+          </View>
         </If>
       </View>
     );
@@ -498,40 +505,51 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
 
   return (
     <View testID="harness-settings-pane" class="gap-5">
-      {/* Header */}
-      <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <Text class="text-2xl font-semibold text-foreground">{t("settings.harness.title")}</Text>
-        <View class="flex-row items-center gap-1.5 shrink-0">
-          <ToneButton variant="secondary" size="sm" label={t("settings.runtime.inspect")} testID="harness-inspect-runtime-btn" onPress={() => void runInspectRuntime()} />
-          <ToneButton variant="secondary" size="sm" label={t("settings.harness.rescan")} busy={scanning()} testID="harness-rescan-btn" onPress={() => void loadAll(true)} />
-          <If when={!effectiveReadOnly()}>
-            <ToneButton variant="primary" size="sm" label={t("settings.harness.addCustomAcp")} testID="harness-add-acp-btn" onPress={() => openAcpForm()} />
-          </If>
-        </View>
-      </View>
+      <SettingsPageHeader
+        title={t("settings.nav.engines")}
+        actions={
+          <>
+            <ToneButton
+              variant="ghost"
+              size="icon"
+              accessibilityLabel={t("settings.harness.rescan")}
+              tooltip={t("settings.harness.rescan")}
+              busy={scanning()}
+              testID="harness-rescan-btn"
+              onPress={() => void loadAll(true)}
+            >
+              <ToneIcon name="refresh-cw" size={14} />
+            </ToneButton>
+            <If when={!effectiveReadOnly()}>
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("settings.harness.addCustomAcp")}
+                testID="harness-add-acp-btn"
+                onPress={() => openAcpForm()}
+              />
+            </If>
+          </>
+        }
+      />
 
       {/* Enterprise Policy Lock Banner */}
       <If when={policyLocked()}>
-        <View testID="harness-policy-lock-banner" style={G2} class="rounded-lg bg-warning/12 px-4 py-3 flex-row items-center gap-2.5">
+        <View testID="harness-policy-lock-banner" style={G2} class="rounded-[12px] bg-warning/12 px-4 py-3 flex-row items-center gap-2.5">
           <ToneIcon name="lock" size={15} class="tint-attention shrink-0" />
-          <View class="flex-1 gap-0.5">
-            <Text class="text-sm font-medium text-attention">{t("settings.scope.edgePolicyLocked")}</Text>
-            <Text class="text-xs text-ink-secondary">
-              {`${activeServer()?.name ?? ""}: allowLocalCli=${String(activeServer()?.allowLocalCli !== false)}, allowLocalLlm=${String(activeServer()?.allowLocalLlm !== false)}`}
-            </Text>
-          </View>
+          <Text class="text-sm font-medium text-attention flex-1">{t("settings.scope.edgePolicyLocked")}</Text>
         </View>
       </If>
 
-      {/* Custom ACP Create/Edit Form */}
+      {/* Custom Engine Create/Edit Form */}
       <If when={acpFormOpen()}>
-        <View testID="harness-acp-form" style={G2} class="rounded-xl bg-surface p-4 gap-3">
+        <SettingsGroupCard testID="harness-acp-form" class="p-4 gap-3">
           <Text class="text-sm font-semibold text-foreground">
             {editingAcpId() ? t("common.edit") : t("settings.harness.addCustomAcp")}
           </Text>
           <View class="flex-row gap-2">
-            <ToneInput label="ID" value={acpId()} readonly={Boolean(editingAcpId())} placeholder="my-acp-agent" testID="harness-acp-id-input" class="flex-1" onChange={(v) => acpId.set(v)} />
-            <ToneInput label={t("settings.compute.sshLabel")} value={acpName()} placeholder="My ACP Agent" testID="harness-acp-name-input" class="flex-1" onChange={(v) => acpName.set(v)} />
+            <ToneInput label="ID" value={acpId()} readonly={Boolean(editingAcpId())} placeholder="my-agent" testID="harness-acp-id-input" class="flex-1" onChange={(v) => acpId.set(v)} />
+            <ToneInput label={t("settings.compute.sshLabel")} value={acpName()} placeholder="My Agent" testID="harness-acp-name-input" class="flex-1" onChange={(v) => acpName.set(v)} />
           </View>
           <View class="flex-row gap-2">
             <ToneInput label={t("settings.mcp.commandLabel")} value={acpCommand()} placeholder="npx" testID="harness-acp-cmd-input" class="flex-1" onChange={(v) => acpCommand.set(v)} />
@@ -544,93 +562,39 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
             <ToneButton variant="ghost" size="sm" label={t("common.cancel")} onPress={() => acpFormOpen.set(false)} />
             <ToneButton variant="primary" size="sm" label={t("common.save")} busy={savingAcp()} testID="harness-acp-save-btn" onPress={() => void handleSaveAcp()} />
           </View>
-        </View>
+        </SettingsGroupCard>
       </If>
 
-      {/* L1 Engines Card Group (ZeroClaw pinned + claude/codex/pi) */}
-      <If when={l1Cards().length > 0} else={<ToneEmpty title={t("settings.harness.empty")} />}>
-        <View style={G2} class="rounded-xl bg-surface overflow-hidden">
-          <Each of={l1Cards()} key={(c) => c.id}>
-            {(card, idx) => renderEngineCard(card, () => idx() === l1Cards().length - 1)}
+      {/* Unified Compact Engine List */}
+      <If when={cards().length > 0} else={<ToneEmpty title={t("settings.harness.empty")} />}>
+        <SettingsGroupCard>
+          <Each of={cards()} key={(c) => c.id}>
+            {(card, idx) => renderEngineRow(card, () => idx() === cards().length - 1)}
           </Each>
-        </View>
+        </SettingsGroupCard>
       </If>
 
-      {/* L2 Custom ACP Engines */}
-      <View class="gap-2">
-        <Text class="text-xs font-medium text-ink-tertiary px-1">{t("settings.harness.customAcpTitle")}</Text>
-        <If
-          when={l2Cards().length > 0}
-          else={
-            <View style={G2} class="rounded-xl bg-surface px-4 py-4">
-              <Text class="text-xs text-ink-tertiary">{t("settings.harness.empty")}</Text>
-            </View>
-          }
-        >
-          <View style={G2} class="rounded-xl bg-surface overflow-hidden">
-            <Each of={l2Cards()} key={(c) => c.id}>
-              {(card, idx) => renderEngineCard(card, () => idx() === l2Cards().length - 1)}
-            </Each>
-          </View>
-        </If>
-      </View>
-
-      {/* Own Memory Isolation Policy */}
-      <View style={G2} class="rounded-xl bg-surface p-4 gap-3">
-        <Text class="text-sm font-semibold text-foreground">{t("settings.harness.ownMemoryTitle")}</Text>
-        <ToneSegmented items={ownMemoryOptions()} value={ownMemoryMode} size="sm" testID="harness-own-memory-segmented" onChange={(mode) => void handleOwnMemoryChange(mode)} />
-        <If when={ownMemoryDescriptors().length > 0}>
-          <View class="gap-2 pt-1">
-            <Each of={ownMemoryDescriptors()} key={(d) => d.harnessId}>
-              {(desc) => (
-                <View class="rounded-sm bg-tint-group px-3 py-2 gap-0.5">
-                  <View class="flex-row items-center gap-2">
-                    <Text class="text-xs font-mono font-medium text-foreground">{desc().harnessId}</Text>
-                    <ToneBadge label={desc().switch} tone="neutral" />
-                  </View>
-                  <If when={desc().sharedRisk}>
-                    <Text class="text-xs text-attention">{desc().riskNote || t("settings.harness.sharedRiskWarning")}</Text>
-                  </If>
-                </View>
-              )}
-            </Each>
-          </View>
-        </If>
-      </View>
-
-      {/* Trusted Network Proxy & Custom CA (ZC-23 / ZC-32) */}
-      <View testID="harness-network-proxy-card" style={G2} class="rounded-xl bg-surface overflow-hidden">
-        <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <Text class="text-sm font-semibold text-foreground">{t("settings.network.title")}</Text>
-          <ToneSwitch checked={proxyEnabled()} disabled={effectiveReadOnly()} accessibilityLabel={t("settings.network.enableProxy")} testID="harness-proxy-enabled-switch" onChange={(c) => proxyEnabled.set(c)} />
+      {/* Memory Collaboration Mode (Card + Icon + Title) */}
+      <SettingsGroupCard class="p-4 gap-3">
+        <View class="flex-row items-center gap-2.5">
+          <SettingsRowIconBadge name="brain" />
+          <Text class="text-sm font-medium text-foreground">{t("settings.harness.ownMemoryTitle")}</Text>
         </View>
-        <View class="p-4 gap-3">
-          <View class="flex-row gap-2">
-            <ToneInput label={t("settings.network.httpProxyLabel")} value={httpProxy()} readonly={effectiveReadOnly()} placeholder="http://127.0.0.1:7890" testID="harness-http-proxy-input" class="flex-1" onChange={(v) => httpProxy.set(v)} />
-            <ToneInput label={t("settings.network.httpsProxyLabel")} value={httpsProxy()} readonly={effectiveReadOnly()} placeholder="http://127.0.0.1:7890" testID="harness-https-proxy-input" class="flex-1" onChange={(v) => httpsProxy.set(v)} />
-          </View>
-          <ToneInput label={t("settings.network.noProxyLabel")} value={noProxy()} readonly={effectiveReadOnly()} placeholder={t("settings.network.noProxyPlaceholder")} testID="harness-no-proxy-input" onChange={(v) => noProxy.set(v)} />
-          <View class="flex-row items-end gap-2">
-            <ToneInput label={t("settings.network.customCaLabel")} value={customCaPath()} readonly={effectiveReadOnly()} placeholder={t("settings.network.customCaPlaceholder")} testID="harness-custom-ca-input" class="flex-1" onChange={(v) => customCaPath.set(v)} />
-            <If when={!effectiveReadOnly()}>
-              <ToneButton variant="secondary" size="sm" label={t("settings.network.chooseCaFile")} onPress={() => void handlePickCaFile()} />
-            </If>
-          </View>
-          <View class="flex-row items-center justify-between gap-2 pt-1">
-            <Text class="text-xs text-ink-tertiary flex-1">{t("settings.network.reconnectNotice")}</Text>
-            <If when={!effectiveReadOnly()}>
-              <ToneButton variant="primary" size="sm" label={t("settings.network.save")} busy={savingProxy()} testID="harness-proxy-save-btn" onPress={() => void handleSaveProxy()} />
-            </If>
-          </View>
-        </View>
-      </View>
+        <SettingsOptionCards
+          items={ownMemoryItems()}
+          value={ownMemoryMode}
+          compact={true}
+          testID="harness-own-memory-segmented"
+          accessibilityLabel={t("settings.harness.ownMemoryTitle")}
+          onChange={(mode) => void handleOwnMemoryChange(mode)}
+        />
+      </SettingsGroupCard>
 
-      {/* Effective Runtime Inspector Drawer (ZC-32) */}
+      {/* Effective Runtime Inspector Sheet (on-demand) */}
       <ToneSheet
         open={inspectorOpen()}
         title={t("settings.runtime.title")}
-        subtitle={`${inspectEngine()} · ${inspectCwd()}`}
-        widthClass="w-[540px]"
+        widthClass="w-[520px]"
         onClose={() => inspectorOpen.set(false)}
         headerActions={
           <ToneButton variant="ghost" size="sm" label={t("common.refresh")} busy={inspecting()} testID="runtime-inspector-refresh-btn" onPress={() => void runInspectRuntime()} />
@@ -644,13 +608,12 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
 
         <If when={runtimeSnapshot() !== null}>
           <View testID="effective-runtime-snapshot" class="gap-4">
-            <View style={G2} class="rounded-lg bg-surface p-3.5 gap-2">
+            <SettingsGroupCard class="p-3.5 gap-2">
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-xs text-ink-tertiary">{t("settings.runtime.engine")}</Text>
                 <View class="flex-row items-center gap-1.5">
                   <Text class="text-xs font-mono font-medium text-foreground">{runtimeSnapshot()!.engine}</Text>
                   <ToneBadge label={runtimeSnapshot()!.protocol} tone="neutral" />
-                  <ToneBadge label={t("settings.runtime.configEpoch", { epoch: runtimeSnapshot()!.configEpoch })} tone="accent" />
                 </View>
               </View>
               <View class="flex-row items-center justify-between gap-2">
@@ -671,19 +634,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
                   tone={runtimeSnapshot()!.memoryHub.state === "active" ? "success" : "neutral"}
                 />
               </View>
-              <If when={runtimeSnapshot()!.trustedProxyActive}>
-                <ToneBadge label={t("settings.runtime.proxyActive")} tone="accent" />
-              </If>
-            </View>
-
-            <View class="gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">{t("settings.runtime.allowedRoots")}</Text>
-              <View style={G2} class="rounded-lg bg-surface p-3 gap-1">
-                <Each of={runtimeSnapshot()!.allowedRoots} key={(r) => r}>
-                  {(root) => <Text class="text-xs font-mono text-foreground truncate">{root()}</Text>}
-                </Each>
-              </View>
-            </View>
+            </SettingsGroupCard>
 
             <View class="gap-1.5">
               <View class="flex-row items-center justify-between">
@@ -692,58 +643,21 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
                   {t("settings.runtime.mcpToolsCount", { count: runtimeSnapshot()!.totalMcpTools })}
                 </Text>
               </View>
-              <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
+              <SettingsGroupCard class="p-3 gap-1.5">
                 <If when={runtimeSnapshot()!.mcpServers.length > 0} else={<Text class="text-xs text-ink-tertiary">{t("settings.mcp.empty")}</Text>}>
                   <Each of={runtimeSnapshot()!.mcpServers} key={(m) => `${m.source}:${m.name}`}>
                     {(srv) => (
                       <View class="flex-row items-center justify-between gap-2">
                         <Text class="text-xs font-mono text-foreground truncate">{srv().name}</Text>
-                        <View class="flex-row items-center gap-1.5 shrink-0">
-                          <ToneBadge label={srv().transport} tone="neutral" />
-                          <If when={srv().toolCount !== null && srv().toolCount !== undefined}>
-                            <Text class="text-xs font-mono text-ink-tertiary tabular-nums">{`${srv().toolCount}`}</Text>
-                          </If>
-                        </View>
+                        <ToneBadge label={srv().transport} tone="neutral" />
                       </View>
                     )}
                   </Each>
                 </If>
-              </View>
+              </SettingsGroupCard>
             </View>
 
-            <View class="gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">{t("settings.runtime.appliedEnv")}</Text>
-              <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
-                <If when={runtimeSnapshot()!.appliedEnv.length > 0} else={<Text class="text-xs text-ink-tertiary">—</Text>}>
-                  <Each of={runtimeSnapshot()!.appliedEnv} key={(e) => e.key}>
-                    {(entry) => (
-                      <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-xs font-mono text-foreground">{entry().key}</Text>
-                        <Text class="text-xs font-mono text-ink-secondary truncate">{entry().valuePreview}</Text>
-                      </View>
-                    )}
-                  </Each>
-                </If>
-              </View>
-            </View>
-
-            <View class="gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">{t("settings.runtime.blockedEnv")}</Text>
-              <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
-                <If when={runtimeSnapshot()!.blockedEnv.length > 0} else={<Text class="text-xs text-ink-tertiary">—</Text>}>
-                  <Each of={runtimeSnapshot()!.blockedEnv} key={(e) => e.key}>
-                    {(entry) => (
-                      <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-xs font-mono text-destructive">{entry().key}</Text>
-                        <Text class="text-xs text-ink-secondary truncate">{entry().reason}</Text>
-                      </View>
-                    )}
-                  </Each>
-                </If>
-              </View>
-            </View>
-
-            <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
+            <SettingsGroupCard class="p-3 gap-1.5">
               <Each of={Object.entries(runtimeSnapshot()!.effectScopes ?? {})} key={([k]) => k}>
                 {(pair) => (
                   <View class="flex-row items-center justify-between gap-2">
@@ -752,12 +666,12 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
                   </View>
                 )}
               </Each>
-            </View>
+            </SettingsGroupCard>
           </View>
         </If>
       </ToneSheet>
 
-      {/* Delete Custom ACP Confirmation */}
+      {/* Delete Custom Engine Confirmation */}
       <ToneDialog
         open={Boolean(deleteAcpTarget())}
         role="alertdialog"
