@@ -20,25 +20,18 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  AlertCircle,
-  CheckSquare,
-  ChevronRight,
-  Code2,
-  ExternalLink,
-  File,
-  Heading1,
-  Heading2,
-  Heading3,
-  Info,
-  List,
-  ListOrdered,
-  Plus,
-  Quote,
-  Table2,
+  AlertCircle, CheckSquare, ChevronRight, Code2, File, Heading1, Heading2,
+  Heading3, Info, List, ListOrdered, Plus, Quote, Table2,
 } from 'lucide-react';
-import type { SpaceId, TableId } from '../../api/types';
+import type { DocumentId, SpaceId, TableId } from '../../api/types';
+import { isImeComposingKeyEvent } from '../../lib/ime';
 import { MarkdownText } from '../../views/chat/MarkdownText';
+import {
+  EmbedResourceCard, extractFdbEmbedsFromMarkdown, matchWikiLinkTrigger,
+  WikiLinkAutocompleteMenu, type ParsedFdbEmbed, type WikiLinkPageOption,
+} from './blockEditorExtras';
 import './workspace-polish.css';
+export { matchWikiLinkTrigger, type ParsedFdbEmbed, type WikiLinkPageOption };
 
 export type BlockNoteAdapterKind =
   | 'paragraph'
@@ -64,13 +57,6 @@ export interface BlockNoteAdapterBlock {
     view?: string;
   };
   content: string;
-}
-
-export interface ParsedFdbEmbed {
-  uri: string;
-  kind: 'table' | 'file' | 'page' | 'media' | 'unknown';
-  resourceId: string;
-  view?: string;
 }
 
 export interface BlockSlashCommand {
@@ -201,40 +187,7 @@ const SLASH_COMMANDS: readonly BlockSlashCommand[] = [
 ];
 
 /** Extracts all ` ```fdb-embed ` blocks from Markdown for live resource cards. */
-export function extractFdbEmbeds(markdown: string): ParsedFdbEmbed[] {
-  const results: ParsedFdbEmbed[] = [];
-  const regex = /```fdb-embed\s*\n([\s\S]*?)```/g;
-  let match: RegExpExecArray | null = regex.exec(markdown);
-  while (match) {
-    const body = match[1] ?? '';
-    const uriMatch = /^uri:\s*(.+)$/m.exec(body);
-    const viewMatch = /^view:\s*(.+)$/m.exec(body);
-    const uri = uriMatch?.[1]?.trim() ?? '';
-    if (uri) {
-      const parsed = /^fdb:\/\/[^/]+\/([^/]+)\/([^/?#\s]+)/i.exec(uri);
-      const rawKind = (parsed?.[1] ?? '').toLowerCase();
-      const resourceId = parsed?.[2] ?? '';
-      const kind: ParsedFdbEmbed['kind'] =
-        rawKind === 'table' || rawKind === 'tables'
-          ? 'table'
-          : rawKind === 'file' || rawKind === 'files'
-            ? 'file'
-            : rawKind === 'page' || rawKind === 'kb'
-              ? 'page'
-              : rawKind === 'photo' || rawKind === 'video' || rawKind === 'audio' || rawKind === 'whiteboard'
-                ? 'media'
-                : 'unknown';
-      results.push({
-        uri,
-        kind,
-        resourceId,
-        view: viewMatch?.[1]?.trim(),
-      });
-    }
-    match = regex.exec(markdown);
-  }
-  return results;
-}
+export const extractFdbEmbeds = extractFdbEmbedsFromMarkdown;
 
 type PreviewSegment =
   | { kind: 'markdown'; text: string }
@@ -369,76 +322,31 @@ export function serializeBlocksToMarkdown(blocks: readonly BlockNoteAdapterBlock
 }
 
 export interface BlockWorkspaceEditorProps {
-  spaceId: SpaceId;
-  value: string;
-  mode: 'edit' | 'preview';
+  spaceId: SpaceId; value: string; mode: 'edit' | 'preview';
   onChange: (nextValue: string) => void;
-  onCompositionStart?: () => void;
-  onCompositionEnd?: () => void;
+  onCompositionStart?: () => void; onCompositionEnd?: () => void;
   onKeyDown?: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
   onOpenTable?: (tableId: TableId) => void;
-}
-
-function EmbedPreviewCard({
-  embed,
-  onOpenTable,
-}: {
-  embed: ParsedFdbEmbed;
-  onOpenTable?: (tableId: TableId) => void;
-}) {
-  const isTable = embed.kind === 'table';
-  const kindLabel = isTable
-    ? `多维表格嵌入${embed.view ? ` · ${embed.view}` : ''}`
-    : embed.kind === 'file'
-      ? '文件双面卡嵌入'
-      : embed.kind === 'media'
-        ? '多模态媒体嵌入'
-        : '知识工作区嵌入';
-
-  return (
-    <div className="ws-embed-card" data-testid="web-fdb-embed-card">
-      <div className="ws-embed-card-left">
-        <span className="ws-embed-icon-box" aria-hidden="true">
-          {isTable ? (
-            <Table2 size={15} strokeWidth={1.75} />
-          ) : (
-            <File size={15} strokeWidth={1.75} />
-          )}
-        </span>
-        <div className="ws-embed-meta">
-          <span className="ws-embed-title">{kindLabel}</span>
-          <span className="ws-embed-uri">{embed.uri}</span>
-        </div>
-      </div>
-      {isTable && onOpenTable && embed.resourceId && embed.resourceId !== 'table_id' ? (
-        <button
-          type="button"
-          className="ws-block-chip-btn"
-          onClick={() => onOpenTable(embed.resourceId as TableId)}
-        >
-          <span>打开表格</span>
-          <ExternalLink size={12} strokeWidth={1.8} />
-        </button>
-      ) : null}
-    </div>
-  );
+  onOpenDocument?: (docId: DocumentId) => void;
+  wikiPages?: readonly WikiLinkPageOption[];
 }
 
 export function BlockWorkspaceEditor({
-  spaceId,
-  value,
-  mode,
-  onChange,
-  onCompositionStart,
-  onCompositionEnd,
-  onKeyDown,
-  onOpenTable,
+  spaceId, value, mode, onChange, onCompositionStart, onCompositionEnd,
+  onKeyDown, onOpenTable, onOpenDocument, wikiPages = [],
 }: BlockWorkspaceEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
   const [slashOpen, setSlashOpen] = useState(false);
   const [slashQuery, setSlashQuery] = useState('');
   const [slashIndex, setSlashIndex] = useState(0);
+  const [wikiQuery, setWikiQuery] = useState<string | null>(null);
+  const [wikiIndex, setWikiIndex] = useState(0);
+  const filteredWikiPages = useMemo(() => {
+    if (wikiQuery === null) return [];
+    const q = wikiQuery.trim().toLowerCase();
+    return (q ? wikiPages.filter((p) => p.title.toLowerCase().includes(q)) : wikiPages).slice(0, 12);
+  }, [wikiPages, wikiQuery]);
 
   const filteredCommands = useMemo(() => {
     const q = slashQuery.trim().toLowerCase();
@@ -487,8 +395,21 @@ export function BlockWorkspaceEditor({
     });
   };
 
+  const insertWikiLink = (page: WikiLinkPageOption) => {
+    const el = textareaRef.current;
+    const snippet = `[[${page.title}]]`;
+    const pos = el?.selectionStart ?? value.length;
+    const start = matchWikiLinkTrigger(value.slice(0, pos))?.startOffset ?? pos;
+    onChange(`${value.slice(0, start)}${snippet}${value.slice(pos)}`);
+    setWikiQuery(null); setWikiIndex(0);
+    if (el) window.requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + snippet.length, start + snippet.length); });
+  };
+
   const handleTextareaChange = (nextVal: string, caretPos: number) => {
     onChange(nextVal);
+    const wt = matchWikiLinkTrigger(nextVal.slice(0, caretPos));
+    if (wt) { setWikiQuery(wt.query); setWikiIndex(0); if (slashOpen) setSlashOpen(false); return; }
+    if (wikiQuery !== null) setWikiQuery(null);
     const lineStart = nextVal.lastIndexOf('\n', Math.max(0, caretPos - 1)) + 1;
     const prefix = nextVal.slice(lineStart, caretPos);
     const slashMatch = /(?:^|\s)\/([^\s/]*)$/.exec(prefix);
@@ -503,7 +424,15 @@ export function BlockWorkspaceEditor({
   };
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const isIme = e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current;
+    const isIme = isImeComposingKeyEvent(e) || composingRef.current;
+    if (!isIme && wikiQuery !== null) {
+      if (e.key === 'Escape') { e.preventDefault(); setWikiQuery(null); return; }
+      if (filteredWikiPages.length > 0) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); setWikiIndex((p) => (p + 1) % filteredWikiPages.length); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); setWikiIndex((p) => (p - 1 + filteredWikiPages.length) % filteredWikiPages.length); return; }
+        if (e.key === 'Enter') { e.preventDefault(); const picked = filteredWikiPages[wikiIndex] ?? filteredWikiPages[0]; if (picked) insertWikiLink(picked); return; }
+      }
+    }
     if (!isIme && slashOpen && filteredCommands.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -538,13 +467,7 @@ export function BlockWorkspaceEditor({
         ) : (
           previewSegments.map((seg, idx) => {
             if (seg.kind === 'embed') {
-              return (
-                <EmbedPreviewCard
-                  key={`embed-${idx}-${seg.embed.uri}`}
-                  embed={seg.embed}
-                  onOpenTable={onOpenTable}
-                />
-              );
+              return <EmbedResourceCard key={`embed-${idx}-${seg.embed.uri}`} embed={seg.embed} onOpenTable={onOpenTable} onOpenDocument={onOpenDocument} />;
             }
             if (seg.kind === 'callout') {
               return (
@@ -627,7 +550,7 @@ export function BlockWorkspaceEditor({
             <span>嵌入多维表</span>
           </button>
         </div>
-        <span className="ws-block-hint">输入 / 唤起块菜单 · ⌘S 保存</span>
+        <span className="ws-block-hint">输入 / 插入块 · [[ 双向链接 · ⌘S 保存</span>
       </div>
 
       <div className="ws-slash-wrap">
@@ -677,16 +600,13 @@ export function BlockWorkspaceEditor({
             )}
           </div>
         ) : null}
+        {wikiQuery !== null ? <WikiLinkAutocompleteMenu pages={filteredWikiPages} activeIndex={wikiIndex} onPick={insertWikiLink} /> : null}
       </div>
 
       {detectedEmbeds.length > 0 ? (
         <div className="ws-embed-strip" aria-label="文档内嵌入资源预览">
           {detectedEmbeds.map((embed, idx) => (
-            <EmbedPreviewCard
-              key={`${embed.uri}-${idx}`}
-              embed={embed}
-              onOpenTable={onOpenTable}
-            />
+            <EmbedResourceCard key={`${embed.uri}-${idx}`} embed={embed} onOpenTable={onOpenTable} onOpenDocument={onOpenDocument} />
           ))}
         </div>
       ) : null}

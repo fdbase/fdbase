@@ -21,8 +21,10 @@ import {
   searchKb,
   updateKbDocument,
   updateKbFolder,
+  updateTable,
   uploadKbFile,
 } from '../api/endpoints';
+import { deleteWorkspaceNode, listTrashWorkspaceNodes, listWorkspaceNodes, updateWorkspaceNode } from '../api/workspace';
 import type {
   DocumentDetail,
   DocumentId,
@@ -32,7 +34,11 @@ import type {
   KbSearchHit,
   SpaceId,
 } from '../api/types';
+import type { WorkspaceNode, WorkspaceNodeId } from '../api/workspaceTypes';
+import { buildWorkspaceBreadcrumb, extractDocIdFromUri, extractTableIdFromUri } from '../components/workspace/workspaceTreeModel';
+import { allow404, ensureWorkspaceNodeForDoc, useKbAutoSave, useKbWorkspace } from './useKbWorkspace';
 import { useAppRealtime, useAppWorkspace } from '../state/app-store';
+export type KbSaveStatus = 'saved' | 'saving' | 'unsaved';
 
 /* ==========================================================================
    Types
@@ -54,7 +60,8 @@ export type KbPopoverState =
 
 export type KbModalTarget =
   | { kind: 'folder'; folder: FolderSummary }
-  | { kind: 'document'; doc: DocumentSummary };
+  | { kind: 'document'; doc: DocumentSummary }
+  | { kind: 'workspace_node'; node: WorkspaceNode };
 
 export type KbModalState =
   | { kind: 'none' }
@@ -67,7 +74,7 @@ export type KbModalState =
     }
   | {
       kind: 'new_doc';
-      folderId: FolderId | '';
+      folderId: FolderId | ''; parentNodeId: WorkspaceNodeId | '';
       title: string;
       phase: 'idle' | 'submitting';
       error: string | null;
@@ -201,51 +208,51 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
 
   const [popover, setPopover] = useState<KbPopoverState>({ kind: 'none' });
   const [modal, setModal] = useState<KbModalState>({ kind: 'none' });
-
+  const [compositionTick, setCompositionTick] = useState(0);
   const searchComposingRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const editorComposingRef = useRef(false);
   const titleComposingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetFolderRef = useRef<FolderId | undefined>(undefined);
+  const uploadTargetParentNodeRef = useRef<WorkspaceNodeId | undefined>(undefined);
   const copyTimerRef = useRef<number | null>(null);
+  const reloadSpaceRef = useRef<(spaceId: SpaceId) => Promise<void>>(async () => {});
+  const flushSaveRef = useRef<() => Promise<boolean>>(async () => true);
+  const closePopovers = useCallback(() => setPopover({ kind: 'none' }), []);
+  const reportTreeError = useCallback((msg: string) => setTree((p) => ({ ...p, error: msg })), []);
+  const {
+    ws, unifiedTree, wikiPages, memoryPreview, expandedNodes, setLoadedNodes, syncDocTitleCache,
+    clearMemoryAndVersionDrawer, resetForSpaceSwitch, toggleNodeExpanded, expandNode,
+    handleSelectMemoryNode, handleTogglePinNode, handleDuplicateNode: wsDuplicateNode,
+    handleMoveNode, handleRestoreTrashNode, handlePermanentDeleteTrashNode,
+    openTrashDrawer, openVersionsDrawer, closeDrawer,
+  } = useKbWorkspace({
+    effectiveSpaceId, documents: tree.documents,
+    reloadSpace: useCallback((sid: SpaceId) => reloadSpaceRef.current(sid), []),
+    flushSave: useCallback(() => flushSaveRef.current(), []),
+    onSelectDocRaw: onSelectDocument, onTreeError: reportTreeError, closePopovers,
+  });
+  useEffect(() => () => { if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current); }, []);
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
-  // Fetch folders and documents for the active space
-  const loadSpaceTree = useCallback(
-    async (spaceId: SpaceId, signal?: AbortSignal) => {
-      if (!spaceId) return;
-      setTree((prev) => ({ ...prev, phase: 'loading', error: null }));
-      try {
-        const [folderList, docList] = await Promise.all([
-          listKbFolders(spaceId, signal),
-          listKbDocuments(spaceId, undefined, signal),
-        ]);
-        if (signal?.aborted) return;
-        setTree({
-          folders: folderList,
-          documents: docList,
-          phase: 'idle',
-          error: null,
-        });
-      } catch (err) {
-        if (signal?.aborted) return;
-        setTree((prev) => ({
-          ...prev,
-          phase: 'idle',
-          error: humanizeApiError(err),
-        }));
-      }
-    },
-    [],
-  );
+  // Fetch workspace_nodes (primary), trash, and legacy folders/documents
+  const loadSpaceTree = useCallback(async (spaceId: SpaceId, signal?: AbortSignal) => {
+    if (!spaceId) return;
+    setTree((prev) => ({ ...prev, phase: 'loading', error: null }));
+    try {
+      const [wsRes, trashRes, folderList, docList] = await Promise.all([
+        listWorkspaceNodes(spaceId, signal).catch((e) => allow404(e, { nodes: [] as WorkspaceNode[] })),
+        listTrashWorkspaceNodes(spaceId, signal).catch((e) => allow404(e, { nodes: [] as WorkspaceNode[] })),
+        listKbFolders(spaceId, signal), listKbDocuments(spaceId, undefined, signal),
+      ]);
+      if (signal?.aborted) return;
+      setLoadedNodes(wsRes.nodes, trashRes.nodes);
+      setTree({ folders: folderList, documents: docList, phase: 'idle', error: null });
+    } catch (err) {
+      if (!signal?.aborted) setTree((prev) => ({ ...prev, phase: 'idle', error: humanizeApiError(err) }));
+    }
+  }, [setLoadedNodes]);
+  reloadSpaceRef.current = loadSpaceTree;
 
   useEffect(() => {
     if (!effectiveSpaceId) return;
@@ -286,13 +293,9 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
       return;
     }
 
+    clearMemoryAndVersionDrawer();
     const controller = new AbortController();
-    setEditor((prev) => ({
-      ...prev,
-      phase: 'loading',
-      loadError: null,
-      actionError: null,
-    }));
+    setEditor((prev) => ({ ...prev, phase: 'loading', loadError: null, actionError: null }));
 
     getKbDocument(selectedDocumentId, controller.signal)
       .then((detail) => {
@@ -324,7 +327,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
       });
 
     return () => controller.abort();
-  }, [effectiveSpaceId, selectedDocumentId]);
+  }, [clearMemoryAndVersionDrawer, effectiveSpaceId, selectedDocumentId]);
 
   // Focus search input when toggled open; clear query when closed
   useEffect(() => {
@@ -391,50 +394,32 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     return false;
   }, [editor.content, editor.detail, editor.title]);
 
-  const handleSaveDocument = useCallback(async () => {
-    if (!editor.detail || editor.phase === 'saving' || !isDirty) return;
-    const trimmedTitle = editor.title.trim();
-    if (!trimmedTitle) {
-      setEditor((prev) => ({ ...prev, actionError: '文档标题不能为空。' }));
-      return;
-    }
+  const saveStatus: KbSaveStatus = editor.phase === 'saving' ? 'saving' : isDirty ? 'unsaved' : 'saved';
 
-    const targetId = editor.detail.id;
-    const targetKind = editor.detail.kind;
-    const nextContent = editor.content;
+  const getDocNode = useCallback((id: DocumentId) => unifiedTree.docNodeByDocId.get(id), [unifiedTree.docNodeByDocId]);
+  const syncSavedDocTitle = useCallback((id: DocumentId, title: string, version: number) => {
+    syncDocTitleCache(id, title);
+    setTree((p) => ({ ...p, documents: p.documents.map((d) => (d.id === id ? { ...d, title, version } : d)) }));
+  }, [syncDocTitleCache]);
+  const handleSaveDocument = useKbAutoSave({
+    editor, isDirty, compositionTick, editorComposingRef, titleComposingRef,
+    setEditor, getDocNode, syncDocTitle: syncSavedDocTitle,
+  });
+  flushSaveRef.current = handleSaveDocument;
 
-    setEditor((prev) => ({ ...prev, phase: 'saving', actionError: null }));
-    try {
-      const updated = await updateKbDocument(targetId, {
-        title: trimmedTitle,
-        content_md: targetKind === 'markdown' ? nextContent : null,
-      });
-      setEditor((prev) => ({
-        ...prev,
-        detail: updated,
-        title: updated.title,
-        content: updated.content_md,
-        phase: 'idle',
-      }));
-      if (effectiveSpaceId) {
-        void loadSpaceTree(effectiveSpaceId);
-      }
-    } catch (err) {
-      setEditor((prev) => ({
-        ...prev,
-        phase: 'idle',
-        actionError: humanizeApiError(err),
-      }));
-    }
-  }, [
-    editor.content,
-    editor.detail,
-    editor.phase,
-    editor.title,
-    effectiveSpaceId,
-    isDirty,
-    loadSpaceTree,
-  ]);
+  const requestSelectDocument = useCallback(async (nextId: DocumentId | null) => {
+    if (nextId === selectedDocumentId && !ws.memoryNode) return;
+    if (!(await handleSaveDocument())) return;
+    clearMemoryAndVersionDrawer();
+    onSelectDocument(nextId);
+  }, [clearMemoryAndVersionDrawer, handleSaveDocument, onSelectDocument, selectedDocumentId, ws.memoryNode]);
+
+  const handleDuplicateNode = useCallback((node: WorkspaceNode) => wsDuplicateNode(node, requestSelectDocument), [requestSelectDocument, wsDuplicateNode]);
+
+  const handleRestoredVersion = useCallback((restored: DocumentDetail) => {
+    setEditor((p) => ({ ...p, detail: restored, title: restored.title, content: restored.content_md, phase: 'idle', actionError: null }));
+    if (effectiveSpaceId) void loadSpaceTree(effectiveSpaceId);
+  }, [effectiveSpaceId, loadSpaceTree]);
 
   // Global Cmd+S / Ctrl+S shortcut for active document (IME-safe)
   useEffect(() => {
@@ -483,8 +468,8 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     [editor.phase],
   );
 
-  const handleTriggerUpload = useCallback((folderId?: FolderId) => {
-    uploadTargetFolderRef.current = folderId;
+  const handleTriggerUpload = useCallback((folderId?: FolderId, parentNodeId?: WorkspaceNodeId) => {
+    uploadTargetFolderRef.current = folderId; uploadTargetParentNodeRef.current = parentNodeId;
     setPopover({ kind: 'none' });
     fileInputRef.current?.click();
   }, []);
@@ -497,19 +482,22 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
 
       setTree((prev) => ({ ...prev, phase: 'uploading', error: null }));
       try {
+        const parentNodeId = uploadTargetParentNodeRef.current;
         const uploaded = await uploadKbFile(
           effectiveSpaceId,
           file,
           uploadTargetFolderRef.current,
         );
+        await ensureWorkspaceNodeForDoc(effectiveSpaceId, uploaded, 'file', parentNodeId ?? null);
         if (uploaded.folder_id) {
           setExpandedFolders((prev) => ({
             ...prev,
             [uploaded.folder_id as FolderId]: true,
           }));
         }
+        if (parentNodeId) expandNode(parentNodeId);
         await loadSpaceTree(effectiveSpaceId);
-        onSelectDocument(uploaded.id);
+        await requestSelectDocument(uploaded.id);
       } catch (err) {
         setTree((prev) => ({
           ...prev,
@@ -518,7 +506,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
         }));
       }
     },
-    [effectiveSpaceId, loadSpaceTree, onSelectDocument],
+    [effectiveSpaceId, expandNode, loadSpaceTree, requestSelectDocument],
   );
 
   // Modal openers & field updaters
@@ -537,26 +525,15 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     });
   }, []);
 
-  const openNewDocModal = useCallback((folderId: FolderId | '' = '') => {
+  const openNewDocModal = useCallback((folderId: FolderId | '' = '', parentNodeId: WorkspaceNodeId | '' = '') => {
     setPopover({ kind: 'none' });
-    setModal({
-      kind: 'new_doc',
-      folderId,
-      title: '',
-      phase: 'idle',
-      error: null,
-    });
+    setModal({ kind: 'new_doc', folderId, parentNodeId, title: '', phase: 'idle', error: null });
   }, []);
 
   const openRenameModal = useCallback((target: KbModalTarget) => {
     setPopover({ kind: 'none' });
-    setModal({
-      kind: 'rename',
-      target,
-      value: target.kind === 'folder' ? target.folder.name : target.doc.title,
-      phase: 'idle',
-      error: null,
-    });
+    const value = target.kind === 'folder' ? target.folder.name : target.kind === 'document' ? target.doc.title : target.node.title_cache;
+    setModal({ kind: 'rename', target, value, phase: 'idle', error: null });
   }, []);
 
   const openDeleteModal = useCallback((target: KbModalTarget) => {
@@ -579,7 +556,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
   );
 
   const updateNewDocField = useCallback(
-    (field: 'folderId' | 'title', value: string) => {
+    (field: 'folderId' | 'parentNodeId' | 'title', value: string) => {
       setModal((prev) =>
         prev.kind === 'new_doc' ? { ...prev, [field]: value } : prev,
       );
@@ -643,6 +620,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
 
       const trimmedTitle = modal.title.trim();
       const folderId = modal.folderId || null;
+      const parentNodeId = modal.parentNodeId || null;
 
       setModal((prev) =>
         prev.kind === 'new_doc'
@@ -650,18 +628,21 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
           : prev,
       );
       try {
+        if (!(await handleSaveDocument())) { setModal((p) => (p.kind === 'new_doc' ? { ...p, phase: 'idle' } : p)); return; }
         const created = await createKbDocument({
           space_id: effectiveSpaceId,
           folder_id: folderId,
           title: trimmedTitle,
           content_md: `# ${trimmedTitle}\n\n`,
         });
+        await ensureWorkspaceNodeForDoc(effectiveSpaceId, created, 'page', parentNodeId);
         if (created.folder_id) {
           setExpandedFolders((prev) => ({
             ...prev,
             [created.folder_id as FolderId]: true,
           }));
         }
+        if (parentNodeId) expandNode(parentNodeId);
         setModal({ kind: 'none' });
         setEditor((prev) => ({ ...prev, mode: 'edit' }));
         await loadSpaceTree(effectiveSpaceId);
@@ -674,7 +655,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
         );
       }
     },
-    [effectiveSpaceId, loadSpaceTree, modal, onSelectDocument],
+    [effectiveSpaceId, expandNode, handleSaveDocument, loadSpaceTree, modal, onSelectDocument],
   );
 
   const handleRenameSubmit = useCallback(
@@ -694,15 +675,19 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
       try {
         if (target.kind === 'folder') {
           await updateKbFolder(target.folder.id, { name: trimmed });
+        } else if (target.kind === 'document') {
+          const updated = await updateKbDocument(target.doc.id, { title: trimmed });
+          const wsNode = unifiedTree.docNodeByDocId.get(target.doc.id);
+          if (wsNode) void updateWorkspaceNode(wsNode.id, { title_cache: trimmed }).catch(() => {});
+          setEditor((p) => (p.detail?.id === updated.id ? { ...p, detail: updated, title: updated.title } : p));
         } else {
-          const updated = await updateKbDocument(target.doc.id, {
-            title: trimmed,
-          });
-          setEditor((prev) =>
-            prev.detail?.id === updated.id
-              ? { ...prev, detail: updated, title: updated.title }
-              : prev,
-          );
+          await updateWorkspaceNode(target.node.id, { title_cache: trimmed });
+          const docId = extractDocIdFromUri(target.node.target_uri);
+          const tableId = extractTableIdFromUri(target.node.target_uri);
+          if ((target.node.node_kind === 'page' || target.node.node_kind === 'file') && docId) {
+            const updated = await updateKbDocument(docId, { title: trimmed });
+            setEditor((p) => (p.detail?.id === updated.id ? { ...p, detail: updated, title: updated.title } : p));
+          } else if (target.node.node_kind === 'table' && tableId) await updateTable(tableId, { name: trimmed });
         }
         setModal({ kind: 'none' });
         if (effectiveSpaceId) {
@@ -716,7 +701,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
         );
       }
     },
-    [effectiveSpaceId, loadSpaceTree, modal],
+    [effectiveSpaceId, loadSpaceTree, modal, unifiedTree.docNodeByDocId],
   );
 
   const handleDeleteConfirm = useCallback(async () => {
@@ -732,11 +717,15 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     try {
       if (target.kind === 'folder') {
         await deleteKbFolder(target.folder.id);
-      } else {
+      } else if (target.kind === 'document') {
         await deleteKbDocument(target.doc.id);
         if (selectedDocumentId === target.doc.id) {
           onSelectDocument(null);
         }
+      } else {
+        await deleteWorkspaceNode(target.node.id);
+        const docId = extractDocIdFromUri(target.node.target_uri);
+        if (docId && selectedDocumentId === docId) onSelectDocument(null);
       }
       setModal({ kind: 'none' });
       if (effectiveSpaceId) {
@@ -758,13 +747,12 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
   ]);
 
   // Editor & search interaction callbacks
-  const handleSelectSpace = useCallback(
-    (spaceId: SpaceId) => {
-      setActiveSpaceId(spaceId);
-      onSelectDocument(null);
-    },
-    [onSelectDocument],
-  );
+  const handleSelectSpace = useCallback(async (spaceId: SpaceId) => {
+    if (spaceId === effectiveSpaceId || !(await handleSaveDocument())) return;
+    resetForSpaceSwitch();
+    setActiveSpaceId(spaceId);
+    onSelectDocument(null);
+  }, [effectiveSpaceId, handleSaveDocument, onSelectDocument, resetForSpaceSwitch]);
 
   const toggleFolderExpanded = useCallback((folderId: FolderId) => {
     setExpandedFolders((prev) => ({
@@ -838,9 +826,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     titleComposingRef.current = true;
   }, []);
 
-  const handleTitleCompositionEnd = useCallback(() => {
-    titleComposingRef.current = false;
-  }, []);
+  const handleTitleCompositionEnd = useCallback(() => { titleComposingRef.current = false; setCompositionTick((p) => p + 1); }, []);
 
   const handleTitleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLInputElement>) => {
@@ -863,9 +849,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     editorComposingRef.current = true;
   }, []);
 
-  const handleEditorCompositionEnd = useCallback(() => {
-    editorComposingRef.current = false;
-  }, []);
+  const handleEditorCompositionEnd = useCallback(() => { editorComposingRef.current = false; setCompositionTick((p) => p + 1); }, []);
 
   const handleEditorKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -951,6 +935,10 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
   }, [editor.detail?.space_id, effectiveSpaceId, spaces]);
 
   const docBreadcrumb = useMemo(() => {
+    if (editor.detail) {
+      const wsNode = unifiedTree.docNodeByDocId.get(editor.detail.id);
+      if (wsNode) return buildWorkspaceBreadcrumb(activeSpaceName, wsNode.id, unifiedTree.nodeById);
+    }
     const parts: string[] = [activeSpaceName];
     if (!editor.detail?.folder_id) return parts;
     const chain: string[] = [];
@@ -964,13 +952,21 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
       cursor = folder.parent_id;
     }
     return [...parts, ...chain];
-  }, [activeSpaceName, editor.detail?.folder_id, folderById]);
+  }, [activeSpaceName, editor.detail, folderById, unifiedTree.docNodeByDocId, unifiedTree.nodeById]);
 
   return {
     spaces,
     effectiveSpaceId,
     handleSelectSpace,
+    requestSelectDocument,
     reloadWorkspace,
+    unifiedTree, workspaceNodes: ws.workspaceNodes, trashedNodes: ws.trashedNodes,
+    loadingTrash: ws.trashPhase === 'loading', trashError: ws.trashError,
+    expandedNodes, toggleNodeExpanded, wikiPages, handleTogglePinNode, handleDuplicateNode,
+    handleMoveNode, handleRestoreTrashNode, handlePermanentDeleteTrashNode, handleRestoredVersion,
+    selectedMemoryNode: ws.memoryNode, memoryPreview, loadingMemoryPreview: ws.memoryPhase === 'loading',
+    memoryPreviewError: ws.memoryError, handleSelectMemoryNode, trashOpen: ws.drawer.kind === 'trash',
+    versionsOpen: ws.drawer.kind === 'versions', openTrashDrawer, openVersionsDrawer, closeDrawer, saveStatus,
 
     // Tree
     folders: tree.folders,
