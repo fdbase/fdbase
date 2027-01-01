@@ -4,10 +4,12 @@ import { decideApproval } from '../api/endpoints';
 import type { ApprovalId, ApprovalSummary, ConversationId } from '../api/types';
 import { ActionTooltip, Popover } from '../primitives';
 import { useAppActions, useAppApprovals } from '../state/app-store';
+import './window-bar.css';
 
 export interface ApprovalInboxPopoverProps {
   onOpenApprovalLog: () => void;
   onJumpToConversation?: (conversationId: ConversationId) => void;
+  placement?: 'window-bar' | 'nav-rail';
 }
 
 function formatPayloadPreview(payload: unknown): string {
@@ -23,6 +25,7 @@ function formatPayloadPreview(payload: unknown): string {
 export function ApprovalInboxPopover({
   onOpenApprovalLog,
   onJumpToConversation,
+  placement = 'window-bar',
 }: ApprovalInboxPopoverProps) {
   const { approvals, pendingApprovalCount } = useAppApprovals();
   const { refreshApprovals, refreshConversations } = useAppActions();
@@ -71,17 +74,20 @@ export function ApprovalInboxPopover({
     onOpenApprovalLog();
   };
 
+  const isNavRail = placement === 'nav-rail';
+
   return (
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <ActionTooltip
-        label={pendingApprovalCount > 0 ? '待审批通知' : '审批通知'}
-        side="bottom"
+        label={pendingApprovalCount > 0 ? '待审批通知' : '通知'}
+        side={isNavRail ? 'right' : 'bottom'}
       >
         <Popover.Trigger
-          className={`window-icon-btn approval-inbox-trigger${open ? ' is-open' : ''}`}
-          aria-label={pendingApprovalCount > 0 ? '待审批通知（有待处理事项）' : '审批通知'}
+          className={`${isNavRail ? 'nav-rail-btn' : 'window-icon-btn'} approval-inbox-trigger${open ? ' is-active' : ''}`}
+          aria-label={pendingApprovalCount > 0 ? '待审批通知（有待处理事项）' : '通知'}
+          data-testid={isNavRail ? 'nav-rail-notifications-btn' : undefined}
         >
-          <Bell size={15} strokeWidth={1.75} aria-hidden="true" />
+          <Bell size={isNavRail ? 18 : 15} strokeWidth={1.75} aria-hidden="true" />
           {pendingApprovalCount > 0 ? (
             <span className="approval-inbox-dot" aria-hidden="true">
               <span className="notification-dot needs-you" />
@@ -91,7 +97,11 @@ export function ApprovalInboxPopover({
       </ActionTooltip>
 
       <Popover.Portal>
-        <Popover.Positioner side="bottom" align="end" sideOffset={8}>
+        <Popover.Positioner
+          side={isNavRail ? 'right' : 'bottom'}
+          align="end"
+          sideOffset={isNavRail ? 10 : 8}
+        >
           <Popover.Popup className="approval-inbox-popover" aria-label="待审批通知">
             <div className="approval-inbox-header">
               <span className="approval-inbox-title">待审批</span>

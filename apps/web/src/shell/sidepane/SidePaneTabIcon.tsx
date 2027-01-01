@@ -2,13 +2,13 @@ import {
   Activity,
   Blocks,
   CalendarDays,
+  File,
   FileCode2,
   FileText,
   GitBranch,
   GitCompareArrows,
   MessageSquare,
   Mic,
-  Plus,
   Table2,
   Terminal,
   Workflow,
@@ -23,7 +23,7 @@ export interface SidePaneTabIconProps {
 export function SidePaneTabIcon({ kind, size = 14 }: SidePaneTabIconProps) {
   switch (kind) {
     case 'new_tab':
-      return <Plus size={size} strokeWidth={1.75} aria-hidden="true" />;
+      return <File size={size} strokeWidth={1.75} aria-hidden="true" />;
     case 'workspace_doc':
       return <FileText size={size} strokeWidth={1.75} aria-hidden="true" />;
     case 'workspace_table':
