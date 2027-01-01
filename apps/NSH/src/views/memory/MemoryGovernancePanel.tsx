@@ -109,9 +109,9 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
   return (
     <View
       testID="memory-governance-panel"
-      class="max-h-[360px] shrink-0 border-b border-border bg-surface overflow-hidden"
+      class="max-h-[420px] shrink-0 border-b border-border bg-surface overflow-hidden"
     >
-      <Scroll class="max-h-[360px]" contentClass="px-6 py-2.5 gap-2">
+      <Scroll class="max-h-[420px]" contentClass="px-6 py-2.5 gap-2">
         {/* Row 1: Memory Driver Switcher + Flat Single-Layer Personal Cross-Space Opt-In */}
         <View class="flex-row items-center justify-between gap-4 flex-wrap">
           <View class="flex-row items-center gap-2 flex-wrap">
