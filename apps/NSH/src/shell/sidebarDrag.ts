@@ -19,7 +19,7 @@ export const NAV_ROW_GAP = 4;
 export const NAV_DRAG_THRESHOLD_PX = 6;
 const NAV_CANCEL_DX_EXPANDED = 124;
 const NAV_CANCEL_DX_RAIL = 88;
-const SUPPRESS_CLICK_MS = 180;
+const SUPPRESS_CLICK_MS = 60;
 
 export interface SidebarDragState {
   route: WorkbenchRoute;

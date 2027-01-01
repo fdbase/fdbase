@@ -25,7 +25,9 @@ import {
   handleWindowFocusChange,
   hasActiveWorkBeforeQuit,
   inspectorOpen,
+  isCustomNavOrder,
   localServerStatus,
+  movePrimaryNavRoute,
   navigate,
   newItemRequest,
   notifications,
@@ -35,12 +37,14 @@ import {
   pendingHighlightTarget,
   pendingPairLink,
   prepareAppShutdown,
+  primaryNavOrder,
   pushNotification,
   quickCaptureDraft,
   quickCaptureOpen,
   quitConfirmOpen,
   recordConversationActivity,
   requestNewItem,
+  resetPrimaryNavOrder,
   servers,
   setActiveConversationForUnread,
   sidebarMode,
@@ -163,6 +167,7 @@ function ShellHarness() {
             <Text testID="committed-value" class="text-xs">{`committed:${committed()}`}</Text>
             <Text testID="undone-count" class="text-xs">{`undone:${undone()}`}</Text>
             <Text testID="test-log" class="text-xs">{`log:${testLog()}`}</Text>
+            <Text testID="nav-order-state" class="text-xs">{`navOrder:${primaryNavOrder().join(",")}|custom:${isCustomNavOrder() ? "yes" : "no"}`}</Text>
           </View>
 
           <ToneInput
@@ -184,6 +189,18 @@ function ShellHarness() {
               label="触发新建"
               testID="trigger-new-item"
               onPress={() => requestNewItem()}
+            />
+            <ToneButton
+              variant="secondary"
+              label="测试导航重排"
+              testID="test-nav-reorder"
+              onPress={() => movePrimaryNavRoute("memory", 0, [...primaryNavOrder()])}
+            />
+            <ToneButton
+              variant="secondary"
+              label="测试导航重置"
+              testID="test-nav-reset"
+              onPress={() => resetPrimaryNavOrder()}
             />
             <ToneButton
               variant="secondary"
