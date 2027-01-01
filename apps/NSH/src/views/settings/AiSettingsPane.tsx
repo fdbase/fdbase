@@ -1,7 +1,8 @@
 /**
- * AiSettingsPane — Unified Desktop AI & Models settings hub:
+ * AiSettingsPane — Unified Desktop AI & Models settings hub (ZC-10/20/22/28/30):
+ * - InstanceScopeHeader with activeServerId() change guard (discards unsaved drafts & reloads)
  * - Single primary CTA ("Add Provider") + ghost refresh button
- * - Compact 4-metric overview strip (zero dashboard noise)
+ * - Compact 4-metric overview strip
  * - Segmented tabs: Providers & Models / Local Engines / Usage Ledger
  */
 import { effect, type JSX, signal, Text, View } from "nsh";
@@ -12,7 +13,7 @@ import {
 import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
-import { currentUser } from "../../lib/store";
+import { activeServerId } from "../../lib/store";
 import type {
   FallbackProfile,
   GatewayModelItem,
@@ -30,9 +31,25 @@ import {
 } from "../../ui";
 import { animateAgentLayout } from "../agent/motionPresets";
 import { LocalEnginesTabSection } from "./ai/LocalEnginesTabSection";
+import { ModelOverrideDialog } from "./ai/ModelOverrideDialog";
 import { ProviderEditorDialog } from "./ai/ProviderEditorDialog";
 import { ProvidersTabSection } from "./ai/ProvidersTabSection";
-import { UsageLedgerTabSection } from "./ai/UsageLedgerTabSection";
+import { ProviderUsageSubpane } from "./ai/ProviderUsageSubpane";
+import { TemplateTransferDialog } from "./ai/TemplateTransferDialog";
+import {
+  InstanceScopeHeader,
+  isCurrentUserOrgAdmin,
+} from "./InstanceScopeHeader";
+import {
+  type ModelRolesConfig,
+  type ProviderSummaryExtended,
+  settingsApiCompat,
+} from "./settingsApiCompat";
+import { highlightedSettingAnchor } from "./settingsSearchIndex";
+
+export interface AiSettingsPaneProps {
+  onOpenLocalHarness?: () => void;
+}
 
 type AiSettingsTab = "providers" | "engines" | "usage";
 
@@ -41,7 +58,7 @@ function isLocalServerOnline(status: string): boolean {
   return normalized === "online" || normalized === "running" || normalized === "healthy";
 }
 
-export function AiSettingsPane(): JSX.Element {
+export function AiSettingsPane(props: AiSettingsPaneProps): JSX.Element {
   const activeTab = signal<AiSettingsTab>("providers");
   const providers = signal<ProviderSummary[]>([]);
   const gatewayModels = signal<GatewayModelItem[]>([]);
@@ -49,16 +66,22 @@ export function AiSettingsPane(): JSX.Element {
   const fallbackProfiles = signal<FallbackProfile[]>([]);
   const usageLimits = signal<UsageLimitSnapshot[]>([]);
   const discovery = signal<LocalIntelligenceDiscoveryResult | null>(null);
+  const modelRoles = signal<ModelRolesConfig>({
+    default_chat: "",
+    fast_auxiliary: "",
+    compaction: "",
+    subagent: "",
+  });
   const loading = signal(false);
   const scanningDiscovery = signal(false);
 
   const editorOpen = signal(false);
   const editingProvider = signal<ProviderSummary | null>(null);
+  const overrideProvider = signal<ProviderSummaryExtended | null>(null);
+  const templateDialogOpen = signal(false);
+  const templateInitialMode = signal<"export" | "import" | "cross_instance">("export");
 
-  const isAdmin = (): boolean => {
-    const role = (currentUser().role ?? "").trim().toLowerCase();
-    return role !== "member" && role !== "viewer";
-  };
+  const isAdmin = (): boolean => isCurrentUserOrgAdmin();
 
   const tabItems = (): ToneSegmentedItem<AiSettingsTab>[] => [
     {
@@ -78,23 +101,36 @@ export function AiSettingsPane(): JSX.Element {
     },
   ];
 
+  let loadSeq = 0;
+
   const loadAll = async (forceDiscovery = false) => {
+    const seq = ++loadSeq;
     loading.set(true);
     try {
-      const [, providerList, modelsRes, harnessList, fallbackList, limitsList, discRes] =
-        await Promise.all([
-          hydrateAiSettingsPrefs().catch(() => undefined),
-          apiClient.listProviders().catch(() => [] as ProviderSummary[]),
-          apiClient
-            .listGatewayModels()
-            .catch(() => ({ models: [] as GatewayModelItem[] })),
-          nativeBridge.harnessRegistry().catch(() => [] as HarnessAgentInfo[]),
-          nativeBridge.fallbackStatus().catch(() => [] as FallbackProfile[]),
-          nativeBridge.usageLimits().catch(() => [] as UsageLimitSnapshot[]),
-          nativeBridge
-            .nodeDiscover(forceDiscovery)
-            .catch(() => null as LocalIntelligenceDiscoveryResult | null),
-        ]);
+      const [
+        ,
+        providerList,
+        modelsRes,
+        harnessList,
+        fallbackList,
+        limitsList,
+        discRes,
+        rolesRes,
+      ] = await Promise.all([
+        hydrateAiSettingsPrefs().catch(() => undefined),
+        apiClient.listProviders().catch(() => [] as ProviderSummary[]),
+        apiClient
+          .listGatewayModels()
+          .catch(() => ({ models: [] as GatewayModelItem[] })),
+        nativeBridge.harnessRegistry().catch(() => [] as HarnessAgentInfo[]),
+        nativeBridge.fallbackStatus().catch(() => [] as FallbackProfile[]),
+        nativeBridge.usageLimits().catch(() => [] as UsageLimitSnapshot[]),
+        nativeBridge
+          .nodeDiscover(forceDiscovery)
+          .catch(() => null as LocalIntelligenceDiscoveryResult | null),
+        settingsApiCompat.getModelRoles().catch(() => modelRoles()),
+      ]);
+      if (seq !== loadSeq) return;
 
       providers.set(Array.isArray(providerList) ? providerList : []);
       gatewayModels.set(Array.isArray(modelsRes?.models) ? modelsRes.models : []);
@@ -102,8 +138,11 @@ export function AiSettingsPane(): JSX.Element {
       fallbackProfiles.set(Array.isArray(fallbackList) ? fallbackList : []);
       usageLimits.set(Array.isArray(limitsList) ? limitsList : []);
       if (discRes) discovery.set(discRes);
+      modelRoles.set(rolesRes);
     } finally {
-      loading.set(false);
+      if (seq === loadSeq) {
+        loading.set(false);
+      }
     }
   };
 
@@ -118,11 +157,30 @@ export function AiSettingsPane(): JSX.Element {
     }
   };
 
-  let initialized = false;
+  // ZC-30: React to activeServerId() switches — immediately discard unsaved modal drafts & reload
+  let lastServerId: string | null = null;
   effect(() => {
-    if (initialized) return;
-    initialized = true;
-    void loadAll(false);
+    const currentSrvId = activeServerId();
+    if (lastServerId !== null && lastServerId !== currentSrvId) {
+      editorOpen.set(false);
+      editingProvider.set(null);
+      overrideProvider.set(null);
+      templateDialogOpen.set(false);
+    }
+    lastServerId = currentSrvId;
+    queueMicrotask(() => {
+      void loadAll(false);
+    });
+  });
+
+  // Auto-switch tab when fuzzy search targets fallback or usage subpane
+  effect(() => {
+    const anchor = highlightedSettingAnchor();
+    if (anchor === "ai-fallback-subpane") {
+      activeTab.set("engines");
+    } else if (anchor === "ai-usage-subpane") {
+      activeTab.set("usage");
+    }
   });
 
   const currentDefaultModelLabel = (): string => {
@@ -154,12 +212,21 @@ export function AiSettingsPane(): JSX.Element {
     const onlineLocalModels = (discovery()?.local_models ?? []).filter((s) =>
       isLocalServerOnline(s.status),
     ).length;
-    // +1 for built-in ZeroClaw engine
     return onlineLocalModels + availableCliIds.size + 1;
   };
 
   return (
-    <View testID="ai-settings-pane" class="gap-5">
+    <View
+      testID="ai-settings-pane"
+      class={`gap-5 rounded-[14px] ${
+        highlightedSettingAnchor() === "ai-settings-pane"
+          ? "ring-2 ring-primary p-1"
+          : ""
+      }`}
+    >
+      {/* ZC-30: Instance Scope Header */}
+      <InstanceScopeHeader onOpenLocalHarness={props.onOpenLocalHarness} />
+
       {/* Header Row */}
       <View class="flex-row items-center justify-between gap-4">
         <Text class="text-2xl font-semibold text-foreground">
@@ -265,6 +332,7 @@ export function AiSettingsPane(): JSX.Element {
           providers={() => providers()}
           gatewayModels={() => gatewayModels()}
           discovery={() => discovery()}
+          modelRoles={() => modelRoles()}
           loading={() => loading()}
           scanningDiscovery={() => scanningDiscovery()}
           isAdmin={() => isAdmin()}
@@ -276,6 +344,14 @@ export function AiSettingsPane(): JSX.Element {
             editingProvider.set(p);
             editorOpen.set(true);
           }}
+          onOverrideProvider={(p) => {
+            overrideProvider.set(p as ProviderSummaryExtended);
+          }}
+          onOpenTemplateDialog={(mode) => {
+            templateInitialMode.set(mode);
+            templateDialogOpen.set(true);
+          }}
+          onRolesUpdated={(roles) => modelRoles.set(roles)}
           onRescanDiscovery={() => void handleRescanDiscovery()}
           onMutated={() => loadAll(false)}
         />
@@ -291,7 +367,7 @@ export function AiSettingsPane(): JSX.Element {
       </If>
 
       <If when={activeTab() === "usage"}>
-        <UsageLedgerTabSection usageLimits={() => usageLimits()} />
+        <ProviderUsageSubpane usageLimits={() => usageLimits()} />
       </If>
 
       {/* Provider Editor Modal */}
@@ -305,6 +381,26 @@ export function AiSettingsPane(): JSX.Element {
         onSaved={() => {
           void loadAll(false);
         }}
+      />
+
+      {/* ZC-20: Model Override Dialog */}
+      <ModelOverrideDialog
+        open={Boolean(overrideProvider())}
+        provider={overrideProvider()}
+        onClose={() => overrideProvider.set(null)}
+        onSaved={() => {
+          void loadAll(false);
+        }}
+      />
+
+      {/* ZC-28: Zero-Secret Template & Cross-Instance Copy Dialog */}
+      <TemplateTransferDialog
+        open={templateDialogOpen()}
+        initialMode={templateInitialMode()}
+        providers={() => providers()}
+        modelRoles={() => modelRoles()}
+        onClose={() => templateDialogOpen.set(false)}
+        onImported={() => loadAll(false)}
       />
     </View>
   );
