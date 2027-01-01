@@ -457,9 +457,6 @@ export function Sidebar(): JSX.Element {
               <ToneIcon name="search" size={16} class="tint-ink-secondary shrink-0" />
               <Text class="text-sm text-ink-secondary truncate">{shellText("查找", "Search")}</Text>
             </View>
-            <Text class="text-xs text-ink-tertiary tabular-nums shrink-0">
-              {getWorkbenchShortcutLabel("command_palette.toggle")}
-            </Text>
           </If>
         </Button>
 
