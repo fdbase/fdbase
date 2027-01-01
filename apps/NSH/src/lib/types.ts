@@ -3,6 +3,29 @@
  * Mirrors backend OpenAPI 3.1 contracts and `fdbase-native` Rust `nshm` bridge.
  */
 
+import type {
+  BotTriggerRunDto, DailyUsageBreakdown, McpTransport, MemoryAuthorKind,
+  MemoryKind, MemoryTier, ModelOverrideConfig, ModelUsageBreakdown,
+  ProviderKind, ProviderUsageBreakdown, SkillSecurityFinding, WidgetDensity,
+  WidgetSurface,
+} from "../../../../packages/api-client/src/index.ts";
+
+export type {
+  BotPluginBindingInput, BotThreadSummary, BotTriggerRunDto, CloneProviderRequest,
+  CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest, CreateBotTriggerRequest,
+  CreateMcpServerRequest, CreateProviderRequest, CreateSkillRequest, DailyUsageBreakdown,
+  FetchProviderModelsRequest, FetchProviderModelsResponse, FetchedModelInfo, FitoutAssetKind,
+  FitoutInstallSummary, FitoutManifestSpec, GatewayModelEntry, GatewayModelsResponse,
+  ImportFitoutRequest, InvokeMcpToolRequest, McpToolCallResponse, McpTransport,
+  MemoryAuthorKind, MemoryKind, MemoryTier, MemoryVersionView,
+  ModelOverrideConfig, ModelRoleAssignments, ModelRoleTarget, ModelUsageBreakdown,
+  PostBotThreadMessageResponse, ProviderKind, ProviderProbeMode, ProviderTestResponse,
+  ProviderUsageBreakdown, RunBotTriggerRequest, ScanSkillRequest, SkillFindingSeverity,
+  SkillSecurityFinding, SkillSummary, SystemSettingsView, TestProviderRequest,
+  UpdateBotRequest, UpdateBotTriggerRequest, UpdateMcpServerRequest, UpdateProviderRequest,
+  UpdateSkillRequest, UpdateSystemSettingsRequest, WidgetDensity, WidgetSurface,
+} from "../../../../packages/api-client/src/index.ts";
+
 export type WorkbenchRoute =
   | "home"
   | "workspace"
@@ -370,12 +393,6 @@ export interface KbNode {
 
 export * from "./tableTypes";
 
-export type MemoryKind = "fact" | "preference" | "decision" | "procedure" | "episode";
-
-export type MemoryTier = "hot_index" | "cold_note";
-
-export type MemoryAuthorKind = "user" | "agent_hitl" | "dream" | "import" | "system";
-
 export interface MemoryEntry {
   id: string;
   space_id: string;
@@ -435,20 +452,6 @@ export interface UpdateMemoryProviderConfigRequest {
   strategy_skill_slug?: string;
   hot_token_cap?: number;
   index_token_cap?: number;
-}
-
-export interface MemoryVersionView {
-  id: string;
-  entry_id: string;
-  version_rev: number;
-  content: string;
-  summary_line: string;
-  tier: MemoryTier;
-  topic_path: string;
-  author_kind: MemoryAuthorKind;
-  actor_user_id?: string | null;
-  change_reason: string;
-  created_at: string;
 }
 
 export interface MemoryConflictBody {
@@ -659,27 +662,6 @@ export interface BotSummary {
   updated_at: string;
 }
 
-export interface CreateBotRequest {
-  slug: string;
-  name: string;
-  description?: string | null;
-  system_prompt?: string | null;
-  harness_engine?: string | null;
-  model?: string | null;
-  avatar_emoji?: string | null;
-  enabled?: boolean | null;
-}
-
-export interface UpdateBotRequest {
-  name?: string | null;
-  description?: string | null;
-  system_prompt?: string | null;
-  harness_engine?: string | null;
-  model?: string | null;
-  avatar_emoji?: string | null;
-  enabled?: boolean | null;
-}
-
 export interface BotPluginBinding {
   id: string;
   org_id: string;
@@ -692,34 +674,6 @@ export interface BotPluginBinding {
   enabled: boolean;
   created_at: string;
   updated_at: string;
-}
-
-export interface BotPluginBindingInput {
-  plugin_id: string;
-  plugin_driver: string;
-  allowed_capabilities?: string[];
-  required_role?: string | null;
-  hitl_required?: boolean | null;
-  enabled?: boolean | null;
-}
-
-export interface BotThreadSummary {
-  id: string;
-  org_id: string;
-  space_id: string;
-  title: string;
-  participant_bot_ids: string[];
-  summarizer_bot_id?: string | null;
-  rev: number;
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateBotThreadRequest {
-  title: string;
-  participant_bot_ids?: string[];
-  summarizer_bot_id?: string | null;
 }
 
 export interface BotThreadMessage {
@@ -736,13 +690,6 @@ export interface BotThreadMessage {
   created_at: string;
 }
 
-export interface PostBotThreadMessageResponse {
-  user_message: BotThreadMessage;
-  dispatched_bot_replies: BotThreadMessage[];
-  summary_message?: BotThreadMessage | null;
-  rev: number;
-}
-
 export interface BotTeamTask {
   id: string;
   org_id: string;
@@ -757,14 +704,6 @@ export interface BotTeamTask {
   created_by: string;
   created_at: string;
   updated_at: string;
-}
-
-export interface CreateBotTeamTaskRequest {
-  to_bot_id: string;
-  title: string;
-  from_bot_id?: string | null;
-  thread_id?: string | null;
-  payload?: unknown;
 }
 
 export type BotTriggerKind = "cron" | "event" | "manual";
@@ -809,55 +748,6 @@ export interface BotTriggerDto {
   created_by: string;
   created_at: string;
   updated_at: string;
-}
-
-export interface CreateBotTriggerRequest {
-  name: string;
-  kind: BotTriggerKind;
-  cron_expr?: string | null;
-  event_type?: BotTriggerEventType | null;
-  prompt_template: string;
-  thread_id?: string | null;
-  enabled?: boolean | null;
-  require_hitl?: boolean | null;
-  time_zone?: string | null;
-  quiet_pass_enabled?: boolean | null;
-  progress_note?: string | null;
-}
-
-export interface UpdateBotTriggerRequest {
-  name?: string | null;
-  cron_expr?: string | null;
-  event_type?: BotTriggerEventType | null;
-  prompt_template?: string | null;
-  thread_id?: string | null;
-  enabled?: boolean | null;
-  require_hitl?: boolean | null;
-  time_zone?: string | null;
-  quiet_pass_enabled?: boolean | null;
-  progress_note?: string | null;
-}
-
-export interface BotTriggerRunDto {
-  id: string;
-  org_id: string;
-  space_id: string;
-  trigger_id: string;
-  bot_id: string;
-  thread_id?: string | null;
-  status: BotTriggerStatus;
-  trigger_source: string;
-  summary: string;
-  error_message?: string | null;
-  output_message_id?: string | null;
-  acted?: boolean;
-  started_at: string;
-  finished_at?: string | null;
-}
-
-export interface RunBotTriggerRequest {
-  input_context?: string | null;
-  source?: string | null;
 }
 
 export interface RunBotTriggerResponse {
@@ -1821,38 +1711,6 @@ export interface UnifiedExtensionCatalogResponse {
   admin_visible_g3_included?: boolean;
 }
 
-export type FitoutAssetKind = "template" | "theme" | "fitout";
-
-export interface FitoutManifestSpec {
-  pack_id: string;
-  name: string;
-  version: string;
-  asset_kind: FitoutAssetKind;
-  requires_plugins?: string[];
-  theme_tokens?: Record<string, string>;
-  config_json?: Record<string, unknown>;
-}
-
-export interface FitoutInstallSummary {
-  id: string;
-  org_id?: string;
-  space_id: string;
-  pack_id: string;
-  pack_name: string;
-  version: string;
-  asset_kind: FitoutAssetKind;
-  status: string;
-  effective_json?: Record<string, unknown>;
-  l5_custom_keys?: string[];
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ImportFitoutRequest {
-  space_id: string;
-  manifest: FitoutManifestSpec;
-}
-
 export interface SearchHit {
   id: string;
   title: string;
@@ -1920,11 +1778,7 @@ export interface LocalFileBase64Result {
 
 export type WidgetSize = "1x1" | "2x1" | "1x2" | "2x2" | "4x1" | "4x2";
 
-export type WidgetSurface = "default" | "inverted";
-
 export type WidgetAccent = "neutral" | "cobalt" | "added" | "warning" | "destructive";
-
-export type WidgetDensity = "comfortable" | "compact";
 
 export interface WidgetAppearance {
   surface?: WidgetSurface;
@@ -2133,27 +1987,6 @@ export interface CanvasRecord {
 
 export type ReasoningEffortLevel = "off" | "low" | "medium" | "high" | "auto";
 
-export type ProviderKind =
-  | "openai_compatible"
-  | "openai_responses"
-  | "anthropic"
-  | "ollama"
-  | "gemini";
-
-export interface ModelOverrideConfig {
-  display_name?: string | null;
-  enabled?: boolean | null;
-  context_window?: number | null;
-  max_output_tokens?: number | null;
-  thinking?: boolean | null;
-  vision?: boolean | null;
-  tool_use?: boolean | null;
-  supported_effort_levels?: string[] | null;
-  default_effort?: string | null;
-  thinking_budget_tokens?: number | null;
-  extra_body?: Record<string, unknown> | null;
-}
-
 export interface ProviderSummary {
   id: string;
   org_id: string;
@@ -2173,108 +2006,6 @@ export interface ProviderSummary {
   updated_at: string;
 }
 
-export interface CreateProviderRequest {
-  name: string;
-  kind: ProviderKind;
-  base_url: string;
-  default_model: string;
-  models?: string[];
-  api_key?: string | null;
-  is_default?: boolean;
-  enabled?: boolean;
-  extra_headers?: Record<string, string>;
-  extra_body?: Record<string, unknown>;
-  model_overrides?: Record<string, ModelOverrideConfig>;
-  sort_order?: number;
-  clone_secret_from_provider_id?: string | null;
-}
-
-export interface UpdateProviderRequest {
-  name?: string;
-  kind?: ProviderKind;
-  base_url?: string;
-  default_model?: string;
-  models?: string[];
-  api_key?: string | null;
-  is_default?: boolean;
-  enabled?: boolean;
-  extra_headers?: Record<string, string>;
-  extra_body?: Record<string, unknown>;
-  model_overrides?: Record<string, ModelOverrideConfig>;
-  sort_order?: number;
-}
-
-export interface CloneProviderRequest {
-  name?: string;
-  enabled?: boolean;
-}
-
-export type ProviderProbeMode = "inference" | "models";
-
-export interface TestProviderRequest {
-  mode?: ProviderProbeMode;
-  model?: string;
-}
-
-export interface ProviderTestResponse {
-  ok: boolean;
-  latency_ms: number;
-  message: string;
-  ttft_ms?: number | null;
-  probe_mode?: ProviderProbeMode | null;
-  tested_model?: string | null;
-  http_status?: number | null;
-  error_code?: string | null;
-  upstream_request_id?: string | null;
-  resolved_url?: string | null;
-  remediation?: string | null;
-}
-
-export interface FetchProviderModelsRequest {
-  kind: ProviderKind;
-  base_url: string;
-  api_key?: string | null;
-  extra_headers?: Record<string, string>;
-}
-
-export interface FetchedModelInfo {
-  id: string;
-  display_name?: string | null;
-  owned_by?: string | null;
-  context_window?: number | null;
-}
-
-export interface FetchProviderModelsResponse {
-  ok: boolean;
-  latency_ms: number;
-  resolved_url: string;
-  models: FetchedModelInfo[];
-  error_code?: string | null;
-  message?: string | null;
-}
-
-export interface ModelUsageBreakdown {
-  model: string;
-  requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-}
-
-export interface DailyUsageBreakdown {
-  day: string;
-  requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-}
-
-export interface ProviderUsageBreakdown {
-  provider_id?: string | null;
-  provider_name: string;
-  requests: number;
-  prompt_tokens: number;
-  completion_tokens: number;
-}
-
 export interface UsageSummary {
   total_requests: number;
   prompt_tokens: number;
@@ -2285,37 +2016,6 @@ export interface UsageSummary {
 }
 
 export type ModelRoleKind = "default" | "title" | "compact" | "subagent";
-
-export interface ModelRoleTarget {
-  provider_id?: string | null;
-  model?: string | null;
-  reasoning_effort?: string | null;
-}
-
-export interface ModelRoleAssignments {
-  default?: ModelRoleTarget | null;
-  title?: ModelRoleTarget | null;
-  compact?: ModelRoleTarget | null;
-  subagent?: ModelRoleTarget | null;
-}
-
-export interface SystemSettingsView {
-  site_name: string;
-  default_theme: string;
-  update_channel: string;
-  update_manifest_url?: string | null;
-  model_roles: ModelRoleAssignments;
-}
-
-export interface UpdateSystemSettingsRequest {
-  site_name?: string;
-  default_theme?: string;
-  update_channel?: string;
-  update_manifest_url?: string | null;
-  model_roles?: ModelRoleAssignments;
-}
-
-export type McpTransport = "http" | "stdio";
 
 export interface McpDiscoveredTool {
   name: string;
@@ -2356,31 +2056,6 @@ export interface McpServerSummary {
   updated_at: string;
 }
 
-export interface CreateMcpServerRequest {
-  space_id?: string | null;
-  name: string;
-  transport: McpTransport;
-  endpoint_url?: string | null;
-  command?: string | null;
-  args?: string[];
-  headers_json?: Record<string, unknown> | null;
-  enabled?: boolean;
-  allow_private?: boolean;
-  disabled_tools?: string[];
-}
-
-export interface UpdateMcpServerRequest {
-  name?: string;
-  endpoint_url?: string | null;
-  command?: string | null;
-  args?: string[];
-  headers_json?: Record<string, unknown> | null;
-  enabled?: boolean;
-  allow_private?: boolean;
-  reset_circuit?: boolean;
-  disabled_tools?: string[];
-}
-
 export interface McpSyncResponse {
   server: McpServerSummary;
   tools_synced: number;
@@ -2388,73 +2063,9 @@ export interface McpSyncResponse {
   error?: string | null;
 }
 
-export interface InvokeMcpToolRequest {
-  tool_name: string;
-  arguments?: Record<string, unknown>;
-  space_id?: string | null;
-}
-
-export interface McpToolCallResponse {
-  ok: boolean;
-  is_error: boolean;
-  content: unknown;
-  circuit_open: boolean;
-  error?: string | null;
-}
-
-export type SkillFindingSeverity = "critical" | "high" | "medium";
-
-export interface SkillSecurityFinding {
-  rule_id: string;
-  severity: SkillFindingSeverity;
-  category: string;
-  line: number;
-  snippet: string;
-  description: string;
-  remediation: string;
-}
-
 export interface SkillScanReport {
   safe: boolean;
   findings: SkillSecurityFinding[];
-}
-
-export interface ScanSkillRequest {
-  content_md: string;
-}
-
-export interface SkillSummary {
-  id: string;
-  org_id?: string;
-  space_id: string;
-  slug: string;
-  name: string;
-  description: string;
-  content_md: string;
-  triggers: string[];
-  enabled: boolean;
-  scan_status: string;
-  created_by?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateSkillRequest {
-  space_id: string;
-  slug: string;
-  name: string;
-  description?: string | null;
-  content_md: string;
-  triggers?: string[];
-  enabled?: boolean;
-}
-
-export interface UpdateSkillRequest {
-  name?: string;
-  description?: string | null;
-  content_md?: string;
-  triggers?: string[];
-  enabled?: boolean;
 }
 
 export interface GatewayModelCapabilities {
@@ -2478,12 +2089,5 @@ export interface GatewayModelItem {
   has_override?: boolean;
 }
 
-export type GatewayModelEntry = GatewayModelItem;
-
-export interface GatewayModelsResponse {
-  models: GatewayModelItem[];
-}
-
 export * from "./desktopRuntimeTypes";
 export * from "./calendarTypes";
-
