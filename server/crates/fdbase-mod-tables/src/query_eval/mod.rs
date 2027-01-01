@@ -1,13 +1,16 @@
 //! Advanced recursive AND/OR filter groups, multi-level sort, group persistence,
 //! and backward-compatible `views_json` validation (`W21`).
 
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use fdbase_proto::AppError;
 use fdbase_proto::dto::tables::TableRecordView;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+mod eval;
+
+pub use eval::{apply_view_query, group_records, matches_filter_group};
 
 /// Maximum saved views permitted per structured table.
 pub const MAX_VIEWS_PER_TABLE: usize = 50;
@@ -17,6 +20,9 @@ pub const MAX_FILTER_DEPTH: usize = 16;
 pub const MAX_FILTER_CONDITIONS: usize = 100;
 /// Maximum sort levels allowed in a single view query.
 pub const MAX_SORT_RULES: usize = 16;
+/// Safety upper bound on rows scanned in memory when a view query filters or sorts
+/// on computed (`formula`/`rollup`) columns.
+pub const MAX_COMPUTED_SCAN_ROWS: i64 = 5000;
 
 /// Boolean combinator for a [`FilterGroup`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,360 +379,226 @@ pub fn resolve_saved_view_query(views_json: &Value, view_id: &str) -> Option<Res
     })
 }
 
-// ============================================================================
-// Query Evaluation (`apply_view_query` & `group_records`)
-// ============================================================================
-
-/// Filters and multi-level sorts [`TableRecordView`] rows according to an optional recursive
-/// [`FilterGroup`] and ordered [`SortRule`] list.
+/// Collects all unique field keys referenced by a recursive [`FilterGroup`].
 #[must_use]
-pub fn apply_view_query(
-    rows: &[TableRecordView],
-    filter_group: Option<&FilterGroup>,
-    sorts: &[SortRule],
-) -> Vec<TableRecordView> {
-    let mut out: Vec<TableRecordView> = match filter_group {
-        Some(group) => rows
-            .iter()
-            .filter(|row| matches_filter_group_record(row, group, 0))
-            .cloned()
-            .collect(),
-        None => rows.to_vec(),
-    };
-
-    if !sorts.is_empty() {
-        out.sort_by(|a, b| compare_records(a, b, sorts));
-    }
-
+pub fn filter_group_referenced_fields(group: &FilterGroup) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    collect_filter_group_fields(group, &mut out, &mut seen, 0);
     out
 }
 
-/// Evaluates a [`FilterGroup`] directly against a row `serde_json::Value` object.
+fn collect_filter_group_fields(
+    group: &FilterGroup,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+    depth: usize,
+) {
+    if depth > MAX_FILTER_DEPTH {
+        return;
+    }
+    for node in &group.conditions {
+        match node {
+            FilterNode::Group(sub) => collect_filter_group_fields(sub, out, seen, depth + 1),
+            FilterNode::Condition(cond) => {
+                let key = cond.field.trim();
+                if !key.is_empty() && seen.insert(key.to_string()) {
+                    out.push(key.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// Collects all unique field keys referenced by a slice of [`SortRule`]s.
 #[must_use]
-pub fn matches_filter_group(row_data: &Value, group: &FilterGroup) -> bool {
-    matches_filter_group_value(row_data, group, 0)
+pub fn sort_rules_referenced_fields(sorts: &[SortRule]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for rule in sorts {
+        let key = rule.field.trim();
+        if !key.is_empty() && seen.insert(key.to_string()) {
+            out.push(key.to_string());
+        }
+    }
+    out
 }
 
-/// Groups records by [`GroupByConfig::field`] while marking collapsed group keys.
+/// Prunes all dangling references to a deleted field key from `data_tables.views_json`.
+///
+/// Cleans legacy scalar view fields (`group_by_field`, `date_field`, `cover_field`,
+/// `sort_field`/`sortKey`, `filter_field`/`filterField`), W21 `filter_group`, `sorts`,
+/// `group_by`, legacy `filters`, column visibility/order arrays, `column_widths`, and
+/// dashboard `widgets` configs without disturbing unrelated view settings.
 #[must_use]
-pub fn group_records(rows: &[TableRecordView], group_by: &GroupByConfig) -> Vec<RecordGroup> {
-    let mut buckets: BTreeMap<String, Vec<TableRecordView>> = BTreeMap::new();
-    for row in rows {
-        let key = resolve_record_field(row, &group_by.field)
-            .map(group_key_string)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Uncategorized".to_string());
-        buckets.entry(key).or_default().push(row.clone());
-    }
-
-    buckets
-        .into_iter()
-        .map(|(key, records)| {
-            let collapsed = group_by.collapsed_groups.iter().any(|c| c == &key);
-            RecordGroup {
-                key,
-                collapsed,
-                records,
-            }
-        })
-        .collect()
+pub fn prune_field_from_views_json(views_json: &Value, deleted_key: &str) -> Value {
+    let Some(arr) = views_json.as_array() else {
+        return views_json.clone();
+    };
+    let pruned: Vec<Value> = arr
+        .iter()
+        .map(|entry| prune_field_from_view_entry(entry, deleted_key))
+        .collect();
+    Value::Array(pruned)
 }
 
-fn matches_filter_group_record(row: &TableRecordView, group: &FilterGroup, depth: usize) -> bool {
-    if depth > MAX_FILTER_DEPTH || group.conditions.is_empty() {
-        return true;
+fn prune_field_from_view_entry(entry: &Value, deleted_key: &str) -> Value {
+    let Some(obj) = entry.as_object() else {
+        return entry.clone();
+    };
+    let mut map: Map<String, Value> = obj.clone();
+
+    // Legacy single-field scalar references
+    for scalar_key in ["group_by_field", "date_field", "cover_field"] {
+        if map.get(scalar_key).and_then(Value::as_str) == Some(deleted_key) {
+            map.remove(scalar_key);
+        }
     }
-    match group.op {
-        FilterLogicOp::And => group.conditions.iter().all(|node| match node {
-            FilterNode::Group(sub) => matches_filter_group_record(row, sub, depth + 1),
-            FilterNode::Condition(cond) => {
-                let cell = resolve_record_field(row, &cond.field);
-                eval_condition_cell(cell.as_ref(), cond)
-            }
-        }),
-        FilterLogicOp::Or => group.conditions.iter().any(|node| match node {
-            FilterNode::Group(sub) => matches_filter_group_record(row, sub, depth + 1),
-            FilterNode::Condition(cond) => {
-                let cell = resolve_record_field(row, &cond.field);
-                eval_condition_cell(cell.as_ref(), cond)
-            }
-        }),
+    if map.get("sort_field").and_then(Value::as_str) == Some(deleted_key) {
+        map.remove("sort_field");
+        map.remove("sort_dir");
     }
+    if map.get("sortKey").and_then(Value::as_str) == Some(deleted_key) {
+        map.remove("sortKey");
+        map.remove("sortDirection");
+    }
+    if map.get("filter_field").and_then(Value::as_str) == Some(deleted_key) {
+        map.remove("filter_field");
+        map.remove("filter_value");
+    }
+    if map.get("filterField").and_then(Value::as_str) == Some(deleted_key) {
+        map.remove("filterField");
+        map.remove("filterValue");
+    }
+
+    // W21 group_by (string or { field, collapsed_groups })
+    if let Some(gb) = map.get("group_by") {
+        let matches_deleted = gb.as_str() == Some(deleted_key)
+            || gb
+                .as_object()
+                .and_then(|o| o.get("field"))
+                .and_then(Value::as_str)
+                == Some(deleted_key);
+        if matches_deleted {
+            map.remove("group_by");
+        }
+    }
+
+    // W21 multi-level sorts
+    if let Some(Value::Array(sorts)) = map.get_mut("sorts") {
+        sorts.retain(|item| {
+            item.as_object()
+                .and_then(|o| o.get("field"))
+                .and_then(Value::as_str)
+                != Some(deleted_key)
+        });
+    }
+
+    // Legacy flat filters array
+    if let Some(Value::Array(filters)) = map.get_mut("filters") {
+        filters.retain(|item| {
+            item.as_object()
+                .and_then(|o| o.get("field"))
+                .and_then(Value::as_str)
+                != Some(deleted_key)
+        });
+    }
+
+    // W21 recursive filter_group
+    if let Some(fg_val) = map.get("filter_group").cloned()
+        && !fg_val.is_null()
+    {
+        match prune_filter_group_value(&fg_val, deleted_key, 0) {
+            Some(pruned_fg) => {
+                map.insert("filter_group".to_string(), pruned_fg);
+            }
+            None => {
+                map.remove("filter_group");
+            }
+        }
+    }
+
+    // Field key string lists (visibility / order / card fields)
+    for list_key in [
+        "visible_fields",
+        "hidden_fields",
+        "field_order",
+        "card_fields",
+        "column_order",
+    ] {
+        if let Some(Value::Array(items)) = map.get_mut(list_key) {
+            items.retain(|v| v.as_str() != Some(deleted_key));
+        }
+    }
+
+    // Column width map
+    if let Some(Value::Object(widths)) = map.get_mut("column_widths") {
+        widths.remove(deleted_key);
+    }
+
+    // Dashboard widgets referencing table fields
+    if let Some(Value::Array(widgets)) = map.get_mut("widgets") {
+        for widget in widgets.iter_mut() {
+            if let Some(wobj) = widget.as_object_mut() {
+                if let Some(gb) = wobj.get("group_by") {
+                    let matches = gb.as_str() == Some(deleted_key)
+                        || gb
+                            .as_object()
+                            .and_then(|o| o.get("field"))
+                            .and_then(Value::as_str)
+                            == Some(deleted_key);
+                    if matches {
+                        wobj.remove("group_by");
+                    }
+                }
+                if let Some(Value::Array(wfilters)) = wobj.get_mut("filters") {
+                    wfilters.retain(|f| {
+                        f.as_object()
+                            .and_then(|o| o.get("field"))
+                            .and_then(Value::as_str)
+                            != Some(deleted_key)
+                    });
+                }
+                if let Some(Value::Array(wmetrics)) = wobj.get_mut("metrics") {
+                    wmetrics.retain(|m| {
+                        m.as_object()
+                            .and_then(|o| o.get("field"))
+                            .and_then(Value::as_str)
+                            != Some(deleted_key)
+                    });
+                }
+            }
+        }
+    }
+
+    Value::Object(map)
 }
 
-fn matches_filter_group_value(data: &Value, group: &FilterGroup, depth: usize) -> bool {
-    if depth > MAX_FILTER_DEPTH || group.conditions.is_empty() {
-        return true;
-    }
-    match group.op {
-        FilterLogicOp::And => group.conditions.iter().all(|node| match node {
-            FilterNode::Group(sub) => matches_filter_group_value(data, sub, depth + 1),
-            FilterNode::Condition(cond) => {
-                let cell = data.as_object().and_then(|m| m.get(&cond.field));
-                eval_condition_cell(cell, cond)
-            }
-        }),
-        FilterLogicOp::Or => group.conditions.iter().any(|node| match node {
-            FilterNode::Group(sub) => matches_filter_group_value(data, sub, depth + 1),
-            FilterNode::Condition(cond) => {
-                let cell = data.as_object().and_then(|m| m.get(&cond.field));
-                eval_condition_cell(cell, cond)
-            }
-        }),
-    }
-}
-
-fn resolve_record_field(row: &TableRecordView, field: &str) -> Option<Value> {
-    if let Some(val) = row.data.as_object().and_then(|m| m.get(field)) {
+fn prune_filter_group_value(val: &Value, deleted_key: &str, depth: usize) -> Option<Value> {
+    if depth > MAX_FILTER_DEPTH {
         return Some(val.clone());
     }
-    match field {
-        "id" => Some(Value::String(row.id.to_string())),
-        "created_at" => Some(Value::String(row.created_at.to_rfc3339())),
-        "updated_at" => Some(Value::String(row.updated_at.to_rfc3339())),
-        "body_markdown" => Some(Value::String(row.body_markdown.clone())),
-        _ => None,
-    }
-}
-
-fn eval_condition_cell(cell: Option<&Value>, cond: &FilterCondition) -> bool {
-    match cond.op {
-        FilterOperator::IsEmpty => is_cell_empty(cell),
-        FilterOperator::IsNotEmpty => !is_cell_empty(cell),
-        FilterOperator::Eq => {
-            let target = cond.value.as_ref().unwrap_or(&Value::Null);
-            cell.is_some_and(|v| cell_equals(v, target)) || (cell.is_none() && target.is_null())
-        }
-        FilterOperator::Neq => {
-            let target = cond.value.as_ref().unwrap_or(&Value::Null);
-            !cell.is_some_and(|v| cell_equals(v, target))
-        }
-        FilterOperator::Contains => {
-            let Some(target) = cond.value.as_ref() else {
-                return false;
-            };
-            cell.is_some_and(|v| cell_contains(v, target))
-        }
-        FilterOperator::NotContains => {
-            let Some(target) = cond.value.as_ref() else {
-                return true;
-            };
-            !cell.is_some_and(|v| cell_contains(v, target))
-        }
-        FilterOperator::Gt => {
-            compare_cell_target(cell, cond.value.as_ref()).is_some_and(Ordering::is_gt)
-        }
-        FilterOperator::Gte => {
-            compare_cell_target(cell, cond.value.as_ref()).is_some_and(Ordering::is_ge)
-        }
-        FilterOperator::Lt => {
-            compare_cell_target(cell, cond.value.as_ref()).is_some_and(Ordering::is_lt)
-        }
-        FilterOperator::Lte => {
-            compare_cell_target(cell, cond.value.as_ref()).is_some_and(Ordering::is_le)
-        }
-        FilterOperator::In => {
-            let Some(v) = cell else {
-                return false;
-            };
-            let Some(target) = cond.value.as_ref() else {
-                return false;
-            };
-            eval_in_operator(v, target)
-        }
-    }
-}
-
-fn is_cell_empty(cell: Option<&Value>) -> bool {
-    match cell {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => s.trim().is_empty(),
-        Some(Value::Array(arr)) => arr.is_empty(),
-        Some(Value::Object(map)) => {
-            if map.is_empty() {
-                true
-            } else if let Some(start) = map.get("start") {
-                start.as_str().map(str::trim).is_none_or(str::is_empty)
-            } else {
-                false
+    let obj = val.as_object()?;
+    let conditions = obj.get("conditions").and_then(Value::as_array)?;
+    let mut kept = Vec::with_capacity(conditions.len());
+    for node in conditions {
+        let Some(nobj) = node.as_object() else {
+            continue;
+        };
+        if nobj.contains_key("conditions") {
+            if let Some(pruned_sub) = prune_filter_group_value(node, deleted_key, depth + 1) {
+                kept.push(pruned_sub);
             }
-        }
-        Some(Value::Bool(_) | Value::Number(_)) => false,
-    }
-}
-
-fn cell_equals(cell: &Value, target: &Value) -> bool {
-    if let (Some(a), Some(b)) = (cell.as_f64(), target.as_f64()) {
-        return (a - b).abs() <= f64::EPSILON;
-    }
-    if let (Value::Object(map), Value::String(t)) = (cell, target) {
-        if let Some(start) = map.get("start").and_then(Value::as_str) {
-            return start == t;
-        }
-        if let Some(id) = map.get("id").and_then(Value::as_str) {
-            return id == t;
+        } else if nobj.get("field").and_then(Value::as_str) != Some(deleted_key) {
+            kept.push(node.clone());
         }
     }
-    cell == target
-}
-
-fn cell_contains(cell: &Value, target: &Value) -> bool {
-    match cell {
-        Value::String(haystack) => {
-            let needle = scalar_to_string(target);
-            haystack.to_lowercase().contains(&needle.to_lowercase())
-        }
-        Value::Array(items) => items.iter().any(|item| {
-            if cell_equals(item, target) {
-                return true;
-            }
-            if let (Value::String(a), Value::String(b)) = (item, target) {
-                return a.eq_ignore_ascii_case(b);
-            }
-            false
-        }),
-        Value::Object(map) => {
-            let needle = scalar_to_string(target).to_lowercase();
-            map.values().any(|v| {
-                v.as_str()
-                    .is_some_and(|s| s.to_lowercase().contains(&needle))
-            })
-        }
-        _ => false,
-    }
-}
-
-fn eval_in_operator(cell: &Value, target: &Value) -> bool {
-    let Some(allowed) = target.as_array() else {
-        return cell_equals(cell, target);
-    };
-    if let Some(items) = cell.as_array() {
-        return items
-            .iter()
-            .any(|item| allowed.iter().any(|cand| cell_equals(item, cand)));
-    }
-    allowed.iter().any(|cand| cell_equals(cell, cand))
-}
-
-fn compare_cell_target(cell: Option<&Value>, target: Option<&Value>) -> Option<Ordering> {
-    let cell = cell?;
-    let target = target?;
-    if cell.is_null() || target.is_null() {
+    if kept.is_empty() {
         return None;
     }
-    if let (Some(a), Some(b)) = (as_f64_or_numeric_str(cell), as_f64_or_numeric_str(target)) {
-        return a.partial_cmp(&b);
-    }
-    let lhs_str = extract_comparable_str(cell)?;
-    let rhs_str = extract_comparable_str(target)?;
-    Some(lhs_str.cmp(rhs_str))
-}
-
-fn as_f64_or_numeric_str(val: &Value) -> Option<f64> {
-    match val {
-        Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
-        Value::String(s) => s.trim().parse::<f64>().ok().filter(|x| x.is_finite()),
-        _ => None,
-    }
-}
-
-fn extract_comparable_str(val: &Value) -> Option<&str> {
-    match val {
-        Value::String(s) => Some(s.as_str()),
-        Value::Object(map) => map
-            .get("start")
-            .or_else(|| map.get("name"))
-            .or_else(|| map.get("id"))
-            .and_then(Value::as_str),
-        _ => None,
-    }
-}
-
-fn compare_records(a: &TableRecordView, b: &TableRecordView, sorts: &[SortRule]) -> Ordering {
-    for rule in sorts {
-        let va = resolve_record_field(a, &rule.field);
-        let vb = resolve_record_field(b, &rule.field);
-        let ord = compare_sort_values(va.as_ref(), vb.as_ref(), rule.dir);
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    Ordering::Equal
-}
-
-/// Compares two optional cell values with `NULLS LAST` semantics for both `asc` and `desc`.
-fn compare_sort_values(a: Option<&Value>, b: Option<&Value>, dir: SortDir) -> Ordering {
-    let a_null = a.is_none_or(Value::is_null);
-    let b_null = b.is_none_or(Value::is_null);
-    match (a_null, b_null) {
-        (true, true) => return Ordering::Equal,
-        (true, false) => return Ordering::Greater,
-        (false, true) => return Ordering::Less,
-        (false, false) => {}
-    }
-
-    let (Some(va), Some(vb)) = (a, b) else {
-        return Ordering::Equal;
-    };
-
-    let base_ord = match (va, vb) {
-        (Value::Number(na), Value::Number(nb)) => na
-            .as_f64()
-            .zip(nb.as_f64())
-            .and_then(|(x, y)| x.partial_cmp(&y))
-            .unwrap_or(Ordering::Equal),
-        (Value::Bool(ba), Value::Bool(bb)) => ba.cmp(bb),
-        (Value::String(sa), Value::String(sb)) => sa.cmp(sb),
-        _ => group_key_string(va.clone()).cmp(&group_key_string(vb.clone())),
-    };
-
-    match dir {
-        SortDir::Asc => base_ord,
-        SortDir::Desc => base_ord.reverse(),
-    }
-}
-
-fn scalar_to_string(val: &Value) -> String {
-    match val {
-        Value::Null => String::new(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Array(arr) => arr
-            .iter()
-            .map(scalar_to_string)
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(_) => val.to_string(),
-    }
-}
-
-fn group_key_string(val: Value) -> String {
-    match val {
-        Value::Null => String::new(),
-        Value::String(s) => s,
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Array(arr) => arr
-            .into_iter()
-            .map(group_key_string)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(map) => {
-            if let Some(s) = map
-                .get("start")
-                .or_else(|| map.get("name"))
-                .or_else(|| map.get("label"))
-                .or_else(|| map.get("id"))
-                .and_then(Value::as_str)
-            {
-                s.to_string()
-            } else {
-                Value::Object(map).to_string()
-            }
-        }
-    }
+    let mut next = obj.clone();
+    next.insert("conditions".to_string(), Value::Array(kept));
+    Some(Value::Object(next))
 }
 
 #[cfg(test)]
@@ -744,6 +616,7 @@ mod tests {
             space_id: SpaceId::new(),
             data,
             body_markdown: String::new(),
+            version: 1,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
@@ -1029,5 +902,116 @@ mod tests {
         );
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].data["title"], json!("Sprint 1"));
+    }
+
+    #[test]
+    fn neq_operator_is_exact_complement_of_eq_for_missing_and_null_cells() {
+        let rows = vec![
+            mk_record(json!({ "title": "has_val", "note": "hi" })),
+            mk_record(json!({ "title": "has_null", "note": null })),
+            mk_record(json!({ "title": "missing_key" })),
+        ];
+
+        let eq_null = FilterGroup {
+            op: FilterLogicOp::And,
+            conditions: vec![FilterNode::Condition(FilterCondition {
+                field: "note".to_string(),
+                op: FilterOperator::Eq,
+                value: Some(Value::Null),
+            })],
+        };
+        let neq_null = FilterGroup {
+            op: FilterLogicOp::And,
+            conditions: vec![FilterNode::Condition(FilterCondition {
+                field: "note".to_string(),
+                op: FilterOperator::Neq,
+                value: Some(Value::Null),
+            })],
+        };
+
+        let eq_rows = apply_view_query(&rows, Some(&eq_null), &[]);
+        let eq_titles: Vec<&str> = eq_rows
+            .iter()
+            .filter_map(|r| r.data["title"].as_str())
+            .collect();
+        let neq_rows = apply_view_query(&rows, Some(&neq_null), &[]);
+        let neq_titles: Vec<&str> = neq_rows
+            .iter()
+            .filter_map(|r| r.data["title"].as_str())
+            .collect();
+
+        assert_eq!(eq_titles, vec!["has_null", "missing_key"]);
+        assert_eq!(neq_titles, vec!["has_val"]);
+    }
+
+    #[test]
+    fn prune_field_from_views_json_removes_dangling_refs_across_legacy_w21_and_dashboard() {
+        let views = json!([
+            {
+                "id": "v1",
+                "name": "Board",
+                "kind": "kanban",
+                "group_by_field": "status",
+                "sort_field": "status",
+                "sort_dir": "asc",
+                "filter_field": "status",
+                "filter_value": "open",
+                "group_by": { "field": "status", "collapsed_groups": ["done"] },
+                "sorts": [
+                    { "field": "status", "dir": "asc" },
+                    { "field": "score", "dir": "desc" }
+                ],
+                "filter_group": {
+                    "op": "and",
+                    "conditions": [
+                        { "field": "status", "op": "eq", "value": "open" },
+                        {
+                            "op": "or",
+                            "conditions": [
+                                { "field": "status", "op": "is_not_empty" }
+                            ]
+                        },
+                        { "field": "score", "op": "gte", "value": 10 }
+                    ]
+                },
+                "hidden_fields": ["status", "notes"],
+                "column_widths": { "status": 140, "score": 120 }
+            },
+            {
+                "id": "v_dash",
+                "name": "Metrics",
+                "kind": "dashboard",
+                "widgets": [
+                    {
+                        "id": "w1",
+                        "group_by": { "field": "status" },
+                        "filters": [{ "field": "status", "op": "eq", "value": "open" }]
+                    }
+                ]
+            }
+        ]);
+
+        let pruned = prune_field_from_views_json(&views, "status");
+        let v1 = &pruned[0];
+        assert!(v1.get("group_by_field").is_none());
+        assert!(v1.get("sort_field").is_none());
+        assert!(v1.get("sort_dir").is_none());
+        assert!(v1.get("filter_field").is_none());
+        assert!(v1.get("filter_value").is_none());
+        assert!(v1.get("group_by").is_none());
+        assert_eq!(v1["sorts"], json!([{ "field": "score", "dir": "desc" }]));
+        assert_eq!(
+            v1["filter_group"],
+            json!({
+                "op": "and",
+                "conditions": [{ "field": "score", "op": "gte", "value": 10 }]
+            })
+        );
+        assert_eq!(v1["hidden_fields"], json!(["notes"]));
+        assert_eq!(v1["column_widths"], json!({ "score": 120 }));
+
+        let w1 = &pruned[1]["widgets"][0];
+        assert!(w1.get("group_by").is_none());
+        assert_eq!(w1["filters"], json!([]));
     }
 }

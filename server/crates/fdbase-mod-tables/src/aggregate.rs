@@ -15,6 +15,8 @@ use fdbase_proto::{AppError, FieldType, OrgId, TableId};
 use serde_json::{Number, Value};
 use sqlx::{Postgres, QueryBuilder, Row};
 
+use crate::fields::StrongFieldType;
+
 /// Default group limit when omitted.
 pub const DEFAULT_AGGREGATE_LIMIT: i64 = 20;
 
@@ -24,12 +26,19 @@ pub const MAX_AGGREGATE_LIMIT: i64 = 100;
 const MAX_AGGREGATE_FILTERS: usize = 32;
 const MAX_AGGREGATE_METRICS: usize = 16;
 
+/// PostgreSQL regex matching finite JSON numbers including scientific notation (`1e5`, `-2.5E-3`).
+pub(crate) const PG_NUMERIC_REGEX: &str = "^-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$";
+
 /// Resolved, schema-whitelisted field reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedField {
     SystemCreatedAt,
     SystemUpdatedAt,
-    Custom { key: String, field_type: FieldType },
+    Custom {
+        key: String,
+        field_type: FieldType,
+        strong_type: StrongFieldType,
+    },
 }
 
 impl ResolvedField {
@@ -39,7 +48,7 @@ impl ResolvedField {
             Self::SystemCreatedAt
                 | Self::SystemUpdatedAt
                 | Self::Custom {
-                    field_type: FieldType::Date,
+                    strong_type: StrongFieldType::Date | StrongFieldType::DateRange,
                     ..
                 }
         )
@@ -49,7 +58,7 @@ impl ResolvedField {
         matches!(
             self,
             Self::Custom {
-                field_type: FieldType::Number,
+                strong_type: StrongFieldType::Number,
                 ..
             }
         )
@@ -125,6 +134,7 @@ fn resolve_whitelisted_field(
             .map(|f| ResolvedField::Custom {
                 key: f.key.clone(),
                 field_type: f.field_type,
+                strong_type: StrongFieldType::from_field(f),
             })
             .ok_or_else(|| {
                 AppError::BadRequest(format!(
@@ -442,6 +452,26 @@ const fn bucket_sql_unit(bucket: AggregateTimeBucket) -> &'static str {
     }
 }
 
+fn push_custom_text_expr(
+    qb: &mut QueryBuilder<'_, Postgres>,
+    key: &str,
+    strong_type: StrongFieldType,
+) {
+    if strong_type == StrongFieldType::DateRange {
+        qb.push("(CASE WHEN jsonb_typeof(data_json -> ");
+        qb.push_bind(key.to_string());
+        qb.push(") = 'object' THEN data_json -> ");
+        qb.push_bind(key.to_string());
+        qb.push(" ->> 'start' ELSE data_json ->> ");
+        qb.push_bind(key.to_string());
+        qb.push(" END)");
+    } else {
+        qb.push("(data_json ->> ");
+        qb.push_bind(key.to_string());
+        qb.push(")");
+    }
+}
+
 fn push_group_expr(qb: &mut QueryBuilder<'_, Postgres>, gb: &ValidatedGroupBy) {
     match (&gb.field, gb.time_bucket) {
         (ResolvedField::SystemCreatedAt, Some(bucket)) => {
@@ -456,21 +486,54 @@ fn push_group_expr(qb: &mut QueryBuilder<'_, Postgres>, gb: &ValidatedGroupBy) {
                 "to_char(date_trunc('{unit}', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD')"
             ));
         }
-        (ResolvedField::Custom { key, .. }, Some(bucket)) => {
+        (
+            ResolvedField::Custom {
+                key, strong_type, ..
+            },
+            Some(bucket),
+        ) => {
             let unit = bucket_sql_unit(bucket);
-            qb.push("CASE WHEN (data_json ->> ");
-            qb.push_bind(key.clone());
-            qb.push(") ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN to_char(date_trunc('");
+            qb.push("CASE WHEN ");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])' AND NOT (substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 6 for 2) IN ('04','06','09','11') AND substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 9 for 2) = '31') AND NOT (substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 6 for 2) = '02' AND (substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 9 for 2) IN ('30','31') OR (substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 9 for 2) = '29' AND NOT ((substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 1 for 4)::int % 4 = 0 AND substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 1 for 4)::int % 100 != 0) OR (substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 1 for 4)::int % 400 = 0))))) THEN to_char(date_trunc('");
             qb.push(unit);
-            qb.push("', substring((data_json ->> ");
-            qb.push_bind(key.clone());
-            qb.push(") from 1 for 10)::date::timestamp), 'YYYY-MM-DD') ELSE '' END");
+            qb.push("', substring(");
+            push_custom_text_expr(qb, key, *strong_type);
+            qb.push(" from 1 for 10)::date::timestamp), 'YYYY-MM-DD') ELSE '' END");
         }
         (ResolvedField::SystemCreatedAt, None) => {
             qb.push("to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')");
         }
         (ResolvedField::SystemUpdatedAt, None) => {
             qb.push("to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')");
+        }
+        (
+            ResolvedField::Custom {
+                key,
+                strong_type: StrongFieldType::DateRange,
+                ..
+            },
+            None,
+        ) => {
+            qb.push("COALESCE(");
+            push_custom_text_expr(qb, key, StrongFieldType::DateRange);
+            qb.push(", '')");
         }
         (ResolvedField::Custom { key, .. }, None) => {
             qb.push("COALESCE(data_json ->> ");
@@ -492,9 +555,11 @@ fn push_metric_expr(qb: &mut QueryBuilder<'_, Postgres>, metric: &ValidatedMetri
             Some(ResolvedField::SystemUpdatedAt) => {
                 qb.push("COUNT(updated_at)::BIGINT");
             }
-            Some(ResolvedField::Custom { key, .. }) => {
-                qb.push("COUNT(NULLIF(data_json ->> ");
-                qb.push_bind(key.clone());
+            Some(ResolvedField::Custom {
+                key, strong_type, ..
+            }) => {
+                qb.push("COUNT(NULLIF(");
+                push_custom_text_expr(qb, key, *strong_type);
                 qb.push(", ''))::BIGINT");
             }
         },
@@ -513,7 +578,7 @@ fn push_metric_expr(qb: &mut QueryBuilder<'_, Postgres>, metric: &ValidatedMetri
                 qb.push(sql_fn);
                 qb.push("(CASE WHEN (data_json ->> ");
                 qb.push_bind(key.clone());
-                qb.push(") ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (data_json ->> ");
+                qb.push(format!(") ~ '{PG_NUMERIC_REGEX}' THEN (data_json ->> "));
                 qb.push_bind(key.clone());
                 qb.push(")::double precision END)");
             } else {
@@ -563,18 +628,26 @@ fn push_filter_clause(qb: &mut QueryBuilder<'_, Postgres>, filter: &ValidatedFil
                 qb.push_bind(text_val);
             }
         }
-        ResolvedField::Custom { key, field_type } => {
+        ResolvedField::Custom {
+            key,
+            field_type,
+            strong_type,
+        } => {
             if filter.value.is_null() {
                 match filter.op {
                     AggregateFilterOp::Eq => {
-                        qb.push(" AND (data_json ->> ");
+                        qb.push(" AND (NOT (data_json ? ");
                         qb.push_bind(key.clone());
-                        qb.push(") IS NULL");
+                        qb.push(") OR jsonb_typeof(data_json -> ");
+                        qb.push_bind(key.clone());
+                        qb.push(") = 'null')");
                     }
                     AggregateFilterOp::Neq => {
-                        qb.push(" AND (data_json ->> ");
+                        qb.push(" AND ((data_json ? ");
                         qb.push_bind(key.clone());
-                        qb.push(") IS NOT NULL");
+                        qb.push(") AND jsonb_typeof(data_json -> ");
+                        qb.push_bind(key.clone());
+                        qb.push(") != 'null')");
                     }
                     _ => {}
                 }
@@ -582,30 +655,68 @@ fn push_filter_clause(qb: &mut QueryBuilder<'_, Postgres>, filter: &ValidatedFil
             }
 
             if filter.op == AggregateFilterOp::Contains {
-                qb.push(" AND COALESCE(data_json ->> ");
-                qb.push_bind(key.clone());
-                qb.push(", '') ILIKE '%' || ");
+                qb.push(" AND ");
+                push_custom_text_expr(qb, key, *strong_type);
+                qb.push(" IS NOT NULL AND strpos(lower(");
+                push_custom_text_expr(qb, key, *strong_type);
+                qb.push("), lower(");
                 qb.push_bind(value_as_filter_text(&filter.value));
-                qb.push(" || '%'");
+                qb.push(")) > 0");
                 return;
             }
 
             if *field_type == FieldType::Number
                 && let Some(num) = filter.value.as_f64()
             {
-                qb.push(" AND (CASE WHEN (data_json ->> ");
-                qb.push_bind(key.clone());
-                qb.push(") ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (data_json ->> ");
-                qb.push_bind(key.clone());
-                qb.push(format!(")::double precision END) {op_sym} "));
-                qb.push_bind(num);
+                if filter.op == AggregateFilterOp::Neq {
+                    qb.push(" AND ((CASE WHEN (data_json ->> ");
+                    qb.push_bind(key.clone());
+                    qb.push(format!(") ~ '{PG_NUMERIC_REGEX}' THEN (data_json ->> "));
+                    qb.push_bind(key.clone());
+                    qb.push(")::double precision END) IS DISTINCT FROM ");
+                    qb.push_bind(num);
+                    qb.push(")");
+                } else {
+                    qb.push(" AND (CASE WHEN (data_json ->> ");
+                    qb.push_bind(key.clone());
+                    qb.push(format!(") ~ '{PG_NUMERIC_REGEX}' THEN (data_json ->> "));
+                    qb.push_bind(key.clone());
+                    qb.push(format!(")::double precision END) {op_sym} "));
+                    qb.push_bind(num);
+                }
                 return;
             }
 
-            qb.push(" AND COALESCE(data_json ->> ");
-            qb.push_bind(key.clone());
-            qb.push(format!(", '') {op_sym} "));
-            qb.push_bind(value_as_filter_text(&filter.value));
+            let text_val = value_as_filter_text(&filter.value);
+            match filter.op {
+                AggregateFilterOp::Eq => {
+                    qb.push(" AND ");
+                    push_custom_text_expr(qb, key, *strong_type);
+                    qb.push(" = ");
+                    qb.push_bind(text_val);
+                }
+                AggregateFilterOp::Neq => {
+                    qb.push(" AND (");
+                    push_custom_text_expr(qb, key, *strong_type);
+                    qb.push(" IS NULL OR ");
+                    push_custom_text_expr(qb, key, *strong_type);
+                    qb.push(" != ");
+                    qb.push_bind(text_val);
+                    qb.push(")");
+                }
+                AggregateFilterOp::Gt
+                | AggregateFilterOp::Gte
+                | AggregateFilterOp::Lt
+                | AggregateFilterOp::Lte => {
+                    qb.push(" AND ");
+                    push_custom_text_expr(qb, key, *strong_type);
+                    qb.push(" IS NOT NULL AND ");
+                    push_custom_text_expr(qb, key, *strong_type);
+                    qb.push(format!(" {op_sym} "));
+                    qb.push_bind(text_val);
+                }
+                AggregateFilterOp::Contains => {}
+            }
         }
     }
 }
@@ -849,6 +960,83 @@ mod tests {
         let ungrouped = validate_aggregate_request(&fields, TableAggregateRequest::default())?;
         let ungrouped_qb = build_aggregate_query_builder(org_id, table_id, &ungrouped);
         assert!(!ungrouped_qb.sql().contains("GROUP BY"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn aggregate_sql_handles_date_range_scientific_notation_null_vs_empty_and_balanced_parens()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let mut fields = sample_fields();
+        fields.push(TableFieldView {
+            id: FieldId::new(),
+            table_id: TableId::new(),
+            org_id: OrgId::new(),
+            space_id: SpaceId::new(),
+            key: "schedule".to_string(),
+            name: "Schedule".to_string(),
+            field_type: FieldType::Date,
+            required: false,
+            options_json: json!({ "semantic_type": "date_range" }),
+            position: 4,
+            width_px: 180,
+            created_at: now,
+        });
+
+        let req = TableAggregateRequest {
+            filters: vec![
+                AggregateFilter {
+                    field: "schedule".to_string(),
+                    op: AggregateFilterOp::Gte,
+                    value: json!("2026-01-01"),
+                },
+                AggregateFilter {
+                    field: "status".to_string(),
+                    op: AggregateFilterOp::Neq,
+                    value: json!(""),
+                },
+                AggregateFilter {
+                    field: "amount".to_string(),
+                    op: AggregateFilterOp::Gt,
+                    value: json!(1e3),
+                },
+            ],
+            group_by: Some(AggregateGroupBy {
+                field: "schedule".to_string(),
+                time_bucket: Some(AggregateTimeBucket::Month),
+            }),
+            metrics: vec![AggregateMetric {
+                alias: "total".to_string(),
+                op: AggregateMetricOp::Sum,
+                field: Some("amount".to_string()),
+            }],
+            ..Default::default()
+        };
+
+        let validated = validate_aggregate_request(&fields, req)?;
+        let qb = build_aggregate_query_builder(OrgId::new(), TableId::new(), &validated);
+        let sql = qb.sql();
+
+        // DateRange extracts `->> 'start'`
+        assert!(
+            sql.contains("->> 'start'"),
+            "missing date_range start extraction: {sql}"
+        );
+        // Scientific notation numeric regex
+        assert!(
+            sql.contains("[eE][+-]?[0-9]+"),
+            "missing scientific notation regex: {sql}"
+        );
+        // NULL vs '' distinction (no COALESCE(..., '') in filter comparison)
+        assert!(
+            !sql.contains("COALESCE(data_json ->>"),
+            "filter must not coalesce NULL to '' during comparisons: {sql}"
+        );
+        // Balanced parentheses check
+        let open_parens = sql.bytes().filter(|&b| b == b'(').count();
+        let close_parens = sql.bytes().filter(|&b| b == b')').count();
+        assert_eq!(open_parens, close_parens, "unbalanced parens in SQL: {sql}");
 
         Ok(())
     }
