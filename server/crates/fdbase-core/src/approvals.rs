@@ -1,8 +1,14 @@
-//! Human-in-the-loop (HITL) approval gate with atomic idempotent decisions and realtime events.
+//! HITL approval gate, trust-ceiling taint propagation, and PG17 Stored Actions state machine.
+
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
-use fdbase_proto::dto::approvals::{ApprovalSummary, CreateApprovalRequest, DecideApprovalRequest};
+use fdbase_proto::dto::approvals::{
+    ApprovalSummary, CasDecideApprovalRequest, CreateApprovalRequest, DecideApprovalRequest,
+    EffectiveCeilingPolicy, PermissionCeiling, StoredActionApproval, StoredActionStatus,
+    SubmitStoredActionRequest, TrustLevel,
+};
 use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::{
     AppError, ApprovalDecision, ApprovalId, ApprovalRiskLevel, ApprovalStatus, ConversationId,
@@ -16,8 +22,51 @@ use crate::audit::AuditService;
 use crate::events::EventBus;
 
 /// Maximum number of approvals returned by a single unbounded `list_approvals` query.
-/// Prevents unbounded memory/serialization growth as historical decided approvals accumulate.
 pub const MAX_APPROVALS_LIST_LIMIT: i64 = 200;
+
+const SUMMARY_COLS: &str = "id, org_id, space_id, conversation_id, requested_by, action_kind, \
+    title, summary, payload_json, risk_level, status, decided_by, decision_note, decided_at, \
+    expires_at, created_at";
+
+const STORED_COLS: &str = "id, org_id, space_id, conversation_id, requested_by, call_id, \
+    base_revision, action_kind, title, summary, payload_json, result_json, risk_level, status, \
+    trust_level, held_ceiling, disable_allow_always, replayed_after_restart, decided_by, \
+    decision_note, decided_at, execution_started_at, completed_at, expires_at, created_at";
+
+/// Evaluates `effective_ceiling = min(caller, message, bot, upstream_taint)`.
+#[must_use]
+pub fn evaluate_effective_ceiling(
+    caller: PermissionCeiling,
+    trust: TrustLevel,
+    bot: PermissionCeiling,
+    upstream_taint: Option<PermissionCeiling>,
+) -> EffectiveCeilingPolicy {
+    EffectiveCeilingPolicy::evaluate(caller, trust, bot, upstream_taint)
+}
+
+/// Propagates an upstream Bot's effective ceiling taint into a downstream Bot call.
+#[must_use]
+pub fn propagate_bot_taint(
+    u: &EffectiveCeilingPolicy,
+    bot: PermissionCeiling,
+) -> EffectiveCeilingPolicy {
+    u.propagate_to_bot(bot)
+}
+
+/// Tightens the exposed tool allowlist under an [`EffectiveCeilingPolicy`].
+#[must_use]
+pub fn filter_tools_for_ceiling<'a>(
+    p: &EffectiveCeilingPolicy,
+    tools: &'a [(&'a str, bool)],
+) -> Vec<&'a str> {
+    p.filter_tools(tools)
+}
+
+/// Returns whether an action may bypass HITL; restart-replayed cards NEVER auto-approve.
+#[must_use]
+pub const fn can_auto_approve_action(p: &EffectiveCeilingPolicy, replayed: bool) -> bool {
+    p.can_auto_approve(replayed)
+}
 
 /// HITL approval workflow service with PostgreSQL atomic state transitions and `EventBus` broadcasts.
 #[derive(Debug, Clone)]
@@ -39,330 +88,475 @@ impl ApprovalService {
         principal: &Principal,
         req: CreateApprovalRequest,
     ) -> Result<ApprovalSummary, AppError> {
-        let action_kind = req.action_kind.trim();
-        if action_kind.is_empty() {
-            return Err(AppError::BadRequest("action_kind must not be empty".into()));
-        }
-        let title = req.title.trim();
-        if title.is_empty() {
-            return Err(AppError::BadRequest("title must not be empty".into()));
-        }
-        let summary_text = req.summary.trim();
-        if summary_text.is_empty() {
-            return Err(AppError::BadRequest("summary must not be empty".into()));
-        }
-
-        let space_exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM spaces WHERE id = $1 AND org_id = $2)")
-                .bind(req.space_id.as_uuid())
-                .bind(principal.org_id.as_uuid())
-                .fetch_one(self.db.pool())
-                .await
-                .map_err(|err| {
-                    AppError::Internal(format!("failed verifying approval space: {err}"))
-                })?;
-
-        if !space_exists {
-            return Err(AppError::NotFound(format!(
-                "space '{}' not found",
-                req.space_id
-            )));
-        }
-
-        let risk_level = req.risk_level.unwrap_or(ApprovalRiskLevel::High);
-        let payload_json = req.payload_json.unwrap_or_else(|| json!({}));
-
-        let row = sqlx::query(
-            r#"
-            INSERT INTO approvals (
-                org_id, space_id, conversation_id, requested_by, action_kind, title, summary,
-                payload_json, risk_level, status, expires_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', $10)
-            RETURNING
-                id, org_id, space_id, conversation_id, requested_by, action_kind, title, summary,
-                payload_json, risk_level, status, decided_by, decision_note, decided_at, expires_at, created_at
-            "#,
-        )
-        .bind(principal.org_id.as_uuid())
-        .bind(req.space_id.as_uuid())
-        .bind(req.conversation_id.map(|c| c.as_uuid()))
-        .bind(principal.user_id.as_uuid())
-        .bind(action_kind)
-        .bind(title)
-        .bind(summary_text)
-        .bind(&payload_json)
-        .bind(risk_level.as_str())
-        .bind(req.expires_at)
-        .fetch_one(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to create approval: {err}")))?;
-
-        let approval = row_to_approval_summary(row)?;
-
-        self.audit
-            .record(
-                principal.org_id,
-                Some(approval.space_id),
-                Some(principal.user_id),
-                "approval.created",
-                "approval",
-                Some(&approval.id.to_string()),
-                json!({
-                    "action_kind": approval.action_kind,
-                    "title": approval.title,
-                    "risk_level": approval.risk_level.as_str(),
-                }),
-                None,
-            )
+        let (kind, title, summary) = validate_text(&req.action_kind, &req.title, &req.summary)?;
+        self.verify_space_exists(req.space_id, principal.org_id)
             .await?;
+        let risk = req.risk_level.unwrap_or(ApprovalRiskLevel::High);
+        let payload = req.payload_json.unwrap_or_else(|| json!({}));
+        let sql = format!(
+            "INSERT INTO approvals (org_id, space_id, conversation_id, requested_by, action_kind, \
+             title, summary, payload_json, risk_level, status, expires_at) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10) RETURNING {SUMMARY_COLS}"
+        );
+        let row = sqlx::query(&sql)
+            .bind(principal.org_id.as_uuid())
+            .bind(req.space_id.as_uuid())
+            .bind(req.conversation_id.map(|c| c.as_uuid()))
+            .bind(principal.user_id.as_uuid())
+            .bind(kind)
+            .bind(title)
+            .bind(summary)
+            .bind(&payload)
+            .bind(risk.as_str())
+            .bind(req.expires_at)
+            .fetch_one(self.db.pool())
+            .await
+            .map_err(|e| AppError::Internal(format!("failed to create approval: {e}")))?;
 
+        let approval = row_to_approval_summary(&row)?;
+        let meta = json!({"action_kind": approval.action_kind, "title": approval.title, "risk_level": approval.risk_level.as_str()});
+        self.record_audit(principal, &approval, "approval.created", meta)
+            .await?;
         self.events.publish(SystemEvent::ApprovalCreated {
             approval: approval.clone(),
             attention_dot: AttentionDot::PendingApproval,
         });
-
         Ok(approval)
     }
 
     /// Lists approvals in `principal.org_id`, optionally filtered by `space_id` and `status`.
-    ///
-    /// Non-admin members only see approvals belonging to spaces where they hold membership.
     pub async fn list_approvals(
         &self,
         principal: &Principal,
         space_id: Option<SpaceId>,
         status: Option<ApprovalStatus>,
     ) -> Result<Vec<ApprovalSummary>, AppError> {
-        let is_org_admin = matches!(principal.role, Role::Owner | Role::Admin);
-        let rows = sqlx::query(
-            r#"
-            SELECT
-                id, org_id, space_id, conversation_id, requested_by, action_kind, title, summary,
-                payload_json, risk_level, status, decided_by, decision_note, decided_at, expires_at, created_at
-            FROM approvals
-            WHERE org_id = $1
-              AND ($2::uuid IS NULL OR space_id = $2)
-              AND ($3::text IS NULL OR status = $3)
-              AND (
-                  $4::boolean
-                  OR EXISTS (
-                      SELECT 1
-                      FROM space_members sm
-                      WHERE sm.space_id = approvals.space_id
-                        AND sm.user_id = $5
-                  )
-              )
-            ORDER BY created_at DESC
-            LIMIT $6
-            "#,
-        )
-        .bind(principal.org_id.as_uuid())
-        .bind(space_id.map(|s| s.as_uuid()))
-        .bind(status.map(|s| s.as_str()))
-        .bind(is_org_admin)
-        .bind(principal.user_id.as_uuid())
-        .bind(MAX_APPROVALS_LIST_LIMIT)
-        .fetch_all(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to list approvals: {err}")))?;
-
-        rows.into_iter().map(row_to_approval_summary).collect()
+        let is_admin = matches!(principal.role, Role::Owner | Role::Admin);
+        let sql = format!(
+            "SELECT {SUMMARY_COLS} FROM approvals WHERE org_id = $1 \
+             AND ($2::uuid IS NULL OR space_id = $2) AND ($3::text IS NULL OR status = $3) \
+             AND ($4::boolean OR EXISTS (SELECT 1 FROM space_members sm \
+                  WHERE sm.space_id = approvals.space_id AND sm.user_id = $5)) \
+             ORDER BY created_at DESC LIMIT $6"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(principal.org_id.as_uuid())
+            .bind(space_id.map(|s| s.as_uuid()))
+            .bind(status.map(|s| s.as_str()))
+            .bind(is_admin)
+            .bind(principal.user_id.as_uuid())
+            .bind(MAX_APPROVALS_LIST_LIMIT)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(|e| AppError::Internal(format!("failed to list approvals: {e}")))?;
+        rows.iter().map(row_to_approval_summary).collect()
     }
 
     /// Retrieves a single approval belonging to `principal.org_id`.
     pub async fn get_approval(
         &self,
         principal: &Principal,
-        approval_id: ApprovalId,
+        id: ApprovalId,
     ) -> Result<ApprovalSummary, AppError> {
-        let row = sqlx::query(
-            r#"
-            SELECT
-                id, org_id, space_id, conversation_id, requested_by, action_kind, title, summary,
-                payload_json, risk_level, status, decided_by, decision_note, decided_at, expires_at, created_at
-            FROM approvals
-            WHERE id = $1 AND org_id = $2
-            "#,
-        )
-        .bind(approval_id.as_uuid())
-        .bind(principal.org_id.as_uuid())
-        .fetch_optional(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to load approval: {err}")))?
-        .ok_or_else(|| AppError::NotFound(format!("approval '{approval_id}' not found")))?;
-
-        row_to_approval_summary(row)
+        let sql = format!("SELECT {SUMMARY_COLS} FROM approvals WHERE id = $1 AND org_id = $2");
+        let row = sqlx::query(&sql)
+            .bind(id.as_uuid())
+            .bind(principal.org_id.as_uuid())
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("loading approval", e))?
+            .ok_or_else(|| AppError::NotFound(format!("approval '{id}' not found")))?;
+        row_to_approval_summary(&row)
     }
 
     /// Atomically transitions a `pending` approval to `approved` or `rejected`.
-    ///
-    /// Returns [`AppError::Conflict`] if the approval has already been decided or expired.
     pub async fn decide_approval(
         &self,
         principal: &Principal,
-        approval_id: ApprovalId,
+        id: ApprovalId,
         req: DecideApprovalRequest,
     ) -> Result<ApprovalSummary, AppError> {
-        let target_status = match req.decision {
-            ApprovalDecision::Approve => ApprovalStatus::Approved,
-            ApprovalDecision::Reject => ApprovalStatus::Rejected,
+        let (target, action) = if req.decision == ApprovalDecision::Approve {
+            (ApprovalStatus::Approved, "approval.approved")
+        } else {
+            (ApprovalStatus::Rejected, "approval.rejected")
         };
-        let decision_note = req
-            .note
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-
-        let updated = sqlx::query(
-            r#"
-            UPDATE approvals
-            SET status = $1,
-                decided_by = $2,
-                decision_note = $3,
-                decided_at = now()
-            WHERE id = $4
-              AND org_id = $5
-              AND status = 'pending'
-            RETURNING
-                id, org_id, space_id, conversation_id, requested_by, action_kind, title, summary,
-                payload_json, risk_level, status, decided_by, decision_note, decided_at, expires_at, created_at
-            "#,
-        )
-        .bind(target_status.as_str())
-        .bind(principal.user_id.as_uuid())
-        .bind(decision_note.as_deref())
-        .bind(approval_id.as_uuid())
-        .bind(principal.org_id.as_uuid())
-        .fetch_optional(self.db.pool())
-        .await
-        .map_err(|err| AppError::Internal(format!("failed to decide approval: {err}")))?;
-
-        let Some(row) = updated else {
-            // Distinguish NotFound from Conflict (already decided / expired).
-            let existing_status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM approvals WHERE id = $1 AND org_id = $2")
-                    .bind(approval_id.as_uuid())
-                    .bind(principal.org_id.as_uuid())
-                    .fetch_optional(self.db.pool())
-                    .await
-                    .map_err(|err| {
-                        AppError::Internal(format!("failed inspecting approval status: {err}"))
-                    })?;
-
-            return match existing_status {
-                Some(status) => Err(AppError::Conflict(format!(
-                    "approval '{approval_id}' cannot be decided because its status is '{status}'"
-                ))),
-                None => Err(AppError::NotFound(format!(
-                    "approval '{approval_id}' not found"
-                ))),
-            };
+        let sql = format!(
+            "UPDATE approvals SET status = $1, base_revision = base_revision + 1, \
+             decided_by = $2, decision_note = $3, decided_at = now() \
+             WHERE id = $4 AND org_id = $5 AND status = 'pending' RETURNING {SUMMARY_COLS}"
+        );
+        let Some(row) = sqlx::query(&sql)
+            .bind(target.as_str())
+            .bind(principal.user_id.as_uuid())
+            .bind(trim_opt(req.note.as_deref()))
+            .bind(id.as_uuid())
+            .bind(principal.org_id.as_uuid())
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("deciding approval", e))?
+        else {
+            return Err(self.classify_conflict(id, principal.org_id).await?);
         };
-
-        let approval = row_to_approval_summary(row)?;
-        let audit_action = match req.decision {
-            ApprovalDecision::Approve => "approval.approved",
-            ApprovalDecision::Reject => "approval.rejected",
-        };
-
-        self.audit
-            .record(
-                principal.org_id,
-                Some(approval.space_id),
-                Some(principal.user_id),
-                audit_action,
-                "approval",
-                Some(&approval.id.to_string()),
-                json!({
-                    "status": approval.status.as_str(),
-                    "decision_note": approval.decision_note,
-                }),
-                None,
-            )
+        let approval = row_to_approval_summary(&row)?;
+        let meta =
+            json!({"status": approval.status.as_str(), "decision_note": approval.decision_note});
+        self.record_audit(principal, &approval, action, meta)
             .await?;
-
         self.events.publish(SystemEvent::ApprovalDecided {
             approval: approval.clone(),
             attention_dot: AttentionDot::None,
         });
-
         Ok(approval)
+    }
+
+    /// Idempotently submits a Stored Action keyed by unique `call_id`.
+    pub async fn submit_stored_action(
+        &self,
+        principal: &Principal,
+        req: SubmitStoredActionRequest,
+    ) -> Result<StoredActionApproval, AppError> {
+        let call_id = require_non_empty(&req.call_id, "call_id")?;
+        let (kind, title, summary) = validate_text(&req.action_kind, &req.title, &req.summary)?;
+        self.verify_space_exists(req.space_id, principal.org_id)
+            .await?;
+        let p = evaluate_effective_ceiling(
+            req.caller_ceiling,
+            req.message_trust_level,
+            req.bot_ceiling,
+            req.upstream_taint_ceiling,
+        );
+        let risk = req.risk_level.unwrap_or(ApprovalRiskLevel::High);
+        let payload = req.payload_json.unwrap_or_else(|| json!({}));
+        let sql = format!(
+            "INSERT INTO approvals (org_id, space_id, conversation_id, requested_by, call_id, \
+             action_kind, title, summary, payload_json, risk_level, status, trust_level, \
+             held_ceiling, disable_allow_always, expires_at) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12,$13,$14) \
+             ON CONFLICT (call_id) WHERE call_id IS NOT NULL DO NOTHING RETURNING {STORED_COLS}"
+        );
+        let inserted = sqlx::query(&sql)
+            .bind(principal.org_id.as_uuid())
+            .bind(req.space_id.as_uuid())
+            .bind(req.conversation_id.map(|c| c.as_uuid()))
+            .bind(principal.user_id.as_uuid())
+            .bind(call_id)
+            .bind(kind)
+            .bind(title)
+            .bind(summary)
+            .bind(&payload)
+            .bind(risk.as_str())
+            .bind(p.message_trust.as_str())
+            .bind(p.effective_ceiling.as_str())
+            .bind(p.disable_allow_always)
+            .bind(req.expires_at)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("submitting stored action", e))?;
+        match inserted {
+            Some(row) => row_to_stored_action(&row),
+            None => self.get_stored_action_by_call_id(principal, call_id).await,
+        }
+    }
+
+    /// Strictly read-only lookup by `call_id` for `GET /api/v1/approvals/by-call/{call_id}/await`.
+    pub async fn get_stored_action_by_call_id(
+        &self,
+        principal: &Principal,
+        call_id: &str,
+    ) -> Result<StoredActionApproval, AppError> {
+        let trimmed = require_non_empty(call_id, "call_id")?;
+        let sql = format!("SELECT {STORED_COLS} FROM approvals WHERE call_id = $1 AND org_id = $2");
+        let row = sqlx::query(&sql)
+            .bind(trimmed)
+            .bind(principal.org_id.as_uuid())
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("loading stored action", e))?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("approval for call_id '{trimmed}' not found"))
+            })?;
+        row_to_stored_action(&row)
+    }
+
+    /// CAS-guarded decision (`pending -> approved | rejected`) requiring matching `base_revision`.
+    pub async fn decide_stored_action_cas(
+        &self,
+        principal: &Principal,
+        id: ApprovalId,
+        req: CasDecideApprovalRequest,
+    ) -> Result<StoredActionApproval, AppError> {
+        let target = if req.decision == ApprovalDecision::Approve {
+            StoredActionStatus::Approved
+        } else {
+            StoredActionStatus::Rejected
+        };
+        let sql = format!(
+            "UPDATE approvals SET status = $1, base_revision = base_revision + 1, \
+             decided_by = $2, decision_note = $3, decided_at = now() \
+             WHERE id = $4 AND org_id = $5 AND status = 'pending' AND base_revision = $6 \
+               AND (NOT $7::boolean OR NOT disable_allow_always) RETURNING {STORED_COLS}"
+        );
+        let row = sqlx::query(&sql)
+            .bind(target.as_str())
+            .bind(principal.user_id.as_uuid())
+            .bind(trim_opt(req.note.as_deref()))
+            .bind(id.as_uuid())
+            .bind(principal.org_id.as_uuid())
+            .bind(req.expected_revision)
+            .bind(req.allow_always)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("CAS approval decision", e))?;
+        self.unwrap_cas(row, id, principal.org_id).await
+    }
+
+    /// Atomically claims an `approved` stored action for execution (`approved -> executing`).
+    pub async fn claim_for_execution(
+        &self,
+        org_id: OrgId,
+        id: ApprovalId,
+        expected_revision: i64,
+    ) -> Result<StoredActionApproval, AppError> {
+        let sql = format!(
+            "UPDATE approvals SET status = 'executing', base_revision = base_revision + 1, \
+             execution_started_at = now() WHERE id = $1 AND org_id = $2 AND status = 'approved' \
+             AND base_revision = $3 RETURNING {STORED_COLS}"
+        );
+        let row = sqlx::query(&sql)
+            .bind(id.as_uuid())
+            .bind(org_id.as_uuid())
+            .bind(expected_revision)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("claiming stored action", e))?;
+        self.unwrap_cas(row, id, org_id).await
+    }
+
+    /// Finalizes an `executing` stored action (`executing -> done | failed`).
+    pub async fn complete_execution(
+        &self,
+        org_id: OrgId,
+        id: ApprovalId,
+        expected_revision: i64,
+        succeeded: bool,
+        result_json: serde_json::Value,
+    ) -> Result<StoredActionApproval, AppError> {
+        let status = if succeeded {
+            StoredActionStatus::Done
+        } else {
+            StoredActionStatus::Failed
+        };
+        let sql = format!(
+            "UPDATE approvals SET status = $1, base_revision = base_revision + 1, \
+             result_json = $2, completed_at = now() WHERE id = $3 AND org_id = $4 \
+             AND status = 'executing' AND base_revision = $5 RETURNING {STORED_COLS}"
+        );
+        let row = sqlx::query(&sql)
+            .bind(status.as_str())
+            .bind(&result_json)
+            .bind(id.as_uuid())
+            .bind(org_id.as_uuid())
+            .bind(expected_revision)
+            .fetch_optional(self.db.pool())
+            .await
+            .map_err(|e| db_err("completing stored action", e))?;
+        self.unwrap_cas(row, id, org_id).await
+    }
+
+    /// Reaps `pending` approvals whose `expires_at <= now` into `expired`.
+    pub async fn reap_expired_approvals(&self, now: DateTime<Utc>) -> Result<u64, AppError> {
+        let res = sqlx::query(
+            "UPDATE approvals SET status = 'expired', base_revision = base_revision + 1, \
+             completed_at = $1 WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= $1",
+        )
+        .bind(now)
+        .execute(self.db.pool())
+        .await
+        .map_err(|e| db_err("reaping expired approvals", e))?;
+        Ok(res.rows_affected())
+    }
+
+    /// Marks unfinished `pending`/`approved` rows with `replayed_after_restart = TRUE`
+    /// so replayed approval cards strictly block auto-approve (leaving `executing` untouched).
+    pub async fn scan_and_rebind_after_restart(
+        &self,
+        org_id: OrgId,
+    ) -> Result<Vec<StoredActionApproval>, AppError> {
+        let sql = format!(
+            "UPDATE approvals SET replayed_after_restart = TRUE \
+             WHERE org_id = $1 AND status IN ('pending', 'approved') RETURNING {STORED_COLS}"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(org_id.as_uuid())
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(|e| db_err("restart rebind scan", e))?;
+        rows.iter().map(row_to_stored_action).collect()
+    }
+
+    async fn record_audit(
+        &self,
+        p: &Principal,
+        a: &ApprovalSummary,
+        action: &str,
+        meta: serde_json::Value,
+    ) -> Result<(), AppError> {
+        let id = a.id.to_string();
+        self.audit
+            .record(
+                p.org_id,
+                Some(a.space_id),
+                Some(p.user_id),
+                action,
+                "approval",
+                Some(&id),
+                meta,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn unwrap_cas(
+        &self,
+        row: Option<sqlx::postgres::PgRow>,
+        id: ApprovalId,
+        org_id: OrgId,
+    ) -> Result<StoredActionApproval, AppError> {
+        match row {
+            Some(r) => row_to_stored_action(&r),
+            None => Err(self.classify_conflict(id, org_id).await?),
+        }
+    }
+
+    async fn verify_space_exists(&self, space_id: SpaceId, org_id: OrgId) -> Result<(), AppError> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM spaces WHERE id = $1 AND org_id = $2)")
+                .bind(space_id.as_uuid())
+                .bind(org_id.as_uuid())
+                .fetch_one(self.db.pool())
+                .await
+                .map_err(|e| db_err("verifying approval space", e))?;
+        if !exists {
+            return Err(AppError::NotFound(format!("space '{space_id}' not found")));
+        }
+        Ok(())
+    }
+
+    async fn classify_conflict(&self, id: ApprovalId, org_id: OrgId) -> Result<AppError, AppError> {
+        let row: Option<(String, i64, bool)> = sqlx::query_as(
+            "SELECT status, base_revision, disable_allow_always FROM approvals WHERE id = $1 AND org_id = $2",
+        )
+        .bind(id.as_uuid())
+        .bind(org_id.as_uuid())
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|e| db_err("inspecting approval status", e))?;
+        Ok(match row {
+            Some((st, rev, dis)) => AppError::Conflict(format!(
+                "approval '{id}' conflict (status='{st}', rev={rev}, disable_allow_always={dis})"
+            )),
+            None => AppError::NotFound(format!("approval '{id}' not found")),
+        })
     }
 }
 
-fn row_to_approval_summary(row: sqlx::postgres::PgRow) -> Result<ApprovalSummary, AppError> {
-    let id = ApprovalId::from_uuid(row.try_get::<Uuid, _>("id").map_err(map_col_err("id"))?);
-    let org_id = OrgId::from_uuid(
-        row.try_get::<Uuid, _>("org_id")
-            .map_err(map_col_err("org_id"))?,
-    );
-    let space_id = SpaceId::from_uuid(
-        row.try_get::<Uuid, _>("space_id")
-            .map_err(map_col_err("space_id"))?,
-    );
-    let conversation_id = row
-        .try_get::<Option<Uuid>, _>("conversation_id")
-        .map_err(map_col_err("conversation_id"))?
-        .map(ConversationId::from_uuid);
-    let requested_by = row
-        .try_get::<Option<Uuid>, _>("requested_by")
-        .map_err(map_col_err("requested_by"))?
-        .map(UserId::from_uuid);
-    let action_kind: String = row
-        .try_get("action_kind")
-        .map_err(map_col_err("action_kind"))?;
-    let title: String = row.try_get("title").map_err(map_col_err("title"))?;
-    let summary: String = row.try_get("summary").map_err(map_col_err("summary"))?;
-    let payload_json: serde_json::Value = row
-        .try_get("payload_json")
-        .map_err(map_col_err("payload_json"))?;
-    let risk_level: ApprovalRiskLevel = row
-        .try_get::<String, _>("risk_level")
-        .map_err(map_col_err("risk_level"))?
-        .parse()?;
-    let status: ApprovalStatus = row
-        .try_get::<String, _>("status")
-        .map_err(map_col_err("status"))?
-        .parse()?;
-    let decided_by = row
-        .try_get::<Option<Uuid>, _>("decided_by")
-        .map_err(map_col_err("decided_by"))?
-        .map(UserId::from_uuid);
-    let decision_note: Option<String> = row
-        .try_get("decision_note")
-        .map_err(map_col_err("decision_note"))?;
-    let decided_at: Option<DateTime<Utc>> = row
-        .try_get("decided_at")
-        .map_err(map_col_err("decided_at"))?;
-    let expires_at: Option<DateTime<Utc>> = row
-        .try_get("expires_at")
-        .map_err(map_col_err("expires_at"))?;
-    let created_at: DateTime<Utc> = row
-        .try_get("created_at")
-        .map_err(map_col_err("created_at"))?;
+fn db_err(op: &str, err: sqlx::Error) -> AppError {
+    AppError::Internal(format!("failed {op}: {err}"))
+}
+fn trim_opt(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|v| !v.is_empty())
+}
 
+fn require_non_empty<'a>(val: &'a str, field: &str) -> Result<&'a str, AppError> {
+    let t = val.trim();
+    if t.is_empty() {
+        return Err(AppError::BadRequest(format!("{field} must not be empty")));
+    }
+    Ok(t)
+}
+
+fn validate_text<'a>(
+    a: &'a str,
+    t: &'a str,
+    s: &'a str,
+) -> Result<(&'a str, &'a str, &'a str), AppError> {
+    let (a, t, s) = (a.trim(), t.trim(), s.trim());
+    if a.is_empty() || t.is_empty() || s.is_empty() {
+        return Err(AppError::BadRequest(
+            "action_kind, title, and summary must not be empty".into(),
+        ));
+    }
+    Ok((a, t, s))
+}
+
+fn col<'r, T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>>(
+    r: &'r sqlx::postgres::PgRow,
+    name: &'static str,
+) -> Result<T, AppError> {
+    r.try_get(name)
+        .map_err(|e| AppError::Internal(format!("failed reading approvals.{name}: {e}")))
+}
+
+fn col_parse<T: FromStr<Err = AppError>>(
+    r: &sqlx::postgres::PgRow,
+    name: &'static str,
+) -> Result<T, AppError> {
+    col::<String>(r, name)?.parse()
+}
+
+fn row_to_approval_summary(r: &sqlx::postgres::PgRow) -> Result<ApprovalSummary, AppError> {
     Ok(ApprovalSummary {
-        id,
-        org_id,
-        space_id,
-        conversation_id,
-        requested_by,
-        action_kind,
-        title,
-        summary,
-        payload_json,
-        risk_level,
-        status,
-        decided_by,
-        decision_note,
-        decided_at,
-        expires_at,
-        created_at,
+        id: ApprovalId::from_uuid(col(r, "id")?),
+        org_id: OrgId::from_uuid(col(r, "org_id")?),
+        space_id: SpaceId::from_uuid(col(r, "space_id")?),
+        conversation_id: col::<Option<Uuid>>(r, "conversation_id")?.map(ConversationId::from_uuid),
+        requested_by: col::<Option<Uuid>>(r, "requested_by")?.map(UserId::from_uuid),
+        action_kind: col(r, "action_kind")?,
+        title: col(r, "title")?,
+        summary: col(r, "summary")?,
+        payload_json: col(r, "payload_json")?,
+        risk_level: col_parse(r, "risk_level")?,
+        status: col_parse(r, "status")?,
+        decided_by: col::<Option<Uuid>>(r, "decided_by")?.map(UserId::from_uuid),
+        decision_note: col(r, "decision_note")?,
+        decided_at: col(r, "decided_at")?,
+        expires_at: col(r, "expires_at")?,
+        created_at: col(r, "created_at")?,
     })
 }
 
-fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
-    move |err| AppError::Internal(format!("failed reading approvals.{col}: {err}"))
+fn row_to_stored_action(r: &sqlx::postgres::PgRow) -> Result<StoredActionApproval, AppError> {
+    Ok(StoredActionApproval {
+        id: ApprovalId::from_uuid(col(r, "id")?),
+        org_id: OrgId::from_uuid(col(r, "org_id")?),
+        space_id: SpaceId::from_uuid(col(r, "space_id")?),
+        conversation_id: col::<Option<Uuid>>(r, "conversation_id")?.map(ConversationId::from_uuid),
+        requested_by: col::<Option<Uuid>>(r, "requested_by")?.map(UserId::from_uuid),
+        call_id: col(r, "call_id")?,
+        base_revision: col(r, "base_revision")?,
+        action_kind: col(r, "action_kind")?,
+        title: col(r, "title")?,
+        summary: col(r, "summary")?,
+        payload_json: col(r, "payload_json")?,
+        result_json: col(r, "result_json")?,
+        risk_level: col_parse(r, "risk_level")?,
+        status: col_parse(r, "status")?,
+        trust_level: col_parse(r, "trust_level")?,
+        held_ceiling: col_parse(r, "held_ceiling")?,
+        disable_allow_always: col(r, "disable_allow_always")?,
+        replayed_after_restart: col(r, "replayed_after_restart")?,
+        decided_by: col::<Option<Uuid>>(r, "decided_by")?.map(UserId::from_uuid),
+        decision_note: col(r, "decision_note")?,
+        decided_at: col(r, "decided_at")?,
+        execution_started_at: col(r, "execution_started_at")?,
+        completed_at: col(r, "completed_at")?,
+        expires_at: col(r, "expires_at")?,
+        created_at: col(r, "created_at")?,
+    })
 }
+
+#[cfg(test)]
+#[path = "approvals_test.rs"]
+mod tests;
