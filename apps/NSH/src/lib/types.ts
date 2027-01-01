@@ -442,6 +442,10 @@ export interface MemoryEntry {
   summary_line?: string;
   version_rev?: number;
   token_estimate?: number;
+  redaction_count?: number;
+  provider_id?: string;
+  strategy_skill_slug?: string;
+  content_fingerprint?: string;
   author_kind?: MemoryAuthorKind;
   content: string;
   pinned?: boolean;
@@ -451,6 +455,40 @@ export interface MemoryEntry {
   tags?: string[];
   updated_at: string;
   created_at?: string;
+}
+
+export type MemoryDriverKind = "builtin.space" | "mcp";
+
+export interface MemoryRecallHit {
+  entry: MemoryEntry;
+  score: number;
+  matched_via: string;
+}
+
+export interface MemoryRecallResult {
+  entries: MemoryEntry[];
+  hits: MemoryRecallHit[];
+  active_driver?: MemoryDriverKind;
+  external_fallback_notice?: string | null;
+}
+
+export interface MemoryProviderConfig {
+  space_id: string;
+  active_driver: MemoryDriverKind;
+  mcp_server_id?: string | null;
+  strategy_skill_slug: string;
+  memory_rev: number;
+  hot_token_cap: number;
+  index_token_cap: number;
+  updated_at?: string | null;
+}
+
+export interface UpdateMemoryProviderConfigRequest {
+  active_driver: MemoryDriverKind;
+  mcp_server_id?: string | null;
+  strategy_skill_slug?: string;
+  hot_token_cap?: number;
+  index_token_cap?: number;
 }
 
 export interface MemoryVersionView {

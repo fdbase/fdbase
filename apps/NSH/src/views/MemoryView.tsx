@@ -1,11 +1,21 @@
 /**
- * MemoryView — Clean, real MemoryHub wired to `/api/v1/spaces/{space_id}/memory/*` (ADR-0006 P1).
- * Native sliding tier (`全部 / 热层索引 / 冷层主题`) & category switchers, hot-layer token usage
- * indicator (`tabular-nums`), Harness isolation notice, CJK IME-guarded recall search,
- * optimistic CAS `409 Conflict` resolution, 30-day version history modal, `fdb://` jump,
- * pin toggle, and reversible 6.2s Undo delete.
+ * MemoryView — Three-column Tone UI MemoryHub workbench (ADR-0006).
+ * Integrates MemorySidebarRail, MemoryEntryCard, MemoryHotDocView, MemoryDetailInspector,
+ * MemoryEditorDialog / MemoryConflictDialog, MemoryConfigSheet, and MemoryVersionModal
+ * with real `/memory/config`, hot-layer token budgeting, dual-mode recall, and bulk actions.
  */
-import { cleanup, computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  Clipboard,
+  computed,
+  effect,
+  type JSX,
+  keymap,
+  Scroll,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button, type SelectItem } from "nsh/base";
 import { apiClient, MemoryConflictError } from "../lib/api";
 import { type MessageKey, t } from "../lib/i18n";
@@ -19,11 +29,12 @@ import {
   toastUndo,
 } from "../lib/store";
 import type {
-  MemoryConflictBody,
   MemoryEntry,
+  MemoryProviderConfig,
+  MemoryRecallHit,
+  MemoryRecallResult,
   MemoryTier,
-  RouteParams,
-  WorkbenchRoute,
+  UpdateMemoryProviderConfigRequest,
 } from "../lib/types";
 import {
   animateLayout,
@@ -31,7 +42,6 @@ import {
   MOTION,
   ToneBadge,
   ToneButton,
-  ToneDialog,
   ToneEmpty,
   ToneIcon,
   ToneInput,
@@ -39,23 +49,33 @@ import {
   type ToneSegmentedItem,
   ToneTooltip,
 } from "../ui";
+import { MemoryConfigSheet } from "./memory/MemoryConfigSheet";
+import { MemoryDetailInspector } from "./memory/MemoryDetailInspector";
+import {
+  type ConflictResolutionState,
+  MemoryConflictDialog,
+  MemoryEditorDialog,
+  type MemoryEditorPayload,
+} from "./memory/MemoryEditorDialog";
+import { MemoryEntryCard } from "./memory/MemoryEntryCard";
+import { MemoryHotDocView } from "./memory/MemoryHotDocView";
+import { MemorySidebarRail } from "./memory/MemorySidebarRail";
 import { MemoryVersionModal } from "./memory/MemoryVersionModal";
+import {
+  buildTopicTree,
+  computeHotBudget,
+  DEFAULT_HOT_TOKEN_CAP,
+  DEFAULT_INDEX_TOKEN_CAP,
+  filterAndSortMemories,
+  type MemorySortMode,
+  renderEntriesMarkdown,
+  resolveFdbUriNavigation,
+} from "./memory/memoryModel";
 import { StyledSelect } from "./workspace/StyledSelect";
-import { formatShortDateTime } from "./workspace/workspaceData";
 
 type MemoryCategoryFilter = "all" | MemoryEntry["category"];
 type MemoryTierFilter = "all" | MemoryTier;
-
-const DEFAULT_HOT_TOKEN_CAP = 1200;
-
-interface ConflictResolutionState {
-  entryId: string;
-  conflict: MemoryConflictBody;
-  myContent: string;
-  myCategory: MemoryEntry["category"];
-  myTier: MemoryTier;
-  myTopicPath: string;
-}
+type MemoryViewMode = "list" | "hot_doc";
 
 const CATEGORY_SPECS: ReadonlyArray<{ value: MemoryEntry["category"]; labelKey: MessageKey }> = [
   { value: "fact", labelKey: "memory.cat.fact" },
@@ -65,40 +85,73 @@ const CATEGORY_SPECS: ReadonlyArray<{ value: MemoryEntry["category"]; labelKey: 
   { value: "episode", labelKey: "memory.cat.episode" },
 ];
 
-const CATEGORY_LABEL_KEYS: Record<MemoryEntry["category"], MessageKey> = {
-  fact: "memory.cat.fact",
-  preference: "memory.cat.preference",
-  decision: "memory.cat.decision",
-  procedure: "memory.cat.procedure",
-  episode: "memory.cat.episode",
-};
-
-function memoryCategoryLabel(category: MemoryEntry["category"] | undefined): string {
-  const key = category ? CATEGORY_LABEL_KEYS[category] : undefined;
-  return key ? t(key) : (category ?? t("memory.cat.fact"));
+function defaultMemoryConfig(spaceId: string): MemoryProviderConfig {
+  return {
+    space_id: spaceId,
+    active_driver: "builtin.space",
+    mcp_server_id: null,
+    strategy_skill_slug: "memory-default",
+    memory_rev: 0,
+    hot_token_cap: DEFAULT_HOT_TOKEN_CAP,
+    index_token_cap: DEFAULT_INDEX_TOKEN_CAP,
+  };
 }
 
-function memoryTierLabel(tier: MemoryTier | undefined): string {
-  return tier === "hot_index" ? t("memory.tier.hot_index") : t("memory.tier.cold_note");
-}
-
-function estimateEntryTokens(entry: MemoryEntry): number {
-  if (typeof entry.token_estimate === "number" && entry.token_estimate >= 0) {
-    return entry.token_estimate;
+function normalizeMemoryConfig(raw: unknown, spaceId: string): MemoryProviderConfig {
+  const fallback = defaultMemoryConfig(spaceId);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return fallback;
   }
-  const len = entry.content.trim().length;
-  return len === 0 ? 0 : Math.max(1, Math.ceil(len / 2));
+  const obj = raw as Partial<MemoryProviderConfig>;
+  const hotCap =
+    typeof obj.hot_token_cap === "number" &&
+    Number.isFinite(obj.hot_token_cap) &&
+    obj.hot_token_cap > 0
+      ? obj.hot_token_cap
+      : fallback.hot_token_cap;
+  const indexCap =
+    typeof obj.index_token_cap === "number" &&
+    Number.isFinite(obj.index_token_cap) &&
+    obj.index_token_cap > 0
+      ? obj.index_token_cap
+      : fallback.index_token_cap;
+  return {
+    space_id: typeof obj.space_id === "string" && obj.space_id ? obj.space_id : spaceId,
+    active_driver: obj.active_driver === "mcp" ? "mcp" : "builtin.space",
+    mcp_server_id: typeof obj.mcp_server_id === "string" ? obj.mcp_server_id : null,
+    strategy_skill_slug:
+      typeof obj.strategy_skill_slug === "string" && obj.strategy_skill_slug.trim()
+        ? obj.strategy_skill_slug.trim()
+        : fallback.strategy_skill_slug,
+    memory_rev:
+      typeof obj.memory_rev === "number" && Number.isFinite(obj.memory_rev)
+        ? obj.memory_rev
+        : 0,
+    hot_token_cap: hotCap,
+    index_token_cap: indexCap,
+    updated_at: obj.updated_at ?? null,
+  };
 }
+
+async function writeClipboardText(text: string): Promise<void> {
+  if (typeof Clipboard.writeText === "function") {
+    await Clipboard.writeText(text);
+    return;
+  }
+  if (typeof Clipboard.write === "function") {
+    await Clipboard.write({ text });
+  }
+}
+
+const viewModeSegments = (): readonly ToneSegmentedItem<MemoryViewMode>[] => [
+  { value: "list", label: t("memory.view.list"), testID: "memory-view-list" },
+  { value: "hot_doc", label: t("memory.view.hotDoc"), testID: "memory-view-hot-doc" },
+];
 
 const tierSegments = (): readonly ToneSegmentedItem<MemoryTierFilter>[] => [
   { value: "all", label: t("common.all"), testID: "memory-tier-all" },
   { value: "hot_index", label: t("memory.tier.hot_index"), testID: "memory-tier-hot_index" },
   { value: "cold_note", label: t("memory.tier.cold_note"), testID: "memory-tier-cold_note" },
-];
-
-const draftTierSegments = (): readonly ToneSegmentedItem<MemoryTier>[] => [
-  { value: "hot_index", label: t("memory.tier.hot_index"), testID: "memory-draft-tier-hot_index" },
-  { value: "cold_note", label: t("memory.tier.cold_note"), testID: "memory-draft-tier-cold_note" },
 ];
 
 const categorySegments = (): readonly ToneSegmentedItem<MemoryCategoryFilter>[] => [
@@ -110,75 +163,159 @@ const categorySegments = (): readonly ToneSegmentedItem<MemoryCategoryFilter>[] 
   })),
 ];
 
-const categorySelectItems = (): SelectItem[] =>
-  CATEGORY_SPECS.map((opt) => ({
-    value: opt.value,
-    title: t(opt.labelKey),
-  }));
+const sortSelectItems = (inRecallMode: boolean): SelectItem[] => {
+  const items: SelectItem[] = [
+    { value: "pinned_updated", title: t("memory.sort.pinnedUpdated") },
+    { value: "updated_desc", title: t("memory.sort.updated") },
+    { value: "tokens_desc", title: t("memory.sort.tokens") },
+  ];
+  if (inRecallMode) {
+    items.unshift({ value: "recall_score", title: t("memory.sort.relevance") });
+  }
+  return items;
+};
 
 export function MemoryView(): JSX.Element {
+  // Core data & config state
   const entries = signal<MemoryEntry[]>([]);
-  const recallResults = signal<MemoryEntry[] | null>(null);
+  const config = signal<MemoryProviderConfig>(defaultMemoryConfig(activeSpaceId()));
+  const recallResult = signal<MemoryRecallResult | null>(null);
   const loading = signal<boolean>(true);
-  const searchOpen = signal<boolean>(false);
 
-  // Per-field controlled signals (#7538)
+  // Layout & navigation signals
+  const railOpen = signal<boolean>(true);
+  const viewMode = signal<MemoryViewMode>("list");
+  const selectedEntryId = signal<string | null>(null);
+
+  // Filter, sort & search signals
+  const searchOpen = signal<boolean>(false);
   const searchRaw = signal<string>("");
   const searchCommitted = signal<string>("");
   const tierFilter = signal<MemoryTierFilter>("all");
+  const pinnedOnly = signal<boolean>(false);
   const categoryFilter = signal<MemoryCategoryFilter>("all");
+  const topicFilter = signal<string | null>(null);
+  const sortBy = signal<MemorySortMode>("pinned_updated");
 
-  // Create / Edit dialog signals
+  // Bulk management state
+  const bulkMode = signal<boolean>(false);
+  const selectedIds = signal<string[]>([]);
+  const bulkBusy = signal<boolean>(false);
+
+  // Editor & CAS conflict state
   const editorOpen = signal<boolean>(false);
-  const editingEntryId = signal<string | null>(null);
-  const editingExpectedRev = signal<number | undefined>(undefined);
-  const draftContent = signal<string>("");
-  const draftCategory = signal<MemoryEntry["category"]>("fact");
-  const draftTier = signal<MemoryTier>("cold_note");
-  const draftTopicPath = signal<string>("");
-  const draftSource = signal<string>("");
+  const editingEntry = signal<MemoryEntry | null>(null);
+  const editorDefaultTier = signal<MemoryTier>("cold_note");
   const saving = signal<boolean>(false);
   const formError = signal<string | null>(null);
-
-  // Optimistic CAS 409 conflict resolution dialog
   const conflictState = signal<ConflictResolutionState | null>(null);
   const resolvingConflict = signal<boolean>(false);
 
-  // 30-day Version History modal
+  // Config sheet, tier busy & version modal
+  const configOpen = signal<boolean>(false);
+  const savingConfig = signal<boolean>(false);
+  const busyTierId = signal<string | null>(null);
   const versionModalEntry = signal<MemoryEntry | null>(null);
 
   const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  const unbindEscape = keymap.bind(
-    "escape",
-    () => {
-      if (searchOpen() || recallResults()) {
-        animateLayout(180);
-        searchOpen.set(false);
-        searchRaw.set("");
-        searchCommitted.set("");
-        recallResults.set(null);
-      }
-    },
-    { when: "always" },
+  // Derived models
+  const budget = computed(() =>
+    computeHotBudget(entries(), config().hot_token_cap, config().index_token_cap),
   );
 
-  cleanup(() => {
-    unbindEscape();
-    for (const timer of pendingDeleteTimers.values()) {
-      clearTimeout(timer);
+  const topicTree = computed(() => buildTopicTree(entries()));
+
+  const categoryCounts = computed<Record<MemoryEntry["category"], number>>(() => {
+    const counts: Record<MemoryEntry["category"], number> = {
+      fact: 0,
+      preference: 0,
+      decision: 0,
+      procedure: 0,
+      episode: 0,
+    };
+    for (const item of entries()) {
+      counts[item.category] = (counts[item.category] ?? 0) + 1;
     }
-    pendingDeleteTimers.clear();
+    return counts;
   });
 
+  const hotTokenTone = computed<"neutral" | "warning" | "danger">(() => {
+    const status = budget().status;
+    if (status === "over_hard" || status === "over_soft") return "danger";
+    if (status === "warning") return "warning";
+    return "neutral";
+  });
+
+  const recallHitById = computed<ReadonlyMap<string, MemoryRecallHit>>(() => {
+    const map = new Map<string, MemoryRecallHit>();
+    const res = recallResult();
+    if (!res) return map;
+    for (const hit of res.hits) {
+      map.set(hit.entry.id, hit);
+    }
+    return map;
+  });
+
+  const recallScoreById = computed<ReadonlyMap<string, number>>(() => {
+    const map = new Map<string, number>();
+    const res = recallResult();
+    if (!res) return map;
+    for (const hit of res.hits) {
+      map.set(hit.entry.id, hit.score);
+    }
+    return map;
+  });
+
+  const visibleEntries = computed<MemoryEntry[]>(() => {
+    const recall = recallResult();
+    const sourceList = recall ? recall.entries : entries();
+    return filterAndSortMemories(sourceList, {
+      tier: tierFilter(),
+      category: categoryFilter(),
+      topicFilter: topicFilter(),
+      pinnedOnly: pinnedOnly(),
+      query: searchCommitted(),
+      isRecallMode: Boolean(recall),
+      scoreById: recallScoreById(),
+      sortBy: sortBy(),
+    });
+  });
+
+  const selectedEntry = computed<MemoryEntry | null>(() => {
+    const id = selectedEntryId();
+    if (!id) return null;
+    const fromEntries = entries().find((item) => item.id === id);
+    if (fromEntries) return fromEntries;
+    const recall = recallResult();
+    return recall?.entries.find((item) => item.id === id) ?? null;
+  });
+
+  const hasActiveFilters = computed<boolean>(() =>
+    Boolean(
+      tierFilter() !== "all" ||
+        pinnedOnly() ||
+        categoryFilter() !== "all" ||
+        topicFilter() !== null ||
+        searchCommitted().trim() !== "" ||
+        recallResult() !== null,
+    ),
+  );
+
+  // Data loading
   const loadMemories = async (spaceId: string) => {
     loading.set(true);
-    recallResults.set(null);
+    recallResult.set(null);
+    if (sortBy() === "recall_score") {
+      sortBy.set("pinned_updated");
+    }
     try {
-      const res = await apiClient.listMemory(spaceId);
-      entries.set(res.entries ?? []);
-    } catch {
-      entries.set([]);
+      const [listRes, cfgRes] = await Promise.all([
+        apiClient.listMemory(spaceId).catch(() => ({ entries: [] as MemoryEntry[] })),
+        apiClient.getMemoryConfig(spaceId).catch(() => null),
+      ]);
+      entries.set(listRes.entries ?? []);
+      config.set(normalizeMemoryConfig(cfgRes, spaceId));
     } finally {
       loading.set(false);
     }
@@ -190,18 +327,75 @@ export function MemoryView(): JSX.Element {
     void Promise.resolve().then(() => loadMemories(spaceId));
   });
 
-  const openCreateDialog = () => {
-    editingEntryId.set(null);
-    editingExpectedRev.set(undefined);
-    draftContent.set("");
-    draftCategory.set("fact");
-    draftTier.set(tierFilter() === "hot_index" ? "hot_index" : "cold_note");
-    draftTopicPath.set("");
-    draftSource.set("");
+  // Helpers
+  const clearRecallState = () => {
+    recallResult.set(null);
+    if (sortBy() === "recall_score") {
+      sortBy.set("pinned_updated");
+    }
+  };
+
+  const resetFilters = () => {
+    animateLayout(160);
+    tierFilter.set("all");
+    pinnedOnly.set(false);
+    categoryFilter.set("all");
+    topicFilter.set(null);
+    searchRaw.set("");
+    searchCommitted.set("");
+    clearRecallState();
+  };
+
+  const openCreateDialog = (forcedTier?: MemoryTier) => {
+    editingEntry.set(null);
+    editorDefaultTier.set(forcedTier ?? (tierFilter() === "hot_index" ? "hot_index" : "cold_note"));
     formError.set(null);
     editorOpen.set(true);
   };
 
+  const openEditDialog = (entry: MemoryEntry) => {
+    editingEntry.set(entry);
+    editorDefaultTier.set(entry.tier ?? "cold_note");
+    formError.set(null);
+    editorOpen.set(true);
+  };
+
+  const replaceEntryInState = (updated: MemoryEntry) => {
+    entries.update((list) => list.map((item) => (item.id === updated.id ? updated : item)));
+    if (recallResult()) {
+      recallResult.update((prev) => {
+        if (!prev) return null;
+        return {
+          ...prev,
+          entries: prev.entries.map((item) => (item.id === updated.id ? updated : item)),
+          hits: prev.hits.map((hit) =>
+            hit.entry.id === updated.id ? { ...hit, entry: updated } : hit,
+          ),
+        };
+      });
+    }
+  };
+
+  const removeEntriesFromState = (ids: ReadonlySet<string>) => {
+    entries.update((list) => list.filter((item) => !ids.has(item.id)));
+    if (recallResult()) {
+      recallResult.update((prev) => {
+        if (!prev) return null;
+        return {
+          ...prev,
+          entries: prev.entries.filter((item) => !ids.has(item.id)),
+          hits: prev.hits.filter((hit) => !ids.has(hit.entry.id)),
+        };
+      });
+    }
+    const selId = selectedEntryId();
+    if (selId && ids.has(selId)) {
+      selectedEntryId.set(null);
+    }
+    selectedIds.update((list) => list.filter((id) => !ids.has(id)));
+  };
+
+  // Global new-item trigger & keyboard shortcuts
   let lastNewSeq = newItemRequest().seq;
   effect(() => {
     const req = newItemRequest();
@@ -213,107 +407,69 @@ export function MemoryView(): JSX.Element {
     }
   });
 
-  const resolveFdbUriNavigation = (
-    rawUri: string,
-  ): { route: WorkbenchRoute; params: RouteParams } | "manual" | null => {
-    const trimmed = rawUri.trim();
-    if (!trimmed.startsWith("fdb://")) return null;
-    if (/[\x00-\x20\x7f-\x9f\\<>"';`]/.test(trimmed)) return null;
-    const lower = trimmed.toLowerCase();
-    if (
-      lower.includes("%2e") ||
-      lower.includes("%2f") ||
-      lower.includes("%5c") ||
-      lower.includes("..")
-    ) {
-      return null;
+  const unbindEscape = keymap.bind(
+    "escape",
+    () => {
+      if (searchOpen() || recallResult()) {
+        animateLayout(180);
+        searchOpen.set(false);
+        searchRaw.set("");
+        searchCommitted.set("");
+        clearRecallState();
+        return;
+      }
+      if (bulkMode()) {
+        animateLayout(160);
+        bulkMode.set(false);
+        selectedIds.set([]);
+        return;
+      }
+      if (selectedEntryId()) {
+        animateLayout(160);
+        selectedEntryId.set(null);
+      }
+    },
+    { when: "always" },
+  );
+
+  const openSearchShortcut = () => {
+    animateLayout(180);
+    searchOpen.set(true);
+  };
+
+  const openNewShortcut = () => {
+    openCreateDialog();
+  };
+
+  const unbindCmdF = keymap.bind("cmd+f", openSearchShortcut, { when: "always" });
+  const unbindCtrlF = keymap.bind("ctrl+f", openSearchShortcut, { when: "always" });
+  const unbindCmdN = keymap.bind("cmd+n", openNewShortcut, { when: "always" });
+  const unbindCtrlN = keymap.bind("ctrl+n", openNewShortcut, { when: "always" });
+
+  cleanup(() => {
+    unbindEscape();
+    unbindCmdF();
+    unbindCtrlF();
+    unbindCmdN();
+    unbindCtrlN();
+    for (const timer of pendingDeleteTimers.values()) {
+      clearTimeout(timer);
     }
+    pendingDeleteTimers.clear();
+  });
 
-    const mapResource = (
-      provider: string,
-      kind: string,
-      id: string,
-      anchor?: string,
-    ): { route: WorkbenchRoute; params: RouteParams } | "manual" | null => {
-      const p = provider.toLowerCase();
-      const k = kind.toLowerCase();
-      const cleanId = id.replace(/^\/+|\/+$/g, "");
-      if (!cleanId) return null;
-      if (p === "manual" || k === "manual") return "manual";
-      if (p === "tables" || p === "table" || k === "table" || k === "record") {
-        const tableId = cleanId.split("/")[0];
-        return { route: "tables", params: { tableId, ...(anchor ? { anchor } : {}) } };
-      }
-      if (p === "files" || p === "file" || k === "file") {
-        return { route: "files", params: { fileId: cleanId } };
-      }
-      if (
-        p === "conversations" ||
-        p === "conversation" ||
-        p === "agent" ||
-        k === "conversation" ||
-        k === "chat"
-      ) {
-        return { route: "agent", params: { conversationId: cleanId } };
-      }
-      if (p === "memory" || k === "memory") {
-        return { route: "memory", params: {} };
-      }
-      if (
-        p === "pages" ||
-        p === "kb" ||
-        p === "docs" ||
-        p === "doc" ||
-        k === "doc" ||
-        k === "page" ||
-        k === "document"
-      ) {
-        return { route: "pages", params: { pageId: cleanId, ...(anchor ? { anchor } : {}) } };
-      }
-      return null;
-    };
-
+  // Actions
+  const handleCopyText = async (text: string) => {
     try {
-      const verdict = nativeBridge.validateDeepLink(trimmed) as {
-        valid: boolean;
-        kind?: string;
-        route?: string;
-        parsed?: {
-          resource?: { provider?: string; kind?: string; id?: string; anchor?: string };
-        };
-      };
-      if (verdict.valid) {
-        if (verdict.kind === "pair") {
-          return { route: "settings", params: { settingsSection: "servers" } };
-        }
-        const res = verdict.parsed?.resource;
-        if (res?.provider && res?.kind && res?.id) {
-          const mapped = mapResource(res.provider, res.kind, res.id, res.anchor);
-          if (mapped) return mapped;
-        }
-      }
+      await writeClipboardText(text);
+      pushToast({ title: t("memory.copy.copiedToast"), severity: "success", timeout: 2200 });
     } catch {
-      // Fallback to structural fdb:// resource parsing when validator is unavailable or 3-segment legacy URI
+      pushToast({ title: t("common.updateFailed"), severity: "danger" });
     }
-
-    const withoutScheme = trimmed.slice("fdb://".length);
-    const [pathPart, anchorPart] = withoutScheme.split("#", 2);
-    const segs = pathPart.split("/").filter(Boolean);
-    if (segs.length === 0) return null;
-    if (segs[0].toLowerCase() === "pair") {
-      return { route: "settings", params: { settingsSection: "servers" } };
-    }
-    if (segs.length >= 4) {
-      return mapResource(segs[1], segs[2], segs.slice(3).join("/"), anchorPart);
-    }
-    if (segs.length === 3) {
-      return mapResource(segs[1], segs[1], segs[2], anchorPart);
-    }
-    return null;
   };
 
   const handleOpenSourceUri = (uri: string) => {
-    const target = resolveFdbUriNavigation(uri);
+    const target = resolveFdbUriNavigation(uri, (raw) => nativeBridge.validateDeepLink(raw));
     if (target === "manual") {
       pushToast({ title: t("memory.manualSourceNotice"), severity: "neutral", timeout: 2200 });
       return;
@@ -328,123 +484,74 @@ export function MemoryView(): JSX.Element {
   const runRecall = async (query: string) => {
     const q = query.trim();
     if (!q) {
-      recallResults.set(null);
+      clearRecallState();
       return;
     }
     try {
       const res = await apiClient.recallMemory(activeSpaceId(), q, 30);
-      recallResults.set(res.entries ?? []);
+      recallResult.set(res);
+      sortBy.set("recall_score");
     } catch {
-      recallResults.set(null);
+      clearRecallState();
     }
   };
 
-  const hotTokensUsed = computed<number>(() =>
-    entries().reduce(
-      (sum, item) => ((item.tier ?? "cold_note") === "hot_index" ? sum + estimateEntryTokens(item) : sum),
-      0,
-    ),
-  );
-
-  const hotTokenTone = computed<"neutral" | "warning" | "danger">(() => {
-    const used = hotTokensUsed();
-    if (used > DEFAULT_HOT_TOKEN_CAP) return "danger";
-    if (used >= Math.floor(DEFAULT_HOT_TOKEN_CAP * 0.9)) return "warning";
-    return "neutral";
-  });
-
-  const visibleEntries = computed<MemoryEntry[]>(() => {
-    const sourceList = recallResults() ?? entries();
-    const q = searchCommitted().trim().toLowerCase();
-    const tier = tierFilter();
-    const cat = categoryFilter();
-    return sourceList
-      .filter((item) => {
-        const entryTier: MemoryTier = item.tier ?? "cold_note";
-        if (tier !== "all" && entryTier !== tier) return false;
-        if (cat !== "all" && item.category !== cat) return false;
-        if (!recallResults() && q) {
-          const hay = `${item.content} ${item.topic_path ?? ""} ${item.source ?? ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-        return b.updated_at.localeCompare(a.updated_at);
-      });
-  });
-
-  const replaceEntryInState = (updated: MemoryEntry) => {
-    entries.update((list) => list.map((item) => (item.id === updated.id ? updated : item)));
-    if (recallResults()) {
-      recallResults.update((list) =>
-        list ? list.map((item) => (item.id === updated.id ? updated : item)) : null,
-      );
-    }
-  };
-
-  const openEditDialog = (entry: MemoryEntry) => {
-    editingEntryId.set(entry.id);
-    editingExpectedRev.set(entry.version_rev);
-    draftContent.set(entry.content);
-    draftCategory.set(entry.category);
-    draftTier.set(entry.tier ?? "cold_note");
-    draftTopicPath.set(entry.topic_path ?? "");
-    draftSource.set(entry.source_uri ?? entry.source ?? "");
-    formError.set(null);
-    editorOpen.set(true);
-  };
-
-  const handleSaveEntry = async () => {
-    const content = draftContent().trim();
-    if (!content) {
+  const handleSaveEntry = async (payload: MemoryEditorPayload) => {
+    if (!payload.content) {
       formError.set(t("memory.enterContent"));
       return;
     }
     saving.set(true);
     formError.set(null);
-    const editId = editingEntryId();
+    const editTarget = editingEntry();
     const spaceId = activeSpaceId();
-    const nextTier = draftTier();
-    const nextTopicPath = draftTopicPath().trim();
 
     try {
-      if (editId) {
-        const updated = await apiClient.updateMemory(spaceId, editId, {
-          content,
-          category: draftCategory(),
-          tier: nextTier,
-          topic_path: nextTopicPath,
-          ...(editingExpectedRev() !== undefined ? { expected_rev: editingExpectedRev() } : {}),
+      if (editTarget) {
+        const cleanTags = payload.tags.filter((tag) => tag.toLowerCase() !== "pinned");
+        const nextTags = editTarget.pinned ? [...cleanTags, "pinned"] : cleanTags;
+        const updated = await apiClient.updateMemory(spaceId, editTarget.id, {
+          content: payload.content,
+          summary_line: payload.summary_line,
+          category: payload.category,
+          tier: payload.tier,
+          topic_path: payload.topic_path,
+          tags: nextTags,
+          ...(editTarget.version_rev !== undefined ? { expected_rev: editTarget.version_rev } : {}),
         });
         replaceEntryInState(updated);
       } else {
-        const rawSource = draftSource().trim();
+        const rawSource = payload.source;
         const hasValidScheme = /^(fdb|mcp|https|http|external):\/\//i.test(rawSource);
         const created = await apiClient.createMemory(spaceId, {
-          content,
-          category: draftCategory(),
-          tier: nextTier,
-          ...(nextTopicPath ? { topic_path: nextTopicPath } : {}),
+          content: payload.content,
+          ...(payload.summary_line ? { summary_line: payload.summary_line } : {}),
+          category: payload.category,
+          tier: payload.tier,
+          ...(payload.topic_path ? { topic_path: payload.topic_path } : {}),
+          ...(payload.tags.length > 0 ? { tags: payload.tags } : {}),
           source_uri: hasValidScheme ? rawSource : `fdb://${spaceId}/manual/${Date.now()}`,
           source_label: rawSource && !hasValidScheme ? rawSource : undefined,
         });
         animateLayout(160);
         entries.update((list) => [created, ...list]);
-        recallResults.set(null);
+        clearRecallState();
       }
       editorOpen.set(false);
     } catch (err) {
-      if (editId && err instanceof MemoryConflictError) {
+      if (editTarget && err instanceof MemoryConflictError) {
+        const cleanTags = payload.tags.filter((tag) => tag.toLowerCase() !== "pinned");
+        const nextTags = editTarget.pinned ? [...cleanTags, "pinned"] : cleanTags;
         editorOpen.set(false);
         conflictState.set({
-          entryId: editId,
+          entryId: editTarget.id,
           conflict: err.conflict,
-          myContent: content,
-          myCategory: draftCategory(),
-          myTier: nextTier,
-          myTopicPath: nextTopicPath,
+          myContent: payload.content,
+          mySummaryLine: payload.summary_line,
+          myCategory: payload.category,
+          myTier: payload.tier,
+          myTopicPath: payload.topic_path,
+          myTags: nextTags,
         });
         return;
       }
@@ -471,9 +578,11 @@ export function MemoryView(): JSX.Element {
     try {
       const updated = await apiClient.updateMemory(activeSpaceId(), state.entryId, {
         content: state.myContent,
+        summary_line: state.mySummaryLine,
         category: state.myCategory,
         tier: state.myTier,
         topic_path: state.myTopicPath,
+        tags: state.myTags,
         expected_rev: state.conflict.current_rev,
       });
       replaceEntryInState(updated);
@@ -493,14 +602,70 @@ export function MemoryView(): JSX.Element {
     }
   };
 
+  const handleToggleTier = async (entry: MemoryEntry, forcedTier?: MemoryTier) => {
+    const currentTier: MemoryTier = entry.tier ?? "cold_note";
+    const nextTier: MemoryTier =
+      forcedTier ?? (currentTier === "hot_index" ? "cold_note" : "hot_index");
+    if (nextTier === currentTier) return;
+
+    busyTierId.set(entry.id);
+    try {
+      const updated = await apiClient.updateMemory(activeSpaceId(), entry.id, {
+        tier: nextTier,
+        ...(entry.version_rev !== undefined ? { expected_rev: entry.version_rev } : {}),
+      });
+      animateLayout(160);
+      replaceEntryInState(updated);
+      pushToast({
+        title:
+          nextTier === "hot_index"
+            ? t("memory.tier.promotedToast")
+            : t("memory.tier.demotedToast"),
+        severity: "success",
+      });
+    } catch (err) {
+      if (err instanceof MemoryConflictError) {
+        conflictState.set({
+          entryId: entry.id,
+          conflict: err.conflict,
+          myContent: entry.content,
+          mySummaryLine: entry.summary_line ?? "",
+          myCategory: entry.category,
+          myTier: nextTier,
+          myTopicPath: entry.topic_path ?? "",
+          myTags: entry.tags ?? [],
+        });
+        return;
+      }
+      pushToast({
+        title: err instanceof Error ? err.message : t("common.updateFailed"),
+        severity: "danger",
+      });
+    } finally {
+      busyTierId.set(null);
+    }
+  };
+
   const handleTogglePin = async (entry: MemoryEntry) => {
     const nextPinned = !entry.pinned;
     const applyPin = (list: MemoryEntry[], value: boolean) =>
       list.map((item) => (item.id === entry.id ? { ...item, pinned: value } : item));
     animateLayout(160);
     entries.update((list) => applyPin(list, nextPinned));
-    if (recallResults()) {
-      recallResults.update((list) => (list ? applyPin(list, nextPinned) : null));
+    if (recallResult()) {
+      recallResult.update((prev) =>
+        prev
+          ? {
+              ...prev,
+              entries: applyPin(prev.entries, nextPinned),
+              hits: prev.hits.map((hit) =>
+                hit.entry.id === entry.id
+                  ? { ...hit, entry: { ...hit.entry, pinned: nextPinned } }
+                  : hit,
+              ),
+            }
+          : null,
+      );
     }
     try {
       const updated = await apiClient.updateMemory(activeSpaceId(), entry.id, {
@@ -508,13 +673,24 @@ export function MemoryView(): JSX.Element {
         tags: entry.tags,
       });
       const resolvedPinned = updated.pinned ?? nextPinned;
-      const merged: MemoryEntry = { ...entry, ...updated, pinned: resolvedPinned };
-      replaceEntryInState(merged);
+      replaceEntryInState({ ...entry, ...updated, pinned: resolvedPinned });
     } catch (err) {
       animateLayout(160);
       entries.update((list) => applyPin(list, !nextPinned));
-      if (recallResults()) {
-        recallResults.update((list) => (list ? applyPin(list, !nextPinned) : null));
+      if (recallResult()) {
+        recallResult.update((prev) =>
+          prev
+            ? {
+                ...prev,
+                entries: applyPin(prev.entries, !nextPinned),
+                hits: prev.hits.map((hit) =>
+                  hit.entry.id === entry.id
+                    ? { ...hit, entry: { ...hit.entry, pinned: !nextPinned } }
+                    : hit,
+                ),
+              }
+            : null,
+        );
       }
       pushToast({
         title: err instanceof Error ? err.message : t("common.updateFailed"),
@@ -527,10 +703,7 @@ export function MemoryView(): JSX.Element {
     const snapshot = { ...entry };
     const prevIndex = entries().findIndex((item) => item.id === entry.id);
     animateLayout(160);
-    entries.update((list) => list.filter((item) => item.id !== entry.id));
-    if (recallResults()) {
-      recallResults.update((list) => (list ? list.filter((item) => item.id !== entry.id) : null));
-    }
+    removeEntriesFromState(new Set([entry.id]));
 
     const spaceId = activeSpaceId();
     const timer = setTimeout(() => {
@@ -563,27 +736,161 @@ export function MemoryView(): JSX.Element {
     );
   };
 
+  const handleSaveConfig = async (req: UpdateMemoryProviderConfigRequest) => {
+    savingConfig.set(true);
+    const spaceId = activeSpaceId();
+    try {
+      const updated = await apiClient.updateMemoryConfig(spaceId, req);
+      config.set(normalizeMemoryConfig(updated, spaceId));
+      configOpen.set(false);
+      pushToast({ title: t("memory.config.savedToast"), severity: "success" });
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : t("memory.config.saveFailed"),
+        severity: "danger",
+      });
+    } finally {
+      savingConfig.set(false);
+    }
+  };
+
+  // Bulk handlers
+  const handleToggleCheck = (entryId: string) => {
+    selectedIds.update((list) =>
+      list.includes(entryId) ? list.filter((id) => id !== entryId) : [...list, entryId],
+    );
+  };
+
+  const handleBulkSelectAll = () => {
+    selectedIds.set(visibleEntries().map((item) => item.id));
+  };
+
+  const handleBulkTier = async (targetTier: MemoryTier) => {
+    const idSet = new Set(selectedIds());
+    const targets = entries().filter(
+      (item) => idSet.has(item.id) && (item.tier ?? "cold_note") !== targetTier,
+    );
+    if (targets.length === 0) {
+      selectedIds.set([]);
+      return;
+    }
+    bulkBusy.set(true);
+    const spaceId = activeSpaceId();
+    let updatedCount = 0;
+    try {
+      for (const item of targets) {
+        try {
+          const updated = await apiClient.updateMemory(spaceId, item.id, {
+            tier: targetTier,
+            ...(item.version_rev !== undefined ? { expected_rev: item.version_rev } : {}),
+          });
+          replaceEntryInState(updated);
+          updatedCount += 1;
+        } catch {
+          // continue processing remaining selected entries
+        }
+      }
+      selectedIds.set([]);
+      if (updatedCount > 0) {
+        pushToast({
+          title: t("memory.select.batchDone", { count: String(updatedCount) }),
+          severity: "success",
+        });
+      }
+    } finally {
+      bulkBusy.set(false);
+    }
+  };
+
+  const handleBulkCopy = () => {
+    const idSet = new Set(selectedIds());
+    const selected = visibleEntries().filter((item) => idSet.has(item.id));
+    if (selected.length === 0) return;
+    void handleCopyText(renderEntriesMarkdown(selected));
+  };
+
+  const handleBulkDeleteWithUndo = () => {
+    const idSet = new Set(selectedIds());
+    const currentEntries = entries();
+    const snapshots = currentEntries
+      .map((item, idx) => ({ entry: { ...item }, idx }))
+      .filter(({ entry }) => idSet.has(entry.id));
+    if (snapshots.length === 0) return;
+
+    animateLayout(160);
+    removeEntriesFromState(idSet);
+
+    const spaceId = activeSpaceId();
+    for (const { entry } of snapshots) {
+      const timer = setTimeout(() => {
+        pendingDeleteTimers.delete(entry.id);
+        void apiClient.deleteMemory(spaceId, entry.id).catch(() => {});
+      }, 6200);
+      pendingDeleteTimers.set(entry.id, timer);
+    }
+
+    toastUndo(t("memory.select.batchDeleted", { count: String(snapshots.length) }), () => {
+      for (const { entry } of snapshots) {
+        const pending = pendingDeleteTimers.get(entry.id);
+        if (pending) {
+          clearTimeout(pending);
+          pendingDeleteTimers.delete(entry.id);
+        }
+      }
+      animateLayout(160);
+      entries.update((list) => {
+        const next = [...list];
+        const existing = new Set(next.map((item) => item.id));
+        for (const { entry, idx } of snapshots) {
+          if (existing.has(entry.id)) continue;
+          const insertAt = Math.min(Math.max(0, idx), next.length);
+          next.splice(insertAt, 0, entry);
+          existing.add(entry.id);
+        }
+        return next;
+      });
+    });
+  };
+
   return (
     <View class="flex-1 bg-background flex-col overflow-hidden" testID="memory-view">
       {/* Single-row 54px Header */}
-      <View class="h-[54px] flex-row items-center justify-between px-6 border-b border-border gap-3">
-        <View class="flex-row items-center gap-2.5">
+      <View class="h-[54px] shrink-0 flex-row items-center justify-between px-4 border-b border-border gap-3">
+        <View class="flex-row items-center gap-2 min-w-0">
+          <Button
+            testID="memory-rail-toggle"
+            accessibilityLabel={t("memory.rail.toggle")}
+            tooltip={<ToneTooltip label={t("memory.rail.toggle")} placement="bottom" />}
+            style={MOTION.press}
+            class={`h-8 w-8 rounded-[8px] items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+              railOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
+            }`}
+            onPress={() => {
+              animateLayout(180);
+              railOpen.set(!railOpen());
+            }}
+          >
+            <ToneIcon name="panel-left" size={15} />
+          </Button>
+
           <Text class="text-base font-semibold text-foreground">{t("memory.title")}</Text>
+
           <View
             testID="memory-hot-tokens"
             accessibilityLabel={t("memory.hotTokensA11y", {
-              used: String(hotTokensUsed()),
-              cap: String(DEFAULT_HOT_TOKEN_CAP),
+              used: String(budget().hotUsed),
+              cap: String(budget().hotCap),
             })}
           >
             <ToneBadge
               label={t("memory.hotTokensUsage", {
-                used: String(hotTokensUsed()),
-                cap: String(DEFAULT_HOT_TOKEN_CAP),
+                used: String(budget().hotUsed),
+                cap: String(budget().hotCap),
               })}
               tone={hotTokenTone()}
             />
           </View>
+
           <Button
             testID="memory-harness-isolation-badge"
             accessibilityLabel={t("memory.harnessIsolationTooltip")}
@@ -592,26 +899,58 @@ export function MemoryView(): JSX.Element {
             }
             style={MOTION.press}
             class="rounded-full focus-visible:outline-2 focus-visible:outline-ring"
-            onPress={() => {
-              pushToast({
-                title: t("memory.harnessIsolationBadge"),
-                description: t("memory.harnessIsolationTooltip"),
-                severity: "neutral",
-                timeout: 4000,
-              });
-            }}
+            onPress={() => configOpen.set(true)}
           >
             <ToneBadge label={t("memory.harnessIsolationBadge")} tone="neutral" />
           </Button>
         </View>
 
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row items-center gap-2 shrink-0">
+          <ToneSegmented
+            items={viewModeSegments()}
+            value={viewMode}
+            accessibilityLabel={t("memory.viewModeA11y")}
+            onChange={(nextMode) => {
+              animateLayout(160);
+              viewMode.set(nextMode);
+            }}
+          />
+
+          <ToneButton
+            label={bulkMode() ? t("memory.select.exit") : t("memory.select.enter")}
+            variant="ghost"
+            size="sm"
+            selected={bulkMode()}
+            testID="memory-bulk-toggle"
+            onPress={() => {
+              animateLayout(160);
+              const next = !bulkMode();
+              bulkMode.set(next);
+              if (!next) selectedIds.set([]);
+            }}
+          />
+
+          <Button
+            testID="memory-config-btn"
+            accessibilityLabel={t("memory.config.open")}
+            tooltip={<ToneTooltip label={t("memory.config.open")} placement="bottom" />}
+            style={MOTION.press}
+            class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+              configOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
+            }`}
+            onPress={() => configOpen.set(true)}
+          >
+            <ToneIcon name="settings" size={14} />
+          </Button>
+
           <Button
             testID="memory-search-toggle"
             accessibilityLabel={t("memory.search")}
-            tooltip={<ToneTooltip label={t("memory.search")} />}
+            tooltip={<ToneTooltip label={t("memory.search")} placement="bottom" />}
             style={MOTION.press}
-            class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"}`}
+            class={`h-8 w-8 rounded-full border border-border items-center justify-center active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-ring ${
+              searchOpen() ? "bg-tint-strong" : "hover:bg-tint-field"
+            }`}
             onPress={() => {
               animateLayout(180);
               const next = !searchOpen();
@@ -619,49 +958,66 @@ export function MemoryView(): JSX.Element {
               if (!next) {
                 searchRaw.set("");
                 searchCommitted.set("");
-                recallResults.set(null);
+                clearRecallState();
               }
             }}
           >
             <ToneIcon name="search" size={14} />
           </Button>
+
           <ToneButton
             label={t("memory.add")}
             variant="primary"
             size="sm"
             testID="memory-create-btn"
-            onPress={openCreateDialog}
+            onPress={() => openCreateDialog()}
           />
         </View>
       </View>
 
-      {/* Tier + Category Filter Toolbar */}
-      <View class="px-6 py-2 border-b border-border bg-surface flex-row items-center justify-between gap-3 flex-wrap">
-        <ToneSegmented
-          items={tierSegments()}
-          value={tierFilter}
-          accessibilityLabel={t("memory.tierFilterA11y")}
-          onChange={(tier) => {
-            animateLayout(160);
-            tierFilter.set(tier);
-          }}
-        />
-        <ToneSegmented
-          items={categorySegments()}
-          value={categoryFilter}
-          accessibilityLabel={t("memory.filterA11y")}
-          onChange={(cat) => {
-            animateLayout(160);
-            categoryFilter.set(cat);
-          }}
-        />
+      {/* Filter & Sort Toolbar */}
+      <View class="px-4 py-2 shrink-0 border-b border-border bg-surface flex-row items-center justify-between gap-2.5 flex-wrap">
+        <View class="flex-row items-center gap-2 flex-wrap">
+          <ToneSegmented
+            items={tierSegments()}
+            value={tierFilter}
+            accessibilityLabel={t("memory.tierFilterA11y")}
+            onChange={(tier) => {
+              animateLayout(160);
+              pinnedOnly.set(false);
+              tierFilter.set(tier);
+            }}
+          />
+          <ToneSegmented
+            items={categorySegments()}
+            value={categoryFilter}
+            accessibilityLabel={t("memory.filterA11y")}
+            onChange={(cat) => {
+              animateLayout(160);
+              categoryFilter.set(cat);
+            }}
+          />
+        </View>
+
+        <View class="flex-row items-center gap-2">
+          <View class="w-[152px]">
+            <StyledSelect
+              items={sortSelectItems(Boolean(recallResult()))}
+              value={sortBy()}
+              accessibilityLabel={t("memory.sort.label")}
+              onChange={(val) => {
+                if (val) sortBy.set(val as MemorySortMode);
+              }}
+            />
+          </View>
+        </View>
       </View>
 
-      {/* Collapsible Search Bar */}
+      {/* Collapsible Dual-Mode Search Bar */}
       <If when={searchOpen()}>
-        <View class="px-6 py-2.5 border-b border-border bg-surface flex-row items-center gap-2">
+        <View class="px-4 py-2 shrink-0 border-b border-border bg-surface flex-row items-center gap-2">
           <ToneInput
-            class="flex-1 max-w-[480px]"
+            class="flex-1 max-w-[520px]"
             value={searchRaw()}
             placeholder={t("memory.searchPlaceholder")}
             autoFocus={true}
@@ -674,7 +1030,7 @@ export function MemoryView(): JSX.Element {
               void runRecall(v);
             }}
           />
-          <If when={Boolean(searchRaw() || recallResults())}>
+          <If when={Boolean(searchRaw() || recallResult())}>
             <ToneButton
               label={t("common.clear")}
               variant="ghost"
@@ -683,283 +1039,300 @@ export function MemoryView(): JSX.Element {
               onPress={() => {
                 searchRaw.set("");
                 searchCommitted.set("");
-                recallResults.set(null);
+                clearRecallState();
               }}
             />
           </If>
         </View>
       </If>
 
-      {/* Entries List */}
-      <Scroll class="flex-1" contentClass="px-8 py-6 gap-2.5 max-w-[820px] w-full self-center">
-        <If
-          when={!loading() || entries().length > 0}
-          else={
-            <View class="gap-2.5">
-              <View style={G2} class="h-[84px] rounded-[14px] bg-surface" />
-              <View style={G2} class="h-[84px] rounded-[14px] bg-surface" />
-            </View>
-          }
+      {/* Recall Status Banner */}
+      <If when={Boolean(recallResult())}>
+        <View
+          testID="memory-recall-banner"
+          class="px-4 py-2 shrink-0 border-b border-border bg-tint-field/70 flex-row items-center justify-between gap-2 flex-wrap"
         >
-          <If
-            when={visibleEntries().length > 0}
-            else={
-              <ToneEmpty
-                title={t("memory.empty")}
-                actionLabel={t("memory.add")}
-                onAction={openCreateDialog}
+          <View class="flex-row items-center gap-2 flex-wrap flex-1 min-w-0">
+            <ToneIcon name="sparkles" size={13} class="tint-cobalt shrink-0" />
+            <Text class="text-xs font-medium text-foreground tabular-nums">
+              {t("memory.recall.banner", {
+                count: String(recallResult()?.entries.length ?? 0),
+              })}
+            </Text>
+            <ToneBadge
+              label={t("memory.recall.driver", {
+                driver: recallResult()?.active_driver ?? config().active_driver,
+              })}
+              tone="neutral"
+            />
+            <If when={Boolean(recallResult()?.external_fallback_notice)}>
+              <ToneBadge
+                label={recallResult()?.external_fallback_notice ?? ""}
+                tone="warning"
               />
-            }
-          >
-            <Each of={visibleEntries()} key={(item) => item.id}>
-              {(item) => (
-                <View
-                  style={G2}
-                  class="rounded-[14px] bg-surface px-4 py-3.5 gap-2"
-                  testID={`memory-entry-${item().id}`}
+            </If>
+          </View>
+          <ToneButton
+            label={t("common.clear")}
+            variant="ghost"
+            size="sm"
+            testID="memory-recall-clear"
+            onPress={() => {
+              searchRaw.set("");
+              searchCommitted.set("");
+              clearRecallState();
+            }}
+          />
+        </View>
+      </If>
+
+      {/* Three-Column Adaptive Workbench Body */}
+      <View class="flex-1 flex-row overflow-hidden min-h-0">
+        {/* Left Rail */}
+        <If when={railOpen()}>
+          <MemorySidebarRail
+            tierFilter={tierFilter()}
+            pinnedOnly={pinnedOnly()}
+            categoryFilter={categoryFilter()}
+            topicFilter={topicFilter()}
+            budget={budget()}
+            topicTree={topicTree()}
+            categoryCounts={categoryCounts()}
+            activeDriver={config().active_driver}
+            strategySlug={config().strategy_skill_slug}
+            onSelectScope={({ tier, pinnedOnly: nextPinnedOnly }) => {
+              animateLayout(160);
+              tierFilter.set(tier);
+              pinnedOnly.set(nextPinnedOnly);
+            }}
+            onSelectTopic={(topic) => {
+              animateLayout(160);
+              topicFilter.set(topic);
+            }}
+            onSelectCategory={(cat) => {
+              animateLayout(160);
+              categoryFilter.set(cat);
+            }}
+            onOpenConfig={() => configOpen.set(true)}
+          />
+        </If>
+
+        {/* Center Main Stage */}
+        <View class="flex-1 min-w-0 flex-col overflow-hidden">
+          <If
+            when={viewMode() === "hot_doc"}
+            else={
+              <View class="flex-1 min-h-0 flex-col overflow-hidden">
+                <Scroll
+                  class="flex-1"
+                  contentClass="px-6 py-5 gap-2.5 max-w-[860px] w-full self-center"
                 >
-                  <View class="flex-row items-center justify-between gap-2">
-                    <View class="flex-row items-center gap-1.5 flex-wrap flex-1">
-                      <ToneBadge
-                        label={memoryTierLabel(item().tier)}
-                        tone={item().tier === "hot_index" ? "accent" : "neutral"}
-                      />
-                      <ToneBadge label={memoryCategoryLabel(item().category)} tone="neutral" />
-                      <If when={Boolean(item().topic_path)}>
-                        <Text
-                          testID={`memory-topic-${item().id}`}
-                          class="text-xs font-mono text-ink-secondary truncate max-w-[200px]"
+                  <If
+                    when={!loading() || entries().length > 0}
+                    else={
+                      <View class="gap-2.5">
+                        <View style={G2} class="h-[84px] rounded-[14px] bg-surface" />
+                        <View style={G2} class="h-[84px] rounded-[14px] bg-surface" />
+                      </View>
+                    }
+                  >
+                    <If
+                      when={visibleEntries().length > 0}
+                      else={
+                        <If
+                          when={entries().length > 0 && hasActiveFilters()}
+                          else={
+                            <ToneEmpty
+                              title={t("memory.empty")}
+                              actionLabel={t("memory.add")}
+                              onAction={() => openCreateDialog()}
+                            />
+                          }
                         >
-                          {item().topic_path ?? ""}
-                        </Text>
-                      </If>
-                      <Text
-                        testID={`memory-rev-${item().id}`}
-                        class="text-xs font-mono text-ink-tertiary tabular-nums"
-                      >
-                        {`v${item().version_rev ?? 1}`}
-                      </Text>
-                      <If when={Boolean(item().pinned)}>
-                        <View class="h-1.5 w-1.5 rounded-full bg-cobalt" />
-                      </If>
-                      <If
-                        when={Boolean(
-                          item().source_uri?.startsWith("fdb://") ||
-                            item().source?.startsWith("fdb://"),
+                          <View
+                            style={G2}
+                            class="rounded-[16px] border border-border bg-surface px-6 py-10 items-center gap-3"
+                          >
+                            <Text class="text-sm font-medium text-ink-secondary">
+                              {t("memory.emptyFiltered")}
+                            </Text>
+                            <ToneButton
+                              label={t("memory.resetFilters")}
+                              variant="secondary"
+                              size="sm"
+                              testID="memory-reset-filters"
+                              onPress={resetFilters}
+                            />
+                          </View>
+                        </If>
+                      }
+                    >
+                      <Each of={visibleEntries()} key={(item) => item.id}>
+                        {(item) => (
+                          <MemoryEntryCard
+                            entry={item()}
+                            selected={selectedEntryId() === item().id}
+                            bulkMode={bulkMode()}
+                            checked={selectedIds().includes(item().id)}
+                            recallHit={recallHitById().get(item().id)}
+                            busyTier={busyTierId() === item().id}
+                            onSelect={(entry) => {
+                              animateLayout(160);
+                              selectedEntryId.set(entry.id);
+                            }}
+                            onToggleCheck={handleToggleCheck}
+                            onToggleTier={(entry) => void handleToggleTier(entry)}
+                            onTogglePin={(entry) => void handleTogglePin(entry)}
+                            onOpenHistory={(entry) => versionModalEntry.set(entry)}
+                            onEdit={openEditDialog}
+                            onDelete={handleDeleteWithUndo}
+                            onOpenSourceUri={handleOpenSourceUri}
+                          />
                         )}
-                      >
-                        <Button
-                          testID={`memory-source-${item().id}`}
-                          accessibilityLabel={t("memory.openSourceA11y", {
-                            source: item().source_label || item().source || item().source_uri || "",
-                          })}
-                          style={MOTION.press}
-                          class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-field active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-ring"
-                          onPress={() => {
-                            const uri = item().source_uri?.startsWith("fdb://")
-                              ? item().source_uri!
-                              : item().source!;
-                            handleOpenSourceUri(uri);
-                          }}
-                        >
-                          <Text class="text-xs text-cobalt font-mono truncate max-w-[280px]">
-                            {item().source_label || item().source || item().source_uri || ""}
-                          </Text>
-                        </Button>
-                      </If>
-                      <If
-                        when={
-                          Boolean(item().source) &&
-                          !item().source_uri?.startsWith("fdb://") &&
-                          !item().source?.startsWith("fdb://")
-                        }
-                      >
-                        <Text class="text-xs text-ink-tertiary font-mono truncate max-w-[280px]">
-                          {item().source ?? ""}
-                        </Text>
-                      </If>
-                    </View>
-                    <View class="flex-row items-center gap-1">
-                      <Text class="text-xs text-ink-tertiary tabular-nums mr-1">
-                        {formatShortDateTime(item().updated_at)}
+                      </Each>
+                    </If>
+                  </If>
+                </Scroll>
+
+                {/* Bulk Action Floating Bar */}
+                <If when={bulkMode() && selectedIds().length > 0}>
+                  <View
+                    testID="memory-bulk-bar"
+                    style={G2}
+                    class="shrink-0 self-start mx-6 mb-4 px-4 py-2.5 rounded-[14px] border border-border bg-surface flex-row items-center gap-3 flex-wrap"
+                  >
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-xs font-semibold text-foreground tabular-nums">
+                        {t("memory.select.count", { count: String(selectedIds().length) })}
                       </Text>
                       <ToneButton
-                        label={item().pinned ? t("memory.unpin") : t("memory.pin")}
+                        label={t("memory.select.selectAll")}
                         variant="ghost"
                         size="sm"
-                        selected={Boolean(item().pinned)}
-                        testID={`memory-pin-${item().id}`}
-                        onPress={() => void handleTogglePin(item())}
+                        testID="memory-bulk-select-all"
+                        onPress={handleBulkSelectAll}
                       />
                       <ToneButton
-                        label={t("memory.history")}
+                        label={t("memory.select.clear")}
                         variant="ghost"
                         size="sm"
-                        testID={`memory-history-${item().id}`}
-                        onPress={() => versionModalEntry.set(item())}
+                        testID="memory-bulk-clear"
+                        onPress={() => selectedIds.set([])}
+                      />
+                    </View>
+                    <View class="flex-row items-center gap-1.5 flex-wrap">
+                      <ToneButton
+                        label={t("memory.select.batchPromote")}
+                        variant="secondary"
+                        size="sm"
+                        busy={bulkBusy()}
+                        testID="memory-bulk-promote"
+                        onPress={() => void handleBulkTier("hot_index")}
                       />
                       <ToneButton
-                        label={t("common.edit")}
-                        variant="ghost"
+                        label={t("memory.select.batchDemote")}
+                        variant="secondary"
                         size="sm"
-                        testID={`memory-edit-${item().id}`}
-                        onPress={() => openEditDialog(item())}
+                        busy={bulkBusy()}
+                        testID="memory-bulk-demote"
+                        onPress={() => void handleBulkTier("cold_note")}
                       />
                       <ToneButton
-                        label={t("common.delete")}
-                        variant="ghost"
+                        label={t("memory.select.batchCopy")}
+                        variant="secondary"
                         size="sm"
-                        testID={`memory-delete-${item().id}`}
-                        onPress={() => handleDeleteWithUndo(item())}
+                        testID="memory-bulk-copy"
+                        onPress={handleBulkCopy}
+                      />
+                      <ToneButton
+                        label={t("memory.select.batchDelete")}
+                        variant="danger"
+                        size="sm"
+                        testID="memory-bulk-delete"
+                        onPress={handleBulkDeleteWithUndo}
                       />
                     </View>
                   </View>
-                  <Text class="text-sm text-foreground">{item().content}</Text>
-                </View>
-              )}
-            </Each>
-          </If>
-        </If>
-      </Scroll>
-
-      {/* Create / Edit Memory Dialog */}
-      <ToneDialog
-        open={editorOpen()}
-        title={editingEntryId() ? t("memory.edit") : t("memory.add")}
-        testID="memory-editor-dialog"
-        onClose={() => editorOpen.set(false)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("common.cancel")}
-              variant="ghost"
-              onPress={() => editorOpen.set(false)}
-            />
-            <ToneButton
-              label={t("common.save")}
-              variant="primary"
-              busy={saving()}
-              testID="memory-save-btn"
-              onPress={() => void handleSaveEntry()}
-            />
-          </View>
-        }
-      >
-        <View class="flex-row items-end gap-3">
-          <View class="gap-1 flex-1">
-            <Text class="text-xs font-medium text-ink-secondary">{t("memory.typeLabel")}</Text>
-            <StyledSelect
-              items={categorySelectItems()}
-              value={draftCategory()}
-              accessibilityLabel={t("memory.typeA11y")}
-              onChange={(value) => {
-                if (value) draftCategory.set(value as MemoryEntry["category"]);
+                </If>
+              </View>
+            }
+          >
+            <MemoryHotDocView
+              entries={entries()}
+              hotCap={config().hot_token_cap}
+              strategySlug={config().strategy_skill_slug}
+              busyTierId={busyTierId()}
+              onCopyMarkdown={(md) => void handleCopyText(md)}
+              onSelectEntry={(entry) => {
+                animateLayout(160);
+                selectedEntryId.set(entry.id);
               }}
+              onEditEntry={openEditDialog}
+              onDemoteEntry={(entry) => void handleToggleTier(entry, "cold_note")}
+              onCreateHot={() => openCreateDialog("hot_index")}
             />
-          </View>
-          <View class="gap-1">
-            <Text class="text-xs font-medium text-ink-secondary">{t("memory.tierLabel")}</Text>
-            <ToneSegmented
-              items={draftTierSegments()}
-              value={draftTier}
-              accessibilityLabel={t("memory.tierA11y")}
-              onChange={(value) => draftTier.set(value)}
-            />
-          </View>
+          </If>
         </View>
 
-        <ToneInput
-          label={t("memory.topicPathLabel")}
-          value={draftTopicPath()}
-          placeholder={t("memory.topicPathPlaceholder")}
-          testID="memory-topic-input"
-          onChange={(v) => draftTopicPath.set(v)}
-        />
-
-        <ToneInput
-          label={t("memory.contentLabel")}
-          value={draftContent()}
-          placeholder={t("memory.contentPlaceholder")}
-          multiline={true}
-          error={formError()}
-          autoFocus={true}
-          testID="memory-content-input"
-          inputClass="min-h-[84px]"
-          onChange={(v) => {
-            draftContent.set(v);
-            if (formError()) formError.set(null);
-          }}
-        />
-
-        <If when={!editingEntryId()}>
-          <ToneInput
-            label={t("memory.sourceOptional")}
-            value={draftSource()}
-            placeholder="fdb://…"
-            testID="memory-source-input"
-            onChange={(v) => draftSource.set(v)}
+        {/* Right Detail Inspector */}
+        <If when={Boolean(selectedEntry())}>
+          <MemoryDetailInspector
+            entry={selectedEntry()}
+            hotCap={config().hot_token_cap}
+            recallHit={selectedEntry() ? recallHitById().get(selectedEntry()!.id) : undefined}
+            busyTier={selectedEntry() ? busyTierId() === selectedEntry()!.id : false}
+            onClose={() => {
+              animateLayout(160);
+              selectedEntryId.set(null);
+            }}
+            onToggleTier={(entry) => void handleToggleTier(entry)}
+            onTogglePin={(entry) => void handleTogglePin(entry)}
+            onEdit={openEditDialog}
+            onOpenHistory={(entry) => versionModalEntry.set(entry)}
+            onDelete={handleDeleteWithUndo}
+            onCopyText={(text) => void handleCopyText(text)}
+            onOpenSourceUri={handleOpenSourceUri}
           />
         </If>
-      </ToneDialog>
+      </View>
+
+      {/* Create / Edit Memory Dialog */}
+      <MemoryEditorDialog
+        open={editorOpen()}
+        editingEntry={editingEntry()}
+        defaultTier={editorDefaultTier()}
+        existingTopicPaths={topicTree().allPaths}
+        currentHotTokens={budget().hotUsed}
+        hotTokenCap={config().hot_token_cap}
+        saving={saving()}
+        formError={formError()}
+        onClearError={() => formError.set(null)}
+        onClose={() => editorOpen.set(false)}
+        onSubmit={(payload) => void handleSaveEntry(payload)}
+      />
 
       {/* Optimistic CAS 409 Conflict Resolution Dialog */}
-      <ToneDialog
-        open={Boolean(conflictState())}
-        role="alertdialog"
-        widthClass="w-[520px]"
-        title={t("memory.conflict.title")}
-        description={
-          conflictState()
-            ? t("memory.conflict.desc", {
-                expected: String(conflictState()!.conflict.expected_rev),
-                current: String(conflictState()!.conflict.current_rev),
-              })
-            : undefined
-        }
-        testID="memory-conflict-dialog"
+      <MemoryConflictDialog
+        conflictState={conflictState()}
+        resolving={resolvingConflict()}
         onClose={() => conflictState.set(null)}
-        footer={
-          <View class="flex-row items-center gap-2">
-            <ToneButton
-              label={t("memory.conflict.useServer")}
-              variant="ghost"
-              disabled={resolvingConflict()}
-              testID="memory-conflict-use-server"
-              onPress={handleUseServerVersion}
-            />
-            <ToneButton
-              label={t("memory.conflict.overwrite")}
-              variant="primary"
-              busy={resolvingConflict()}
-              testID="memory-conflict-overwrite"
-              onPress={() => void handleOverwriteWithMine()}
-            />
-          </View>
-        }
-      >
-        <If when={Boolean(conflictState())}>
-          <View class="gap-2.5">
-            <View style={G2} class="rounded-[12px] bg-tint-field px-3.5 py-2.5 gap-1">
-              <Text class="text-xs font-medium text-ink-secondary tabular-nums">
-                {t("memory.conflict.serverLabel", {
-                  rev: String(conflictState()!.conflict.current_rev),
-                })}
-              </Text>
-              <Text class="text-sm text-foreground">
-                {conflictState()!.conflict.latest.content}
-              </Text>
-            </View>
-            <View style={G2} class="rounded-[12px] bg-surface border border-border px-3.5 py-2.5 gap-1">
-              <Text class="text-xs font-medium text-ink-secondary">
-                {t("memory.conflict.mineLabel")}
-              </Text>
-              <Text class="text-sm text-foreground">{conflictState()!.myContent}</Text>
-            </View>
-          </View>
-        </If>
-      </ToneDialog>
+        onUseServer={handleUseServerVersion}
+        onOverwrite={() => void handleOverwriteWithMine()}
+      />
 
-      {/* 30-day Version History Modal */}
+      {/* Provider & Strategy Config Sheet */}
+      <MemoryConfigSheet
+        open={configOpen()}
+        config={config()}
+        budget={budget()}
+        saving={savingConfig()}
+        busyDemoteId={busyTierId()}
+        onClose={() => configOpen.set(false)}
+        onSave={(req) => void handleSaveConfig(req)}
+        onDemoteEntry={(entry) => void handleToggleTier(entry, "cold_note")}
+      />
+
+      {/* 30-day Version History & Line Diff Modal */}
       <MemoryVersionModal
         open={Boolean(versionModalEntry())}
         spaceId={activeSpaceId()}

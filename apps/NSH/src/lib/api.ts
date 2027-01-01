@@ -38,7 +38,12 @@ import type {
   KbNode,
   MemoryAuthorKind,
   MemoryConflictBody,
+  MemoryDriverKind,
   MemoryEntry,
+  MemoryKind,
+  MemoryProviderConfig,
+  MemoryRecallHit,
+  MemoryRecallResult,
   MemoryTier,
   MemoryVersionView,
   PluginItem,
@@ -63,6 +68,7 @@ import type {
   UnifiedExtensionEntry,
   UpdateBotRequest,
   UpdateBotTriggerRequest,
+  UpdateMemoryProviderConfigRequest,
   UpdateWorkspaceNodeRequest,
   WorkspaceNode,
 } from "./types";
@@ -256,13 +262,17 @@ interface ServerTableRecord {
 interface ServerMemoryEntry {
   id: string;
   space_id: string;
+  provider_id?: string;
+  strategy_skill_slug?: string;
   kind?: string;
   category?: string;
   tier?: string;
   topic_path?: string;
   summary_line?: string;
+  content_fingerprint?: string;
   version_rev?: number;
   token_estimate?: number;
+  redaction_count?: number;
   author_kind?: string;
   content: string;
   source_uri?: string | null;
@@ -496,6 +506,11 @@ function normalizeMemoryAuthorKind(raw?: string): MemoryAuthorKind | undefined {
   }
 }
 
+function normalizeMemoryDriverKind(raw?: string): MemoryDriverKind | undefined {
+  if (raw === "builtin.space" || raw === "mcp") return raw;
+  return undefined;
+}
+
 function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
   const tags = Array.isArray(raw.tags) ? raw.tags : [];
   const normalizedKind = mapMemoryKindToCategory(raw.kind ?? raw.category);
@@ -509,6 +524,10 @@ function mapMemoryEntry(raw: ServerMemoryEntry): MemoryEntry {
     summary_line: typeof raw.summary_line === "string" ? raw.summary_line : undefined,
     version_rev: typeof raw.version_rev === "number" ? raw.version_rev : undefined,
     token_estimate: typeof raw.token_estimate === "number" ? raw.token_estimate : undefined,
+    redaction_count: typeof raw.redaction_count === "number" ? raw.redaction_count : undefined,
+    provider_id: typeof raw.provider_id === "string" ? raw.provider_id : undefined,
+    strategy_skill_slug: typeof raw.strategy_skill_slug === "string" ? raw.strategy_skill_slug : undefined,
+    content_fingerprint: typeof raw.content_fingerprint === "string" ? raw.content_fingerprint : undefined,
     author_kind: normalizeMemoryAuthorKind(raw.author_kind),
     content: raw.content,
     pinned: raw.pinned ?? tags.includes("pinned"),
@@ -1146,19 +1165,64 @@ export const apiClient = {
     return { entries: list.map(mapMemoryEntry) };
   },
 
-  recallMemory: async (spaceId: string, query: string, limit = 20): Promise<{ entries: MemoryEntry[] }> => {
-    const raw = await request<ServerMemoryEntry[] | { hits?: { entry?: ServerMemoryEntry }[] }>(
+  recallMemory: async (
+    spaceId: string,
+    query: string,
+    limit = 20,
+    kind?: MemoryKind,
+  ): Promise<MemoryRecallResult> => {
+    const raw = await request<
+      | ServerMemoryEntry[]
+      | {
+          hits?: { entry?: ServerMemoryEntry; score?: number; matched_via?: string }[];
+          active_driver?: string;
+          external_fallback_notice?: string | null;
+        }
+    >(
       "POST",
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/recall`,
-      { query, limit },
+      { query, limit, ...(kind !== undefined ? { kind } : {}) },
     );
-    if (Array.isArray(raw)) return { entries: raw.map(mapMemoryEntry) };
-    const entries = (raw.hits ?? [])
-      .map((h) => h.entry)
-      .filter((e): e is ServerMemoryEntry => Boolean(e))
-      .map(mapMemoryEntry);
-    return { entries };
+    if (Array.isArray(raw)) {
+      const entries = raw.map(mapMemoryEntry);
+      return {
+        entries,
+        hits: entries.map((entry) => ({ entry, score: 1, matched_via: "legacy" })),
+      };
+    }
+    const hits: MemoryRecallHit[] = [];
+    for (const h of raw.hits ?? []) {
+      if (!h.entry) continue;
+      hits.push({
+        entry: mapMemoryEntry(h.entry),
+        score: typeof h.score === "number" ? h.score : 0,
+        matched_via: typeof h.matched_via === "string" ? h.matched_via : "",
+      });
+    }
+    return {
+      entries: hits.map((h) => h.entry),
+      hits,
+      active_driver: normalizeMemoryDriverKind(raw.active_driver),
+      external_fallback_notice:
+        raw.external_fallback_notice !== undefined ? raw.external_fallback_notice : null,
+    };
   },
+
+  getMemoryConfig: (spaceId: string): Promise<MemoryProviderConfig> =>
+    request<MemoryProviderConfig>(
+      "GET",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/config`,
+    ),
+
+  updateMemoryConfig: (
+    spaceId: string,
+    body: UpdateMemoryProviderConfigRequest,
+  ): Promise<MemoryProviderConfig> =>
+    request<MemoryProviderConfig>(
+      "PUT",
+      `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/config`,
+      body,
+    ),
 
   createMemory: (
     spaceId: string,
