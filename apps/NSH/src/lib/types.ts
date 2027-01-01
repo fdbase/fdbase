@@ -1264,6 +1264,163 @@ export interface UnifiedExtensionCatalogResponse {
   admin_visible_g3_included?: boolean;
 }
 
+export type McpTransport = "http" | "stdio";
+
+export interface McpDiscoveredTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  read_only?: boolean;
+}
+
+export interface McpServerSummary {
+  id: string;
+  org_id?: string;
+  space_id?: string | null;
+  name: string;
+  transport: McpTransport;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args: string[];
+  has_headers_secret: boolean;
+  enabled: boolean;
+  allow_private: boolean;
+  consecutive_failures: number;
+  circuit_open_until?: string | null;
+  last_error?: string | null;
+  last_healthy_at?: string | null;
+  discovered_tools: McpDiscoveredTool[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateMcpServerRequest {
+  space_id?: string | null;
+  name: string;
+  transport: McpTransport;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args?: string[];
+  headers_json?: Record<string, unknown> | null;
+  enabled?: boolean;
+  allow_private?: boolean;
+}
+
+export interface UpdateMcpServerRequest {
+  name?: string;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args?: string[];
+  headers_json?: Record<string, unknown> | null;
+  enabled?: boolean;
+  allow_private?: boolean;
+  reset_circuit?: boolean;
+}
+
+export interface McpSyncResponse {
+  server: McpServerSummary;
+  tools_synced: number;
+  ok?: boolean;
+  error?: string | null;
+}
+
+export interface InvokeMcpToolRequest {
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  space_id?: string | null;
+}
+
+export interface McpToolCallResponse {
+  ok: boolean;
+  is_error: boolean;
+  content: unknown;
+  circuit_open: boolean;
+  error?: string | null;
+}
+
+export type SkillFindingSeverity = "critical" | "high" | "medium";
+
+export interface SkillSecurityFinding {
+  rule_id: string;
+  severity: SkillFindingSeverity;
+  category: string;
+  line: number;
+  snippet: string;
+  description: string;
+  remediation: string;
+}
+
+export interface SkillScanReport {
+  safe: boolean;
+  findings: SkillSecurityFinding[];
+}
+
+export interface SkillSummary {
+  id: string;
+  org_id?: string;
+  space_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  content_md: string;
+  triggers: string[];
+  enabled: boolean;
+  scan_status: string;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateSkillRequest {
+  space_id: string;
+  slug: string;
+  name: string;
+  description?: string | null;
+  content_md: string;
+  triggers?: string[];
+  enabled?: boolean;
+}
+
+export interface UpdateSkillRequest {
+  name?: string;
+  description?: string | null;
+  content_md?: string;
+  triggers?: string[];
+  enabled?: boolean;
+}
+
+export type FitoutAssetKind = "template" | "theme" | "fitout";
+
+export interface FitoutManifestSpec {
+  pack_id: string;
+  name: string;
+  version: string;
+  asset_kind: FitoutAssetKind;
+  requires_plugins?: string[];
+  theme_tokens?: Record<string, string>;
+  config_json?: Record<string, unknown>;
+}
+
+export interface FitoutInstallSummary {
+  id: string;
+  org_id?: string;
+  space_id: string;
+  pack_id: string;
+  pack_name: string;
+  version: string;
+  asset_kind: FitoutAssetKind;
+  status: string;
+  effective_json?: Record<string, unknown>;
+  l5_custom_keys?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImportFitoutRequest {
+  space_id: string;
+  manifest: FitoutManifestSpec;
+}
+
 export interface SearchHit {
   id: string;
   title: string;

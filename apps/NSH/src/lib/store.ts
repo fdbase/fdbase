@@ -63,6 +63,7 @@ export interface PendingPairLink {
 }
 
 const PREF_APPEARANCE = "fdbase.pref.appearance";
+const PREF_THEME_PRESET = "fdbase.pref.themePreset";
 const PREF_TYPOGRAPHY = "fdbase.pref.typography";
 const PREF_SIDEBAR = "fdbase.pref.sidebarCollapsed";
 const PREF_SIDEBAR_MODE = "fdbase.pref.sidebarMode";
@@ -349,6 +350,43 @@ export async function createSpace(name: string): Promise<SpaceItem | null> {
   return created;
 }
 
+const CORE_PLUGIN_MODULES = new Set([
+  "workspace",
+  "chat",
+  "kb",
+  "tables",
+  "bots",
+  "meetings",
+  "calendar",
+]);
+
+function normalizePluginModuleId(pluginId: string): string {
+  const trimmed = pluginId.trim();
+  return trimmed.startsWith("core.") ? trimmed.slice(5) : trimmed;
+}
+
+function canonicalPluginId(pluginId: string): string {
+  const trimmed = pluginId.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes(".")) return trimmed;
+  return CORE_PLUGIN_MODULES.has(trimmed) ? `core.${trimmed}` : trimmed;
+}
+
+export function syncSpacePluginEnabled(spaceId: string, pluginId: string, enabled: boolean): void {
+  const canonical = canonicalPluginId(pluginId);
+  if (!spaceId || !canonical) return;
+  const targetModule = normalizePluginModuleId(canonical);
+  rawSpaces.update((list) =>
+    list.map((sp) => {
+      if (sp.id !== spaceId) return sp;
+      const current = Array.isArray(sp.enabled_plugins) ? sp.enabled_plugins : [];
+      const filtered = current.filter((id) => normalizePluginModuleId(id) !== targetModule);
+      const nextPlugins = enabled ? [...filtered, canonical] : filtered;
+      return { ...sp, enabled_plugins: nextPlugins };
+    }),
+  );
+}
+
 /* ── Appearance, Recording & Notifications ("Three Dots") ─────────────── */
 
 export const appearanceMode = signal<AppearanceMode>("system");
@@ -358,6 +396,16 @@ export function setAppearanceMode(mode: AppearanceMode): void {
   setColorScheme(mode);
   void Storage.setItem(PREF_APPEARANCE, mode).catch(() => undefined);
   void nativeBridge.appStatePatch({ appearanceMode: mode }).catch(() => undefined);
+}
+
+export type StoreThemeSlug = "tone-paper-light" | "tone-obsidian-dark" | "tone-slate-pro";
+
+export const activeThemePreset = signal<StoreThemeSlug>("tone-paper-light");
+
+export function applyStoreTheme(slug: StoreThemeSlug): void {
+  activeThemePreset.set(slug);
+  setAppearanceMode(slug === "tone-obsidian-dark" ? "dark" : "light");
+  void Storage.setItem(PREF_THEME_PRESET, slug).catch(() => undefined);
 }
 
 export const typographyPrefs = signal<TypographyPrefs>({ ...DEFAULT_TYPOGRAPHY });
@@ -1146,6 +1194,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     const [
       prefs,
       savedAppearance,
+      savedThemePreset,
       savedTypographyRaw,
       savedSidebarMode,
       savedSidebar,
@@ -1154,6 +1203,7 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     ] = await Promise.all([
       nativeBridge.appStateGet().catch((): DesktopPrefs => ({})),
       Storage.getItem(PREF_APPEARANCE).catch(() => null),
+      Storage.getItem(PREF_THEME_PRESET).catch(() => null),
       Storage.getItem(PREF_TYPOGRAPHY).catch(() => null),
       Storage.getItem(PREF_SIDEBAR_MODE).catch(() => null),
       Storage.getItem(PREF_SIDEBAR).catch(() => null),
@@ -1165,6 +1215,17 @@ async function restorePersistedPreferences(): Promise<DesktopPrefs> {
     if (mode === "light" || mode === "dark" || mode === "system") {
       appearanceMode.set(mode);
       setColorScheme(mode);
+    }
+    if (
+      savedThemePreset === "tone-paper-light" ||
+      savedThemePreset === "tone-obsidian-dark" ||
+      savedThemePreset === "tone-slate-pro"
+    ) {
+      activeThemePreset.set(savedThemePreset);
+    } else {
+      activeThemePreset.set(
+        appearanceMode() === "dark" ? "tone-obsidian-dark" : "tone-paper-light",
+      );
     }
     let rawTypography: unknown = prefs.extra?.typography ?? prefs.typography ?? null;
     if (!rawTypography && savedTypographyRaw) {

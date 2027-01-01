@@ -33,10 +33,18 @@ import type {
   CreateBotTeamTaskRequest,
   CreateBotThreadRequest,
   CreateBotTriggerRequest,
+  CreateMcpServerRequest,
+  CreateSkillRequest,
   CreateWorkspaceNodeRequest,
+  FitoutInstallSummary,
   GatewayModelItem,
   GatewayModelsResponse,
+  ImportFitoutRequest,
+  InvokeMcpToolRequest,
   KbNode,
+  McpServerSummary,
+  McpSyncResponse,
+  McpToolCallResponse,
   MemoryAuthorKind,
   MemoryConflictBody,
   MemoryDriverKind,
@@ -55,6 +63,8 @@ import type {
   RunBotTriggerRequest,
   RunBotTriggerResponse,
   SearchHit,
+  SkillScanReport,
+  SkillSummary,
   SpaceItem,
   SystemEvent,
   TableAggregateRequest,
@@ -69,7 +79,9 @@ import type {
   UnifiedExtensionEntry,
   UpdateBotRequest,
   UpdateBotTriggerRequest,
+  UpdateMcpServerRequest,
   UpdateMemoryProviderConfigRequest,
+  UpdateSkillRequest,
   UpdateWorkspaceNodeRequest,
   WorkspaceNode,
 } from "./types";
@@ -1601,6 +1613,66 @@ export const apiClient = {
       admin_visible_g3_included: raw.admin_visible_g3_included,
     };
   },
+
+  listMcpServers: async (spaceId?: string): Promise<McpServerSummary[]> => {
+    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<
+      McpServerSummary[] | { servers?: McpServerSummary[]; items?: McpServerSummary[] }
+    >("GET", `/api/v1/mcp/servers${q}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.servers ?? raw.items ?? [];
+  },
+
+  createMcpServer: (payload: CreateMcpServerRequest): Promise<McpServerSummary> =>
+    request<McpServerSummary>("POST", "/api/v1/mcp/servers", payload),
+
+  updateMcpServer: (id: string, payload: UpdateMcpServerRequest): Promise<McpServerSummary> =>
+    request<McpServerSummary>("PATCH", `/api/v1/mcp/servers/${encodeURIComponent(id)}`, payload),
+
+  deleteMcpServer: (id: string): Promise<void> =>
+    request<void>("DELETE", `/api/v1/mcp/servers/${encodeURIComponent(id)}`),
+
+  syncMcpServer: (id: string): Promise<McpSyncResponse> =>
+    request<McpSyncResponse>("POST", `/api/v1/mcp/servers/${encodeURIComponent(id)}/sync`),
+
+  invokeMcpTool: (id: string, payload: InvokeMcpToolRequest): Promise<McpToolCallResponse> =>
+    request<McpToolCallResponse>(
+      "POST",
+      `/api/v1/mcp/servers/${encodeURIComponent(id)}/invoke`,
+      payload,
+    ),
+
+  listSkills: async (spaceId?: string): Promise<SkillSummary[]> => {
+    const q = spaceId ? `?space_id=${encodeURIComponent(spaceId)}` : "";
+    const raw = await request<
+      SkillSummary[] | { skills?: SkillSummary[]; items?: SkillSummary[] }
+    >("GET", `/api/v1/skills${q}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.skills ?? raw.items ?? [];
+  },
+
+  createSkill: (payload: CreateSkillRequest): Promise<SkillSummary> =>
+    request<SkillSummary>("POST", "/api/v1/skills", payload),
+
+  updateSkill: (id: string, payload: UpdateSkillRequest): Promise<SkillSummary> =>
+    request<SkillSummary>("PATCH", `/api/v1/skills/${encodeURIComponent(id)}`, payload),
+
+  deleteSkill: (id: string): Promise<void> =>
+    request<void>("DELETE", `/api/v1/skills/${encodeURIComponent(id)}`),
+
+  scanSkill: (contentMd: string): Promise<SkillScanReport> =>
+    request<SkillScanReport>("POST", "/api/v1/skills/scan", { content_md: contentMd }),
+
+  listFitoutInstalls: async (spaceId: string): Promise<FitoutInstallSummary[]> => {
+    const raw = await request<
+      FitoutInstallSummary[] | { installs?: FitoutInstallSummary[]; items?: FitoutInstallSummary[] }
+    >("GET", `/api/v1/fitout/installs?space_id=${encodeURIComponent(spaceId)}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.installs ?? raw.items ?? [];
+  },
+
+  importFitout: (payload: ImportFitoutRequest): Promise<FitoutInstallSummary> =>
+    request<FitoutInstallSummary>("POST", "/api/v1/fitout/import", payload),
 
   /* ── Streaming Chat Turn SSE ──────────────────────────────────────── */
   async streamChat(
