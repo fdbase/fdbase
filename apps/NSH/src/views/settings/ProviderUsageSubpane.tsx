@@ -133,7 +133,7 @@ export function ProviderUsageSubpane(_props?: ProviderUsageSubpaneProps): JSX.El
 
   return (
     <View testID="provider-usage-subpane" class="gap-5">
-      <SettingsPageHeader title={t("settings.usage.title")} subtitle={t("settings.usage.subtitle")} actions={headerActions} />
+      <SettingsPageHeader title={t("settings.usage.title")} actions={headerActions} />
 
       <If when={Boolean(errorMsg())}>
         <SettingsGroupCard class="px-4 py-2.5">

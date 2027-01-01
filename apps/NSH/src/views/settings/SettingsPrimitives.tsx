@@ -1,6 +1,6 @@
 /**
  * SettingsPrimitives — ZCode-style unified right-canvas primitives aligned with Tone UI v1.3:
- * - `SettingsPageHeader`: 24px semibold title + optional 1-line subtitle + right action slot
+ * - `SettingsPageHeader`: 24px semibold title + right action slot (zero redundant page subtitle)
  * - `SettingsSectionHeading`: compact 12px group label + optional right accessory
  * - `SettingsGroupCard`: G² continuous-corner `rounded-[12px]` solid `bg-surface` container
  * - `SettingsRow`: min-h-54px horizontal row (left title/description, right control) or stacked body
@@ -12,20 +12,14 @@ import { G2 } from "../../ui";
 
 export interface SettingsPageHeaderProps {
   title: string;
-  subtitle?: string;
   actions?: JSX.Element;
   testID?: string;
 }
 
 export function SettingsPageHeader(props: SettingsPageHeaderProps): JSX.Element {
   return (
-    <View testID={props.testID} class="flex-row items-start justify-between gap-4 flex-wrap">
-      <View class="flex-1 min-w-0 gap-1">
-        <Text class="text-2xl font-semibold text-foreground">{props.title}</Text>
-        <If when={Boolean(props.subtitle)}>
-          <Text class="text-[13px] text-ink-secondary">{props.subtitle ?? ""}</Text>
-        </If>
-      </View>
+    <View testID={props.testID} class="flex-row items-center justify-between gap-4 flex-wrap">
+      <Text class="text-2xl font-semibold text-foreground">{props.title}</Text>
       <If when={Boolean(props.actions)}>
         <View class="flex-row items-center gap-2 shrink-0 flex-wrap">{props.actions}</View>
       </If>

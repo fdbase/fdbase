@@ -49,10 +49,7 @@ export function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
   return (
     <>
       <div className="live-settings-header">
-        <SettingsPageHeader
-          title="模型与供应商"
-          description="接入与管理大语言模型供应商、默认角色路由与近期用量。"
-        />
+        <SettingsPageHeader title="模型与供应商" />
         <div className="live-settings-header-actions">
           <button
             type="button"

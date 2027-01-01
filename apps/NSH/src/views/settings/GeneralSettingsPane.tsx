@@ -25,7 +25,6 @@ import {
   SettingsGroupCard,
   SettingsPageHeader,
   SettingsRow,
-  SettingsSectionHeading,
 } from "./SettingsPrimitives";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 import { UpdaterSection } from "./UpdaterSection";
@@ -98,16 +97,11 @@ export function GeneralSettingsPane(): JSX.Element {
     proxySectionOpen() || settingsHighlightAnchor() === "network-proxy";
 
   return (
-    <View testID="general-settings-pane" class="gap-6">
-      <SettingsPageHeader
-        title={t("settings.nav.general")}
-        subtitle={t("settings.general.subtitle")}
-      />
+    <View testID="general-settings-pane" class="gap-5">
+      <SettingsPageHeader title={t("settings.nav.general")} />
 
       {/* General Preferences */}
-      <View class="gap-2">
-        <SettingsSectionHeading title={t("settings.general.preferencesSection")} />
-        <SettingsGroupCard highlighted={settingsHighlightAnchor() === "general-language"}>
+      <SettingsGroupCard highlighted={settingsHighlightAnchor() === "general-language"}>
           <SettingsRow
             title={t("settings.language.label")}
             description={t("settings.general.languageDesc")}
@@ -141,16 +135,13 @@ export function GeneralSettingsPane(): JSX.Element {
               }
             />
           </If>
-        </SettingsGroupCard>
-      </View>
+      </SettingsGroupCard>
 
       {/* Trusted Network Proxy & Custom CA (`ZC-23`) */}
-      <View class="gap-2">
-        <SettingsSectionHeading title={t("settings.general.networkSection")} />
-        <SettingsGroupCard
-          testID="servers-network-proxy-card"
-          highlighted={settingsHighlightAnchor() === "network-proxy"}
-        >
+      <SettingsGroupCard
+        testID="servers-network-proxy-card"
+        highlighted={settingsHighlightAnchor() === "network-proxy"}
+      >
           <Button
             testID="servers-network-proxy-toggle"
             accessibilityLabel={t("settings.network.title")}
@@ -249,13 +240,11 @@ export function GeneralSettingsPane(): JSX.Element {
             </View>
           </If>
         </SettingsGroupCard>
-      </View>
 
       {/* Software Updates (`P2-2`) */}
       <View
-        class={`gap-2 ${settingsHighlightAnchor() === "general-updater" ? "rounded-[12px] outline-2 outline-ring" : ""}`}
+        class={`${settingsHighlightAnchor() === "general-updater" ? "rounded-[12px] outline-2 outline-ring" : ""}`}
       >
-        <SettingsSectionHeading title={t("settings.general.updaterSection")} />
         <UpdaterSection />
       </View>
     </View>
