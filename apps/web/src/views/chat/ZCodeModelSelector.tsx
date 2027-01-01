@@ -3,6 +3,7 @@ import {
   Brain,
   Check,
   ChevronDown,
+  Clock,
   Eye,
   Search,
   Sparkles,
@@ -19,13 +20,41 @@ import {
 } from './modelCatalog';
 import './zcode-chat.css';
 
+interface ModeSwitchState {
+  readonly runningMode: string | null;
+  readonly targetMode: string | null;
+  readonly waitsForNextTurn: boolean;
+}
+
+function resolveModeSwitchState(input: {
+  readonly runningMode?: string | null;
+  readonly targetMode?: string | null;
+  readonly modeWaits?: boolean;
+}): ModeSwitchState {
+  const running = input.runningMode?.trim() || null;
+  const target = input.targetMode?.trim() || null;
+  const waitsForNextTurn = Boolean(
+    input.modeWaits || (running && target && running !== target),
+  );
+  return {
+    runningMode: running,
+    targetMode: target,
+    waitsForNextTurn,
+  };
+}
+
 export interface ZCodeModelSelectorProps {
   readonly models: readonly GatewayModelEntry[];
   readonly value: string;
   readonly recentKeys?: readonly string[];
   readonly disabled?: boolean;
   readonly fallbackLabel?: string;
+  readonly runningMode?: string | null;
+  readonly targetMode?: string | null;
+  readonly modeWaits?: boolean;
   readonly onChange: (nextKey: string) => void;
+  readonly onStopAndApplyMode?: () => void;
+  readonly onKeepRunningMode?: () => void;
 }
 
 function ModelOptionRow({
@@ -100,11 +129,21 @@ export function ZCodeModelSelector({
   recentKeys = [],
   disabled = false,
   fallbackLabel,
+  runningMode,
+  targetMode,
+  modeWaits = false,
   onChange,
+  onStopAndApplyMode,
+  onKeepRunningMode,
 }: ZCodeModelSelectorProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const modeState = useMemo(
+    () => resolveModeSwitchState({ runningMode, targetMode, modeWaits }),
+    [runningMode, targetMode, modeWaits],
+  );
 
   const selectedEntry = useMemo(
     () => (value ? findSelectedModel(models, value) : null),
@@ -139,6 +178,10 @@ export function ZCodeModelSelector({
     : value
       ? value.split('::').pop() || value
       : fallbackLabel || (defaultEntry ? `自动 · ${defaultEntry.display_name}` : '自动模型');
+
+  const triggerTitle = modeState.waitsForNextTurn
+    ? `${triggerLabel}（下一轮生效${modeState.runningMode ? ` · 当前运行：${modeState.runningMode}` : ''}）`
+    : triggerLabel;
 
   const handleSelect = (nextKey: string) => {
     onChange(nextKey);
@@ -177,10 +220,15 @@ export function ZCodeModelSelector({
       <Popover.Trigger
         className="zcode-model-trigger tone-focus"
         disabled={disabled || models.length === 0}
-        aria-label={`选择模型：当前 ${triggerLabel}`}
-        title={triggerLabel}
+        aria-label={`选择模型：当前 ${triggerTitle}`}
+        title={triggerTitle}
+        data-mode-waits={modeState.waitsForNextTurn ? 'true' : undefined}
       >
-        <Sparkles size={12} strokeWidth={1.85} aria-hidden="true" />
+        {modeState.waitsForNextTurn ? (
+          <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+        ) : (
+          <Sparkles size={12} strokeWidth={1.85} aria-hidden="true" />
+        )}
         <span className="zcode-model-trigger-label">{triggerLabel}</span>
         {models.length > 0 ? (
           <ChevronDown size={12} strokeWidth={1.85} aria-hidden="true" />
@@ -199,6 +247,49 @@ export function ZCodeModelSelector({
             role="listbox"
             aria-label="模型目录"
           >
+            {modeState.waitsForNextTurn ? (
+              <div role="status" aria-live="polite">
+                <div className="zcode-model-group-label">
+                  <span>
+                    下一轮生效
+                    {modeState.runningMode ? ` · 当前运行 ${modeState.runningMode}` : ''}
+                  </span>
+                  <Clock size={12} strokeWidth={1.85} aria-hidden="true" />
+                </div>
+                {onStopAndApplyMode ? (
+                  <button
+                    type="button"
+                    className="zcode-model-option tone-focus"
+                    onClick={() => {
+                      onStopAndApplyMode();
+                      setOpen(false);
+                    }}
+                  >
+                    <span className="zcode-model-option-main">
+                      <span className="zcode-model-option-name">立即停止并应用</span>
+                      <span className="zcode-model-option-sub">
+                        静默取消当前回合后原地续跑
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+                {onKeepRunningMode ? (
+                  <button
+                    type="button"
+                    className="zcode-model-option tone-focus"
+                    onClick={() => {
+                      onKeepRunningMode();
+                      setOpen(false);
+                    }}
+                  >
+                    <span className="zcode-model-option-main">
+                      <span className="zcode-model-option-name">保持当前模式</span>
+                    </span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
             <div className="zcode-model-search-row">
               <Search size={13} strokeWidth={1.8} aria-hidden="true" />
               <input
