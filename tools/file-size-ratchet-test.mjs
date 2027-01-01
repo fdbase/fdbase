@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_MAX_PROD_LINES,
   LEGACY_BASELINES,
+  MONOREPO_SCOPES,
+  collectScopeFiles,
   countRustProdLines,
   lintFileSizeRatchet,
 } from './file-size-ratchet.mjs';
@@ -170,6 +172,8 @@ test('lintFileSizeRatchet enforces per-scope monorepo caps, shrink-only baseline
     // tools cap = 900 (tests excluded)
     writeFile(dir, 'tools/big-script.mjs', 'const a = 1;\n'.repeat(905));
     writeFile(dir, 'tools/big-script-test.mjs', 'const a = 1;\n'.repeat(1200));
+    // apps/NSH Rust cap = 900 (crates + edge/crates)
+    writeFile(dir, 'apps/NSH/edge/crates/edge-core/src/huge.rs', 'pub fn f() {}\n'.repeat(905));
 
     const findings = lintFileSizeRatchet({
       rootDir: dir,
@@ -180,6 +184,7 @@ test('lintFileSizeRatchet enforces per-scope monorepo caps, shrink-only baseline
 
     const files = findings.map((f) => f.file).sort();
     assert.deepEqual(files, [
+      'apps/NSH/edge/crates/edge-core/src/huge.rs',
       'apps/ios/Sources/Big.swift',
       'apps/web/src/BigView.tsx',
       'site/src/Big.tsx',
@@ -187,6 +192,16 @@ test('lintFileSizeRatchet enforces per-scope monorepo caps, shrink-only baseline
     ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('every scope in MONOREPO_SCOPES discovers > 0 files on the real repository', () => {
+  for (const scope of MONOREPO_SCOPES) {
+    const discovered = collectScopeFiles(REPO_ROOT, scope);
+    assert.ok(
+      discovered.length > 0,
+      `MONOREPO_SCOPES entry "${scope.id}" discovered 0 files on REPO_ROOT — check its root path(s)`,
+    );
   }
 });
 

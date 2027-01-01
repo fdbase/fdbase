@@ -5,7 +5,7 @@
  * Enforces shrink-only baselines (tools/file-size-baselines.json) for pre-existing
  * oversized files and strict per-scope line caps for all new or refactored files:
  *   - server Rust (crates/*\/src, bins/*\/src): <= 900 prod lines (cfg(test) excluded)
- *   - apps/NSH Rust (src-tauri):               <= 900 prod lines (cfg(test) excluded)
+ *   - apps/NSH Rust (crates, edge/crates):     <= 900 prod lines (cfg(test) excluded)
  *   - apps/NSH TS/TSX (src):                   <= 600 lines
  *   - apps/web/src TS/TSX:                     <= 400 lines
  *   - plugins Rust:                            <= 900 prod lines (cfg(test) excluded)
@@ -75,7 +75,14 @@ const TEST_FILE_RE =
 
 export const MONOREPO_SCOPES = Object.freeze([
   Object.freeze({ id: 'server-rust', label: 'Server Rust', kind: 'rust', maxLines: 900 }),
-  Object.freeze({ id: 'nsh-rust', label: 'NSH Rust', kind: 'rust', maxLines: 900, root: 'apps/NSH/src-tauri', exts: ['.rs'] }),
+  Object.freeze({
+    id: 'nsh-rust',
+    label: 'NSH Rust',
+    kind: 'rust',
+    maxLines: 900,
+    roots: Object.freeze(['apps/NSH/crates', 'apps/NSH/edge/crates']),
+    exts: Object.freeze(['.rs']),
+  }),
   Object.freeze({ id: 'nsh-ts', label: 'NSH TS/TSX', kind: 'lines', maxLines: 600, root: 'apps/NSH/src', exts: ['.ts', '.tsx'] }),
   Object.freeze({ id: 'web-ts', label: 'Web TS/TSX', kind: 'lines', maxLines: 400, root: 'apps/web/src', exts: ['.ts', '.tsx'] }),
   Object.freeze({ id: 'plugins-rust', label: 'Plugins Rust', kind: 'rust', maxLines: 900, root: 'plugins', exts: ['.rs'] }),
@@ -459,7 +466,7 @@ function walkFiles(dir, exts, results) {
   }
 }
 
-function collectScopeFiles(rootDir, scope) {
+export function collectScopeFiles(rootDir, scope) {
   const results = [];
   if (scope.id === 'server-rust') {
     for (const parent of ['server/crates', 'server/bins']) {
@@ -469,6 +476,10 @@ function collectScopeFiles(rootDir, scope) {
         if (!pkg.isDirectory()) continue;
         walkFiles(path.join(parentDir, pkg.name, 'src'), ['.rs'], results);
       }
+    }
+  } else if (Array.isArray(scope.roots)) {
+    for (const rootRel of scope.roots) {
+      walkFiles(path.join(rootDir, rootRel), scope.exts, results);
     }
   } else {
     walkFiles(path.join(rootDir, scope.root), scope.exts, results);
