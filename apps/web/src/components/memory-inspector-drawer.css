@@ -237,6 +237,18 @@
   color: var(--text);
 }
 
+.mem-chip-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+}
+
+.mem-chip-stale.is-active {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
 /* Ingest & Edit Forms */
 .mem-ingest-card,
 .mem-config-section {
@@ -670,7 +682,8 @@
   transform: scale(0.96);
 }
 
-.mem-provenance-uri {
+.mem-provenance-uri,
+.mem-provenance-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1109,6 +1122,38 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-6);
+}
+
+.mem-dream-run-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+}
+
+.mem-dream-undo-btn {
+  height: 22px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.mem-dream-undo-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-dream-undo-btn:disabled {
+  color: var(--tertiary);
 }
 
 .mem-dream-run-status {
