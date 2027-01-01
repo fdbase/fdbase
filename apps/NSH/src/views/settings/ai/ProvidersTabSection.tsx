@@ -250,9 +250,6 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
               <Text class="text-sm font-medium text-foreground">
                 {t("settings.ai.defaults.model")}
               </Text>
-              <Text class="text-xs text-ink-tertiary">
-                {t("settings.ai.defaults.modelHint")}
-              </Text>
               <If when={activeDefaultModel()}>
                 {(model) => (
                   <View class="flex-row items-center flex-wrap gap-1.5 pt-0.5">
@@ -297,14 +294,9 @@ export function ProvidersTabSection(props: ProvidersTabSectionProps): JSX.Elemen
 
           {/* Row 2: Default Reasoning Effort */}
           <View class="min-h-[52px] px-4 py-3 border-t border-border flex-row items-center justify-between gap-4">
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-sm font-medium text-foreground">
-                {t("settings.ai.defaults.reasoning")}
-              </Text>
-              <Text class="text-xs text-ink-tertiary">
-                {t("settings.ai.defaults.reasoningHint")}
-              </Text>
-            </View>
+            <Text class="text-sm font-medium text-foreground flex-1 min-w-0">
+              {t("settings.ai.defaults.reasoning")}
+            </Text>
             <ToneSegmented
               size="sm"
               items={effortItems()}

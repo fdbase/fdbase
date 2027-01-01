@@ -395,7 +395,6 @@ export function SplitCard({
                         )}
                         <span className="roster-group-name">{group.name}</span>
                       </span>
-                      <span className="roster-group-status">已连接</span>
                     </div>
 
                     {group.items.map((conv) => {

@@ -547,7 +547,7 @@ export function CalendarView() {
         </div>
 
         {!activeSpaceId ? (
-          <div className="cal-empty-state">请先选择一个工作空间以查看日程。</div>
+          <div className="cal-empty-state">请先选择工作空间</div>
         ) : viewMode === 'month' ? (
           <div className="cal-month-wrap">
             <div className="cal-weekday-row">
@@ -888,7 +888,6 @@ export function CalendarView() {
           if (!open) setModal({ kind: 'none' });
         }}
         title="管理日历"
-        description="在当前工作空间中创建或移除子日历。"
       >
         {modal.kind === 'manage_calendars' ? (
           <div>
@@ -999,7 +998,6 @@ export function CalendarView() {
           if (!open) setModal({ kind: 'none' });
         }}
         title="导入 ICS 日历文件"
-        description="上传 .ics 文件或直接粘贴 RFC 5545 日历文本。"
         footer={
           modal.kind === 'import_ics' ? (
             <div className="cal-dialog-footer-actions">

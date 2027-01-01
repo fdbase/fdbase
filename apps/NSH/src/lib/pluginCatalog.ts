@@ -119,7 +119,6 @@ export interface OfficialRegistryEntry {
   tagline: LocalizedText;
   summary: LocalizedText;
   egressPolicy: LocalizedText;
-  installCommand: string;
   resourceEnvelope?: string;
   scopes?: string[];
   publicRoutes?: string[];
@@ -176,7 +175,6 @@ export interface StorePluginItem {
   enabled: boolean;
   toggleable: boolean;
   backendPluginId?: string;
-  installCommand?: string;
   highlights?: string[];
   capabilities?: string[];
   uiSlots?: string[];
@@ -683,7 +681,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Strictly zero external network egress (100% air-gapped capable).",
       "zh-CN": "严格零外网出站，完整支持纯内网与气隙环境运行。",
     },
-    installCommand: "fdbase plugin install ext-office-refinery",
     resourceEnvelope: "2000m CPU · 512 MiB RAM",
     scopes: ["tools", "http"],
     publicRoutes: ["/api/office/parse"],
@@ -751,7 +748,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Strictly zero external network egress (100% air-gapped capable).",
       "zh-CN": "严格零外网出站，完整支持纯内网与气隙环境运行。",
     },
-    installCommand: "fdbase plugin install ext-matrix-extractor",
     resourceEnvelope: "1000m CPU · 512 MiB RAM",
     scopes: ["space:read", "space:write"],
     publicRoutes: ["/api/matrix/extract", "/healthz"],
@@ -811,7 +807,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Strictly zero external network egress (100% air-gapped capable).",
       "zh-CN": "严格零外网出站，完整支持纯内网与气隙环境运行。",
     },
-    installCommand: "fdbase plugin install ext-webhook-ingest",
     resourceEnvelope: "1000m CPU · 256 MiB RAM",
     scopes: ["tables.write", "workflows.trigger"],
     publicRoutes: ["/webhook/ingest/{source}"],
@@ -872,7 +867,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Zero executable code and strictly zero external network egress.",
       "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
     },
-    installCommand: "fdbase template apply crm-pipeline",
     dataModels: [
       { tableName: "accounts", label: "Accounts", fieldCount: 5 },
       { tableName: "contacts", label: "Contacts", fieldCount: 5 },
@@ -907,7 +901,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Zero executable code and strictly zero external network egress.",
       "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
     },
-    installCommand: "fdbase template apply project-sprint",
     dataModels: [
       { tableName: "sprints", label: "Sprints", fieldCount: 5 },
       { tableName: "issues", label: "Issues", fieldCount: 7 },
@@ -942,7 +935,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Zero executable code and strictly zero external network egress.",
       "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
     },
-    installCommand: "fdbase template apply kb-wiki-ops",
     dataModels: [
       { tableName: "doc_catalog", label: "Document Catalog", fieldCount: 6 },
       { tableName: "glossary_terms", label: "Domain Glossary", fieldCount: 4 },
@@ -976,7 +968,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Zero executable code and strictly zero external network egress.",
       "zh-CN": "纯声明式 JSON 模板，不含任何可执行代码，严格零外网出站。",
     },
-    installCommand: "fdbase template apply finance-approval",
     dataModels: [
       { tableName: "vendors", label: "Approved Vendors", fieldCount: 4 },
       { tableName: "purchase_requests", label: "Purchase Requests", fieldCount: 7 },
@@ -1011,7 +1002,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Pure JSON OKLCH tokens — zero JavaScript, zero CSS injection, zero egress.",
       "zh-CN": "纯 JSON OKLCH 语义令牌，零 JavaScript、零任意 CSS 注入、严格零外网出站。",
     },
-    installCommand: "fdbase theme apply tone-paper-light",
     paletteSwatches: [
       { token: "--background", hex: "#FFFFFF", oklch: "oklch(1 0 0)", label: { en: "Canvas", "zh-CN": "画布背景" } },
       { token: "--surface", hex: "#F6F6F6", oklch: "oklch(0.973 0 0)", label: { en: "Paper", "zh-CN": "纸面层级" } },
@@ -1048,7 +1038,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Pure JSON OKLCH tokens — zero JavaScript, zero CSS injection, zero egress.",
       "zh-CN": "纯 JSON OKLCH 语义令牌，零 JavaScript、零任意 CSS 注入、严格零外网出站。",
     },
-    installCommand: "fdbase theme apply tone-obsidian-dark",
     paletteSwatches: [
       { token: "--background", hex: "#161616", oklch: "oklch(0.199 0 0)", label: { en: "Canvas", "zh-CN": "深色画布" } },
       { token: "--surface", hex: "#0D0D0D", oklch: "oklch(0.159 0 0)", label: { en: "Chrome", "zh-CN": "深黑顶栏" } },
@@ -1085,7 +1074,6 @@ export const OFFICIAL_REGISTRY_ENTRIES: readonly OfficialRegistryEntry[] = [
       en: "Pure JSON OKLCH tokens — zero JavaScript, zero CSS injection, zero egress.",
       "zh-CN": "纯 JSON OKLCH 语义令牌，零 JavaScript、零任意 CSS 注入、严格零外网出站。",
     },
-    installCommand: "fdbase theme apply tone-slate-pro",
     paletteSwatches: [
       { token: "--background", hex: "#F9FAFC", oklch: "oklch(0.988 0.003 248)", label: { en: "Canvas", "zh-CN": "石板画布" } },
       { token: "--surface", hex: "#F1F4F8", oklch: "oklch(0.964 0.006 248)", label: { en: "Surface", "zh-CN": "纸面层级" } },
@@ -1350,7 +1338,6 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       status,
       enabled,
       toggleable: false,
-      installCommand: entry.installCommand,
       securityNote: pickLocalized(entry.egressPolicy, locale),
       resourceEnvelope: entry.resourceEnvelope,
       scopes: entry.scopes,
@@ -1384,7 +1371,6 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
         entry.tagline.en,
         entry.tagline["zh-CN"],
         entry.species,
-        entry.installCommand,
         ...(entry.tools?.map((t) => t.name) ?? []),
         ...(entry.dataModels?.map((m) => `${m.tableName} ${m.label}`) ?? []),
       ]),
@@ -1646,7 +1632,6 @@ export function mergePluginStoreCatalog(input: MergePluginStoreInput): StorePlug
       status: "installed",
       enabled: true,
       toggleable: false,
-      installCommand: agent.command,
       harnessCommand: agent.command,
       harnessTier: agent.tier,
       securityNote: isZh

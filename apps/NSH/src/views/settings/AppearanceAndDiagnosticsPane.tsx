@@ -182,16 +182,9 @@ export function AppearanceSettingsPane(): JSX.Element {
         </View>
         <If when={platform.os === "macos"}>
           <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
-            <View class="gap-0.5 flex-1 min-w-0">
-              <Text class="text-sm font-medium text-foreground">
-                {resolvedLocale() === "en" ? "Show menu bar icon" : "显示菜单栏图标"}
-              </Text>
-              <Text class="text-xs text-ink-tertiary">
-                {resolvedLocale() === "en"
-                  ? "Keep FDBase status and pending approvals accessible from the macOS menu bar"
-                  : "在 macOS 菜单栏显示待审批、录音与本地算力状态（隐藏后可点程序坞图标拉起主窗）"}
-              </Text>
-            </View>
+            <Text class="text-sm font-medium text-foreground">
+              {resolvedLocale() === "en" ? "Show menu bar icon" : "显示菜单栏图标"}
+            </Text>
             <ToneSwitch
               checked={showMenuBarIcon()}
               accessibilityLabel={

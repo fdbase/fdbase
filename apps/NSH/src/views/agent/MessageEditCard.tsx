@@ -98,7 +98,7 @@ const COPY = {
   zh: {
     rewindTitle: "时光倒流（Rewind）",
     recallStopped: "↑ 召回已停止草稿",
-    worktreeRollback: "同时回滚托管 Worktree（自动创建 Before rewind 备份，永不碰主项目目录）",
+    worktreeRollback: "同时回滚托管 Worktree（保留备份）",
     enabled: "已开启",
     disabled: "关闭",
     placeholder: "编辑消息内容…",
@@ -112,7 +112,7 @@ const COPY = {
   en: {
     rewindTitle: "Rewind",
     recallStopped: "↑ Recall stopped draft",
-    worktreeRollback: "Also roll back managed worktree (creates Before rewind backup; never touches main repo)",
+    worktreeRollback: "Also roll back managed worktree (creates backup)",
     enabled: "On",
     disabled: "Off",
     placeholder: "Edit message…",

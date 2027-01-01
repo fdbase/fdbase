@@ -392,7 +392,6 @@ export function CoverPickerPopover(props: CoverPickerPopoverProps): JSX.Element 
               testID="cover-picker-upload-btn"
               onPress={() => void handlePickLocalImage()}
             />
-            <Text class="text-xs text-ink-tertiary">{chromeCopy().coverUploadHint}</Text>
             <View class="flex-row items-start gap-2">
               <View class="flex-1">
                 <ToneInput

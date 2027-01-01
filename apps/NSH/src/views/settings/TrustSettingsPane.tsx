@@ -407,15 +407,9 @@ export function TrustSettingsPane(): JSX.Element {
 
       {/* Default Execution Permission Mode (ZC-12) */}
       <View testID="trust-permission-mode-card" style={G2} class="rounded-xl bg-surface p-4 gap-3">
-        <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-sm font-semibold text-foreground">
-            {t("settings.permissions.modeLabel")}
-          </Text>
-          <ToneBadge
-            label={t("settings.runtime.scope.immediate")}
-            tone="success"
-          />
-        </View>
+        <Text class="text-sm font-semibold text-foreground">
+          {t("settings.permissions.modeLabel")}
+        </Text>
         <ToneSegmented
           items={permissionModeOptions()}
           value={permissionMode}

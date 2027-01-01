@@ -121,7 +121,6 @@ export interface EditorCopy {
   versionHistoryRetry: string;
   versionHistoryRestore: string;
   versionHistoryRestoring: string;
-  versionHistoryDiffSubtitle: string;
   versionHistorySplit: string;
   versionHistoryUnified: string;
   versionHistoryChars: string;
@@ -258,12 +257,11 @@ const ZH_CN: EditorCopy = {
   imageCancel: "取消",
   versionHistoryTitle: "版本历史",
   versionHistoryLoading: "正在加载历史版本…",
-  versionHistoryEmpty: "暂无历史快照，编辑并保存文档后将自动留存版本。",
+  versionHistoryEmpty: "暂无历史版本",
   versionHistoryError: "加载版本历史失败",
   versionHistoryRetry: "重试",
   versionHistoryRestore: "恢复此版本",
   versionHistoryRestoring: "恢复中…",
-  versionHistoryDiffSubtitle: "对比当前正文与所选快照",
   versionHistorySplit: "分栏对比",
   versionHistoryUnified: "合并对比",
   versionHistoryChars: "{count} 字",
@@ -278,7 +276,7 @@ const ZH_CN: EditorCopy = {
   embedFileNoSummary: "暂未生成 Refinery 结构化摘要",
   embedFileNoPreview: "点击右上角打开原件查看完整内容",
   embedLockedPluginTitle: "相关子插件已停用",
-  embedLockedPluginDesc: "启用该知识子插件后即可在此内联交互，原数据已安全保留。",
+  embedLockedPluginDesc: "启用插件后即可预览，原数据已保留。",
   embedLockedUnauthTitle: "无权访问此嵌入资源",
   embedLockedUnauthDesc: "当前账号缺少查看权限，请联系空间管理员授权。",
   embedEnablePlugin: "启用插件",
@@ -399,12 +397,11 @@ const EN: EditorCopy = {
   imageCancel: "Cancel",
   versionHistoryTitle: "Version history",
   versionHistoryLoading: "Loading versions…",
-  versionHistoryEmpty: "No snapshots yet. Versions are saved automatically as you edit.",
+  versionHistoryEmpty: "No snapshots yet",
   versionHistoryError: "Failed to load version history",
   versionHistoryRetry: "Retry",
   versionHistoryRestore: "Restore this version",
   versionHistoryRestoring: "Restoring…",
-  versionHistoryDiffSubtitle: "Comparing current content with selected snapshot",
   versionHistorySplit: "Split",
   versionHistoryUnified: "Unified",
   versionHistoryChars: "{count} chars",
@@ -419,7 +416,7 @@ const EN: EditorCopy = {
   embedFileNoSummary: "Refinery structured summary is not available yet",
   embedFileNoPreview: "Open the original file to view full content",
   embedLockedPluginTitle: "Plugin disabled",
-  embedLockedPluginDesc: "Enable this knowledge plugin to interact inline. Your data remains safe.",
+  embedLockedPluginDesc: "Enable this plugin to preview inline. Original data is preserved.",
   embedLockedUnauthTitle: "Access restricted",
   embedLockedUnauthDesc: "Your account does not have permission to view this embedded resource.",
   embedEnablePlugin: "Enable plugin",

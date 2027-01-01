@@ -683,12 +683,10 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
     if (props.mode === "settings") {
       return props.selectedBot
         ? `${props.selectedBot.name} · @${props.selectedBot.slug}`
-        : "选择一位 AI 同事配置档案、引擎、专属模型与能力矩阵";
+        : undefined;
     }
     if (props.mode === "triggers") {
-      return props.selectedBot
-        ? `${props.selectedBot.name} · 定时巡检、事件响应与 SOP 编排`
-        : "为 AI 同事配置自主值班触发器";
+      return props.selectedBot ? props.selectedBot.name : undefined;
     }
     return `共 ${props.tasks.length} 项协作任务`;
   };
@@ -754,12 +752,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
             <If
               when={Boolean(props.selectedBot)}
-              else={
-                <ToneEmpty
-                  title="未选择 AI 同事"
-                  description="请先在左侧名册选择或创建同事。"
-                />
-              }
+              else={<ToneEmpty title="未选择 AI 同事" />}
             >
               <View class="gap-5">
                 {/* Section 1: Identity Profile & Dedicated Model (ZC-22) */}
@@ -921,14 +914,9 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         : "bg-tint-group hover:bg-tint-field"
                     }`}
                   >
-                    <View class="gap-0.5 flex-1 min-w-0">
-                      <View class="flex-row items-center gap-1.5">
-                        <Text class="text-sm font-medium text-foreground">ZeroClaw</Text>
-                        <ToneBadge label="推荐" tone="accent" />
-                      </View>
-                      <Text class="text-xs text-ink-secondary">
-                        服务端内置执行引擎，免本机安装与环境配置
-                      </Text>
+                    <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                      <Text class="text-sm font-medium text-foreground">ZeroClaw</Text>
+                      <ToneBadge label="推荐" tone="accent" />
                     </View>
                     <If when={engineDraft() === "zeroclaw"}>
                       <ToneIcon name="check" size={14} class="tint-foreground shrink-0" />
@@ -990,7 +978,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   {/* Local Harness Node, Worktree & FolderTrustStore Binding (C9) */}
                   <View testID="bots-local-harness-section" class="rounded-[12px] bg-tint-group p-3 gap-3 mt-1">
                     <Text class="text-xs font-medium text-ink-secondary">
-                      本机节点与授权目录（Local Harness）
+                      本机节点与授权目录
                     </Text>
 
                     <ToneInput
@@ -1069,7 +1057,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
                     <View class="gap-1.5">
                       <Text class="text-xs text-ink-secondary">
-                        FolderTrustStore 授权目录（projects[]）
+                        授权目录
                       </Text>
                       <View class="flex-row items-center gap-1.5">
                         <View class="flex-1">
@@ -1191,7 +1179,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       <View testID="bots-drawer-local-harness-fields" class="gap-2.5">
                         <View class="gap-1.5">
                           <Text class="text-xs font-medium text-ink-secondary">
-                            本机执行器（内置 ZeroClaw 置顶）
+                            本机执行器
                           </Text>
                           <View class="flex-row flex-wrap items-center gap-1.5">
                             <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
@@ -1251,7 +1239,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                               节点离线时自动回退云端
                             </Text>
                             <Text class="text-xs text-ink-tertiary">
-                              关闭后，节点离线将暂停执行以避免静默降级
+                              关闭后离线将暂停执行
                             </Text>
                           </View>
                           <ToneSwitch
@@ -1290,7 +1278,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                         Space MemoryHub 只读记忆召回
                       </Text>
                       <Text class="text-xs text-ink-secondary">
-                        直连 core.memory，在对话与值班时自动检索当前空间长期记忆
+                        检索当前空间长期记忆
                       </Text>
                     </View>
                     <ToneSwitch
@@ -1311,7 +1299,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   <View testID="bots-mcp-binding-section" class="gap-2">
                     <View class="flex-row items-center justify-between gap-2">
                       <Text class="text-xs font-medium text-ink-secondary">
-                        已挂载 PG17 MCP 服务
+                        MCP 服务
                       </Text>
                       <If when={Boolean(props.onOpenSettings)}>
                         <ToneButton
@@ -1328,7 +1316,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       when={mcpRows().length > 0}
                       else={
                         <Text class="text-xs text-ink-tertiary">
-                          当前空间尚未配置独立 PG17 MCP 服务，可在设置中接入。
+                          暂无 MCP 服务
                         </Text>
                       }
                     >
@@ -1402,7 +1390,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
                   <View class="flex-row items-center justify-between pt-1">
                     <Text class="text-xs font-medium text-ink-secondary">
-                      三元 RBAC 权限矩阵（8 项）
+                      权限矩阵
                     </Text>
                     <If when={props.bindingsLoading}>
                       <Text class="text-xs text-ink-tertiary">同步中…</Text>
@@ -1415,7 +1403,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       class="rounded-md bg-tint-group px-3 py-2"
                     >
                       <Text class="text-xs text-ink-secondary">
-                        当前角色仅支持查看权限配置，如需调整请联系空间管理员。
+                        仅管理员可修改
                       </Text>
                     </View>
                   </If>
@@ -1610,7 +1598,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                   >
                     <View class="flex-row items-center justify-between">
                       <Text class="text-xs font-medium text-ink-secondary">
-                        空间技能（SKILL.md）
+                        空间技能
                       </Text>
                       <Text class="text-xs text-ink-tertiary tabular-nums">
                         {`${(props.spaceSkills ?? []).length} 项`}
@@ -1621,7 +1609,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
                       when={(props.spaceSkills?.length ?? 0) > 0}
                       else={
                         <Text class="text-xs text-ink-tertiary">
-                          当前空间暂无可用 SKILL.md 技能。
+                          暂无技能
                         </Text>
                       }
                     >
@@ -1936,12 +1924,7 @@ function BotsDrawerInner(props: BotsDrawerInnerProps): JSX.Element {
 
               <If
                 when={filteredTasks().length > 0}
-                else={
-                  <ToneEmpty
-                    title="暂无匹配的协作任务"
-                    description="可在上方派发新任务，或切换状态筛选查看全部记录。"
-                  />
-                }
+                else={<ToneEmpty title="暂无匹配的协作任务" />}
               >
                 <View class="gap-2">
                   <Each of={filteredTasks() as BotTeamTaskWithWorkCapsule[]} key={(task) => task.id}>

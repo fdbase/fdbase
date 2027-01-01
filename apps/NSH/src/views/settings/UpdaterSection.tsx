@@ -294,20 +294,6 @@ export function UpdaterSection(): JSX.Element {
           />
         </View>
 
-        {/* Up-to-date notice */}
-        <If when={status().phase === "up_to_date"}>
-          <View
-            testID="updater-uptodate-note"
-            class="px-4 py-2.5 border-t border-border flex-row items-center justify-between"
-          >
-            <Text class="text-xs text-ink-secondary">
-              {isEn()
-                ? "FDBase Desktop is already running the latest signed release."
-                : "当前已运行最新签名版本，无需更新。"}
-            </Text>
-          </View>
-        </If>
-
         {/* Available / Downloading / Verified / Ready-to-restart release card */}
         <If when={showReleaseCard()}>
           <View testID="updater-release-card" class="px-4 py-3.5 border-t border-border gap-3">

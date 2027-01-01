@@ -166,6 +166,12 @@ export function resolveCanonicalRoute(
       params: { ...params, workspaceKind: params.workspaceKind ?? "file" },
     };
   }
+  if (route === "approvals") {
+    return {
+      route: "settings",
+      params: { ...params, settingsSection: params.settingsSection ?? "approvals" },
+    };
+  }
   return { route, params };
 }
 

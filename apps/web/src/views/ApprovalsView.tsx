@@ -147,9 +147,6 @@ export function LiveApprovalsView({
             <ShieldCheck size={22} strokeWidth={1.6} />
           </div>
           <p className="approvals-empty-title">{emptyMessage}</p>
-          <p className="approvals-empty-sub">
-            当 Agent 触发高风险或受控写操作时，审批请求会实时出现在这里。
-          </p>
         </div>
       ) : (
         <div className="approvals-split">

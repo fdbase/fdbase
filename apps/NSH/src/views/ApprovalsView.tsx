@@ -1,14 +1,9 @@
 /**
- * ApprovalsView — Standalone Unified HITL Approval Center (ROADMAP §7 P1-2).
+ * ApprovalsView — Unified Approval Log embedded in Settings → Approval Log.
  *
- * Aggregates:
- * - Bot write operations (`bot_write`)
- * - Local high-risk delegations (`node_run_task` / `local_exec` + native Shim HITL)
- * - MemoryHub proposals (`memory_proposal`)
- * - ManifestV2 plugin permission requests (`plugin_permission`)
- *
- * Supports filtering by category / risk level / status / search query, full context &
- * parameter preview, and one-click Approve / Reject with audit notes.
+ * Aggregates server-side approvals (`apiClient.listApprovals`) and local Shim HITL
+ * delegations (`nativeBridge.shimList`) into a restrained list + detail workspace.
+ * Empty states hide the detail pane to avoid OA-style empty chrome.
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -34,10 +29,8 @@ import {
 } from "../ui";
 import { ApprovalDetailDrawer } from "./approvals/ApprovalDetailDrawer";
 import {
-  type ApprovalCategoryFilter,
   type ApprovalRiskFilter,
   type ApprovalStatusFilter,
-  categoryLabel,
   filterApprovals,
   fromServerApproval,
   fromShimSessions,
@@ -46,7 +39,12 @@ import {
   type UnifiedApprovalRecord,
 } from "./approvals/approvalsModel";
 
-export function ApprovalsView(): JSX.Element {
+export interface ApprovalsViewProps {
+  /** When mounted inside SettingsView, omit outer scroll container and page margins. */
+  embedded?: boolean;
+}
+
+export function ApprovalsView(props: ApprovalsViewProps = {}): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
 
   const records = signal<UnifiedApprovalRecord[]>([]);
@@ -54,7 +52,6 @@ export function ApprovalsView(): JSX.Element {
   const submitting = signal(false);
   const selectedId = signal<string | null>(null);
 
-  const categoryFilter = signal<ApprovalCategoryFilter>("all");
   const riskFilter = signal<ApprovalRiskFilter>("all");
   const statusFilter = signal<ApprovalStatusFilter>("pending");
   const searchDraft = signal("");
@@ -97,7 +94,7 @@ export function ApprovalsView(): JSX.Element {
 
   const filteredRecords = computed<UnifiedApprovalRecord[]>(() =>
     filterApprovals(records(), {
-      category: categoryFilter(),
+      category: "all",
       risk: riskFilter(),
       status: statusFilter(),
       query: searchQuery(),
@@ -108,25 +105,11 @@ export function ApprovalsView(): JSX.Element {
     const id = selectedId();
     const list = filteredRecords();
     if (id) {
-      const hit = records().find((r) => r.id === id);
+      const hit = list.find((r) => r.id === id);
       if (hit) return hit;
     }
     return list[0] ?? null;
   });
-
-  const pendingCount = computed(() => records().filter((r) => r.status === "pending").length);
-  const highRiskPendingCount = computed(
-    () => records().filter((r) => r.status === "pending" && r.riskLevel === "high").length,
-  );
-  const decidedCount = computed(() => records().filter((r) => r.status !== "pending").length);
-
-  const categoryTabs = () => [
-    { value: "all" as ApprovalCategoryFilter, label: isZh() ? "全部类型" : "All Types" },
-    { value: "bot_write" as ApprovalCategoryFilter, label: isZh() ? "Bot 写操作" : "Bot Write" },
-    { value: "local_exec" as ApprovalCategoryFilter, label: isZh() ? "本机高危委托" : "Local Exec" },
-    { value: "memory_proposal" as ApprovalCategoryFilter, label: isZh() ? "记忆提案" : "Memory" },
-    { value: "plugin_permission" as ApprovalCategoryFilter, label: isZh() ? "插件权限" : "Plugin Perm" },
-  ];
 
   const riskItems = () => [
     { value: "all" as ApprovalRiskFilter, label: isZh() ? "全部风险" : "All Risks", testID: "approvals-risk-all" },
@@ -139,7 +122,7 @@ export function ApprovalsView(): JSX.Element {
     { value: "pending" as ApprovalStatusFilter, label: isZh() ? "待审批" : "Pending", testID: "approvals-status-pending" },
     { value: "approved" as ApprovalStatusFilter, label: isZh() ? "已批准" : "Approved", testID: "approvals-status-approved" },
     { value: "rejected" as ApprovalStatusFilter, label: isZh() ? "已拒绝" : "Rejected", testID: "approvals-status-rejected" },
-    { value: "all" as ApprovalStatusFilter, label: isZh() ? "全部状态" : "All", testID: "approvals-status-all" },
+    { value: "all" as ApprovalStatusFilter, label: isZh() ? "全部" : "All", testID: "approvals-status-all" },
   ];
 
   const handleDecide = async (
@@ -189,27 +172,26 @@ export function ApprovalsView(): JSX.Element {
   };
 
   const resetFilters = () => {
-    categoryFilter.set("all");
     riskFilter.set("all");
     statusFilter.set("all");
     searchDraft.set("");
     searchQuery.set("");
   };
 
-  return (
-    <Scroll testID="approvals-view" class="flex-1 bg-background" contentClass="px-8 py-6 gap-5">
+  const hasActiveFilter = computed(
+    () =>
+      statusFilter() !== "all" ||
+      riskFilter() !== "all" ||
+      searchQuery().trim().length > 0,
+  );
+
+  const renderBody = (): JSX.Element => (
+    <View testID="approvals-view" class="gap-5">
       {/* Header + Refresh */}
       <View class="flex-row items-center justify-between gap-4">
-        <View class="gap-1">
-          <Text class="text-2xl font-semibold text-foreground">
-            {isZh() ? "审批中心 (HITL)" : "Approval Center (HITL)"}
-          </Text>
-          <Text class="text-sm text-ink-secondary">
-            {isZh()
-              ? "统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限申请"
-              : "Unified review for Bot writes, local delegations, memory proposals, and plugin permissions"}
-          </Text>
-        </View>
+        <Text class="text-xl font-semibold text-foreground">
+          {isZh() ? "审批记录" : "Approval Log"}
+        </Text>
         <ToneButton
           testID="approvals-refresh-btn"
           variant="secondary"
@@ -220,56 +202,24 @@ export function ApprovalsView(): JSX.Element {
         />
       </View>
 
-      {/* Summary Metrics Strip */}
-      <View class="flex-row gap-3">
-        <View style={G2} class="flex-1 rounded-[14px] bg-surface border border-border px-4 py-3 gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{isZh() ? "待审批" : "Pending"}</Text>
-          <Text testID="approvals-kpi-pending" class="text-2xl font-semibold text-foreground tabular-nums">
-            {String(pendingCount())}
-          </Text>
-        </View>
-        <View style={G2} class="flex-1 rounded-[14px] bg-surface border border-border px-4 py-3 gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{isZh() ? "高危待审" : "High-Risk Pending"}</Text>
-          <Text testID="approvals-kpi-high" class="text-2xl font-semibold text-destructive tabular-nums">
-            {String(highRiskPendingCount())}
-          </Text>
-        </View>
-        <View style={G2} class="flex-1 rounded-[14px] bg-surface border border-border px-4 py-3 gap-0.5">
-          <Text class="text-xs text-ink-tertiary">{isZh() ? "已处理" : "Decided"}</Text>
-          <Text testID="approvals-kpi-decided" class="text-2xl font-semibold text-foreground tabular-nums">
-            {String(decidedCount())}
-          </Text>
-        </View>
-      </View>
-
-      {/* Category Capsule Tabs + Search */}
+      {/* Compact Toolbar: Status + Risk + Search */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <View testID="approvals-category-tabs" class="flex-row items-center gap-1.5 flex-wrap">
-          <Each of={categoryTabs()} key={(tab) => tab.value}>
-            {(tab) => {
-              const active = () => categoryFilter() === tab().value;
-              return (
-                <Button
-                  testID={`approvals-cat-${tab().value}`}
-                  selected={active()}
-                  style={MOTION.press}
-                  onPress={() => categoryFilter.set(tab().value)}
-                  class={`h-8 px-3 rounded-full items-center justify-center ${
-                    active() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
-                  }`}
-                >
-                  <Text
-                    class={`text-sm ${active() ? "font-medium text-foreground" : "text-ink-secondary"}`}
-                  >
-                    {tab().label}
-                  </Text>
-                </Button>
-              );
-            }}
-          </Each>
+        <View class="flex-row items-center gap-2.5 flex-wrap">
+          <ToneSegmented
+            testID="approvals-status-filter"
+            items={statusItems()}
+            value={statusFilter}
+            onChange={(v) => statusFilter.set(v)}
+          />
+          <ToneSegmented
+            testID="approvals-risk-filter"
+            items={riskItems()}
+            value={riskFilter}
+            onChange={(v) => riskFilter.set(v)}
+          />
         </View>
 
-        <View class="w-[240px] shrink-0">
+        <View class="w-[220px] shrink-0">
           <ToneInput
             testID="approvals-search-input"
             value={searchDraft()}
@@ -281,40 +231,31 @@ export function ApprovalsView(): JSX.Element {
         </View>
       </View>
 
-      {/* Risk & Status Segmented Filters */}
-      <View class="flex-row items-center gap-3 flex-wrap">
-        <ToneSegmented
-          testID="approvals-status-filter"
-          items={statusItems()}
-          value={statusFilter}
-          onChange={(v) => statusFilter.set(v)}
-        />
-        <ToneSegmented
-          testID="approvals-risk-filter"
-          items={riskItems()}
-          value={riskFilter}
-          onChange={(v) => riskFilter.set(v)}
-        />
-      </View>
-
-      {/* Split Workspace: Approval List (Left) + Detail Drawer (Right) */}
-      <View class="flex-row items-start gap-4">
-        <View testID="approvals-list" class="flex-1 min-w-0 gap-2">
-          <If
-            when={filteredRecords().length > 0}
-            else={
-              <ToneEmpty
-                title={isZh() ? "暂无匹配的审批单" : "No matching approvals"}
-                description={
-                  isZh()
-                    ? "当前筛选条件下没有审批记录，可切换状态或清除筛选查看全部历史。"
-                    : "Try switching status or clearing filters to view all approvals."
-                }
-                actionLabel={isZh() ? "重置筛选" : "Reset Filters"}
-                onAction={resetFilters}
-              />
-            }
-          >
+      {/* Records Split Workspace (hides detail box cleanly when empty) */}
+      <If
+        when={filteredRecords().length > 0}
+        else={
+          <View class="py-10">
+            <ToneEmpty
+              title={
+                statusFilter() === "pending"
+                  ? isZh()
+                    ? "当前没有待审批请求"
+                    : "No pending approvals"
+                  : isZh()
+                    ? "暂无匹配的审批记录"
+                    : "No matching approval records"
+              }
+              actionLabel={
+                hasActiveFilter() ? (isZh() ? "查看全部记录" : "Show All Records") : undefined
+              }
+              onAction={hasActiveFilter() ? resetFilters : undefined}
+            />
+          </View>
+        }
+      >
+        <View class="flex-row items-start gap-4">
+          <View testID="approvals-list" class="flex-1 min-w-0 gap-2">
             <Each of={filteredRecords()} key={(item) => item.id}>
               {(item) => {
                 const isSelected = () => selectedRecord()?.id === item().id;
@@ -323,16 +264,21 @@ export function ApprovalsView(): JSX.Element {
                     testID={`approval-row-${item().id}`}
                     style={{ ...G2, ...MOTION.press }}
                     onPress={() => selectedId.set(item().id)}
-                    class={`w-full rounded-[14px] p-3.5 gap-2 border ${
+                    class={`w-full rounded-[14px] p-3.5 gap-2 ${
                       isSelected()
-                        ? "bg-tint-field border-cobalt"
-                        : "bg-surface border-border hover:bg-tint-field/60"
+                        ? "bg-tint-strong"
+                        : "bg-surface hover:bg-tint-field"
                     }`}
                   >
                     <View class="flex-row items-center justify-between gap-2">
-                      <Text class="flex-1 text-sm font-semibold text-foreground truncate">
-                        {item().title}
-                      </Text>
+                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                        <If when={item().status === "pending"}>
+                          <View class="h-2 w-2 rounded-full bg-warning shrink-0" />
+                        </If>
+                        <Text class="flex-1 text-sm font-semibold text-foreground truncate">
+                          {item().title}
+                        </Text>
+                      </View>
                       <View class="flex-row items-center gap-1.5 shrink-0">
                         <ToneBadge
                           label={riskLabel(item().riskLevel, isZh())}
@@ -344,38 +290,45 @@ export function ApprovalsView(): JSX.Element {
                                 : "neutral"
                           }
                         />
-                        <ToneBadge
-                          label={statusLabel(item().status, isZh())}
-                          tone={
-                            item().status === "approved"
-                              ? "success"
-                              : item().status === "rejected"
-                                ? "danger"
-                                : "warning"
-                          }
-                        />
+                        <If when={item().status !== "pending"}>
+                          <ToneBadge
+                            label={statusLabel(item().status, isZh())}
+                            tone={item().status === "approved" ? "success" : "danger"}
+                          />
+                        </If>
                       </View>
                     </View>
-                    <View class="flex-row items-center gap-2">
-                      <ToneBadge label={categoryLabel(item().category, isZh())} tone="accent" />
-                      <Text class="text-xs font-mono text-ink-tertiary truncate">
-                        {item().toolName}
+                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                      {item().toolName}
+                    </Text>
+                    <If when={Boolean(item().payloadPreview)}>
+                      <Text class="text-xs text-ink-secondary truncate">
+                        {item().payloadPreview}
                       </Text>
-                    </View>
-                    <Text class="text-xs text-ink-secondary truncate">{item().payloadPreview}</Text>
+                    </If>
                   </Button>
                 );
               }}
             </Each>
-          </If>
-        </View>
+          </View>
 
-        <ApprovalDetailDrawer
-          item={selectedRecord}
-          submitting={submitting}
-          onDecide={(item, decision, note) => void handleDecide(item, decision, note)}
-        />
-      </View>
+          <ApprovalDetailDrawer
+            item={selectedRecord}
+            submitting={submitting}
+            onDecide={(item, decision, note) => void handleDecide(item, decision, note)}
+          />
+        </View>
+      </If>
+    </View>
+  );
+
+  if (props.embedded) {
+    return renderBody();
+  }
+
+  return (
+    <Scroll class="flex-1 bg-background" contentClass="px-8 py-6">
+      {renderBody()}
     </Scroll>
   );
 }

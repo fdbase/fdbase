@@ -1327,15 +1327,10 @@ export function SopGraphBuilder(props: SopGraphBuilderProps): JSX.Element {
             else={
               <View
                 testID="sop-visual-empty"
-                class="rounded-[12px] border border-border bg-panel p-4 gap-2.5 items-start"
+                class="rounded-[12px] border border-border bg-panel p-4 items-start"
               >
                 <Text class="text-sm font-medium text-foreground">
                   {isEn() ? "No SOP steps yet" : "尚未编排 SOP 步骤"}
-                </Text>
-                <Text class="text-xs text-ink-secondary">
-                  {isEn()
-                    ? "Start from a blank step or load the knowledge-base summary starter."
-                    : "可从空白步骤开始，或一键套用「检索知识库 → 总结汇报」预设流程。"}
                 </Text>
               </View>
             }

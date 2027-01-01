@@ -8,7 +8,7 @@
 import { computed, effect, type JSX, signal, Text, View } from "nsh";
 import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
-import { activeServer, activeServerId, activeSpaceId, pushToast } from "../../lib/store";
+import { activeServerId, activeSpaceId, pushToast } from "../../lib/store";
 import type {
   CreateMcpServerRequest,
   ImportMergeAction,
@@ -24,7 +24,6 @@ import {
   ToneButton,
   ToneDialog,
   ToneEmpty,
-  ToneIcon,
   ToneInput,
   ToneSegmented,
   type ToneSegmentedItem,
@@ -466,12 +465,7 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
     <View testID="mcp-settings-pane" class="gap-5">
       {/* Header */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <View class="flex-row items-center gap-2">
-          <Text class="text-2xl font-semibold text-foreground">{t("settings.mcp.title")}</Text>
-          <If when={Boolean(activeServer()?.name)}>
-            <ToneBadge label={t("settings.scope.currentServerBadge", { name: activeServer()!.name })} tone="neutral" />
-          </If>
-        </View>
+        <Text class="text-2xl font-semibold text-foreground">{t("settings.mcp.title")}</Text>
         <View class="flex-row items-center gap-1.5 shrink-0">
           <ToneButton variant="ghost" size="sm" label={t("common.refresh")} busy={loading()} onPress={() => void loadServers()} />
           <If when={!isReadOnly()}>
@@ -490,14 +484,6 @@ export function McpSettingsPane(props?: { readOnly?: boolean }): JSX.Element {
           </If>
         </View>
       </View>
-
-      {/* Non-OrgAdmin Read-Only Banner */}
-      <If when={isReadOnly()}>
-        <View testID="mcp-readonly-banner" style={G2} class="rounded-lg bg-tint-field px-4 py-2.5 flex-row items-center gap-2">
-          <ToneIcon name="lock" size={14} class="tint-ink-secondary shrink-0" />
-          <Text class="text-xs text-ink-secondary">{t("settings.scope.instanceReadOnly")}</Text>
-        </View>
-      </If>
 
       {/* Add / Edit Form */}
       <If when={formOpen() && !isReadOnly()}>

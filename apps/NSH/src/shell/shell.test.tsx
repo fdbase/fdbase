@@ -37,8 +37,8 @@ test("navigates across sidebar routes, history back/forward, inspector, and comm
   await app.press("id:nav-meetings");
   expect(app.texts()).toContain("route:meetings");
 
-  await app.press("id:nav-approvals");
-  expect(app.texts()).toContain("route:approvals");
+  // Approvals is folded out of the permanent primary rail into Settings → Approval Log & Bell Inbox
+  expect(app.texts()).not.toContain("审批");
 
   await app.press("id:nav-plugins");
   expect(app.texts()).toContain("route:plugins");
@@ -110,7 +110,8 @@ test("cycles sidebar through expanded (icon+label), rail (icon-only), and hidden
   expect(app.texts()).toContain("知识库");
   expect(app.texts()).toContain("记忆");
   expect(app.texts()).toContain("会议");
-  expect(app.texts()).toContain("审批");
+  expect(app.texts()).toContain("插件市场");
+  expect(app.texts()).not.toContain("审批");
   expect(app.texts()).not.toContain("数据表");
 
   // 1st click -> rail (icon-only)
@@ -581,5 +582,32 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     // Completing the run clears quit guard
     await app.press("id:finish-active-run");
     await app.waitFor("text:runs:0|guard:no");
+  });
+
+  test("NotificationPopover approves pending items inline and navigates to Settings Approval Log", async () => {
+    const app = await open("./ShellTestHarness.tsx", {
+      ...DESKTOP_VIEWPORT,
+      network: {
+        "POST */api/v1/approvals/appr-keep-1/decide*": {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ok: true }),
+        },
+      },
+    });
+
+    await app.press("id:test-focus-unread");
+    await app.waitFor("text:notifs:2|approvals:1");
+
+    // Open top-right bell inbox and approve inline without leaving current route
+    await app.press("id:title-notifications-btn");
+    await app.waitFor("id:notif-approve-appr-keep-1");
+    await app.press("id:notif-approve-appr-keep-1");
+    await app.waitFor("text:notifs:1|approvals:0");
+
+    // Open Approval Log inside Settings from bell inbox header
+    await app.press("id:notif-open-approval-log");
+    await app.waitFor("text:route:settings");
+    expect(app.texts().some((line) => line.includes('"settingsSection":"approvals"'))).toBe(true);
   });
 });

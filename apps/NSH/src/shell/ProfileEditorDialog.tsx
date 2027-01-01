@@ -142,7 +142,6 @@ export function ProfileEditorDialog(): JSX.Element {
     <ToneDialog
       open={profileEditorOpen()}
       title={t("account.profileTitle")}
-      description={t("account.profileDesc")}
       widthClass="w-[420px]"
       testID="profile-editor-dialog"
       onClose={() => profileEditorOpen.set(false)}

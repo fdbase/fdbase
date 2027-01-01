@@ -1316,8 +1316,8 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const effectivePlaceholder = computed(() => {
     if (props.streaming) {
       return props.onSteerQueued || props.onSteer
-        ? "正在回复中，输入消息可排队或立即插队（双击 Esc 停止）…"
-        : "正在回复中，输入消息加入队列（双击 Esc 停止）…";
+        ? "输入消息排队或插队…"
+        : "输入消息加入队列…";
     }
     if (props.quotedMessage) {
       return `回复 ${props.quotedMessage.senderLabel}…`;

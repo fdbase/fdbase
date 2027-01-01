@@ -417,12 +417,9 @@ export function ModelRolesCard(props: ModelRolesCardProps): JSX.Element {
       class={`gap-2.5 ${settingsHighlightAnchor() === "model-roles" ? "outline-2 outline-ring rounded-[16px] p-1" : ""}`}
     >
       <View class="flex-row items-center justify-between gap-2 px-1">
-        <View class="flex-1 gap-0.5">
-          <Text class="text-sm font-semibold text-foreground">
-            {t("settings.modelRoles.title")}
-          </Text>
-          <Text class="text-xs text-ink-tertiary">{t("settings.modelRoles.desc")}</Text>
-        </View>
+        <Text class="text-sm font-semibold text-foreground">
+          {t("settings.modelRoles.title")}
+        </Text>
         <If when={!props.readOnly}>
           <ToneButton
             variant="secondary"

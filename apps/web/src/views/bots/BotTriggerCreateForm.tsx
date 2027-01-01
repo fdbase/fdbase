@@ -205,7 +205,7 @@ export function BotTriggerCreateForm({
           </div>
 
           <div className="bots-field-group">
-            <span className="bots-inspector-label">执行时区（IANA）</span>
+            <span className="bots-inspector-label">执行时区</span>
             <Select
               ariaLabel="执行时区"
               className="bots-engine-select"
@@ -270,7 +270,7 @@ export function BotTriggerCreateForm({
           aria-expanded={sopOpen}
           onClick={() => setSopOpen((prev) => !prev)}
         >
-          <span>高级设置 · SOP 编排（可选）</span>
+          <span>SOP 编排（可选）</span>
           {sopOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
         </button>
         {sopOpen ? (

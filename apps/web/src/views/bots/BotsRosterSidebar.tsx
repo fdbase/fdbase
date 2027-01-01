@@ -303,7 +303,7 @@ export function BotsRosterSidebar({
               onClick={onOpenCreateBot}
             >
               {bots.length === 0
-                ? '点击创建首位 AI 同事'
+                ? '新建 AI 同事'
                 : '没有匹配的 AI 同事'}
             </button>
           ) : (

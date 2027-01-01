@@ -53,7 +53,7 @@ export function ChatResourceMentionPopover({
       aria-label="引用当前空间的页面、数据表或文件"
     >
       <div className="composer-mention-header">
-        <span>引用空间资源 · 页面 / 数据表 / 文件</span>
+        <span>引用空间资源</span>
         <button
           type="button"
           className="composer-reply-close"
@@ -66,8 +66,8 @@ export function ChatResourceMentionPopover({
       {visibleItems.length === 0 ? (
         <div className="composer-mention-empty">
           {totalResourceCount === 0
-            ? '当前空间暂无可引用的页面、数据表或文件'
-            : '没有匹配的页面、数据表或文件'}
+            ? '暂无可引用资源'
+            : '无匹配资源'}
         </div>
       ) : (
         <div className="composer-mention-list">

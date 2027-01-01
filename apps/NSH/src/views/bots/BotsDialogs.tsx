@@ -274,7 +274,6 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
     <ToneDialog
       open={true}
       title={bt("wizard.title")}
-      description={bt("wizard.subtitle")}
       testID="bots-create-bot-dialog"
       widthClass="w-[520px]"
       onClose={props.onClose}
@@ -419,12 +418,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
           class="gap-2.5 rounded-[12px] border border-border bg-tint-group p-3"
         >
           <View class="flex-row items-center justify-between gap-2">
-            <View class="gap-0.5 flex-1">
-              <Text class="text-xs font-medium text-foreground">本机算力执行器绑定</Text>
-              <Text class="text-xs text-ink-tertiary">
-                云端默认直接对话，或绑定本机 Harness 经 L1 HITL 审批执行代码任务
-              </Text>
-            </View>
+            <Text class="text-xs font-medium text-foreground">本机算力执行器绑定</Text>
           </View>
 
           <View class="flex-row items-center gap-1.5">
@@ -449,7 +443,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
           <If when={localBindingEnabled()}>
             <View testID="bots-create-local-harness-fields" class="gap-2.5 pt-0.5">
               <View class="gap-1.5">
-                <Text class="text-xs font-medium text-ink-secondary">本机执行器（内置 ZeroClaw 置顶）</Text>
+                <Text class="text-xs font-medium text-ink-secondary">本机执行器</Text>
                 <View class="flex-row flex-wrap items-center gap-1.5">
                   <Each of={LOCAL_HARNESS_KINDS} key={(k) => k}>
                     {(kind) => {
@@ -501,7 +495,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
                 <View class="gap-0.5 flex-1 pr-2">
                   <Text class="text-xs font-medium text-foreground">节点离线时自动回退云端</Text>
                   <Text class="text-xs text-ink-tertiary">
-                    关闭后，节点离线将暂停执行以避免静默降级
+                    关闭后离线将暂停执行
                   </Text>
                 </View>
                 <ToneSwitch
@@ -730,7 +724,7 @@ function CreateBotDialogInner(props: CreateBotDialogInnerProps): JSX.Element {
 
               <View class="gap-1.5">
                 <Text class="text-xs font-medium text-ink-secondary">
-                  授权本机目录（FolderTrustStore 校验）
+                  授权本机目录
                 </Text>
                 <View class="flex-row items-center gap-1.5">
                   <View class="flex-1">
@@ -898,7 +892,6 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
     <ToneDialog
       open={true}
       title={bt("roster.newRoom")}
-      description="拉入多位 AI 同事，在统一上下文中通过 @同事名 或 @all 协同。"
       testID="bots-create-room-dialog"
       widthClass="w-[460px]"
       onClose={props.onClose}
@@ -1009,7 +1002,7 @@ function CreateRoomDialogInner(props: CreateRoomDialogInnerProps): JSX.Element {
           <View class="gap-0.5">
             <Text class="text-xs font-medium text-ink-secondary">总结官（可选）</Text>
             <Text class="text-xs text-ink-tertiary">
-              多位同事并行回复后，由指定同事自动输出确定性结论摘要。
+              并行回复后自动汇总摘要
             </Text>
           </View>
           <View class="flex-row flex-wrap items-center gap-1.5">

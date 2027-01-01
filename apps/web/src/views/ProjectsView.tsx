@@ -513,9 +513,6 @@ export function ProjectsView() {
           <div className="proj-empty-state">
             <FolderKanban size={28} strokeWidth={1.5} />
             <p className="proj-empty-title">当前空间暂无项目</p>
-            <p className="proj-empty-desc">
-              创建一个项目来组织里程碑、任务状态流转与跨模块 `fdb://` 关联。
-            </p>
           </div>
         ) : (
           <>
@@ -635,7 +632,7 @@ export function ProjectsView() {
                   <div className="proj-empty-state">
                     <p className="proj-empty-title">暂无匹配的任务</p>
                     <p className="proj-empty-desc">
-                      尝试调整筛选条件，或点击右上角「新建任务」添加第一项任务。
+                      调整筛选条件或新建任务。
                     </p>
                   </div>
                 ) : (
@@ -953,7 +950,7 @@ export function ProjectsView() {
           <div className="proj-drawer-body">
             {/* Allowed State Transitions */}
             <div className="proj-drawer-section">
-              <span className="proj-label">状态流转（仅显示合法目标状态）</span>
+              <span className="proj-label">状态流转</span>
               <div className="proj-transition-row">
                 {ALLOWED_TRANSITIONS[selectedTask.status].map((nextStatus) => (
                   <button
@@ -1082,7 +1079,7 @@ export function ProjectsView() {
               </label>
 
               <label className="proj-field">
-                <span className="proj-label">关联资源 URI（每行一个 `fdb://`）</span>
+                <span className="proj-label">关联资源 URI（每行一个 fdb://）</span>
                 <textarea
                   className="proj-textarea proj-textarea-mono"
                   placeholder="fdb://kb/doc-id&#10;fdb://meetings/meeting-id"
@@ -1134,7 +1131,6 @@ export function ProjectsView() {
           if (!open) setModal({ kind: 'none' });
         }}
         title="新建项目"
-        description="在当前工作空间创建项目以管理里程碑与任务。"
         footer={
           modal.kind === 'create_project' ? (
             <div className="proj-dialog-footer-actions">
@@ -1416,7 +1412,7 @@ export function ProjectsView() {
             </div>
 
             <label className="proj-field">
-              <span className="proj-label">关联 `fdb://` URI（每行一个）</span>
+              <span className="proj-label">关联 fdb:// URI（每行一个）</span>
               <textarea
                 className="proj-textarea proj-textarea-mono"
                 placeholder="fdb://kb/doc-id"
@@ -1477,9 +1473,7 @@ export function ProjectsView() {
           ) : null
         }
       >
-        <p className="proj-confirm-note">
-          删除后该任务及其关联记录将从当前项目中移除。
-        </p>
+        {null}
       </ModalDialog>
     </PageFrame>
   );

@@ -14,7 +14,6 @@ import {
   Moon,
   RefreshCw,
   Settings,
-  ShieldCheck,
   Sun,
   Table2,
   Terminal,
@@ -101,7 +100,6 @@ export function NavRail({
   activeSection,
   onSelectSection,
   enabledPlugins,
-  pendingApprovalCount,
   chatDot = null,
   updateCheck,
   versionLabel,
@@ -194,27 +192,6 @@ export function NavRail({
             </button>
           </ActionTooltip>
         ) : null}
-
-        <ActionTooltip
-          label={
-            pendingApprovalCount > 0 ? '审批中心（有待处理事项）' : '审批中心'
-          }
-        >
-          <button
-            type="button"
-            className={`nav-rail-btn${activeSection === 'approvals' ? ' is-active' : ''}`}
-            onClick={() => onSelectSection('approvals')}
-            aria-label="审批中心"
-            aria-current={activeSection === 'approvals' ? 'page' : undefined}
-          >
-            <ShieldCheck size={19} strokeWidth={1.75} />
-            {pendingApprovalCount > 0 ? (
-              <span className="nav-rail-dot" aria-hidden="true">
-                <span className="notification-dot needs-you" />
-              </span>
-            ) : null}
-          </button>
-        </ActionTooltip>
 
         {isEnabled('core.bots') ? (
           <ActionTooltip label="多 Bot 协作">
@@ -321,10 +298,14 @@ export function NavRail({
         <ActionTooltip label="系统设置 (⌘,)">
           <button
             type="button"
-            className={`nav-rail-btn${activeSection === 'settings' ? ' is-active' : ''}`}
+            className={`nav-rail-btn${activeSection === 'settings' || activeSection === 'approvals' ? ' is-active' : ''}`}
             onClick={() => onSelectSection('settings')}
             aria-label="系统设置"
-            aria-current={activeSection === 'settings' ? 'page' : undefined}
+            aria-current={
+              activeSection === 'settings' || activeSection === 'approvals'
+                ? 'page'
+                : undefined
+            }
           >
             <Settings size={19} strokeWidth={1.75} />
           </button>

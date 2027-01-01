@@ -407,7 +407,7 @@ function ManifestPermissionModal({
   return (
     <ExtModal
       open={Boolean(spec)}
-      title={`ManifestV2 沙箱权限审查 · ${spec.id}`}
+      title={`权限审查 · ${spec.id}`}
       onClose={onClose}
     >
       <div className="ext-dialog-body">
@@ -437,7 +437,7 @@ function ManifestPermissionModal({
 
           <div className="ext-manifest-block">
             <span className="ext-manifest-block-title">
-              网络与出站域名白名单 ({spec.permissions.network})
+              网络出站 ({spec.permissions.network})
             </span>
             {spec.permissions.egressDomains.length === 0 ? (
               <span className="ext-row-sub">完全断网隔离（无出站权限）</span>
@@ -454,7 +454,7 @@ function ManifestPermissionModal({
 
           <div className="ext-manifest-block">
             <span className="ext-manifest-block-title">
-              资源读取与 HITL 写入边界
+              读写权限
             </span>
             <span className="ext-row-sub">
               只读：
@@ -472,7 +472,7 @@ function ManifestPermissionModal({
 
           <div className="ext-manifest-block">
             <span className="ext-manifest-block-title">
-              沙箱资源配额与运行时
+              资源配额
             </span>
             <span className="ext-row-sub tabular-nums">
               {spec.runtime.tier} / {spec.runtime.transport} · CPU{' '}
@@ -486,7 +486,7 @@ function ManifestPermissionModal({
         {spec.vaultSecrets.length > 0 ? (
           <div className="ext-manifest-block">
             <span className="ext-manifest-block-title">
-              Vault 密钥依赖（仅注入沙箱进程环境变量）
+              Vault 密钥依赖
             </span>
             {spec.vaultSecrets.map((secret) => (
               <div key={secret.key} className="ext-manifest-secret-row">
@@ -513,8 +513,7 @@ function ManifestPermissionModal({
             onChange={(e) => setAcknowledged(e.target.checked)}
           />
           <span>
-            我已核对以上 ManifestV2 沙箱权限分级、网络出站白名单与 HITL
-            写入范围，确认放行该扩展接入。
+            我已核对以上权限与网络白名单，确认接入。
           </span>
         </label>
       </div>
@@ -761,9 +760,6 @@ function McpConnectorsTab({
       <div className="ext-header">
         <div>
           <h2 className="ext-heading">MCP 连接器</h2>
-          <p className="ext-desc">
-            接入外部 HTTP 或 STDIO 协议 MCP 服务，同步工具目录并自动执行熔断保护。
-          </p>
         </div>
         <div className="ext-header-actions">
           <button
@@ -804,7 +800,7 @@ function McpConnectorsTab({
           <div className="ext-empty-state">正在加载 MCP 服务列表…</div>
         ) : servers.length === 0 ? (
           <div className="ext-empty-state">
-            尚未配置 MCP 服务。点击右上角「添加 MCP 服务」接入工具连接器。
+            暂无 MCP 服务。
           </div>
         ) : (
           servers.map((server) => {
@@ -1271,9 +1267,6 @@ function SpaceSkillsTab() {
       <div className="ext-header">
         <div>
           <h2 className="ext-heading">空间技能 (SKILL.md)</h2>
-          <p className="ext-desc">
-            将团队规范与工作流沉淀为可复用的斜杠技能胶囊，在对话中通过 / 快速调用。
-          </p>
         </div>
         <div className="ext-header-actions">
           {spaces.length > 0 ? (
@@ -1328,7 +1321,7 @@ function SpaceSkillsTab() {
           <div className="ext-empty-state">正在加载空间技能…</div>
         ) : skills.length === 0 ? (
           <div className="ext-empty-state">
-            当前空间暂无技能胶囊。点击「新建技能」创建团队专属 SKILL.md。
+            当前空间暂无技能。
           </div>
         ) : (
           skills.map((skill) => (
@@ -1472,9 +1465,6 @@ function SpaceSkillsTab() {
                   {scanState.kind === 'scanning' ? '预检中…' : '执行安全预检'}
                 </span>
               </button>
-              <span className="ext-row-sub">
-                保存前建议先扫描潜在的提示词注入或越权指令
-              </span>
             </div>
 
             {scanState.kind === 'error' ? (
@@ -1603,8 +1593,6 @@ function WirePluginsTab({
 
   const reverseMcpUrl = `${window.location.origin}/api/v1/mcp`;
   const imCallbackUrl = `${window.location.origin}/api/v1/channels/approvals/callback`;
-  const devWatchCommand =
-    'fdbase plugin dev --watch ./plugins/templates/starter-plugin';
 
   const loadPlugins = useCallback(
     async (signal?: AbortSignal) => {
@@ -1653,7 +1641,7 @@ function WirePluginsTab({
       setLastHotReloadAt(new Date().toISOString());
       setStatus({
         kind: 'notice',
-        message: `已完成本地插件热重载探测，当前在线 ${list.length} 个 Wire v2 插件。`,
+        message: `热重载同步完成，在线 ${list.length} 个插件。`,
       });
     } catch (err) {
       setStatus({ kind: 'error', message: humanizeApiError(err) });
@@ -1668,10 +1656,7 @@ function WirePluginsTab({
     <>
       <div className="ext-header">
         <div>
-          <h2 className="ext-heading">Wire 插件、热重载与外部桥接</h2>
-          <p className="ext-desc">
-            管理在线 Wire v2 外部扩展进程、本地开发热重载、ManifestV2 沙箱权限审查及外部桥接指南。
-          </p>
+          <h2 className="ext-heading">Wire 插件与桥接</h2>
         </div>
         <div className="ext-header-actions">
           <button
@@ -1706,7 +1691,7 @@ function WirePluginsTab({
             <div className="ext-row-info">
               <div className="ext-badges">
                 <Flame size={14} strokeWidth={1.75} />
-                <span className="ext-row-title">Sidecar / Wire v2 热重载监听</span>
+                <span className="ext-row-title">本地热重载监听</span>
                 <span
                   className={`ext-pill${
                     hotReloadBusy
@@ -1726,7 +1711,7 @@ function WirePluginsTab({
               <span className="ext-row-sub tabular-nums">
                 {lastHotReloadAt
                   ? `最近热重载同步：${formatDateTime(lastHotReloadAt)} · 在线插件 ${plugins.length} 个`
-                  : '在本地终端启动监听后，点击右侧按钮立即刷新 Wire v2 工具目录与心跳状态。'}
+                  : '刷新工具目录与心跳状态。'}
               </span>
             </div>
             <div className="ext-row-actions">
@@ -1753,34 +1738,11 @@ function WirePluginsTab({
               </button>
             </div>
           </div>
-
-          <div className="ext-endpoint-box">
-            <code className="ext-endpoint-code selectable">
-              {devWatchCommand}
-            </code>
-            <button
-              type="button"
-              className="ext-action-btn"
-              onClick={() => void handleCopy('dev-watch', devWatchCommand)}
-            >
-              {copiedKey === 'dev-watch' ? (
-                <>
-                  <Check size={13} strokeWidth={2} />
-                  <span>已复制</span>
-                </>
-              ) : (
-                <>
-                  <Copy size={13} strokeWidth={1.75} />
-                  <span>复制开发命令</span>
-                </>
-              )}
-            </button>
-          </div>
         </div>
       </div>
 
       {/* External Bridges Quick Configuration Guides */}
-      <h3 className="ext-section-title">外部扩展快捷配置指南（ManifestV2）</h3>
+      <h3 className="ext-section-title">外部桥接</h3>
       <div className="ext-guide-grid">
         {/* Guide 1: Authenticated Browser MCP (ext-auth-browser) */}
         <div className="ext-card ext-guide-card">
@@ -1795,8 +1757,7 @@ function WirePluginsTab({
               ) : null}
             </div>
             <p className="ext-row-sub">
-              复用本机已登录浏览器会话执行受控网页抓取与表单交互（Streamable HTTP，出站限定
-              <code>docs.github.com</code> / <code>github.com</code>，写入经 HITL 审批）。
+              出站限定 <code>docs.github.com</code> / <code>github.com</code>，写入经审批。
             </p>
             <div className="ext-tool-pills">
               <span className="ext-mono-badge">browser.read</span>
@@ -1817,7 +1778,7 @@ function WirePluginsTab({
                 }
               >
                 <ShieldCheck size={13} strokeWidth={1.75} />
-                <span>ManifestV2 权限审查</span>
+                <span>权限审查</span>
               </button>
               <button
                 type="button"
@@ -1854,8 +1815,7 @@ function WirePluginsTab({
               ) : null}
             </div>
             <p className="ext-row-sub">
-              将 HITL 审批卡片双向同步至 Telegram / Slack / Webhook，审批按钮回调经
-              <code>FDBASE_CALLBACK_SIGNING_SECRET</code> HMAC 验签后直接生效。
+              回调使用 <code>FDBASE_CALLBACK_SIGNING_SECRET</code> 验签。
             </p>
             <div className="ext-endpoint-box">
               <code className="ext-endpoint-code selectable">
@@ -1890,7 +1850,7 @@ function WirePluginsTab({
                 }
               >
                 <ShieldCheck size={13} strokeWidth={1.75} />
-                <span>ManifestV2 权限审查</span>
+                <span>权限审查</span>
               </button>
             </div>
           </div>
@@ -1898,14 +1858,13 @@ function WirePluginsTab({
       </div>
 
       {/* Reverse MCP Server Connection Card */}
-      <h3 className="ext-section-title">反向 MCP Server 接入点</h3>
+      <h3 className="ext-section-title">反向 MCP 接入点</h3>
       <div className="ext-card">
         <div className="ext-row-stack">
           <div className="ext-row-info">
             <span className="ext-row-title">Streamable HTTP MCP 端点</span>
             <span className="ext-row-sub">
-              支持通过 Bearer Token 或「系统设置 → 安全与令牌」签发的 Scoped API Token 鉴权接入（Header：
-              <code>Authorization: Bearer &lt;token&gt;</code>）。
+              Header：<code>Authorization: Bearer &lt;token&gt;</code>
             </span>
           </div>
           <div className="ext-endpoint-box">
@@ -1932,13 +1891,13 @@ function WirePluginsTab({
       </div>
 
       {/* Connected Wire v2 External Plugins */}
-      <h3 className="ext-section-title">已连接的 Wire v2 外部插件</h3>
+      <h3 className="ext-section-title">已连接插件</h3>
       <div className="ext-card">
         {isLoading && plugins.length === 0 ? (
           <div className="ext-empty-state">正在查询在线 Wire 插件…</div>
         ) : plugins.length === 0 ? (
           <div className="ext-empty-state">
-            当前暂无在线的 Wire v2 外部插件连接。
+            暂无在线插件。
           </div>
         ) : (
           plugins.map((plugin) => (

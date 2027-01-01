@@ -21,9 +21,6 @@ import { LoginView } from './views/LoginView';
 import { SetupView } from './views/SetupView';
 import './styles/app.css';
 
-const ApprovalsView = lazy(() =>
-  import('./views/ApprovalsView').then((m) => ({ default: m.ApprovalsView })),
-);
 const BotsMatrixView = lazy(() =>
   import('./views/BotsMatrixView').then((m) => ({ default: m.BotsMatrixView })),
 );
@@ -856,7 +853,7 @@ function WorkspaceApp() {
     effectiveSection === 'chat'
       ? selectedConversation?.title || '对话工作台'
       : effectiveSection === 'approvals'
-        ? '审批中心'
+        ? '系统设置 · 审批记录'
         : effectiveSection === 'bots'
           ? '多 Bot 协作'
           : effectiveSection === 'kb'
@@ -910,6 +907,10 @@ function WorkspaceApp() {
           onGoBack={handleGoBack}
           onGoForward={handleGoForward}
           onOpenCommandPalette={() => setOverlay({ kind: 'command_palette' })}
+          onOpenApprovalLog={() => handleNavigateSection('approvals')}
+          onJumpToConversation={(convId) => {
+            handleSelectConversationWithHistory(convId);
+          }}
           desktopInspectorOpen={overlay.kind === 'desktop_inspector'}
           onOpenDesktopInspector={() =>
             setOverlay((prev) =>
@@ -1028,12 +1029,20 @@ function WorkspaceApp() {
                   }
                 >
                   {effectiveSection === 'approvals' ? (
-                    <ApprovalsView
+                    <SettingsView
+                      initialSection="approvals"
+                      section="approvals"
+                      onSectionChange={(next) => {
+                        if (next !== 'approvals') {
+                          handleNavigateSection('settings');
+                        }
+                      }}
                       selectedApprovalId={selectedApprovalId}
                       onSelectApproval={setSelectedApprovalId}
                       onJumpToConversation={(convId) => {
                         handleSelectConversationWithHistory(convId);
                       }}
+                      onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
                     />
                   ) : effectiveSection === 'bots' ? (
                     <BotsMatrixView />
@@ -1066,6 +1075,11 @@ function WorkspaceApp() {
                     />
                   ) : (
                     <SettingsView
+                      selectedApprovalId={selectedApprovalId}
+                      onSelectApproval={setSelectedApprovalId}
+                      onJumpToConversation={(convId) => {
+                        handleSelectConversationWithHistory(convId);
+                      }}
                       onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
                     />
                   )}

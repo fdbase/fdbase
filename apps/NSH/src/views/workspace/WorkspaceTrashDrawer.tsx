@@ -104,12 +104,8 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
 
   const sheetSubtitle = () => {
     const count = props.items.length;
-    if (count === 0) {
-      return isEn()
-        ? "Archived items can be restored anytime"
-        : "已移入回收站的内容可随时还原";
-    }
-    return isEn() ? `${count} archived items` : `${count} 项已移入回收站`;
+    if (count === 0) return undefined;
+    return isEn() ? `${count} archived items` : `${count} 项`;
   };
 
   return (
@@ -182,8 +178,8 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
             title={isEn() ? "Trash is empty" : "回收站为空"}
             description={
               isEn()
-                ? "Deleted pages, tables, and files stay here so you can restore or remove them permanently."
-                : "删除的文档、多维表与文件会暂存于此，可随时一键还原或彻底清理。"
+                ? "Deleted items stay here until permanently removed."
+                : "删除的内容会暂存于此。"
             }
           />
         </If>
@@ -192,11 +188,6 @@ export function WorkspaceTrashDrawer(props: WorkspaceTrashDrawerProps): JSX.Elem
         <If when={props.items.length > 0 && filteredItems().length === 0}>
           <ToneEmpty
             title={isEn() ? "No matching items" : "未找到匹配项目"}
-            description={
-              isEn()
-                ? "Try a different keyword to find archived items."
-                : "请更换关键词或清除筛选条件。"
-            }
             actionLabel={isEn() ? "Clear search" : "清除搜索"}
             onAction={() => {
               searchRaw.set("");

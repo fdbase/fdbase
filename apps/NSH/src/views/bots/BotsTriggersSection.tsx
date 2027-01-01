@@ -709,12 +709,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
       <If
         when={Boolean(props.selectedBot)}
-        else={
-          <ToneEmpty
-            title="未选择 AI 同事"
-            description="暂无可配置值班的同事，请先在左侧名册选择或创建 AI 同事。"
-          />
-        }
+        else={<ToneEmpty title="未选择 AI 同事" />}
       >
         <View class="gap-3">
           <View class="flex-row items-center justify-between">
@@ -986,7 +981,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                         </View>
                       </If>
                       <Text class="text-xs text-ink-tertiary">
-                        {`调度时区：${timeZoneInput()}（预览已换算为本机时区）`}
+                        {`${timeZoneInput()} · 本机预览`}
                       </Text>
                     </View>
                   </If>
@@ -1155,11 +1150,11 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
               </View>
 
               <View class="flex-row items-center justify-between pt-0.5">
-                <Text class="text-xs font-medium text-ink-secondary">无异常 (pass) 静默完成</Text>
+                <Text class="text-xs font-medium text-ink-secondary">无异常静默完成</Text>
                 <ToneSwitch
                   size="sm"
                   checked={quietPassInput()}
-                  accessibilityLabel="无异常 (pass) 静默完成"
+                  accessibilityLabel="无异常静默完成"
                   testID="bots-trigger-quiet-pass-switch"
                   onChange={(next) => quietPassInput.set(next)}
                 />
@@ -1191,12 +1186,7 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
 
           <If
             when={botTriggers().length > 0}
-            else={
-              <ToneEmpty
-                title="尚未配置值班触发器"
-                description={`点击上方「+ 新建触发器」或选择预设，即可让 ${props.selectedBot!.name} 自动值班。`}
-              />
-            }
+            else={<ToneEmpty title="尚未配置值班触发器" />}
           >
             <View class="gap-2.5">
               <Each of={botTriggers()} key={(tr) => tr.id}>

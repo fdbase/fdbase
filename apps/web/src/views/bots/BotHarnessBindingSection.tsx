@@ -42,7 +42,7 @@ export function BotHarnessBindingFields({
     () =>
       LOCAL_HARNESS_KINDS.map((kind) => ({
         value: kind,
-        label: kind === 'zeroclaw' ? 'ZeroClaw（推荐默认）' : formatHarnessEngineLabel(kind),
+        label: kind === 'zeroclaw' ? 'ZeroClaw' : formatHarnessEngineLabel(kind),
       })),
     [],
   );
@@ -77,7 +77,7 @@ export function BotHarnessBindingFields({
           value={computeNodeId}
           onChange={(e) => onComputeNodeIdChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="例如：desktop-mac-studio（留空自动匹配在线节点）"
+          placeholder="留空自动匹配在线节点"
           aria-label="本机算力节点标识"
           disabled={saving}
         />
@@ -91,7 +91,7 @@ export function BotHarnessBindingFields({
           value={workspaceDir}
           onChange={(e) => onWorkspaceDirChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="例如：/Users/dev/project（可选，受节点白名单约束）"
+          placeholder="/Users/dev/project（可选）"
           aria-label="本机工作区目录"
           disabled={saving}
         />
@@ -203,9 +203,7 @@ export function BotHarnessBindingCard({
           onFallbackToCloudChange={setFallbackToCloud}
           onEnterKey={() => void handleSave()}
         />
-      ) : (
-        <p className="bots-profile-desc">未绑定本机算力节点，所有调用默认在服务端云端执行。</p>
-      )}
+      ) : null}
 
       <div className="bots-harness-actions">
         {inspectedBot.local_harness_binding ? (

@@ -188,7 +188,7 @@ export function BotsRosterPane(props: BotsRosterPaneProps): JSX.Element {
             when={props.bots.length > 0}
             else={
               <View class="px-2 py-2.5">
-                <Text class="text-xs text-ink-tertiary">暂无 AI 同事，点击上方快速创建</Text>
+                <Text class="text-xs text-ink-tertiary">暂无 AI 同事</Text>
               </View>
             }
           >

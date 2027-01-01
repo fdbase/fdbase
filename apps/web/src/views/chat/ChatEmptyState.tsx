@@ -32,9 +32,6 @@ export function ChatEmptyState({
 
         <div className="chat-empty-heading">
           <h2 className="chat-empty-title">开始新协作</h2>
-          <p className="chat-empty-desc">
-            在「{activeSpaceName}」发起对话，直接编写代码、检索知识库或执行受控审批任务。
-          </p>
         </div>
 
         <div
@@ -108,9 +105,6 @@ export function ChatThreadWelcome({
       <h3 className="chat-thread-welcome-title">
         {conversation.title || '新对话'}
       </h3>
-      <p className="chat-thread-welcome-desc">
-        {conversation.agent_name || '协作助手'}已就绪，输入下方消息或选择快捷开场。
-      </p>
       <div className="chat-welcome-chips">
         {STARTER_PROMPTS.slice(0, 3).map((starter) => (
           <button

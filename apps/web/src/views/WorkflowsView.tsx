@@ -732,9 +732,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
 
               {wf.workflows.length === 0 ? (
                 <div className="wf-rail-empty">
-                  <p className="wf-empty-desc">
-                    暂无持久化工作流，点击「新建工作流」编排第一个 DAG 流程。
-                  </p>
+                  <p className="wf-empty-desc">暂无工作流。</p>
                 </div>
               ) : (
                 <div className="wf-rail-list" role="list">
@@ -777,11 +775,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
               {!wf.selectedWorkflow ? (
                 <div className="wf-empty-state">
                   <GitBranch size={28} strokeWidth={1.5} />
-                  <p className="wf-empty-title">选择或新建一个持久化工作流</p>
-                  <p className="wf-empty-desc">
-                    支持 Compute、Condition、WriteAction (HITL) 与 Notify
-                    节点编排，每步执行自动落盘检查点并支持审批挂起续跑。
-                  </p>
+                  <p className="wf-empty-title">选择或新建工作流</p>
                 </div>
               ) : (
                 <>
@@ -941,10 +935,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
             {/* ObjectType Selector & OSP/PSP Policy Summary Strip */}
             <div className="wf-onto-types-bar" aria-label="本体对象类型">
               {onto.objectTypes.length === 0 ? (
-                <span className="wf-empty-desc">
-                  当前空间暂无本体对象类型，请先新建对象类型并配置 OSP/PSP
-                  策略。
-                </span>
+                <span className="wf-empty-desc">暂无对象类型。</span>
               ) : (
                 onto.objectTypes.map((objType) => {
                   const isSelected = objType.id === onto.selectedTypeId;
@@ -1068,7 +1059,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
                       <Database size={26} strokeWidth={1.5} />
                       <p className="wf-empty-title">当前视图下暂无可见对象</p>
                       <p className="wf-empty-desc">
-                        可能尚未创建实例，或受 OSP 行级安全策略限制仅显示当前角色有权访问的记录。
+                        未创建实例，或当前角色无可见记录。
                       </p>
                     </div>
                   ) : (
@@ -1220,9 +1211,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
               <div className="wf-empty-state">
                 <Database size={28} strokeWidth={1.5} />
                 <p className="wf-empty-title">暂无本体对象类型</p>
-                <p className="wf-empty-desc">
-                  创建 ObjectType 定义实体模型、OSP 行级归属与 PSP 列级脱敏规则。
-                </p>
               </div>
             )}
           </div>
@@ -1246,9 +1234,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
           <div className="wf-ledger-runs" role="list">
             {wf.runs.length === 0 ? (
               <div className="wf-rail-empty">
-                <p className="wf-empty-desc">
-                  暂无运行记录，点击「立即运行」触发首次持久化执行。
-                </p>
+                <p className="wf-empty-desc">暂无运行记录。</p>
               </div>
             ) : (
               wf.runs.map((run) => {
@@ -1391,7 +1377,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
           if (!open) setModal({ kind: 'none' });
         }}
         title="新建工作流"
-        description="编排持久化 DAG 步骤节点，写操作节点自动接入 HITL 审批门控。"
         className="wf-dialog-wide"
         footer={
           modal.kind === 'create_workflow' ? (
@@ -1615,7 +1600,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
         title="确认删除工作流"
         description={
           modal.kind === 'delete_workflow'
-            ? `确定要永久删除工作流「${modal.workflowName}」吗？关联的历史运行记录也会被清理。`
+            ? `永久删除「${modal.workflowName}」及历史运行记录，不可撤销。`
             : undefined
         }
         footer={
@@ -1641,7 +1626,7 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
           ) : null
         }
       >
-        <p className="wf-confirm-note">此操作不可撤销，请确认后再继续。</p>
+        {null}
       </ModalDialog>
 
       {/* Create Ontology ObjectType Dialog */}
@@ -1651,7 +1636,6 @@ export function WorkflowsView({ rosterCollapsed }: WorkflowsViewProps) {
           if (!open) setModal({ kind: 'none' });
         }}
         title="新建本体对象类型"
-        description="配置对象属性、OSP 行级访问策略与 PSP 列级脱敏规则。"
         className="wf-dialog-wide"
         footer={
           modal.kind === 'create_object_type' ? (

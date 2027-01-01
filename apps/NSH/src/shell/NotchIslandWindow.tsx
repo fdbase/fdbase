@@ -183,12 +183,9 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
                   </Text>
                 </View>
               </If>
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-ink-tertiary">⌥Y 允许 · ⌥N 拒绝（不抢焦点）</Text>
-                <View class="flex-row items-center gap-2">
-                  <ToneButton variant="ghost" size="sm" label="拒绝 ⌥N" testID="notch-reject-btn" onPress={() => { const a = snapshot().approval; if (a) void props.onReject?.(a.id); }} />
-                  <ToneButton variant="primary" size="sm" label="允许 ⌥Y" testID="notch-approve-btn" onPress={() => { const a = snapshot().approval; if (a) void props.onApprove?.(a.id); }} />
-                </View>
+              <View class="flex-row items-center justify-end gap-2">
+                <ToneButton variant="ghost" size="sm" label="拒绝 ⌥N" testID="notch-reject-btn" onPress={() => { const a = snapshot().approval; if (a) void props.onReject?.(a.id); }} />
+                <ToneButton variant="primary" size="sm" label="允许 ⌥Y" testID="notch-approve-btn" onPress={() => { const a = snapshot().approval; if (a) void props.onApprove?.(a.id); }} />
               </View>
             </View>
           </If>
@@ -219,7 +216,7 @@ export function NotchIslandSurface(props: NotchIslandSurfaceProps): JSX.Element 
                 <ToneThinkingOrb size="sm" tone="neutral" active={snapshot().animationsActive} screenAwake={notchScreenAwake()} label="语音处理中" testID="notch-voice-orb" />
               </View>
               <Text class="text-xs text-ink-secondary line-clamp-2" style={{ numberOfLines: 2 }}>
-                {snapshot().voice?.preview ?? "松开或再次按快捷键即可结束听写"}
+                {snapshot().voice?.preview ?? "再次按快捷键结束"}
               </Text>
               <View class="flex-row justify-end"><ToneButton variant="ghost" size="sm" label="收起" onPress={handleToggleExpand} /></View>
             </View>

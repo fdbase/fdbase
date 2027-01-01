@@ -16,6 +16,7 @@ import {
 } from "../lib/shortcuts";
 import {
   activeRoute,
+  activeRouteParams,
   activeServer,
   activeSpaceId,
   appearanceMode,
@@ -188,9 +189,8 @@ function buildNavItems(): CommandItem[] {
       id: "nav:approvals",
       label: t("cmd.nav.approvals"),
       group: t("cmd.group.nav"),
-      shortcut: getRouteShortcutCombo("approvals"),
-      checked: cur === "approvals",
-      keywords: ["approvals", "hitl", "review", "审批", "审批中心"],
+      checked: cur === "settings" && activeRouteParams().settingsSection === "approvals",
+      keywords: ["approvals", "hitl", "review", "audit", "审批", "审批记录", "审批日志", "审批中心"],
     },
     {
       id: "nav:plugins",
@@ -496,7 +496,7 @@ function CommandPaletteInner(): JSX.Element {
         navigate("meetings");
         break;
       case "nav:approvals":
-        navigate("approvals");
+        navigate("settings", { settingsSection: "approvals" });
         break;
       case "nav:plugins":
         navigate("plugins");

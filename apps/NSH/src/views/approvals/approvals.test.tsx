@@ -142,7 +142,7 @@ describe("approvalsModel classification & filtering", () => {
 });
 
 describe("ApprovalsView headless UI", () => {
-  test("loads server + local Shim HITL approvals, filters by category/risk/status, and executes Approve/Reject with note", async () => {
+  test("loads server + local Shim HITL approvals, filters by risk/status, hides empty detail pane, and executes Approve/Reject with note", async () => {
     const app = await open("./ApprovalsTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -156,17 +156,17 @@ describe("ApprovalsView headless UI", () => {
     await app.waitFor("id:approval-row-apr-mem-01");
     await app.waitFor("id:approval-row-apr-plug-01");
 
-    expect(app.texts()).toContain("审批中心 (HITL)");
+    expect(app.texts()).toContain("审批记录");
     expect(app.texts()).toContain("本机高危委托 HITL (shim-sess-01)");
     expect(app.texts()).toContain("批量更新 CRM 客户状态");
 
-    // Filter by category: Plugin Perm
-    await app.press("id:approvals-cat-plugin_permission");
+    // Filter by High risk
+    await app.press("id:approvals-risk-high");
     await app.waitFor("id:approval-row-apr-plug-01");
     expect(app.texts()).not.toContain("批量更新 CRM 客户状态");
 
-    // Reset to All Types
-    await app.press("id:approvals-cat-all");
+    // Reset risk filter to All Risks
+    await app.press("id:approvals-risk-all");
     await app.waitFor("id:approval-row-apr-bot-01");
 
     // Select Bot Write approval, add review note, and Approve
@@ -186,5 +186,10 @@ describe("ApprovalsView headless UI", () => {
     await app.press("id:approvals-status-approved");
     await app.waitFor("id:approval-row-apr-bot-01");
     await app.waitFor("id:approval-row-apr-done-01");
+
+    // Empty state (high-risk + approved -> 0 items) hides the detail drawer
+    await app.press("id:approvals-risk-high");
+    await app.waitFor("text:暂无匹配的审批记录");
+    expect(app.texts()).not.toContain("选择一条审批单查看详情");
   });
 });

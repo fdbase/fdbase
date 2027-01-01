@@ -314,7 +314,7 @@ export function ZCodeModelSelector({
                   onClick={() => handleSelect(AUTO_MODEL_KEY)}
                 >
                   <span className="zcode-model-option-main">
-                    <span className="zcode-model-option-name">自动（默认模型）</span>
+                    <span className="zcode-model-option-name">自动</span>
                     {defaultEntry ? (
                       <span className="zcode-model-option-sub">
                         {defaultEntry.provider_name} · {defaultEntry.display_name}

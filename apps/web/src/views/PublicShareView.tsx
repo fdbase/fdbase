@@ -546,9 +546,6 @@ export function PublicShareView({ token }: PublicShareViewProps) {
             <h1 id="public-share-gate-title" className="public-share-gate-title">
               输入提取码查看内容
             </h1>
-            <p className="public-share-gate-desc">
-              此外部只读链接已启用提取码校验，验证通过后即可直接浏览。
-            </p>
           </header>
 
           {viewState.errorMessage ? (

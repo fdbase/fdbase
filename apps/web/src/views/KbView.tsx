@@ -366,9 +366,6 @@ export function KbView({
                         <FileText size={14} strokeWidth={1.75} />
                         <span className="ws-create-menu-text">
                           <span className="ws-create-menu-label">新建文档</span>
-                          <span className="ws-create-menu-desc">
-                            块级 Markdown，支持 / 斜杠与互嵌
-                          </span>
                         </span>
                       </button>
                       {onSelectTable && isPluginEnabled('core.tables') ? (
@@ -383,9 +380,6 @@ export function KbView({
                             <span className="ws-create-menu-label">
                               {creatingTable ? '创建数据表中…' : '新建多维表格'}
                             </span>
-                            <span className="ws-create-menu-desc">
-                              表格、看板、日历与画廊多视图
-                            </span>
                           </span>
                         </button>
                       ) : null}
@@ -397,9 +391,6 @@ export function KbView({
                         <Upload size={14} strokeWidth={1.75} />
                         <span className="ws-create-menu-text">
                           <span className="ws-create-menu-label">上传文件</span>
-                          <span className="ws-create-menu-desc">
-                            保存原件并自动提取全文索引
-                          </span>
                         </span>
                       </button>
                     </Popover.Popup>
@@ -511,9 +502,7 @@ export function KbView({
                 kb.documents.length === 0 ? (
                   <div className="kb-roster-empty">正在加载知识库…</div>
                 ) : kb.folders.length === 0 && kb.documents.length === 0 ? (
-                  <div className="kb-roster-empty">
-                    当前空间暂无文档，点击右上角 + 新建 Markdown 或上传文件
-                  </div>
+                  <div className="kb-roster-empty">暂无文档</div>
                 ) : (
                   renderFolderTree('root', 0)
                 )}
@@ -536,10 +525,9 @@ export function KbView({
             <div className="kb-empty-icon" aria-hidden="true">
               <BookOpen size={22} strokeWidth={1.6} />
             </div>
-            <h2 className="kb-empty-title">知识库与文件空间</h2>
+            <h2 className="kb-empty-title">知识库</h2>
             <p className="kb-empty-desc">
-              选择左侧文档开始阅读与编辑，或在当前空间新建 Markdown
-              文档与上传资料；在对话中输入 @ 即可直接引用。
+              选择文档开始编辑，或在对话中输入 @ 引用。
             </p>
             <div className="kb-empty-actions">
               <button
@@ -752,7 +740,7 @@ export function KbView({
                   {kb.docDetail.content_md.trim().length > 0 ? (
                     <div className="kb-file-preview-box">
                       <div className="kb-file-preview-header">
-                        <span>文本内容预览（已自动提取并建索引）</span>
+                        <span>文本预览</span>
                         <button
                           type="button"
                           className="md-code-copy-btn"

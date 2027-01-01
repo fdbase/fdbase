@@ -162,7 +162,7 @@ const INITIAL_LOCAL_IMPORT_CANDIDATES: LocalImportCandidate[] = [
     default_model: 'qwen2.5:7b',
     api_key: '',
     is_default: true,
-    hint: '本机免密钥推理，适合离线值班与隐私文档处理',
+    hint: '本机免密钥推理',
     urlPlaceholder: '输入本机 Ollama 接口地址（端口 11434）',
   },
   {
@@ -175,7 +175,7 @@ const INITIAL_LOCAL_IMPORT_CANDIDATES: LocalImportCandidate[] = [
     default_model: 'claude-sonnet-4-20250514',
     api_key: '',
     is_default: false,
-    hint: '导入后密钥经 Vault 加密，界面仅保留脱敏指纹',
+    hint: '导入后加密存储',
     urlPlaceholder: '输入 Anthropic API Base URL',
   },
   {
@@ -188,7 +188,7 @@ const INITIAL_LOCAL_IMPORT_CANDIDATES: LocalImportCandidate[] = [
     default_model: 'gpt-4.1-mini',
     api_key: '',
     is_default: false,
-    hint: '兼容 OpenAI / Codex CLI 接口配置',
+    hint: '兼容 OpenAI / Codex',
     urlPlaceholder: '输入 OpenAI 兼容接口 Base URL',
   },
   {
@@ -201,7 +201,7 @@ const INITIAL_LOCAL_IMPORT_CANDIDATES: LocalImportCandidate[] = [
     default_model: 'local-model',
     api_key: '',
     is_default: false,
-    hint: '本机 OpenAI 兼容端点，无需外网密钥',
+    hint: '本机兼容端点',
     urlPlaceholder: '输入本机 LM Studio 接口地址（端口 1234）',
   },
 ];
@@ -854,7 +854,7 @@ export function SetupView({
         <header className="auth-header">
           <span className="auth-badge tabular-nums">
             <ShieldCheck size={13} strokeWidth={1.75} />
-            <span>60 秒极速上手 · 步骤 {step} / 3</span>
+            <span>步骤 {step} / 3</span>
           </span>
           <h1 id="setup-title" className="auth-title">
             {step === 1
@@ -863,13 +863,6 @@ export function SetupView({
                 ? '接入或导入模型服务'
                 : '一键启用预置值班机器人'}
           </h1>
-          <p className="auth-subtitle">
-            {step === 1
-              ? '先建立隔离空间与管理员凭证，随后可批量导入本机模型并启用值班机器人。'
-              : step === 2
-                ? '支持一键安全导入本机已配置的模型服务（自动脱敏加密），或手动添加单一接口。'
-                : '勾选即用的实用值班机器人，自动绑定定时巡检触发器与最小权限矩阵。'}
-          </p>
         </header>
 
         {/* 3-Step Progress Indicator */}
@@ -1602,7 +1595,7 @@ export function SetupView({
                   <div className="auth-field">
                     <div className="auth-label-row">
                       <label htmlFor="setup-provider-key" className="auth-label">
-                        API Key（AES-256-GCM Vault）
+                        API Key
                       </label>
                       <span className="auth-hint">
                         预览：{maskKeyPreview(providerApiKey)}
@@ -1802,8 +1795,7 @@ export function SetupView({
               {sasPanelExpanded ? (
                 <div className="auth-optional-body">
                   <p className="auth-hint">
-                    先锁定公钥承诺再揭露 6 位码；篡改公钥或未揭露批准将返回
-                    409。
+                    先锁定承诺，核对 6 位码后再批准。
                   </p>
                   <div className="auth-field-row">
                     <input
@@ -1926,12 +1918,11 @@ export function SetupView({
           </div>
         ) : null}
 
-        <footer className="auth-footer">
-          <span>单实例安全底座 · Argon2id</span>
-          {versionLabel ? (
+        {versionLabel ? (
+          <footer className="auth-footer">
             <span className="tabular-nums">{versionLabel}</span>
-          ) : null}
-        </footer>
+          </footer>
+        ) : null}
       </main>
     </div>
   );

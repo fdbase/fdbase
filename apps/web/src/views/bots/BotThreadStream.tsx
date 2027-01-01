@@ -133,10 +133,7 @@ export function BotThreadStream({
     return (
       <div className="bots-stream-empty">
         <CodyncAvatar seed="fdbase-team" size="lg" variant="room" />
-        <h2 className="bots-empty-title">组建你的 AI 同事与协作群</h2>
-        <p className="bots-empty-desc">
-          为不同岗位创建具名 AI 同事，或在协作房间里用 @ 提及多位同事分工配合。
-        </p>
+        <h2 className="bots-empty-title">组建你的 AI 同事</h2>
         <div className="bots-empty-actions">
           <button type="button" className="bots-primary-btn" onClick={onOpenCreateBot}>
             <Sparkles size={14} strokeWidth={1.75} />
@@ -161,9 +158,9 @@ export function BotThreadStream({
         <p className="bots-empty-meta">
           @{activeBot.handle}{activeBot.model_hint ? ` · ${activeBot.model_hint}` : ''}
         </p>
-        <p className="bots-empty-desc">
-          {activeBot.description || '在下方输入框直接发送消息，即可开始与这位同事的专属直聊。'}
-        </p>
+        {activeBot.description ? (
+          <p className="bots-empty-desc">{activeBot.description}</p>
+        ) : null}
         <div className="bots-empty-actions">
           <button type="button" className="bots-primary-btn" onClick={() => onStartDirectChat(activeBot.id)}>
             发起直聊
@@ -184,10 +181,10 @@ export function BotThreadStream({
           {messages.length === 0 && streamingDrafts.length === 0 ? (
             <div className="bots-empty-note">
               {isDirectThread ? (
-                '直聊已就绪，在下方输入消息即可开始对话。'
+                '暂无消息'
               ) : (
                 <>
-                  房间已就绪，输入 <code>@all</code> 或 <code>@同事标识</code> 发起协作讨论。
+                  输入 <code>@all</code> 或 <code>@标识</code> 发起协作
                 </>
               )}
             </div>

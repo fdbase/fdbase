@@ -25,7 +25,6 @@ const zhCN = {
 
   // Hire wizard
   "wizard.title": "雇佣新 AI 同事",
-  "wizard.subtitle": "选一个角色模板，30 秒即可入职空间并加入协作群聊。",
   "wizard.presetLabel": "角色模板",
   "wizard.nameLabel": "显示名称",
   "wizard.namePlaceholder": "例如：研发搭子",
@@ -214,7 +213,6 @@ const en: BotMessageCatalog = {
 
   // Hire wizard
   "wizard.title": "Hire an AI Colleague",
-  "wizard.subtitle": "Pick a role preset to onboard a colleague into this space in 30 seconds.",
   "wizard.presetLabel": "Role Preset",
   "wizard.nameLabel": "Display Name",
   "wizard.namePlaceholder": "e.g. Dev Buddy",

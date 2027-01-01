@@ -94,8 +94,8 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
     }
     if (runs > 0) {
       return shellText(
-        "现在退出或关闭窗口将中止正在进行的本地 Agent 执行并可能导致未保存的变更中断。",
-        "Quitting or closing now will abort active local Agent runs and may leave unfinished changes.",
+        "退出将中止进行中的本地 Agent 任务，未保存的变更可能丢失。",
+        "Quitting will abort active local Agent runs. Unsaved changes may be lost.",
       );
     }
     return t("quit.recordingDesc");

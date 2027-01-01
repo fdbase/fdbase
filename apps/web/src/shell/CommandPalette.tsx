@@ -274,9 +274,9 @@ export function CommandPalette({
       },
       {
         id: 'action-approvals',
-        title: '前往审批中心',
-        subtitle: '查看并裁决待审批事项',
-        keywords: 'approvals hitl 审批 中心 待审批',
+        title: '前往审批记录',
+        subtitle: '审批事项与历史记录',
+        keywords: 'approvals hitl 审批 审批记录 中心 待审批',
         badge:
           pendingApprovalCount > 0 ? `${pendingApprovalCount} 待审批` : undefined,
         hasAttention: pendingApprovalCount > 0,
@@ -288,7 +288,7 @@ export function CommandPalette({
       {
         id: 'action-kb',
         title: '打开知识库',
-        subtitle: '管理 Markdown 文档、上传文件与全文检索',
+        subtitle: '文档、文件与全文检索',
         keywords: 'kb knowledge base docs files 知识库 文档 文件',
         icon: <BookOpen size={15} strokeWidth={1.75} />,
         run: () => {
@@ -298,7 +298,7 @@ export function CommandPalette({
       {
         id: 'action-tables',
         title: '打开数据表',
-        subtitle: '管理多维结构化数据表、字段与记录',
+        subtitle: '结构化数据表与记录',
         keywords: 'tables spreadsheet database grid crm 数据表 多维表 表格',
         icon: <Table2 size={15} strokeWidth={1.75} />,
         run: () => {
@@ -390,7 +390,7 @@ export function CommandPalette({
       {
         id: 'action-settings',
         title: '打开系统设置',
-        subtitle: '管理空间、成员、模型供应商与系统更新',
+        subtitle: '空间、成员、模型与更新',
         keywords: 'settings preferences 设置 系统 模型 更新',
         icon: <Settings size={15} strokeWidth={1.75} />,
         run: () => {
@@ -402,7 +402,7 @@ export function CommandPalette({
             {
               id: 'action-memory-hub',
               title: '打开空间记忆',
-              subtitle: '查看、纠偏、遗忘空间记忆与配置记忆驱动',
+              subtitle: '查看与管理空间记忆',
               keywords:
                 'memory memoryhub recall forget skill mcp 记忆 空间记忆 召回 遗忘 溯源',
               icon: <Brain size={15} strokeWidth={1.75} />,
@@ -417,7 +417,7 @@ export function CommandPalette({
             {
               id: 'action-desktop-inspector',
               title: '打开桌面工作台',
-              subtitle: '查看代码变更、目录终端、额度健康与助手权限',
+              subtitle: '代码变更、终端与额度健康',
               keywords:
                 'desktop inspector workbench harness 桌面 工作台 检查器 抽屉',
               icon: <LayoutPanelLeft size={15} strokeWidth={1.75} />,
@@ -428,7 +428,7 @@ export function CommandPalette({
             {
               id: 'action-worktree-diff',
               title: '查看 Worktree Diff',
-              subtitle: '检查本地并发 Git Worktree 线程的代码变更',
+              subtitle: '查看本地 Worktree 代码变更',
               keywords: 'worktree git diff patch 代码 变更 分支 差异',
               icon: <GitBranch size={15} strokeWidth={1.75} />,
               run: () => {
@@ -438,7 +438,7 @@ export function CommandPalette({
             {
               id: 'action-usage-fallback',
               title: '查看额度与 Fallback 状态',
-              subtitle: '查看无调用 Usage Limits、Fallback 降级链与 SSH 节点',
+              subtitle: '额度、降级链与 SSH 节点',
               keywords:
                 'usage limits fallback health cooldown ssh 额度 降级 冷却 健康',
               icon: <Activity size={15} strokeWidth={1.75} />,
@@ -477,7 +477,7 @@ export function CommandPalette({
             {
               id: 'action-bots-matrix',
               title: '打开多 Bot 协作矩阵',
-              subtitle: '管理 Named Bots、插件 RBAC 绑定与群聊 @mention 协作',
+              subtitle: '管理 Bot、权限与群聊协作',
               keywords: 'bots matrix team mention rbac 机器人 协作 权限 群聊',
               icon: <Bot size={15} strokeWidth={1.75} />,
               run: () => {
@@ -490,7 +490,7 @@ export function CommandPalette({
         id: 'action-theme',
         title:
           resolvedTheme === 'dark' ? '切换浅色主题' : '切换深色主题',
-        subtitle: `当前为${resolvedTheme === 'dark' ? '深色' : '浅色'}外观`,
+        subtitle: '',
         keywords: 'theme dark light 主题 浅色 深色 切换',
         icon:
           resolvedTheme === 'dark' ? (

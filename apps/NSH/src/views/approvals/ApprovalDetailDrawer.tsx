@@ -41,11 +41,6 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
         else={
           <ToneEmpty
             title={isZh() ? "选择一条审批单查看详情" : "Select an approval to inspect"}
-            description={
-              isZh()
-                ? "点击左侧审批列表条目，查看完整上下文、工具参数预览并执行批准或拒绝。"
-                : "Choose an item on the left to review context, inspect parameters, and approve or reject."
-            }
           />
         }
       >
@@ -99,8 +94,8 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
                     ? "本机 Shim HITL"
                     : "Local Shim HITL"
                   : isZh()
-                    ? "L1 服务端审批网关"
-                    : "L1 Server Gateway"}
+                    ? "服务端审批"
+                    : "Server"}
               </Text>
             </View>
             <If when={Boolean(props.item()!.conversationId)}>
@@ -124,7 +119,7 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
           {/* Full Parameter Payload Preview */}
           <View class="gap-1.5">
             <Text class="text-xs font-semibold text-ink-secondary">
-              {isZh() ? "完整上下文与参数预览" : "Context & Parameters Preview"}
+              {isZh() ? "参数预览" : "Parameters"}
             </Text>
             <View
               testID="approvals-detail-payload"
@@ -160,8 +155,8 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
                   value={noteDraft()}
                   placeholder={
                     isZh()
-                      ? "输入批准条件或拒绝原因，将记入不可篡改审计日志..."
-                      : "Add approval note or rejection reason for audit log..."
+                      ? "批准条件或拒绝原因..."
+                      : "Approval note or rejection reason..."
                   }
                   onChange={(val) => noteDraft.set(val)}
                 />
@@ -194,8 +189,8 @@ export function ApprovalDetailDrawer(props: ApprovalDetailDrawerProps): JSX.Elem
               <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0 mt-0.5" />
               <Text class="flex-1 text-xs text-foreground">
                 {isZh()
-                  ? "高危操作提示：批准前请核对目标路径、写入范围及参数预览，审批记录将写入 L1 审计日志。"
-                  : "High-risk operation: verify target scope and parameters before approving. Recorded to L1 audit log."}
+                  ? "高危操作：批准前请核对目标路径、写入范围与参数。"
+                  : "High-risk operation: verify target scope and parameters before approving."}
               </Text>
             </View>
           </If>

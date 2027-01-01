@@ -701,14 +701,9 @@ export function BotsRosterSidebar(props: BotsRosterSidebarProps): JSX.Element {
             testID="bots-roster-empty-onboarding"
             class="rounded-[12px] border border-border bg-tint-group p-3 gap-2.5"
           >
-            <View class="gap-0.5">
-              <Text class="text-sm font-medium text-foreground">
-                {bt("wizard.title")}
-              </Text>
-              <Text class="text-xs text-ink-secondary">
-                {bt("wizard.subtitle")}
-              </Text>
-            </View>
+            <Text class="text-sm font-medium text-foreground">
+              {bt("wizard.title")}
+            </Text>
             <View class="gap-1.5">
               <Each of={BOT_ROLE_PRESETS} key={(p) => p.id}>
                 {(preset) => (

@@ -60,7 +60,6 @@ export interface ChromeCopy {
   coverCropLabel: string;
   coverCropDragHint: string;
   coverUploadLocal: string;
-  coverUploadHint: string;
   coverUrlPlaceholder: string;
   coverApplyUrl: string;
   coverInvalidUrl: string;
@@ -161,7 +160,6 @@ const ZH_CN: ChromeCopy = {
   coverCropLabel: "垂直裁剪",
   coverCropDragHint: "上下拖动预览或滑动调节焦点",
   coverUploadLocal: "选择本地图片…",
-  coverUploadHint: "支持 JPG、PNG、WebP 或粘贴图片链接",
   coverUrlPlaceholder: "粘贴图片 URL 或本地路径…",
   coverApplyUrl: "应用",
   coverInvalidUrl: "请输入有效的图片地址或本地路径",
@@ -259,7 +257,6 @@ const EN: ChromeCopy = {
   coverCropLabel: "Vertical crop",
   coverCropDragHint: "Drag preview vertically or slide to adjust focal point",
   coverUploadLocal: "Choose local image…",
-  coverUploadHint: "Supports JPG, PNG, WebP or paste an image URL",
   coverUrlPlaceholder: "Paste image URL or local file path…",
   coverApplyUrl: "Apply",
   coverInvalidUrl: "Enter a valid image URL or local path",

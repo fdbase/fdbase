@@ -211,7 +211,6 @@ export function SkillEditorSheet(props: SkillEditorSheetProps): JSX.Element {
           ? t("settings.plugins.skill.editTitle")
           : t("settings.plugins.skill.createTitle")
       }
-      subtitle={t("settings.plugins.skill.subtitle")}
       widthClass="w-[560px]"
       onClose={props.onClose}
       footer={

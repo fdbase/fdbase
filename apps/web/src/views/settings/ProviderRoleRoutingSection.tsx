@@ -130,10 +130,7 @@ export function ProviderRoleRoutingSection({
           )}
           <span className="provider-disclosure-title-wrap">
             <span className="provider-disclosure-title">
-              高级配置：按角色分派模型
-            </span>
-            <span className="provider-disclosure-sub">
-              为默认对话、标题生成、上下文压缩与子任务分别指定模型
+              按角色分派模型
             </span>
           </span>
         </span>
@@ -150,7 +147,7 @@ export function ProviderRoleRoutingSection({
           onSubmit={(e) => onSave(e)}
         >
           <p className="provider-role-hint">
-            未指定的角色自动回落至默认供应商模型；若目标模型所属供应商被停用或删除，服务端会自动优雅回退。
+            未指定角色跟随默认模型，停用或删除时自动回退。
           </p>
 
           <div className="settings-form-grid">

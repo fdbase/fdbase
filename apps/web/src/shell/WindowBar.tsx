@@ -11,8 +11,10 @@ import {
   Search,
   Users,
 } from 'lucide-react';
+import type { ConversationId } from '../api/types';
 import { ActionTooltip, Popover } from '../primitives';
 import { useAppState } from '../state/app-store';
+import { ApprovalInboxPopover } from './ApprovalInboxPopover';
 import { DotMatrixAvatar } from './DotMatrixAvatar';
 import './window-bar.css';
 
@@ -26,6 +28,8 @@ export interface WindowBarProps {
   onGoBack?: () => void;
   onGoForward?: () => void;
   onOpenCommandPalette: () => void;
+  onOpenApprovalLog?: () => void;
+  onJumpToConversation?: (conversationId: ConversationId) => void;
   onOpenDesktopInspector?: () => void;
   desktopInspectorOpen?: boolean;
   showRosterToggle?: boolean;
@@ -43,6 +47,8 @@ export function WindowBar({
   onGoBack,
   onGoForward,
   onOpenCommandPalette,
+  onOpenApprovalLog,
+  onJumpToConversation,
   onOpenDesktopInspector,
   desktopInspectorOpen = false,
   showRosterToggle = false,
@@ -325,6 +331,13 @@ export function WindowBar({
             ) : null}
           </button>
         </ActionTooltip>
+
+        {onOpenApprovalLog ? (
+          <ApprovalInboxPopover
+            onOpenApprovalLog={onOpenApprovalLog}
+            onJumpToConversation={onJumpToConversation}
+          />
+        ) : null}
 
         {onOpenDesktopInspector ? (
           <ActionTooltip label="桌面工作台" side="bottom">

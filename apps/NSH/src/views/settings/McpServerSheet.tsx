@@ -224,7 +224,6 @@ export function McpServerSheet(props: McpServerSheetProps): JSX.Element {
           ? t("settings.plugins.mcp.editTitle")
           : t("settings.plugins.mcp.createTitle")
       }
-      subtitle={t("settings.plugins.mcp.subtitle")}
       onClose={props.onClose}
       footer={
         <View class="flex-row items-center justify-end gap-2">

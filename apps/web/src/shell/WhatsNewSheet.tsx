@@ -292,7 +292,7 @@ export function WhatsNewSheet({
                 </div>
               ) : (
                 <Dialog.Description className="sheet-rollback-box">
-                  当前实例已是最新版本，无需执行升级操作。
+                  当前已是最新版本。
                 </Dialog.Description>
               )}
             </div>
@@ -353,8 +353,7 @@ export function WhatsNewSheet({
             </div>
 
             <div className="sheet-rollback-box">
-              <strong>回滚保护机制</strong>：所有数据库迁移遵循 Expand-and-Contract
-              原则。如新进程在 30 秒内未通过 <code>/healthz</code> 探活，更新器将自动恢复上一版本二进制并保留逻辑快照。
+              新进程 30 秒内未通过 <code>/healthz</code> 探活时自动回滚并保留逻辑快照。
             </div>
           </div>
 

@@ -60,9 +60,6 @@ export function WorkbenchViewRouter(): JSX.Element {
       <If when={activeRoute() === "meetings"}>
         <MeetingsView />
       </If>
-      <If when={activeRoute() === "approvals"}>
-        <ApprovalsView />
-      </If>
       <If when={activeRoute() === "plugins"}>
         <PluginsView />
       </If>

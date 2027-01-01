@@ -259,8 +259,8 @@ export function ModeSwitchPopover(props: ModeSwitchPopoverProps): JSX.Element {
         role="alertdialog"
         title={composerLocaleText("切换至 Auto 受限自动模式？", "Switch to Auto permission mode?")}
         description={composerLocaleText(
-          "Auto 模式将在已授权工作区与沙箱边界内自动放行常规文件修改和命令执行，不再逐项弹窗确认。你可以随时切回 Plan 或 Ask 模式。",
-          "Auto mode automatically approves routine edits and commands inside trusted directories and sandbox boundaries without prompting each step. You can switch back to Plan or Ask anytime.",
+          "将在已授权目录与沙箱内自动放行编辑和命令执行，不再逐项确认。",
+          "Auto-approves edits and commands within trusted folders and sandbox boundaries.",
         )}
         onClose={() => autoConfirmOpen.set(false)}
         footer={

@@ -89,8 +89,8 @@ function resolveBootStages(): { stages: BootStageSpec[]; progressPct: number } {
   return {
     progressPct,
     stages: [
-      { id: "pg17", labelZh: "PG17 数据库", labelEn: "PG17 Database", status: pgStatus },
-      { id: "runtime", labelZh: "本地内核", labelEn: "Local Runtime", status: runtimeStatus },
+      { id: "pg17", labelZh: "本地数据库", labelEn: "Local Database", status: pgStatus },
+      { id: "runtime", labelZh: "本地服务", labelEn: "Local Service", status: runtimeStatus },
       { id: "ready", labelZh: "就绪", labelEn: "Ready", status: readyStatus },
     ],
   };
@@ -128,8 +128,8 @@ export const PRESET_DUTY_BOT_TEMPLATES: readonly PresetDutyBotTemplate[] = [
     slug: "daily-workspace-brief",
     nameZh: "每日工作区简报 Bot",
     nameEn: "Daily Workspace Brief Bot",
-    descZh: "每日汇总工作区新增页面、待办进展与关键变更，生成精炼晨间简报。",
-    descEn: "Summarizes new pages, task progress, and key changes into a concise morning brief.",
+    descZh: "汇总新增页面、待办与变更，生成每日简报。",
+    descEn: "Summarizes new pages, tasks, and key changes daily.",
     avatarEmoji: "DB",
     systemPrompt:
       "You are the Daily Workspace Brief Bot. Summarize recent workspace pages, key updates, and open priorities into a concise, actionable daily digest.",
@@ -138,8 +138,8 @@ export const PRESET_DUTY_BOT_TEMPLATES: readonly PresetDutyBotTemplate[] = [
     slug: "kb-todo-patrol",
     nameZh: "知识库与待办巡检 Bot",
     nameEn: "KB & Todo Patrol Bot",
-    descZh: "定期巡检知识库过期条目、未闭环待办与潜在冲突，主动推送整理建议。",
-    descEn: "Patrols stale knowledge entries and open tasks, surfacing cleanup recommendations.",
+    descZh: "巡检过期页面与未闭环待办，推送整理建议。",
+    descEn: "Checks stale pages and open tasks, suggesting cleanups.",
     avatarEmoji: "KP",
     systemPrompt:
       "You are the Knowledge Base & Todo Patrol Bot. Audit stale documents, unresolved todos, and inconsistent notes, and propose concrete cleanup actions.",
@@ -245,8 +245,8 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
       }
       pushToast({
         title: isEn()
-          ? `Imported ${successCount} provider(s) into Vault`
-          : `已加密导入 ${successCount} 个本机模型配置至 Vault`,
+          ? `Imported ${successCount} provider(s)`
+          : `已导入 ${successCount} 个模型配置`,
         severity: "success",
       });
     } catch (err) {
@@ -314,8 +314,8 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
       enabledBotSlugs.set(createdSlugs);
       pushToast({
         title: isEn()
-          ? `Quickstart complete (${createdSlugs.length} duty bots enabled)`
-          : `60 秒开箱完成，已启用 ${createdSlugs.length} 个值班 Bot`,
+          ? `Enabled ${createdSlugs.length} duty bot(s)`
+          : `已启用 ${createdSlugs.length} 个值班 Bot`,
         severity: "success",
       });
       if (props.onComplete) {
@@ -335,43 +335,34 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
   return (
     <View testID="quickstart-wizard" style={G2} class="rounded-[16px] bg-surface p-5 gap-4">
       {/* 3-Step Indicator */}
-      <View testID="wizard-step-indicator" class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2">
-          <ToneBadge
-            label={isEn() ? `Step ${step()} / 3` : `步骤 ${step()} / 3`}
-            tone="accent"
-          />
-          <Text class="text-sm font-semibold text-foreground">
-            {step() === 1
+      <View testID="wizard-step-indicator" class="flex-row items-center gap-2">
+        <ToneBadge
+          label={isEn() ? `Step ${step()} / 3` : `步骤 ${step()} / 3`}
+          tone="accent"
+        />
+        <Text class="text-sm font-semibold text-foreground">
+          {step() === 1
+            ? isEn()
+              ? "Local AI Tools"
+              : "本机 AI 工具"
+            : step() === 2
               ? isEn()
-                ? "Detect Local AI Tools"
-                : "一键探测本机 AI 工具"
-              : step() === 2
-                ? isEn()
-                  ? "Create Your First Space"
-                  : "创建首个工作空间 Space"
-                : isEn()
-                  ? "Enable Preset Duty Bots"
-                  : "启用预置实用值班 Bot"}
-          </Text>
-        </View>
-        <ToneBadge label="AES-256-GCM Vault" tone="neutral" />
+                ? "Create Space"
+                : "创建工作空间"
+              : isEn()
+                ? "Enable Duty Bots"
+                : "启用值班 Bot"}
+        </Text>
       </View>
 
       {/* Step 1: Probe & Import Local AI Providers */}
       <If when={step() === 1}>
         <View testID="wizard-step-1" class="gap-3">
-          <Text class="text-xs text-ink-secondary">
-            {isEn()
-              ? "Detect Ollama, Claude Code, Codex, and ZCode locally. Only redacted metadata is shown; keys are encrypted directly into Vault without plaintext exposure."
-              : "一键探测本机 Ollama / Claude Code / Codex / ZCode 配置。界面仅展示脱敏摘要，密钥全程在 Rust 层经 AES-256-GCM Vault 加密导入，零明文暴露。"}
-          </Text>
-
           <View class="flex-row items-center justify-between gap-2">
             <ToneButton
               variant="secondary"
               size="sm"
-              label={isEn() ? "Probe Local AI Tools" : "一键探测本机 AI 工具"}
+              label={isEn() ? "Probe Local Tools" : "探测本机工具"}
               busy={probingAi()}
               testID="wizard-probe-ai-btn"
               onPress={() => void handleProbeLocalAi()}
@@ -393,8 +384,8 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
             >
               <Text class="text-xs text-ink-secondary">
                 {isEn()
-                  ? "No local AI tool configs detected. You can skip and configure providers later in Settings."
-                  : "未探测到本机 AI 工具配置，可直接进入下一步，稍后在设置中配置模型。"}
+                  ? "No local tools found. Skip and configure in Settings."
+                  : "未检测到本机工具，可跳过并在设置中配置。"}
               </Text>
             </View>
           </If>
@@ -423,7 +414,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
                           </If>
                           <If when={isImported()}>
                             <ToneBadge
-                              label={isEn() ? "Vault Imported" : "已加密导入"}
+                              label={isEn() ? "Imported" : "已导入"}
                               tone="success"
                             />
                           </If>
@@ -461,7 +452,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
             <ToneButton
               variant="ghost"
               size="sm"
-              label={isEn() ? "Skip Step" : "跳过此步"}
+              label={isEn() ? "Skip" : "跳过"}
               testID="wizard-step1-next-btn"
               onPress={() => step.set(2)}
             />
@@ -472,8 +463,8 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
                   size="sm"
                   label={
                     isEn()
-                      ? `Encrypt & Import (${selectedCandidateCount()})`
-                      : `一键加密导入 (${selectedCandidateCount()})`
+                      ? `Import (${selectedCandidateCount()})`
+                      : `导入 (${selectedCandidateCount()})`
                   }
                   busy={importingAi()}
                   testID="wizard-import-ai-btn"
@@ -497,12 +488,6 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
       {/* Step 2: Create First Workspace Space */}
       <If when={step() === 2}>
         <View testID="wizard-step-2" class="gap-3">
-          <Text class="text-xs text-ink-secondary">
-            {isEn()
-              ? "Spaces organize your knowledge pages, tables, files, memory, and duty bots."
-              : "工作空间用于隔离与组织你的知识页面、多维表、文件、记忆与值班 Bot。"}
-          </Text>
-
           <ToneInput
             label={isEn() ? "Space Name" : "工作空间名称"}
             value={spaceName()}
@@ -563,7 +548,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
               <ToneButton
                 variant="primary"
                 size="sm"
-                label={isEn() ? "Create Space & Next" : "创建并继续"}
+                label={isEn() ? "Create" : "创建"}
                 busy={creatingSpace()}
                 testID="wizard-create-space-btn"
                 onPress={() => void handleCreateFirstSpace()}
@@ -576,12 +561,6 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
       {/* Step 3: Enable 2 Preset Duty Bot Templates */}
       <If when={step() === 3}>
         <View testID="wizard-step-3" class="gap-3">
-          <Text class="text-xs text-ink-secondary">
-            {isEn()
-              ? "Select practical duty bot templates to activate immediately in your workspace."
-              : "勾选一键启用 2 个预置实用值班 Bot 模板，开箱即刻开始为你值守工作区。"}
-          </Text>
-
           <View class="gap-2">
             <Each of={PRESET_DUTY_BOT_TEMPLATES} key={(tpl) => tpl.slug}>
               {(tpl) => (
@@ -637,7 +616,7 @@ export function QuickStartOnboardingWizard(props: QuickStartOnboardingWizardProp
             <ToneButton
               variant="primary"
               size="sm"
-              label={isEn() ? "Activate & Enter Workbench" : "一键启用并进入工作台"}
+              label={isEn() ? "Enable & Enter" : "启用并进入"}
               busy={enablingBots()}
               testID="wizard-finish-btn"
               onPress={() => void handleFinishWizard()}
@@ -691,7 +670,7 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
     },
     {
       value: "quickstart",
-      label: isEn() ? "60s Quickstart" : "60 秒开箱引导",
+      label: isEn() ? "Quickstart" : "快速引导",
       testID: "onboarding-mode-quickstart",
     },
   ];
@@ -834,17 +813,9 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
           style={G2}
           class="w-[380px] max-w-full rounded-[16px] bg-surface p-5 gap-4"
         >
-          <View class="gap-1">
-            <Text class="text-base font-semibold text-foreground">
-              {t("onboarding.booting")}
-            </Text>
-            <Text class="text-xs text-ink-secondary">
-              {shellText(
-                "正在按序初始化本地数据库与工作区内核",
-                "Initializing embedded database and local runtime",
-              )}
-            </Text>
-          </View>
+          <Text class="text-base font-semibold text-foreground">
+            {t("onboarding.booting")}
+          </Text>
 
           <Progress
             value={bootProgress().progressPct}
@@ -933,8 +904,8 @@ export function ServerOnboardingView(props?: ServerOnboardingViewProps): JSX.Ele
             <Text class="text-xl font-semibold text-foreground">
               {mode() === "quickstart"
                 ? isEn()
-                  ? "60-Second Quickstart"
-                  : "FDBase 60 秒开箱引导"
+                  ? "Quickstart"
+                  : "快速引导"
                 : t("onboarding.title")}
             </Text>
             <ToneSegmented

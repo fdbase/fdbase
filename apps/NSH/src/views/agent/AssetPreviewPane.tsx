@@ -424,7 +424,7 @@ function RichAssetPreviewPane(props: AssetPreviewPaneProps): JSX.Element {
               <View testID={`${prefix()}-empty`} class="flex-1">
                 <ToneEmpty
                   title={isEn() ? "Select an asset to preview" : "选择资产以预览"}
-                  description={isEn() ? "Click any fdb:// link in chat to inspect pages, tables, or files here." : "点击消息中的 fdb:// 链接即可在此预览文档、数据表或文件。"}
+                  description={isEn() ? "Click an fdb:// link in chat." : "点击消息中的 fdb:// 链接。"}
                 />
               </View>
             }>

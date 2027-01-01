@@ -379,15 +379,6 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
               <Text class="text-[11px] text-ink-tertiary">{t("memory.import.statRedacted")}</Text>
             </View>
           </View>
-          <Text class="text-xs text-ink-secondary tabular-nums">
-            {t("memory.import.reportStats", {
-              imported: String(report()!.imported_count),
-              dedup: String(report()!.dedup_skipped_count),
-              tombstone: String(report()!.tombstone_skipped_count),
-              blocked: String(report()!.blocked_count),
-              redacted: String(report()!.redacted_line_count),
-            })}
-          </Text>
         </View>
       </If>
 

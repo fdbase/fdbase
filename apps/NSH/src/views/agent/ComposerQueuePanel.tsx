@@ -299,8 +299,8 @@ export function QueuePausedConfirmDialog(props: QueuePausedConfirmDialogProps): 
       role="alertdialog"
       title={composerLocaleText("待发队列已暂停", "Follow-up queue is paused")}
       description={composerLocaleText(
-        `当前还有 ${props.queueCount} 条已暂停的排队消息。请选择直接发送新消息时如何处理队列。`,
-        `There are ${props.queueCount} paused queued messages. Choose how to handle the queue when sending this message.`,
+        `${props.queueCount} 条排队消息已暂停，请选择如何处理。`,
+        `${props.queueCount} queued messages are paused.`,
       )}
       onClose={props.onClose}
       footer={
@@ -368,8 +368,8 @@ export function ComposerTopBanners(props: {
             <ToneIcon name="pencil" size={12} class="tint-cobalt shrink-0" />
             <Text class="text-xs font-medium text-foreground truncate">
               {composerLocaleText(
-                "正在编辑消息（Esc 取消并恢复草稿）",
-                "Editing message (Esc to cancel & restore draft)",
+                "正在编辑（Esc 取消）",
+                "Editing (Esc to cancel)",
               )}
             </Text>
           </View>

@@ -31,7 +31,9 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ApprovalId,
   BackupRestoreMode,
+  ConversationId,
   ProviderKind,
   Role,
   ShareLinkSummary,
@@ -56,6 +58,7 @@ import {
 import { useSettingsBackupUpdater } from '../hooks/useSettingsBackupUpdater';
 import { BaseSwitch, Dialog, Select } from '../primitives';
 import { WhatsNewSheet } from '../shell/WhatsNewSheet';
+import { ApprovalsView } from './ApprovalsView';
 import type { ThemePreference } from '../state/app-store';
 import { ProviderRoleRoutingSection } from './settings/ProviderRoleRoutingSection';
 import {
@@ -85,6 +88,9 @@ export interface LiveSettingsViewProps {
   initialSection?: LiveSettingsSection;
   onSectionChange?: (section: LiveSettingsSection) => void;
   onOpenWhatsNew?: () => void;
+  selectedApprovalId?: ApprovalId | null;
+  onSelectApproval?: (id: ApprovalId | null) => void;
+  onJumpToConversation?: (conversationId: ConversationId) => void;
 }
 
 const ROLE_LABELS: Record<Role, string> = {
@@ -248,9 +254,6 @@ function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
       <div className="live-settings-header">
         <div>
           <h2 className="settings-heading">空间管理</h2>
-          <p className="settings-desc">
-            每个空间拥有独立的对话、密钥与审批隔离边界，默认空间受保护不可删除。
-          </p>
         </div>
         <div className="live-settings-header-actions">
           <button
@@ -643,9 +646,7 @@ function MembersSection({
       <div className="live-settings-header">
         <div>
           <h2 className="settings-heading">成员管理</h2>
-          <p className="settings-desc">
-            管理组织内账号角色与启停状态，停用后将即时吊销对应会话权限。
-          </p>
+          <p className="settings-desc">停用账号将即时吊销会话。</p>
         </div>
         <div className="live-settings-header-actions">
           <button
@@ -1012,9 +1013,6 @@ function ProvidersSection({ isAdmin }: { isAdmin: boolean }) {
       <div className="live-settings-header">
         <div>
           <h2 className="settings-heading">模型网关与用量</h2>
-          <p className="settings-desc">
-            统一管理多协议 LLM 供应商，密钥经 Vault 信封加密存储且永不回传明文。
-          </p>
         </div>
         <div className="live-settings-header-actions">
           <button
@@ -1816,9 +1814,6 @@ function AuditLogsSection() {
       <div className="live-settings-header">
         <div>
           <h2 className="settings-heading">审计日志</h2>
-          <p className="settings-desc">
-            按时间倒序记录关键管理操作、审批裁决与模型配置变更，点击行可展开 JSON 明细。
-          </p>
         </div>
         <div className="live-settings-header-actions">
           <button
@@ -1987,9 +1982,6 @@ function GeneralUpdatesSection({
       <div className="live-settings-header">
         <div>
           <h2 className="settings-heading">常规与更新</h2>
-          <p className="settings-desc">
-            配置站点基础信息、外观主题与持续更新通道，查看近期升级执行记录。
-          </p>
         </div>
         <div className="live-settings-header-actions">
           <button
@@ -2034,9 +2026,6 @@ function GeneralUpdatesSection({
         <div className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-title">当前设备主题</span>
-            <span className="settings-row-sub">
-              立即切换当前浏览器的明暗灰阶主题，不影响其他成员
-            </span>
           </div>
           <div
             className="settings-segmented"
@@ -2231,7 +2220,7 @@ function GeneralUpdatesSection({
       {/* P2-2: Auto-Incremental Updater (Ed25519 Signature Verification + Live Progress + One-Click Apply) */}
       <div className="settings-sub-header">
         <h3 className="settings-section-title">
-          自动增量更新与 Ed25519 签名校验
+          增量更新与验签
         </h3>
         <button
           type="button"
@@ -2284,11 +2273,12 @@ function GeneralUpdatesSection({
                   </span>
                 ) : null}
               </div>
-              <span className="settings-row-sub tabular-nums">
-                {ops.progress
-                  ? `进度 ${ops.progress.progress_percent}% · 更新于 ${formatDateTime(ops.progress.updated_at)}`
-                  : '支持增量校验、Ed25519 验签与探活失败自动回滚。'}
-              </span>
+              {ops.progress ? (
+                <span className="settings-row-sub tabular-nums">
+                  进度 {ops.progress.progress_percent}% · 更新于{' '}
+                  {formatDateTime(ops.progress.updated_at)}
+                </span>
+              ) : null}
             </div>
             <span className="settings-mono-badge tabular-nums">
               {ops.progress?.progress_percent ?? 0}%
@@ -2583,7 +2573,7 @@ function GeneralUpdatesSection({
 
       {/* P2-2: Encrypted PG17 + Blobs Backup, Verify/Restore & Remote Sync */}
       <h3 className="settings-section-title">
-        PG17 与对象附件加密备份、恢复校验与远端同步
+        加密备份与恢复
       </h3>
       <div className="settings-card">
         {/* 1. Create Encrypted Backup */}
@@ -2598,8 +2588,7 @@ function GeneralUpdatesSection({
         >
           <div className="settings-badges">
             <DatabaseBackup size={14} strokeWidth={1.75} />
-            <span className="settings-row-title">生成 AES-256-GCM 加密备份</span>
-            <span className="settings-pill">Argon2id 口令派生</span>
+            <span className="settings-row-title">生成加密备份</span>
           </div>
           <div className="settings-form-grid">
             <div className="settings-field">
@@ -2642,7 +2631,7 @@ function GeneralUpdatesSection({
             </div>
           </div>
           <div className="settings-inline-switch">
-            <span className="settings-row-sub">包含 PG17 数据库快照</span>
+            <span className="settings-row-sub">包含数据库快照</span>
             <BaseSwitch
               checked={ops.createForm.includePgDump}
               onCheckedChange={(checked) =>
@@ -2651,7 +2640,7 @@ function GeneralUpdatesSection({
                   includePgDump: checked,
                 }))
               }
-              ariaLabel="包含 PG17 数据库快照"
+              ariaLabel="包含数据库快照"
             />
           </div>
           <div className="settings-inline-switch">
@@ -2971,9 +2960,6 @@ function CorePluginsSection({
       <div className="live-settings-header">
         <div>
           <h2 className="settings-heading">核心插件</h2>
-          <p className="settings-desc">
-            按需启停核心工作台模块，关闭后入口与对应 Agent 工具将即时隐藏。
-          </p>
         </div>
         <div className="live-settings-header-actions">
           {isAdmin ? (
@@ -3111,7 +3097,7 @@ function CorePluginsSection({
       </div>
 
       <p className="settings-plugin-footnote">
-        关闭插件仅隐藏入口与 Agent 工具，PostgreSQL 中的已有数据完整保留，重新开启即可恢复。
+        关闭后仅隐藏入口，已有数据保留。
       </p>
     </>
   );
@@ -3166,9 +3152,6 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
       <div className="live-settings-header">
         <div>
           <h2 className="settings-heading">安全与令牌</h2>
-          <p className="settings-desc">
-            管理当前账号的活跃会话、作用域 API 令牌、外部只读分享链与企业 OIDC 单点登录。
-          </p>
         </div>
         <div className="live-settings-header-actions">
           <button
@@ -3336,7 +3319,7 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
           <div className="settings-empty-state">正在加载 API 令牌…</div>
         ) : tokens.length === 0 ? (
           <div className="settings-empty-state">
-            尚未创建 API 令牌。支持按需授予只读或读写作用域，有效期最长 90 天。
+            暂无 API 令牌（有效期最长 90 天）。
           </div>
         ) : (
           tokens.map((token) => {
@@ -3482,7 +3465,7 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
               <div className="settings-empty-state">正在加载 OIDC 配置…</div>
             ) : oidcProviders.length === 0 ? (
               <div className="settings-empty-state">
-                尚未配置企业 OIDC 单点登录源。配置后登录页将自动显示对应 SSO 入口。
+                暂无 OIDC 配置。
               </div>
             ) : (
               oidcProviders.map((provider) => (
@@ -3982,6 +3965,7 @@ const NAV_ITEMS: Array<{
   { id: 'members', label: '成员管理', icon: Users },
   { id: 'security', label: '安全与令牌', icon: Shield },
   { id: 'providers', label: '模型网关', icon: Cpu },
+  { id: 'approvals', label: '审批记录', icon: ShieldCheck },
   { id: 'audit', label: '审计日志', icon: ScrollText },
   { id: 'general', label: '常规与更新', icon: SlidersHorizontal },
 ];
@@ -3993,6 +3977,9 @@ export function LiveSettingsView({
   initialSection = 'spaces',
   onSectionChange,
   onOpenWhatsNew,
+  selectedApprovalId,
+  onSelectApproval,
+  onJumpToConversation,
 }: LiveSettingsViewProps = {}) {
   const {
     activeSection,
@@ -4052,6 +4039,13 @@ export function LiveSettingsView({
           ) : null}
           {activeSection === 'providers' ? (
             <ProvidersSection isAdmin={isAdmin} />
+          ) : null}
+          {activeSection === 'approvals' ? (
+            <ApprovalsView
+              selectedApprovalId={selectedApprovalId}
+              onSelectApproval={onSelectApproval}
+              onJumpToConversation={onJumpToConversation}
+            />
           ) : null}
           {activeSection === 'audit' ? <AuditLogsSection /> : null}
           {activeSection === 'general' ? (

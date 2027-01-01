@@ -46,7 +46,7 @@ export function ThreadSearchHitList(props: ThreadSearchHitListProps): JSX.Elemen
   const emptyMessage = computed<string>(() => {
     const q = props.query.trim();
     if (!q) {
-      return isEn() ? "Type keywords to search titles or messages" : "输入关键词搜索会话标题或消息正文";
+      return isEn() ? "Search titles or messages" : "搜索标题或正文";
     }
     return isEn() ? `No matches for "${q}"` : `未找到与「${q}」相关的结果`;
   });

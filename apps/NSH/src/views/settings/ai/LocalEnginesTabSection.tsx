@@ -247,14 +247,9 @@ export function LocalEnginesTabSection(props: LocalEnginesTabSectionProps): JSX.
             class="min-h-[56px] px-4 py-3 flex-row items-center gap-3"
           >
             <EngineIcon engineId="space:default" size={18} />
-            <View class="flex-1 min-w-0 gap-0.5">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-medium text-foreground">ZeroClaw</Text>
-                <ToneBadge label={t("settings.ai.engines.available")} tone="success" />
-              </View>
-              <Text class="text-xs text-ink-secondary">
-                {t("settings.ai.engines.zeroclawDesc")}
-              </Text>
+            <View class="flex-1 min-w-0 flex-row items-center gap-2">
+              <Text class="text-sm font-medium text-foreground">ZeroClaw</Text>
+              <ToneBadge label={t("settings.ai.engines.available")} tone="success" />
             </View>
           </View>
         </View>
@@ -301,7 +296,6 @@ export function LocalEnginesTabSection(props: LocalEnginesTabSectionProps): JSX.
                         <Text class="text-sm font-medium text-foreground">
                           {item().name}
                         </Text>
-                        <ToneBadge label={item().tier} tone="neutral" />
                         <ToneBadge
                           label={
                             item().available

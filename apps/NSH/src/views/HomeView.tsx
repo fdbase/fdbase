@@ -355,14 +355,9 @@ export function HomeView(): JSX.Element {
               class="rounded-[20px] bg-surface border border-border/60 px-6 py-10 items-center gap-4"
             >
               <ToneIcon name="blocks" size={24} />
-              <View class="items-center gap-1 max-w-[420px]">
-                <Text class="text-base font-semibold text-foreground text-center">
-                  {t("home.emptyTitle")}
-                </Text>
-                <Text class="text-xs text-ink-tertiary text-center">
-                  {t("home.emptyDesc")}
-                </Text>
-              </View>
+              <Text class="text-base font-semibold text-foreground text-center max-w-[420px]">
+                {t("home.emptyTitle")}
+              </Text>
               <View class="flex-row items-center gap-2 flex-wrap justify-center">
                 <ToneButton
                   label={t("home.emptyAddFirst")}

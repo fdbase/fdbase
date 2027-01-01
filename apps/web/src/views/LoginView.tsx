@@ -246,7 +246,6 @@ export function LoginView({
           <h1 id="login-title" className="auth-title">
             登录 {displaySite}
           </h1>
-          <p className="auth-subtitle">使用组织账号继续访问你的工作空间。</p>
         </header>
 
         {phase.status === 'oidc_callback' ? (
@@ -430,12 +429,11 @@ export function LoginView({
           </section>
         ) : null}
 
-        <footer className="auth-footer">
-          <span>会话受 Bearer JWT 保护</span>
-          {versionLabel ? (
+        {versionLabel ? (
+          <footer className="auth-footer">
             <span className="tabular-nums">{versionLabel}</span>
-          ) : null}
-        </footer>
+          </footer>
+        ) : null}
       </main>
     </div>
   );

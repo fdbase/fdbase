@@ -39,7 +39,7 @@ export function ChatSlashPopover({
         aria-label="选择斜杠命令或助手工具"
       >
         <div className="composer-mention-header">
-          <span>快捷命令、空间技能与工具</span>
+          <span>命令与技能</span>
           <button
             type="button"
             className="composer-reply-close"
@@ -122,7 +122,7 @@ export function ChatSlashPopover({
       </div>
       {spaceSkills.length === 0 ? (
         <div className="composer-mention-empty">
-          当前空间暂无已启用的技能，可前往「扩展中心」创建
+          暂无已启用技能，可在扩展中心创建
         </div>
       ) : (
         <div className="composer-mention-list">

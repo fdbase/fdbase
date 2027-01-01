@@ -103,7 +103,6 @@ export function CreateBotDialog({
         onOpenChange(next);
       }}
       title="新建 AI 同事"
-      description="选个角色模板或填一句职责，建完立刻开聊。"
       footer={
         <>
           <button
@@ -193,7 +192,7 @@ export function CreateBotDialog({
           ) : (
             <ChevronRight size={14} strokeWidth={1.75} />
           )}
-          <span>高级选项（@标识与底层引擎）</span>
+          <span>高级选项</span>
         </button>
 
         {advancedMode === 'expanded' ? (
@@ -225,12 +224,7 @@ export function CreateBotDialog({
             </div>
 
             <div className="bots-harness-switch-row">
-              <div className="bots-harness-switch-meta">
-                <span className="bots-inspector-label">绑定本机算力</span>
-                <span className="bots-harness-hint">
-                  将执行路由到已配对的本机桌面算力节点
-                </span>
-              </div>
+              <span className="bots-inspector-label">绑定本机算力</span>
               <BaseSwitch
                 checked={bindLocalHarness}
                 onCheckedChange={(checked) => {
@@ -318,7 +312,6 @@ export function CreateRoomDialog({
         onOpenChange(next);
       }}
       title="新建协作房间"
-      description="拉上相关 AI 同事，在一个群聊里分工配合。"
       footer={
         <>
           <button

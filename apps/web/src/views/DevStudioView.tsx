@@ -443,9 +443,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                   外部连接器（
                   <span className="tabular-nums">{ds.connectors.length}</span>）
                 </h2>
-                <p className="ds-section-desc">
-                  管理双向同步游标、RPM 限流阈值、写回 HITL 审批门控与防回环回声令牌。
-                </p>
               </div>
             </header>
 
@@ -453,9 +450,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
               <div className="ds-empty-state">
                 <Plug size={28} strokeWidth={1.5} />
                 <p className="ds-empty-title">暂无外部连接器</p>
-                <p className="ds-empty-desc">
-                  点击右上角「新建连接器」接入外部业务系统，并启用防回环与写回审批护栏。
-                </p>
               </div>
             ) : (
               <div className="ds-card-grid" role="list">
@@ -540,9 +534,7 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                     渠道绑定（
                     <span className="tabular-nums">{ds.bindings.length}</span>）
                   </h2>
-                  <p className="ds-section-desc">
-                    支持 Feishu、WeCom、Email 与 Webhook；签名密钥仅写不回显。
-                  </p>
+                  <p className="ds-section-desc">签名密钥仅写不回显。</p>
                 </div>
               </header>
 
@@ -550,9 +542,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                 <div className="ds-empty-state">
                   <MessageSquare size={26} strokeWidth={1.5} />
                   <p className="ds-empty-title">暂无渠道绑定</p>
-                  <p className="ds-empty-desc">
-                    点击右上角「新建渠道绑定」关联群聊或回调端点，用于推送交互审批卡。
-                  </p>
                 </div>
               ) : (
                 <div className="ds-list" role="list">
@@ -606,9 +595,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                     交互审批卡 imcard（
                     <span className="tabular-nums">{ds.cards.length}</span>）
                   </h2>
-                  <p className="ds-section-desc">
-                    追踪外发至 IM 渠道的 HITL 签名回调卡片与到期状态。
-                  </p>
                 </div>
               </header>
 
@@ -616,9 +602,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                 <div className="ds-empty-state">
                   <Shield size={26} strokeWidth={1.5} />
                   <p className="ds-empty-title">暂无审批卡片记录</p>
-                  <p className="ds-empty-desc">
-                    当工作流或连接器写回触发审批并推送至渠道时，将在此展示卡片状态。
-                  </p>
                 </div>
               ) : (
                 <div className="ds-list" role="list">
@@ -658,9 +641,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                 <header className="ds-section-header">
                   <div className="ds-section-heading">
                     <h2 className="ds-section-title">契约实时探测</h2>
-                    <p className="ds-section-desc">
-                      验证扩展清单、Webhook 签名、Wire v2 协议帧与 Fitout 合并预览。
-                    </p>
                   </div>
                 </header>
 
@@ -747,15 +727,12 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                 <header className="ds-section-header">
                   <div className="ds-section-heading">
                     <h2 className="ds-section-title">
-                      已装 Fitout 与 L5 定制键（
+                      已装资产包与定制键（
                       <span className="tabular-nums">
                         {ds.fitoutInstalls.length}
                       </span>
                       ）
                     </h2>
-                    <p className="ds-section-desc">
-                      展示空间已导入的声明式资产包及 RFC 7396 叠加保护的 L5 租户定制键。
-                    </p>
                   </div>
                 </header>
 
@@ -763,9 +740,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                   <div className="ds-empty-state">
                     <Layers size={26} strokeWidth={1.5} />
                     <p className="ds-empty-title">暂无已安装的 Fitout 资产包</p>
-                    <p className="ds-empty-desc">
-                      导入模板、主题或商业精装包后，将在此展示版本号与受保护的 L5 定制字段。
-                    </p>
                   </div>
                 ) : (
                   <div className="ds-list" role="list">
@@ -824,9 +798,7 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
                     探测历史账本（
                     <span className="tabular-nums">{ds.probes.length}</span>）
                   </h2>
-                  <p className="ds-section-desc">
-                    所有探测记录均按空间留痕，敏感测试密钥不会写入账本。
-                  </p>
+                  <p className="ds-section-desc">测试密钥不写入账本。</p>
                 </div>
               </header>
 
@@ -890,7 +862,6 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
           if (!open) setModal({ kind: 'none' });
         }}
         title="新建连接器"
-        description="配置连接器类型、限流阈值与写回 HITL 审批门控。"
         footer={
           modal.kind === 'create_connector' ? (
             <div className="ds-dialog-footer-actions">
@@ -1017,7 +988,7 @@ export function DevStudioView({ rosterCollapsed }: DevStudioViewProps) {
           if (!open) setModal({ kind: 'none' });
         }}
         title="新建渠道绑定"
-        description="绑定外部 IM 群聊或 Webhook 通道，签名密钥以只写方式安全入库。"
+        description="签名密钥只写不回显。"
         footer={
           modal.kind === 'create_binding' ? (
             <div className="ds-dialog-footer-actions">

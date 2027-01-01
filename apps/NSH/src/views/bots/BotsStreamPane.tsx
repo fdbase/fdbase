@@ -1631,7 +1631,6 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
               else={
                 <ToneEmpty
                   title={props.loading ? "正在加载 AI 同事…" : "选择一个协作房间或 AI 同事"}
-                  description="点击左侧 AI 同事一键发起 1:1 直聊，或创建多同事协作房间。"
                   actionLabel="+ 新建同事"
                   onAction={props.onCreateBot}
                 />
@@ -1641,20 +1640,13 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                 when={invertedRows().length > 0}
                 else={
                   <View class="flex-1 w-full max-w-[780px] items-center justify-center px-5 gap-3">
-                    <View class="items-center gap-1.5">
-                      <Text class="text-base font-medium text-foreground">
-                        {props.messagesLoading
-                          ? "加载消息中…"
-                          : isDirectChat() && props.participantBots[0]
-                            ? `与 ${props.participantBots[0].name} 的直聊已就绪`
-                            : "协作房间已就绪"}
-                      </Text>
-                      <Text class="text-xs text-ink-secondary">
-                        {isDirectChat()
-                          ? "直接输入问题即可对话，无需手动 @。"
-                          : "在下方输入 @同事名 或 @all 即可呼叫对应 AI 同事协同回复。"}
-                      </Text>
-                    </View>
+                    <Text class="text-base font-medium text-foreground">
+                      {props.messagesLoading
+                        ? "加载消息中…"
+                        : isDirectChat() && props.participantBots[0]
+                          ? `与 ${props.participantBots[0].name} 开始对话`
+                          : "开始协作"}
+                    </Text>
 
                     {/* 3 Role-Aware Clickable Starter Prompt Chips */}
                     <If when={!props.messagesLoading && starterPrompts().length > 0}>

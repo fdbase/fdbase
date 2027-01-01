@@ -143,7 +143,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         placeholder={
           props.isLocalEngineSelected
             ? `向本机 ${props.activeHarnessLabel ?? props.selectedEngine} 发送任务，Enter 执行…`
-            : '输入消息，/ 命令或技能，@ 引用页面/数据表/文件，粘贴或拖拽附件…'
+            : '输入消息，/ 命令，@ 引用…'
         }
         isStreaming={props.isAnyStreaming}
         canSubmit={canSubmit}
@@ -426,7 +426,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
                         </div>
                       ) : (
                         <div className="composer-cwd-empty">
-                          暂无已授权目录，点击下方选择本机文件夹
+                          暂无已授权目录
                         </div>
                       )}
                       <div className="composer-cwd-divider" />

@@ -413,16 +413,9 @@ export function MeetingsView(): JSX.Element {
   return (
     <Scroll testID="meetings-view" class="flex-1 bg-background" contentClass="px-8 py-6 gap-5">
       {/* Header */}
-      <View class="gap-1">
-        <Text class="text-2xl font-semibold text-foreground">
-          {isZh() ? "离线会议录音与纪要" : "Offline Meetings & Minutes"}
-        </Text>
-        <Text class="text-sm text-ink-secondary">
-          {isZh()
-            ? "进程内零 IPC 合规录音 → 离线听写分段 → 结构化纪要 → Page / Table / MemoryHub 闭环"
-            : "In-process compliant capture -> offline transcript -> structured minutes -> Page / Table / MemoryHub"}
-        </Text>
-      </View>
+      <Text class="text-2xl font-semibold text-foreground">
+        {isZh() ? "离线会议录音与纪要" : "Offline Meetings & Minutes"}
+      </Text>
 
       {/* PIPL Compliance Notice Banner */}
       <View

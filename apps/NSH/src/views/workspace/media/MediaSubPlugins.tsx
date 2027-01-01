@@ -272,7 +272,7 @@ export function MediaPluginFallbackCard(
               {props.file.fileName}
             </Text>
             <Text class="text-xs text-ink-tertiary tabular-nums truncate">
-              {`${props.file.mimeType}${props.file.sizeLabel ? ` · ${props.file.sizeLabel}` : ""} · core.kb`}
+              {`${props.file.mimeType}${props.file.sizeLabel ? ` · ${props.file.sizeLabel}` : ""}`}
             </Text>
           </View>
         </View>
@@ -290,8 +290,8 @@ export function MediaPluginFallbackCard(
         class="text-xs text-ink-secondary leading-[18px]"
       >
         {isEn()
-          ? `"${spec().titleEn}" (${props.pluginId}) is disabled in this space. Degraded safely to a core.kb original file card with zero data loss.`
-          : `「${spec().titleZh}」（${props.pluginId}）当前空间未启用，已自动降级为 core.kb 普通文件原件卡，底层数据零丢失。`}
+          ? `"${spec().titleEn}" is disabled. Original file data is preserved.`
+          : `「${spec().titleZh}」未启用，原数据已保留。`}
       </Text>
 
       <View class="flex-row items-center gap-2">

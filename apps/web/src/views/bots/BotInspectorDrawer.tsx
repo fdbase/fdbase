@@ -162,7 +162,7 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
         <div className="bots-inspector-body">
           {mode === 'bot' ? (
             !inspectedBot ? (
-              <div className="bots-empty-note">暂无可配置的同事，请先创建首位 AI 同事。</div>
+              <div className="bots-empty-note">暂无 AI 同事</div>
             ) : (
               <>
                 {bots.length > 1 ? (
@@ -303,7 +303,7 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
               <div className="bots-inspector-card">
                 <div className="bots-inspector-section-title">发起协作任务</div>
                 {bots.length === 0 ? (
-                  <p className="bots-profile-desc">先创建 AI 同事，再指派跨同事协作任务。</p>
+                  <p className="bots-profile-desc">请先创建 AI 同事</p>
                 ) : (
                   <>
                     <div className="bots-task-pair">
@@ -331,7 +331,7 @@ export function BotInspectorDrawer(props: BotInspectorDrawerProps) {
 
               <div className="bots-inspector-section-title">近期协作记录</div>
               {teamTasks.length === 0 ? (
-                <div className="bots-empty-note">暂无同事间派活记录。</div>
+                <div className="bots-empty-note">暂无派活记录</div>
               ) : (
                 <div className="bots-task-list">
                   {teamTasks.map((task) => (

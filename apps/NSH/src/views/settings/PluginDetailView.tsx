@@ -2,7 +2,7 @@
  * PluginDetailView — Full Plugin Marketplace detail page for any built-in Core module,
  * official Registry extension/template/theme, dynamic MCP/Skill, or local CLI Harness.
  */
-import { Clipboard, type JSX, signal, Text, View } from "nsh";
+import { type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import {
@@ -11,9 +11,9 @@ import {
   type PluginMarketGroup,
   type StorePluginItem,
 } from "../../lib/pluginCatalog";
-import { navigate, pushToast } from "../../lib/store";
+import { navigate } from "../../lib/store";
 import type { McpServerSummary, SkillSummary } from "../../lib/types";
-import { PluginIcon, ToneBadge, ToneButton, ToneCopyButton, ToneDialog, ToneIcon } from "../../ui";
+import { PluginIcon, ToneBadge, ToneButton, ToneDialog, ToneIcon } from "../../ui";
 import { AGENT_MOTION, G2 } from "../agent/motionPresets";
 import { McpInspectorSection } from "./McpInspectorSection";
 import { SkillInspectorSection } from "./SkillInspectorSection";
@@ -82,22 +82,7 @@ function inferRiskLevel(
 
 export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
   const isZh = () => resolvedLocale() === "zh-CN";
-  const copied = signal(false);
   const permDialogOpen = signal(false);
-
-  const copyCommand = async (cmd: string) => {
-    try {
-      await Clipboard.write({ text: cmd });
-    } catch {
-      // headless / unsupported clipboard fallback
-    }
-    copied.set(true);
-    pushToast({
-      title: t("settings.plugins.toast.copied"),
-      severity: "success",
-    });
-    setTimeout(() => copied.set(false), 1800);
-  };
 
   const relatedItems = (): StorePluginItem[] => {
     const slugs = props.item.relatedSlugs ?? [];
@@ -348,42 +333,17 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
               />
             </View>
           </If>
-
-          {/* Sidecar Plugin CLI Copy CTA */}
-          <If
-            when={
-              props.item.kind === "plugin" &&
-              !canOpenWorkspace() &&
-              Boolean(props.item.installCommand)
-            }
-          >
-            <ToneButton
-              variant="primary"
-              testID="plugin-detail-copy-btn"
-              label={
-                copied()
-                  ? t("settings.plugins.action.copied")
-                  : t("settings.plugins.action.copyInstall")
-              }
-              onPress={() => void copyCommand(props.item.installCommand!)}
-            />
-          </If>
         </View>
       </View>
 
-      {/* ManifestV2 Sandbox Permission Review Modal */}
+      {/* Sandbox Permission Review Modal */}
       <ToneDialog
         open={permDialogOpen()}
         testID="plugin-permission-dialog"
         title={
           isZh()
-            ? `ManifestV2 权限审查 · ${props.item.title}`
-            : `ManifestV2 Permission Review · ${props.item.title}`
-        }
-        description={
-          isZh()
-            ? "核对插件声明的网络出站策略、空间文件范围、工具写权限与声明式 UI 插槽。禁止执行任意第三方 JS。"
-            : "Review outbound network policy, workspace scopes, write tools, and declarative UI slots. Arbitrary third-party JS is prohibited."
+            ? `权限审查 · ${props.item.title}`
+            : `Permission Review · ${props.item.title}`
         }
         onClose={() => permDialogOpen.set(false)}
         footer={
@@ -597,17 +557,14 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </View>
           </If>
 
-          <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-1.5">
-            <Text class="text-xs font-medium text-foreground">
-              {t("settings.plugins.detail.supplyChain")}
-            </Text>
-            <If when={Boolean(props.item.securityNote)}>
+          <If when={Boolean(props.item.securityNote)}>
+            <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-1.5">
+              <Text class="text-xs font-medium text-foreground">
+                {t("settings.plugins.detail.supplyChain")}
+              </Text>
               <Text class="text-xs text-ink-secondary">{props.item.securityNote}</Text>
-            </If>
-            <Text class="text-xs text-ink-tertiary">
-              {t("settings.plugins.detail.spaceScopeNote")}
-            </Text>
-          </View>
+            </View>
+          </If>
         </View>
       </If>
 
@@ -695,19 +652,12 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             </View>
           </If>
 
-          <View class="gap-2.5">
-            <Text class="text-base font-semibold text-foreground">
-              {t("settings.plugins.detail.vaultSecrets")}
-            </Text>
-            <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
-              <If
-                when={Boolean(props.item.vaultSecrets && props.item.vaultSecrets.length > 0)}
-                else={
-                  <Text class="text-xs text-ink-secondary">
-                    {t("settings.plugins.detail.noVaultSecrets")}
-                  </Text>
-                }
-              >
+          <If when={Boolean(props.item.vaultSecrets && props.item.vaultSecrets.length > 0)}>
+            <View class="gap-2.5">
+              <Text class="text-base font-semibold text-foreground">
+                {t("settings.plugins.detail.vaultSecrets")}
+              </Text>
+              <View style={G2} class="rounded-lg bg-surface border border-border p-4 gap-2">
                 <Each of={props.item.vaultSecrets ?? []} key={(s) => s.key}>
                   {(sec) => (
                     <View class="gap-0.5">
@@ -718,89 +668,69 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
                     </View>
                   )}
                 </Each>
-              </If>
-            </View>
-          </View>
-        </View>
-      </If>
-
-      {/* Declarative Template: Included Data Models & L5 Guarantees */}
-      <If when={props.item.kind === "template"}>
-        <View class="gap-4">
-          <If when={Boolean(props.item.dataModels && props.item.dataModels.length > 0)}>
-            <View testID="plugin-detail-models" class="gap-2.5">
-              <Text class="text-base font-semibold text-foreground">
-                {t("settings.plugins.detail.dataModels")}
-              </Text>
-              <View class="flex-row gap-3">
-                <Each of={props.item.dataModels ?? []} key={(m) => m.tableName}>
-                  {(model) => (
-                    <View
-                      style={G2}
-                      class="flex-1 min-w-0 rounded-lg bg-surface border border-border p-3.5 gap-1"
-                    >
-                      <Text class="text-sm font-semibold text-foreground truncate">
-                        {model().label}
-                      </Text>
-                      <Text class="text-xs font-mono text-ink-tertiary truncate">
-                        {model().tableName}
-                      </Text>
-                      <Text class="text-xs text-ink-secondary tabular-nums pt-1">
-                        {t("settings.plugins.detail.fieldCount", { count: model().fieldCount })}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
               </View>
             </View>
           </If>
+        </View>
+      </If>
 
-          <View style={G2} class="rounded-lg bg-surface border border-border p-4">
-            <Text class="text-xs text-ink-secondary leading-relaxed">
-              {t("settings.plugins.detail.templateGuarantee")}
-            </Text>
+      {/* Declarative Template: Included Data Models */}
+      <If when={props.item.kind === "template" && Boolean(props.item.dataModels && props.item.dataModels.length > 0)}>
+        <View testID="plugin-detail-models" class="gap-2.5">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.detail.dataModels")}
+          </Text>
+          <View class="flex-row gap-3">
+            <Each of={props.item.dataModels ?? []} key={(m) => m.tableName}>
+              {(model) => (
+                <View
+                  style={G2}
+                  class="flex-1 min-w-0 rounded-lg bg-surface border border-border p-3.5 gap-1"
+                >
+                  <Text class="text-sm font-semibold text-foreground truncate">
+                    {model().label}
+                  </Text>
+                  <Text class="text-xs font-mono text-ink-tertiary truncate">
+                    {model().tableName}
+                  </Text>
+                  <Text class="text-xs text-ink-secondary tabular-nums pt-1">
+                    {t("settings.plugins.detail.fieldCount", { count: model().fieldCount })}
+                  </Text>
+                </View>
+              )}
+            </Each>
           </View>
         </View>
       </If>
 
       {/* Tone Theme: 5-Color Visual Palette Strip */}
-      <If when={props.item.kind === "theme"}>
-        <View class="gap-4">
-          <If when={Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)}>
-            <View testID="plugin-detail-palette" class="gap-2.5">
-              <Text class="text-base font-semibold text-foreground">
-                {t("settings.plugins.detail.palettePreview")}
-              </Text>
-              <View class="flex-row gap-2.5">
-                <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
-                  {(swatch) => (
-                    <View
-                      style={G2}
-                      class="flex-1 min-w-0 rounded-lg bg-surface border border-border overflow-hidden"
-                    >
-                      <View
-                        style={{ backgroundColor: swatch().hex, height: 48 }}
-                        class="w-full border-b border-border"
-                      />
-                      <View class="p-2.5 gap-0.5">
-                        <Text class="text-xs font-medium text-foreground truncate">
-                          {swatch().label}
-                        </Text>
-                        <Text class="text-xs font-mono text-ink-tertiary truncate">
-                          {swatch().token}
-                        </Text>
-                      </View>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </View>
-          </If>
-
-          <View style={G2} class="rounded-lg bg-surface border border-border p-4">
-            <Text class="text-xs text-ink-secondary leading-relaxed">
-              {t("settings.plugins.detail.themeGuarantee")}
-            </Text>
+      <If when={props.item.kind === "theme" && Boolean(props.item.paletteSwatches && props.item.paletteSwatches.length > 0)}>
+        <View testID="plugin-detail-palette" class="gap-2.5">
+          <Text class="text-base font-semibold text-foreground">
+            {t("settings.plugins.detail.palettePreview")}
+          </Text>
+          <View class="flex-row gap-2.5">
+            <Each of={props.item.paletteSwatches ?? []} key={(s) => s.token}>
+              {(swatch) => (
+                <View
+                  style={G2}
+                  class="flex-1 min-w-0 rounded-lg bg-surface border border-border overflow-hidden"
+                >
+                  <View
+                    style={{ backgroundColor: swatch().hex, height: 48 }}
+                    class="w-full border-b border-border"
+                  />
+                  <View class="p-2.5 gap-0.5">
+                    <Text class="text-xs font-medium text-foreground truncate">
+                      {swatch().label}
+                    </Text>
+                    <Text class="text-xs font-mono text-ink-tertiary truncate">
+                      {swatch().token}
+                    </Text>
+                  </View>
+                </View>
+              )}
+            </Each>
           </View>
         </View>
       </If>
@@ -829,37 +759,6 @@ export function PluginDetailView(props: PluginDetailViewProps): JSX.Element {
             <If when={Boolean(props.item.securityNote)}>
               <Text class="text-xs text-ink-secondary pt-1">{props.item.securityNote}</Text>
             </If>
-            <Text class="text-xs text-ink-tertiary">
-              {t("settings.plugins.detail.harnessUsage")}
-            </Text>
-          </View>
-        </View>
-      </If>
-
-      {/* Quick CLI Install Command Box */}
-      <If when={Boolean(props.item.installCommand) && props.item.kind !== "harness"}>
-        <View testID="plugin-detail-install-box" class="gap-2.5">
-          <Text class="text-base font-semibold text-foreground">
-            {t("settings.plugins.detail.quickInstall")}
-          </Text>
-          <View
-            style={G2}
-            class="rounded-lg bg-surface border border-border px-4 py-3 flex-row items-center justify-between gap-3"
-          >
-            <Text class="flex-1 text-sm font-mono text-foreground">
-              {props.item.installCommand}
-            </Text>
-            <ToneCopyButton
-              text={() => props.item.installCommand ?? ""}
-              label={t("settings.plugins.action.copyCommand")}
-              copiedLabel={t("settings.plugins.action.copied")}
-              onCopied={() =>
-                pushToast({
-                  title: t("settings.plugins.toast.copied"),
-                  severity: "success",
-                })
-              }
-            />
           </View>
         </View>
       </If>

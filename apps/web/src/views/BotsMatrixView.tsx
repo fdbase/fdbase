@@ -41,7 +41,7 @@ export function BotsMatrixView() {
   if (!wb.activeSpaceId) {
     return (
       <div className="bots-view-empty">
-        请先选择工作空间，再与 AI 同事展开协作。
+        请先选择工作空间
       </div>
     );
   }
@@ -66,10 +66,10 @@ export function BotsMatrixView() {
 
   const composerDisabled = !wb.activeThread && !wb.activeBot;
   const composerPlaceholder = isDirectMode
-    ? `直接发消息给 ${wb.activeBot?.display_name ?? headerTitle}，Enter 发送…`
+    ? `发消息给 ${wb.activeBot?.display_name ?? headerTitle}…`
     : wb.activeThread
-      ? '输入消息，键入 @ 提及同事，Enter 发送、Shift+Enter 换行…'
-      : '请先选择或创建协作房间 / AI 同事…';
+      ? '输入消息，@ 提及同事…'
+      : '选择或创建房间 / 同事…';
 
   const targetBotForBadge = wb.activeBot ?? wb.inspectedBot;
   const activeLocalBinding =

@@ -85,9 +85,9 @@ export function ChatDropOverlay({ visible }: { readonly visible: boolean }) {
     <div className="chat-drop-overlay" role="status" aria-live="polite">
       <div className="chat-drop-overlay-card">
         <Upload size={20} strokeWidth={1.75} aria-hidden="true" />
-        <span className="chat-drop-overlay-title">松开以附加文件到当前对话</span>
+        <span className="chat-drop-overlay-title">松开附加文件</span>
         <span className="chat-drop-overlay-hint">
-          支持图片、PDF、代码源码与办公文档
+          图片、PDF、代码与办公文档
         </span>
       </div>
     </div>

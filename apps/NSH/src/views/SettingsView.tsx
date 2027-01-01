@@ -31,6 +31,7 @@ import {
   TonePopover,
   TonePopoverContent,
 } from "../ui";
+import { ApprovalsView } from "./ApprovalsView";
 import { AiSettingsPane } from "./settings/AiSettingsPane";
 import {
   AppearanceSettingsPane,
@@ -68,6 +69,7 @@ const INSTANCE_SECTIONS: readonly SectionNavItem[] = [
   { id: "usage", labelKey: "settings.nav.usage" },
   { id: "servers", labelKey: "settings.nav.servers" },
   { id: "plugins", labelKey: "settings.nav.plugins" },
+  { id: "approvals", labelKey: "settings.nav.approvals" },
 ];
 
 const EDGE_SECTIONS: readonly SectionNavItem[] = [
@@ -90,6 +92,7 @@ const INSTANCE_SECTION_IDS = new Set<SettingsSection>([
   "servers",
   "network",
   "plugins",
+  "approvals",
 ]);
 
 const EDGE_SECTION_IDS = new Set<SettingsSection>(["harness", "trust", "compute", "audio"]);
@@ -236,14 +239,9 @@ export function SettingsView(): JSX.Element {
 
                 {/* Layer 2: Local Edge Compute */}
                 <View testID="settings-group-edge" class="gap-0.5">
-                  <View class="px-2.5 pb-1 flex-row items-center justify-between gap-1">
-                    <Text class="text-xs font-medium text-ink-tertiary">
-                      {t("settings.scope.edge")}
-                    </Text>
-                    <Text class="text-xs text-ink-tertiary truncate">
-                      {t("settings.scope.localMachineBadge")}
-                    </Text>
-                  </View>
+                  <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
+                    {t("settings.scope.edge")}
+                  </Text>
                   <Each of={[...EDGE_SECTIONS]} key={(s) => s.id}>
                     {(item) => renderNavItem(item)}
                   </Each>
@@ -304,7 +302,7 @@ export function SettingsView(): JSX.Element {
       <Scroll class="flex-1 bg-background" contentClass="px-10 py-8 items-center">
         <View
           class={`w-full gap-5 ${
-            activeSection() === "plugins"
+            activeSection() === "plugins" || activeSection() === "approvals"
               ? "max-w-[980px]"
               : activeSection() === "ai"
                 ? "max-w-[780px]"
@@ -431,6 +429,9 @@ export function SettingsView(): JSX.Element {
           </If>
           <If when={activeSection() === "plugins"}>
             <PluginsSettingsPane />
+          </If>
+          <If when={activeSection() === "approvals"}>
+            <ApprovalsView embedded={true} />
           </If>
           <If when={activeSection() === "harness"}>
             <HarnessSettingsPane readOnly={hasEdgePolicyLock()} />

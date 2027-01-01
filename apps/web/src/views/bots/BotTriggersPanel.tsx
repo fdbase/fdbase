@@ -92,7 +92,7 @@ export function BotTriggersPanel({
   };
 
   if (!inspectedBot) {
-    return <div className="bots-empty-note">暂无可配置值班的同事，请先创建 AI 同事。</div>;
+    return <div className="bots-empty-note">暂无 AI 同事</div>;
   }
 
   return (
@@ -147,7 +147,7 @@ export function BotTriggersPanel({
 
       {botTriggers.length === 0 ? (
         <div className="bots-empty-note">
-          <span>尚未配置值班触发器，点击上方「新建触发器」或直接选用预设，让{inspectedBot.display_name}自动值班。</span>
+          <span>暂无值班触发器</span>
           {!formOpen ? (
             <div className="bots-empty-presets" aria-label="快捷值班预设">
               {BOT_TRIGGER_PRESETS.slice(0, 2).map((preset) => (

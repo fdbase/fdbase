@@ -385,20 +385,15 @@ export function PageVersionHistoryModal(props: PageVersionHistoryModalProps): JS
               }
             >
               <View class="px-4 py-2.5 border-b border-border flex-row items-center justify-between gap-3 bg-surface">
-                <View class="flex-col gap-0.5 min-w-0 flex-1">
-                  <View class="flex-row items-center gap-2">
-                    <Text class="text-sm font-medium text-foreground truncate">
-                      {`v${selectedDetail()?.version_num ?? ""} · ${selectedDetail()?.title || props.pageTitle}`}
-                    </Text>
-                    <Text
-                      class="text-xs font-mono text-ink-tertiary tabular-nums"
-                      testID="version-history-diff-stats"
-                    >
-                      {`+${diffStats().added} -${diffStats().deleted}`}
-                    </Text>
-                  </View>
-                  <Text class="text-xs text-ink-tertiary">
-                    {editorCopy().versionHistoryDiffSubtitle}
+                <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                  <Text class="text-sm font-medium text-foreground truncate">
+                    {`v${selectedDetail()?.version_num ?? ""} · ${selectedDetail()?.title || props.pageTitle}`}
+                  </Text>
+                  <Text
+                    class="text-xs font-mono text-ink-tertiary tabular-nums"
+                    testID="version-history-diff-stats"
+                  >
+                    {`+${diffStats().added} -${diffStats().deleted}`}
                   </Text>
                 </View>
 

@@ -369,18 +369,16 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugins-section-templates");
     await app.waitFor("id:plugins-section-themes");
 
-    // Open Sidecar Extension detail view and verify fine-grained breadcrumb, developer, tools & CLI install command
+    // Open Sidecar Extension detail view and verify fine-grained breadcrumb, developer & tools
     await app.press("id:plugin-card-open-ext-office-refinery");
     await app.waitFor("id:plugin-detail-view");
     await app.waitFor("id:plugin-detail-breadcrumb-group");
     await app.waitFor("id:plugin-detail-developer");
     await app.waitFor("id:plugin-detail-tools");
-    await app.waitFor("id:plugin-detail-install-box");
     expect(app.texts()).toContain("知识与文档");
     expect(app.texts()).toContain("开发者：FDBase 官方 · Apache-2.0");
     expect(app.texts()).toContain("FDBase 官方");
     expect(app.texts()).toContain("office_parse_docir");
-    expect(app.texts()).toContain("fdbase plugin install ext-office-refinery");
 
     // Return to Marketplace Home
     await app.press("id:plugin-detail-back");
@@ -458,7 +456,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     expect(offThumbStyle?.backgroundColor).toBe("#ffffffff");
   });
 
-  test("supports ManifestV2 permission review modal, local dev hot-reload, and external browser/IM plugin guide (P2-3)", async () => {
+  test("supports ManifestV2 permission review modal and local dev hot-reload (P2-3)", async () => {
     const app = await open("./PluginsStoreTestHarness.tsx", {
       width: 1280,
       height: 860,
@@ -470,10 +468,6 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     });
 
     await app.waitFor("id:plugins-store-pane");
-    await app.waitFor("id:plugins-external-guide");
-    expect(app.texts()).toContain("外部插件接入指南 · 已登录浏览器与 IM 渠道");
-    expect(app.texts()).toContain("外部已登录浏览器 (MCP / CDP)");
-    expect(app.texts()).toContain("IM 渠道桥接与本地热重载开发");
 
     // Trigger local dev hot-reload button and verify status indicator updates
     await app.press("id:plugins-hot-reload-btn");
@@ -489,7 +483,7 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-perm-network");
     await app.waitFor("id:plugin-perm-scopes");
     await app.waitFor("id:plugin-perm-slots");
-    expect(app.texts()).toContain("ManifestV2 权限审查 · Office 文档解析与生成引擎");
+    expect(app.texts()).toContain("权限审查 · Office 文档解析与生成引擎");
     await app.press("id:plugin-permission-cancel-btn");
   });
 

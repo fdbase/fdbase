@@ -371,10 +371,7 @@ export function ComputeSettingsPane(): JSX.Element {
 
   return (
     <View testID="compute-settings-pane" class="gap-5">
-      <View class="flex-row items-center gap-2">
-        <Text class="text-2xl font-semibold text-foreground">{t("settings.compute.title")}</Text>
-        <ToneBadge label={t("settings.scope.localMachineBadge")} tone="neutral" />
-      </View>
+      <Text class="text-2xl font-semibold text-foreground">{t("settings.compute.title")}</Text>
 
       {/* Enterprise Policy Lock Notice (ZC-30) */}
       <If when={locks().anyLocked}>
@@ -505,14 +502,7 @@ export function ComputeSettingsPane(): JSX.Element {
         class="rounded-xl bg-surface overflow-hidden"
       >
         <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <View class="flex-row items-center gap-2 flex-wrap">
-            <Text class="text-sm font-semibold text-foreground">{t("settings.network.title")}</Text>
-            <ToneBadge
-              label={t("settings.runtime.configEpoch", { epoch: proxyState().configEpoch })}
-              tone="neutral"
-            />
-            <ToneBadge label={t("settings.runtime.scope.reconnect_required")} tone="warning" />
-          </View>
+          <Text class="text-sm font-semibold text-foreground">{t("settings.network.title")}</Text>
           <ToneSwitch
             checked={proxyEnabled()}
             accessibilityLabel={t("settings.network.enableProxy")}

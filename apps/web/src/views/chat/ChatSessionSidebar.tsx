@@ -226,14 +226,14 @@ export function ChatSessionSidebar({
         )}
       </div>
 
-      <div className="chat-session-sidebar-foot">
-        <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
-        <span className="tabular-nums">
-          {hasQuery && searchState.kind === 'ready'
-            ? `共命中 ${searchState.total} 条历史消息`
-            : '首条消息自动生成会话标题'}
-        </span>
-      </div>
+      {hasQuery && searchState.kind === 'ready' ? (
+        <div className="chat-session-sidebar-foot">
+          <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
+          <span className="tabular-nums">
+            {`共命中 ${searchState.total} 条历史消息`}
+          </span>
+        </div>
+      ) : null}
     </aside>
   );
 }

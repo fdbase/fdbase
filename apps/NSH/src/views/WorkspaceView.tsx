@@ -2551,7 +2551,6 @@ export function WorkspaceView(): JSX.Element {
           <View class="flex-1 items-center justify-center p-8" testID="workspace-empty-canvas">
             <ToneEmpty
               title={t("workspace.emptyCanvas")}
-              description={t("workspace.emptyCanvasDesc")}
               actionLabel={t("workspace.newPage")}
               onAction={() => void handleQuickCreatePage()}
             />

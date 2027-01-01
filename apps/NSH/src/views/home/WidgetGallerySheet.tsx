@@ -75,8 +75,8 @@ const TEMPLATE_SPECS: readonly TemplateCardSpec[] = [
     titleEn: "Workspace Overview",
     descZh: "日程、最近对话、自动触发器、文档、多维表与倒计时一站式排布",
     descEn: "Balanced view of schedule, chats, triggers, docs, tables, and countdown",
-    metaZh: "7 张卡片 · 推荐默认",
-    metaEn: "7 widgets · Recommended",
+    metaZh: "7 张卡片",
+    metaEn: "7 widgets",
   },
   {
     id: "focus",
@@ -85,8 +85,8 @@ const TEMPLATE_SPECS: readonly TemplateCardSpec[] = [
     titleEn: "Focus Mode",
     descZh: "聚焦今日日程、待办清单与关键节点倒计时，减少信息干扰",
     descEn: "Distraction-free layout with schedule, checklist, and milestone countdown",
-    metaZh: "3 张卡片 · 深度推进",
-    metaEn: "3 widgets · Deep work",
+    metaZh: "3 张卡片",
+    metaEn: "3 widgets",
   },
   {
     id: "knowledge",
@@ -95,8 +95,8 @@ const TEMPLATE_SPECS: readonly TemplateCardSpec[] = [
     titleEn: "Knowledge Cockpit",
     descZh: "集中呈现最近文档、置顶记忆、数据表概览与空间核心指标",
     descEn: "Centered on recent docs, pinned memories, tables overview, and workspace stats",
-    metaZh: "4 张卡片 · 知识沉淀",
-    metaEn: "4 widgets · Knowledge hub",
+    metaZh: "4 张卡片",
+    metaEn: "4 widgets",
   },
 ];
 
@@ -341,7 +341,6 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
     <ToneSheet
       open={props.open}
       title={t("widget.galleryTitle")}
-      subtitle={t("widget.gallerySubtitle")}
       side="right"
       onClose={() => props.onClose()}
     >

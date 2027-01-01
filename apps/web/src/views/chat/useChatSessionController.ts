@@ -695,9 +695,9 @@ export function useChatSessionController({
     if (!latest?.available) {
       setVoiceNotice('本机尚未启用离线语音听写，可在系统设置中开启');
     } else if (latest.active) {
-      setVoiceNotice('离线听写正在监听中，说出的内容将自动写入当前工作区');
+      setVoiceNotice('正在听写…');
     } else {
-      setVoiceNotice('离线听写已就绪，可使用桌面快捷键触发语音输入');
+      setVoiceNotice('听写已就绪');
     }
   }, [desktop]);
 

@@ -251,7 +251,7 @@ export function BotsInlineRecoveryBanner(props: BotsInlineRecoveryBannerProps): 
           <ToneDialog
             open={true}
             title="请求诊断详情"
-            description="可用于排查上游模型或供应商接口报错（已省略密钥）。"
+            description="已省略密钥"
             testID="bots-recovery-diag-dialog"
             widthClass="w-[520px]"
             onClose={() => diagOpen.set(false)}

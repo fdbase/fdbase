@@ -441,12 +441,8 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
             <View class="flex-1 min-w-0 gap-1">
               <View class="flex-row items-center gap-1.5 flex-wrap">
                 <Text class="text-sm font-semibold text-foreground">{card().displayName}</Text>
-                <ToneBadge label={card().tier} tone={card().isBuiltin ? "accent" : "neutral"} />
                 <ToneBadge label={status().label} tone={status().tone} />
                 <ToneBadge label={authKindLabel(card().authKind)} tone="neutral" />
-                <If when={card().byokOnlyCompliance}>
-                  <ToneBadge label={t("settings.harness.byokCompliance")} tone="accent" />
-                </If>
               </View>
               <View class="flex-row items-center gap-3 flex-wrap">
                 <Text class="text-xs font-mono text-ink-tertiary">{card().binary}</Text>
@@ -504,10 +500,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
     <View testID="harness-settings-pane" class="gap-5">
       {/* Header */}
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <View class="flex-row items-center gap-2">
-          <Text class="text-2xl font-semibold text-foreground">{t("settings.harness.title")}</Text>
-          <ToneBadge label={t("settings.scope.localMachineBadge")} tone="neutral" />
-        </View>
+        <Text class="text-2xl font-semibold text-foreground">{t("settings.harness.title")}</Text>
         <View class="flex-row items-center gap-1.5 shrink-0">
           <ToneButton variant="secondary" size="sm" label={t("settings.runtime.inspect")} testID="harness-inspect-runtime-btn" onPress={() => void runInspectRuntime()} />
           <ToneButton variant="secondary" size="sm" label={t("settings.harness.rescan")} busy={scanning()} testID="harness-rescan-btn" onPress={() => void loadAll(true)} />
@@ -608,11 +601,7 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
       {/* Trusted Network Proxy & Custom CA (ZC-23 / ZC-32) */}
       <View testID="harness-network-proxy-card" style={G2} class="rounded-xl bg-surface overflow-hidden">
         <View class="px-4 py-3 border-b border-border flex-row items-center justify-between gap-3">
-          <View class="flex-row items-center gap-2 flex-wrap">
-            <Text class="text-sm font-semibold text-foreground">{t("settings.network.title")}</Text>
-            <ToneBadge label={t("settings.runtime.configEpoch", { epoch: proxyState().configEpoch })} tone="neutral" />
-            <ToneBadge label={formatEffectScopeLabel(proxyState().effectScope)} tone={effectScopeTone(proxyState().effectScope)} />
-          </View>
+          <Text class="text-sm font-semibold text-foreground">{t("settings.network.title")}</Text>
           <ToneSwitch checked={proxyEnabled()} disabled={effectiveReadOnly()} accessibilityLabel={t("settings.network.enableProxy")} testID="harness-proxy-enabled-switch" onChange={(c) => proxyEnabled.set(c)} />
         </View>
         <View class="p-4 gap-3">
@@ -754,20 +743,15 @@ export function HarnessSettingsPane(props?: { readOnly?: boolean }): JSX.Element
               </View>
             </View>
 
-            <View class="gap-1.5">
-              <Text class="text-xs font-medium text-ink-secondary">
-                {`${t("settings.runtime.scope.immediate")} / ${t("settings.runtime.scope.next_turn")} / ${t("settings.runtime.scope.reconnect_required")}`}
-              </Text>
-              <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
-                <Each of={Object.entries(runtimeSnapshot()!.effectScopes ?? {})} key={([k]) => k}>
-                  {(pair) => (
-                    <View class="flex-row items-center justify-between gap-2">
-                      <Text class="text-xs font-mono text-foreground">{pair()[0]}</Text>
-                      <ToneBadge label={formatEffectScopeLabel(pair()[1])} tone={effectScopeTone(pair()[1])} />
-                    </View>
-                  )}
-                </Each>
-              </View>
+            <View style={G2} class="rounded-lg bg-surface p-3 gap-1.5">
+              <Each of={Object.entries(runtimeSnapshot()!.effectScopes ?? {})} key={([k]) => k}>
+                {(pair) => (
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text class="text-xs font-mono text-foreground">{pair()[0]}</Text>
+                    <ToneBadge label={formatEffectScopeLabel(pair()[1])} tone={effectScopeTone(pair()[1])} />
+                  </View>
+                )}
+              </Each>
             </View>
           </View>
         </If>

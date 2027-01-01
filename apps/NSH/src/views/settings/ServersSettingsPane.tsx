@@ -52,7 +52,6 @@ export function ServersSettingsPane(): JSX.Element {
   const httpsProxy = signal("");
   const noProxy = signal("");
   const customCaPath = signal("");
-  const proxyEpoch = signal<number | null>(null);
   const savingProxy = signal(false);
 
   const loadProxyConfig = async () => {
@@ -63,7 +62,6 @@ export function ServersSettingsPane(): JSX.Element {
       httpsProxy.set(state.config.httpsProxy ?? "");
       noProxy.set(state.config.noProxy ?? "");
       customCaPath.set(state.config.customCaPath ?? "");
-      proxyEpoch.set(state.configEpoch);
       if (state.config.enabled || state.config.customCaPath) {
         proxySectionOpen.set(true);
       }
@@ -86,14 +84,13 @@ export function ServersSettingsPane(): JSX.Element {
   const handleSaveProxy = async () => {
     savingProxy.set(true);
     try {
-      const state = await nativeBridge.networkProxySet({
+      await nativeBridge.networkProxySet({
         enabled: proxyEnabled(),
         httpProxy: httpProxy().trim() || null,
         httpsProxy: httpsProxy().trim() || null,
         noProxy: noProxy().trim() || null,
         customCaPath: customCaPath().trim() || null,
       });
-      proxyEpoch.set(state.configEpoch);
       pushToast({ title: t("settings.network.savedToast"), severity: "success" });
     } catch (err) {
       pushToast({
@@ -639,11 +636,6 @@ export function ServersSettingsPane(): JSX.Element {
               <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
             </If>
           </View>
-          <If when={proxyEpoch() !== null}>
-            <Text class="text-xs text-ink-tertiary tabular-nums">
-              {t("settings.runtime.configEpoch", { epoch: String(proxyEpoch()) })}
-            </Text>
-          </If>
         </Button>
 
         <If when={proxySectionOpen() || settingsHighlightAnchor() === "network-proxy"}>

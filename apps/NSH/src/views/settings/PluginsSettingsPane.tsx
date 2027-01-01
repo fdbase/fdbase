@@ -9,7 +9,7 @@
  * - FitOut Template Deployments (`/api/v1/fitout/installs`) & Starter Bundles
  * - Local CLI Agent Harnesses detected via `nativeBridge.harnessRegistry()`
  */
-import { Clipboard, computed, effect, type JSX, signal, Text, View } from "nsh";
+import { computed, effect, type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { apiClient } from "../../lib/api";
 import { type MessageKey, resolvedLocale, t } from "../../lib/i18n";
@@ -592,20 +592,6 @@ export function PluginsSettingsPane(): JSX.Element {
     navigate(item.openRoute);
   };
 
-  const copyCliSnippet = async (cmd: string) => {
-    addPopoverOpen.set(false);
-    try {
-      await Clipboard.write({ text: cmd });
-    } catch {
-      // headless / unsupported clipboard fallback
-    }
-    pushToast({
-      title: t("settings.plugins.toast.copied"),
-      description: cmd,
-      severity: "success",
-    });
-  };
-
   const openDetail = (item: StorePluginItem) => {
     animateAgentLayout(160);
     selectedPluginId.set(item.id);
@@ -931,32 +917,6 @@ export function PluginsSettingsPane(): JSX.Element {
                   </Button>
 
                   <View class="h-[1px] bg-border my-0.5" />
-                  <Text class="text-xs text-ink-tertiary px-2.5 py-0.5">
-                    {t("settings.plugins.addMenu.cliDivider")}
-                  </Text>
-
-                  <Button
-                    testID="plugins-add-cli-plugin"
-                    style={MOTION.hover}
-                    onPress={() => void copyCliSnippet("fdbase plugin install <slug>")}
-                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
-                  >
-                    <ToneIcon name="terminal" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs text-foreground truncate">
-                      {t("settings.plugins.addMenu.installPlugin")}
-                    </Text>
-                  </Button>
-                  <Button
-                    testID="plugins-add-cli-template"
-                    style={MOTION.hover}
-                    onPress={() => void copyCliSnippet("fdbase template apply <slug>")}
-                    class="w-full flex-row items-center gap-2 rounded-sm px-2.5 py-2 hover:bg-tint-field"
-                  >
-                    <ToneIcon name="table-2" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs text-foreground truncate">
-                      {t("settings.plugins.addMenu.installTemplate")}
-                    </Text>
-                  </Button>
                   <Button
                     testID="plugins-add-go-agent"
                     style={MOTION.hover}
@@ -1119,93 +1079,6 @@ export function PluginsSettingsPane(): JSX.Element {
                 </Each>
               </View>
             </If>
-
-            {/* P2-3: External Authenticated Browser & IM Channel External Plugin Guide */}
-            <View
-              testID="plugins-external-guide"
-              class="rounded-[14px] border border-border bg-surface p-4 gap-3"
-            >
-              <View class="flex-row items-center justify-between gap-3">
-                <View class="gap-0.5 flex-1 min-w-0">
-                  <Text class="text-sm font-semibold text-foreground">
-                    {isZh()
-                      ? "外部插件接入指南 · 已登录浏览器与 IM 渠道"
-                      : "External Plugin Guide · Authenticated Browser & IM Channels"}
-                  </Text>
-                  <Text class="text-xs text-ink-secondary">
-                    {isZh()
-                      ? "核心端保持零侵入架构：已登录浏览器自动化与飞书 / 企微 / Slack 等 IM 渠道均通过隔离 MCP / Sidecar 外部插件接入，并受 ManifestV2 权限审查约束。"
-                      : "Zero-intrusion core architecture: authenticated browser automation and Feishu / WeCom / Slack IM channels connect via isolated MCP / Sidecar plugins governed by ManifestV2 permissions."}
-                  </Text>
-                </View>
-                <ToneBadge
-                  label={isZh() ? "ManifestV2 沙箱" : "ManifestV2 Sandbox"}
-                  tone="neutral"
-                />
-              </View>
-
-              <View class="flex-row gap-3">
-                <View class="flex-1 min-w-0 rounded-[12px] border border-border bg-background p-3 gap-2">
-                  <View class="flex-row items-center gap-1.5">
-                    <ToneIcon name="globe" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs font-semibold text-foreground">
-                      {isZh()
-                        ? "外部已登录浏览器 (MCP / CDP)"
-                        : "Authenticated Local Browser (MCP / CDP)"}
-                    </Text>
-                  </View>
-                  <Text class="text-xs text-ink-secondary">
-                    {isZh()
-                      ? "复用本地已登录 Chrome / Edge 会话执行受控只读采集或需审批写操作，凭证不出本机。"
-                      : "Reuse your local signed-in Chrome / Edge session for scoped read-only capture or HITL-gated writes; credentials stay on-device."}
-                  </Text>
-                  <View class="flex-row items-center justify-between gap-2 rounded-[8px] bg-tint-field px-2.5 py-1.5">
-                    <Text class="flex-1 text-xs font-mono text-foreground truncate">
-                      fdbase mcp add browser-cdp -- npx @playwright/mcp
-                    </Text>
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      testID="plugins-guide-copy-browser"
-                      label={isZh() ? "复制" : "Copy"}
-                      onPress={() =>
-                        void copyCliSnippet("fdbase mcp add browser-cdp -- npx @playwright/mcp")
-                      }
-                    />
-                  </View>
-                </View>
-
-                <View class="flex-1 min-w-0 rounded-[12px] border border-border bg-background p-3 gap-2">
-                  <View class="flex-row items-center gap-1.5">
-                    <ToneIcon name="message-square" size={14} class="tint-ink-secondary" />
-                    <Text class="text-xs font-semibold text-foreground">
-                      {isZh()
-                        ? "IM 渠道桥接与本地热重载开发"
-                        : "IM Channel Bridge & Local Hot-Reload Dev"}
-                    </Text>
-                  </View>
-                  <Text class="text-xs text-ink-secondary">
-                    {isZh()
-                      ? "通过外部 Sidecar 接入企微 / 飞书 / Slack 审批与消息，并用 watch 模式本地热重载调试。"
-                      : "Connect WeCom / Feishu / Slack approvals and messages via an external Sidecar, and iterate locally with watch hot-reload."}
-                  </Text>
-                  <View class="flex-row items-center justify-between gap-2 rounded-[8px] bg-tint-field px-2.5 py-1.5">
-                    <Text class="flex-1 text-xs font-mono text-foreground truncate">
-                      fdbase plugin dev --watch ./ext-im-bridge
-                    </Text>
-                    <ToneButton
-                      variant="secondary"
-                      size="sm"
-                      testID="plugins-guide-copy-im"
-                      label={isZh() ? "复制" : "Copy"}
-                      onPress={() =>
-                        void copyCliSnippet("fdbase plugin dev --watch ./ext-im-bridge")
-                      }
-                    />
-                  </View>
-                </View>
-              </View>
-            </View>
           </View>
         }
       >
@@ -1264,23 +1137,23 @@ export function PluginsSettingsPane(): JSX.Element {
           onSaved={handleSkillSaved}
         />
       </If>
-      {/* ManifestV2 Permission Confirmation Modal for enabling external/non-core plugins */}
+      {/* Permission Confirmation Modal for enabling external/non-core plugins */}
       <ToneDialog
         open={pendingPermissionItem() !== null}
         testID="plugin-permission-dialog"
         title={
           pendingPermissionItem()
             ? isZh()
-              ? `ManifestV2 权限确认 · ${pendingPermissionItem()!.title}`
-              : `ManifestV2 Permission Review · ${pendingPermissionItem()!.title}`
+              ? `权限确认 · ${pendingPermissionItem()!.title}`
+              : `Permission Review · ${pendingPermissionItem()!.title}`
             : isZh()
-              ? "ManifestV2 权限确认"
-              : "ManifestV2 Permission Review"
+              ? "权限确认"
+              : "Permission Review"
         }
         description={
           isZh()
-            ? "启用外部插件前请核对其网络出站策略、文件范围与声明工具；写操作将在审批中心触发 HITL 确认。"
-            : "Review outbound network policy, file scopes, and declared tools before enabling this external plugin; write actions require HITL approval."
+            ? "启用前请核对权限范围与声明工具；写操作需人工审批。"
+            : "Review scopes and declared tools before enabling; write actions require approval."
         }
         onClose={() => pendingPermissionItem.set(null)}
         footer={

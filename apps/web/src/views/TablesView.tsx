@@ -530,7 +530,7 @@ export function TablesView({
             ) : state.filteredRosterTables.length === 0 ? (
               <div className="tables-roster-empty">
                 {state.tables.length === 0
-                  ? '当前空间暂无数据表，点击右上角 + 创建空白表或业务模板'
+                  ? '暂无数据表'
                   : '未找到匹配的数据表'}
               </div>
             ) : (
@@ -616,10 +616,7 @@ export function TablesView({
             <div className="tables-empty-icon" aria-hidden="true">
               <Table2 size={22} strokeWidth={1.6} />
             </div>
-            <h2 className="tables-empty-title">结构化多维数据表</h2>
-            <p className="tables-empty-desc">
-              支持 8 种强类型字段、行内编辑、列宽持久化、批量导入与 CSV 导出。选择左侧数据表或立即创建一张新表。
-            </p>
+            <h2 className="tables-empty-title">多维数据表</h2>
             <button
               type="button"
               className="tables-btn-primary"
@@ -851,7 +848,7 @@ export function TablesView({
                   aria-checked={rowViewMode === 'peek'}
                   className={`ws-row-mode-btn${rowViewMode === 'peek' ? ' is-active' : ''}`}
                   onClick={() => setRowViewMode('peek')}
-                  title="侧边 Peek 抽屉预览"
+                  title="侧栏预览"
                 >
                   <PanelRight size={12} strokeWidth={1.8} />
                   <span>侧栏</span>
@@ -862,7 +859,7 @@ export function TablesView({
                   aria-checked={rowViewMode === 'modal'}
                   className={`ws-row-mode-btn${rowViewMode === 'modal' ? ' is-active' : ''}`}
                   onClick={() => setRowViewMode('modal')}
-                  title="居中弹窗打开行即页面"
+                  title="弹窗预览"
                 >
                   <AppWindow size={12} strokeWidth={1.8} />
                   <span>弹窗</span>
@@ -1079,7 +1076,7 @@ export function TablesView({
                       state.hasActiveFilter ||
                       activeAndOrCount > 0
                         ? '当前筛选条件下没有匹配的记录'
-                        : '暂无记录，点击右上角「+ 新增记录」或「导入」添加数据'}
+                        : '暂无记录'}
                     </td>
                   </tr>
                 ) : (
@@ -1768,7 +1765,7 @@ export function TablesView({
                   ) : null}
 
                   <p className="tables-dialog-hint">
-                    粘贴 JSON 对象数组或带表头的 CSV 文本（单次最多 500 行），列名自动匹配字段 key 或中文名称。
+                    支持 JSON 对象数组或带表头 CSV（单次最多 500 行）。
                   </p>
 
                   <textarea
@@ -1843,7 +1840,7 @@ export function TablesView({
             <Dialog.Popup className="roster-dialog-popup ws-row-modal-popup">
               <div className="roster-dialog-header">
                 <Dialog.Title className="roster-dialog-title">
-                  {state.tableDetail.table.name} · 行即页面
+                  {state.tableDetail.table.name}
                 </Dialog.Title>
                 <div className="ws-filter-actions">
                   <button
@@ -1852,7 +1849,7 @@ export function TablesView({
                     onClick={() => setRowViewMode('peek')}
                   >
                     <PanelRight size={13} strokeWidth={1.8} />
-                    <span>切换侧栏 Peek</span>
+                    <span>切换侧栏</span>
                   </button>
                   <Dialog.Close className="roster-dialog-close" aria-label="关闭">
                     <X size={16} strokeWidth={1.75} />
@@ -1898,7 +1895,7 @@ export function TablesView({
                       className="ws-row-modal-body-textarea"
                       value={modal.bodyMarkdown}
                       disabled={modal.phase !== 'idle'}
-                      placeholder="记录该行的详细说明、会议纪要或 fdb-embed 嵌入…"
+                      placeholder="输入 Markdown 正文…"
                       onChange={(e) =>
                         state.updateDetailBodyMarkdown(e.target.value)
                       }

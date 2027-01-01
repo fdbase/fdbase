@@ -182,7 +182,7 @@ export function BackupAndSyncSection(): JSX.Element {
       if (!restoreArchivePath().trim()) restoreArchivePath.set(summary.archivePath);
       if (!syncArchivePath().trim()) syncArchivePath.set(summary.archivePath);
       pushToast({
-        title: isEn() ? "Encrypted backup created" : "已生成 AES-256-GCM 加密备份",
+        title: isEn() ? "Encrypted backup created" : "已生成加密备份",
         severity: "success",
       });
     } catch (e) {
@@ -284,19 +284,9 @@ export function BackupAndSyncSection(): JSX.Element {
 
   return (
     <View testID="backup-sync-section" class="gap-2.5">
-      <View class="flex-row items-center justify-between gap-2 px-1">
-        <View class="gap-0.5">
-          <Text class="text-sm font-semibold text-foreground">
-            {isEn() ? "Local PG17 Encrypted Backup & Remote Sync" : "本地 PG17 加密备份与远端受控同步"}
-          </Text>
-          <Text class="text-xs text-ink-tertiary">
-            {isEn()
-              ? "AES-256-GCM + Argon2id encrypted archives for portable PG17 dumps and blobs."
-              : "基于 Argon2id + AES-256-GCM 打包本机 PG17 与 blobs，支持跨机恢复与远端加密同步。"}
-          </Text>
-        </View>
-        <ToneBadge label="AES-256-GCM" tone="accent" />
-      </View>
+      <Text class="text-sm font-semibold text-foreground px-1">
+        {isEn() ? "Encrypted Backup & Sync" : "加密备份与同步"}
+      </Text>
 
       <View style={G2} class="rounded-[16px] bg-surface p-4 gap-3.5">
         <View class="flex-row items-center justify-between">

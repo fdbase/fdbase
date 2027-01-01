@@ -70,6 +70,7 @@ export type LiveSettingsSection =
   | 'members'
   | 'security'
   | 'providers'
+  | 'approvals'
   | 'audit'
   | 'general';
 

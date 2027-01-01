@@ -47,6 +47,7 @@ export type SettingsSection =
   | "trust"
   | "audio"
   | "plugins"
+  | "approvals"
   | "appearance"
   | "diagnostics";
 

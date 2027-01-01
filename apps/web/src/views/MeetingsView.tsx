@@ -399,7 +399,7 @@ export function MeetingsView() {
         ) : null}
 
         {!activeSpaceId ? (
-          <div className="meet-empty">请先选择一个工作空间以查看会议纪要。</div>
+          <div className="meet-empty">请先选择工作空间</div>
         ) : meetings.length === 0 ? (
           <div className="meet-empty">
             <div className="meet-empty-icon">
@@ -408,7 +408,7 @@ export function MeetingsView() {
             <div>
               {phase === 'loading'
                 ? '正在加载会议列表…'
-                : '当前筛选条件下暂无会议记录'}
+                : '暂无会议记录'}
             </div>
           </div>
         ) : (
@@ -562,7 +562,7 @@ export function MeetingsView() {
                   <div className="meet-audio-name">
                     {detail.meeting.has_audio_blob
                       ? (detail.meeting.audio_filename ?? '会议录音附件')
-                      : '暂未上传会议录音或附件'}
+                      : '未上传录音'}
                   </div>
                   {detail.meeting.has_audio_blob ? (
                     <div className="meet-audio-size tabular-nums">
