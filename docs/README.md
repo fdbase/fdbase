@@ -31,6 +31,7 @@ FDBase 采用 **L0–L4 五层上下文分层治理**，目标只有一个：**�
 | 规划下一阶段需求或确认多端边界 | [ROADMAP.md](../ROADMAP.md) + [STATUS.md](STATUS.md) |
 | 改动 Rust 服务端、迁移或插件 | `server/crates/AGENTS.md` + `plugins/AGENTS.md` |
 | 改动 Web 界面、样式或桌面视觉 | `apps/web/AGENTS.md` + [docs/design/README.md](design/README.md) |
+| 设计或实现全局右侧多标签副屏（独立双面板、新标签页、父子插件 Tab 注册表、Diff/预览/终端侧栏） | [docs/design/side-pane.md](design/side-pane.md) + [ADR-0008](adr/0008-unified-agent-hub-and-parent-child-plugins.md) + [ADR-0002](adr/0002-unified-workspace-and-plugin-constitution.md) |
 | 改动 NSH 原生桌面端、`fdbase-nshm`、`edge/` 或本地 Harness | [apps/NSH/AGENTS.md](../apps/NSH/AGENTS.md) + [ADR-0003](adr/0003-nsh-native-desktop-architecture.md) + [ZCODE_DESKTOP_POLISH_TASKS.md](ZCODE_DESKTOP_POLISH_TASKS.md) |
 | 对标 ZCode 推进桌面端交互/动效/对话流/Composer 或供应商网关与 Harness 全链路配置打磨（`ZC-01`–`ZC-33`） | [ZCODE_DESKTOP_POLISH_TASKS.md](ZCODE_DESKTOP_POLISH_TASKS.md) + [zcode-frame-by-frame-study.md](investigations/zcode-frame-by-frame-study.md) |
 | 改动 iOS / Android / 官网 | `apps/ios/AGENTS.md`、`apps/android/AGENTS.md`、`site/AGENTS.md` |
