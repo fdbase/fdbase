@@ -4,6 +4,7 @@
 //!
 //! Strictly adheres to `no-cross-mod-dep`: depends ONLY on `fdbase-proto` and `fdbase-platform`.
 
+pub mod archive;
 pub mod domain;
 mod repo;
 pub mod service;
@@ -11,6 +12,14 @@ mod trigger_domain;
 pub mod trigger_reliability;
 mod trigger_repo;
 mod trigger_service;
+
+pub use archive::{
+    ArchiveCleanroomError, ArchiveRejectionKind, BOT_ARCHIVE_FORMAT_VERSION,
+    BotArchiveImportReport, BotArchiveManifest, BotImportOutcome, CleanroomArchive,
+    ExportedBotSpec, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_FILES, UNIVERSAL_EXPORT_SKILL_MD, ZipEntrySpec,
+    export_bots_archive, import_bots_archive_with_rollback, inspect_and_unpack_cleanroom,
+    write_stored_zip,
+};
 
 pub use domain::{
     ALLOWED_HARNESS_ENGINES, ALLOWED_PLUGIN_DRIVERS, ALLOWED_TRIGGER_EVENT_TYPES,

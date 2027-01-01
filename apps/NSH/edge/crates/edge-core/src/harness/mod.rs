@@ -10,6 +10,7 @@ pub mod codex_app_server;
 pub mod own_memory;
 pub mod pi_rpc;
 pub mod project_settings;
+pub mod provider_import;
 pub mod sandbox;
 pub mod session_messaging;
 pub mod spool;
