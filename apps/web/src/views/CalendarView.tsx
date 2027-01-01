@@ -17,13 +17,15 @@ import { groupOccurrencesByDay, toDateKey } from './calendar/calendarHelpers';
 import { CalendarIcsModal } from './calendar/CalendarIcsModal';
 import { CalendarManageModal } from './calendar/CalendarManageModal';
 import { CalendarMonthGrid } from './calendar/CalendarMonthGrid';
+import { CalendarTimeCompass } from './calendar/CalendarTimeCompass';
 import {
-  CalendarFilterBar,
   CalendarToolbarLeft,
   CalendarToolbarRight,
 } from './calendar/CalendarToolbar';
 import { CalendarWeekTimeline } from './calendar/CalendarWeekTimeline';
+import { CalendarYearView } from './calendar/CalendarYearView';
 import './calendar.css';
+import './calendar-horizon.css';
 
 export interface CalendarViewProps {
   initialEventId?: CalendarEventId | null;
@@ -59,6 +61,10 @@ export function CalendarView({
     occurrences,
     conflicts,
     conflictingOccurrenceKeys,
+    dailyDensityMap,
+    hourlyDensityMap,
+    monthEventCount,
+    todayEventCount,
     truncated,
     phase,
     error,
@@ -80,6 +86,7 @@ export function CalendarView({
   } = useCalendar(activeSpaceId);
 
   const [overlay, setOverlay] = useState<OverlayModal>({ kind: 'none' });
+  const [compassOpen, setCompassOpen] = useState(true);
   const todayKey = useMemo(() => toDateKey(new Date()), []);
 
   const gridDays = useMemo(() => {
@@ -187,6 +194,14 @@ export function CalendarView({
     await exportIcs(defaultCalendarId, cal?.name ?? 'calendar');
   };
 
+  const handleSelectMonth = useCallback(
+    (year: number, monthIndex: number) => {
+      setAnchorDate(new Date(year, monthIndex, 1, 0, 0, 0, 0));
+      setViewMode('month');
+    },
+    [setAnchorDate, setViewMode],
+  );
+
   const busy = phase !== 'idle';
   const showColdStartEmpty =
     Boolean(activeSpaceId) && phase === 'idle' && calendars.length === 0;
@@ -199,6 +214,8 @@ export function CalendarView({
           spaceOptions={spaceOptions}
           activeSpaceId={activeSpaceId}
           onChangeSpace={setActiveSpaceId}
+          compassOpen={compassOpen}
+          onToggleCompass={() => setCompassOpen((v) => !v)}
           anchorDate={anchorDate}
           viewMode={viewMode}
           conflictCount={conflicts.length}
@@ -236,13 +253,6 @@ export function CalendarView({
           </div>
         ) : null}
 
-        <CalendarFilterBar
-          calendars={calendars}
-          selectedCalendarId={selectedCalendarId}
-          onSelectCalendar={setSelectedCalendarId}
-          onOpenManage={() => setOverlay({ kind: 'manage_calendars' })}
-        />
-
         {!activeSpaceId ? (
           <div className="cal-empty-state">请先选择工作空间</div>
         ) : showColdStartEmpty ? (
@@ -262,38 +272,79 @@ export function CalendarView({
               <span>初始化默认日历</span>
             </button>
           </div>
-        ) : viewMode === 'month' ? (
-          <CalendarMonthGrid
-            gridDays={gridDays}
-            anchorDate={anchorDate}
-            todayKey={todayKey}
-            occurrencesByDay={occurrencesByDay}
-            conflictingOccurrenceKeys={conflictingOccurrenceKeys}
-            calendarsById={calendarsById}
-            onCreateEvent={(day) => openCreateEvent(day)}
-            onSelectOccurrence={(occ) => void openEditOccurrence(occ)}
-          />
-        ) : viewMode === 'week' ? (
-          <CalendarWeekTimeline
-            gridDays={gridDays}
-            todayKey={todayKey}
-            occurrencesByDay={occurrencesByDay}
-            conflictingOccurrenceKeys={conflictingOccurrenceKeys}
-            calendarsById={calendarsById}
-            onCreateEvent={openCreateEvent}
-            onSelectOccurrence={(occ) => void openEditOccurrence(occ)}
-          />
         ) : (
-          <CalendarDayAgenda
-            mode={viewMode}
-            anchorDate={anchorDate}
-            todayKey={todayKey}
-            occurrencesByDay={occurrencesByDay}
-            conflictingOccurrenceKeys={conflictingOccurrenceKeys}
-            calendarsById={calendarsById}
-            onCreateEvent={openCreateEvent}
-            onSelectOccurrence={(occ) => void openEditOccurrence(occ)}
-          />
+          <div className="cal-world-shell">
+            {compassOpen ? (
+              <CalendarTimeCompass
+                anchorDate={anchorDate}
+                todayKey={todayKey}
+                viewMode={viewMode}
+                calendars={calendars}
+                selectedCalendarId={selectedCalendarId}
+                dailyDensityMap={dailyDensityMap}
+                hourlyDensityMap={hourlyDensityMap}
+                monthEventCount={monthEventCount}
+                todayEventCount={todayEventCount}
+                onChangeViewMode={setViewMode}
+                onSelectDate={(day, nextMode) => {
+                  setAnchorDate(day);
+                  if (nextMode) setViewMode(nextMode);
+                }}
+                onSelectMonth={handleSelectMonth}
+                onPrev={goPrev}
+                onNext={goNext}
+                onToday={goToday}
+                onSelectCalendar={setSelectedCalendarId}
+              />
+            ) : null}
+
+            <div className="cal-world-main">
+              {viewMode === 'year' ? (
+                <CalendarYearView
+                  anchorDate={anchorDate}
+                  todayKey={todayKey}
+                  dailyDensityMap={dailyDensityMap}
+                  onSelectMonth={handleSelectMonth}
+                  onSelectDay={(day) => {
+                    setAnchorDate(day);
+                    setViewMode('day');
+                  }}
+                />
+              ) : viewMode === 'month' ? (
+                <CalendarMonthGrid
+                  gridDays={gridDays}
+                  anchorDate={anchorDate}
+                  todayKey={todayKey}
+                  occurrencesByDay={occurrencesByDay}
+                  conflictingOccurrenceKeys={conflictingOccurrenceKeys}
+                  calendarsById={calendarsById}
+                  onCreateEvent={(day) => openCreateEvent(day)}
+                  onSelectOccurrence={(occ) => void openEditOccurrence(occ)}
+                />
+              ) : viewMode === 'week' ? (
+                <CalendarWeekTimeline
+                  gridDays={gridDays}
+                  todayKey={todayKey}
+                  occurrencesByDay={occurrencesByDay}
+                  conflictingOccurrenceKeys={conflictingOccurrenceKeys}
+                  calendarsById={calendarsById}
+                  onCreateEvent={openCreateEvent}
+                  onSelectOccurrence={(occ) => void openEditOccurrence(occ)}
+                />
+              ) : (
+                <CalendarDayAgenda
+                  mode={viewMode}
+                  anchorDate={anchorDate}
+                  todayKey={todayKey}
+                  occurrencesByDay={occurrencesByDay}
+                  conflictingOccurrenceKeys={conflictingOccurrenceKeys}
+                  calendarsById={calendarsById}
+                  onCreateEvent={openCreateEvent}
+                  onSelectOccurrence={(occ) => void openEditOccurrence(occ)}
+                />
+              )}
+            </div>
+          </div>
         )}
       </div>
 
@@ -303,18 +354,10 @@ export function CalendarView({
         busy={busy}
         saving={phase === 'saving'}
         onClose={() => setOverlay({ kind: 'none' })}
-        onCreate={async (req) => {
-          await createEvent(req);
-        }}
-        onUpdate={async (id, req) => {
-          await updateEvent(id, req);
-        }}
-        onExcludeOccurrence={async (id, startsAt) => {
-          await excludeOccurrence(id, startsAt);
-        }}
-        onDelete={async (id) => {
-          await deleteEvent(id);
-        }}
+        onCreate={async (req) => { await createEvent(req); }}
+        onUpdate={async (id, req) => { await updateEvent(id, req); }}
+        onExcludeOccurrence={async (id, startsAt) => { await excludeOccurrence(id, startsAt); }}
+        onDelete={async (id) => { await deleteEvent(id); }}
         onNavigateFdbUri={onNavigateFdbUri}
       />
 
@@ -324,15 +367,9 @@ export function CalendarView({
         calendars={calendars}
         busy={busy}
         onClose={() => setOverlay({ kind: 'none' })}
-        onCreateCalendar={async (req) => {
-          await createCalendar(req);
-        }}
-        onUpdateCalendar={async (id, req) => {
-          await updateCalendar(id, req);
-        }}
-        onDeleteCalendar={async (id) => {
-          await deleteCalendar(id);
-        }}
+        onCreateCalendar={async (req) => { await createCalendar(req); }}
+        onUpdateCalendar={async (id, req) => { await updateCalendar(id, req); }}
+        onDeleteCalendar={async (id) => { await deleteCalendar(id); }}
       />
 
       <CalendarIcsModal

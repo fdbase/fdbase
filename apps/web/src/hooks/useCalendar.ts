@@ -22,6 +22,7 @@ import {
   startOfWeekMonday,
   type CalendarViewMode,
 } from '../views/calendar/calendarHelpers';
+import { useCalendarDensity } from './useCalendarDensity';
 import { useCalendarMutations } from './useCalendarMutations';
 
 export type { CalendarViewMode };
@@ -46,6 +47,17 @@ export function computeCalendarRange(
   anchorDate: Date,
   viewMode: CalendarViewMode,
 ): CalendarDateRange {
+  if (viewMode === 'year') {
+    const start = new Date(anchorDate.getFullYear(), 0, 1, 0, 0, 0, 0);
+    const end = new Date(anchorDate.getFullYear() + 1, 0, 1, 0, 0, 0, 0);
+    return {
+      start,
+      end,
+      startIso: start.toISOString(),
+      endIso: end.toISOString(),
+    };
+  }
+
   if (viewMode === 'day') {
     const start = new Date(
       anchorDate.getFullYear(),
@@ -121,6 +133,7 @@ export function useCalendar(spaceId: SpaceId | null) {
   const [events, setEvents] = useState<CalendarEventSummary[]>([]);
   const [occurrences, setOccurrences] = useState<CalendarEventOccurrence[]>([]);
   const [conflicts, setConflicts] = useState<CalendarConflict[]>([]);
+  const [densityRefreshKey, setDensityRefreshKey] = useState(0);
   const [truncated, setTruncated] = useState(false);
   const [phase, setPhase] = useState<CalendarPhase>('initial');
   const [error, setError] = useState<string | null>(null);
@@ -177,6 +190,7 @@ export function useCalendar(spaceId: SpaceId | null) {
         setOccurrences(fb.occurrences);
         setConflicts(fb.conflicts);
         setTruncated(Boolean(fb.truncated));
+        setDensityRefreshKey((k) => k + 1);
       } catch (err) {
         if (signal?.aborted) return;
         setError(humanizeApiError(err));
@@ -217,7 +231,8 @@ export function useCalendar(spaceId: SpaceId | null) {
   const goPrev = useCallback(() => {
     setAnchorDate((prev) => {
       const next = new Date(prev);
-      if (viewMode === 'day') next.setDate(next.getDate() - 1);
+      if (viewMode === 'year') next.setFullYear(next.getFullYear() - 1);
+      else if (viewMode === 'day') next.setDate(next.getDate() - 1);
       else if (viewMode === 'week') next.setDate(next.getDate() - 7);
       else if (viewMode === 'agenda') next.setDate(next.getDate() - 30);
       else next.setMonth(next.getMonth() - 1);
@@ -228,7 +243,8 @@ export function useCalendar(spaceId: SpaceId | null) {
   const goNext = useCallback(() => {
     setAnchorDate((prev) => {
       const next = new Date(prev);
-      if (viewMode === 'day') next.setDate(next.getDate() + 1);
+      if (viewMode === 'year') next.setFullYear(next.getFullYear() + 1);
+      else if (viewMode === 'day') next.setDate(next.getDate() + 1);
       else if (viewMode === 'week') next.setDate(next.getDate() + 7);
       else if (viewMode === 'agenda') next.setDate(next.getDate() + 30);
       else next.setMonth(next.getMonth() + 1);
@@ -297,6 +313,14 @@ export function useCalendar(spaceId: SpaceId | null) {
     );
   }, [calendars, selectedCalendarId]);
 
+  const density = useCalendarDensity({
+    spaceId,
+    selectedCalendarId,
+    anchorDate,
+    occurrences,
+    refreshKey: densityRefreshKey,
+  });
+
   return {
     viewMode,
     setViewMode,
@@ -314,6 +338,7 @@ export function useCalendar(spaceId: SpaceId | null) {
     conflicts,
     conflictingOccurrenceKeys,
     conflictingEventIds,
+    ...density,
     truncated,
     phase,
     error,

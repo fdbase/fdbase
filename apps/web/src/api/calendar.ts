@@ -1,5 +1,7 @@
 import { apiFetch, apiFetchRaw } from './client';
 import type {
+  CalendarDensityGranularity,
+  CalendarDensityResponse,
   CalendarEventId,
   CalendarEventSummary,
   CalendarId,
@@ -241,4 +243,31 @@ export async function exportCalendarIcs(
     },
   );
   return res.text();
+}
+
+export interface GetCalendarDensityParams {
+  spaceId: SpaceId;
+  start: string;
+  end: string;
+  granularity?: CalendarDensityGranularity;
+  calendarId?: CalendarId;
+  timezone?: string;
+}
+
+export function getCalendarDensity(
+  params: GetCalendarDensityParams,
+  signal?: AbortSignal,
+): Promise<CalendarDensityResponse> {
+  const qs = buildQuery({
+    space_id: params.spaceId,
+    start: params.start,
+    end: params.end,
+    granularity: params.granularity,
+    calendar_id: params.calendarId,
+    timezone: params.timezone,
+  });
+  return apiFetch<CalendarDensityResponse>(`/api/v1/calendar/density${qs}`, {
+    method: 'GET',
+    signal,
+  });
 }

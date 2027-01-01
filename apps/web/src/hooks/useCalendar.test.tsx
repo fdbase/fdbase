@@ -19,6 +19,7 @@ const apiMocks = vi.hoisted(() => ({
   getCalendarEvent: vi.fn(),
   getFreeBusy: vi.fn(),
   getCalendarFreeSlots: vi.fn(),
+  getCalendarDensity: vi.fn(),
   createCalendarEvent: vi.fn(),
   updateCalendarEvent: vi.fn(),
   deleteCalendarEvent: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock('../api/calendar', () => ({
   getCalendarEvent: apiMocks.getCalendarEvent,
   getFreeBusy: apiMocks.getFreeBusy,
   getCalendarFreeSlots: apiMocks.getCalendarFreeSlots,
+  getCalendarDensity: apiMocks.getCalendarDensity,
   createCalendarEvent: apiMocks.createCalendarEvent,
   updateCalendarEvent: apiMocks.updateCalendarEvent,
   deleteCalendarEvent: apiMocks.deleteCalendarEvent,
@@ -110,6 +112,17 @@ describe('useCalendar', () => {
       conflicts: [],
       truncated: false,
     } satisfies FreeBusyResponse);
+    apiMocks.getCalendarDensity.mockResolvedValue({
+      space_id: 'space-1',
+      timezone: 'Asia/Shanghai',
+      granularity: 'day',
+      range_start: '2026-01-01T00:00:00Z',
+      range_end: '2027-01-01T00:00:00Z',
+      total_occurrences: 0,
+      active_days: 0,
+      buckets: [],
+      truncated: false,
+    });
   });
 
   afterEach(async () => {

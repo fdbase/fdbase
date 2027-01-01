@@ -1,37 +1,38 @@
-import type { CSSProperties } from 'react';
 import {
   AlertTriangle,
-  CalendarPlus,
   ChevronLeft,
   ChevronRight,
   Download,
+  List,
+  MoreHorizontal,
+  PanelLeft,
   Plus,
   Settings2,
   Upload,
 } from 'lucide-react';
-import type {
-  CalendarId,
-  CalendarSummary,
-  SpaceId,
-} from '../../api/types';
-import { ActionTooltip, Select, type SelectOption } from '../../primitives';
+import type { SpaceId } from '../../api/types';
 import {
-  formatRangeHeading,
-  resolveCalendarColorVar,
-  type CalendarViewMode,
-} from './calendarHelpers';
+  ActionMenu,
+  ActionMenuItem,
+  ActionTooltip,
+  Select,
+  type SelectOption,
+} from '../../primitives';
+import { formatRangeHeading, type CalendarViewMode } from './calendarHelpers';
 
 const VIEW_TABS: ReadonlyArray<{ mode: CalendarViewMode; label: string }> = [
-  { mode: 'day', label: '日视图' },
-  { mode: 'week', label: '周视图' },
-  { mode: 'month', label: '月视图' },
-  { mode: 'agenda', label: '议程' },
+  { mode: 'year', label: '年' },
+  { mode: 'month', label: '月' },
+  { mode: 'week', label: '周' },
+  { mode: 'day', label: '日' },
 ];
 
 export interface CalendarToolbarLeftProps {
   spaceOptions: SelectOption[];
   activeSpaceId: SpaceId | null;
   onChangeSpace: (id: SpaceId) => void;
+  compassOpen: boolean;
+  onToggleCompass: () => void;
   anchorDate: Date;
   viewMode: CalendarViewMode;
   conflictCount: number;
@@ -46,6 +47,8 @@ export function CalendarToolbarLeft({
   spaceOptions,
   activeSpaceId,
   onChangeSpace,
+  compassOpen,
+  onToggleCompass,
   anchorDate,
   viewMode,
   conflictCount,
@@ -57,6 +60,18 @@ export function CalendarToolbarLeft({
 }: CalendarToolbarLeftProps) {
   return (
     <div className="cal-toolbar-left">
+      <ActionTooltip label={compassOpen ? '收起时间罗盘' : '展开时间罗盘'}>
+        <button
+          type="button"
+          className={`cal-icon-btn${compassOpen ? ' is-pressed' : ''}`}
+          aria-label="切换时间罗盘"
+          aria-pressed={compassOpen}
+          onClick={onToggleCompass}
+        >
+          <PanelLeft size={15} strokeWidth={1.75} />
+        </button>
+      </ActionTooltip>
+
       {spaceOptions.length > 0 && activeSpaceId ? (
         <Select
           ariaLabel="选择空间"
@@ -66,6 +81,10 @@ export function CalendarToolbarLeft({
           options={spaceOptions}
         />
       ) : null}
+
+      <span className="cal-range-label tabular-nums">
+        {formatRangeHeading(anchorDate, viewMode)}
+      </span>
 
       <div className="cal-nav-group">
         <ActionTooltip label="上一个周期">
@@ -92,10 +111,6 @@ export function CalendarToolbarLeft({
           </button>
         </ActionTooltip>
       </div>
-
-      <span className="cal-range-label tabular-nums">
-        {formatRangeHeading(anchorDate, viewMode)}
-      </span>
 
       {conflictCount > 0 ? (
         <button
@@ -153,41 +168,6 @@ export function CalendarToolbarRight({
         ))}
       </div>
 
-      <ActionTooltip label="导入 ICS">
-        <button
-          type="button"
-          className="cal-icon-btn"
-          aria-label="导入 ICS"
-          disabled={!hasDefaultCalendar}
-          onClick={onOpenImport}
-        >
-          <Upload size={15} strokeWidth={1.75} />
-        </button>
-      </ActionTooltip>
-
-      <ActionTooltip label="导出 ICS">
-        <button
-          type="button"
-          className="cal-icon-btn"
-          aria-label="导出 ICS"
-          disabled={!hasDefaultCalendar || exporting}
-          onClick={onExport}
-        >
-          <Download size={15} strokeWidth={1.75} />
-        </button>
-      </ActionTooltip>
-
-      <ActionTooltip label="管理日历">
-        <button
-          type="button"
-          className="cal-icon-btn"
-          aria-label="管理日历"
-          onClick={onOpenManage}
-        >
-          <Settings2 size={15} strokeWidth={1.75} />
-        </button>
-      </ActionTooltip>
-
       <button
         type="button"
         className="cal-btn-primary"
@@ -197,63 +177,32 @@ export function CalendarToolbarRight({
         <Plus size={15} strokeWidth={2} />
         <span>新建日程</span>
       </button>
-    </div>
-  );
-}
 
-export interface CalendarFilterBarProps {
-  calendars: readonly CalendarSummary[];
-  selectedCalendarId: CalendarId | null;
-  onSelectCalendar: (id: CalendarId | null) => void;
-  onOpenManage: () => void;
-}
-
-export function CalendarFilterBar({
-  calendars,
-  selectedCalendarId,
-  onSelectCalendar,
-  onOpenManage,
-}: CalendarFilterBarProps) {
-  return (
-    <div className="cal-filter-bar" aria-label="日历筛选">
-      <button
-        type="button"
-        className={`cal-filter-pill${selectedCalendarId === null ? ' is-active' : ''}`}
-        onClick={() => onSelectCalendar(null)}
+      <ActionMenu
+        triggerLabel="更多日历操作"
+        triggerClassName="cal-icon-btn"
+        trigger={<MoreHorizontal size={16} strokeWidth={1.75} />}
       >
-        <span>全部日历</span>
-      </button>
-      {calendars.map((cal) => (
-        <button
-          key={cal.id}
-          type="button"
-          className={`cal-filter-pill${selectedCalendarId === cal.id ? ' is-active' : ''}`}
-          onClick={() =>
-            onSelectCalendar(selectedCalendarId === cal.id ? null : cal.id)
-          }
+        <ActionMenuItem onSelect={() => onChangeViewMode('agenda')}>
+          <List size={14} strokeWidth={1.75} />
+          <span>议程清单</span>
+        </ActionMenuItem>
+        <ActionMenuItem onSelect={onOpenManage}>
+          <Settings2 size={14} strokeWidth={1.75} />
+          <span>日历管理</span>
+        </ActionMenuItem>
+        <ActionMenuItem disabled={!hasDefaultCalendar} onSelect={onOpenImport}>
+          <Upload size={14} strokeWidth={1.75} />
+          <span>导入 ICS</span>
+        </ActionMenuItem>
+        <ActionMenuItem
+          disabled={!hasDefaultCalendar || exporting}
+          onSelect={onExport}
         >
-          <span
-            className="cal-filter-dot"
-            aria-hidden="true"
-            style={
-              {
-                '--cal-swatch': resolveCalendarColorVar(cal.color),
-              } as CSSProperties
-            }
-          />
-          <span>{cal.name}</span>
-        </button>
-      ))}
-      <ActionTooltip label="新建日历">
-        <button
-          type="button"
-          className="cal-icon-btn"
-          aria-label="新建日历"
-          onClick={onOpenManage}
-        >
-          <CalendarPlus size={14} strokeWidth={1.75} />
-        </button>
-      </ActionTooltip>
+          <Download size={14} strokeWidth={1.75} />
+          <span>导出 ICS</span>
+        </ActionMenuItem>
+      </ActionMenu>
     </div>
   );
 }

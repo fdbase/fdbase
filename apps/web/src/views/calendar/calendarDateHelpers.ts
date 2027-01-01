@@ -4,7 +4,7 @@ import type {
   CalendarEventTransparency,
 } from '../../api/types';
 
-export type CalendarViewMode = 'month' | 'week' | 'day' | 'agenda';
+export type CalendarViewMode = 'year' | 'month' | 'week' | 'day' | 'agenda';
 
 export const WEEKDAY_LABELS = [
   '周一',
@@ -164,6 +164,9 @@ export function formatRangeHeading(
   anchorDate: Date,
   viewMode: CalendarViewMode,
 ): string {
+  if (viewMode === 'year') {
+    return `${anchorDate.getFullYear()}年`;
+  }
   if (viewMode === 'month') {
     return `${anchorDate.getFullYear()}年${anchorDate.getMonth() + 1}月`;
   }

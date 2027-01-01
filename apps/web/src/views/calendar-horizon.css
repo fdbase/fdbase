@@ -1,0 +1,657 @@
+/* ==========================================================================
+   Calendar Horizon — 4D Time Compass, Mechanical Watch Dial & Year Panorama
+   Strictly theme.css tokens only. Fill OR border, never both. Explicit transitions only.
+   ========================================================================== */
+
+.cal-world-shell {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  gap: var(--space-16);
+  overflow: hidden;
+}
+
+.cal-world-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cal-icon-btn.is-pressed {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+/* ── Left Wing: Time Compass ─────────────────────────────────────────────── */
+.cal-compass {
+  width: 264px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+  padding-right: var(--space-16);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.cal-compass-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-radius: var(--radius-m);
+  background-color: var(--surface);
+  padding: var(--space-10) 0;
+}
+
+.cal-compass-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cal-compass-stat + .cal-compass-stat {
+  border-left: 1px solid var(--border);
+}
+
+.cal-compass-stat-val {
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.cal-compass-stat-label {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.cal-compass-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.cal-compass-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: var(--space-2);
+  border-radius: var(--radius-s);
+  background-color: var(--surface);
+  gap: var(--space-2);
+}
+
+.cal-compass-tab {
+  height: 26px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.cal-compass-tab:hover {
+  color: var(--text);
+}
+
+.cal-compass-tab.is-active {
+  background-color: var(--chip-on);
+  color: var(--text);
+  box-shadow: var(--chip-shadow);
+}
+
+.cal-compass-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.cal-compass-nav-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.cal-compass-nav-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.cal-compass-nav-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cal-compass-nav-title.is-tip {
+  font-weight: 400;
+  color: var(--tertiary);
+}
+
+.cal-compass-canvas {
+  border-radius: var(--radius-m);
+  background-color: var(--surface);
+  padding: var(--space-10);
+  min-height: 214px;
+}
+
+/* ── Year Micro-Dot Matrix ───────────────────────────────────────────────── */
+.cal-compass-year-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+
+.cal-compass-year-month {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border-radius: var(--radius-xs);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+
+.cal-compass-year-month:hover {
+  background-color: var(--field);
+}
+
+.cal-compass-year-month-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--badge-text);
+  color: var(--secondary);
+}
+
+.cal-compass-year-month-head .is-current {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.cal-compass-year-count {
+  color: var(--tertiary);
+}
+
+.cal-compass-year-dots {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.cal-micro-pad,
+.cal-micro-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-xs);
+}
+
+.cal-micro-dot.is-today {
+  box-shadow: 0 0 0 1px var(--dot-failed);
+}
+
+/* ── Shared Warm Ember Heat Ramp ─────────────────────────────────────────── */
+.cal-micro-dot[data-heat='0'],
+.cal-micro-bar[data-heat='0'] {
+  background-color: var(--group);
+}
+
+.cal-micro-dot[data-heat='1'],
+.cal-micro-bar[data-heat='1'] {
+  background-color: var(--cal-heat-1);
+}
+
+.cal-micro-dot[data-heat='2'],
+.cal-micro-bar[data-heat='2'] {
+  background-color: var(--cal-heat-2);
+}
+
+.cal-micro-dot[data-heat='3'],
+.cal-micro-bar[data-heat='3'] {
+  background-color: var(--cal-heat-3);
+}
+
+.cal-micro-dot[data-heat='4'],
+.cal-micro-bar[data-heat='4'] {
+  background-color: var(--cal-heat-4);
+}
+
+/* ── Month Heat Carpet ───────────────────────────────────────────────────── */
+.cal-compass-month-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.cal-compass-month-weekdays,
+.cal-compass-month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.cal-compass-month-weekdays span {
+  text-align: center;
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.cal-compass-tile-pad,
+.cal-compass-tile {
+  aspect-ratio: 1;
+  width: 100%;
+  border-radius: var(--radius-xs);
+}
+
+.cal-compass-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.cal-compass-tile:hover {
+  background-color: var(--field);
+}
+
+.cal-compass-tile[data-heat='1'],
+.cal-year-day[data-heat='1'] {
+  background-color: var(--cal-heat-1);
+  color: var(--text);
+}
+
+.cal-compass-tile[data-heat='2'],
+.cal-year-day[data-heat='2'] {
+  background-color: var(--cal-heat-2);
+  color: var(--text);
+}
+
+.cal-compass-tile[data-heat='3'],
+.cal-year-day[data-heat='3'] {
+  background-color: var(--cal-heat-3);
+  color: var(--text);
+}
+
+.cal-compass-tile[data-heat='4'],
+.cal-year-day[data-heat='4'] {
+  background-color: var(--cal-heat-4);
+  color: var(--white);
+  font-weight: 600;
+}
+
+.cal-compass-tile.is-today {
+  font-weight: 600;
+}
+
+.cal-compass-tile.is-selected {
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+.cal-today-micro-dot {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  transform: translateX(-50%);
+  background-color: var(--dot-failed);
+}
+
+.cal-compass-tile[data-heat='4'] .cal-today-micro-dot {
+  background-color: var(--white);
+}
+
+/* ── Week 7x24 Micro-Bar Matrix ──────────────────────────────────────────── */
+.cal-compass-week-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.cal-compass-week-heads {
+  display: grid;
+  grid-template-columns: 20px repeat(7, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: center;
+}
+
+.cal-compass-week-spacer {
+  width: 20px;
+}
+
+.cal-compass-week-head {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-2) var(--space-6);
+  border-radius: var(--radius-xs);
+  transition: background-color var(--hover);
+}
+
+.cal-compass-week-head:hover {
+  background-color: var(--field);
+}
+
+.cal-compass-week-head.is-selected {
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+.cal-compass-week-dow {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.cal-compass-week-head.is-today .cal-compass-week-dow,
+.cal-compass-week-head.is-selected .cal-compass-week-dow {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.cal-compass-week-num {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.cal-compass-week-body {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.cal-compass-week-axis {
+  width: 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  user-select: none;
+}
+
+.cal-compass-week-cols {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.cal-compass-week-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cal-micro-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-xs);
+  transition: opacity var(--hover);
+}
+
+.cal-micro-bar:hover {
+  opacity: 0.85;
+}
+
+/* ── Mechanical 12-Hour Watch Dial ───────────────────────────────────────── */
+.cal-clock-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4) 0;
+}
+
+.cal-clock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-m);
+  padding: var(--space-4);
+}
+
+.cal-clock-svg {
+  width: 196px;
+  height: 196px;
+  user-select: none;
+}
+
+.cal-clock-inner-ring {
+  stroke: var(--cal-dial-ring-inner);
+}
+
+.cal-clock-outer-ring {
+  stroke: var(--cal-dial-ring-outer);
+}
+
+.cal-clock-tick {
+  stroke: var(--cal-dial-tick);
+  stroke-width: 1.8px;
+  transition: stroke var(--hover);
+}
+
+.cal-clock-tick.is-cardinal {
+  stroke: var(--cal-dial-tick-cardinal);
+  stroke-width: 2.6px;
+}
+
+.cal-clock-tick.is-active {
+  stroke: var(--dot-failed);
+  stroke-width: 3.4px;
+}
+
+.cal-clock-gem {
+  fill: var(--dot-failed);
+}
+
+.cal-clock-gem-core {
+  fill: var(--white);
+}
+
+.cal-clock-num {
+  fill: var(--cal-dial-ink-strong);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.cal-clock-hour-hand {
+  stroke: var(--text);
+  stroke-width: 3.2px;
+}
+
+.cal-clock-minute-hand {
+  stroke: var(--cal-dial-ink-strong);
+  stroke-width: 2px;
+}
+
+.cal-clock-hour-hand.is-muted,
+.cal-clock-minute-hand.is-muted {
+  stroke: var(--tertiary);
+}
+
+.cal-clock-pinion {
+  fill: var(--text);
+}
+
+.cal-clock-pinion-hole {
+  fill: var(--surface);
+}
+
+@keyframes cal-satellite-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cal-clock-satellite {
+  animation: cal-satellite-orbit 60s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-clock-satellite {
+    animation: none;
+  }
+}
+
+/* ── Quiet Calendar List inside Left Compass ─────────────────────────────── */
+.cal-compass-calendars {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+}
+
+.cal-compass-section-title {
+  padding: 0 var(--space-8) var(--space-4);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.cal-compass-cal-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 30px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.cal-compass-cal-row:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.cal-compass-cal-row.is-active {
+  background-color: var(--field-strong);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.cal-compass-cal-name {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── Main Canvas: 12-Month Year Panorama ─────────────────────────────────── */
+.cal-year-panorama {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-14);
+  padding-bottom: var(--space-24);
+}
+
+.cal-year-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--surface);
+}
+
+.cal-year-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+  transition: background-color var(--hover);
+}
+
+.cal-year-card-head:hover {
+  background-color: var(--field);
+}
+
+.cal-year-card-head .is-current {
+  color: var(--dot-failed);
+}
+
+.cal-year-card-count {
+  font-size: var(--badge-text);
+  font-weight: 400;
+  color: var(--tertiary);
+}
+
+.cal-year-weekdays,
+.cal-year-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.cal-year-weekdays span {
+  text-align: center;
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.cal-year-pad,
+.cal-year-day {
+  height: 24px;
+  border-radius: var(--radius-xs);
+}
+
+.cal-year-day {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--badge-text);
+  color: var(--secondary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.cal-year-day:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.cal-year-day.is-today {
+  box-shadow: inset 0 0 0 1.5px var(--dot-failed);
+  font-weight: 600;
+}
+
+/* Warm ember accent on Now timeline indicator */
+.cal-timeline-now-line {
+  background-color: var(--dot-failed);
+}
+
+.cal-timeline-now-dot {
+  background-color: var(--dot-failed);
+}

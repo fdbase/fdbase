@@ -183,6 +183,17 @@ html[data-theme='dark'] {
   --text-callout: calc(13px * var(--scale));
   --text-sub: var(--text-callout);
   --text-caption: calc(12px * var(--scale));
+
+  /* Calendar Time Compass heat ramp & mechanical dial strokes */
+  --cal-heat-1: color-mix(in srgb, var(--dot-failed) 18%, transparent);
+  --cal-heat-2: color-mix(in srgb, var(--dot-failed) 36%, transparent);
+  --cal-heat-3: color-mix(in srgb, var(--dot-failed) 60%, transparent);
+  --cal-heat-4: var(--dot-failed);
+  --cal-dial-ring-inner: color-mix(in srgb, var(--text) 28%, transparent);
+  --cal-dial-ring-outer: color-mix(in srgb, var(--text) 38%, transparent);
+  --cal-dial-tick: color-mix(in srgb, var(--text) 38%, transparent);
+  --cal-dial-tick-cardinal: color-mix(in srgb, var(--text) 78%, transparent);
+  --cal-dial-ink-strong: color-mix(in srgb, var(--text) 85%, transparent);
 }
 
 /* Markdown headings and code scale. */
