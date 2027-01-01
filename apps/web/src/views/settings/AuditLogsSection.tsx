@@ -26,7 +26,6 @@ export function AuditLogsSection() {
     <>
       <SettingsPageHeader
         title="审计日志"
-        description="按时间倒序查看组织管理员与关键操作的审计追踪记录。"
         actions={
           <button
             type="button"

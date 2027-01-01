@@ -14,7 +14,6 @@ import { activeSpaceId, authToken } from "./authServer";
 import {
   commandPaletteOpen,
   navigate,
-  quickCaptureOpen,
   toggleInspector,
   VALID_ROUTES,
 } from "./navigation";
@@ -138,9 +137,7 @@ export function handleExtensionSlotAction(event: ExtensionSlotActionEvent): void
     return;
   }
   if (action.actionType === "command" && action.command) {
-    if (action.command === "quick_capture") {
-      quickCaptureOpen.set(true);
-    } else if (action.command === "command_palette") {
+    if (action.command === "command_palette") {
       commandPaletteOpen.set(true);
     } else if (action.command === "toggle_inspector") {
       toggleInspector();

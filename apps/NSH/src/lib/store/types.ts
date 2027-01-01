@@ -1,7 +1,7 @@
 /**
  * Shared types, preference keys, and constants for the NSH reactive store.
  */
-import type { QuickCaptureMode, RouteParams, WorkbenchRoute } from "../types";
+import type { RouteParams, WorkbenchRoute } from "../types";
 
 export interface HistoryEntry {
   route: WorkbenchRoute;
@@ -59,12 +59,6 @@ export interface ConversationActivityInput {
   route?: WorkbenchRoute;
   params?: RouteParams;
   marker?: string;
-}
-
-export interface QuickCaptureDraft {
-  mode: QuickCaptureMode;
-  title: string;
-  body: string;
 }
 
 export type StoreThemeSlug = "tone-paper-light" | "tone-obsidian-dark" | "tone-slate-pro";

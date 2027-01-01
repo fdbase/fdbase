@@ -25,7 +25,6 @@ import {
   SettingsGroupCard,
   SettingsPageHeader,
   SettingsRow,
-  SettingsSectionHeading,
 } from "./SettingsPrimitives";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
 import { UpdaterSection } from "./UpdaterSection";
@@ -98,19 +97,13 @@ export function GeneralSettingsPane(): JSX.Element {
     proxySectionOpen() || settingsHighlightAnchor() === "network-proxy";
 
   return (
-    <View testID="general-settings-pane" class="gap-6">
-      <SettingsPageHeader
-        title={t("settings.nav.general")}
-        subtitle={t("settings.general.subtitle")}
-      />
+    <View testID="general-settings-pane" class="gap-5">
+      <SettingsPageHeader title={t("settings.nav.general")} />
 
       {/* General Preferences */}
-      <View class="gap-2">
-        <SettingsSectionHeading title={t("settings.general.preferencesSection")} />
-        <SettingsGroupCard highlighted={settingsHighlightAnchor() === "general-language"}>
+      <SettingsGroupCard highlighted={settingsHighlightAnchor() === "general-language"}>
           <SettingsRow
             title={t("settings.language.label")}
-            description={t("settings.general.languageDesc")}
             borderBottom={platform.os === "macos"}
             control={
               <StyledSelect
@@ -130,7 +123,6 @@ export function GeneralSettingsPane(): JSX.Element {
           <If when={platform.os === "macos"}>
             <SettingsRow
               title={t("settings.general.menuBarIcon")}
-              description={t("settings.general.menuBarIconDesc")}
               control={
                 <ToneSwitch
                   checked={showMenuBarIcon()}
@@ -141,16 +133,13 @@ export function GeneralSettingsPane(): JSX.Element {
               }
             />
           </If>
-        </SettingsGroupCard>
-      </View>
+      </SettingsGroupCard>
 
       {/* Trusted Network Proxy & Custom CA (`ZC-23`) */}
-      <View class="gap-2">
-        <SettingsSectionHeading title={t("settings.general.networkSection")} />
-        <SettingsGroupCard
-          testID="servers-network-proxy-card"
-          highlighted={settingsHighlightAnchor() === "network-proxy"}
-        >
+      <SettingsGroupCard
+        testID="servers-network-proxy-card"
+        highlighted={settingsHighlightAnchor() === "network-proxy"}
+      >
           <Button
             testID="servers-network-proxy-toggle"
             accessibilityLabel={t("settings.network.title")}
@@ -158,25 +147,20 @@ export function GeneralSettingsPane(): JSX.Element {
               animateAgentLayout(160);
               proxySectionOpen.update((v) => !v);
             }}
-            class="min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+            class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
           >
-            <View class="flex-1 min-w-0 gap-0.5">
-              <View class="flex-row items-center gap-2 min-w-0">
-                <ToneIcon
-                  name={isProxyExpanded() ? "chevron-down" : "chevron-right"}
-                  size={14}
-                  class="tint-ink-tertiary"
-                />
-                <Text class="text-sm font-medium text-foreground">
-                  {t("settings.network.title")}
-                </Text>
-                <If when={proxyEnabled()}>
-                  <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
-                </If>
-              </View>
-              <Text class="text-xs text-ink-secondary pl-5">
-                {t("settings.general.networkDesc")}
+            <View class="flex-row items-center gap-2 min-w-0 flex-1">
+              <ToneIcon
+                name={isProxyExpanded() ? "chevron-down" : "chevron-right"}
+                size={14}
+                class="tint-ink-tertiary"
+              />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.network.title")}
               </Text>
+              <If when={proxyEnabled()}>
+                <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
+              </If>
             </View>
           </Button>
 
@@ -249,13 +233,11 @@ export function GeneralSettingsPane(): JSX.Element {
             </View>
           </If>
         </SettingsGroupCard>
-      </View>
 
       {/* Software Updates (`P2-2`) */}
       <View
-        class={`gap-2 ${settingsHighlightAnchor() === "general-updater" ? "rounded-[12px] outline-2 outline-ring" : ""}`}
+        class={`${settingsHighlightAnchor() === "general-updater" ? "rounded-[12px] outline-2 outline-ring" : ""}`}
       >
-        <SettingsSectionHeading title={t("settings.general.updaterSection")} />
         <UpdaterSection />
       </View>
     </View>

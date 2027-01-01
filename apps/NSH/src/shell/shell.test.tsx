@@ -92,14 +92,6 @@ test("creates and switches to a new space from Account popover workspace switche
   await app.waitFor("text:space:研发空间");
 });
 
-test("opens quick capture dialog from user popover menu", async () => {
-  const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-  await app.press("id:nav-user-menu");
-  await app.waitFor("text:快速捕获");
-  await app.press("id:open-quick-capture");
-  await app.waitFor("text:随手记");
-});
-
 test("commits input text cleanly through ToneInput", async () => {
   const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
   await app.type("id:ime-test-input", "FDBase");
@@ -524,26 +516,6 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.waitFor("text:Q4 Architecture Review · Contains secret keyword in body");
   });
 
-  test("QuickCapture preserves draft across Escape close and reopen", async () => {
-    const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-
-    await app.press("id:open-quick-capture-direct");
-    await app.waitFor("id:quick-capture-input");
-    await app.type("id:quick-capture-input", "Keep this draft safe");
-    await app.keyboard.press("escape");
-    await app.waitFor("id:quick-capture-dialog", { state: "gone" });
-
-    // Reopen -> draft is preserved & submit button remains enabled!
-    await app.press("id:open-quick-capture-direct");
-    await app.waitFor("id:quick-capture-input");
-    await app.waitFor("text:draft:note:Keep this draft safe");
-    expect(app.enabled("id:quick-capture-submit")).toBe(true);
-
-    // Switch mode via ⌘2 (agent) while dialog is open -> preserves draft body across mode switch
-    await app.keyboard.press("mod+2");
-    await app.waitFor("text:draft:agent:Keep this draft safe");
-  });
-
   test("ServerOnboardingView displays 3-stage boot progress and reacts to async bootError updates", async () => {
     const appBoot = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
 
@@ -634,6 +606,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     expect(app.texts()).toContain("记忆");
     expect(app.texts()).toContain("查找");
     expect(app.texts()).toContain("通知");
+    expect(app.shows("id:nav-user-menu")).toBe(true);
     expect(app.shows("id:nav-settings")).toBe(false);
 
     // Drag "记忆" directly onto "对话" via real pointer drag gesture
@@ -663,7 +636,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.waitFor("text:route:agent");
   });
 
-  test("clicking outside CommandPalette, QuickCapture, and ToneDialog dismisses each modal cleanly", async () => {
+  test("clicking outside CommandPalette and ToneDialog dismisses each modal cleanly", async () => {
     const app = await open("./ShellTestHarness.tsx", { ...DESKTOP_VIEWPORT, platform: "macos" });
 
     // 1. CommandPalette dismisses when clicking blank backdrop areas (top, left, right, bottom)
@@ -698,13 +671,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.press("id:command-palette-close-esc");
     await app.waitFor("id:command-palette-dialog", { state: "gone" });
 
-    // 3. QuickCapture dismisses when clicking blank backdrop beside its card
-    await app.press("id:open-quick-capture-direct");
-    await app.waitFor("id:quick-capture-dialog");
-    await app.press("id:quick-capture-backdrop", { position: { x: 80, y: 300 } });
-    await app.waitFor("id:quick-capture-dialog", { state: "gone" });
-
-    // 4. ToneDialog dismisses when clicking blank backdrop beside its card
+    // 3. ToneDialog dismisses when clicking blank backdrop beside its card
     await app.press("id:trigger-active-run-quit");
     await app.waitFor("id:quit-confirm-dialog");
     await app.press("id:quit-confirm-dialog-backdrop", { position: { x: 80, y: 300 } });
@@ -715,7 +682,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
     await app.waitFor("id:nav-rail");
 
-    // Navigate to Memory first, then enter Settings via Account popover menu
+    // Navigate to Memory first, then enter Settings via bottom-left account menu
     await app.press("id:test-go-memory");
     await app.waitFor("text:route:memory");
     await app.press("id:nav-user-menu");

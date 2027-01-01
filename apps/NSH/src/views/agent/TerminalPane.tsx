@@ -189,7 +189,7 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   // Note: NSH native `<Terminal>` binds `"escape"` with `for_focus: true, when: Always`
   // exclusively while the terminal has keyboard focus, forwarding `\x1b` via `onData`
   // without leaking to outer drawers/sheets/dialogs, while leaving `Escape` free for
-  // CommandPalette, QuickCapture, and Chat Composer whenever the terminal is unfocused.
+  // CommandPalette and Chat Composer whenever the terminal is unfocused.
 
   // ZC-03: Deliver code-block "Insert to Terminal" payload without trailing `\r`
   effect(() => {

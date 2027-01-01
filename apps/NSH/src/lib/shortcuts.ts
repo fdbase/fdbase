@@ -5,7 +5,7 @@
  *   from `WORKBENCH_COMMANDS` (zero hardcoded `"⌘..."` strings across `src/shell/**`).
  * - Single global `escape` binding dispatches through `EscapeDismissStack` in strict priority order:
  *     5: Popover / Floating Menu / Notification Sheet
- *     4: Modal Dialog (CommandPalette / QuickCapture / ProfileEditor / QuitConfirm)
+ *     4: Modal Dialog (CommandPalette / ProfileEditor / QuitConfirm)
  *     3: Inline Edit / Active Selection / Mention / Slash
  *     2: Zen Mode / Right Preview / Inspector Full View
  *     1: Abort Active Streaming Generation
@@ -34,7 +34,6 @@ import {
   navigate,
   notificationsOpen,
   primaryNavOrder,
-  quickCaptureOpen,
   quitConfirmOpen,
   requestNewItem,
   requestThreadSwitch,
@@ -60,7 +59,6 @@ export {
 
 export type WorkbenchCommandId =
   | "command_palette.toggle"
-  | "quick_capture.toggle"
   | "nav.preferences"
   | "nav.home"
   | "nav.back"
@@ -80,10 +78,6 @@ export type WorkbenchCommandId =
   | "zen.toggle"
   | "thread.prev"
   | "thread.next"
-  | "quick_capture.submit"
-  | "quick_capture.mode_note"
-  | "quick_capture.mode_agent"
-  | "quick_capture.mode_task"
   | "notifications.toggle"
   | "app.quit";
 
@@ -110,7 +104,6 @@ const NUMBERED_ROUTES: readonly WorkbenchRoute[] = [
 
 export const WORKBENCH_COMMANDS: readonly WorkbenchCommandSpec[] = [
   { id: "command_palette.toggle", combo: "mod+k", fallbackLabel: "⌘K", scope: "global" },
-  { id: "quick_capture.toggle", combo: "alt+space", fallbackLabel: "⌥Space", scope: "menu" },
   { id: "nav.preferences", combo: "mod+,", fallbackLabel: "⌘,", scope: "global" },
   { id: "nav.home", combo: "mod+shift+h", fallbackLabel: "⇧⌘H", scope: "global" },
   { id: "nav.back", combo: "mod+[", fallbackLabel: "⌘[", scope: "global" },
@@ -130,10 +123,6 @@ export const WORKBENCH_COMMANDS: readonly WorkbenchCommandSpec[] = [
   { id: "zen.toggle", combo: "mod+shift+z", fallbackLabel: "⇧⌘Z", scope: "global" },
   { id: "thread.prev", combo: "mod+shift+[", fallbackLabel: "⇧⌘[", scope: "global" },
   { id: "thread.next", combo: "mod+shift+]", fallbackLabel: "⇧⌘]", scope: "global" },
-  { id: "quick_capture.submit", combo: "mod+enter", fallbackLabel: "⌘↵", scope: "dialog" },
-  { id: "quick_capture.mode_note", combo: "mod+1", fallbackLabel: "⌘1", scope: "dialog" },
-  { id: "quick_capture.mode_agent", combo: "mod+2", fallbackLabel: "⌘2", scope: "dialog" },
-  { id: "quick_capture.mode_task", combo: "mod+3", fallbackLabel: "⌘3", scope: "dialog" },
   { id: "notifications.toggle", combo: "mod+shift+n", fallbackLabel: "⇧⌘N", scope: "global" },
   { id: "app.quit", combo: "mod+q", fallbackLabel: "⌘Q", scope: "menu" },
 ] as const;
@@ -233,10 +222,6 @@ export function registerWorkbenchShortcuts(): () => void {
       }
       if (profileEditorOpen()) {
         profileEditorOpen.set(false);
-        return true;
-      }
-      if (quickCaptureOpen()) {
-        quickCaptureOpen.set(false);
         return true;
       }
       if (commandPaletteOpen()) {

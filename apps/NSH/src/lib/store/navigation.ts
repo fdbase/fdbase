@@ -23,7 +23,6 @@ import {
   type HistoryEntry,
   type PendingDeepLinkEntry,
   type PendingPairLink,
-  type QuickCaptureDraft,
   type WindowBoundsRect,
 } from "./types";
 
@@ -168,21 +167,8 @@ export const sidebarCollapsed = computed<boolean>(() => sidebarMode() === "hidde
 export const inspectorOpen = signal<boolean>(false);
 export const inspectorFullView = signal<boolean>(false);
 export const commandPaletteOpen = signal<boolean>(false);
-export const quickCaptureOpen = signal<boolean>(false);
-
-/** ZC-08: QuickCapture draft preserved across accidental close; cleared only on successful submit or explicit reset. */
-export const quickCaptureDraft = signal<QuickCaptureDraft>({
-  mode: "note",
-  title: "",
-  body: "",
-});
 export const notificationsOpen = signal<boolean>(false);
 export const quitConfirmOpen = signal<boolean>(false);
-
-/** Clears QuickCapture text draft after successful submission (Esc preserves draft). */
-export function clearQuickCaptureDraft(): void {
-  quickCaptureDraft.update((prev) => ({ ...prev, title: "", body: "" }));
-}
 
 /* ── Window Lifecycle, Narrow-Window Collapse & Navigation Generation ── */
 

@@ -40,8 +40,6 @@ import {
   prepareAppShutdown,
   primaryNavOrder,
   pushNotification,
-  quickCaptureDraft,
-  quickCaptureOpen,
   quitConfirmOpen,
   recordConversationActivity,
   requestNewItem,
@@ -164,7 +162,6 @@ function ShellHarness() {
             <Text testID="runs-state" class="text-xs">{`runs:${activeRunCount()}|guard:${hasActiveWorkBeforeQuit() ? "yes" : "no"}`}</Text>
             <Text testID="pending-dl-state" class="text-xs">{`pendingDl:${pendingDeepLink() ? "queued" : "none"}`}</Text>
             <Text testID="highlight-state" class="text-xs">{`highlight:${pendingHighlightTarget()?.kind ?? "none"}:${pendingHighlightTarget()?.id ?? ""}`}</Text>
-            <Text testID="draft-state" class="text-xs">{`draft:${quickCaptureDraft().mode}:${quickCaptureDraft().body}`}</Text>
             <Text testID="committed-value" class="text-xs">{`committed:${committed()}`}</Text>
             <Text testID="undone-count" class="text-xs">{`undone:${undone()}`}</Text>
             <Text testID="test-log" class="text-xs">{`log:${testLog()}`}</Text>
@@ -486,12 +483,6 @@ function ShellHarness() {
               label="退出设置"
               testID="test-exit-settings"
               onPress={() => exitSettings()}
-            />
-            <ToneButton
-              variant="secondary"
-              label="打开快捕"
-              testID="open-quick-capture-direct"
-              onPress={() => quickCaptureOpen.set(true)}
             />
             <ToneButton
               variant="secondary"

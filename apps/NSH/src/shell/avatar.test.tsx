@@ -67,57 +67,35 @@ describe("ToneAvatar pure helpers", () => {
 });
 
 describe("UserAccountPopover & ProfileEditorDialog headless UI", () => {
-  test("UserAccountPopover displays identity/instance meta, copies email, switches appearance & locale live while staying open, and launches command palette & quick capture", async () => {
+  test("UserAccountPopover opens upward from a single bottom-left entry with clickable-only actions (profile, settings, remote server) and omits quick capture/version/diagnostics/inline bloat", async () => {
     const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+
+    // Settings is folded inside the bottom-left account menu (not duplicated as a separate rail button)
+    expect(app.shows("id:nav-settings")).toBe(false);
 
     // Open account popover from Sidebar trigger
     await app.press("id:nav-user-menu");
-    await app.waitFor("id:copy-user-email");
+    await app.waitFor("id:nav-settings");
 
-    // Shows identity + instance meta
+    // Shows clean clickable items only — no quick capture, version string, diagnostics, email copy, or inline theme/lang widgets
     expect(app.texts()).toContain("我的本机");
-    expect(app.texts()).toContain("local@fdbase.local");
-    expect(app.texts().some((line) => line.includes("我的本机 · "))).toBe(true);
+    expect(app.texts()).toContain("设置");
+    expect(app.texts()).toContain("连接远程服务器…");
+    expect(app.texts()).not.toContain("快速捕获");
+    expect(app.texts()).not.toContain("FDBase v1.0.0");
+    expect(app.texts()).not.toContain("诊断");
+    expect(app.texts()).not.toContain("local@fdbase.local");
+    expect(app.shows("id:user-theme-segmented")).toBe(false);
+    expect(app.shows("id:user-locale-segmented")).toBe(false);
 
-    // Copies email to clipboard & surfaces subtle confirmation toast
-    await app.press("id:copy-user-email");
-    await app.waitFor("text:已复制邮箱");
-    expect(app.clipboardItem()?.text).toBe("local@fdbase.local");
+    // Clicking Settings inside the popover navigates to dedicated Settings shell and closes the popover
+    await app.press("id:nav-settings");
+    await app.waitFor("text:route:settings");
+    await app.waitFor("id:nav-settings", { state: "gone" });
 
-    // 3-way appearance switch stays open for live preview
-    await app.press("id:user-theme-dark");
-    await app.waitFor("text:appearance:dark");
-    expect(app.texts()).toContain("外观");
-
-    await app.press("id:user-theme-light");
-    await app.waitFor("text:appearance:light");
-    expect(app.texts()).toContain("外观");
-
-    await app.press("id:user-theme-system");
-    await app.waitFor("text:appearance:system");
-    expect(app.texts()).toContain("外观");
-
-    // Language switch stays open and updates copy reactively
-    await app.press("id:user-locale-en");
-    await app.waitFor("text:Appearance");
-    expect(app.texts()).toContain("Language");
-    expect(app.texts()).toContain("Command palette");
-
-    await app.press("id:user-locale-zh");
-    await app.waitFor("text:外观");
-    expect(app.texts()).toContain("命令面板");
-
-    // Opens command palette and closes popover
-    await app.press("id:open-command-palette");
-    await app.waitFor("text:导航");
-
-    // Reopen popover (after dismissing command palette via nav-user-menu or reopen directly in fresh flow)
-    // Open quick capture via popover
-    const app2 = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
-    await app2.press("id:nav-user-menu");
-    await app2.waitFor("id:open-quick-capture");
-    await app2.press("id:open-quick-capture");
-    await app2.waitFor("text:随手记");
+    // Exit dedicated Settings shell to restore workspace Sidebar
+    await app.press("id:test-exit-settings");
+    await app.waitFor("id:nav-user-menu");
   });
 
   test("UserAccountPopover supports remote instance sign-out and rail-mode trigger", async () => {
@@ -155,7 +133,7 @@ describe("UserAccountPopover & ProfileEditorDialog headless UI", () => {
 
     await app.press("id:nav-user-menu");
     await app.waitFor("id:user-sign-out-remote");
-    expect(app.texts().some((line) => line.includes("Remote Team · 已连接"))).toBe(true);
+    expect(app.shows("id:user-connect-remote")).toBe(false);
 
     await app.press("id:user-sign-out-remote");
     await app.waitFor("text:已断开远程账号");
@@ -206,15 +184,13 @@ describe("UserAccountPopover & ProfileEditorDialog headless UI", () => {
     await app.waitFor("text:user:陈大黄");
     await app.waitFor("text:profile:cobalt|专注架构中|img");
 
-    // Sidebar expanded trigger shows updated name & status note
+    // Sidebar expanded trigger shows updated single-line name without clutter subtitle
     expect(app.texts()).toContain("陈大黄");
-    expect(app.texts()).toContain("专注架构中");
 
-    // Reopen popover -> shows updated identity & status note -> reopen editor and reset
+    // Reopen popover -> shows updated identity -> reopen editor and reset
     await app.press("id:nav-user-menu");
     await app.waitFor("id:open-profile-editor");
     expect(app.texts()).toContain("陈大黄");
-    expect(app.texts()).toContain("专注架构中");
 
     await app.press("id:open-profile-editor");
     await app.waitFor("id:profile-reset-btn");

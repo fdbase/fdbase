@@ -8,7 +8,7 @@
   - `src/main.tsx` — native `Window`, `TitleBar`, macOS/desktop `Menu`, `Tray`, `GlobalShortcut` (`Alt+Space`), `fdb://` deep-link router.
   - `src/lib/` — `types.ts`, `native.ts` (typed wrapper over `"fdbase-native"` with headless test mock), `api.ts` (HTTP + SSE client), `store.ts` (reactive signals & workspace state), `shortcuts.ts`.
   - `src/ui/` — Tone UI component kit built on `nsh/base` (`ToneButton`, `ToneInput` with per-field signal & IME guard, `ToneCard`, `ToneDialog`, `ToneSheet`, `ToneBadge`, `ToneEmpty`, `ToneToastHost`).
-  - `src/shell/` — `WorkbenchShell.tsx`, `Sidebar.tsx`, `TitleBarChrome.tsx`, `CommandPalette.tsx` (`⌘K`), `QuickCaptureWindow.tsx` (`Alt+Space`), `ServerOnboardingView.tsx`, `NotificationPopover.tsx`, `shell.test.tsx`.
+  - `src/shell/` — `WorkbenchShell.tsx`, `Sidebar.tsx`, `TitleBarChrome.tsx`, `CommandPalette.tsx` (`⌘K`), `ServerOnboardingView.tsx`, `NotificationPopover.tsx`, `shell.test.tsx`.
   - `src/views/` — `index.ts` router + 7 native views: `HomeView.tsx`, `PagesView.tsx` (ProseMirror-in-Rust `RichEditor`), `TablesView.tsx` (4 views + `DataTable` + Row-as-Page `Sheet`), `FilesView.tsx`, `MemoryView.tsx`, `AgentWorkbenchView.tsx` (`DockArea` + `DiffView` + `Terminal` + Worktree/Fallback/Usage), `SettingsView.tsx` (Local PG17, Compute/SSH, Trusted Folders, PIPL Audio, Watch Folders, Plugins, Diagnostics), plus `workspace.test.tsx` & `agent.test.tsx`.
 - Brand assets: `assets/` (synced from `brand/`).
 

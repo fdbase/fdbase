@@ -204,13 +204,11 @@ describe('ADR-0008 Web Frontend (Parent-Child Plugins, Unified AI Hub, 5-Constit
             }}
             chatDot="needs-you"
             updateCheck={null}
-            versionLabel="v1.0.0"
             resolvedTheme="light"
             onToggleTheme={vi.fn()}
             onOpenWhatsNew={vi.fn()}
             onCheckUpdates={vi.fn()}
             user={null}
-            org={null}
             onSignOut={vi.fn()}
           />
         </TooltipProvider>,

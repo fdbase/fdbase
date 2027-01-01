@@ -749,7 +749,6 @@ function WorkspaceApp() {
                   enabledPlugins={enabledPlugins}
                   chatDot={chatNavDot}
                   updateCheck={updateCheck}
-                  versionLabel={versionLabel}
                   resolvedTheme={resolvedTheme}
                   onToggleTheme={toggleTheme}
                   onOpenMemoryInspector={() =>
@@ -762,7 +761,6 @@ function WorkspaceApp() {
                   onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
                   onCheckUpdates={handleCheckUpdatesFromMenu}
                   user={user}
-                  org={org}
                   onSignOut={() => void signOut()}
                 />
               ) : null

@@ -1726,7 +1726,6 @@ export interface NotificationItem {
   params?: RouteParams;
 }
 
-export type QuickCaptureMode = "note" | "agent" | "task";
 
 export type ToastSeverity = "neutral" | "success" | "warning" | "danger";
 

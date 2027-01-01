@@ -4,7 +4,7 @@
  * - `compactGridLayout` horizontal + vertical hole elimination
  * - `nudgeWidget` 4-way directional nudging & boundary constraints
  * - All 3 `HOME_TEMPLATES` zero-overlap & responsive validity
- * - `builtin.checklist` (`allow_add: true` + custom items) & `builtin.quick_capture`
+ * - `builtin.checklist` (`allow_add: true` + custom items)
  */
 import { describe, expect, test } from "nsh/test";
 import type { CanvasWidgetItem } from "../../lib/types";
@@ -242,9 +242,9 @@ describe("HOME_TEMPLATES & defaults.ts integration", () => {
     expect(defaultLayout.widgets.map((w) => w.id)).toEqual(overviewLayout.widgets.map((w) => w.id));
   });
 
-  test("builtin.checklist enables allow_add with custom items and builtin.quick_capture resolves to quick_input", () => {
+  test("builtin.checklist enables allow_add with custom items", () => {
     const sources = getBuiltinWidgetSources([]);
-    expect(sources.builtins.some((s) => s.source_id === "builtin.quick_capture")).toBe(true);
+    expect(sources.builtins.some((s) => s.source_id === "builtin.checklist")).toBe(true);
 
     const widgets: CanvasWidgetItem[] = [
       {
@@ -258,17 +258,6 @@ describe("HOME_TEMPLATES & defaults.ts integration", () => {
             { id: "i1", label: "Review ADR-0004", checked: false },
             { id: "i2", label: "Run nsh test", checked: true },
           ],
-        },
-      },
-      {
-        id: "w-cap",
-        source_id: "builtin.quick_capture",
-        size: "2x1",
-        x: 1,
-        y: 0,
-        config: {
-          placeholder: "记录灵感...",
-          submit_command: "quick_capture",
         },
       },
     ];
@@ -288,13 +277,6 @@ describe("HOME_TEMPLATES & defaults.ts integration", () => {
       expect(chkSpec.items.length).toBe(2);
       expect(chkSpec.items[0].label).toBe("Review ADR-0004");
       expect(chkSpec.items[1].checked).toBe(true);
-    }
-
-    const capSpec = resolved["w-cap"]?.spec;
-    expect(capSpec?.kind).toBe("quick_input");
-    if (capSpec?.kind === "quick_input") {
-      expect(capSpec.placeholder).toBe("记录灵感...");
-      expect(capSpec.submit_command).toBe("quick_capture");
     }
   });
 });

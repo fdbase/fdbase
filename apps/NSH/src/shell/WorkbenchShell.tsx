@@ -42,7 +42,6 @@ import {
 import { CommandPalette } from "./CommandPalette";
 import { NotificationPopover } from "./NotificationPopover";
 import { ProfileEditorDialog } from "./ProfileEditorDialog";
-import { QuickCaptureWindow } from "./QuickCaptureWindow";
 import { ServerOnboardingView } from "./ServerOnboardingView";
 import { shellText } from "./shellHelpers";
 import { Sidebar } from "./Sidebar";
@@ -366,7 +365,6 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
       {/* Global Overlays (all conditionally mounted with <If>) */}
       <CommandPalette />
       <NotificationPopover />
-      <QuickCaptureWindow />
       <ProfileEditorDialog />
 
       {/* Active Recording & Active Local Run Quit Guard */}

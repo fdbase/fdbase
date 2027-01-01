@@ -670,10 +670,10 @@ describe("Full-App E2E Real macOS Visual Acceptance Suite (10 PNGs)", () => {
     await app.press("id:bots-settings-close-btn");
     await app.wait(100);
 
-    // 7. SettingsView dedicated 4-group sidebar + bottom Scope Footer + unified Models pane
+    // 7. SettingsView dedicated 4-group sidebar + unified Models pane
     await app.press("id:showcase-nav-settings_providers");
     await app.waitFor("id:settings-view");
-    await app.waitFor("id:settings-scope-footer");
+    await app.waitFor("id:settings-back-btn");
     await app.waitFor("id:models-settings-pane");
     await app.waitUntil(() => app.texts().join(" ").includes("Anthropic 主通道"));
     await captureShot(app, "07-settings-3scope-providers.png");
