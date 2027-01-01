@@ -43,6 +43,10 @@ function isWorkspaceRoute(route: string): boolean {
   return route === "workspace" || route === "pages" || route === "tables" || route === "files";
 }
 
+function isAgentHubRoute(route: string): boolean {
+  return route === "agent" || route === "bots" || route === "workflows";
+}
+
 export function WorkbenchViewRouter(): JSX.Element {
   return (
     <View class="flex-1 overflow-hidden">
@@ -55,20 +59,14 @@ export function WorkbenchViewRouter(): JSX.Element {
       <If when={activeRoute() === "memory"}>
         <MemoryView />
       </If>
-      <If when={activeRoute() === "agent"}>
+      <If when={isAgentHubRoute(activeRoute())}>
         <AgentWorkbenchView />
-      </If>
-      <If when={activeRoute() === "bots"}>
-        <BotsView />
       </If>
       <If when={activeRoute() === "calendar"}>
         <CalendarView />
       </If>
       <If when={activeRoute() === "meetings"}>
         <MeetingsView />
-      </If>
-      <If when={activeRoute() === "workflows"}>
-        <WorkflowsView />
       </If>
       <If when={activeRoute() === "plugins"}>
         <PluginsView />

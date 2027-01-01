@@ -8,9 +8,9 @@
  * - `WorkflowRunInspector` (run history with Three Dots, per-step checkpoints, HITL resume)
  * - Conditionally mounted `<If>` overlays (`WorkflowEditorSheet`, `WorkflowTriggerDialog`, delete `ToneDialog`)
  */
-import { type JSX, Scroll, Text, View } from "nsh";
+import { type JSX, Scroll, signal, Text, View } from "nsh";
 import { buildWorkflowWebhookUrl } from "../../api/workflows";
-import { t } from "../../lib/i18n";
+import { resolvedLocale, t } from "../../lib/i18n";
 import { activeSpaceId, pushToast } from "../../lib/store";
 import {
   G2,
@@ -23,6 +23,7 @@ import {
   ToneSegmented,
   ToneSwitch,
 } from "../../ui";
+import { SopGraphBuilder } from "../bots/SopGraphBuilder";
 import { useWorkflowsController, type WorkflowMainTab } from "./useWorkflowsController";
 import { WorkflowDagTimeline } from "./WorkflowDagTimeline";
 import { WorkflowEditorSheet } from "./WorkflowEditorSheet";
@@ -38,6 +39,7 @@ import { WorkflowTriggerDialog } from "./WorkflowTriggerDialog";
 
 export function WorkflowsView(): JSX.Element {
   const ctrl = useWorkflowsController();
+  const sopDraftJson = signal("");
 
   const mainTabs = () => [
     {
@@ -49,6 +51,11 @@ export function WorkflowsView(): JSX.Element {
       value: "runs" as WorkflowMainTab,
       label: t("workflows.tabRuns", { count: ctrl.runs().length }),
       testID: "workflows-tab-runs",
+    },
+    {
+      value: "sop" as WorkflowMainTab,
+      label: resolvedLocale() === "en" ? "SOP Graph" : "SOP 画布",
+      testID: "workflows-tab-sop",
     },
   ];
 
@@ -290,6 +297,16 @@ export function WorkflowsView(): JSX.Element {
                   void ctrl.handleResumeRun(runId, stepRunId, approved, note)
                 }
               />
+            </If>
+
+            <If when={ctrl.activeTab() === "sop"}>
+              <View testID="workflows-sop-builder-pane" class="gap-3">
+                <SopGraphBuilder
+                  value={sopDraftJson()}
+                  onChange={(next) => sopDraftJson.set(next)}
+                  triggerLabel={ctrl.selectedWorkflow()?.name}
+                />
+              </View>
             </If>
           </Scroll>
         </If>

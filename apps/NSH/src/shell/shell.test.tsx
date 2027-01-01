@@ -462,19 +462,19 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.waitFor("text:inspector:open");
   });
 
-  test("Sidebar isolates meeting_detected to settings (never agent) and routes botAttentionDots to bots", async () => {
+  test("Sidebar isolates meeting_detected to settings (never agent) and converges botAttentionDots into unified agent hub", async () => {
     const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
 
     // Trigger meeting_detected edge event
     await app.press("id:test-edge-events");
     await app.waitFor("id:nav-dot-settings");
     expect(app.shows("id:nav-dot-agent")).toBe(false);
-    expect(app.shows("id:nav-dot-bots")).toBe(false);
+    expect(app.shows("id:nav-bots")).toBe(false);
 
-    // Trigger bot attention dot -> lights up bots only
+    // Trigger bot attention dot -> converges into unified nav-dot-agent (ADR-0008)
     await app.press("id:trigger-bot-dot");
-    await app.waitFor("id:nav-dot-bots");
-    expect(app.shows("id:nav-dot-agent")).toBe(false);
+    await app.waitFor("id:nav-dot-agent");
+    expect(app.shows("id:nav-bots")).toBe(false);
   });
 
   test("CommandPalette keeps filterable=false so remote body-text search hits are never dropped", async () => {

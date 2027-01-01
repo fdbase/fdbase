@@ -61,10 +61,10 @@ import {
   validateCronExpr,
 } from "./botsData";
 import { evaluateBotTriggerPreflight } from "./botsHelpers";
+import { navigate } from "../../lib/store";
 import {
   buildDefaultSopDoc,
   parseSopJsonSafe,
-  SopGraphBuilder,
   validateSopDoc,
 } from "./SopGraphBuilder";
 
@@ -1081,59 +1081,28 @@ export function BotsTriggersSection(props: BotsTriggersSectionProps): JSX.Elemen
                 onChange={(v) => promptInput.set(v)}
               />
 
-              {/* Collapsible Multi-step SOP Graph Builder */}
+              {/* Heavy SopGraphBuilder demoted out of chat/bots into Workflows sub-view (ADR-0008 §3.2) */}
               <View class="gap-2 border-t border-border pt-2">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Button
-                    testID="bots-trigger-sop-toggle"
-                    style={resolveMotionStyle(MOTION.hover)}
-                    onPress={toggleSopSection}
-                    class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-tint-field"
-                  >
-                    <ToneIcon
-                      name={sopExpanded() ? "chevron-down" : "chevron-right"}
-                      size={12}
-                      class="tint-ink-secondary"
-                    />
-                    <Text class="text-xs font-medium text-foreground">多步 SOP 流程编排</Text>
-                    <Text class="text-xs text-ink-tertiary">（可选）</Text>
-                  </Button>
-                  <If when={sopExpanded() && sopJsonInput().trim().length > 0}>
-                    <ToneButton
-                      size="sm"
-                      variant="ghost"
-                      label="清空 SOP"
-                      testID="bots-trigger-sop-clear"
-                      onPress={() => {
-                        sopJsonInput.set("");
-                        sopExpanded.set(false);
-                        sopSubmitError.set(null);
-                      }}
-                    />
-                  </If>
+                  <Text class="text-xs font-medium text-ink-secondary">
+                    多步 SOP 流程编排已统一收敛至「自动化工作流」
+                  </Text>
+                  <ToneButton
+                    size="sm"
+                    variant="secondary"
+                    label="前往工作流编排"
+                    testID="bots-trigger-open-workflows-sop"
+                    onPress={() => navigate("agent", { agentSubMode: "workflows" })}
+                  />
                 </View>
-
-                <If when={sopExpanded()}>
-                  <View testID="bots-trigger-sop-builder-box" class="gap-2">
-                    <SopGraphBuilder
-                      value={sopJsonInput()}
-                      onChange={(next) => {
-                        sopJsonInput.set(next);
-                        if (sopSubmitError()) sopSubmitError.set(null);
-                      }}
-                      triggerLabel={nameInput().trim() || undefined}
-                      allowedTools={props.bindings ? allowedTools() : undefined}
-                    />
-                    <If when={Boolean(sopSubmitError())}>
-                      <View
-                        testID="bots-trigger-sop-submit-error"
-                        class="rounded-md bg-destructive/12 px-2.5 py-1.5"
-                      >
-                        <Text class="text-xs font-medium text-destructive">
-                          {sopSubmitError() ?? ""}
-                        </Text>
-                      </View>
-                    </If>
+                <If when={Boolean(sopSubmitError())}>
+                  <View
+                    testID="bots-trigger-sop-submit-error"
+                    class="rounded-md bg-destructive/12 px-2.5 py-1.5"
+                  >
+                    <Text class="text-xs font-medium text-destructive">
+                      {sopSubmitError() ?? ""}
+                    </Text>
                   </View>
                 </If>
               </View>

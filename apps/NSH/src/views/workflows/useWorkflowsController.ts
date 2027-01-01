@@ -30,7 +30,7 @@ import {
 } from "../../lib/store";
 import { filterWorkflows, type WorkflowTriggerFilter } from "./workflowsModel";
 
-export type WorkflowMainTab = "dag" | "runs";
+export type WorkflowMainTab = "dag" | "runs" | "sop";
 
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

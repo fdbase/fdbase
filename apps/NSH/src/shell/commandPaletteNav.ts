@@ -62,17 +62,21 @@ export function buildNavItems(): CommandItem[] {
       label: t("cmd.nav.agent"),
       group: t("cmd.group.nav"),
       shortcut: getRouteShortcutCombo("agent"),
-      checked: cur === "agent",
-      keywords: ["agent", "chat", "terminal", "diff", "对话"],
+      checked: cur === "agent" && (activeRouteParams().agentSubMode ?? "chat") === "chat",
+      keywords: ["agent", "chat", "terminal", "diff", "对话", "总管"],
     },
-    {
-      id: "nav:bots",
-      label: t("cmd.nav.bots"),
-      group: t("cmd.group.nav"),
-      shortcut: getRouteShortcutCombo("bots"),
-      checked: cur === "bots",
-      keywords: ["bots", "colleagues", "team", "rooms", "AI 同事", "协作群"],
-    },
+    ...(isSpacePluginEnabled("core.bots")
+      ? [
+          {
+            id: "nav:bots",
+            label: t("cmd.nav.bots"),
+            group: t("cmd.group.nav"),
+            shortcut: getRouteShortcutCombo("bots"),
+            checked: cur === "agent" && activeRouteParams().agentSubMode === "bots",
+            keywords: ["bots", "colleagues", "team", "roles", "专职岗位", "AI 同事"],
+          },
+        ]
+      : []),
     ...(isCalendarPluginEnabled()
       ? [
           {
@@ -99,7 +103,7 @@ export function buildNavItems(): CommandItem[] {
             id: "nav:workflows",
             label: t("cmd.nav.workflows"),
             group: t("cmd.group.nav"),
-            checked: cur === "workflows",
+            checked: cur === "agent" && activeRouteParams().agentSubMode === "workflows",
             keywords: ["workflows", "dag", "automation", "runs", "工作流", "自动化", "编排"],
           },
         ]

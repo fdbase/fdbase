@@ -1270,7 +1270,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
             nodeSlug={parsed.nodeSlug}
             harness={parsed.harness}
             summary={parsed.summary}
-            defaultExpanded={Boolean(props.streaming)}
+            defaultExpanded={false}
             testID={props.testIDPrefix ? `${props.testIDPrefix}-diff-${currentIdx}` : undefined}
           />
         );

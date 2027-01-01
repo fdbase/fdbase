@@ -65,6 +65,18 @@ export function resolveCanonicalRoute(
       params: { ...params, workspaceKind: params.workspaceKind ?? "file" },
     };
   }
+  if (route === "bots") {
+    return {
+      route: "agent",
+      params: { ...params, agentSubMode: params.agentSubMode ?? "bots" },
+    };
+  }
+  if (route === "workflows") {
+    return {
+      route: "agent",
+      params: { ...params, agentSubMode: params.agentSubMode ?? "workflows" },
+    };
+  }
   if (route === "approvals") {
     return {
       route: "settings",
