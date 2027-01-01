@@ -1,8 +1,9 @@
 /**
- * Unified Tone UI Markdown reading type-scale & streaming preset for NSH `<TextView>` (ZC-03).
+ * Unified Tone UI Markdown reading type-scale & streaming preset for NSH `<TextView>`.
  * Shared across `MessageRichBlocks` (Chat & Bots) and `FilesView` Markdown preview so
  * headings, `strong` weight (500 to prevent heavy CJK blur), inline code, blockquotes,
- * links, and native `<TextView options={{ streaming: true }}>` remend stay 100% consistent.
+ * alerts, formulas, tables, footnotes, and native `<TextView options={{ streaming: true }}>`
+ * stay 100% consistent.
  */
 import type { MarkdownOptions, TextViewClasses, TextViewStyles } from "nsh/base";
 import { resolveMonoFontFamily, type TypographyPrefs } from "../lib/typography";
@@ -20,17 +21,38 @@ export const TONE_MARKDOWN_CLASSES: Readonly<TextViewClasses> = {
   heading6: "text-base font-normal text-ink-secondary",
   strong: "font-medium text-foreground",
   code: "font-mono bg-code-bg px-1 py-0.5 rounded-xs text-sm text-foreground",
+  keyboard: "font-mono bg-tint-field border border-border px-1.5 py-0.5 rounded-xs text-xs text-foreground",
   codeBlock: "rounded-md bg-code-bg border border-border overflow-hidden",
+  codeBlockHeader: "gap-1",
   codeBlockCode: "font-mono text-sm leading-relaxed text-foreground",
   blockquote: "border-l-2 border-outline pl-3 text-ink-secondary",
+  alert: "rounded-md px-3 py-2 bg-tint-field border-l-2",
+  alertNote: "border-cobalt bg-tint-field",
+  alertTip: "border-added bg-tint-field",
+  alertImportant: "border-foreground bg-tint-field",
+  alertWarning: "border-warning bg-warning/8",
+  alertCaution: "border-destructive bg-destructive/8",
   link: "text-cobalt",
   listMarker: "text-ink-tertiary tabular-nums",
-  tableHeaderCell: "font-medium text-foreground bg-surface",
-  tableCell: "text-foreground",
+  math: "text-foreground",
+  mathBlock: "rounded-md bg-tint-field px-3 py-2",
+  table: "w-full",
+  tableHead: "bg-surface",
+  tableHeaderCell: "font-medium text-foreground bg-surface px-2.5 py-1.5",
+  tableCell: "text-foreground px-2.5 py-1.5",
   rule: "border-t border-border",
+  details: "rounded-md bg-tint-field px-3 py-2",
+  summary: "font-medium text-foreground",
+  summaryMarker: "text-ink-tertiary",
+  footnotes: "border-t border-border pt-2 gap-1",
+  footnote: "text-xs text-ink-secondary",
+  footnoteLabel: "text-xs font-mono text-ink-tertiary tabular-nums",
+  footnoteReference: "text-xs text-cobalt tabular-nums",
+  searchMatch: "bg-warning/25 rounded-xs",
+  currentSearchMatch: "bg-warning/50 rounded-xs",
 };
 
-/** Default inline style refinements (e.g. dotted link underline per ZCode/Tone UI scale). */
+/** Default inline style refinements (dotted link underline calibrated to Tone UI). */
 export const TONE_MARKDOWN_STYLES: Readonly<TextViewStyles> = {
   link: {
     textDecorationLine: "underline",
@@ -38,13 +60,23 @@ export const TONE_MARKDOWN_STYLES: Readonly<TextViewStyles> = {
   },
 };
 
-/** Native NSH `<TextView options={...}>` preset enabling GPUI streaming Markdown remend. */
+/** Native NSH `<TextView options={...}>` preset enabling incremental streaming Markdown. */
 export const TONE_MARKDOWN_STREAMING_OPTIONS: Readonly<MarkdownOptions> = {
+  math: true,
+  alerts: true,
+  html: true,
+  links: true,
+  images: true,
   streaming: true,
 };
 
 /** Static (settled) `<TextView options={...}>` preset for completed messages & file previews. */
 export const TONE_MARKDOWN_STATIC_OPTIONS: Readonly<MarkdownOptions> = {
+  math: true,
+  alerts: true,
+  html: true,
+  links: true,
+  images: true,
   streaming: false,
 };
 

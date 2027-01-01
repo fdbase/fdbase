@@ -594,6 +594,60 @@ describe("Agent Workbench pure reducers & store invariants", () => {
     }
   });
 
+  test("sendPrompt handles server wire tool_started/tool_completed events without throwing", async () => {
+    const origStreamChat = apiClient.streamChat;
+    apiClient.streamChat = async (_convId, _payload, onEvent) => {
+      onEvent({
+        type: "tool_started",
+        tool_name: "kb_search",
+        arguments: { query: "roadmap" },
+      });
+      onEvent({
+        type: "tool_completed",
+        output: {
+          tool_name: "kb_search",
+          ok: true,
+          summary: "Found 3 matching pages",
+          data: { duration_ms: 42 },
+        },
+      });
+      onEvent({ type: "delta", text: "已查阅文档并整理结论。" });
+      onEvent({
+        type: "completed",
+        message: {
+          id: "msg-server-1",
+          conversation_id: "conv-wire-1",
+          role: "assistant",
+          content: "已查阅文档并整理结论。",
+          created_at: new Date().toISOString(),
+          metadata_json: {
+            thinking: "检索知识库确认条目",
+            thinking_elapsed_ms: 350,
+          },
+        },
+        usage: { total_tokens: 512 },
+      });
+    };
+    try {
+      const store = createAgentWorkbenchStore();
+      store.activeConversationId.set("conv-wire-1");
+      await store.sendPrompt("查一下 roadmap");
+
+      const assistantMsg = store.messages().find((m) => m.role === "assistant");
+      expect(assistantMsg?.tool_calls?.length).toBe(1);
+      expect(assistantMsg?.tool_calls?.[0].name).toBe("kb_search");
+      expect(assistantMsg?.tool_calls?.[0].status).toBe("completed");
+      expect(assistantMsg?.tool_calls?.[0].summary).toBe("Found 3 matching pages");
+      expect(assistantMsg?.tool_calls?.[0].duration_ms).toBe(42);
+      expect(assistantMsg?.thinking).toBe("检索知识库确认条目");
+      expect(assistantMsg?.thinking_elapsed_ms).toBe(350);
+      expect(assistantMsg?.thinking_done).toBe(true);
+      store.dispose();
+    } finally {
+      apiClient.streamChat = origStreamChat;
+    }
+  });
+
   test("Z-03: resolves zeroclaw icon to fdbase.svg, defaults & pins zeroclaw on empty PATH, and persists external CLI switch", async () => {
     // 1. Icon resolution reuses fdbase.svg without extra wrappers
     expect(resolveAgentEngineIconId("zeroclaw")).toBe("fdbase");

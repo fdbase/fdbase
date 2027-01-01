@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fdbase_agent_zeroclaw::{
     AgentBoxFuture, AgentError, AgentEvent, AgentEventSink, AgentMessage, AgentModelProvider,
@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::bridge::{ChatLlmBridge, ChatToolBridge, LlmToolCall, LlmTurnMessage, StreamUsage};
+use crate::bridge::{
+    ChatLlmBridge, ChatToolBridge, LlmStreamChunk, LlmToolCall, LlmTurnMessage, StreamUsage,
+};
 use crate::domain::ToolTraceStep;
 use crate::p02::CompactionRecord;
 use crate::service::plan_work::{PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN};
@@ -48,6 +50,7 @@ pub(crate) struct ChatLlmModelProvider {
     space_id: SpaceId,
     provider_id: Option<ProviderId>,
     model_override: Option<String>,
+    reasoning_effort: Option<String>,
     summary_model_override: Option<String>,
     summary_timeout: Duration,
     descriptors: HashMap<String, ToolDescriptor>,
@@ -78,11 +81,19 @@ impl ChatLlmModelProvider {
             space_id,
             provider_id,
             model_override,
+            reasoning_effort: None,
             summary_model_override,
             summary_timeout: DEFAULT_SUMMARY_TIMEOUT,
             descriptors: map,
             last_error: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn with_reasoning_effort(mut self, reasoning_effort: Option<String>) -> Self {
+        self.reasoning_effort = reasoning_effort
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
     }
 
     #[cfg(test)]
@@ -116,6 +127,7 @@ impl AgentModelProvider for ChatLlmModelProvider {
         let space_id = self.space_id;
         let provider_id = self.provider_id;
         let model_override = self.model_override.clone();
+        let reasoning_effort = self.reasoning_effort.clone();
         let last_error = Arc::clone(&self.last_error);
 
         let messages: Vec<LlmTurnMessage> = request
@@ -135,19 +147,28 @@ impl AgentModelProvider for ChatLlmModelProvider {
             .collect();
 
         Box::pin(async move {
-            let (delta_tx, mut delta_rx) = mpsc::channel::<String>(64);
+            let (llm_chunk_tx, mut llm_chunk_rx) = mpsc::channel::<LlmStreamChunk>(64);
             let cancel_fwd = cancel.clone();
             let forwarder = tokio::spawn(async move {
                 let mut streamed = String::new();
+                let mut streamed_thinking = String::new();
                 loop {
                     tokio::select! {
                         biased;
                         () = cancel_fwd.cancelled() => break,
-                        maybe_chunk = delta_rx.recv() => match maybe_chunk {
-                            Some(chunk) => {
+                        maybe_chunk = llm_chunk_rx.recv() => match maybe_chunk {
+                            Some(LlmStreamChunk::Text(chunk)) => {
                                 if !chunk.is_empty() {
                                     streamed.push_str(&chunk);
                                     if chunk_tx.send(ModelStreamChunk::TextDelta(chunk)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Some(LlmStreamChunk::Thinking(chunk)) => {
+                                if !chunk.is_empty() {
+                                    streamed_thinking.push_str(&chunk);
+                                    if chunk_tx.send(ModelStreamChunk::ThinkingDelta(chunk)).await.is_err() {
                                         break;
                                     }
                                 }
@@ -156,23 +177,24 @@ impl AgentModelProvider for ChatLlmModelProvider {
                         }
                     }
                 }
-                streamed
+                (streamed, streamed_thinking)
             });
 
             let turn_res = llm
-                .stream_turn_with_tools(
+                .stream_turn_with_tools_and_reasoning(
                     &principal,
                     space_id,
                     provider_id,
                     model_override.as_deref(),
+                    reasoning_effort.as_deref(),
                     messages,
                     tools,
                     cancel.clone(),
-                    delta_tx,
+                    llm_chunk_tx,
                 )
                 .await;
 
-            let streamed = forwarder.await.unwrap_or_default();
+            let (streamed, streamed_thinking) = forwarder.await.unwrap_or_default();
 
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
@@ -192,13 +214,20 @@ impl AgentModelProvider for ChatLlmModelProvider {
             } else {
                 streamed
             };
+            let thinking = if !turn.thinking.is_empty() {
+                Some(turn.thinking)
+            } else if !streamed_thinking.is_empty() {
+                Some(streamed_thinking)
+            } else {
+                None
+            };
             let prompt_tokens = u64::try_from(turn.usage.prompt_tokens.max(0)).unwrap_or(0);
             let completion_tokens = u64::try_from(turn.usage.completion_tokens.max(0)).unwrap_or(0);
             let latency_ms = u64::try_from(turn.usage.latency_ms.max(0)).unwrap_or(0);
 
             Ok(ModelTurnResponse {
                 text,
-                thinking: None,
+                thinking,
                 tool_calls: turn
                     .tool_calls
                     .into_iter()
@@ -485,6 +514,9 @@ impl AgentToolRegistry for ChatToolBridgeRegistry {
 pub(crate) struct ChatStreamEventSink {
     stream_tx: mpsc::Sender<ChatStreamEvent>,
     streamed_text: Arc<Mutex<String>>,
+    streamed_thinking: Arc<Mutex<String>>,
+    thinking_started_at: Arc<Mutex<Option<Instant>>>,
+    thinking_elapsed_ms: Arc<Mutex<u64>>,
     compaction_tx: Option<mpsc::Sender<CompactionRecord>>,
     compactions: Arc<Mutex<Vec<CompactionRecord>>>,
 }
@@ -494,6 +526,9 @@ impl ChatStreamEventSink {
         Self {
             stream_tx,
             streamed_text: Arc::new(Mutex::new(String::new())),
+            streamed_thinking: Arc::new(Mutex::new(String::new())),
+            thinking_started_at: Arc::new(Mutex::new(None)),
+            thinking_elapsed_ms: Arc::new(Mutex::new(0)),
             compaction_tx: None,
             compactions: Arc::new(Mutex::new(Vec::new())),
         }
@@ -511,6 +546,12 @@ impl ChatStreamEventSink {
         self.streamed_text.locked().clone()
     }
 
+    pub(crate) fn streamed_thinking(&self) -> (String, u64) {
+        let content = self.streamed_thinking.locked().clone();
+        let elapsed_ms = *self.thinking_elapsed_ms.locked();
+        (content, elapsed_ms)
+    }
+
     pub(crate) fn take_compactions(&self) -> Vec<CompactionRecord> {
         std::mem::take(&mut *self.compactions.locked())
     }
@@ -520,10 +561,33 @@ impl AgentEventSink for ChatStreamEventSink {
     fn emit<'a>(&'a self, event: AgentEvent) -> AgentBoxFuture<'a, ()> {
         let tx = self.stream_tx.clone();
         let streamed_text = Arc::clone(&self.streamed_text);
+        let streamed_thinking = Arc::clone(&self.streamed_thinking);
+        let thinking_started_at = Arc::clone(&self.thinking_started_at);
+        let thinking_elapsed_ms = Arc::clone(&self.thinking_elapsed_ms);
         let compaction_tx = self.compaction_tx.clone();
         let compactions = Arc::clone(&self.compactions);
         Box::pin(async move {
             match event {
+                AgentEvent::ThinkingDelta { text } => {
+                    if !text.is_empty() {
+                        let elapsed_ms = {
+                            let mut started = thinking_started_at.locked();
+                            let start = *started.get_or_insert_with(Instant::now);
+                            let ms = u64::try_from(start.elapsed().as_millis())
+                                .unwrap_or(u64::MAX)
+                                .max(1);
+                            *thinking_elapsed_ms.locked() = ms;
+                            ms
+                        };
+                        streamed_thinking.locked().push_str(&text);
+                        let _ = tx
+                            .send(ChatStreamEvent::ThinkingDelta {
+                                delta: text,
+                                elapsed_ms,
+                            })
+                            .await;
+                    }
+                }
                 AgentEvent::TextDelta { text } => {
                     if !text.is_empty() {
                         streamed_text.locked().push_str(&text);
@@ -543,11 +607,16 @@ impl AgentEventSink for ChatStreamEventSink {
                         .await;
                 }
                 AgentEvent::ToolCompleted { record } => {
-                    if let Some(meta) = record.metadata
-                        && let Ok(output) = serde_json::from_value::<ToolExecutionOutput>(meta)
-                    {
-                        let _ = tx.send(ChatStreamEvent::ToolCompleted { output }).await;
-                    }
+                    let output = record
+                        .metadata
+                        .and_then(|meta| serde_json::from_value::<ToolExecutionOutput>(meta).ok())
+                        .unwrap_or_else(|| ToolExecutionOutput {
+                            tool_name: record.tool_name,
+                            ok: record.success,
+                            summary: record.output,
+                            result_json: json!({ "duration_ms": record.duration_ms }),
+                        });
+                    let _ = tx.send(ChatStreamEvent::ToolCompleted { output }).await;
                 }
                 AgentEvent::CompactionNotice {
                     dropped_messages,
@@ -594,8 +663,7 @@ impl AgentEventSink for ChatStreamEventSink {
                 AgentEvent::LoopGuardNotice { severity, message } => {
                     tracing::warn!(?severity, message = %message, "zeroclaw chat loop guard notice");
                 }
-                AgentEvent::ThinkingDelta { .. }
-                | AgentEvent::ApprovalRequired { .. }
+                AgentEvent::ApprovalRequired { .. }
                 | AgentEvent::SopStepChanged { .. }
                 | AgentEvent::Usage { .. }
                 | AgentEvent::Finished { .. } => {}

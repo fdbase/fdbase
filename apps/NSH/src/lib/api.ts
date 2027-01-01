@@ -1777,24 +1777,73 @@ export const apiClient = {
     );
     if (!Array.isArray(raw)) return { messages: raw.messages ?? [] };
     return {
-      messages: raw.map((m) => ({
-        id: String(m.id ?? ""),
-        conversation_id: String(m.conversation_id ?? conversationId),
-        role: (m.role as ChatMessage["role"]) ?? "assistant",
-        content: String(m.content ?? ""),
-        bot_name: m.author_name ? String(m.author_name) : undefined,
-        metadata:
-          m.metadata && typeof m.metadata === "object"
-            ? (m.metadata as Record<string, unknown>)
-            : undefined,
-        attachments: Array.isArray(m.attachments)
-          ? (m.attachments as ChatMessageAttachment[])
-          : undefined,
-        workspace_refs: Array.isArray(m.workspace_refs)
-          ? (m.workspace_refs as string[])
-          : undefined,
-        created_at: String(m.created_at ?? ""),
-      })),
+      messages: raw.map((m) => {
+        const meta =
+          m.metadata_json && typeof m.metadata_json === "object"
+            ? (m.metadata_json as Record<string, unknown>)
+            : m.metadata && typeof m.metadata === "object"
+              ? (m.metadata as Record<string, unknown>)
+              : undefined;
+        const thinkingText =
+          typeof meta?.thinking === "string" && meta.thinking.trim().length > 0
+            ? meta.thinking
+            : undefined;
+        const thinkingElapsed =
+          typeof meta?.thinking_elapsed_ms === "number" && Number.isFinite(meta.thinking_elapsed_ms)
+            ? meta.thinking_elapsed_ms
+            : undefined;
+        const rawTrace = Array.isArray(meta?.tool_trace) ? meta.tool_trace : [];
+        const toolCalls =
+          rawTrace.length > 0
+            ? rawTrace.map((entry, idx) => {
+                const rec = (entry && typeof entry === "object"
+                  ? entry
+                  : {}) as Record<string, unknown>;
+                const ok = typeof rec.ok === "boolean" ? rec.ok : rec.status !== "failed";
+                return {
+                  id: typeof rec.id === "string" && rec.id ? rec.id : `${String(m.id ?? "msg")}-tool-${idx}`,
+                  name: String(rec.tool_name ?? rec.name ?? "tool"),
+                  status: (ok ? "completed" : "failed") as "completed" | "failed",
+                  summary: typeof rec.summary === "string" ? rec.summary : undefined,
+                  args:
+                    typeof rec.arguments === "string" ||
+                    (rec.arguments !== null &&
+                      typeof rec.arguments === "object" &&
+                      !Array.isArray(rec.arguments))
+                      ? (rec.arguments as string | Record<string, unknown>)
+                      : undefined,
+                  output: typeof rec.summary === "string" ? rec.summary : undefined,
+                  duration_ms:
+                    typeof rec.duration_ms === "number" && Number.isFinite(rec.duration_ms)
+                      ? rec.duration_ms
+                      : undefined,
+                };
+              })
+            : undefined;
+        return {
+          id: String(m.id ?? ""),
+          conversation_id: String(m.conversation_id ?? conversationId),
+          role: (m.role as ChatMessage["role"]) ?? "assistant",
+          content: String(m.content ?? ""),
+          bot_name: m.author_name ? String(m.author_name) : undefined,
+          thinking: thinkingText,
+          thinking_elapsed_ms: thinkingElapsed,
+          thinking_done: thinkingText ? true : undefined,
+          tool_calls: toolCalls,
+          metadata: meta,
+          attachments: Array.isArray(m.attachments)
+            ? (m.attachments as ChatMessageAttachment[])
+            : Array.isArray(meta?.attachments)
+              ? (meta.attachments as ChatMessageAttachment[])
+              : undefined,
+          workspace_refs: Array.isArray(m.workspace_refs)
+            ? (m.workspace_refs as string[])
+            : Array.isArray(meta?.workspace_refs)
+              ? (meta.workspace_refs as string[])
+              : undefined,
+          created_at: String(m.created_at ?? ""),
+        };
+      }),
     };
   },
 
@@ -2183,12 +2232,14 @@ export const apiClient = {
     await consumeSse(
       res,
       (eventType, data) => {
+        let parsed: Record<string, unknown>;
         try {
-          const parsed = JSON.parse(data) as Record<string, unknown>;
-          onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
+          parsed = JSON.parse(data) as Record<string, unknown>;
         } catch {
           // ignore malformed keepalive frame
+          return;
         }
+        onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
       },
       signal,
     );
@@ -2246,12 +2297,14 @@ export const apiClient = {
       res,
       (eventType, data) => {
         if (!onEvent) return;
+        let parsed: Record<string, unknown>;
         try {
-          const parsed = JSON.parse(data) as Record<string, unknown>;
-          onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
+          parsed = JSON.parse(data) as Record<string, unknown>;
         } catch {
           // ignore malformed keepalive frame
+          return;
         }
+        onEvent({ type: (parsed.type as string) ?? eventType, ...parsed } as ChatStreamEvent);
       },
       signal,
     );

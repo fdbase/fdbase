@@ -166,14 +166,17 @@ pub(crate) async fn run_zeroclaw_loop(
         None => Vec::new(),
     };
 
-    let model_provider = Arc::new(ChatLlmModelProvider::new(
-        Arc::clone(params.llm),
-        params.principal.clone(),
-        params.conv.space_id,
-        params.provider_id,
-        params.model_override.map(str::to_string),
-        &available_descriptors,
-    ));
+    let model_provider = Arc::new(
+        ChatLlmModelProvider::new(
+            Arc::clone(params.llm),
+            params.principal.clone(),
+            params.conv.space_id,
+            params.provider_id,
+            params.model_override.map(str::to_string),
+            &available_descriptors,
+        )
+        .with_reasoning_effort(params.reasoning_effort.map(str::to_string)),
+    );
     let tool_registry = Arc::new(ChatToolBridgeRegistry::new(
         params.tools.cloned(),
         params.principal.clone(),
@@ -260,11 +263,12 @@ pub(crate) async fn run_zeroclaw_loop(
         }) => {
             let mapped_trace = map_tool_trace(&tool_trace);
             let stream_usage = agent_usage_to_stream_usage(&usage);
+            let (thinking, thinking_elapsed_ms) = event_sink.streamed_thinking();
             Ok(ReactOutcome::Stream(
                 StreamDriveOutcome::Completed {
                     content: text,
-                    thinking: String::new(),
-                    thinking_elapsed_ms: 0,
+                    thinking,
+                    thinking_elapsed_ms,
                     usage: stream_usage,
                 },
                 tool_outputs,
@@ -892,6 +896,69 @@ mod tests {
             "expected partial streamed text preserved before cancellation, got '{}'",
             sink.streamed_text()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zeroclaw_streams_thinking_deltas_and_forwards_reasoning_effort()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let p = principal();
+        let space_id = SpaceId::new();
+        let mut turn = scripted("Final answer", Vec::new());
+        turn.thinking = "Step-by-step reasoning".to_string();
+
+        let llm = Arc::new(MockChatBridges::new().with_scripted_turns(vec![turn]));
+        let (tx, mut rx) = mpsc::channel(32);
+        let sink = Arc::new(ChatStreamEventSink::new(tx));
+
+        let model_provider = Arc::new(
+            ChatLlmModelProvider::new(
+                Arc::clone(&llm) as Arc<dyn ChatLlmBridge>,
+                p.clone(),
+                space_id,
+                None,
+                None,
+                &[],
+            )
+            .with_reasoning_effort(Some("high".to_string())),
+        );
+        let registry = Arc::new(ChatToolBridgeRegistry::new(None, p, space_id, Vec::new()));
+        let engine = FdbZeroClawEngine::new(model_provider, registry);
+
+        let outcome = engine
+            .run_turn(
+                None,
+                AgentRunConfig {
+                    session_id: Some("conv-think".to_string()),
+                    initial_messages: vec![AgentMessage::user("Think through this")],
+                    ..AgentRunConfig::default()
+                },
+                Arc::clone(&sink) as Arc<dyn AgentEventSink>,
+                CancellationToken::new(),
+            )
+            .await?;
+
+        assert!(matches!(outcome, AgentTurnOutcome::Completed { .. }));
+        assert_eq!(
+            llm.recorded_reasoning_efforts(),
+            vec![Some("high".to_string())]
+        );
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                ChatStreamEvent::ThinkingDelta { delta, elapsed_ms }
+                    if delta == "Step-by-step reasoning" && *elapsed_ms >= 1
+            )),
+            "expected ThinkingDelta event in stream, got {events:?}"
+        );
+        let (accumulated_thinking, elapsed_ms) = sink.streamed_thinking();
+        assert_eq!(accumulated_thinking, "Step-by-step reasoning");
+        assert!(elapsed_ms >= 1);
         Ok(())
     }
 }

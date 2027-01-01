@@ -1012,15 +1012,38 @@ export interface RegenerateMessageRequest {
   reasoning_effort?: ReasoningEffortLevel | string | null;
 }
 
+export interface ChatToolExecutionOutputWire {
+  tool_name: string;
+  ok: boolean;
+  summary: string;
+  result_json?: unknown;
+  data?: unknown;
+}
+
 export type ChatStreamEvent =
   | { type: "message_started"; message_id: string; conversation_id?: string }
   | { type: "delta"; text: string; thinking?: string }
   | { type: "thinking_delta"; delta?: string; text?: string; elapsed_ms?: number }
-  | { type: "tool_started"; tool: ChatToolCall }
-  | { type: "tool_completed"; tool: ChatToolCall }
+  | {
+      type: "tool_started";
+      tool?: ChatToolCall;
+      tool_name?: string;
+      arguments?: unknown;
+      call_id?: string;
+    }
+  | {
+      type: "tool_completed";
+      tool?: ChatToolCall;
+      output?: ChatToolExecutionOutputWire;
+      call_id?: string;
+    }
   | { type: "approval_required"; approval: ApprovalItem }
   | { type: "compaction"; summary?: string; compacted_count: number; created_at?: string }
-  | { type: "completed"; message?: ChatMessage; usage?: ChatTokenUsage }
+  | {
+      type: "completed";
+      message?: ChatMessage & { metadata_json?: Record<string, unknown> };
+      usage?: ChatTokenUsage;
+    }
   | { type: "cancelled" }
   | { type: "error"; message: string; code?: string; retry_after_secs?: number };
 

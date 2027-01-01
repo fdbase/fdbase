@@ -27,13 +27,16 @@ import {
 } from "nsh";
 import {
   Button,
+  DiffView,
+  type MarkdownExtension,
   TextView,
   type TextViewCodeBlock,
+  type TextViewCustomNode,
   type TextViewRange,
 } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { typographyPrefs, windowActive } from "../../lib/store";
-import { resolveMonoFontFamily } from "../../lib/typography";
+import { resolveDiffLineHeight, resolveMonoFontFamily } from "../../lib/typography";
 import type { ApprovalItem } from "../../lib/types";
 import {
   buildToneMarkdownStyles,
@@ -62,6 +65,7 @@ import {
   formatSettledOutcomeLabel,
   toolTraceStepsToUnifiedSteps,
 } from "../agent/zcodeChatModel";
+import { ChatInlineChartCard, parseChatChartSpec } from "./ChatInlineChartCard";
 import {
   extractApprovalIdsFromContent,
   type FileLineLinkRef,
@@ -442,10 +446,24 @@ function resolveFdbChipMeta(ref: FdbUriRef): {
   return { icon, kindLabel, displayName };
 }
 
-/* ── ZC-02: Height-Locked TTFT Breathing Slot & Streaming Caret ───────── */
+/* ── Height-Locked TTFT Breathing Slot & Animated Streaming Caret ───────── */
 
 function StreamingCaret(): JSX.Element {
-  return <View class="w-1.5 h-3.5 bg-foreground rounded-xs" />;
+  const pulse = createMotion();
+
+  effect(() => {
+    if (windowActive() && !reduceMotion()) {
+      void pulse.play({
+        keyframes: { opacity: [0.3, 1, 0.3] },
+        duration: 1000,
+        iterations: Number.POSITIVE_INFINITY,
+      });
+    } else {
+      pulse.stop();
+    }
+  });
+
+  return <View style={pulse.style} class="ml-0.5 w-1.5 h-3.5 bg-foreground rounded-xs" />;
 }
 
 function TtftBreathingSlot(): JSX.Element {
@@ -1236,6 +1254,19 @@ export function InlineApprovalCard(props: {
   );
 }
 
+function normalizePatchForDiffView(path: string, rawDiff: string): string {
+  const trimmed = rawDiff.trim();
+  if (!trimmed) return "";
+  if (
+    /^---\s+/m.test(trimmed) &&
+    /^\+\+\+\s+/m.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  const cleanPath = path.replace(/^\/+/, "") || "file.txt";
+  return `--- a/${cleanPath}\n+++ b/${cleanPath}\n${trimmed}`;
+}
+
 export function DiffPatchCollapsible(props: {
   patches: NodeDiffPatchItem[];
   nodeSlug?: string | null;
@@ -1244,6 +1275,7 @@ export function DiffPatchCollapsible(props: {
   testID?: string;
 }): JSX.Element {
   const expanded = signal(false);
+  const layoutMode = signal<"unified" | "split">("unified");
   const copiedPath = signal<string | null>(null);
 
   const totalAdded = () => props.patches.reduce((sum, p) => sum + p.added, 0);
@@ -1251,8 +1283,16 @@ export function DiffPatchCollapsible(props: {
 
   const headline = () => {
     const target = [props.nodeSlug, props.harness].filter(Boolean).join(" · ");
-    const prefix = target ? `本机委托变更 (${target})` : "本机委托变更 DiffPatch";
-    return `${prefix} · ${props.patches.length} 个文件`;
+    const prefix = target
+      ? isEnLocale()
+        ? `Workspace diff (${target})`
+        : `工作区变更 (${target})`
+      : isEnLocale()
+        ? "Code Diff"
+        : "代码变更 Diff";
+    return isEnLocale()
+      ? `${prefix} · ${props.patches.length} ${props.patches.length === 1 ? "file" : "files"}`
+      : `${prefix} · ${props.patches.length} 个文件`;
   };
 
   const handleCopyDiff = async (patch: NodeDiffPatchItem) => {
@@ -1269,7 +1309,7 @@ export function DiffPatchCollapsible(props: {
         testID={props.testID ? `${props.testID}-toggle` : undefined}
         style={resolveMotionStyle(AGENT_MOTION.hover)}
         onPress={() => expanded.update((v) => !v)}
-        class="w-full px-3 py-1.5 rounded-[10px] border border-border bg-tint-field hover:bg-tint-strong flex-row items-center justify-between gap-2"
+        class="w-full px-3 py-1.5 rounded-[10px] bg-tint-field hover:bg-tint-strong flex-row items-center justify-between gap-2"
       >
         <View class="flex-row items-center gap-2 min-w-0 flex-1">
           <ToneIcon name="git-branch" size={13} class="tint-ink-secondary shrink-0" />
@@ -1292,66 +1332,83 @@ export function DiffPatchCollapsible(props: {
           style={G2}
           class="rounded-[10px] border border-border bg-code-bg overflow-hidden gap-2 p-2.5"
         >
-          <If when={Boolean(props.summary)}>
-            <Text class="text-xs text-ink-secondary px-0.5">{props.summary ?? ""}</Text>
-          </If>
+          <View class="flex-row items-center justify-between gap-2 px-0.5">
+            <If when={Boolean(props.summary)} else={<View />}>
+              <Text class="text-xs text-ink-secondary flex-1 truncate">{props.summary ?? ""}</Text>
+            </If>
+            <Button
+              style={resolveMotionStyle(AGENT_MOTION.press)}
+              onPress={() => layoutMode.update((m) => (m === "unified" ? "split" : "unified"))}
+              class="h-6 px-2 rounded-sm bg-surface hover:bg-tint-field shrink-0 items-center justify-center"
+            >
+              <Text class="text-xs text-ink-secondary">
+                {layoutMode() === "unified"
+                  ? isEnLocale()
+                    ? "Split"
+                    : "分栏"
+                  : isEnLocale()
+                    ? "Unified"
+                    : "合并"}
+              </Text>
+            </Button>
+          </View>
           <Each of={props.patches} key={(p, idx) => `${p.path}:${idx}`}>
-            {(patch) => (
-              <View class="rounded-[8px] border border-border bg-background overflow-hidden">
-                <View class="px-2.5 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
-                  <Text class="text-xs font-mono font-medium text-foreground truncate flex-1">
-                    {patch().path}
-                  </Text>
-                  <View class="flex-row items-center gap-2 shrink-0">
-                    <Text class="text-xs font-mono text-added tabular-nums">
-                      {`+${patch().added}`}
+            {(patch) => {
+              const lineCount = () => Math.max(4, patch().diff.split(/\r?\n/).length);
+              const diffHeight = () => Math.min(340, Math.max(100, lineCount() * 21 + 24));
+              return (
+                <View class="rounded-[8px] border border-border bg-background overflow-hidden">
+                  <View class="px-2.5 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
+                    <Text class="text-xs font-mono font-medium text-foreground truncate flex-1">
+                      {patch().path}
                     </Text>
-                    <Text class="text-xs font-mono text-destructive tabular-nums">
-                      {`-${patch().deleted}`}
-                    </Text>
-                    <Button
-                      style={resolveMotionStyle(AGENT_MOTION.press)}
-                      onPress={() => void handleCopyDiff(patch())}
-                      class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-field"
-                    >
-                      <Text
-                        class={`text-xs ${
-                          copiedPath() === patch().path ? "text-added font-medium" : "text-ink-tertiary"
-                        }`}
-                      >
-                        {copiedPath() === patch().path ? "已复制" : "复制"}
+                    <View class="flex-row items-center gap-2 shrink-0">
+                      <Text class="text-xs font-mono text-added tabular-nums">
+                        {`+${patch().added}`}
                       </Text>
-                    </Button>
+                      <Text class="text-xs font-mono text-destructive tabular-nums">
+                        {`-${patch().deleted}`}
+                      </Text>
+                      <Button
+                        style={resolveMotionStyle(AGENT_MOTION.press)}
+                        onPress={() => void handleCopyDiff(patch())}
+                        class="px-1.5 py-0.5 rounded-[6px] hover:bg-tint-field"
+                      >
+                        <Text
+                          class={`text-xs ${
+                            copiedPath() === patch().path
+                              ? "text-added font-medium"
+                              : "text-ink-tertiary"
+                          }`}
+                        >
+                          {copiedPath() === patch().path
+                            ? isEnLocale()
+                              ? "Copied"
+                              : "已复制"
+                            : isEnLocale()
+                              ? "Copy"
+                              : "复制"}
+                        </Text>
+                      </Button>
+                    </View>
+                  </View>
+                  <View style={{ height: diffHeight() }} class="w-full">
+                    <DiffView
+                      patch={normalizePatchForDiffView(patch().path, patch().diff)}
+                      language={patch().language ?? patch().path}
+                      layout={layoutMode()}
+                      highlighting={true}
+                      lineNumbers={true}
+                      softWrap={true}
+                      fontSize={typographyPrefs().codeFontSize}
+                      fontFamily={resolveMonoFontFamily(typographyPrefs().monoFamily)}
+                      lineHeight={resolveDiffLineHeight(typographyPrefs())}
+                      class="w-full h-full"
+                    />
                   </View>
                 </View>
-                <View class="px-2.5 py-2 gap-0.5">
-                  <Each of={patch().diff.split(/\r?\n/)} key={(_, lineIdx) => String(lineIdx)}>
-                    {(line) => {
-                      const colorClass = () => {
-                        const text = line();
-                        if (text.startsWith("+") && !text.startsWith("+++")) return "text-added";
-                        if (text.startsWith("-") && !text.startsWith("---")) return "text-destructive";
-                        if (text.startsWith("@@") || text.startsWith("diff --git")) {
-                          return "text-ink-tertiary";
-                        }
-                        return "text-foreground";
-                      };
-                      return (
-                        <Text
-                          style={{
-                            fontSize: typographyPrefs().codeFontSize,
-                            fontFamily: resolveMonoFontFamily(typographyPrefs().monoFamily),
-                          }}
-                          class={`text-xs font-mono leading-relaxed ${colorClass()}`}
-                        >
-                          {line() || " "}
-                        </Text>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </View>
-            )}
+              );
+            }}
           </Each>
         </View>
       </If>
@@ -1359,7 +1416,17 @@ export function DiffPatchCollapsible(props: {
   );
 }
 
-/* ── ZC-02 / ZC-03 / ZC-26 + fdb:// Chips: Unified MessageRichBody ────── */
+/* ── Unified MessageRichBody Powered by Native Incremental `<TextView>` ── */
+
+const CHAT_TEXT_VIEW_EXTENSIONS: MarkdownExtension[] = [
+  { name: "tool_trace", language: "tool_trace" },
+  { name: "diff_patch", language: "diff_patch" },
+  { name: "node_run_task", language: "node_run_task" },
+  { name: "diff", language: "diff" },
+  { name: "patch", language: "patch" },
+  { name: "chart", language: "chart" },
+  { name: "plot", language: "plot" },
+];
 
 export interface MessageRichBodyProps {
   content: string;
@@ -1383,9 +1450,10 @@ export interface MessageRichBodyProps {
 }
 
 export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
-  const sections = () => splitRichSections(props.content);
   const fdbRefs = () => extractFdbUriRefs(props.content);
   const firstTokenMotion = createFirstTokenRevealMotion(Boolean(props.streaming));
+  const hasContent = () => props.content.trim().length > 0;
+  const userHasMarkdown = () => Boolean(props.isUser && /```/.test(props.content));
 
   const handleLinkPress = (ev: { url: string }) => {
     if (props.onLinkPress) {
@@ -1402,6 +1470,90 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
     }
   };
 
+  let customBlockIdx = props.content.trimStart().startsWith("```") ? 0 : 1;
+
+  const renderCustomNode = (node: TextViewCustomNode): JSX.Element => {
+    const body = node.text ?? "";
+    const currentIdx = customBlockIdx;
+    customBlockIdx += 1;
+    if (node.name === "tool_trace") {
+      const steps = parseToolTraceBlock(body);
+      if (steps.length > 0) {
+        return (
+          <ToolGroupBlock
+            steps={toolTraceStepsToUnifiedSteps(steps)}
+            approvalsById={props.approvalsById}
+            onDecideApproval={props.onDecideApproval}
+            testIDPrefix={
+              props.testIDPrefix ? `${props.testIDPrefix}-trace-${currentIdx}` : undefined
+            }
+          />
+        );
+      }
+      return <View />;
+    }
+
+    if (DIFF_PATCH_LANGS.has(node.name)) {
+      const parsed = parseDiffPatchBlock(body, node.name);
+      if (parsed && parsed.patches.length > 0) {
+        return (
+          <DiffPatchCollapsible
+            patches={parsed.patches}
+            nodeSlug={parsed.nodeSlug}
+            harness={parsed.harness}
+            summary={parsed.summary}
+            testID={props.testIDPrefix ? `${props.testIDPrefix}-diff-${currentIdx}` : undefined}
+          />
+        );
+      }
+      return (
+        <CodeBlockCard
+          language={node.name}
+          code={body}
+          streaming={props.streaming}
+          onSendToTerminal={props.onSendToTerminal}
+          onSaveAsPage={props.onSaveAsPage}
+        />
+      );
+    }
+
+    if (node.name === "chart" || node.name === "plot") {
+      const spec = parseChatChartSpec(body);
+      if (spec) {
+        return (
+          <ChatInlineChartCard
+            spec={spec}
+            testID={props.testIDPrefix ? `${props.testIDPrefix}-chart` : undefined}
+          />
+        );
+      }
+      if (props.streaming) {
+        return (
+          <View class="rounded-md bg-tint-field px-3 py-2 flex-row items-center gap-2">
+            <ToneIcon name="layers" size={13} class="tint-ink-tertiary shrink-0" />
+            <Text class="text-xs text-ink-secondary">
+              {isEnLocale() ? "Rendering chart…" : "正在生成图表…"}
+            </Text>
+          </View>
+        );
+      }
+      return (
+        <CodeBlockCard
+          language="json"
+          code={body}
+          streaming={false}
+          onSaveAsPage={props.onSaveAsPage}
+        />
+      );
+    }
+
+    return (
+      <Text class="text-sm font-mono text-foreground">{body}</Text>
+    );
+  };
+
+  let settledCodeIdx = 0;
+
   return (
     <View class="gap-2 w-full">
       <If when={Boolean(props.liveToolSteps && props.liveToolSteps.length > 0)}>
@@ -1414,7 +1566,7 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
       </If>
 
       <If
-        when={sections().length > 0}
+        when={hasContent()}
         else={
           <If when={Boolean(props.streaming)}>
             <TtftBreathingSlot />
@@ -1422,110 +1574,61 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
         }
       >
         <View style={props.streaming ? firstTokenMotion.style : undefined} class="gap-2 w-full">
-          <Each of={sections()} key={(_, idx) => String(idx)}>
-            {(sec, idx) => {
-              let blockCodeIdx = 0;
-              return (
-                <If
-                  when={sec().kind === "tool_trace"}
-                  else={
-                    <If
-                      when={sec().kind === "diff_patch"}
-                      else={
-                        <If
-                          when={!props.isUser}
-                          else={
-                            <Text
-                              style={{ fontWeight: typographyPrefs().uiFontWeight }}
-                              class="text-base text-foreground leading-relaxed"
-                            >
-                              {(sec() as { kind: "markdown"; content: string }).content}
-                            </Text>
+          <If
+            when={!props.isUser || userHasMarkdown()}
+            else={
+              <Text
+                style={{ fontWeight: typographyPrefs().uiFontWeight }}
+                class="text-base text-foreground leading-relaxed"
+              >
+                {props.content}
+              </Text>
+            }
+          >
+            <TextView
+              markdown={props.isUser ? props.content : linkifyFileLineRefs(props.content)}
+              options={getToneMarkdownOptions(Boolean(props.streaming && !props.isUser))}
+              extensions={props.isUser ? undefined : CHAT_TEXT_VIEW_EXTENSIONS}
+              renderCustom={props.isUser ? undefined : renderCustomNode}
+              classes={TONE_MARKDOWN_CLASSES}
+              styles={buildToneMarkdownStyles(typographyPrefs())}
+              selectable={true}
+              links="report"
+              codeBlockLanguageLabel={Boolean(props.streaming)}
+              codeBlockActions={
+                props.streaming
+                  ? [{ id: "copy", label: isEnLocale() ? "Copy code" : t("agent.code.copy") }]
+                  : undefined
+              }
+              searchMatches={props.searchMatches}
+              currentSearchMatch={props.currentSearchMatch}
+              streamingCaret={props.streaming && !props.isUser ? <StreamingCaret /> : undefined}
+              onLinkPress={handleLinkPress}
+              renderCodeBlock={
+                props.streaming
+                  ? undefined
+                  : (cb: TextViewCodeBlock) => {
+                      const currentIdx = settledCodeIdx;
+                      settledCodeIdx += 1;
+                      return (
+                        <CodeBlockCard
+                          language={cb.language || "text"}
+                          code={cb.code}
+                          streaming={false}
+                          testIDPrefix={
+                            props.testIDPrefix
+                              ? `${props.testIDPrefix}-code-${currentIdx}`
+                              : undefined
                           }
-                        >
-                          <TextView
-                            markdown={linkifyFileLineRefs(
-                              (sec() as { kind: "markdown"; content: string }).content,
-                            )}
-                            options={getToneMarkdownOptions(Boolean(props.streaming))}
-                            classes={TONE_MARKDOWN_CLASSES}
-                            styles={buildToneMarkdownStyles(typographyPrefs())}
-                            selectable={true}
-                            links="report"
-                            codeBlockLanguageLabel={false}
-                            searchMatches={props.searchMatches}
-                            currentSearchMatch={props.currentSearchMatch}
-                            streamingCaret={
-                              props.streaming && idx() === sections().length - 1 ? (
-                                <StreamingCaret />
-                              ) : undefined
-                            }
-                            onLinkPress={handleLinkPress}
-                            renderCodeBlock={(cb: TextViewCodeBlock) => {
-                              const currentIdx = blockCodeIdx;
-                              blockCodeIdx += 1;
-                              return (
-                                <CodeBlockCard
-                                  language={cb.language || "text"}
-                                  code={cb.code}
-                                  streaming={props.streaming}
-                                  testIDPrefix={
-                                    props.testIDPrefix
-                                      ? `${props.testIDPrefix}-code-${currentIdx}`
-                                      : undefined
-                                  }
-                                  onSendToTerminal={props.onSendToTerminal}
-                                  onSaveAsPage={props.onSaveAsPage}
-                                />
-                              );
-                            }}
-                            class="text-base text-foreground"
-                          />
-                        </If>
-                      }
-                    >
-                      <DiffPatchCollapsible
-                        patches={
-                          (
-                            sec() as {
-                              kind: "diff_patch";
-                              patches: NodeDiffPatchItem[];
-                              nodeSlug?: string | null;
-                              harness?: string | null;
-                              summary?: string | null;
-                            }
-                          ).patches
-                        }
-                        nodeSlug={
-                          (sec() as { kind: "diff_patch"; nodeSlug?: string | null }).nodeSlug
-                        }
-                        harness={
-                          (sec() as { kind: "diff_patch"; harness?: string | null }).harness
-                        }
-                        summary={
-                          (sec() as { kind: "diff_patch"; summary?: string | null }).summary
-                        }
-                        testID={
-                          props.testIDPrefix ? `${props.testIDPrefix}-diff-${idx()}` : undefined
-                        }
-                      />
-                    </If>
-                  }
-                >
-                  <ToolGroupBlock
-                    steps={toolTraceStepsToUnifiedSteps(
-                      (sec() as { kind: "tool_trace"; steps: ToolTraceStep[] }).steps,
-                    )}
-                    approvalsById={props.approvalsById}
-                    onDecideApproval={props.onDecideApproval}
-                    testIDPrefix={
-                      props.testIDPrefix ? `${props.testIDPrefix}-trace-${idx()}` : undefined
+                          onSendToTerminal={props.onSendToTerminal}
+                          onSaveAsPage={props.onSaveAsPage}
+                        />
+                      );
                     }
-                  />
-                </If>
-              );
-            }}
-          </Each>
+              }
+              class="text-base text-foreground"
+            />
+          </If>
         </View>
       </If>
 

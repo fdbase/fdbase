@@ -6,6 +6,7 @@
  * - `DiffInspectorPane` (Copy Patch 1.8s feedback, Accept / Discard + inline irreversible confirm strip)
  */
 import { describe, expect, open, test } from "nsh/test";
+import { parseChatChartSpec } from "../bots/ChatInlineChartCard";
 import { extractFdbUriRefs, parseFdbUri } from "../bots/MessageRichBlocks";
 
 describe("MessageRichBlocks fdb:// URI parsing", () => {
@@ -31,6 +32,29 @@ describe("MessageRichBlocks fdb:// URI parsing", () => {
       id: "doc-1",
     });
     expect(parseFdbUri("https://example.com")).toBeNull();
+  });
+
+  test("parses structured chart JSON specs for native inline Plot rendering and rejects partial streaming JSON", () => {
+    const spec = parseChatChartSpec(
+      JSON.stringify({
+        type: "bar",
+        title: "Latency p95",
+        data: [
+          { label: "Mon", value: 42 },
+          { label: "Tue", value: 38 },
+        ],
+      }),
+    );
+    expect(spec).toEqual({
+      type: "bar",
+      title: "Latency p95",
+      subtitle: undefined,
+      data: [
+        { label: "Mon", value: 42 },
+        { label: "Tue", value: 38 },
+      ],
+    });
+    expect(parseChatChartSpec('{"type":"bar","data":[{"label":"Mon"')).toBeNull();
   });
 });
 
