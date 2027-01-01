@@ -151,56 +151,81 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
 
     importing.set(true);
     try {
-      const payload = itemsToImport.map((item) => ({
-        content: item.sanitized_content.trim(),
-        category: item.category,
-        tier: item.tier,
-        topic_path: item.topic_path,
-        source_uri: `external://import/${item.source_kind}/${encodeURIComponent(item.title)}`,
-        source_label: item.source_path,
-      }));
-
-      try {
-        const res = await apiClient.batchImportMemory(props.spaceId, payload);
-        report.set({
-          imported_count: res.imported_count,
-          dedup_skipped_count: res.dedup_skipped_count,
-          tombstone_skipped_count: res.tombstone_skipped_count,
-          blocked_count: Math.max(res.blocked_count, blockedCount),
-          redacted_line_count: Math.max(res.redacted_line_count, redactedLineCount),
-        });
-      } catch {
-        // Fallback to sequential createMemory with client-side fingerprint deduplication
-        const existingFingerprints = new Set(
-          props.existingEntries.map((e) => normalizeMemoryFingerprint(e.content)),
-        );
-        let importedCount = 0;
-        let dedupSkipped = 0;
-        for (const item of payload) {
-          const fp = normalizeMemoryFingerprint(item.content);
-          if (!fp || existingFingerprints.has(fp)) {
-            dedupSkipped += 1;
-            continue;
-          }
-          await apiClient.createMemory(props.spaceId, {
-            content: item.content,
-            category: item.category,
-            tier: item.tier,
-            topic_path: item.topic_path,
-            source_uri: item.source_uri,
-            source_label: item.source_label,
-            author_kind: "import",
+      let nativeHandled = false;
+      if (typeof nativeBridge.executeExternalMemoryImport === "function") {
+        try {
+          const nativeReport = await nativeBridge.executeExternalMemoryImport({
+            spaceId: props.spaceId,
+            items: itemsToImport,
           });
-          existingFingerprints.add(fp);
-          importedCount += 1;
+          report.set({
+            imported_count: nativeReport.imported_count,
+            dedup_skipped_count: nativeReport.dedup_skipped_count,
+            tombstone_skipped_count: nativeReport.tombstone_skipped_count,
+            blocked_count: Math.max(nativeReport.blocked_count, blockedCount),
+            redacted_line_count: Math.max(nativeReport.redacted_line_count, redactedLineCount),
+            errors: nativeReport.errors,
+          });
+          nativeHandled = true;
+        } catch {
+          // Native bridge unavailable in headless test harness; fall through to HTTP batch import
         }
-        report.set({
-          imported_count: importedCount,
-          dedup_skipped_count: dedupSkipped,
-          tombstone_skipped_count: 0,
-          blocked_count: blockedCount,
-          redacted_line_count: redactedLineCount,
-        });
+      }
+
+      if (!nativeHandled) {
+        const payload = itemsToImport.map((item) => ({
+          content: item.sanitized_content.trim(),
+          category: item.category,
+          tier: item.tier,
+          topic_path: item.topic_path,
+          source_uri:
+            item.source_uri ||
+            `external://import/${item.source_kind}/${encodeURIComponent(item.title)}`,
+          source_label: item.source_label || item.source_path,
+        }));
+
+        try {
+          const res = await apiClient.batchImportMemory(props.spaceId, payload);
+          report.set({
+            imported_count: res.imported_count,
+            dedup_skipped_count: res.dedup_skipped_count,
+            tombstone_skipped_count: res.tombstone_skipped_count,
+            blocked_count: Math.max(res.blocked_count, blockedCount),
+            redacted_line_count: Math.max(res.redacted_line_count, redactedLineCount),
+          });
+        } catch {
+          // Fallback to sequential createMemory with client-side fingerprint deduplication
+          const existingFingerprints = new Set(
+            props.existingEntries.map((e) => normalizeMemoryFingerprint(e.content)),
+          );
+          let importedCount = 0;
+          let dedupSkipped = 0;
+          for (const item of payload) {
+            const fp = normalizeMemoryFingerprint(item.content);
+            if (!fp || existingFingerprints.has(fp)) {
+              dedupSkipped += 1;
+              continue;
+            }
+            await apiClient.createMemory(props.spaceId, {
+              content: item.content,
+              category: item.category,
+              tier: item.tier,
+              topic_path: item.topic_path,
+              source_uri: item.source_uri,
+              source_label: item.source_label,
+              author_kind: "import",
+            });
+            existingFingerprints.add(fp);
+            importedCount += 1;
+          }
+          report.set({
+            imported_count: importedCount,
+            dedup_skipped_count: dedupSkipped,
+            tombstone_skipped_count: 0,
+            blocked_count: blockedCount,
+            redacted_line_count: redactedLineCount,
+          });
+        }
       }
 
       props.onImported();
@@ -418,7 +443,7 @@ export function MemoryImportModal(props: MemoryImportModalProps): JSX.Element {
                             testID={`memory-import-truncated-${item().id}`}
                             class="text-[11px] text-attention"
                           >
-                            {t("memory.import.truncatedNotice")}
+                            {item().truncation_notice || t("memory.import.truncatedNotice")}
                           </Text>
                         </If>
 

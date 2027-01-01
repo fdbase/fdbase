@@ -384,16 +384,16 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.press("id:chrome-quick-random-cover-btn");
     await app.waitFor("id:chrome-cover-banner");
 
-    // 5. Pick Emoji icon -> switch to Monochrome Tone icon -> remove icon
+    // 5. Pick Monochrome Tone icon -> switch category to engineering -> pick brain -> remove icon
     await app.press("id:chrome-add-icon-btn");
     await app.waitFor("id:icon-picker-popover");
-    await app.press("id:icon-picker-emoji-🚀");
+    await app.waitFor("id:icon-picker-mono-file-text");
+    await app.press("id:icon-picker-mono-file-text");
     await app.waitFor("id:chrome-icon-display");
-    expect(app.texts()).toContain("🚀");
 
     await app.press("id:chrome-icon-btn");
-    await app.waitFor("id:icon-picker-tab-mono");
-    await app.press("id:icon-picker-tab-mono");
+    await app.waitFor("id:icon-picker-cat-engineering");
+    await app.press("id:icon-picker-cat-engineering");
     await app.waitFor("id:icon-picker-mono-brain");
     await app.press("id:icon-picker-mono-brain");
     await app.waitFor("id:chrome-icon-display");
@@ -479,10 +479,11 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:chrome-cover-banner");
 
     await app.press("id:chrome-add-icon-btn");
-    await app.waitFor("id:icon-picker-emoji-📊");
-    await app.press("id:icon-picker-emoji-📊");
+    await app.waitFor("id:icon-picker-cat-data");
+    await app.press("id:icon-picker-cat-data");
+    await app.waitFor("id:icon-picker-mono-table-2");
+    await app.press("id:icon-picker-mono-table-2");
     await app.waitFor("id:chrome-icon-display");
-    expect(app.texts()).toContain("📊");
 
     await app.press("id:chrome-pin-btn");
     await app.waitFor("text:★");
@@ -574,8 +575,10 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:chrome-cover-banner");
 
     await app.press("id:chrome-add-icon-btn");
-    await app.waitFor("id:icon-picker-emoji-🚀");
-    await app.press("id:icon-picker-emoji-🚀");
+    await app.waitFor("id:icon-picker-cat-markers");
+    await app.press("id:icon-picker-cat-markers");
+    await app.waitFor("id:icon-picker-mono-rocket");
+    await app.press("id:icon-picker-mono-rocket");
     await app.waitFor("id:chrome-icon-display");
 
     await app.press("id:chrome-pin-btn");
@@ -583,7 +586,7 @@ describe("WorkspacePageChrome & BlockSideHandles headless UI flows", () => {
     await app.waitFor("id:workspace-favorite-wn-page-1");
 
     expect(patchCalls.some((c) => c.body.cover_url === "preset:sage")).toBe(true);
-    expect(patchCalls.some((c) => c.body.icon === "🚀")).toBe(true);
+    expect(patchCalls.some((c) => c.body.icon === "tone:rocket")).toBe(true);
     expect(patchCalls.some((c) => c.body.is_pinned === true)).toBe(true);
 
     // 2. Switch to Table node -> save a Saved View -> persists via PATCH /api/v1/tables/{id}/views

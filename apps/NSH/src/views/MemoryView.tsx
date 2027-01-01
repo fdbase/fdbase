@@ -207,20 +207,40 @@ export function MemoryView(): JSX.Element {
     loading.set(true);
     recallResults.set(null);
     try {
-      const [memRes, govRes, dreamRes, metricsRes] = await Promise.all([
+      const nativeDriverPromise =
+        typeof nativeBridge.memoryDriverStatus === "function"
+          ? nativeBridge.memoryDriverStatus({ spaceId }).catch(() => null)
+          : Promise.resolve(null);
+      const [memRes, govRes, dreamRes, metricsRes, nativeDriver] = await Promise.all([
         apiClient.listMemory(spaceId).catch(() => ({ entries: [] as MemoryEntry[] })),
         apiClient.getMemoryGovernance(spaceId).catch(() => null),
         apiClient.listDreamRuns(spaceId).catch(() => ({ runs: [] as MemoryDreamRun[] })),
         apiClient.getMemoryMetrics(spaceId).catch(() => null),
+        nativeDriverPromise,
       ]);
       entries.set(memRes.entries ?? []);
       if (govRes) {
-        driverStatus.set(govRes.driver);
+        const baseDriver = govRes.driver ?? null;
+        if (baseDriver && nativeDriver) {
+          driverStatus.set({
+            ...baseDriver,
+            mode: nativeDriver.mode ?? baseDriver.mode,
+            degraded: nativeDriver.degraded ?? baseDriver.degraded,
+            provider: nativeDriver.provider ?? baseDriver.provider,
+            detail: baseDriver.detail ?? nativeDriver.detail,
+          });
+        } else if (baseDriver) {
+          driverStatus.set(baseDriver);
+        } else if (nativeDriver) {
+          driverStatus.set(nativeDriver);
+        }
         activeStrategySlug.set(govRes.strategy_slug || "memory-default-personal");
         if (Array.isArray(govRes.strategies) && govRes.strategies.length > 0) {
           strategies.set(govRes.strategies);
         }
         personalOptIn.set(Boolean(govRes.personal_preference_opt_in));
+      } else if (nativeDriver) {
+        driverStatus.set(nativeDriver);
       }
       dreamRuns.set(dreamRes.runs ?? []);
       serverMetrics.set(metricsRes);
@@ -249,11 +269,30 @@ export function MemoryView(): JSX.Element {
   const handleSwitchDriver = async (nextDriver: MemoryDriverKind) => {
     if (nextDriver === driverStatus().driver) return;
     switchingDriver.set(true);
+    const spaceId = activeSpaceId();
+    const nativeSwitchPromise =
+      typeof nativeBridge.memoryDriverSwitch === "function"
+        ? nativeBridge.memoryDriverSwitch({ driver: nextDriver, spaceId }).catch(() => null)
+        : Promise.resolve(null);
     try {
-      const updated = await apiClient.updateMemoryDriver(activeSpaceId(), nextDriver);
-      driverStatus.set(updated);
+      const [updated, nativeDriver] = await Promise.all([
+        apiClient.updateMemoryDriver(spaceId, nextDriver),
+        nativeSwitchPromise,
+      ]);
+      driverStatus.set(
+        nativeDriver
+          ? {
+              ...updated,
+              mode: nativeDriver.mode ?? updated.mode,
+              degraded: nativeDriver.degraded ?? updated.degraded,
+              provider: nativeDriver.provider ?? updated.provider,
+              detail: updated.detail ?? nativeDriver.detail,
+            }
+          : updated,
+      );
     } catch {
-      driverStatus.set(createDefaultDriverStatus(nextDriver));
+      const nativeDriver = await nativeSwitchPromise;
+      driverStatus.set(nativeDriver ?? createDefaultDriverStatus(nextDriver));
     } finally {
       switchingDriver.set(false);
     }

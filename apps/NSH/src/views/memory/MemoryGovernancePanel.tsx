@@ -89,11 +89,25 @@ export function MemoryGovernancePanel(props: MemoryGovernancePanelProps): JSX.El
             class="flex-row items-center gap-1.5 px-2 py-0.5 rounded-full bg-tint-field"
           >
             <View
-              class={`w-1.5 h-1.5 rounded-full ${props.driver.healthy ? "bg-added" : "bg-destructive"}`}
+              class={`w-1.5 h-1.5 rounded-full ${
+                props.driver.healthy
+                  ? "bg-added"
+                  : props.driver.degraded || props.driver.mode === "offline_degraded"
+                    ? "bg-attention"
+                    : "bg-destructive"
+              }`}
             />
             <Text class="text-xs text-ink-secondary">
               {props.driver.healthy ? t("memory.gov.healthy") : t("memory.gov.unhealthy")}
             </Text>
+            <If when={Boolean(props.driver.degraded || props.driver.mode === "offline_degraded")}>
+              <Text
+                testID="memory-driver-degraded-badge"
+                class="text-[11px] font-mono text-attention"
+              >
+                {props.driver.provider === "noop" ? "离线降级 · Noop" : "离线降级"}
+              </Text>
+            </If>
             <If when={typeof props.driver.latency_ms === "number"}>
               <Text class="text-[11px] font-mono text-ink-tertiary tabular-nums">
                 {`${props.driver.latency_ms}ms`}

@@ -459,13 +459,32 @@ export interface MemoryConflictBody {
 
 export type MemoryDriverKind = "pg17_builtin" | "external_mcp";
 
+export type MemoryDriverConnectionMode = "online" | "offline_degraded";
+
 export interface MemoryDriverStatus {
   driver: MemoryDriverKind;
   healthy: boolean;
+  mode?: MemoryDriverConnectionMode;
+  degraded?: boolean;
+  provider?: "space_memory_hub" | "noop";
   label: string;
   latency_ms?: number | null;
   endpoint?: string | null;
   detail?: string | null;
+}
+
+export interface MemoryDriverProbeRequest {
+  serverId?: string;
+  serverUrl?: string;
+  authToken?: string;
+  spaceId?: string;
+  endpoint?: string;
+  pinnedSpkiSha256?: string;
+  timeoutMs?: number;
+}
+
+export interface MemoryDriverSwitchRequest extends MemoryDriverProbeRequest {
+  driver: MemoryDriverKind;
 }
 
 export type MemoryWriteMode = "add_only_auto" | "hitl_batch" | "strict_hitl";
@@ -561,16 +580,24 @@ export interface ExternalMemoryScanItem {
   id: string;
   source_kind: "claude_memory" | "claude_md" | "agents_md";
   source_path: string;
+  source_uri?: string;
+  source_label?: string;
   topic_path: string;
   title: string;
+  summary_line?: string;
   tier: MemoryTier;
   category: MemoryKind;
   raw_content: string;
   sanitized_content: string;
+  content_fingerprint?: string;
   size_bytes: number;
   truncated: boolean;
+  truncation_notice?: string | null;
+  redacted_matches?: string[];
+  blocked_reasons?: string[];
   risk_lines: ExternalMemoryRiskLine[];
   blocked: boolean;
+  selected?: boolean;
 }
 
 export interface ExternalMemoryScanResult {
@@ -578,6 +605,22 @@ export interface ExternalMemoryScanResult {
   items: ExternalMemoryScanItem[];
   bridge_mode: "native" | "fallback";
   warning?: string | null;
+  scanned_files?: number;
+  total_candidates?: number;
+  redacted_count?: number;
+  blocked_count?: number;
+  truncated_file_count?: number;
+  warnings?: string[];
+}
+
+export interface ExternalMemoryExecuteRequest {
+  spaceId: string;
+  serverId?: string;
+  serverUrl?: string;
+  authToken?: string;
+  pinnedSpkiSha256?: string;
+  timeoutMs?: number;
+  items: ExternalMemoryScanItem[];
 }
 
 export interface MemoryImportReport {
@@ -586,6 +629,7 @@ export interface MemoryImportReport {
   tombstone_skipped_count: number;
   blocked_count: number;
   redacted_line_count: number;
+  errors?: string[];
 }
 
 /* ── Chat, Agent Harness, Approvals, Bots, PTY, Worktree ──────────────── */

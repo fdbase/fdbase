@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use fdbase_agent_zeroclaw::{
@@ -21,7 +21,7 @@ use fdbase_agent_zeroclaw::{
     NoopMemoryProvider,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
@@ -44,6 +44,184 @@ pub const DEFAULT_MEMORY_LIMIT: usize = 32;
 const MAX_MEMORY_LIMIT: usize = 200;
 /// Per-entry content byte cap to keep opening and `<warm_patch>` prompts compact.
 const MAX_MEMORY_ENTRY_BYTES: usize = 512;
+
+/// Active memory driver backing local ZeroClaw sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalMemoryDriverKind {
+    #[default]
+    Pg17Builtin,
+    ExternalMcp,
+}
+
+impl LocalMemoryDriverKind {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pg17Builtin => "pg17_builtin",
+            Self::ExternalMcp => "external_mcp",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Pg17Builtin => "PostgreSQL 17 内置（Space MemoryHub）",
+            Self::ExternalMcp => "外部 MCP 记忆驱动",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pg17_builtin" | "pg17" | "builtin" => Some(Self::Pg17Builtin),
+            "external_mcp" | "mcp" | "external" => Some(Self::ExternalMcp),
+            _ => None,
+        }
+    }
+}
+
+/// Connection mode reported for local ZeroClaw `MemoryHub` driver health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalMemoryConnectionMode {
+    Online,
+    OfflineDegraded,
+}
+
+/// Wire status DTO aligned 1:1 with NSH `MemoryDriverStatus`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalMemoryDriverStatus {
+    pub driver: LocalMemoryDriverKind,
+    pub healthy: bool,
+    pub mode: LocalMemoryConnectionMode,
+    pub degraded: bool,
+    pub provider: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Probes the Space `MemoryHub` endpoint over pure-Rust `rustls/ring` HTTP and returns a
+/// structured driver status DTO. Offline, unbound, timeout, or non-2xx responses degrade
+/// smoothly to `OfflineDegraded` + `NoopMemoryProvider` without blocking local execution.
+pub async fn probe_local_memory_driver(
+    driver: LocalMemoryDriverKind,
+    config: Option<&SpaceMemoryConfig>,
+) -> LocalMemoryDriverStatus {
+    let Some(cfg) = config else {
+        return LocalMemoryDriverStatus {
+            driver,
+            healthy: false,
+            mode: LocalMemoryConnectionMode::OfflineDegraded,
+            degraded: true,
+            provider: "noop".to_string(),
+            label: driver.label().to_string(),
+            latency_ms: None,
+            endpoint: None,
+            detail: Some(
+                "未绑定 FDBase Space 或处于离线模式，已平滑降级至 NoopMemoryProvider".to_string(),
+            ),
+        };
+    };
+
+    let timeout = Duration::from_millis(
+        cfg.timeout_ms
+            .clamp(MIN_MEMORY_TIMEOUT_MS, MAX_MEMORY_TIMEOUT_MS),
+    );
+    let http = match build_http_client(cfg.pinned_spki_sha256.as_deref(), timeout, true) {
+        Ok(client) => client,
+        Err(err) => {
+            return LocalMemoryDriverStatus {
+                driver,
+                healthy: false,
+                mode: LocalMemoryConnectionMode::OfflineDegraded,
+                degraded: true,
+                provider: "noop".to_string(),
+                label: driver.label().to_string(),
+                latency_ms: None,
+                endpoint: Some(cfg.server_url.clone()),
+                detail: Some(format!(
+                    "TLS 客户端初始化失败，已降级至 NoopMemoryProvider：{err}"
+                )),
+            };
+        }
+    };
+
+    let url = format!(
+        "{}/api/v1/spaces/{}/memory?tier=hot_index&limit=1",
+        cfg.server_url, cfg.space_id
+    );
+    let started = Instant::now();
+    let send_res = tokio::time::timeout(
+        timeout,
+        http.get(&url)
+            .header(ACCEPT, "application/json")
+            .header(AUTHORIZATION, format!("Bearer {}", cfg.auth_token))
+            .send(),
+    )
+    .await;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+
+    match send_res {
+        Ok(Ok(resp)) if resp.status().is_success() => LocalMemoryDriverStatus {
+            driver,
+            healthy: true,
+            mode: LocalMemoryConnectionMode::Online,
+            degraded: false,
+            provider: "space_memory_hub".to_string(),
+            label: driver.label().to_string(),
+            latency_ms: Some(elapsed_ms),
+            endpoint: Some(cfg.server_url.clone()),
+            detail: None,
+        },
+        Ok(Ok(resp)) => LocalMemoryDriverStatus {
+            driver,
+            healthy: false,
+            mode: LocalMemoryConnectionMode::OfflineDegraded,
+            degraded: true,
+            provider: "noop".to_string(),
+            label: driver.label().to_string(),
+            latency_ms: Some(elapsed_ms),
+            endpoint: Some(cfg.server_url.clone()),
+            detail: Some(format!(
+                "Space MemoryHub 返回 HTTP {}，已平滑降级至 NoopMemoryProvider",
+                resp.status().as_u16()
+            )),
+        },
+        Ok(Err(err)) => LocalMemoryDriverStatus {
+            driver,
+            healthy: false,
+            mode: LocalMemoryConnectionMode::OfflineDegraded,
+            degraded: true,
+            provider: "noop".to_string(),
+            label: driver.label().to_string(),
+            latency_ms: Some(elapsed_ms),
+            endpoint: Some(cfg.server_url.clone()),
+            detail: Some(format!(
+                "无法连接 Space MemoryHub（已降级至 NoopMemoryProvider）：{err}"
+            )),
+        },
+        Err(_) => LocalMemoryDriverStatus {
+            driver,
+            healthy: false,
+            mode: LocalMemoryConnectionMode::OfflineDegraded,
+            degraded: true,
+            provider: "noop".to_string(),
+            label: driver.label().to_string(),
+            latency_ms: Some(elapsed_ms),
+            endpoint: Some(cfg.server_url.clone()),
+            detail: Some(format!(
+                "Space MemoryHub 探测超时（{}ms），已平滑降级至 NoopMemoryProvider",
+                timeout.as_millis()
+            )),
+        },
+    }
+}
 
 /// Resolved binding configuration for fetching Space `MemoryHub` entries from an FDBase instance.
 #[derive(Debug, Clone)]
@@ -620,5 +798,46 @@ mod tests {
             provider.list_memory_url(Some(7)),
             format!("{base}/api/v1/spaces/sp-1/memory?tier=hot_index&limit=40&since=7")
         );
+    }
+
+    #[tokio::test]
+    async fn probe_local_memory_driver_reports_online_and_offline_degraded_cleanly() {
+        let unbound = probe_local_memory_driver(LocalMemoryDriverKind::Pg17Builtin, None).await;
+        assert!(!unbound.healthy);
+        assert!(unbound.degraded);
+        assert_eq!(unbound.mode, LocalMemoryConnectionMode::OfflineDegraded);
+        assert_eq!(unbound.provider, "noop");
+
+        let app = axum::Router::new().route(
+            "/api/v1/spaces/{space_id}/memory",
+            axum::routing::get(|| async { axum::Json(serde_json::json!([])) }),
+        );
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            panic!("bind failed");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("local_addr failed");
+        };
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = SpaceMemoryConfig {
+            server_url: format!("http://{addr}"),
+            auth_token: "tok-probe".to_string(),
+            space_id: "sp-probe".to_string(),
+            limit: 16,
+            timeout_ms: 2_000,
+            pinned_spki_sha256: None,
+        };
+        let online =
+            probe_local_memory_driver(LocalMemoryDriverKind::ExternalMcp, Some(&cfg)).await;
+        assert!(online.healthy);
+        assert!(!online.degraded);
+        assert_eq!(online.driver, LocalMemoryDriverKind::ExternalMcp);
+        assert_eq!(online.mode, LocalMemoryConnectionMode::Online);
+        assert_eq!(online.provider, "space_memory_hub");
+
+        srv.abort();
     }
 }

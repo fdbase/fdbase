@@ -65,16 +65,21 @@ impl ImportSourceKind {
 #[serde(rename_all = "camelCase")]
 pub struct MemoryImportScanOptions {
     /// Whether to scan `~/.claude/projects/*/memory/*.md` (default `true`).
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", alias = "include_claude_home")]
     pub include_claude_home: bool,
     /// Optional override for user home directory (defaults to `$HOME`; useful for tests).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "home_dir")]
     pub home_dir: Option<PathBuf>,
     /// User-specified workspace directories to scan for `CLAUDE.md` and `AGENTS.md`.
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "workspaceRoots",
+        alias = "workspace_roots",
+        alias = "workspace_dirs"
+    )]
     pub workspace_dirs: Vec<PathBuf>,
     /// Maximum bytes read per file before safe truncation (defaults to 64 KiB).
-    #[serde(default)]
+    #[serde(default, alias = "max_file_bytes")]
     pub max_file_bytes: Option<usize>,
 }
 
@@ -93,6 +98,16 @@ impl Default for MemoryImportScanOptions {
     }
 }
 
+/// Line-level redaction or prompt-injection risk highlight for NSH migration wizard review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportRiskLine {
+    pub line_number: usize,
+    pub kind: String,
+    pub reason: String,
+    pub preview: String,
+}
+
 /// Single candidate memory entry produced during read-only preview scanning.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +123,9 @@ pub struct CandidateMemoryItem {
     pub summary_line: String,
     /// Redacted memory text (raw secrets are stripped before preview & upload).
     pub content: String,
+    /// UTF-8 byte length of the redacted memory content.
+    #[serde(default)]
+    pub size_bytes: usize,
     /// Deterministic SHA-256 fingerprint of normalized `content`.
     pub content_fingerprint: String,
     /// Secret rule names redacted in this candidate (highlighted in NSH wizard).
@@ -116,6 +134,9 @@ pub struct CandidateMemoryItem {
     /// Prompt-injection / safety block reasons (non-empty => blocked from import).
     #[serde(default)]
     pub blocked_reasons: Vec<String>,
+    /// Line-level redaction / prompt-injection risk highlights for NSH wizard preview.
+    #[serde(default)]
+    pub risk_lines: Vec<ImportRiskLine>,
     /// `true` if the underlying file exceeded `max_file_bytes` and was safely truncated.
     #[serde(default)]
     pub truncated: bool,
@@ -272,6 +293,13 @@ pub fn scan_external_memories(options: &MemoryImportScanOptions) -> MemoryImport
             };
             let kind = infer_memory_kind(&redacted.text);
             let selected = blocked_reasons.is_empty();
+            let risk_lines = collect_import_risk_lines(
+                &raw_entry_text,
+                &redacted.text,
+                &redacted.matched_rules,
+                &blocked_reasons,
+            );
+            let size_bytes = redacted.text.len();
 
             candidates.push(CandidateMemoryItem {
                 id,
@@ -284,9 +312,11 @@ pub fn scan_external_memories(options: &MemoryImportScanOptions) -> MemoryImport
                 tier: tier.to_string(),
                 summary_line,
                 content: redacted.text,
+                size_bytes,
                 content_fingerprint,
                 redacted_matches: redacted.matched_rules,
                 blocked_reasons,
+                risk_lines,
                 truncated,
                 truncation_notice: truncation_notice.clone(),
                 selected,
@@ -749,6 +779,86 @@ fn sanitize_topic_segment(raw: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+fn collect_import_risk_lines(
+    raw_entry_text: &str,
+    redacted_text: &str,
+    redacted_matches: &[String],
+    blocked_reasons: &[String],
+) -> Vec<ImportRiskLine> {
+    let mut out = Vec::new();
+    let mut saw_redacted_line = false;
+    let mut saw_injection_line = false;
+
+    for (idx, line) in raw_entry_text.lines().enumerate() {
+        let line_number = idx + 1;
+        let line_redacted = redact_secrets(line);
+        let preview: String = line_redacted
+            .text
+            .trim()
+            .chars()
+            .take(MAX_SUMMARY_CHARS)
+            .collect();
+        if !line_redacted.matched_rules.is_empty() {
+            saw_redacted_line = true;
+            out.push(ImportRiskLine {
+                line_number,
+                kind: "redacted".to_string(),
+                reason: line_redacted.matched_rules.join(", "),
+                preview: preview.clone(),
+            });
+        }
+        let mut inj_reasons = check_prompt_injection(line);
+        for reason in check_prompt_injection(&line_redacted.text) {
+            if !inj_reasons.contains(&reason) {
+                inj_reasons.push(reason);
+            }
+        }
+        if !inj_reasons.is_empty() {
+            saw_injection_line = true;
+            out.push(ImportRiskLine {
+                line_number,
+                kind: "injection".to_string(),
+                reason: inj_reasons.join("; "),
+                preview,
+            });
+        }
+    }
+
+    if !redacted_matches.is_empty() && !saw_redacted_line {
+        let preview: String = redacted_text
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(MAX_SUMMARY_CHARS)
+            .collect();
+        out.push(ImportRiskLine {
+            line_number: 1,
+            kind: "redacted".to_string(),
+            reason: redacted_matches.join(", "),
+            preview,
+        });
+    }
+    if !blocked_reasons.is_empty() && !saw_injection_line {
+        let preview: String = redacted_text
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(MAX_SUMMARY_CHARS)
+            .collect();
+        out.push(ImportRiskLine {
+            line_number: 1,
+            kind: "injection".to_string(),
+            reason: blocked_reasons.join("; "),
+            preview,
+        });
+    }
+    out
 }
 
 fn build_summary_line(heading: Option<&str>, content: &str) -> String {
@@ -1870,6 +1980,8 @@ mod tests {
             assert!(!item.content.contains("MyS3cret!99"));
             assert!(item.content.contains("[REDACTED:openai_api_key]"));
             assert!(item.content.contains("[REDACTED:plaintext_password]"));
+            assert!(item.size_bytes > 0);
+            assert!(item.risk_lines.iter().any(|r| r.kind == "redacted"));
             assert!(item.blocked_reasons.is_empty());
             assert!(item.selected);
         }
@@ -1881,6 +1993,7 @@ mod tests {
         assert!(blocked_item.is_some());
         if let Some(item) = blocked_item {
             assert!(!item.selected);
+            assert!(item.risk_lines.iter().any(|r| r.kind == "injection"));
             assert!(
                 item.blocked_reasons
                     .iter()
