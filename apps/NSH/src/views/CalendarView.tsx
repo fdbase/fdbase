@@ -1,23 +1,26 @@
 /**
- * CalendarView — Native Flagship Calendar Workspace (`core.calendar`) for FDBase NSH Desktop.
- * Supports Month Grid, Week View, Agenda + Conflict Inspector + Recommended Free Slots,
- * full Event CRUD (RRULE, EXDATE, transparency, status, linked URIs), Calendar CRUD,
- * RFC 5545 ICS Import/Export, and direct `fdb://{space}/calendar/event/{eventId}` deep links.
+ * CalendarView — "One Page, One World" Flagship Calendar Workspace (`core.calendar`) for NSH Desktop.
+ * Pairs a collapsible 4-dimensional Time Compass (Year 365-dot heatmap, Month heat carpet,
+ * Week 7x24 rhythm matrix, Day mechanical clock dial + quiet calendar list) with a serene,
+ * zero-clutter Year / Month / Week / Day main canvas.
  */
 import { type JSX, Text, View } from "nsh";
 import { t } from "../lib/i18n";
 import { activeSpaceId } from "../lib/store";
 import { ToneButton, ToneEmpty, ToneIcon } from "../ui";
 import {
-  CalendarAgendaView,
   CalendarConflictsSheet,
+  CalendarFreeSlotsSheet,
 } from "./calendar/CalendarAgendaAndConflicts";
+import { CalendarDayView } from "./calendar/CalendarDayView";
 import { CalendarEventSheet } from "./calendar/CalendarEventSheet";
 import { CalendarIcsDialog } from "./calendar/CalendarIcsDialog";
 import { CalendarManagerDialog } from "./calendar/CalendarManagerDialog";
 import { CalendarMonthGrid } from "./calendar/CalendarMonthGrid";
+import { CalendarTimeCompass } from "./calendar/CalendarTimeCompass";
 import { CalendarToolbar } from "./calendar/CalendarToolbar";
 import { CalendarWeekView } from "./calendar/CalendarWeekView";
+import { CalendarYearView } from "./calendar/CalendarYearView";
 import { useCalendarController } from "./calendar/useCalendarController";
 
 export function CalendarView(): JSX.Element {
@@ -28,17 +31,17 @@ export function CalendarView(): JSX.Element {
       <CalendarToolbar
         anchorDate={ctrl.anchorDate}
         viewMode={ctrl.viewMode}
-        calendars={ctrl.calendars}
-        selectedCalendarId={ctrl.selectedCalendarId}
+        compassOpen={ctrl.compassOpen}
         conflictCount={() => ctrl.conflicts().length}
         loading={ctrl.loading}
+        onToggleCompass={() => ctrl.compassOpen.update((v) => !v)}
         onPrev={() => ctrl.handleNavigatePeriod(-1)}
         onToday={() => ctrl.anchorDate.set(new Date())}
         onNext={() => ctrl.handleNavigatePeriod(1)}
         onViewModeChange={(mode) => ctrl.viewMode.set(mode)}
-        onSelectCalendar={(calId) => ctrl.selectedCalendarId.set(calId)}
         onNewEvent={() => ctrl.openCreateEvent()}
         onOpenConflicts={() => ctrl.conflictsDrawerOpen.set(true)}
+        onOpenFreeSlots={ctrl.openFreeSlotsSheet}
         onOpenManager={() => ctrl.managerOpen.set(true)}
         onOpenIcs={() => ctrl.icsOpen.set(true)}
         onRefresh={() => void ctrl.loadCalendarData(activeSpaceId())}
@@ -47,7 +50,7 @@ export function CalendarView(): JSX.Element {
       <If when={Boolean(ctrl.loadError())}>
         <View
           testID="cal-error-banner"
-          class="flex-row items-center justify-between gap-3 rounded-md bg-destructive/10 px-3.5 py-2"
+          class="flex-row items-center justify-between gap-3 rounded-md bg-destructive/10 px-3.5 py-2 shrink-0"
         >
           <View class="flex-row items-center gap-2 flex-1 min-w-0">
             <ToneIcon name="alert-circle" size={14} class="tint-destructive shrink-0" />
@@ -66,7 +69,7 @@ export function CalendarView(): JSX.Element {
       <If when={ctrl.truncated()}>
         <View
           testID="cal-truncated-banner"
-          class="flex-row items-center gap-2 rounded-md bg-warning/15 px-3.5 py-2"
+          class="flex-row items-center gap-2 rounded-md bg-warning/15 px-3.5 py-2 shrink-0"
         >
           <ToneIcon name="info" size={14} class="tint-warning shrink-0" />
           <Text class="text-xs text-attention flex-1">{t("calendar.truncatedNotice")}</Text>
@@ -95,65 +98,74 @@ export function CalendarView(): JSX.Element {
           </View>
         }
       >
-        <If when={ctrl.viewMode() === "month"}>
-          <CalendarMonthGrid
-            anchorDate={ctrl.anchorDate}
-            calendars={ctrl.calendars}
-            occurrences={ctrl.occurrences}
-            conflictKeys={ctrl.conflictKeys}
-            onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
-            onCreateOnDate={(dateKey) => ctrl.openCreateEvent({ dateKey })}
-            onOpenDayAgenda={ctrl.openDayAgenda}
-          />
-        </If>
+        <View class="flex-1 flex-row gap-5 min-h-0 overflow-hidden">
+          {/* Left Wing: Collapsible 4-Dimensional Time Compass */}
+          <If when={ctrl.compassOpen()}>
+            <CalendarTimeCompass
+              anchorDate={ctrl.anchorDate}
+              viewMode={ctrl.viewMode}
+              calendars={ctrl.calendars}
+              selectedCalendarId={ctrl.selectedCalendarId}
+              dailyDensityMap={ctrl.dailyDensityMap}
+              hourlyDensityMap={ctrl.hourlyDensityMap}
+              monthEventCount={ctrl.monthEventCount}
+              todayEventCount={ctrl.todayEventCount}
+              onSelectDate={ctrl.selectDate}
+              onSelectMonth={ctrl.selectMonth}
+              onChangeMode={(mode) => ctrl.viewMode.set(mode)}
+              onNavigatePeriod={ctrl.handleNavigatePeriod}
+              onToday={() => ctrl.anchorDate.set(new Date())}
+              onSelectCalendar={(calId) => ctrl.selectedCalendarId.set(calId)}
+            />
+          </If>
 
-        <If when={ctrl.viewMode() === "week"}>
-          <CalendarWeekView
-            anchorDate={ctrl.anchorDate}
-            calendars={ctrl.calendars}
-            occurrences={ctrl.occurrences}
-            conflictKeys={ctrl.conflictKeys}
-            onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
-            onCreateOnDate={(dateKey) => ctrl.openCreateEvent({ dateKey })}
-          />
-        </If>
+          {/* Main Canvas: Pure Year / Month / Week / Day Zoom */}
+          <View class="flex-1 min-w-0 overflow-hidden">
+            <If when={ctrl.viewMode() === "year"}>
+              <CalendarYearView
+                anchorDate={ctrl.anchorDate}
+                dailyDensityMap={ctrl.dailyDensityMap}
+                onSelectMonth={ctrl.selectMonth}
+                onSelectDay={(dateKey) => ctrl.selectDate(dateKey, "day")}
+              />
+            </If>
 
-        <If when={ctrl.viewMode() === "agenda"}>
-          <CalendarAgendaView
-            calendars={ctrl.calendars}
-            occurrences={ctrl.occurrences}
-            conflicts={ctrl.conflicts}
-            conflictKeys={ctrl.conflictKeys}
-            freeSlots={ctrl.freeSlots}
-            freeSlotsLoading={ctrl.freeSlotsLoading}
-            slotDuration={ctrl.slotDuration}
-            onSlotDurationChange={(mins) => {
-              ctrl.slotDuration.set(mins);
-              void ctrl.loadFreeSlots(
-                activeSpaceId(),
-                ctrl.anchorDate(),
-                ctrl.selectedCalendarId(),
-                mins,
-              );
-            }}
-            onRefreshFreeSlots={() =>
-              void ctrl.loadFreeSlots(
-                activeSpaceId(),
-                ctrl.anchorDate(),
-                ctrl.selectedCalendarId(),
-                ctrl.slotDuration(),
-              )
-            }
-            onBookSlot={(slot) =>
-              ctrl.openCreateEvent({
-                startsAt: slot.starts_at,
-                endsAt: slot.ends_at,
-                allDay: false,
-              })
-            }
-            onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
-          />
-        </If>
+            <If when={ctrl.viewMode() === "month"}>
+              <CalendarMonthGrid
+                anchorDate={ctrl.anchorDate}
+                calendars={ctrl.calendars}
+                occurrences={ctrl.occurrences}
+                conflictKeys={ctrl.conflictKeys}
+                onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
+                onCreateOnDate={(dateKey) => ctrl.openCreateOnDate(dateKey)}
+                onOpenDay={(dateKey) => ctrl.selectDate(dateKey, "day")}
+              />
+            </If>
+
+            <If when={ctrl.viewMode() === "week"}>
+              <CalendarWeekView
+                anchorDate={ctrl.anchorDate}
+                calendars={ctrl.calendars}
+                occurrences={ctrl.occurrences}
+                conflictKeys={ctrl.conflictKeys}
+                onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
+                onCreateOnDate={(dateKey, hour) => ctrl.openCreateOnDate(dateKey, hour)}
+                onOpenDay={(dateKey) => ctrl.selectDate(dateKey, "day")}
+              />
+            </If>
+
+            <If when={ctrl.viewMode() === "day"}>
+              <CalendarDayView
+                anchorDate={ctrl.anchorDate}
+                calendars={ctrl.calendars}
+                occurrences={ctrl.occurrences}
+                conflictKeys={ctrl.conflictKeys}
+                onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
+                onCreateOnDate={(dateKey, hour) => ctrl.openCreateOnDate(dateKey, hour)}
+              />
+            </If>
+          </View>
+        </View>
       </If>
 
       {/* Conditional Overlays (NSH v0.12 strict <If> mounting) */}
@@ -174,6 +186,38 @@ export function CalendarView(): JSX.Element {
         conflicts={ctrl.conflicts}
         onClose={() => ctrl.conflictsDrawerOpen.set(false)}
         onSelectOccurrence={(occ) => void ctrl.openEventById(occ.event_id, occ.starts_at)}
+      />
+
+      <CalendarFreeSlotsSheet
+        open={ctrl.freeSlotsSheetOpen()}
+        freeSlots={ctrl.freeSlots}
+        freeSlotsLoading={ctrl.freeSlotsLoading}
+        slotDuration={ctrl.slotDuration}
+        onSlotDurationChange={(mins) => {
+          ctrl.slotDuration.set(mins);
+          void ctrl.loadFreeSlots(
+            activeSpaceId(),
+            ctrl.anchorDate(),
+            ctrl.selectedCalendarId(),
+            mins,
+          );
+        }}
+        onRefreshFreeSlots={() =>
+          void ctrl.loadFreeSlots(
+            activeSpaceId(),
+            ctrl.anchorDate(),
+            ctrl.selectedCalendarId(),
+            ctrl.slotDuration(),
+          )
+        }
+        onBookSlot={(slot) =>
+          ctrl.openCreateEvent({
+            startsAt: slot.starts_at,
+            endsAt: slot.ends_at,
+            allDay: false,
+          })
+        }
+        onClose={() => ctrl.freeSlotsSheetOpen.set(false)}
       />
 
       <CalendarManagerDialog

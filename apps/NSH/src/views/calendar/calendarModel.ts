@@ -8,7 +8,7 @@ import type {
   CalendarSummary,
 } from "../../lib/types";
 
-export type CalendarViewMode = "month" | "week" | "agenda";
+export type CalendarViewMode = "year" | "month" | "week" | "day";
 export type RrulePreset = "none" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY" | "custom";
 
 export interface CalendarDayCell {
@@ -168,6 +168,11 @@ export function getRangeForView(anchorDate: Date, mode: CalendarViewMode): {
   start: string;
   end: string;
 } {
+  if (mode === "year") {
+    const start = new Date(anchorDate.getFullYear(), 0, 1, 0, 0, 0, 0);
+    const end = new Date(anchorDate.getFullYear() + 1, 0, 1, 0, 0, 0, 0);
+    return { start: start.toISOString(), end: end.toISOString() };
+  }
   if (mode === "month") {
     const first = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1, 0, 0, 0, 0);
     const gridStart = startOfWeekMonday(first);
@@ -179,7 +184,7 @@ export function getRangeForView(anchorDate: Date, mode: CalendarViewMode): {
     const weekEnd = addDays(weekStart, 7);
     return { start: weekStart.toISOString(), end: weekEnd.toISOString() };
   }
-  // Agenda / Free-Slots: 14-day window starting from anchorDate
+  // Day view: full local day [00:00, next 00:00)
   const start = new Date(
     anchorDate.getFullYear(),
     anchorDate.getMonth(),
@@ -189,7 +194,7 @@ export function getRangeForView(anchorDate: Date, mode: CalendarViewMode): {
     0,
     0,
   );
-  const end = addDays(start, 14);
+  const end = addDays(start, 1);
   return { start: start.toISOString(), end: end.toISOString() };
 }
 
@@ -266,6 +271,10 @@ export function formatSlotWindow(startsAt: string, endsAt: string): string {
 export function formatPeriodHeading(anchorDate: Date, mode: CalendarViewMode, isZh: boolean): string {
   const year = anchorDate.getFullYear();
   const month = anchorDate.getMonth() + 1;
+  const day = anchorDate.getDate();
+  if (mode === "year") {
+    return isZh ? `${year}年` : String(year);
+  }
   if (mode === "month") {
     return isZh
       ? `${year}年${month}月`
@@ -274,10 +283,13 @@ export function formatPeriodHeading(anchorDate: Date, mode: CalendarViewMode, is
   if (mode === "week") {
     const start = startOfWeekMonday(anchorDate);
     const end = addDays(start, 6);
-    return `${formatLocalDateKey(start)} ~ ${formatLocalDateKey(end)}`;
+    const startStr = `${start.getMonth() + 1}/${start.getDate()}`;
+    const endStr = `${end.getMonth() + 1}/${end.getDate()}`;
+    return isZh ? `${year}年 · ${startStr} – ${endStr}` : `${startStr} – ${endStr}, ${year}`;
   }
-  const end = addDays(anchorDate, 13);
-  return `${formatLocalDateKey(anchorDate)} ~ ${formatLocalDateKey(end)}`;
+  const dowIdx = anchorDate.getDay() === 0 ? 6 : anchorDate.getDay() - 1;
+  const dow = isZh ? WEEKDAY_LABELS_ZH[dowIdx] : WEEKDAY_LABELS_EN[dowIdx];
+  return isZh ? `${year}年${month}月${day}日 ${dow}` : `${dow}, ${EN_MONTH_NAMES[anchorDate.getMonth()]} ${day}`;
 }
 
 const EN_MONTH_NAMES = [

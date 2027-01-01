@@ -145,3 +145,24 @@ export interface ImportIcsResponse {
   updated_count: number;
   events: CalendarEventSummary[];
 }
+
+export type CalendarDensityGranularity = "day" | "hour";
+
+export interface CalendarDensityBucket {
+  date: string;
+  hour?: number | null;
+  event_count: number;
+  busy_minutes: number;
+}
+
+export interface CalendarDensityResponse {
+  space_id: string;
+  timezone: string;
+  granularity: CalendarDensityGranularity;
+  range_start: string;
+  range_end: string;
+  total_occurrences: number;
+  active_days: number;
+  buckets: CalendarDensityBucket[];
+  truncated?: boolean;
+}

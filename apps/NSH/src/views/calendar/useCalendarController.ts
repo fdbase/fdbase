@@ -1,6 +1,6 @@
 /**
- * useCalendarController — Reactive data, CRUD, free-slot lookup, deep-link consumption,
- * and overlay state controller for native FDBase CalendarView.
+ * useCalendarController — Reactive data, density aggregation, CRUD, free-slot lookup,
+ * deep-link consumption, and overlay state controller for native FDBase CalendarView.
  */
 import { computed, effect, signal } from "nsh";
 import { apiClient } from "../../lib/api";
@@ -16,6 +16,7 @@ import {
 } from "../../lib/store";
 import type {
   CalendarConflict,
+  CalendarDensityBucket,
   CalendarEventOccurrence,
   CalendarEventSummary,
   CalendarFreeSlot,
@@ -28,11 +29,19 @@ import type {
 } from "../../lib/types";
 import type { EventDraftSeed } from "./CalendarEventSheet";
 import {
+  buildDailyDensityMap,
+  buildHourlyDensityMap,
+  getWeekDensityRange,
+  getYearDensityRange,
+} from "./calendarHorizonModel";
+import {
   addDays,
   addMonths,
   buildConflictKeySet,
   type CalendarViewMode,
+  formatLocalDateKey,
   getRangeForView,
+  pad2,
   parseLocalDateKey,
   resolveDefaultTimezone,
 } from "./calendarModel";
@@ -40,11 +49,14 @@ import {
 export function useCalendarController() {
   const viewMode = signal<CalendarViewMode>("month");
   const anchorDate = signal<Date>(new Date());
+  const compassOpen = signal(true);
   const calendars = signal<CalendarSummary[]>([]);
   const selectedCalendarId = signal<string | null>(null);
   const occurrences = signal<CalendarEventOccurrence[]>([]);
   const conflicts = signal<CalendarConflict[]>([]);
   const truncated = signal(false);
+  const dailyDensityBuckets = signal<CalendarDensityBucket[]>([]);
+  const hourlyDensityBuckets = signal<CalendarDensityBucket[]>([]);
   const freeSlots = signal<CalendarFreeSlot[]>([]);
   const slotDuration = signal("30");
 
@@ -59,6 +71,7 @@ export function useCalendarController() {
   const draftSeed = signal<EventDraftSeed | null>(null);
 
   const conflictsDrawerOpen = signal(false);
+  const freeSlotsSheetOpen = signal(false);
   const managerOpen = signal(false);
   const icsOpen = signal(false);
 
@@ -69,6 +82,29 @@ export function useCalendarController() {
 
   const conflictKeys = computed<Set<string>>(() => buildConflictKeySet(conflicts()));
 
+  const dailyDensityMap = computed<Map<string, number>>(() =>
+    buildDailyDensityMap(dailyDensityBuckets(), occurrences()),
+  );
+
+  const hourlyDensityMap = computed<Map<string, number>>(() =>
+    buildHourlyDensityMap(hourlyDensityBuckets(), occurrences()),
+  );
+
+  const monthEventCount = computed<number>(() => {
+    const d = anchorDate();
+    const prefix = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-`;
+    let sum = 0;
+    for (const [k, v] of dailyDensityMap().entries()) {
+      if (k.startsWith(prefix)) sum += v;
+    }
+    return sum;
+  });
+
+  const todayEventCount = computed<number>(() => {
+    const todayKey = formatLocalDateKey(new Date());
+    return dailyDensityMap().get(todayKey) ?? 0;
+  });
+
   const loadFreeSlots = async (
     targetSpaceId = activeSpaceId(),
     targetAnchor = anchorDate(),
@@ -77,11 +113,20 @@ export function useCalendarController() {
   ) => {
     freeSlotsLoading.set(true);
     try {
-      const range = getRangeForView(targetAnchor, "agenda");
+      const start = new Date(
+        targetAnchor.getFullYear(),
+        targetAnchor.getMonth(),
+        targetAnchor.getDate(),
+        0,
+        0,
+        0,
+        0,
+      );
+      const end = addDays(start, 14);
       const res = await apiClient.findCalendarFreeSlots({
         space_id: targetSpaceId,
-        start: range.start,
-        end: range.end,
+        start: start.toISOString(),
+        end: end.toISOString(),
         duration_minutes: Number(durationStr) || 30,
         calendar_id: targetCalId ?? undefined,
         timezone: resolveDefaultTimezone(calendars()),
@@ -91,6 +136,48 @@ export function useCalendarController() {
       freeSlots.set([]);
     } finally {
       freeSlotsLoading.set(false);
+    }
+  };
+
+  const loadDensityData = async (
+    seq: number,
+    targetSpaceId: string,
+    targetAnchor: Date,
+    targetCalId: string | null,
+    tz: string,
+  ) => {
+    const yearRange = getYearDensityRange(targetAnchor.getFullYear());
+    const weekRange = getWeekDensityRange(targetAnchor);
+    try {
+      const [dailyRes, hourlyRes] = await Promise.all([
+        apiClient
+          .getCalendarDensity({
+            space_id: targetSpaceId,
+            start: yearRange.start,
+            end: yearRange.end,
+            granularity: "day",
+            calendar_id: targetCalId ?? undefined,
+            timezone: tz,
+          })
+          .catch(() => null),
+        apiClient
+          .getCalendarDensity({
+            space_id: targetSpaceId,
+            start: weekRange.start,
+            end: weekRange.end,
+            granularity: "hour",
+            calendar_id: targetCalId ?? undefined,
+            timezone: tz,
+          })
+          .catch(() => null),
+      ]);
+      if (seq !== reqSeq || activeSpaceId() !== targetSpaceId) return;
+      dailyDensityBuckets.set(dailyRes?.buckets ?? []);
+      hourlyDensityBuckets.set(hourlyRes?.buckets ?? []);
+    } catch {
+      if (seq !== reqSeq) return;
+      dailyDensityBuckets.set([]);
+      hourlyDensityBuckets.set([]);
     }
   };
 
@@ -124,12 +211,18 @@ export function useCalendarController() {
         occurrences.set([]);
         conflicts.set([]);
         truncated.set(false);
+        dailyDensityBuckets.set([]);
+        hourlyDensityBuckets.set([]);
         freeSlots.set([]);
         loadError.set(null);
         return;
       }
 
-      const range = getRangeForView(anchorDate(), viewMode());
+      const currentAnchor = anchorDate();
+      const currentMode = viewMode();
+      const range = getRangeForView(currentAnchor, currentMode);
+      const tz = resolveDefaultTimezone(calList);
+
       const fb = await apiClient.getCalendarFreeBusy({
         space_id: targetSpaceId,
         start: range.start,
@@ -143,9 +236,7 @@ export function useCalendarController() {
       truncated.set(Boolean(fb.truncated));
       loadError.set(null);
 
-      if (viewMode() === "agenda") {
-        void loadFreeSlots(targetSpaceId, anchorDate(), effectiveCalId, slotDuration());
-      }
+      void loadDensityData(seq, targetSpaceId, currentAnchor, effectiveCalId, tz);
     } catch (err) {
       if (seq !== reqSeq) return;
       loadError.set(err instanceof Error ? err.message : String(err));
@@ -180,6 +271,27 @@ export function useCalendarController() {
     eventSheetOpen.set(true);
   };
 
+  const openCreateOnDate = (dateKey: string, hour?: number) => {
+    if (typeof hour === "number") {
+      const base = parseLocalDateKey(dateKey);
+      const start = new Date(base.getFullYear(), base.getMonth(), base.getDate(), hour, 0, 0, 0);
+      const end = new Date(start.getTime() + 60 * 60_000);
+      openCreateEvent({
+        dateKey,
+        startsAt: start.toISOString(),
+        endsAt: end.toISOString(),
+        allDay: false,
+      });
+      return;
+    }
+    openCreateEvent({ dateKey });
+  };
+
+  const openFreeSlotsSheet = () => {
+    freeSlotsSheetOpen.set(true);
+    void loadFreeSlots(activeSpaceId(), anchorDate(), selectedCalendarId(), slotDuration());
+  };
+
   const handleCloseEventSheet = () => {
     eventSheetOpen.set(false);
     editingEvent.set(null);
@@ -209,18 +321,25 @@ export function useCalendarController() {
 
   const handleNavigatePeriod = (delta: -1 | 1) => {
     const mode = viewMode();
-    if (mode === "month") {
+    if (mode === "year") {
+      anchorDate.update((d) => new Date(d.getFullYear() + delta, d.getMonth(), 1, 0, 0, 0, 0));
+    } else if (mode === "month") {
       anchorDate.update((d) => addMonths(d, delta));
     } else if (mode === "week") {
       anchorDate.update((d) => addDays(d, delta * 7));
     } else {
-      anchorDate.update((d) => addDays(d, delta * 14));
+      anchorDate.update((d) => addDays(d, delta));
     }
   };
 
-  const openDayAgenda = (dateKey: string) => {
+  const selectDate = (dateKey: string, nextMode?: CalendarViewMode) => {
     anchorDate.set(parseLocalDateKey(dateKey));
-    viewMode.set("agenda");
+    if (nextMode) viewMode.set(nextMode);
+  };
+
+  const selectMonth = (year: number, monthIndex: number) => {
+    anchorDate.set(new Date(year, monthIndex, 1, 0, 0, 0, 0));
+    viewMode.set("month");
   };
 
   const handleCreateEvent = async (body: CreateCalendarEventRequest) => {
@@ -322,11 +441,16 @@ export function useCalendarController() {
   return {
     viewMode,
     anchorDate,
+    compassOpen,
     calendars,
     selectedCalendarId,
     occurrences,
     conflicts,
     conflictKeys,
+    dailyDensityMap,
+    hourlyDensityMap,
+    monthEventCount,
+    todayEventCount,
     truncated,
     freeSlots,
     slotDuration,
@@ -339,13 +463,17 @@ export function useCalendarController() {
     editingOccurrenceStart,
     draftSeed,
     conflictsDrawerOpen,
+    freeSlotsSheetOpen,
     managerOpen,
     icsOpen,
     loadCalendarData,
     loadFreeSlots,
     openEventById,
     openCreateEvent,
-    openDayAgenda,
+    openCreateOnDate,
+    openFreeSlotsSheet,
+    selectDate,
+    selectMonth,
     handleCloseEventSheet,
     handleEnsureDefault,
     handleNavigatePeriod,

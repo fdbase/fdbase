@@ -1,203 +1,217 @@
 /**
- * CalendarToolbar — Period navigation, Month/Week/Agenda switcher, action bar,
- * and calendar filter pills for native FDBase CalendarView.
+ * CalendarToolbar — Restrained single-row header for the "One Page, One World" Calendar.
+ * Keeps primary navigation & Year/Month/Week/Day switcher front and center while folding
+ * low-frequency management utilities (Free Slots, Manage Calendars, ICS, Refresh) into `···`.
  */
-import { type JSX, Text, View } from "nsh";
+import { type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
-import type { CalendarSummary } from "../../lib/types";
-import { G2, MOTION, ToneBadge, ToneButton, ToneIcon, ToneSegmented } from "../../ui";
 import {
-  type CalendarViewMode,
-  formatPeriodHeading,
-  resolveCalendarDotClass,
-} from "./calendarModel";
+  G2,
+  MOTION,
+  ToneButton,
+  ToneIcon,
+  TonePopover,
+  TonePopoverContent,
+  ToneSegmented,
+  ToneTooltip,
+} from "../../ui";
+import { type CalendarViewMode, formatPeriodHeading } from "./calendarModel";
 
 export interface CalendarToolbarProps {
   anchorDate: () => Date;
   viewMode: () => CalendarViewMode;
-  calendars: () => CalendarSummary[];
-  selectedCalendarId: () => string | null;
+  compassOpen: () => boolean;
   conflictCount: () => number;
   loading: () => boolean;
+  onToggleCompass: () => void;
   onPrev: () => void;
   onToday: () => void;
   onNext: () => void;
   onViewModeChange: (mode: CalendarViewMode) => void;
-  onSelectCalendar: (calendarId: string | null) => void;
   onNewEvent: () => void;
   onOpenConflicts: () => void;
+  onOpenFreeSlots: () => void;
   onOpenManager: () => void;
   onOpenIcs: () => void;
   onRefresh: () => void;
 }
 
 export function CalendarToolbar(props: CalendarToolbarProps): JSX.Element {
+  const menuOpen = signal(false);
   const isZh = () => resolvedLocale() === "zh-CN";
   const periodLabel = () => formatPeriodHeading(props.anchorDate(), props.viewMode(), isZh());
 
   const modeItems = () => [
+    { value: "year" as CalendarViewMode, label: t("calendar.view.year"), testID: "cal-mode-year" },
     { value: "month" as CalendarViewMode, label: t("calendar.view.month"), testID: "cal-mode-month" },
     { value: "week" as CalendarViewMode, label: t("calendar.view.week"), testID: "cal-mode-week" },
-    { value: "agenda" as CalendarViewMode, label: t("calendar.view.agenda"), testID: "cal-mode-agenda" },
+    { value: "day" as CalendarViewMode, label: t("calendar.view.day"), testID: "cal-mode-day" },
   ];
 
+  const runMenuAction = (fn: () => void) => {
+    menuOpen.set(false);
+    fn();
+  };
+
   return (
-    <View class="gap-3 pb-3 border-b border-border shrink-0">
-      {/* Row 1: Period navigation + View Switcher + Actions */}
-      <View class="flex-row items-center justify-between gap-3 flex-wrap">
-        <View class="flex-row items-center gap-2.5 flex-wrap">
-          <View class="flex-row items-center gap-2">
-            <ToneIcon name="calendar" size={18} class="tint-foreground shrink-0" />
-            <Text testID="cal-period-heading" class="text-xl font-semibold text-foreground tabular-nums">
-              {periodLabel()}
-            </Text>
-          </View>
+    <View class="flex-row items-center justify-between gap-3 pb-3 border-b border-border shrink-0">
+      {/* Left: Compass toggle + Period Heading + Compact Nav */}
+      <View class="flex-row items-center gap-2.5 min-w-0">
+        <ToneButton
+          testID="cal-compass-toggle-btn"
+          variant={props.compassOpen() ? "secondary" : "ghost"}
+          size="icon"
+          accessibilityLabel={t("calendar.toggleCompass")}
+          onPress={props.onToggleCompass}
+        >
+          <ToneIcon name="panel-left" size={15} class="tint-foreground" />
+        </ToneButton>
 
-          <View class="flex-row items-center gap-1">
-            <ToneButton
-              testID="cal-prev-btn"
-              variant="secondary"
-              size="icon"
-              accessibilityLabel={t("calendar.prev")}
-              onPress={props.onPrev}
-            >
-              <ToneIcon name="chevron-left" size={15} class="tint-foreground" />
-            </ToneButton>
-            <ToneButton
-              testID="cal-today-btn"
-              variant="secondary"
-              size="sm"
-              label={t("calendar.today")}
-              onPress={props.onToday}
-            />
-            <ToneButton
-              testID="cal-next-btn"
-              variant="secondary"
-              size="icon"
-              accessibilityLabel={t("calendar.next")}
-              onPress={props.onNext}
-            >
-              <ToneIcon name="chevron-right" size={15} class="tint-foreground" />
-            </ToneButton>
-          </View>
+        <Text
+          testID="cal-period-heading"
+          style={{ numberOfLines: 1 }}
+          class="text-xl font-semibold text-foreground tabular-nums truncate"
+        >
+          {periodLabel()}
+        </Text>
 
-          <ToneSegmented
-            testID="cal-view-mode"
-            items={modeItems()}
-            value={props.viewMode}
-            onChange={props.onViewModeChange}
-          />
-        </View>
-
-        <View class="flex-row items-center gap-2 flex-wrap">
-          <If when={props.conflictCount() > 0}>
-            <Button
-              testID="cal-conflicts-btn"
-              style={{ ...G2, ...MOTION.press }}
-              onPress={props.onOpenConflicts}
-              class="h-8 px-2.5 rounded-md bg-warning/15 flex-row items-center gap-1.5 hover:bg-warning/25 active:scale-[0.98]"
-            >
-              <ToneIcon name="alert-circle" size={14} class="tint-warning shrink-0" />
-              <Text class="text-xs font-medium text-attention tabular-nums">
-                {t("calendar.conflictsCount", { count: props.conflictCount() })}
-              </Text>
-            </Button>
-          </If>
-
+        <View class="flex-row items-center gap-1 ml-1">
           <ToneButton
-            testID="cal-ics-btn"
-            variant="secondary"
-            size="sm"
-            label={t("calendar.ics")}
-            onPress={props.onOpenIcs}
-          />
-          <ToneButton
-            testID="cal-manage-calendars-btn"
-            variant="secondary"
-            size="sm"
-            label={t("calendar.manageCalendars")}
-            onPress={props.onOpenManager}
-          />
-          <ToneButton
-            testID="cal-refresh-btn"
+            testID="cal-prev-btn"
             variant="ghost"
             size="icon"
-            busy={props.loading()}
-            accessibilityLabel={t("common.refresh")}
-            onPress={props.onRefresh}
+            accessibilityLabel={t("calendar.prev")}
+            onPress={props.onPrev}
           >
-            <ToneIcon name="refresh-cw" size={14} class="tint-ink-secondary" />
+            <ToneIcon name="chevron-left" size={15} class="tint-ink-secondary" />
           </ToneButton>
           <ToneButton
-            testID="cal-new-event-btn"
-            variant="primary"
+            testID="cal-today-btn"
+            variant="secondary"
             size="sm"
-            label={t("calendar.newEvent")}
-            onPress={props.onNewEvent}
+            label={t("calendar.today")}
+            onPress={props.onToday}
+          />
+          <ToneButton
+            testID="cal-next-btn"
+            variant="ghost"
+            size="icon"
+            accessibilityLabel={t("calendar.next")}
+            onPress={props.onNext}
           >
-            <ToneIcon name="plus" size={14} class="tint-primary-foreground" />
+            <ToneIcon name="chevron-right" size={15} class="tint-ink-secondary" />
           </ToneButton>
         </View>
       </View>
 
-      {/* Row 2: Calendar Filter Pills */}
-      <If when={props.calendars().length > 0}>
-        <View testID="cal-filter-bar" class="flex-row items-center gap-2 flex-wrap">
+      {/* Right: 4-Scale Segmented Switcher + Conditional Conflict + Primary New + Overflow Menu */}
+      <View class="flex-row items-center gap-2 shrink-0">
+        <ToneSegmented
+          testID="cal-view-mode"
+          items={modeItems()}
+          value={props.viewMode}
+          onChange={props.onViewModeChange}
+        />
+
+        <If when={props.conflictCount() > 0}>
           <Button
-            testID="cal-filter-all"
+            testID="cal-conflicts-btn"
             style={{ ...G2, ...MOTION.press }}
-            onPress={() => props.onSelectCalendar(null)}
-            class={`h-7 px-2.5 rounded-full flex-row items-center gap-1.5 ${
-              props.selectedCalendarId() === null
-                ? "bg-tint-strong border border-outline"
-                : "bg-tint-group hover:bg-tint-field"
-            }`}
+            onPress={props.onOpenConflicts}
+            class="h-8 px-2.5 rounded-full bg-warning/15 flex-row items-center gap-1.5 hover:bg-warning/25 active:scale-[0.98]"
           >
-            <Text
-              class={`text-xs ${
-                props.selectedCalendarId() === null
-                  ? "font-semibold text-foreground"
-                  : "text-ink-secondary"
-              }`}
-            >
-              {t("calendar.allCalendars")}
+            <ToneIcon name="alert-circle" size={13} class="tint-warning shrink-0" />
+            <Text class="text-xs font-medium text-attention tabular-nums">
+              {t("calendar.conflictsCount", { count: props.conflictCount() })}
             </Text>
           </Button>
+        </If>
 
-          <Each of={props.calendars()} key={(cal) => cal.id}>
-            {(cal) => {
-              const isSelected = () => props.selectedCalendarId() === cal().id;
-              return (
-                <Button
-                  testID={`cal-filter-${cal().id}`}
-                  style={{ ...G2, ...MOTION.press }}
-                  onPress={() => props.onSelectCalendar(isSelected() ? null : cal().id)}
-                  class={`h-7 px-2.5 rounded-full flex-row items-center gap-1.5 ${
-                    isSelected()
-                      ? "bg-tint-strong border border-outline"
-                      : "bg-tint-group hover:bg-tint-field"
-                  }`}
-                >
-                  <View
-                    class={`h-2 w-2 rounded-full shrink-0 ${resolveCalendarDotClass(cal().color)}`}
-                  />
-                  <Text
-                    class={`text-xs truncate max-w-[140px] ${
-                      isSelected() ? "font-semibold text-foreground" : "text-ink-secondary"
-                    }`}
-                  >
-                    {cal().name}
-                  </Text>
-                  <If when={cal().is_default}>
-                    <ToneBadge label={t("calendar.mgr.defaultBadge")} tone="neutral" />
-                  </If>
-                </Button>
-              );
-            }}
-          </Each>
-        </View>
-      </If>
+        <ToneButton
+          testID="cal-new-event-btn"
+          variant="primary"
+          size="sm"
+          label={t("calendar.newEvent")}
+          onPress={props.onNewEvent}
+        >
+          <ToneIcon name="plus" size={14} class="tint-primary-foreground" />
+        </ToneButton>
+
+        <TonePopover
+          open={menuOpen()}
+          onOpenChange={(event) => menuOpen.set(event.open)}
+          placement="bottom"
+          align="end"
+          offset={6}
+          popupClass="w-[200px]"
+          trigger={
+            <Button
+              testID="cal-more-menu-btn"
+              accessibilityLabel={t("calendar.moreActions")}
+              tooltip={<ToneTooltip label={t("calendar.moreActions")} />}
+              style={{ ...G2, ...MOTION.press }}
+              class="h-8 w-8 rounded-md items-center justify-center hover:bg-tint-field active:scale-[0.96]"
+            >
+              <ToneIcon name="more-horizontal" size={16} class="tint-ink-secondary" />
+            </Button>
+          }
+        >
+          <TonePopoverContent testID="cal-more-menu-popover">
+            <Button
+              testID="cal-free-slots-btn"
+              style={MOTION.press}
+              onPress={() => runMenuAction(props.onOpenFreeSlots)}
+              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+            >
+              <ToneIcon name="clock" size={14} class="tint-ink-secondary shrink-0" />
+              <Text class="text-xs font-medium text-foreground">{t("calendar.freeSlotsTitle")}</Text>
+            </Button>
+
+            <Button
+              testID="cal-menu-conflicts-btn"
+              style={MOTION.press}
+              onPress={() => runMenuAction(props.onOpenConflicts)}
+              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+            >
+              <ToneIcon name="alert-circle" size={14} class="tint-ink-secondary shrink-0" />
+              <Text class="text-xs font-medium text-foreground">{t("calendar.conflictsTitle")}</Text>
+            </Button>
+
+            <Button
+              testID="cal-manage-calendars-btn"
+              style={MOTION.press}
+              onPress={() => runMenuAction(props.onOpenManager)}
+              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+            >
+              <ToneIcon name="sliders-horizontal" size={14} class="tint-ink-secondary shrink-0" />
+              <Text class="text-xs font-medium text-foreground">{t("calendar.manageCalendars")}</Text>
+            </Button>
+
+            <Button
+              testID="cal-ics-btn"
+              style={MOTION.press}
+              onPress={() => runMenuAction(props.onOpenIcs)}
+              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+            >
+              <ToneIcon name="upload" size={14} class="tint-ink-secondary shrink-0" />
+              <Text class="text-xs font-medium text-foreground">{t("calendar.ics")}</Text>
+            </Button>
+
+            <View class="h-px bg-border my-1" />
+
+            <Button
+              testID="cal-refresh-btn"
+              style={MOTION.press}
+              onPress={() => runMenuAction(props.onRefresh)}
+              class="w-full h-8 px-2.5 rounded-sm flex-row items-center gap-2 hover:bg-tint-field"
+            >
+              <ToneIcon name="refresh-cw" size={14} class="tint-ink-secondary shrink-0" />
+              <Text class="text-xs font-medium text-foreground">{t("common.refresh")}</Text>
+            </Button>
+          </TonePopoverContent>
+        </TonePopover>
+      </View>
     </View>
   );
 }

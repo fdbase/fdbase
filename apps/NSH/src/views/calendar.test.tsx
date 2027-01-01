@@ -386,13 +386,28 @@ describe("CalendarView Native Flagship Flows", () => {
       true,
     );
 
-    // 2. Switch to Week view, then Agenda + Free Slots view
+    // 2. Switch across Year / Month / Week / Day views + Time Compass + Free Slots sheet
+    await app.waitFor("id:cal-time-compass");
+    await app.waitFor("id:cal-compass-month");
+
+    await app.press("id:cal-mode-year");
+    await app.waitFor("id:cal-year-view");
+    await app.waitFor("id:cal-compass-year");
+
     await app.press("id:cal-mode-week");
     await app.waitFor("id:cal-week-view");
+    await app.waitFor("id:cal-compass-week");
     await app.waitFor("id:cal-week-occ-ev-conflict-2");
 
-    await app.press("id:cal-mode-agenda");
-    await app.waitFor("id:cal-agenda-view");
+    await app.press("id:cal-mode-day");
+    await app.waitFor("id:cal-day-view");
+    await app.waitFor("id:cal-clock-dial");
+    await app.waitFor("id:cal-day-list-occ-ev-conflict-2");
+
+    // Open Free Slots sheet from overflow menu (`···`)
+    await app.press("id:cal-more-menu-btn");
+    await app.waitFor("id:cal-free-slots-btn");
+    await app.press("id:cal-free-slots-btn");
     await app.waitFor("id:cal-free-slots-panel");
     await app.waitFor("id:cal-free-slot-0");
 
@@ -405,11 +420,11 @@ describe("CalendarView Native Flagship Flows", () => {
     expect(createdBodies.length).toBe(1);
     expect(createdBodies[0].title).toBe("空闲时段一对一沟通");
 
-    // 4. Edit & Delete an event
-    await app.press("id:cal-agenda-occ-ev-conflict-2");
+    // 4. Edit & Delete an event from Day view list
+    await app.press("id:cal-day-list-occ-ev-conflict-2");
     await app.waitFor("id:cal-event-sheet");
     await app.press("id:cal-event-delete-btn");
-    await app.waitFor("id:cal-agenda-view");
+    await app.waitFor("id:cal-day-view");
     expect(deletedEventIds).toContain("ev-conflict-2");
   });
 
@@ -491,7 +506,9 @@ describe("CalendarView Native Flagship Flows", () => {
     await app.waitFor("id:calendar-view");
     await app.waitFor("id:nav-calendar");
 
-    // 1. Calendar Manager CRUD (create + edit + delete non-default)
+    // 1. Calendar Manager CRUD (create + edit + delete non-default) via overflow menu
+    await app.press("id:cal-more-menu-btn");
+    await app.waitFor("id:cal-manage-calendars-btn");
     await app.press("id:cal-manage-calendars-btn");
     await app.waitFor("id:cal-manager-dialog");
     await app.waitFor("id:cal-mgr-row-cal-default");
@@ -508,7 +525,9 @@ describe("CalendarView Native Flagship Flows", () => {
     expect(deletedCalendarIds).toContain("cal-eng");
     await app.press("id:cal-manager-dialog-close-x");
 
-    // 2. ICS Import & Export
+    // 2. ICS Import & Export via overflow menu
+    await app.press("id:cal-more-menu-btn");
+    await app.waitFor("id:cal-ics-btn");
     await app.press("id:cal-ics-btn");
     await app.waitFor("id:cal-ics-dialog");
     await app.type(

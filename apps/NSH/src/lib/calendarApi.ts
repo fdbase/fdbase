@@ -2,6 +2,8 @@
  * Core Calendar HTTP API methods (`/api/v1/calendar/*`), wired into `apiClient`.
  */
 import type {
+  CalendarDensityGranularity,
+  CalendarDensityResponse,
   CalendarEventSummary,
   CalendarSummary,
   CreateCalendarEventRequest,
@@ -161,5 +163,31 @@ export function createCalendarApi(transport: CalendarApiTransport) {
         `/api/v1/calendar/calendars/${encodeURIComponent(calendarId)}/export.ics`,
         { signal, accept: "text/calendar, text/plain" },
       ),
+
+    getCalendarDensity: (
+      params: {
+        space_id: string;
+        start: string;
+        end: string;
+        granularity?: CalendarDensityGranularity;
+        calendar_id?: string;
+        timezone?: string;
+      },
+      signal?: AbortSignal,
+    ) => {
+      const qs = new URLSearchParams();
+      qs.set("space_id", params.space_id);
+      qs.set("start", params.start);
+      qs.set("end", params.end);
+      if (params.granularity) qs.set("granularity", params.granularity);
+      if (params.calendar_id) qs.set("calendar_id", params.calendar_id);
+      if (params.timezone) qs.set("timezone", params.timezone);
+      return request<CalendarDensityResponse>(
+        "GET",
+        `/api/v1/calendar/density?${qs.toString()}`,
+        undefined,
+        { signal },
+      );
+    },
   };
 }

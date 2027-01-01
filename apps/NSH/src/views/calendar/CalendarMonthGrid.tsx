@@ -1,14 +1,16 @@
 /**
- * CalendarMonthGrid — 6x7 Month Matrix view with per-occurrence conflict dots,
- * recurring indicators, quick `+` event creation, and `+N` overflow agenda jump.
+ * CalendarMonthGrid — Refined 6x7 Month canvas with subtle density wash, warm Today anchor,
+ * hover-only quick `+` (eliminating 42 permanent `+` icons), start-time pills, and Day-view overflow jump.
  */
-import { type JSX, Scroll, Text, View } from "nsh";
+import { type JSX, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import type { CalendarEventOccurrence, CalendarSummary } from "../../lib/types";
 import { G2, MOTION, ToneIcon } from "../../ui";
+import { monthCellDensityBgClass } from "./calendarHorizonModel";
 import {
   buildMonthGridCells,
+  formatTimeHm,
   occurrenceConflictKey,
   occurrenceTouchesDate,
   resolveCalendarDotClass,
@@ -30,10 +32,11 @@ export interface CalendarMonthGridProps {
   conflictKeys: () => Set<string>;
   onSelectOccurrence: (occ: CalendarEventOccurrence) => void;
   onCreateOnDate: (dateKey: string) => void;
-  onOpenDayAgenda: (dateKey: string) => void;
+  onOpenDay: (dateKey: string) => void;
 }
 
 export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
+  const hoveredCell = signal<string | null>(null);
   const isZh = () => resolvedLocale() === "zh-CN";
   const weekdays = () => (isZh() ? WEEKDAY_LABELS_ZH : WEEKDAY_LABELS_EN);
   const rows = () => {
@@ -42,11 +45,11 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
   };
 
   return (
-    <Scroll testID="cal-month-grid" class="flex-1" contentClass="gap-2 pb-6">
-      <View class="flex-row gap-1.5">
+    <Scroll testID="cal-month-grid" class="flex-1" contentClass="gap-1.5 pb-6">
+      <View class="flex-row gap-1.5 pb-1">
         <Each of={weekdays()} key={(label) => label}>
           {(label) => (
-            <View class="flex-1 px-2 py-1">
+            <View class="flex-1 px-2">
               <Text class="text-xs font-medium text-ink-tertiary">{label()}</Text>
             </View>
           )}
@@ -62,45 +65,69 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                   props
                     .occurrences()
                     .filter((occ) => occurrenceTouchesDate(occ, cell().dateKey))
-                    .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+                    .sort((a, b) => {
+                      if (a.all_day !== b.all_day) return a.all_day ? -1 : 1;
+                      return a.starts_at.localeCompare(b.starts_at);
+                    });
+                const activeCount = () =>
+                  dayOccs().filter((o) => o.status !== "cancelled").length;
                 const visible = () => dayOccs().slice(0, 3);
                 const overflowCount = () => Math.max(0, dayOccs().length - 3);
+                const isHovered = () => hoveredCell() === cell().dateKey;
 
                 return (
                   <View
                     testID={`cal-day-${cell().dateKey}`}
                     style={G2}
-                    class={`flex-1 min-h-[108px] rounded-[10px] border p-1.5 gap-1 ${
+                    onMouseEnter={() => hoveredCell.set(cell().dateKey)}
+                    onMouseLeave={() => {
+                      if (hoveredCell() === cell().dateKey) hoveredCell.set(null);
+                    }}
+                    class={`flex-1 min-h-[112px] rounded-lg p-2 gap-1.5 ${
                       cell().isToday
-                        ? "bg-accent/50 border-cobalt/40"
-                        : cell().inCurrentMonth
-                          ? "bg-panel border-border"
-                          : "bg-surface/60 border-border/60"
+                        ? "bg-dot-failed/10"
+                        : monthCellDensityBgClass(activeCount(), cell().inCurrentMonth)
                     }`}
                   >
-                    <View class="flex-row items-center justify-between px-0.5">
-                      <Text
-                        class={`text-xs tabular-nums ${
+                    {/* Date header row: clean Today ember pill + hover-only quick `+` */}
+                    <View class="flex-row items-center justify-between">
+                      <Button
+                        testID={`cal-day-head-${cell().dateKey}`}
+                        onPress={() => props.onOpenDay(cell().dateKey)}
+                        class={`h-6 min-w-[24px] px-1.5 rounded-full items-center justify-center ${
                           cell().isToday
-                            ? "font-semibold text-cobalt"
-                            : cell().inCurrentMonth
-                              ? "font-medium text-foreground"
-                              : "text-ink-tertiary"
+                            ? "bg-dot-failed"
+                            : "hover:bg-tint-field"
                         }`}
                       >
-                        {String(cell().dayNumber)}
-                      </Text>
-                      <Button
-                        testID={`cal-day-add-${cell().dateKey}`}
-                        accessibilityLabel={t("calendar.newEvent")}
-                        onPress={() => props.onCreateOnDate(cell().dateKey)}
-                        class="h-5 w-5 rounded-xs items-center justify-center hover:bg-tint-field"
-                      >
-                        <ToneIcon name="plus" size={11} class="tint-ink-tertiary" />
+                        <Text
+                          class={`text-xs tabular-nums ${
+                            cell().isToday
+                              ? "font-semibold text-primary-foreground"
+                              : cell().inCurrentMonth
+                                ? "font-medium text-foreground"
+                                : "text-ink-tertiary"
+                          }`}
+                        >
+                          {String(cell().dayNumber)}
+                        </Text>
                       </Button>
+
+                      <If when={isHovered() || cell().isToday}>
+                        <Button
+                          testID={`cal-day-add-${cell().dateKey}`}
+                          accessibilityLabel={t("calendar.newEvent")}
+                          style={MOTION.press}
+                          onPress={() => props.onCreateOnDate(cell().dateKey)}
+                          class="h-5 w-5 rounded-xs items-center justify-center hover:bg-tint-strong"
+                        >
+                          <ToneIcon name="plus" size={11} class="tint-ink-secondary" />
+                        </Button>
+                      </If>
                     </View>
 
-                    <View class="gap-1">
+                    {/* Event pills */}
+                    <View class="gap-1 flex-1">
                       <Each
                         of={visible()}
                         key={(occ) => occurrenceConflictKey(occ.event_id, occ.starts_at)}
@@ -121,13 +148,18 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                               testID={`cal-occ-${occ().event_id}`}
                               style={MOTION.press}
                               onPress={() => props.onSelectOccurrence(occ())}
-                              class={`w-full rounded-xs px-1.5 py-1 flex-row items-center gap-1 ${
+                              class={`w-full rounded-sm px-1.5 py-1 flex-row items-center gap-1.5 ${
                                 hasConflict()
-                                  ? "bg-warning/15 hover:bg-warning/25 border border-warning/40"
-                                  : "bg-tint-field hover:bg-tint-strong"
+                                  ? "bg-warning/15 hover:bg-warning/25"
+                                  : "bg-panel hover:bg-tint-strong"
                               }`}
                             >
                               <View class={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass()}`} />
+                              <If when={!occ().all_day}>
+                                <Text class="text-[11px] text-ink-tertiary tabular-nums shrink-0">
+                                  {formatTimeHm(occ().starts_at)}
+                                </Text>
+                              </If>
                               <Text
                                 style={{ numberOfLines: 1 }}
                                 class={`flex-1 text-xs truncate ${
@@ -159,10 +191,10 @@ export function CalendarMonthGrid(props: CalendarMonthGridProps): JSX.Element {
                       <If when={overflowCount() > 0}>
                         <Button
                           testID={`cal-day-more-${cell().dateKey}`}
-                          onPress={() => props.onOpenDayAgenda(cell().dateKey)}
+                          onPress={() => props.onOpenDay(cell().dateKey)}
                           class="px-1.5 py-0.5 rounded-xs hover:bg-tint-field self-start"
                         >
-                          <Text class="text-xs font-medium text-cobalt tabular-nums">
+                          <Text class="text-[11px] font-medium text-ink-secondary tabular-nums">
                             {t("calendar.moreCount", { count: overflowCount() })}
                           </Text>
                         </Button>
