@@ -99,6 +99,8 @@ export interface EditorCopy {
   tplSpecDesc: string;
   tplWeeklyTitle: string;
   tplWeeklyDesc: string;
+  tplDecisionTitle: string;
+  tplDecisionDesc: string;
   // W17 ImageLightboxModal
   imageLightboxTitle: string;
   imageAlignLabel: string;
@@ -239,6 +241,8 @@ const ZH_CN: EditorCopy = {
   tplSpecDesc: "背景目标、方案边界、里程碑与风险清单",
   tplWeeklyTitle: "周报复盘",
   tplWeeklyDesc: "本周进展、关键指标、阻塞问题与下周计划",
+  tplDecisionTitle: "决策记录",
+  tplDecisionDesc: "背景语境、备选方案对比、最终决策与后续影响",
   imageLightboxTitle: "图片预览与排版",
   imageAlignLabel: "对齐",
   imageAlignLeft: "左对齐",
@@ -376,6 +380,8 @@ const EN: EditorCopy = {
   tplSpecDesc: "Context, goals, architecture, milestones, and risks",
   tplWeeklyTitle: "Weekly review",
   tplWeeklyDesc: "Wins, key metrics, blockers, and next week plan",
+  tplDecisionTitle: "Decision log",
+  tplDecisionDesc: "Context, alternatives considered, final decision, and consequences",
   imageLightboxTitle: "Image preview & layout",
   imageAlignLabel: "Align",
   imageAlignLeft: "Left",

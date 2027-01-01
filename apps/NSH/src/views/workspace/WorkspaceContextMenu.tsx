@@ -11,80 +11,40 @@ import { type JSX, Text, View } from "nsh";
 import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { tWorkspaceMemory } from "../../lib/i18n/locales/workspaceMemory";
-import type { WorkspaceNode, WorkspaceNodeKind } from "../../lib/types";
-import { MOTION, ToneIcon, type ToneIconName } from "../../ui";
-import { isToneIconName } from "../../ui/ToneIcon";
-import { parseToneIconName } from "./chrome/IconPickerPopover";
+import type { WorkspaceNode } from "../../lib/types";
 import {
-  defaultIconNameForWorkspaceKind,
-  formatShortDateTime,
-  isVirtualMemoryNode,
-} from "./workspaceData";
+  formatChildExtensionLabel,
+  resolveWorkspaceCreateIcon,
+  type WorkspaceCreateNodeOption,
+} from "../../lib/workspaceCreateApi";
+import { MOTION, ToneIcon } from "../../ui";
+import { formatShortDateTime, isVirtualMemoryNode } from "./workspaceData";
+import {
+  aiPipelineLabel,
+  labelForWorkspaceKind,
+  ReadOnlyMemoryMetaFooter,
+} from "./WorkspaceMenuPrimitives";
 
-export function defaultIconForWorkspaceNodeKind(kind: WorkspaceNodeKind): ToneIconName {
-  const mapped = defaultIconNameForWorkspaceKind(kind);
-  return isToneIconName(mapped) ? mapped : "file-text";
-}
-
-export function defaultIconForWorkspaceNode(node: WorkspaceNode): ToneIconName {
-  return defaultIconForWorkspaceNodeKind(node.node_kind);
-}
-
-export interface WorkspaceNodeIconProps {
-  node: WorkspaceNode;
-  selected?: boolean;
-  size?: number;
-  class?: string;
-}
-
-/**
- * Renders a node's custom monochrome ToneIcon (`isToneIconName`, `tone:<name>`, or legacy `icon:<name>`)
- * or falls back to the node kind's default monochrome Lucide ToneIcon. Never renders Emoji.
- */
-export function WorkspaceNodeIcon(props: WorkspaceNodeIconProps): JSX.Element {
-  const iconName = (): ToneIconName => {
-    const raw = props.node.icon?.trim();
-    if (isToneIconName(raw)) return raw;
-    return parseToneIconName(raw) ?? defaultIconForWorkspaceNode(props.node);
-  };
-  const iconSize = () => props.size ?? 14;
-  const iconClass = () =>
-    `${props.selected ? "tint-foreground" : "tint-ink-tertiary"} ${props.class ?? ""}`.trim();
-
-  return <ToneIcon name={iconName()} size={iconSize()} class={iconClass()} />;
-}
-
-function labelForWorkspaceKind(kind: WorkspaceNode["node_kind"]): string {
-  switch (kind) {
-    case "table":
-      return t("workspace.kind.table");
-    case "file":
-      return t("workspace.kind.file");
-    case "folder":
-      return t("workspace.kind.folder");
-    case "memory_projection_folder":
-      return tWorkspaceMemory("workspace.kind.memoryFolder");
-    case "memory_projection_file":
-      return tWorkspaceMemory("workspace.kind.memoryFile");
-    default:
-      return t("workspace.kind.page");
-  }
-}
-
-function aiPipelineLabel(): string {
-  return resolvedLocale() === "en" ? "Run AI pipeline" : "运行 AI 管道";
-}
+export {
+  defaultIconForWorkspaceNode,
+  defaultIconForWorkspaceNodeKind,
+  WorkspaceNodeIcon,
+  type WorkspaceNodeIconProps,
+} from "./WorkspaceMenuPrimitives";
 
 export interface WorkspaceNodeMenuActionsProps {
   node: WorkspaceNode;
   kbEnabled: boolean;
   tablesEnabled: boolean;
+  supportsChildren?: boolean;
+  extensionCreateOptions?: readonly WorkspaceCreateNodeOption[];
   canMoveUp: boolean;
   canMoveDown: boolean;
   onTogglePin: (node: WorkspaceNode) => void;
   onCreateSubpage: (node: WorkspaceNode) => void;
   onCreateSubtable: (node: WorkspaceNode) => void;
   onUploadSubfile: (node: WorkspaceNode) => void;
+  onCreateExtensionChild?: (node: WorkspaceNode, option: WorkspaceCreateNodeOption) => void;
   onCopyLink: (node: WorkspaceNode) => void;
   onDuplicate: (node: WorkspaceNode) => void;
   onRename: (node: WorkspaceNode) => void;
@@ -119,30 +79,17 @@ const POPOVER_ROW_CLASS =
 const POPOVER_DESTRUCTIVE_ROW_CLASS =
   "w-full flex-row items-center justify-between gap-3 rounded-[7px] px-2.5 py-1.5 hover:bg-destructive/10 active:bg-destructive/15 focus-visible:outline-2 focus-visible:outline-ring";
 
-function ReadOnlyMemoryMetaFooter(props: { testID: string; editedTime: string }): JSX.Element {
-  return (
-    <View class="px-2.5 py-1 gap-0.5" testID={props.testID}>
-      <View class="flex-row items-center gap-1.5">
-        <ToneIcon name="lock" size={11} class="tint-ink-tertiary shrink-0" />
-        <Text class="text-xs text-ink-tertiary">{tWorkspaceMemory("workspace.ctx.readOnlyProjection")}</Text>
-      </View>
-      <If when={Boolean(props.editedTime)}>
-        <Text class="text-xs text-ink-tertiary tabular-nums">
-          {t("workspace.ctx.lastEdited", { time: props.editedTime })}
-        </Text>
-      </If>
-    </View>
-  );
-}
-
 /**
  * Pure menu content built with `<Button>` rows for anchoring inside a tree row's `...` `<Popover>`.
  * Shares the exact same action contract and icon semantics as right-click `<WorkspaceContextMenu>`.
  */
 export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): JSX.Element {
+  const isEn = () => resolvedLocale() === "en";
   const editedTime = () => formatShortDateTime(props.node.updated_at);
   const isReadOnlyMemory = () => isVirtualMemoryNode(props.node);
-  const canCreateChildren = () => !isReadOnlyMemory() && props.node.node_kind !== "file";
+  const canCreateChildren = () =>
+    !isReadOnlyMemory() && props.node.node_kind !== "file" && props.supportsChildren !== false;
+  const extOptions = () => props.extensionCreateOptions ?? [];
   const tid = (suffix: string) => `${props.testIDPrefix ?? "ctx"}-${suffix}-${props.node.id}`;
 
   const invoke = (handler: (node: WorkspaceNode) => void) => {
@@ -197,7 +144,7 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
       </Button>
 
       {/* Create child nodes */}
-      <If when={canCreateChildren() && (props.kbEnabled || props.tablesEnabled)}>
+      <If when={canCreateChildren() && (props.kbEnabled || props.tablesEnabled || extOptions().length > 0)}>
         <View class="h-[1px] bg-border my-1" />
         <If when={props.kbEnabled}>
           <Button
@@ -238,6 +185,16 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
             </View>
           </Button>
         </If>
+        <Each of={extOptions()} key={(opt) => `${opt.provider_plugin}:${opt.node_kind}`}>
+          {(opt) => (
+            <Button testID={tid(`new-subext-${opt().provider_plugin}`)} style={MOTION.hover} class={POPOVER_ROW_CLASS} onPress={() => { const chosen = opt(); props.onClose?.(); props.onCreateExtensionChild?.(props.node, chosen); }}>
+              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                <ToneIcon name={resolveWorkspaceCreateIcon(opt().icon, "blocks")} size={13} class="tint-ink-secondary shrink-0" />
+                <Text class="text-sm text-foreground truncate">{formatChildExtensionLabel(opt(), isEn())}</Text>
+              </View>
+            </Button>
+          )}
+        </Each>
       </If>
 
       <View class="h-[1px] bg-border my-1" />
@@ -373,9 +330,12 @@ export function WorkspaceNodeMenuContent(props: WorkspaceNodeMenuContentProps): 
  * Right-click `<ContextMenu closeOnPressOutside={false}>` for workspace tree and favorite rows.
  */
 export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Element {
+  const isEn = () => resolvedLocale() === "en";
   const editedTime = () => formatShortDateTime(props.node.updated_at);
   const isReadOnlyMemory = () => isVirtualMemoryNode(props.node);
-  const canCreateChildren = () => !isReadOnlyMemory() && props.node.node_kind !== "file";
+  const canCreateChildren = () =>
+    !isReadOnlyMemory() && props.node.node_kind !== "file" && props.supportsChildren !== false;
+  const extOptions = () => props.extensionCreateOptions ?? [];
 
   return (
     <ContextMenu
@@ -434,7 +394,7 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
       </MenuItem>
 
       {/* Create child nodes */}
-      <If when={canCreateChildren() && (props.kbEnabled || props.tablesEnabled)}>
+      <If when={canCreateChildren() && (props.kbEnabled || props.tablesEnabled || extOptions().length > 0)}>
         <MenuSeparator class="h-[1px] bg-border my-1" />
         <If when={props.kbEnabled}>
           <MenuItem
@@ -472,6 +432,16 @@ export function WorkspaceContextMenu(props: WorkspaceContextMenuProps): JSX.Elem
             </View>
           </MenuItem>
         </If>
+        <Each of={extOptions()} key={(opt) => `${opt.provider_plugin}:${opt.node_kind}`}>
+          {(opt) => (
+            <MenuItem testID={`ctx-new-subext-${opt().provider_plugin}-${props.node.id}`} class={MENU_ITEM_CLASS} onSelect={() => props.onCreateExtensionChild?.(props.node, opt())}>
+              <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                <ToneIcon name={resolveWorkspaceCreateIcon(opt().icon, "blocks")} size={13} class="tint-ink-secondary shrink-0" />
+                <Text class="text-sm text-foreground truncate">{formatChildExtensionLabel(opt(), isEn())}</Text>
+              </View>
+            </MenuItem>
+          )}
+        </Each>
       </If>
 
       <MenuSeparator class="h-[1px] bg-border my-1" />

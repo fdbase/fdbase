@@ -4,6 +4,7 @@
  * `/api/v1/spaces/{id}/memory`, `/api/v1/conversations`, `/api/v1/approvals`, `/api/v1/search`).
  */
 import { createCalendarApi } from "./calendarApi";
+import { createWorkspaceCreateApi } from "./workspaceCreateApi";
 import {
   normalizeServerCanvasRecord,
   normalizeServerResolvedWidget,
@@ -2196,9 +2197,7 @@ export const apiClient = {
   },
 
   ...createExtensionsAndModelsApi(request),
-
-  /* ── Meetings V2 (`/api/v1/meetings`) ─────────────────────────────── */
   ...createMeetingsApi(request, getApiOrigin),
-
   ...createCalendarApi({ request, requestText }),
+  ...createWorkspaceCreateApi(request),
 };

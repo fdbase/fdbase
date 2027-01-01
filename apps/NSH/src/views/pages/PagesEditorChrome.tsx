@@ -5,6 +5,7 @@
  */
 import { type InputRef, type JSX, View } from "nsh";
 import { t } from "../../lib/i18n";
+import type { WorkspacePageTemplate } from "../../lib/workspaceCreateApi";
 import {
   type ChromeBreadcrumb,
   WorkspacePageChrome,
@@ -41,6 +42,9 @@ export interface PagesEditorChromeProps {
   onDelete: () => void;
   onOpenRenameDoc: () => void;
   title: string;
+  pageTemplates?: readonly WorkspacePageTemplate[];
+  tablesEnabled?: boolean;
+  filesEnabled?: boolean;
   onTitleRef: (ref: InputRef | null) => void;
   onTitleCompositionChange: (composing: boolean) => void;
   onTitleChange: (value: string) => void;
@@ -121,6 +125,9 @@ export function PagesEditorChrome(props: PagesEditorChromeProps): JSX.Element {
           title={props.title}
           fontSize={props.chrome.fontSize()}
           isEmptyPage={props.derived.isEmptyPage()}
+          pageTemplates={props.pageTemplates}
+          tablesEnabled={props.tablesEnabled}
+          filesEnabled={props.filesEnabled}
           onTitleRef={(ref) => props.onTitleRef(ref)}
           onTitleCompositionChange={(c) => props.onTitleCompositionChange(c)}
           onTitleChange={(v) => props.onTitleChange(v)}

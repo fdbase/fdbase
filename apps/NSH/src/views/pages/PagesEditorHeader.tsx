@@ -7,6 +7,7 @@ import { type InputRef, type JSX, View } from "nsh";
 import { Input } from "nsh/base";
 import { t } from "../../lib/i18n";
 import { typographyPrefs } from "../../lib/store";
+import type { WorkspacePageTemplate } from "../../lib/workspaceCreateApi";
 import type { ChromeFontSize } from "../workspace/chrome/WorkspacePageChrome";
 import {
   EmptyPageStarter,
@@ -18,6 +19,9 @@ export interface PagesEditorHeaderProps {
   title: string;
   fontSize: ChromeFontSize;
   isEmptyPage: boolean;
+  pageTemplates?: readonly WorkspacePageTemplate[];
+  tablesEnabled?: boolean;
+  filesEnabled?: boolean;
   onTitleRef: (ref: InputRef | null) => void;
   onTitleCompositionChange: (composing: boolean) => void;
   onTitleChange: (value: string) => void;
@@ -49,6 +53,9 @@ export function PagesEditorHeader(props: PagesEditorHeaderProps): JSX.Element {
       />
       <EmptyPageStarter
         visible={props.isEmptyPage}
+        templates={props.pageTemplates}
+        tablesEnabled={props.tablesEnabled}
+        filesEnabled={props.filesEnabled}
         onConvertToTable={() => props.onConvertToTable()}
         onUploadFile={() => props.onUploadFile()}
         onApplyTemplate={(tpl) => props.onApplyTemplate(tpl)}

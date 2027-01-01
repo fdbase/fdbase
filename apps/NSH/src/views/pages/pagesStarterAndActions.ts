@@ -9,6 +9,7 @@ import { FileDialog } from "nsh/desktop";
 import { apiClient } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { activeSpaceId, pushToast } from "../../lib/store";
+import { DEFAULT_WORKSPACE_PAGE_TEMPLATES } from "../../lib/workspaceCreateApi";
 import type { KbNode } from "../../lib/types";
 import { animateLayout } from "../../ui";
 import { chromeCopy } from "../workspace/chrome/chromeI18n";
@@ -132,6 +133,13 @@ export function createPageStarterAndActions(opts: PageStarterAndActionsOptions) 
     const resolved =
       typeof tpl === "string"
         ? (() => {
+            if (tpl === "decision") {
+              const dec = DEFAULT_WORKSPACE_PAGE_TEMPLATES.find((t) => t.id === "decision-log");
+              return {
+                suggestedTitle: (isZh ? dec?.suggested_title_zh : dec?.suggested_title_en) || "决策记录",
+                markdown: dec?.content_markdown ?? "",
+              };
+            }
             const generated = getStarterTemplateMarkdown(tpl, isZh);
             return { suggestedTitle: generated.title, markdown: generated.content };
           })()

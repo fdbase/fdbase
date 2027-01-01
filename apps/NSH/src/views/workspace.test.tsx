@@ -1268,15 +1268,9 @@ describe("Knowledge & Data Workbench views (headless UI against real API contrac
     await app.waitFor("id:workspace-empty-child-wn-1");
     expect(app.texts()).toContain("内无子页面");
 
-    // Hover wn-1 and click `+` micro-button -> opens W4 CreateNodeMenu (no Folder) -> creates subpage with parent_id = "wn-1"
+    // Hover wn-1 and click `+` micro-button -> 1-click instant blank subpage creation with parent_id = "wn-1"
     await app.hover("id:workspace-node-row-wn-1");
     await app.press("id:workspace-node-add-wn-1");
-    await app.waitFor("id:workspace-create-node-menu");
-    await app.waitFor("id:workspace-create-page");
-    await app.waitFor("id:workspace-create-table");
-    await app.waitFor("id:workspace-create-file");
-    expect(app.accessibility("id:workspace-create-folder")).toBeNull();
-    await app.press("id:workspace-create-page");
     await app.waitFor("id:workspace-node-wn-sub-1");
     expect(createdNodes.length).toBe(1);
     expect(createdNodes[0].parent_id).toBe("wn-1");

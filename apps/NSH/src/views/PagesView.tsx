@@ -14,6 +14,7 @@ import { exitSuggestion, type RichEditorRef, type RichNodeJSON } from "nsh/base"
 import { t } from "../lib/i18n";
 import { activeSpaceId } from "../lib/store";
 import type { KbNode } from "../lib/types";
+import type { WorkspacePageTemplate } from "../lib/workspaceCreateApi";
 import { animateLayout, ToneEmpty } from "../ui";
 import {
   type BreadcrumbSegment,
@@ -71,6 +72,9 @@ export interface PageEditorCanvasProps {
   onNavigateForward?: () => void;
   onDuplicatePage?: () => void;
   onDeletePage?: () => void;
+  pageTemplates?: readonly WorkspacePageTemplate[];
+  tablesEnabled?: boolean;
+  filesEnabled?: boolean;
 }
 
 export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
@@ -436,6 +440,9 @@ export function PageEditorCanvas(props: PageEditorCanvasProps): JSX.Element {
               renameError.set(null);
             }}
             title={pageTitle()}
+            pageTemplates={props.pageTemplates}
+            tablesEnabled={props.tablesEnabled}
+            filesEnabled={props.filesEnabled}
             onTitleRef={(ref) => { titleInputRef = ref; }}
             onTitleCompositionChange={(composing) => {
               titleComposing = composing;

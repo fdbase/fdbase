@@ -56,20 +56,24 @@ import type {
   WorkspaceNode,
 } from "../lib/types";
 import {
+  buildDefaultWorkspaceCreateOptions,
+  type WorkspaceCreateNodeOption,
+  type WorkspaceCreateOptionsResponse,
+} from "../lib/workspaceCreateApi";
+import {
   animateLayout,
   G2,
   MOTION,
   resolveMotionStyle,
   ToneEmpty,
   ToneIcon,
-  type ToneIconName,
   ToneInput,
   ToneTooltip,
 } from "../ui";
 import { FilesView } from "./FilesView";
 import { PageEditorCanvas } from "./PagesView";
 import { TableCanvas } from "./TablesView";
-import { CreateNodeMenu, type CreateNodeMenuOption } from "./workspace/CreateNodeMenu";
+import { CreateNodeMenu } from "./workspace/CreateNodeMenu";
 import { MoveNodeDialog } from "./workspace/MoveNodeDialog";
 import type { PageChromeMeta } from "./workspace/chrome/WorkspacePageChrome";
 import {
@@ -77,6 +81,8 @@ import {
   WorkspaceNodeIcon,
   WorkspaceNodeMenuContent,
 } from "./workspace/WorkspaceContextMenu";
+import { WorkspaceExtensionNodeView } from "./workspace/WorkspaceExtensionNodeView";
+import { createWorkspaceQuickCreateActions } from "./workspace/workspaceCreateActions";
 import { WorkspaceMemoryPreview } from "./workspace/WorkspaceMemoryPreview";
 import { WorkspaceNodeDialogs } from "./workspace/WorkspaceNodeDialogs";
 import { type TrashNodeItem, WorkspaceTrashDrawer } from "./workspace/WorkspaceTrashDrawer";
@@ -196,6 +202,9 @@ export function WorkspaceView(): JSX.Element {
   const loading = signal<boolean>(true);
   const usingFallback = signal<boolean>(false);
   const spacePlugins = signal<PluginItem[]>([]);
+  const createOptions = signal<WorkspaceCreateOptionsResponse>(
+    buildDefaultWorkspaceCreateOptions(),
+  );
 
   const kindFilter = signal<WorkspaceFilterKind>("all");
   const selectedNodeId = signal<string | null>(null);
@@ -214,7 +223,6 @@ export function WorkspaceView(): JSX.Element {
   const openContextMenuKey = signal<string | null>(null);
   // Independent hover `...` action Popover (W1) & hover `+` create-node Popover (W4)
   const openMorePopoverNodeId = signal<string | null>(null);
-  const openRowCreatePopoverNodeId = signal<string | null>(null);
 
   // Optional parent node override when creating child Table / uploading child File from menu
   const pendingCreateParentId = signal<string | null | undefined>(undefined);
@@ -349,14 +357,15 @@ export function WorkspaceView(): JSX.Element {
     trashOpen();
 
   const activeCanvasKind = computed<
-    "page" | "table" | "file" | "memory_projection" | "empty"
+    "page" | "table" | "file" | "memory_projection" | "extension" | "empty"
   >(() => {
     const sel = selectedNode();
     if (sel && !isFolderLikeWorkspaceNode(sel)) {
       if (isVirtualMemoryFileNode(sel)) return "memory_projection";
       if (sel.node_kind === "table") return tablesEnabled() ? "table" : "empty";
       if (sel.node_kind === "file") return "file";
-      return "page";
+      if (sel.node_kind === "page") return "page";
+      return "extension";
     }
     const params = activeRouteParams();
     if (params.tableId && tablesEnabled()) return "table";
@@ -528,8 +537,10 @@ export function WorkspaceView(): JSX.Element {
       navigate("workspace", { workspaceKind: "table", tableId: targetId, nodeId: node.id });
     } else if (node.node_kind === "file") {
       navigate("workspace", { workspaceKind: "file", fileId: targetId, nodeId: node.id });
-    } else {
+    } else if (node.node_kind === "page") {
       navigate("workspace", { workspaceKind: "page", pageId: targetId, nodeId: node.id });
+    } else {
+      navigate("workspace", { nodeId: node.id });
     }
   };
 
@@ -616,9 +627,11 @@ export function WorkspaceView(): JSX.Element {
 
   const loadWorkspaceTree = async (spaceId: string) => {
     loading.set(true);
+    let loadedPlugins: PluginItem[] = [];
     try {
       const pluginsRes = await apiClient.listPlugins(spaceId).catch(() => ({ plugins: [] }));
-      spacePlugins.set(pluginsRes.plugins ?? []);
+      loadedPlugins = pluginsRes.plugins ?? [];
+      spacePlugins.set(loadedPlugins);
     } catch {
       spacePlugins.set([]);
     }
@@ -626,13 +639,18 @@ export function WorkspaceView(): JSX.Element {
     let resolved: WorkspaceNode[] = [];
     let partitionedTrash: WorkspaceNode[] = [];
     let fellBack = false;
-    try {
-      const res = await apiClient.listWorkspaceNodes(spaceId);
-      const partitioned = partitionWorkspaceTrash(res.nodes ?? []);
+    const [nodesRes, optsRes] = await Promise.all([
+      apiClient.listWorkspaceNodes(spaceId).catch(() => null),
+      apiClient.getWorkspaceCreateOptions(spaceId, {
+        plugins: loadedPlugins,
+        enabledPluginIds: activeSpace()?.enabled_plugins,
+      }),
+    ]);
+    createOptions.set(optsRes);
+    if (nodesRes) {
+      const partitioned = partitionWorkspaceTrash(nodesRes.nodes ?? []);
       resolved = partitioned.active;
       partitionedTrash = partitioned.trashed;
-    } catch {
-      resolved = [];
     }
 
     if (partitionedTrash.length > 0) {
@@ -843,13 +861,19 @@ export function WorkspaceView(): JSX.Element {
     }
   };
 
-  const handleOpenCreateTable = (explicitParentNodeId?: string | null) => {
-    createMenuOpen.set(false);
-    pendingCreateParentId.set(explicitParentNodeId);
-    createTableName.set("");
-    createTableError.set(null);
-    createTableOpen.set(true);
-  };
+  const { handleQuickCreateTable, handleCreateResourcePluginNode } =
+    createWorkspaceQuickCreateActions({
+      nodes,
+      createMenuOpen,
+      isEn,
+      usingFallback,
+      tablesEnabled,
+      nodeById,
+      activeParentWorkspaceNodeId,
+      applyRegisteredNode,
+      ensureExpanded,
+      selectWorkspaceNode,
+    });
 
   const handleConfirmCreateTable = async () => {
     const name = createTableName().trim();
@@ -1347,7 +1371,6 @@ export function WorkspaceView(): JSX.Element {
   const handleOpenTrash = () => {
     openContextMenuKey.set(null);
     openMorePopoverNodeId.set(null);
-    openRowCreatePopoverNodeId.set(null);
     trashOpen.set(true);
     void loadTrashNodes();
   };
@@ -1423,7 +1446,7 @@ export function WorkspaceView(): JSX.Element {
     const tableName = isUntitled
       ? isEn()
         ? "Untitled Table"
-        : "无标题多维表"
+        : "未命名表格"
       : rawTitle;
     const presets = getTableStarterPresets();
     const starter = presets.find((p) => p.key === "tasks") ?? presets[0];
@@ -1597,8 +1620,6 @@ export function WorkspaceView(): JSX.Element {
         openContextMenuKey.set(null);
       } else if (openMorePopoverNodeId()) {
         openMorePopoverNodeId.set(null);
-      } else if (openRowCreatePopoverNodeId()) {
-        openRowCreatePopoverNodeId.set(null);
       } else if (searchOpen()) {
         animateLayout(180);
         searchOpen.set(false);
@@ -1649,7 +1670,7 @@ export function WorkspaceView(): JSX.Element {
       if (req.route === "workspace") {
         void Promise.resolve().then(() => {
           if (activeCanvasKind() === "table" && tablesEnabled()) {
-            handleOpenCreateTable(undefined);
+            void handleQuickCreateTable(undefined);
           } else {
             void handleQuickCreatePage();
           }
@@ -1680,88 +1701,22 @@ export function WorkspaceView(): JSX.Element {
     return items;
   });
 
-  const resourcePlugins = computed<PluginItem[]>(() =>
-    spacePlugins().filter(
-      (p) =>
-        p.enabled &&
-        p.id !== "core.tables" &&
-        p.id !== "core.workspace" &&
-        (p.id.startsWith("ext.") ||
-          p.category === "knowledge" ||
-          p.category === "workspace_resource"),
-    ),
+  const effectiveCreateNodeTypes = computed<WorkspaceCreateNodeOption[]>(() => {
+    const disabled = disabledPlugins();
+    return createOptions().node_types.filter((opt) => !disabled.has(opt.provider_plugin));
+  });
+
+  const extensionCreateOptions = computed<WorkspaceCreateNodeOption[]>(() =>
+    effectiveCreateNodeTypes().filter((opt) => opt.group === "extension"),
   );
 
-  const iconForResourcePlugin = (plugin: PluginItem): ToneIconName => {
-    const id = `${plugin.id} ${plugin.module_id ?? ""}`.toLowerCase();
-    if (id.includes("photo") || id.includes("image")) return "image";
-    if (id.includes("audio") || id.includes("meeting")) return "mic";
-    if (id.includes("calendar")) return "calendar";
-    if (id.includes("video")) return "layers";
-    if (id.includes("board") || id.includes("whiteboard")) return "palette";
-    return "blocks";
+  const nodeSupportsChildren = (node: WorkspaceNode | null | undefined): boolean => {
+    if (!node || node.node_kind === "file" || isVirtualMemoryNode(node)) return false;
+    const match = createOptions().node_types.find(
+      (o) => o.provider_plugin === node.provider_plugin && o.node_kind === node.node_kind,
+    );
+    return match ? match.supports_children !== false : true;
   };
-
-  const handleCreateResourcePluginNode = async (
-    plugin: PluginItem,
-    explicitParentNodeId?: string | null,
-  ) => {
-    createMenuOpen.set(false);
-    const spaceId = activeSpaceId();
-    const parentNodeId =
-      explicitParentNodeId !== undefined ? explicitParentNodeId : activeParentWorkspaceNodeId();
-    const rawKind = (plugin.module_id || plugin.id.replace(/^ext\./, "") || "page")
-      .trim()
-      .toLowerCase();
-    const title = plugin.name || rawKind;
-    const iconName = iconForResourcePlugin(plugin);
-    const fallbackNode: WorkspaceNode = {
-      id: `${plugin.id}:${Date.now().toString(36)}`,
-      space_id: spaceId,
-      parent_id: parentNodeId,
-      position: Date.now(),
-      provider_plugin: plugin.id,
-      node_kind: rawKind,
-      target_uri: `fdb://${spaceId}/${rawKind}/${Date.now().toString(36)}`,
-      title_cache: title,
-      icon: iconName,
-      is_pinned: false,
-      updated_at: new Date().toISOString(),
-    };
-    let registered = fallbackNode;
-    if (!usingFallback()) {
-      try {
-        registered = await apiClient.createWorkspaceNode(spaceId, {
-          parent_id: parentNodeId,
-          provider_plugin: plugin.id,
-          node_kind: rawKind,
-          target_uri: fallbackNode.target_uri,
-          title_cache: title,
-          icon: iconName,
-        });
-      } catch {
-        // keep optimistic node when backend plugin node creation is unavailable
-      }
-    }
-    animateLayout(160);
-    nodes.update((list) => [...list, registered]);
-    if (parentNodeId) ensureExpanded(parentNodeId);
-    selectWorkspaceNode(registered);
-    pushToast({
-      title: isEn() ? `Created "${title}"` : `已新建「${title}」`,
-      severity: "success",
-    });
-  };
-
-  const buildExtraCreateOptions = (parentNodeId: string | null): CreateNodeMenuOption[] =>
-    resourcePlugins().map((plugin) => ({
-      id: plugin.id,
-      icon: iconForResourcePlugin(plugin),
-      title: plugin.name,
-      description: plugin.description || undefined,
-      testID: `workspace-create-plugin-${plugin.id}`,
-      onSelect: () => void handleCreateResourcePluginNode(plugin, parentNodeId),
-    }));
 
   const selectedPageChromeMeta = computed<PageChromeMeta | null>(() => {
     const sel = selectedNode();
@@ -1933,7 +1888,6 @@ export function WorkspaceView(): JSX.Element {
                 if (open) {
                   openContextMenuKey.set(null);
                   openMorePopoverNodeId.set(null);
-                  openRowCreatePopoverNodeId.set(null);
                 }
                 createMenuOpen.set(open);
               }}
@@ -1950,13 +1904,11 @@ export function WorkspaceView(): JSX.Element {
               }
             >
               <CreateNodeMenu
-                kbEnabled={workspaceEnabled()}
-                tablesEnabled={tablesEnabled()}
-                filesEnabled={workspaceEnabled()}
-                extraOptions={buildExtraCreateOptions(null)}
+                nodeTypes={effectiveCreateNodeTypes()}
                 onCreatePage={() => void handleQuickCreatePage(null)}
-                onCreateTable={() => handleOpenCreateTable(null)}
+                onCreateTable={() => void handleQuickCreateTable(null)}
                 onUploadFile={() => void handleTriggerUploadFile(null)}
+                onCreateExtension={(opt) => void handleCreateResourcePluginNode(opt, null)}
                 onClose={() => createMenuOpen.set(false)}
               />
             </Popover>
@@ -2082,6 +2034,8 @@ export function WorkspaceView(): JSX.Element {
                                 open={openContextMenuKey() === menuKey()}
                                 kbEnabled={workspaceEnabled()}
                                 tablesEnabled={tablesEnabled()}
+                                supportsChildren={nodeSupportsChildren(favNode())}
+                                extensionCreateOptions={extensionCreateOptions()}
                                 canMoveUp={moveState().canMoveUp}
                                 canMoveDown={moveState().canMoveDown}
                                 onOpenChange={(isOpen) => {
@@ -2093,8 +2047,9 @@ export function WorkspaceView(): JSX.Element {
                                 }}
                                 onTogglePin={(n) => void handleTogglePin(n)}
                                 onCreateSubpage={(n) => void handleQuickCreatePage(n.id)}
-                                onCreateSubtable={(n) => handleOpenCreateTable(n.id)}
+                                onCreateSubtable={(n) => void handleQuickCreateTable(n.id)}
                                 onUploadSubfile={(n) => void handleTriggerUploadFile(n.id)}
+                                onCreateExtensionChild={(n, opt) => void handleCreateResourcePluginNode(opt, n.id)}
                                 onCopyLink={(n) => void handleCopyNodeLink(n)}
                                 onDuplicate={(n) => void handleDuplicateNode(n)}
                                 onRename={(n) => handleOpenRename(n)}
@@ -2166,8 +2121,7 @@ export function WorkspaceView(): JSX.Element {
                 const hasChildren = () => parentIdsWithChildren().has(entry.id);
                 const isCtxOpen = () => openContextMenuKey() === menuKey;
                 const isMoreOpen = () => openMorePopoverNodeId() === entry.id;
-                const isAddOpen = () => openRowCreatePopoverNodeId() === entry.id;
-                const anyRowMenuOpen = () => isCtxOpen() || isMoreOpen() || isAddOpen();
+                const anyRowMenuOpen = () => isCtxOpen() || isMoreOpen();
                 const moveState = () => getSiblingMoveState(nodes(), entry.id);
                 const isDragged = () => draggingNodeId() === entry.id;
                 const activeDrop = () =>
@@ -2180,12 +2134,13 @@ export function WorkspaceView(): JSX.Element {
                       open={isCtxOpen()}
                       kbEnabled={workspaceEnabled()}
                       tablesEnabled={tablesEnabled()}
+                      supportsChildren={nodeSupportsChildren(currentNode())}
+                      extensionCreateOptions={extensionCreateOptions()}
                       canMoveUp={moveState().canMoveUp}
                       canMoveDown={moveState().canMoveDown}
                       onOpenChange={(isOpen) => {
                         if (isOpen) {
                           openMorePopoverNodeId.set(null);
-                          openRowCreatePopoverNodeId.set(null);
                           openContextMenuKey.set(menuKey);
                         } else if (openContextMenuKey() === menuKey) {
                           openContextMenuKey.set(null);
@@ -2193,8 +2148,9 @@ export function WorkspaceView(): JSX.Element {
                       }}
                       onTogglePin={(n) => void handleTogglePin(n)}
                       onCreateSubpage={(n) => void handleQuickCreatePage(n.id)}
-                      onCreateSubtable={(n) => handleOpenCreateTable(n.id)}
+                      onCreateSubtable={(n) => void handleQuickCreateTable(n.id)}
                       onUploadSubfile={(n) => void handleTriggerUploadFile(n.id)}
+                      onCreateExtensionChild={(n, opt) => void handleCreateResourcePluginNode(opt, n.id)}
                       onCopyLink={(n) => void handleCopyNodeLink(n)}
                       onDuplicate={(n) => void handleDuplicateNode(n)}
                       onRename={(n) => handleOpenRename(n)}
@@ -2231,7 +2187,6 @@ export function WorkspaceView(): JSX.Element {
                               ) {
                                 openContextMenuKey.set(null);
                                 openMorePopoverNodeId.set(null);
-                                openRowCreatePopoverNodeId.set(null);
                                 draggingNodeId.set(dragCandidateId);
                               }
                               const activeDrag = draggingNodeId();
@@ -2332,65 +2287,28 @@ export function WorkspaceView(): JSX.Element {
                             </Text>
                           </Button>
 
-                          {/* Hover micro-actions: independent `+` CreateNodeMenu Popover & `...` WorkspaceNodeMenuContent Popover */}
+                          {/* Hover micro-actions: 1-click `+` instant blank subpage & `...` typed sub-creation/action Popover */}
                           <View
                             class={`flex-row items-center gap-0.5 shrink-0 ${
                               anyRowMenuOpen() ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                             }`}
                           >
-                            <If
-                              when={
-                                (workspaceEnabled() || tablesEnabled()) &&
-                                currentNode()?.node_kind !== "file" &&
-                                !isVirtualMemoryNode(currentNode())
-                              }
-                            >
-                              <Popover
-                                open={isAddOpen()}
-                                placement="bottom"
-                                align="end"
-                                offset={6}
-                                popupStyle={popoverSlideBottom().style}
-                                popupStartingClass={popoverSlideBottom().startingClass}
-                                popupEndingClass={popoverSlideBottom().endingClass}
-                                popupClass="w-[248px] rounded-lg bg-panel border border-outline shadow-tone-m p-1.5"
-                                onOpenChange={({ open }) => {
-                                  if (open) {
-                                    openContextMenuKey.set(null);
-                                    openMorePopoverNodeId.set(null);
-                                    openRowCreatePopoverNodeId.set(entry.id);
-                                  } else if (openRowCreatePopoverNodeId() === entry.id) {
-                                    openRowCreatePopoverNodeId.set(null);
-                                  }
+                            <If when={workspaceEnabled() && nodeSupportsChildren(currentNode())}>
+                              <Button
+                                testID={`workspace-node-add-${entry.id}`}
+                                accessibilityLabel={t("workspace.addSubpageA11y", {
+                                  title: currentNode()?.title_cache || entry.label,
+                                })}
+                                tooltip={<ToneTooltip label={t("workspace.newSubpage")} />}
+                                style={resolveMotionStyle(MOTION.press)}
+                                class="w-5 h-5 rounded-xs items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
+                                onPress={() => {
+                                  const target = currentNode();
+                                  if (target) void handleQuickCreatePage(target.id);
                                 }}
-                                trigger={
-                                  <Button
-                                    testID={`workspace-node-add-${entry.id}`}
-                                    accessibilityLabel={t("workspace.addSubpageA11y", {
-                                      title: currentNode()?.title_cache || entry.label,
-                                    })}
-                                    tooltip={<ToneTooltip label={t("workspace.newMenu")} />}
-                                    hasPopup={true}
-                                    expanded={isAddOpen()}
-                                    style={resolveMotionStyle(MOTION.press)}
-                                    class="w-5 h-5 rounded-xs items-center justify-center hover:bg-tint-strong/70 active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-ring"
-                                  >
-                                    <ToneIcon name="plus" size={12} class="tint-ink-secondary" />
-                                  </Button>
-                                }
                               >
-                                <CreateNodeMenu
-                                  parentTitle={currentNode()?.title_cache || entry.label}
-                                  kbEnabled={workspaceEnabled()}
-                                  tablesEnabled={tablesEnabled()}
-                                  filesEnabled={workspaceEnabled()}
-                                  extraOptions={buildExtraCreateOptions(entry.id)}
-                                  onCreatePage={() => void handleQuickCreatePage(entry.id)}
-                                  onCreateTable={() => handleOpenCreateTable(entry.id)}
-                                  onUploadFile={() => void handleTriggerUploadFile(entry.id)}
-                                  onClose={() => openRowCreatePopoverNodeId.set(null)}
-                                />
-                              </Popover>
+                                <ToneIcon name="plus" size={12} class="tint-ink-secondary" />
+                              </Button>
                             </If>
 
                             <Popover
@@ -2405,7 +2323,6 @@ export function WorkspaceView(): JSX.Element {
                               onOpenChange={({ open }) => {
                                 if (open) {
                                   openContextMenuKey.set(null);
-                                  openRowCreatePopoverNodeId.set(null);
                                   openMorePopoverNodeId.set(entry.id);
                                 } else if (openMorePopoverNodeId() === entry.id) {
                                   openMorePopoverNodeId.set(null);
@@ -2435,13 +2352,16 @@ export function WorkspaceView(): JSX.Element {
                                 node={currentNode() as WorkspaceNode}
                                 kbEnabled={workspaceEnabled()}
                                 tablesEnabled={tablesEnabled()}
+                                supportsChildren={nodeSupportsChildren(currentNode())}
+                                extensionCreateOptions={extensionCreateOptions()}
                                 canMoveUp={moveState().canMoveUp}
                                 canMoveDown={moveState().canMoveDown}
                                 onClose={() => openMorePopoverNodeId.set(null)}
                                 onTogglePin={(n) => void handleTogglePin(n)}
                                 onCreateSubpage={(n) => void handleQuickCreatePage(n.id)}
-                                onCreateSubtable={(n) => handleOpenCreateTable(n.id)}
+                                onCreateSubtable={(n) => void handleQuickCreateTable(n.id)}
                                 onUploadSubfile={(n) => void handleTriggerUploadFile(n.id)}
+                                onCreateExtensionChild={(n, opt) => void handleCreateResourcePluginNode(opt, n.id)}
                                 onCopyLink={(n) => void handleCopyNodeLink(n)}
                                 onDuplicate={(n) => void handleDuplicateNode(n)}
                                 onRename={(n) => handleOpenRename(n)}
@@ -2538,6 +2458,9 @@ export function WorkspaceView(): JSX.Element {
                 const sel = selectedNode();
                 return handleTriggerUploadFile(sel?.parent_id ?? null);
               }}
+              pageTemplates={createOptions().page_templates}
+              tablesEnabled={tablesEnabled()}
+              filesEnabled={workspaceEnabled()}
               onDuplicatePage={canvasMetaBridge().onDuplicate}
               onDeletePage={canvasMetaBridge().onDelete}
               onSelectPageId={(pageId) => {
@@ -2641,6 +2564,22 @@ export function WorkspaceView(): JSX.Element {
               onNavigateForward={handleNavForward}
               onSelectBreadcrumb={canvasMetaBridge().onSelectBreadcrumb}
               onOpenInMemory={() => navigate("memory")}
+            />
+          </View>
+        </If>
+
+        <If when={activeCanvasKind() === "extension" && Boolean(selectedNode())}>
+          <View class="flex-1 overflow-hidden" testID={`workspace-extension-canvas-${selectedNode()?.id ?? "default"}`}>
+            <WorkspaceExtensionNodeView
+              node={selectedNode() as WorkspaceNode}
+              breadcrumbs={canvasMetaBridge().breadcrumbs}
+              canNavigateBack={canGoBackNav(navHistory())}
+              canNavigateForward={canGoForwardNav(navHistory())}
+              onNavigateBack={handleNavBack}
+              onNavigateForward={handleNavForward}
+              onSelectBreadcrumb={canvasMetaBridge().onSelectBreadcrumb}
+              onCopyLink={(n) => void handleCopyNodeLink(n)}
+              onDelete={(n) => handleDeleteNode(n)}
             />
           </View>
         </If>

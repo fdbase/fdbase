@@ -1,15 +1,27 @@
 /**
  * EmptyPageStarter (W4) — Restrained Tone UI starter bar mounted strictly via `<If when={isVisible()}>`
  * below an empty page's title. Lets the user keep typing seamlessly, convert the page in-place to a
- * database table, upload a file, or apply one of 3 starter templates (Meeting Notes / Project Spec / Weekly Review).
+ * database table, upload a file, or apply one of the dynamic `create-options` starter templates
+ * (defaulting to Meeting Notes / Project Spec / Weekly Review / Decision Log).
  */
 import { type JSX, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { resolvedLocale } from "../../../lib/i18n";
+import {
+  DEFAULT_WORKSPACE_PAGE_TEMPLATES,
+  resolveWorkspaceCreateIcon,
+  type WorkspacePageTemplate,
+} from "../../../lib/workspaceCreateApi";
 import { G2, MOTION, ToneIcon, type ToneIconName } from "../../../ui";
 import { editorCopy } from "./editorI18n";
 
-export type StarterTemplateId = "meeting" | "prd" | "weekly";
-export type PageTemplateId = "meeting-notes" | "project-spec" | "weekly-review";
+export type StarterTemplateId = "meeting" | "prd" | "weekly" | "decision";
+export type PageTemplateId =
+  | "meeting-notes"
+  | "project-spec"
+  | "weekly-review"
+  | "decision-log"
+  | (string & {});
 
 export interface PageTemplateDef {
   id: PageTemplateId;
@@ -21,96 +33,50 @@ export interface PageTemplateDef {
   markdown: string;
 }
 
+function starterTemplateIdFor(id: string): StarterTemplateId {
+  switch (id) {
+    case "meeting-notes":
+      return "meeting";
+    case "project-spec":
+      return "prd";
+    case "weekly-review":
+      return "weekly";
+    case "decision-log":
+      return "decision";
+    default:
+      return "meeting";
+  }
+}
+
+/** Converts backend `WorkspacePageTemplate[]` into localized `PageTemplateDef[]`. */
+export function resolveEmptyPageTemplates(
+  templates?: readonly WorkspacePageTemplate[] | null,
+): readonly PageTemplateDef[] {
+  const source =
+    templates && templates.length > 0 ? templates : DEFAULT_WORKSPACE_PAGE_TEMPLATES;
+  const isEn = resolvedLocale() === "en";
+  return source.map((tpl) => ({
+    id: tpl.id,
+    templateId: starterTemplateIdFor(tpl.id),
+    icon: resolveWorkspaceCreateIcon(tpl.icon, "file-text"),
+    title: (isEn ? tpl.title_en : tpl.title_zh) || tpl.id,
+    description: (isEn ? tpl.description_en : tpl.description_zh) || "",
+    suggestedTitle:
+      (isEn ? tpl.suggested_title_en : tpl.suggested_title_zh) ||
+      (isEn ? tpl.title_en : tpl.title_zh) ||
+      tpl.id,
+    markdown: tpl.content_markdown,
+  }));
+}
+
 export function getEmptyPageTemplates(): readonly PageTemplateDef[] {
-  const copy = editorCopy();
-  return [
-    {
-      id: "meeting-notes",
-      templateId: "meeting",
-      icon: "calendar",
-      title: copy.tplMeetingTitle,
-      description: copy.tplMeetingDesc,
-      suggestedTitle: copy.tplMeetingTitle,
-      markdown: [
-        `## ${copy.tplMeetingTitle}`,
-        "",
-        "- 时间：",
-        "- 参会人：",
-        "",
-        "### 讨论议程",
-        "",
-        "1. ",
-        "",
-        "### 核心结论",
-        "",
-        "> [!NOTE]",
-        "> 在此记录本次会议达成的关键决策。",
-        "",
-        "### 跟进待办",
-        "",
-        "- [ ] 明确负责人与截止时间",
-      ].join("\n"),
-    },
-    {
-      id: "project-spec",
-      templateId: "prd",
-      icon: "file-text",
-      title: copy.tplSpecTitle,
-      description: copy.tplSpecDesc,
-      suggestedTitle: copy.tplSpecTitle,
-      markdown: [
-        "## 背景与目标",
-        "",
-        "简述本次项目的核心问题、目标用户与衡量指标。",
-        "",
-        "## 范围与方案",
-        "",
-        "- 核心能力：",
-        "- 非目标边界：",
-        "",
-        "## 里程碑",
-        "",
-        "| 阶段 | 目标 | 负责人 | 截止日期 |",
-        "| --- | --- | --- | --- |",
-        "| M1 | 方案评审 | | |",
-        "| M2 | 开发联调 | | |",
-        "",
-        "## 风险与应对",
-        "",
-        "- ",
-      ].join("\n"),
-    },
-    {
-      id: "weekly-review",
-      templateId: "weekly",
-      icon: "target",
-      title: copy.tplWeeklyTitle,
-      description: copy.tplWeeklyDesc,
-      suggestedTitle: copy.tplWeeklyTitle,
-      markdown: [
-        "## 本周进展",
-        "",
-        "- ",
-        "",
-        "## 关键指标与复盘",
-        "",
-        "- 做得好的地方：",
-        "- 需要改进的地方：",
-        "",
-        "## 阻塞与待协调",
-        "",
-        "- ",
-        "",
-        "## 下周计划",
-        "",
-        "- [ ] ",
-      ].join("\n"),
-    },
-  ];
+  return resolveEmptyPageTemplates(DEFAULT_WORKSPACE_PAGE_TEMPLATES);
 }
 
 export interface EmptyPageStarterProps {
   visible?: boolean;
+  /** Optional templates from backend `GET /api/v1/spaces/{id}/workspace/create-options`. */
+  templates?: readonly WorkspacePageTemplate[];
   onConvertToTable?: () => void;
   onUploadFile?: () => void;
   onApplyTemplate?: (template: PageTemplateDef) => void;
@@ -125,6 +91,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
   const isVisible = () => props.visible !== false;
   const tablesEnabled = () => props.tablesEnabled !== false;
   const filesEnabled = () => props.filesEnabled !== false;
+  const activeTemplates = () => resolveEmptyPageTemplates(props.templates);
 
   return (
     <If when={isVisible()}>
@@ -206,7 +173,7 @@ export function EmptyPageStarter(props: EmptyPageStarterProps): JSX.Element {
               {editorCopy().starterTemplatesHeading}
             </Text>
             <View class="flex-row flex-wrap gap-2">
-              <Each of={getEmptyPageTemplates()} key={(tpl) => tpl.id}>
+              <Each of={activeTemplates()} key={(tpl) => tpl.id}>
                 {(tpl) => (
                   <Button
                     testID={`empty-starter-template-${tpl().id}`}
