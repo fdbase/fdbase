@@ -2658,13 +2658,24 @@ impl Edge {
         to_json_string(&items)
     }
 
-    /// Retries uploading a spooled meeting audio file to the server's `workspace-meetings` plugin.
-    pub async fn audio_spool_retry(server_id: String, id: String) -> Result<(), JsError> {
+    /// Retries uploading a spooled meeting audio file to the server's built-in `/api/v1/meetings`
+    /// endpoints, optionally attaching directly to an existing `meeting_id` to avoid duplicate records.
+    pub async fn audio_spool_retry(
+        server_id: String,
+        id: String,
+        meeting_id: Option<String>,
+    ) -> Result<(), JsError> {
         let dirs = capture_nsh_dirs();
         with_ctx(dirs, move |ctx| async move {
-            crate::audio::spool_retry(ctx.audio.clone(), ctx.state.clone(), server_id, id)
-                .await
-                .map_err(|(c, m)| (c.to_string(), m))
+            crate::audio::spool_retry_for_meeting(
+                ctx.audio.clone(),
+                ctx.state.clone(),
+                server_id,
+                id,
+                meeting_id,
+            )
+            .await
+            .map_err(|(c, m)| (c.to_string(), m))
         })
         .await
     }

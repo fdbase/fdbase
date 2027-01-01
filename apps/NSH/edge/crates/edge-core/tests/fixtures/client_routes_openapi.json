@@ -120,10 +120,34 @@
       "get": { "operationId": "listSpaces", "summary": "List visible spaces" }
     },
     "/api/v1/meetings": {
+      "get": { "operationId": "listMeetings", "summary": "List built-in meeting records" },
       "post": { "operationId": "createMeeting", "summary": "Create built-in meeting record" }
     },
+    "/api/v1/meetings/{id}": {
+      "get": { "operationId": "getMeeting", "summary": "Get built-in meeting detail" },
+      "patch": { "operationId": "updateMeeting", "summary": "Update built-in meeting record" },
+      "delete": { "operationId": "deleteMeeting", "summary": "Delete built-in meeting record" }
+    },
     "/api/v1/meetings/{id}/audio": {
+      "get": { "operationId": "getMeetingAudio", "summary": "Stream meeting audio with HTTP Range" },
       "post": { "operationId": "uploadMeetingAudio", "summary": "Upload meeting audio attachment" }
+    },
+    "/api/v1/meetings/{id}/segments": {
+      "get": { "operationId": "listMeetingSegments", "summary": "List structured meeting transcript segments" },
+      "put": { "operationId": "upsertMeetingSegments", "summary": "Upsert structured meeting transcript segments" }
+    },
+    "/api/v1/meetings/{id}/speakers": {
+      "patch": { "operationId": "renameMeetingSpeaker", "summary": "Rename single-meeting speaker label (PIPL compliant)" }
+    },
+    "/api/v1/meetings/{id}/generate-minutes": {
+      "post": { "operationId": "generateMeetingMinutes", "summary": "Generate structured meeting minutes via AI Gateway" }
+    },
+    "/api/v1/meetings/{id}/action-items": {
+      "post": { "operationId": "createMeetingActionItem", "summary": "Create meeting action item" }
+    },
+    "/api/v1/meetings/{id}/action-items/{item_id}": {
+      "patch": { "operationId": "updateMeetingActionItem", "summary": "Update meeting action item" },
+      "delete": { "operationId": "deleteMeetingActionItem", "summary": "Delete meeting action item" }
     },
     "/api/v1/ext/routes/workspace-meetings/meetings": {
       "post": {

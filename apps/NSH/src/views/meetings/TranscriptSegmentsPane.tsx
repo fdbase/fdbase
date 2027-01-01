@@ -1,17 +1,23 @@
 /**
- * TranscriptSegmentsPane — Live / offline segmented transcript list with manual note
- * insertion and local offline audio spool queue management.
+ * TranscriptSegmentsPane — Live / offline segmented transcript list with live partial ASR draft,
+ * PIPL-compliant single-meeting speaker rename, manual note insertion, and local offline audio
+ * spool queue management.
  */
 import { type JSX, signal, Text, View } from "nsh";
+import type { SelectItem } from "nsh/base";
 import { resolvedLocale } from "../../lib/i18n";
 import type { AudioSpoolItem } from "../../lib/types";
 import { G2, ToneBadge, ToneButton, ToneEmpty, ToneInput } from "../../ui";
+import { StyledSelect } from "../workspace/StyledSelect";
 import { formatTimestampMs, type TranscriptSegment } from "./meetingsBridge";
 
 export interface TranscriptSegmentsPaneProps {
   segments: () => TranscriptSegment[];
+  partialTranscript: () => string;
   spoolItems: () => AudioSpoolItem[];
+  renamingSpeaker: () => boolean;
   onAddManualSegment: (speaker: string, text: string) => void;
+  onRenameSpeaker: (fromLabel: string, toLabel: string) => void;
   onExportTranscript: () => void;
   onRetrySpool: (id: string) => void;
   onDeleteSpool: (id: string) => void;
@@ -58,12 +64,46 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
   const isZh = () => resolvedLocale() === "zh-CN";
   const speakerDraft = signal("");
   const textDraft = signal("");
+  const renameFrom = signal("");
+  const renameTo = signal("");
+
+  const uniqueSpeakers = (): string[] => {
+    const seen = new Set<string>();
+    for (const seg of props.segments()) {
+      const label = seg.speakerLabel?.trim() || "__unnamed__";
+      seen.add(label);
+    }
+    return Array.from(seen);
+  };
+
+  const speakerSelectItems = (): SelectItem[] =>
+    uniqueSpeakers().map((label) => ({
+      value: label,
+      title: label === "__unnamed__" ? (isZh() ? "未命名发言人" : "Unnamed Speaker") : label,
+    }));
+
+  const effectiveRenameFrom = (): string => {
+    const speakers = uniqueSpeakers();
+    const cur = renameFrom();
+    if (cur && speakers.includes(cur)) return cur;
+    return speakers[0] ?? "";
+  };
 
   const handleAdd = () => {
     const body = textDraft().trim();
     if (!body) return;
     props.onAddManualSegment(speakerDraft().trim(), body);
     textDraft.set("");
+  };
+
+  const handleRename = () => {
+    const fromLabel = effectiveRenameFrom().trim();
+    const toLabel = renameTo().trim();
+    if (!fromLabel || !toLabel) return;
+    if (fromLabel !== "__unnamed__" && fromLabel === toLabel) return;
+    props.onRenameSpeaker(fromLabel, toLabel);
+    renameFrom.set(toLabel);
+    renameTo.set("");
   };
 
   return (
@@ -73,12 +113,12 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
         <View class="flex-row items-center justify-between gap-2">
           <View class="gap-0.5">
             <Text class="text-base font-semibold text-foreground">
-              {isZh() ? "离线听写分段" : "Offline Transcript Segments"}
+              {isZh() ? "会议听写分段" : "Meeting Transcript Segments"}
             </Text>
             <Text class="text-xs text-ink-tertiary tabular-nums">
               {isZh()
-                ? `共 ${props.segments().length} 条时间戳分段（零跨会议声纹）`
-                : `${props.segments().length} timestamped segments (zero cross-meeting voiceprint)`}
+                ? `共 ${props.segments().length} 条时间戳分段（仅单次会议标签，零跨会议声纹）`
+                : `${props.segments().length} timestamped segments (session-only labels, zero voiceprint)`}
             </Text>
           </View>
           <ToneButton
@@ -90,15 +130,50 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
           />
         </View>
 
+        {/* Single-meeting PIPL-compliant speaker rename bar */}
+        <If when={uniqueSpeakers().length > 0}>
+          <View
+            testID="meetings-speaker-rename-bar"
+            class="flex-row items-center gap-2 flex-wrap rounded-[10px] bg-background border border-border px-2.5 py-2"
+          >
+            <View class="w-[140px] shrink-0">
+              <StyledSelect
+                testID="meetings-rename-from-select"
+                items={speakerSelectItems()}
+                value={effectiveRenameFrom()}
+                placeholder={isZh() ? "选择发言人" : "Select speaker"}
+                onChange={(v) => renameFrom.set(v ?? "")}
+              />
+            </View>
+            <View class="flex-1 min-w-[120px]">
+              <ToneInput
+                testID="meetings-rename-to-input"
+                value={renameTo()}
+                placeholder={isZh() ? "本次会议内重命名为..." : "Rename speaker in this meeting..."}
+                onChange={(v) => renameTo.set(v)}
+                onSubmit={handleRename}
+              />
+            </View>
+            <ToneButton
+              testID="meetings-rename-speaker-btn"
+              variant="secondary"
+              size="sm"
+              disabled={props.renamingSpeaker() || !renameTo().trim()}
+              label={isZh() ? "重命名" : "Rename"}
+              onPress={handleRename}
+            />
+          </View>
+        </If>
+
         <If
-          when={props.segments().length > 0}
+          when={props.segments().length > 0 || props.partialTranscript().trim().length > 0}
           else={
             <ToneEmpty
               title={isZh() ? "暂无听写分段" : "No transcript segments yet"}
               description={
                 isZh()
-                  ? "点击上方「一键开录」或在下方补充一条会议要点，即可生成结构化纪要与待办。"
-                  : "Start recording above or add a transcript note below to generate structured minutes."
+                  ? "点击上方「一键开录」开启实时本机听写，或在下方补充会议要点，即可生成结构化纪要与待办。"
+                  : "Start recording above for live on-device dictation, or add a note below to generate structured minutes."
               }
             />
           }
@@ -116,7 +191,14 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
                         {`[${formatTimestampMs(seg().startMs)}]`}
                       </Text>
                       <Text class="text-xs font-medium text-foreground">
-                        {seg().speakerLabel || (seg().channel === "system" ? (isZh() ? "系统音频" : "System") : isZh() ? "本机麦克风" : "Local Mic")}
+                        {seg().speakerLabel ||
+                          (seg().channel === "system"
+                            ? isZh()
+                              ? "系统音频"
+                              : "System"
+                            : isZh()
+                              ? "本机麦克风"
+                              : "Local Mic")}
                       </Text>
                     </View>
                     <ToneBadge
@@ -128,6 +210,24 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
                 </View>
               )}
             </Each>
+
+            {/* Real-time macOS Speech partial utterance draft */}
+            <If when={props.partialTranscript().trim().length > 0}>
+              <View
+                testID="meetings-partial-transcript"
+                class="rounded-[10px] bg-cobalt/8 border border-cobalt/25 px-3 py-2.5 gap-1"
+              >
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-xs font-medium text-cobalt">
+                    {isZh() ? "实时听写中（草稿）" : "Live Dictation (Draft)"}
+                  </Text>
+                  <ToneBadge label="ASR" tone="accent" />
+                </View>
+                <Text class="text-sm italic text-ink-secondary leading-relaxed">
+                  {props.partialTranscript()}
+                </Text>
+              </View>
+            </If>
           </View>
         </If>
 
@@ -192,7 +292,7 @@ export function TranscriptSegmentsPane(props: TranscriptSegmentsPaneProps): JSX.
                       {item().title || item().id}
                     </Text>
                     <Text class="text-xs text-ink-tertiary tabular-nums">
-                      {`${formatBytes(item().sizeBytes)} · ${formatSpoolStatusLabel(item().status, isZh())}`}
+                      {`${formatBytes(item().sizeBytes)} · ${formatSpoolStatusLabel(item().status, isZh())}${item().meetingId ? (isZh() ? " · 已关联会议" : " · Linked") : ""}`}
                     </Text>
                   </View>
                   <View class="flex-row items-center gap-1.5 shrink-0">

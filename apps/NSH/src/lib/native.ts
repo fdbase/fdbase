@@ -309,13 +309,19 @@ export interface NativeBridge {
   audioStatus(): Promise<AudioStatus>;
   audioStart(req: {
     mode: "mic" | "system_and_mic";
-    consentMode: "explicit_banner" | "announced";
+    consentMode: "explicit_banner" | "announced" | "announced_notice" | "local_private";
     enableCrossMeetingVoiceprint: false;
     deviceId?: string;
+    encodeFlac?: boolean;
+    title?: string;
+    spaceSlug?: string;
+    serverId?: string;
+    meetingId?: string;
+    targetProcessBundleId?: string;
   }): Promise<AudioStatus>;
   audioStop(): Promise<AudioStatus>;
   audioSpoolList(serverId: string): Promise<AudioSpoolItem[]>;
-  audioSpoolRetry(serverId: string, id: string): Promise<void>;
+  audioSpoolRetry(serverId: string, id: string, meetingId?: string | null): Promise<void>;
   audioSpoolDelete(serverId: string, id: string): Promise<void>;
 
   watchList(): Promise<WatchFolderInfo[]>;
@@ -805,8 +811,8 @@ const defaultBridge: NativeBridge = {
     ]),
   audioStop: () => invokeRaw<AudioStatus>("audioStop", []),
   audioSpoolList: (serverId) => invokeRaw<AudioSpoolItem[]>("audioSpoolList", [serverId]),
-  audioSpoolRetry: async (serverId, id) => {
-    await invokeRaw<void>("audioSpoolRetry", [serverId, id]);
+  audioSpoolRetry: async (serverId, id, meetingId) => {
+    await invokeRaw<void>("audioSpoolRetry", [serverId, id, meetingId ?? null]);
   },
   audioSpoolDelete: async (serverId, id) => {
     await invokeRaw<void>("audioSpoolDelete", [serverId, id]);
@@ -1082,6 +1088,42 @@ function createWaveAHeadlessTestDefaults(): Partial<NativeBridge> {
       newCount: 0,
       conflictCount: 0,
       defaultConflictAction: "skip",
+    }),
+    speechDictationStatus: async () => ({
+      available: false,
+      active: false,
+      generation: 0,
+      backend: "headless_mock",
+      locale: null,
+      transcript: "",
+      helperPath: null,
+    }),
+    speechDictationStart: async (opts) => ({
+      available: false,
+      active: false,
+      generation: 1,
+      backend: "headless_mock",
+      locale: opts?.locale ?? null,
+      transcript: "",
+      helperPath: null,
+    }),
+    speechDictationStop: async () => ({
+      available: false,
+      active: false,
+      generation: 1,
+      backend: "headless_mock",
+      locale: null,
+      transcript: "",
+      helperPath: null,
+    }),
+    speechDictationCancel: async () => ({
+      available: false,
+      active: false,
+      generation: 2,
+      backend: "headless_mock",
+      locale: null,
+      transcript: "",
+      helperPath: null,
     }),
   };
 }

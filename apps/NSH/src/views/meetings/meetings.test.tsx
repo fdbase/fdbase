@@ -1,18 +1,32 @@
 /**
- * Unit & headless UI tests for MeetingsView (ROADMAP §7 P1-2).
+ * Unit & headless UI tests for MeetingsView V2 end-to-end flow:
+ * - Real-time `rmsDbfs` level updates & live elapsed timer
+ * - FLAC default encoding, device selection & FLAC chunk counter
+ * - macOS on-device Speech dictation (`partial` draft -> `final` timestamped segment)
+ * - Non-intrusive Tencent Meeting detection & TCC / tap-fallback / quota banners
+ * - Server `/api/v1/meetings` SSOT list, history switch, stop auto-sync, LLM minutes & offline fallback
+ * - Single-meeting PIPL-compliant speaker rename
+ * - Real transcript export with file path & clipboard feedback
+ * - Idempotent 3-way dispatch (exact `meeting_action_items` table slug + canonical `fdb://` MemoryHub URI)
  */
 import { describe, expect, open, type StubResponse, test } from "nsh/test";
 import {
+  buildMinutesFromServerResponse,
   buildStructuredMinutesLocal,
   formatDurationSec,
   formatTimestampMs,
   levelDbToPercent,
+  mapConsentToServer,
+  mapLocalSegmentsToUpsert,
   meetingsBridge,
 } from "./meetingsBridge";
+import { formatGenerationModeLabel } from "./MinutesDispatchPanel";
 import {
   formatSpoolStatusLabel,
   formatTranscriptChannelLabel,
 } from "./TranscriptSegmentsPane";
+
+const SPACE_UUID = "11111111-1111-4111-8111-111111111111";
 
 function jsonResp(body: unknown, status = 200): StubResponse {
   return {
@@ -22,15 +36,156 @@ function jsonResp(body: unknown, status = 200): StubResponse {
   };
 }
 
-function buildMeetingsNetwork(): Record<string, StubResponse> {
+function buildMeetingsOnlineNetwork(): Record<string, StubResponse> {
   return {
+    "GET */api/v1/meetings/mtg-hist-001*": jsonResp({
+      meeting: {
+        id: "mtg-hist-001",
+        space_id: SPACE_UUID,
+        title: "历史复盘会",
+        status: "completed",
+        audio_duration_ms: 185000,
+        consent_mode: "announced_notice",
+        summary_md: "历史会议已完成里程碑评审。",
+        summary_status: "completed",
+      },
+      transcript_md: "[00:05] 主持人: 历史会议回顾完成。",
+      notes_md: "# 历史复盘会\n\n历史会议已完成里程碑评审。",
+      action_items: [
+        {
+          id: "ai-hist-1",
+          meeting_id: "mtg-hist-001",
+          title: "归档里程碑文档",
+          assignee_name: "主持人",
+          priority: "medium",
+          status: "open",
+        },
+      ],
+      segments: [
+        {
+          id: "seg-hist-1",
+          meeting_id: "mtg-hist-001",
+          seq: 0,
+          start_ms: 5000,
+          end_ms: 12000,
+          channel: "dual_lr",
+          speaker_label: "主持人",
+          text: "历史会议回顾完成。",
+        },
+      ],
+    }),
+    "GET */api/v1/meetings?*": jsonResp([
+      {
+        id: "mtg-hist-001",
+        space_id: SPACE_UUID,
+        title: "历史复盘会",
+        status: "completed",
+        audio_duration_ms: 185000,
+        consent_mode: "explicit_banner",
+        segment_count: 1,
+        updated_at: "2026-01-01T08:00:00Z",
+      },
+    ]),
+    "POST */api/v1/meetings": jsonResp(
+      {
+        meeting: {
+          id: "mtg-live-001",
+          space_id: SPACE_UUID,
+          title: "例会同步纪要",
+          status: "in_progress",
+          consent_mode: "explicit_banner",
+          updated_at: "2026-01-01T10:00:00Z",
+        },
+        transcript_md: "",
+        notes_md: "",
+        action_items: [],
+        segments: [],
+      },
+      201,
+    ),
+    "PATCH */api/v1/meetings/mtg-live-001": jsonResp({
+      meeting: {
+        id: "mtg-live-001",
+        space_id: SPACE_UUID,
+        title: "例会同步纪要",
+        status: "completed",
+        audio_duration_ms: 12000,
+        consent_mode: "explicit_banner",
+        updated_at: "2026-01-01T10:05:00Z",
+      },
+      transcript_md: "",
+      notes_md: "",
+      action_items: [],
+      segments: [],
+    }),
+    "PUT */api/v1/meetings/mtg-live-001/segments*": jsonResp({
+      segments: [
+        {
+          id: "srv-seg-1",
+          meeting_id: "mtg-live-001",
+          seq: 0,
+          start_ms: 0,
+          end_ms: 4000,
+          channel: "mic",
+          speaker_label: "架构师",
+          text: "最终决定：下季度采用 FLAC 无损录音并接入 AI Gateway 纪要。",
+        },
+      ],
+    }),
+    "PATCH */api/v1/meetings/mtg-live-001/speakers*": jsonResp({
+      updated_count: 1,
+    }),
+    "POST */api/v1/meetings/mtg-live-001/generate-minutes*": jsonResp({
+      detail: {
+        meeting: {
+          id: "mtg-live-001",
+          space_id: SPACE_UUID,
+          title: "例会同步纪要",
+          status: "completed",
+          summary_md: "AI 提炼：决定全面启用 FLAC 压缩与服务端 LLM 纪要生成。",
+          summary_status: "completed",
+          updated_at: "2026-01-01T10:06:00Z",
+        },
+        transcript_md: "",
+        notes_md: "# 例会同步纪要\n\n## 摘要\nAI 提炼：决定全面启用 FLAC 压缩与服务端 LLM 纪要生成。",
+        action_items: [
+          {
+            id: "ai-llm-1",
+            meeting_id: "mtg-live-001",
+            title: "前端团队跟进端到端测试覆盖",
+            assignee_name: "架构师",
+            priority: "high",
+            status: "open",
+          },
+        ],
+        segments: [],
+      },
+      generation_mode: "llm",
+      decisions: ["下季度采用 FLAC 无损录音并接入 AI Gateway 纪要。"],
+      created_action_items: [
+        {
+          id: "ai-llm-1",
+          meeting_id: "mtg-live-001",
+          title: "前端团队跟进端到端测试覆盖",
+          assignee_name: "架构师",
+          priority: "high",
+          status: "open",
+        },
+      ],
+      synced_memory_count: 0,
+    }),
     "POST */api/v1/kb/documents*": jsonResp({
       id: "page-minutes-001",
-      title: "例会同步纪要 · 会议纪要",
+      title: "例会同步纪要 — 会议纪要",
       kind: "page",
     }),
     "GET */api/v1/tables*": jsonResp({
       tables: [
+        {
+          id: "tbl-unrelated-todo",
+          slug: "personal_tasks",
+          name: "个人待办清单",
+        },
         {
           id: "tbl-actions-001",
           slug: "meeting_action_items",
@@ -42,22 +197,55 @@ function buildMeetingsNetwork(): Record<string, StubResponse> {
       id: "rec-001",
       data: {},
     }),
-    "POST */api/v1/spaces/default/memory/ingest*": jsonResp({
+    [`POST */api/v1/spaces/${SPACE_UUID}/memory/ingest*`]: jsonResp({
       id: "mem-001",
       kind: "decision",
     }),
   };
 }
 
-describe("meetingsBridge PIPL compliance & local minutes builder", () => {
-  test("hard-locks enableCrossMeetingVoiceprint to false and extracts decisions & action items", () => {
+function buildMeetingsOfflineNetwork(): Record<string, StubResponse> {
+  return {
+    "GET */api/v1/meetings*": jsonResp({ error: "offline" }, 503),
+    "POST */api/v1/meetings": jsonResp({ error: "offline" }, 503),
+    "POST */api/v1/kb/documents*": jsonResp({
+      id: "page-offline-001",
+      title: "例会同步纪要 — 会议纪要",
+      kind: "page",
+    }),
+  };
+}
+
+describe("meetingsBridge V2 contracts, PIPL redline & formatters", () => {
+  test("hard-locks enableCrossMeetingVoiceprint to false and maps server V2 contracts accurately", () => {
     expect(formatDurationSec(75)).toBe("01:15");
     expect(formatTimestampMs(65_000)).toBe("01:05");
     expect(levelDbToPercent(-60)).toBe(0);
+    expect(levelDbToPercent(-12)).toBe(80);
     expect(levelDbToPercent(0)).toBe(100);
     expect(meetingsBridge.complianceNotice("zh-CN")).toContain("声纹");
+    expect(mapConsentToServer("announced")).toBe("announced_notice");
+    expect(mapConsentToServer("explicit_banner")).toBe("explicit_banner");
+    expect(mapConsentToServer("local_private")).toBe("local_private");
 
-    const payload = buildStructuredMinutesLocal({
+    const upsertItems = mapLocalSegmentsToUpsert([
+      {
+        segmentId: "s1",
+        index: 0,
+        startMs: 1200,
+        endMs: 5400,
+        channel: "mic",
+        speakerLabel: "架构师",
+        text: "最终决定：会议录音严禁开启跨会议声纹追踪。",
+        confidence: 0.99,
+      },
+    ]);
+    expect(upsertItems.length).toBe(1);
+    expect(upsertItems[0].seq).toBe(0);
+    expect(upsertItems[0].start_ms).toBe(1200);
+    expect(upsertItems[0].speaker_label).toBe("架构师");
+
+    const localPayload = buildStructuredMinutesLocal({
       sessionId: "cap-100",
       title: "Q1 架构评审",
       spaceSlug: "default",
@@ -85,15 +273,50 @@ describe("meetingsBridge PIPL compliance & local minutes builder", () => {
         },
       ],
     });
+    expect(localPayload.enableCrossMeetingVoiceprint).toBe(false);
+    expect(localPayload.generationMode).toBe("local_offline");
+    expect(localPayload.decisions.length).toBe(1);
+    expect(localPayload.actionItems.length).toBe(1);
 
-    expect(payload.enableCrossMeetingVoiceprint).toBe(false);
-    expect(payload.decisions.length).toBe(1);
-    expect(payload.actionItems.length).toBe(1);
-    expect(payload.tableRows.length).toBe(1);
-    expect(payload.memoryProposals.length).toBe(1);
-    expect(payload.pagePayload.markdown).toContain("Q1 架构评审");
+    const serverMinutes = buildMinutesFromServerResponse(
+      {
+        detail: {
+          meeting: {
+            id: "mtg-999",
+            space_id: SPACE_UUID,
+            title: "评审会",
+            status: "completed",
+            summary_md: "LLM 摘要",
+          },
+          transcript_md: "",
+          notes_md: "# 评审会\n\nLLM 摘要",
+          action_items: [
+            {
+              id: "ai-1",
+              meeting_id: "mtg-999",
+              title: "跟进压测",
+              assignee_name: "Alice",
+              priority: "high",
+              status: "open",
+            },
+          ],
+        },
+        generation_mode: "llm",
+        decisions: ["上线 V2 协议"],
+        created_action_items: [],
+        synced_memory_count: 1,
+      },
+      "default",
+      "explicit_banner",
+      "review",
+    );
+    expect(serverMinutes.enableCrossMeetingVoiceprint).toBe(false);
+    expect(serverMinutes.generationMode).toBe("llm");
+    expect(serverMinutes.meetingId).toBe("mtg-999");
+    expect(serverMinutes.decisions).toEqual(["上线 V2 协议"]);
+    expect(formatGenerationModeLabel("llm", true).label).toContain("LLM");
+    expect(formatGenerationModeLabel("heuristic_fallback", true).label).toContain("降级");
 
-    // Localized transcript channel & spool status labels (zero bare English enum leaks in zh-CN)
     expect(formatTranscriptChannelLabel("mic", true)).toBe("麦克风");
     expect(formatTranscriptChannelLabel("system", true)).toBe("系统音频");
     expect(formatTranscriptChannelLabel("dual_lr", true)).toBe("双轨采集");
@@ -104,61 +327,136 @@ describe("meetingsBridge PIPL compliance & local minutes builder", () => {
   });
 });
 
-describe("MeetingsView headless end-to-end flow", () => {
-  test("records, pauses/resumes/stops, appends transcript, generates minutes, and dispatches to Page / Table / MemoryHub", async () => {
+describe("MeetingsView V2 headless end-to-end flows", () => {
+  test("streams rmsDbfs level, real elapsed timer, FLAC chunks, macOS Speech ASR, compliance banners, server SSOT sync, speaker rename, export path, and idempotent dispatch", async () => {
     const app = await open("./MeetingsTestHarness.tsx", {
       width: 1280,
-      height: 920,
+      height: 980,
       locale: "zh-Hans-CN",
-      network: buildMeetingsNetwork(),
+      network: buildMeetingsOnlineNetwork(),
     });
 
     await app.waitFor("id:meetings-view");
     await app.waitFor("id:meetings-pipl-banner");
-    expect(app.texts()).toContain("离线会议录音与纪要");
+    await app.waitFor("id:meetings-history-item-mtg-hist-001");
     expect(app.texts()).toContain("PIPL: 跨会议声纹已锁闭");
-    expect(app.texts()).toContain("上周复盘录音.wav");
+    expect(app.texts()).toContain("历史复盘会");
 
-    // Start -> Pause -> Resume -> Stop recording
+    // Non-intrusive Tencent Meeting detection prompt (MUST NOT auto-start recording)
+    await app.press("id:harness-emit-meeting-detected");
+    await app.waitFor("id:meetings-detected-banner");
+    await app.waitFor("id:meetings-start-btn");
+    await app.press("id:meetings-detected-dismiss-btn");
+
+    // Start recording (creates server meeting, passes encodeFlac: true & default mic deviceId, starts macOS Speech)
     await app.press("id:meetings-start-btn");
     await app.waitFor("id:meetings-pause-btn");
+    expect(
+      app.texts().some(
+        (line) =>
+          line.includes("start:flac=true") &&
+          line.includes("dev=mic-1") &&
+          line.includes("vp=false") &&
+          line.includes("mid=mtg-live-001"),
+      ),
+    ).toBe(true);
+    expect(app.texts().some((line) => line.includes("speech:1/0"))).toBe(true);
+
+    // Real-time `rmsDbfs` level update (-12 dBFS -> 80%)
+    await app.press("id:harness-emit-rms-level");
+    await app.waitFor("text:-12 dB (80%)");
+
+    // Real-time FLAC chunk counter via `audio_segment_ready`
+    await app.press("id:harness-emit-flac-chunk");
+    await app.waitFor("id:meetings-flac-chunks-readout");
+    expect(app.texts().some((line) => line.includes("已落盘 1 分片"))).toBe(true);
+
+    // Wait >1.1s for real 1s timer to advance from 00:00 using `startedAtMs`
+    await new Promise((resolve) => setTimeout(resolve, 1150));
+    expect(app.texts().some((line) => /^00:0[2-9]$/.test(line))).toBe(true);
+
+    // Real-time macOS Speech partial draft -> final segment auto-append
+    await app.press("id:harness-emit-speech-partial");
+    await app.waitFor("id:meetings-partial-transcript");
+    await app.press("id:harness-emit-speech-final");
+    await app.waitFor("text:最终决定：下季度采用 FLAC 无损录音并接入 AI Gateway 纪要。");
+
+    // Compliance & runtime alerts: TCC permission, tap fallback, quota error
+    await app.press("id:harness-emit-alerts");
+    await app.waitFor("id:meetings-tcc-warning");
+    await app.waitFor("id:meetings-tap-fallback-banner");
+    await app.waitFor("id:meetings-error-banner");
+
+    // Pause -> Resume -> Stop (verifies speech stop/restart & bound spool auto-upload)
     await app.press("id:meetings-pause-btn");
     await app.waitFor("id:meetings-resume-btn");
     await app.press("id:meetings-resume-btn");
     await app.waitFor("id:meetings-stop-btn");
     await app.press("id:meetings-stop-btn");
     await app.waitFor("id:meetings-start-btn");
+    expect(app.texts().some((line) => line.includes("retry:spool-bound-1:mid=mtg-live-001"))).toBe(
+      true,
+    );
 
-    // Add two manual transcript segments (one decision, one action item)
-    await app.type("id:meetings-manual-speaker-input", "产品经理");
-    await app.type("id:meetings-manual-text-input", "最终决定：下周上线插件权限弹窗与热重载。");
-    await app.press("id:meetings-add-segment-btn");
-    await app.waitFor("text:最终决定：下周上线插件权限弹窗与热重载。");
+    // Single-meeting speaker rename (`我 (本机听写)` -> `架构师`)
+    await app.waitFor("id:meetings-speaker-rename-bar");
+    await app.type("id:meetings-rename-to-input", "架构师");
+    await app.press("id:meetings-rename-speaker-btn");
+    await app.waitFor("text:已将本次会议发言人「我 (本机听写)」重命名为「架构师」");
 
-    await app.type("id:meetings-manual-text-input", "待办：由前端团队跟进端到端测试覆盖。");
-    await app.press("id:meetings-add-segment-btn");
-    await app.waitFor("text:待办：由前端团队跟进端到端测试覆盖。");
+    // Export transcript -> shows real filePath in Toast and writes clipboard
+    await app.press("id:meetings-export-transcript-btn");
+    await app.waitFor("text:已导出听写稿（1 段）");
+    expect(
+      app.texts().some((line) => line.includes("/tmp/fdbase/recordings/exports/mtg-live-001.md")),
+    ).toBe(true);
 
-    // Generate structured minutes
+    // Generate structured minutes via server AI Gateway LLM endpoint
     await app.press("id:meetings-generate-minutes-btn");
     await app.waitFor("id:meetings-minutes-content");
-    await app.waitFor("id:meetings-action-items-list");
-    await app.waitFor("id:meetings-decisions-list");
+    await app.waitFor("text:AI Gateway LLM 生成");
+    await app.waitFor("text:AI 提炼：决定全面启用 FLAC 压缩与服务端 LLM 纪要生成。");
 
-    // Dispatch 1: Save as Space Page
+    // 3-way dispatch: Space Page, exact `meeting_action_items` Table, canonical MemoryHub URI
     await app.press("id:meetings-save-page-btn");
     await app.waitFor("id:meetings-open-page-btn");
 
-    // Dispatch 2: Write action items to Space Table
     await app.press("id:meetings-write-table-btn");
     await app.waitFor("id:meetings-open-tables-btn");
 
-    // Dispatch 3: Distill key decisions to MemoryHub
     await app.press("id:meetings-distill-memory-btn");
     await app.waitFor("id:meetings-open-memory-btn");
 
-    // Retry offline spool item
-    await app.press("id:meetings-spool-retry-spool-1");
-    await app.waitFor("text:离线音频已重试上传");
+    // Switch to historical server meeting from Space Meetings list
+    await app.press("id:meetings-history-item-mtg-hist-001");
+    await app.waitFor("text:历史会议回顾完成。");
+  });
+
+  test("degrades cleanly to local offline mode when server is unreachable", async () => {
+    const app = await open("./MeetingsTestHarness.tsx", {
+      width: 1280,
+      height: 920,
+      locale: "zh-Hans-CN",
+      network: buildMeetingsOfflineNetwork(),
+    });
+
+    await app.waitFor("id:meetings-view");
+    await app.waitFor("text:离线本机模式");
+
+    // Recording still works seamlessly offline
+    await app.press("id:meetings-start-btn");
+    await app.waitFor("id:meetings-stop-btn");
+    await app.press("id:meetings-stop-btn");
+    await app.waitFor("id:meetings-start-btn");
+
+    // Manual note + offline structured minutes generation fallback
+    await app.type("id:meetings-manual-speaker-input", "产品经理");
+    await app.type("id:meetings-manual-text-input", "最终决定：离线模式必须保持完整录音与纪要能力。");
+    await app.press("id:meetings-add-segment-btn");
+    await app.waitFor("text:最终决定：离线模式必须保持完整录音与纪要能力。");
+
+    await app.press("id:meetings-generate-minutes-btn");
+    await app.waitFor("id:meetings-minutes-content");
+    await app.waitFor("text:本机离线抽取");
   });
 });
