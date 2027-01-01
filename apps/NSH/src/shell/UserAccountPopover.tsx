@@ -35,6 +35,7 @@ import {
   pushToast,
   quickCaptureOpen,
   setAppearanceMode,
+  settingsNotificationDot,
 } from "../lib/store";
 import type { AppearanceMode } from "../lib/types";
 import {
@@ -47,6 +48,7 @@ import {
   ToneTooltip,
 } from "../ui";
 import { directionalPopoverClasses } from "./shellHelpers";
+import { WorkspaceSwitcherSection } from "./WorkspaceSwitcherPopover";
 
 async function copyTextToClipboard(text: string): Promise<void> {
   if (typeof Clipboard.writeText === "function") {
@@ -95,15 +97,19 @@ export function UserAccountPopover(): JSX.Element {
     activeServer()?.name ||
     (isRemote() ? t("account.remoteInstance") : t("account.localInstance"));
 
-  const instanceName = () =>
-    activeServer()?.name ||
-    (isRemote() ? t("account.remoteInstance") : t("account.localInstance"));
-
   const instanceStatusLabel = () => {
     if (isRemote()) {
       return isConnected() ? t("account.statusConnected") : t("account.statusOffline");
     }
     return isConnected() ? t("account.statusRunning") : t("account.statusOffline");
+  };
+
+  const settingsDot = () => settingsNotificationDot();
+  const settingsDotClass = () => {
+    const dot = settingsDot();
+    if (dot === "needs-you") return "bg-warning";
+    if (dot === "failed") return "bg-dot-failed";
+    return "bg-foreground";
   };
 
   const unreadCount = () => {
@@ -286,17 +292,11 @@ export function UserAccountPopover(): JSX.Element {
           </Button>
         </View>
 
-        <View class="gap-0.5">
-          <View class="flex-row items-center gap-1.5 min-w-0">
-            <ToneIcon
-              name={isRemote() ? "users" : "laptop"}
-              size={12}
-              class="tint-ink-tertiary shrink-0"
-            />
-            <Text class="text-xs text-ink-secondary truncate">
-              {`${instanceName()} · ${instanceStatusLabel()}`}
-            </Text>
-          </View>
+        <View class="gap-1">
+          <WorkspaceSwitcherSection
+            onCloseMenu={() => userMenuOpen.set(false)}
+            statusLabel={instanceStatusLabel()}
+          />
           <If when={Boolean(currentUser().status_note?.trim())}>
             <Text class="text-xs text-ink-tertiary truncate">
               {currentUser().status_note}
@@ -406,8 +406,34 @@ export function UserAccountPopover(): JSX.Element {
 
       <View class="h-[1px] bg-border my-0.5" />
 
-      {/* Zone 4 · Instance & Account Footer */}
+      {/* Zone 4 · Settings, Instance & Account Footer */}
       <View class="gap-0.5">
+        <Button
+          testID="nav-settings"
+          style={MOTION.hover}
+          onPress={() => {
+            userMenuOpen.set(false);
+            navigate("settings");
+          }}
+          class="w-full flex-row items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <View class="flex-row items-center gap-2 min-w-0 flex-1">
+            <ToneIcon name="settings" size={14} class="tint-ink-secondary shrink-0" />
+            <Text class="text-sm text-foreground truncate">{t("nav.settings")}</Text>
+          </View>
+          <View class="flex-row items-center gap-1.5 shrink-0">
+            <If when={settingsDot() !== "none"}>
+              <View
+                testID="nav-dot-settings"
+                class={`h-2 w-2 rounded-full shrink-0 ${settingsDotClass()}`}
+              />
+            </If>
+            <Text class="text-xs text-ink-tertiary tabular-nums">
+              {getWorkbenchShortcutLabel("nav.preferences")}
+            </Text>
+          </View>
+        </Button>
+
         <If
           when={isRemote()}
           else={
@@ -425,18 +451,6 @@ export function UserAccountPopover(): JSX.Element {
             </Button>
           }
         >
-          <Button
-            style={MOTION.hover}
-            onPress={() => {
-              userMenuOpen.set(false);
-              navigate("settings");
-            }}
-            class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <ToneIcon name="settings" size={14} class="tint-ink-secondary shrink-0" />
-            <Text class="text-sm text-foreground truncate">{t("account.preferences")}</Text>
-          </Button>
-
           <Button
             testID="user-sign-out-remote"
             style={MOTION.hover}

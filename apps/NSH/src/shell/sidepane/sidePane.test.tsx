@@ -130,6 +130,8 @@ describe("SidePane store lifecycle & scope contracts", () => {
     expect(visibleSidePaneTabs().length).toBe(1);
     expect(activeSidePaneTab()?.kind).toBe("new_tab");
     expect(activeSidePaneTab()?.key).toBe(SIDE_PANE_NEW_TAB_KEY);
+    // New tab uses neutral `file` icon instead of `plus` (zero double `+` next to `+` button)
+    expect(activeSidePaneTab()?.icon).toBe("file");
 
     // Close the single tab -> auto-collapses side pane
     closeSidePaneTab(activeSidePaneTab()!.id);
@@ -374,10 +376,12 @@ describe("SidePane headless UI integration", () => {
     const app = await open("./SidePaneTestHarness.tsx", DESKTOP_VIEWPORT);
     await app.waitFor("id:sp-harness-main");
 
-    // Global TitleBar toggle is visible on Home route and opens New Tab when empty
+    // Global fixed-anchor [◫右] toggle is visible on Home route and opens New Tab when empty
     await app.press("id:toggle-inspector");
     await app.waitFor("id:sidepane-new-tab-launcher");
     await app.waitFor("id:sidepane-newtab-search-input");
+    // No duplicate collapse button inside SidePaneTabBar (globally unique fixed-anchor [◫右])
+    expect(app.shows("id:sidepane-collapse-btn")).toBe(false);
     await app.waitFor("id:sidepane-launcher-card-primary:chat");
     await app.waitFor("id:sidepane-launcher-card-primary:files");
     await app.waitFor("id:sidepane-launcher-card-primary:changes");
@@ -442,7 +446,8 @@ describe("SidePane headless UI integration", () => {
     await app.press("id:sidepane-fullscreen-btn");
     await app.waitFor("id:sp-harness-main");
     await app.waitFor("text:open:true|vis:true|susp:false|fs:false");
-    await app.press("id:sidepane-collapse-btn");
+    // Collapse via the single globally unique fixed-anchor [◫右] toggle
+    await app.press("id:toggle-inspector");
     await app.waitFor("text:open:false|vis:false|susp:false|fs:false");
   });
 });

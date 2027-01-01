@@ -881,8 +881,8 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
       app.texts().includes("log:ptySpawn:/workspace/demo/.worktrees/feat-ui"),
     );
 
-    // Collapse Side Pane
-    await app.press("id:sidepane-collapse-btn");
+    // Collapse Side Pane via global toggle
+    await app.press("id:harness-toggle-inspector");
     expect(app.shows("id:sidepane-tab-bar")).toBe(false);
 
     // Trigger simulated local_run_event permission_request and approve once
@@ -1744,7 +1744,7 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
       const joined = app.texts().join(" ");
       return joined.includes("架构设计文档") && joined.includes("采用单引擎与进程内融合");
     });
-    await app.press("id:sidepane-collapse-btn");
+    await app.press("id:harness-toggle-inspector");
 
     // 4. Inline MessageEditCard edits user message and resends
     await app.press("id:agent-msg-msg-u1-edit");

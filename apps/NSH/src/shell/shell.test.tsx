@@ -67,7 +67,7 @@ test("navigates across sidebar routes, history back/forward, inspector, and comm
   await app.waitFor("text:导航");
 });
 
-test("creates and switches to a new space from TitleBar workspace popover", async () => {
+test("creates and switches to a new space from Account popover workspace switcher", async () => {
   const app = await open("./ShellTestHarness.tsx", {
     ...DESKTOP_VIEWPORT,
     network: {
@@ -82,6 +82,8 @@ test("creates and switches to a new space from TitleBar workspace popover", asyn
       },
     },
   });
+  await app.press("id:nav-user-menu");
+  await app.waitFor("id:workspace-switcher");
   await app.press("id:workspace-switcher");
   await app.waitFor("id:toggle-create-space");
   await app.press("id:toggle-create-space");
@@ -114,15 +116,27 @@ test("cycles sidebar through expanded (icon+label), rail (icon-only), and hidden
   expect(app.texts()).not.toContain("审批");
   expect(app.texts()).not.toContain("数据表");
 
-  // 1st click -> rail (icon-only)
+  // Frameless 3-column invariants: fixed-anchor toggles + bottom-left utility buttons + no standalone Settings in Sidebar
+  expect(app.shows("id:fixed-left-toggle-anchor")).toBe(true);
+  expect(app.shows("id:fixed-right-toggle-anchor")).toBe(true);
+  expect(app.shows("id:title-pill-command")).toBe(true);
+  expect(app.shows("id:title-notifications-btn")).toBe(true);
+  expect(app.shows("id:nav-settings")).toBe(false);
+
+  // 1st click -> rail (icon-only); fixed anchors stay mounted & rail top has no history arrows
   await app.press("id:toggle-sidebar");
   expect(app.texts()).not.toContain("知识库");
+  expect(app.shows("id:fixed-left-toggle-anchor")).toBe(true);
+  expect(app.shows("id:fixed-right-toggle-anchor")).toBe(true);
+  expect(app.shows("id:nav-back")).toBe(false);
   await app.press("id:nav-workspace");
   await app.waitFor("text:route:workspace");
 
-  // 2nd click -> hidden
+  // 2nd click -> hidden; fixed anchors still mounted
   await app.press("id:toggle-sidebar");
   expect(app.texts()).not.toContain("知识库");
+  expect(app.shows("id:fixed-left-toggle-anchor")).toBe(true);
+  expect(app.shows("id:fixed-right-toggle-anchor")).toBe(true);
 
   // 3rd click -> back to expanded
   await app.press("id:toggle-sidebar");
@@ -465,9 +479,12 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
   test("Sidebar isolates meeting_detected to settings (never agent) and converges botAttentionDots into unified agent hub", async () => {
     const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
 
-    // Trigger meeting_detected edge event
+    // Trigger meeting_detected edge event -> settings dot lives inside Account popover (never agent)
     await app.press("id:test-edge-events");
+    await app.waitFor("id:title-notifications-dot");
+    await app.press("id:nav-user-menu");
     await app.waitFor("id:nav-dot-settings");
+    await app.keyboard.press("escape");
     expect(app.shows("id:nav-dot-agent")).toBe(false);
     expect(app.shows("id:nav-bots")).toBe(false);
 
@@ -615,7 +632,9 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     const app = await open("./ShellTestHarness.tsx", { ...DESKTOP_VIEWPORT, platform: "macos" });
     expect(app.texts()).toContain("对话");
     expect(app.texts()).toContain("记忆");
-    expect(app.texts()).toContain("设置");
+    expect(app.texts()).toContain("查找");
+    expect(app.texts()).toContain("通知");
+    expect(app.shows("id:nav-settings")).toBe(false);
 
     // Drag "记忆" directly onto "对话" via real pointer drag gesture
     await app.drag("id:nav-memory", "id:nav-agent");
@@ -623,8 +642,8 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     // Dragging must not accidentally navigate to the dragged route
     expect(app.texts()).toContain("route:home");
 
-    // All nav items must stay rendered and interactive after switching to custom order
-    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "设置"]) {
+    // All nav items + bottom-left utility buttons must stay rendered and interactive after switching to custom order
+    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "查找", "通知"]) {
       expect(app.texts()).toContain(label);
     }
     await app.wait(80);
@@ -637,7 +656,7 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.press("id:nav-reset-order-memory");
     await app.waitFor("text:navOrder:agent,home,workspace,memory,calendar,meetings,plugins|custom:no");
 
-    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "设置"]) {
+    for (const label of ["对话", "主页", "知识库", "记忆", "日历", "会议", "插件市场", "查找", "通知"]) {
       expect(app.texts()).toContain(label);
     }
     await app.press("id:nav-agent");
@@ -696,9 +715,11 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
     await app.waitFor("id:nav-rail");
 
-    // Navigate to Memory first, then enter Settings via Sidebar button
+    // Navigate to Memory first, then enter Settings via Account popover menu
     await app.press("id:test-go-memory");
     await app.waitFor("text:route:memory");
+    await app.press("id:nav-user-menu");
+    await app.waitFor("id:nav-settings");
     await app.press("id:nav-settings");
     await app.waitFor("text:route:settings");
 

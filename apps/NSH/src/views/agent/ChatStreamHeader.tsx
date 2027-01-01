@@ -13,7 +13,7 @@ import type { StreamingExitState } from "./zcodeChatModel";
 export interface ChatStreamHeaderProps {
   title: string;
   streamExit: StreamingExitState;
-  /** @deprecated Global side pane toggle lives exclusively in `TitleBarChrome` (`docs/design/side-pane.md` §1). */
+  /** @deprecated Global side pane toggle lives exclusively in `WorkbenchShell` (`docs/design/side-pane.md` §1). */
   inspectorOpen?: boolean;
   staleConfigEpoch: number | null;
   findOpen: boolean;
@@ -23,7 +23,7 @@ export interface ChatStreamHeaderProps {
   onOpenRuntime: () => void;
   onOpenDiagnostics: () => void;
   onExportMarkdown: () => void;
-  /** @deprecated Global side pane toggle lives exclusively in `TitleBarChrome`. */
+  /** @deprecated Global side pane toggle lives exclusively in `WorkbenchShell`. */
   onToggleInspector?: () => void;
   onReconnectConfigEpoch: () => void;
   onFindQueryChange: (q: string) => void;

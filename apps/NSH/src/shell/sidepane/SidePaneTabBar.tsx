@@ -1,10 +1,10 @@
 /**
- * SidePaneTabBar — Single-row 48px tab strip for `SidePaneHost` (`docs/design/side-pane.md` §2).
- * Left: `⌄` overview + adaptive shrinking tabs (156px -> 60px) with hover/active close & context menu + `+`.
- * Right: `[⛶ Fullscreen]` and `[◫ Collapse]` window controls.
+ * SidePaneTabBar — Single-row 40px draggable `<TitleBar>` tab strip for `SidePaneHost` (`docs/design/side-pane.md` §2).
+ * Left: `⌄` overview + horizontally scrollable adaptive tabs (156px -> 60px) with `+` placed directly after the last tab.
+ * Right: `[⛶ Fullscreen]` neatly aligned beside the globally unique fixed-anchor `[◫右]` toggle (`paddingRight: 42`).
  */
 import { cleanup, type JSX, Scroll, signal, Text, View } from "nsh";
-import { Button, ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
+import { Button, ContextMenu, MenuItem, MenuSeparator, TitleBar } from "nsh/base";
 import { t } from "../../lib/i18n";
 import {
   ESCAPE_PRIORITY,
@@ -12,6 +12,7 @@ import {
   registerEscapeLayer,
 } from "../../lib/shortcuts";
 import { MOTION, ToneIcon, ToneTooltip } from "../../ui";
+import { mainHeaderLeftClearance } from "../chromeInsets";
 import {
   activateSidePaneTab,
   activeSidePaneTabId,
@@ -22,7 +23,6 @@ import {
   sidePaneFullscreen,
   toggleFullscreen,
   togglePinTab,
-  toggleSidePane,
   visibleSidePaneTabs,
 } from "./sidePaneStore";
 import { defaultIconForTabKind } from "./sidePaneTypes";
@@ -39,11 +39,15 @@ export function SidePaneTabBar(): JSX.Element {
   cleanup(unregisterEsc);
 
   return (
-    <View
+    <TitleBar
       testID="sidepane-tab-bar"
-      class="h-[48px] px-2 border-b border-border flex-row items-center justify-between gap-1 shrink-0 select-none"
+      style={{
+        paddingLeft: sidePaneFullscreen() ? mainHeaderLeftClearance() : 8,
+        paddingRight: 42,
+      }}
+      class="h-[40px] border-b border-border flex-row items-center justify-between gap-1 shrink-0 select-none"
     >
-      {/* Left: Overview `⌄` + Horizontally Scrollable Adaptive Tabs (156px -> 60px) + `+` New Tab */}
+      {/* Left: Overview `⌄` + Horizontally Scrollable Adaptive Tabs (156px -> 60px) with `+` directly after last tab */}
       <View class="flex-1 min-w-0 flex-row items-center gap-1">
         <SidePaneTabOverview />
 
@@ -69,7 +73,7 @@ export function SidePaneTabBar(): JSX.Element {
                   trigger={
                     <View
                       testID={`sidepane-tab-${tab().key}`}
-                      class={`group flex-1 max-w-[156px] min-w-[60px] h-8 rounded-[8px] flex-row items-center gap-1 pl-2 pr-1 ${
+                      class={`group w-[156px] max-w-[156px] min-w-[60px] shrink h-7 rounded-[8px] flex-row items-center gap-1 pl-2 pr-1 ${
                         isActive()
                           ? "bg-tint-field"
                           : "bg-transparent hover:bg-tint-group"
@@ -163,21 +167,21 @@ export function SidePaneTabBar(): JSX.Element {
               );
             }}
           </Each>
-        </Scroll>
 
-        <Button
-          testID="sidepane-new-tab-btn"
-          accessibilityLabel={t("sidepane.newTabA11y")}
-          tooltip={<ToneTooltip label={t("sidepane.newTab")} placement="bottom" />}
-          style={MOTION.press}
-          onPress={() => openNewTab()}
-          class="h-7 w-7 items-center justify-center rounded-[8px] hover:bg-tint-field active:scale-[0.96] shrink-0"
-        >
-          <ToneIcon name="plus" size={14} class="tint-ink-secondary" />
-        </Button>
+          <Button
+            testID="sidepane-new-tab-btn"
+            accessibilityLabel={t("sidepane.newTabA11y")}
+            tooltip={<ToneTooltip label={t("sidepane.newTab")} placement="bottom" />}
+            style={MOTION.press}
+            onPress={() => openNewTab()}
+            class="h-7 w-7 items-center justify-center rounded-[8px] hover:bg-tint-field active:scale-[0.96] shrink-0"
+          >
+            <ToneIcon name="plus" size={14} class="tint-ink-secondary" />
+          </Button>
+        </Scroll>
       </View>
 
-      {/* Right Window Controls: Fullscreen [⛶] & Collapse [◫] */}
+      {/* Right Window Control: Fullscreen [⛶] (fixed-anchor [◫右] lives in WorkbenchShell) */}
       <View class="flex-row items-center gap-0.5 shrink-0">
         <Button
           testID="sidepane-fullscreen-btn"
@@ -207,24 +211,7 @@ export function SidePaneTabBar(): JSX.Element {
             class={sidePaneFullscreen() ? "tint-foreground" : "tint-ink-secondary"}
           />
         </Button>
-
-        <Button
-          testID="sidepane-collapse-btn"
-          accessibilityLabel={t("sidepane.collapse")}
-          tooltip={
-            <ToneTooltip
-              label={t("sidepane.collapse")}
-              shortcut={getWorkbenchShortcutLabel("inspector.toggle")}
-              placement="bottom"
-            />
-          }
-          style={MOTION.press}
-          onPress={toggleSidePane}
-          class="h-7 w-7 items-center justify-center rounded-[8px] hover:bg-tint-field active:scale-[0.96]"
-        >
-          <ToneIcon name="panel-right" size={14} class="tint-ink-secondary" />
-        </Button>
       </View>
-    </View>
+    </TitleBar>
   );
 }

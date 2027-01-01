@@ -186,7 +186,7 @@ export function openSidePaneTab(
 
 export function openNewTab(opts?: { openPane?: boolean }): SidePaneTab {
   return openSidePaneTab(
-    { key: SIDE_PANE_NEW_TAB_KEY, kind: "new_tab", title: t("sidepane.newTab"), icon: "plus", scope: "workspace" },
+    { key: SIDE_PANE_NEW_TAB_KEY, kind: "new_tab", title: t("sidepane.newTab"), icon: "file", scope: "workspace" },
     { activate: true, openPane: opts?.openPane ?? true },
   );
 }

@@ -77,7 +77,7 @@ export const SIDE_PANE_KIND_META: Readonly<Record<SidePaneTabKind, SidePaneKindM
   Object.freeze({
     new_tab: {
       kind: "new_tab",
-      defaultIcon: "plus",
+      defaultIcon: "file",
       pluginId: null,
       requiresLocalHarness: false,
       defaultScope: "workspace",

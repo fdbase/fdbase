@@ -141,11 +141,12 @@ export function SidePaneNewTabLauncher(props: SidePaneNewTabLauncherProps): JSX.
       contentClass="px-6 py-8 items-center"
     >
       <View class="w-full max-w-[520px] gap-6">
-        {/* 1. Unified Search Input */}
+        {/* 1. Unified Search Input (calm resting field; subtle border focus only when focused) */}
         <View class="gap-2">
           <ToneInput
             value={query()}
-            autoFocus={true}
+            subtleFocus={true}
+            prefix={<ToneIcon name="search" size={14} class="tint-ink-tertiary shrink-0" />}
             placeholder={t("sidepane.newTab.searchPlaceholder")}
             testID="sidepane-newtab-search-input"
             onChange={(v) => {

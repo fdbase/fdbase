@@ -29,6 +29,8 @@ export interface ToneInputProps {
   /** Accessible label for the hide button when revealed (default `"Hide value"`). */
   hideLabel?: string;
   readonly?: boolean;
+  /** Uses a quiet hairline border at rest and subtle border emphasis on focus (no heavy focus ring). */
+  subtleFocus?: boolean;
   autoFocus?: boolean;
   autoCorrect?: boolean;
   spellCheck?: boolean;
@@ -69,7 +71,19 @@ export function ToneInput(props: ToneInputProps): JSX.Element {
       </If>
       <View
         style={resolveMotionStyle(MOTION.hover)}
-        class={`flex-row items-center gap-2 rounded-md bg-tint-field px-2.5 ${props.multiline ? "py-2 items-start border border-border" : "h-8"} ${focused() ? "outline-2 outline-ring bg-composer" : ""} ${props.error ? "outline-1 outline-destructive" : ""}`}
+        class={`flex-row items-center gap-2 rounded-md bg-tint-field px-2.5 ${
+          props.multiline
+            ? "py-2 items-start border border-border"
+            : props.subtleFocus
+              ? "h-8 border border-border"
+              : "h-8"
+        } ${
+          focused()
+            ? props.subtleFocus
+              ? "border-outline bg-composer"
+              : "outline-2 outline-ring bg-composer"
+            : ""
+        } ${props.error ? "outline-1 outline-destructive" : ""}`}
       >
         <If when={Boolean(props.prefix)}>{props.prefix}</If>
         <Input
