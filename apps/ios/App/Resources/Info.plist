@@ -60,6 +60,10 @@
 	<string>FDBase 需要使用麦克风进行会议录音，并支持弱网离线分段保存与防打断续录。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>FDBase 可使用设备端离线语音识别在录音过程中生成本地实时预览字幕，音频不会上传至第三方语音服务。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

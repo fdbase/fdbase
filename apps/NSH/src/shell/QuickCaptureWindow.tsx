@@ -16,6 +16,7 @@ import {
 } from "../lib/store";
 import type { QuickCaptureMode } from "../lib/types";
 import { G2, ToneButton, ToneInput, ToneSegmented, type ToneSegmentedItem } from "../ui";
+import { ToneDictationBar } from "../ui/ToneDictationBar";
 
 const MODES: { id: QuickCaptureMode; labelKey: MessageKey; placeholderKey: MessageKey; ctaKey: MessageKey }[] = [
   { id: "note", labelKey: "capture.note.label", placeholderKey: "capture.note.placeholder", ctaKey: "capture.note.cta" },
@@ -146,20 +147,34 @@ function QuickCaptureInner(): JSX.Element {
           onChange={(v) => body.set(v)}
         />
 
-        <View class="flex-row items-center justify-end gap-2 pt-1">
-          <ToneButton
-            variant="ghost"
-            label={t("common.cancel")}
-            onPress={() => quickCaptureOpen.set(false)}
+        <View class="flex-row items-center justify-between gap-2 pt-1">
+          <ToneDictationBar
+            value={() => body()}
+            onChange={(next) => body.set(next)}
+            onError={(msg) =>
+              pushToast({
+                title: t("agent.voiceStartA11y"),
+                description: msg,
+                severity: "warning",
+              })
+            }
+            testIDPrefix="quick-capture-dictation"
           />
-          <ToneButton
-            variant="primary"
-            label={t(activeSpec().ctaKey)}
-            busy={submitting()}
-            disabled={body().trim().length === 0}
-            testID="quick-capture-submit"
-            onPress={() => void submit()}
-          />
+          <View class="flex-row items-center gap-2">
+            <ToneButton
+              variant="ghost"
+              label={t("common.cancel")}
+              onPress={() => quickCaptureOpen.set(false)}
+            />
+            <ToneButton
+              variant="primary"
+              label={t(activeSpec().ctaKey)}
+              busy={submitting()}
+              disabled={body().trim().length === 0}
+              testID="quick-capture-submit"
+              onPress={() => void submit()}
+            />
+          </View>
         </View>
       </View>
     </Dialog>

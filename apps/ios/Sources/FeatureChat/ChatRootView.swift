@@ -11,19 +11,26 @@ public struct ChatRootView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private let viewModel: ChatViewModel?
+    private let dictationSession: ChatDictationSession?
     private let onNavigateBack: (() -> Void)?
 
     public init(
         viewModel: ChatViewModel? = nil,
+        dictationSession: ChatDictationSession? = nil,
         onNavigateBack: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
+        self.dictationSession = dictationSession
         self.onNavigateBack = onNavigateBack
     }
 
     public var body: some View {
         if let viewModel {
-            ChatContentView(viewModel: viewModel, onNavigateBack: onNavigateBack)
+            ChatContentView(
+                viewModel: viewModel,
+                externalDictationSession: dictationSession,
+                onNavigateBack: onNavigateBack
+            )
         } else {
             VStack(spacing: 0) {
                 ToneHeaderBar(title: "对话")
@@ -48,10 +55,16 @@ private struct ChatContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Bindable var viewModel: ChatViewModel
+    let externalDictationSession: ChatDictationSession?
     let onNavigateBack: (() -> Void)?
 
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     @State private var userDetachedFromBottom: Bool = false
+    @State private var fallbackDictationSession = ChatDictationSession()
+
+    private var dictationSession: ChatDictationSession {
+        externalDictationSession ?? fallbackDictationSession
+    }
 
     var body: some View {
         let callbacks = viewModel.makeToneIRCallbacks()
@@ -297,12 +310,43 @@ private struct ChatContentView: View {
                 .fill(theme.colors.borderColor(subtle: true, for: colorScheme, contrast: colorSchemeContrast))
                 .frame(height: 0.5)
 
+            if dictationSession.isActive || dictationSession.phase == .error {
+                ChatDictationBar(
+                    phase: dictationSession.phase,
+                    statusMessage: dictationSession.statusMessage,
+                    onCancel: {
+                        dictationSession.cancelAndRestore { viewModel.composerInput = $0 }
+                    },
+                    onConfirm: {
+                        dictationSession.confirm { viewModel.composerInput = $0 }
+                    },
+                    onDismissError: {
+                        dictationSession.dismissError()
+                    }
+                )
+                .background(theme.colors.bgSurface.color(for: colorScheme))
+            }
+
             HStack(alignment: .bottom, spacing: ToneTokens.Spacing.space2) {
+                ToneIconButton(
+                    systemImage: dictationSession.isActive ? "mic.fill" : "mic",
+                    accessibilityLabel: dictationSession.isActive ? "停止语音听写" : "开始语音听写"
+                ) {
+                    dictationSession.toggle(currentDraft: viewModel.composerInput) {
+                        viewModel.composerInput = $0
+                    }
+                }
+                .disabled(viewModel.sessionRevoked)
+                .accessibilityIdentifier("chat_dictation_btn")
+
                 TextField(
                     placeholderText,
                     text: $viewModel.composerInput,
                     axis: .vertical
                 )
+                .onChange(of: viewModel.composerInput) { _, newValue in
+                    dictationSession.handleManualEdit(newValue)
+                }
                 .toneInputFont()
                 .lineLimit(1...5)
                 .foregroundStyle(theme.colors.ink.color(for: colorScheme))
