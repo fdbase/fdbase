@@ -8,6 +8,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import type { MemoryCitationItem } from '../../hooks/useMemoryHub';
+import { rankInlineMemoryCitations } from './memoryInlineHelpers';
 import './memory-inline.css';
 
 export interface MemoryInlineCitationsProps {
@@ -16,32 +17,6 @@ export interface MemoryInlineCitationsProps {
   onNavigateFdbUri?: (sourceUri: string) => void;
   onCorrectMemory?: (entryId: string) => void;
   className?: string;
-}
-
-/**
- * Deduplicates citations by `entry_id` (keeping the highest score) and sorts
- * deterministically by descending score then `entry_id`, matching E7 backend ranking.
- */
-export function rankInlineMemoryCitations(
-  citations: MemoryCitationItem[],
-  maxItems = 8,
-): MemoryCitationItem[] {
-  if (maxItems <= 0 || citations.length === 0) return [];
-  const sorted = [...citations].sort((a, b) => {
-    const scoreA = typeof a.score === 'number' && Number.isFinite(a.score) ? a.score : 0;
-    const scoreB = typeof b.score === 'number' && Number.isFinite(b.score) ? b.score : 0;
-    if (scoreB !== scoreA) return scoreB - scoreA;
-    return a.entry_id.localeCompare(b.entry_id);
-  });
-  const seen = new Set<string>();
-  const result: MemoryCitationItem[] = [];
-  for (const item of sorted) {
-    if (!item.entry_id || seen.has(item.entry_id)) continue;
-    seen.add(item.entry_id);
-    result.push(item);
-    if (result.length >= maxItems) break;
-  }
-  return result;
 }
 
 export function MemoryInlineCitations({

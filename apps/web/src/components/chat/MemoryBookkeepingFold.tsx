@@ -1,30 +1,14 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Database } from 'lucide-react';
+import type { MemoryBookkeepingStep } from './memoryInlineHelpers';
 import './memory-inline.css';
 
-export interface MemoryBookkeepingStep {
-  id: string;
-  tool_name: string;
-  summary: string;
-  status: 'running' | 'completed' | 'failed';
-  timestamp?: string;
-}
+export type { MemoryBookkeepingStep };
 
 export interface MemoryBookkeepingFoldProps {
   steps: MemoryBookkeepingStep[];
   defaultExpanded?: boolean;
   className?: string;
-}
-
-const BOOKKEEPING_TOOL_RE =
-  /^(?:memory_(?:bookkeeping|touch|access_log|warm_patch|prune|dream_sync|stats|mark_stale)|bookkeeping(?:[._-].*)?)$/i;
-
-/**
- * Classifies whether a tool invocation is a silent background memory bookkeeping call
- * that should be folded out of the main reading stream by default.
- */
-export function isBookkeepingMemoryTool(toolName: string): boolean {
-  return BOOKKEEPING_TOOL_RE.test(toolName.trim());
 }
 
 const STATUS_LABELS: Record<MemoryBookkeepingStep['status'], string> = {

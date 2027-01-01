@@ -6,6 +6,7 @@ import type {
   MemoryDreamProposalView,
   MemoryDreamRunView,
 } from '../../hooks/useMemoryHub';
+import { buildDreamBatchDecisionPayload } from './memoryInlineHelpers';
 import './memory-inline.css';
 
 export interface MemoryInlineDreamApprovalCardProps {
@@ -27,35 +28,6 @@ const ACTION_LABELS: Record<MemoryDreamProposalAction, string> = {
   move_cold: '迁冷层',
   retire: '归档',
 };
-
-/**
- * Pure helper constructing the batch HITL decision payload for partial or reject-all approval.
- */
-export function buildDreamBatchDecisionPayload(
-  proposals: ReadonlyArray<Pick<MemoryDreamProposalView, 'id'>>,
-  selectedIds: ReadonlySet<string>,
-  mode: 'apply_selected' | 'reject_all',
-): MemoryDreamBatchDecisionRequest {
-  if (mode === 'reject_all') {
-    return {
-      approved_proposal_ids: [],
-      rejected_proposal_ids: proposals.map((item) => item.id),
-    };
-  }
-  const approved: string[] = [];
-  const rejected: string[] = [];
-  for (const item of proposals) {
-    if (selectedIds.has(item.id)) {
-      approved.push(item.id);
-    } else {
-      rejected.push(item.id);
-    }
-  }
-  return {
-    approved_proposal_ids: approved,
-    rejected_proposal_ids: rejected,
-  };
-}
 
 export function MemoryInlineDreamApprovalCard({
   run,

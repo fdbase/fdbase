@@ -7,15 +7,16 @@ import type {
   SpaceId,
 } from '../../api/types';
 import { Popover, Select } from '../../primitives';
+import {
+  buildSuggestedMemoryDraft,
+  isImeComposingKeyEvent,
+  shouldSubmitMemorySaveKeyEvent,
+  type ImeKeyEventLike,
+  type SuggestedMemoryDraft,
+} from './memoryInlineHelpers';
 import './memory-inline.css';
 
-export interface SuggestedMemoryDraft {
-  content: string;
-  kind: MemoryKind;
-  tier: MemoryTier;
-  topicPath: string;
-  sourceUri: string;
-}
+export type { ImeKeyEventLike, SuggestedMemoryDraft };
 
 export interface MemoryInlineSavePopoverProps {
   spaceId: SpaceId;
@@ -49,90 +50,6 @@ const TIER_OPTIONS: ReadonlyArray<{ value: MemoryTier; label: string }> = [
   { value: 'hot_index', label: '热层索引（开场注入）' },
   { value: 'cold_note', label: '冷层主题（按需召回）' },
 ];
-
-export interface ImeKeyEventLike {
-  key?: string;
-  keyCode?: number;
-  metaKey?: boolean;
-  ctrlKey?: boolean;
-  nativeEvent?: { isComposing?: boolean };
-  isComposing?: boolean;
-}
-
-/**
- * Chinese / CJK IME guard: returns true while an IME composition session is active
- * so Enter/Escape never prematurely submits or dismisses the popover.
- */
-export function isImeComposingKeyEvent(event: ImeKeyEventLike): boolean {
-  return Boolean(
-    event.nativeEvent?.isComposing ||
-      event.isComposing ||
-      event.keyCode === 229,
-  );
-}
-
-/**
- * Determines whether a keyboard event on the save popover textarea should submit.
- */
-export function shouldSubmitMemorySaveKeyEvent(
-  event: ImeKeyEventLike,
-): boolean {
-  if (isImeComposingKeyEvent(event)) return false;
-  return event.key === 'Enter' && Boolean(event.metaKey || event.ctrlKey);
-}
-
-/**
- * Builds deterministic default draft fields for one-click "沉淀为记忆".
- */
-export function buildSuggestedMemoryDraft(input: {
-  spaceId: SpaceId;
-  messageId: string;
-  conversationId?: string;
-  content: string;
-  suggestedKind?: MemoryKind;
-  suggestedTier?: MemoryTier;
-  suggestedTopicPath?: string;
-}): SuggestedMemoryDraft {
-  const trimmed = input.content.trim();
-  const kind: MemoryKind =
-    input.suggestedKind ??
-    (/偏好|习惯|称呼|风格/.test(trimmed)
-      ? 'preference'
-      : /决定|方案|拍板|选型/.test(trimmed)
-        ? 'decision'
-        : /步骤|流程|规范/.test(trimmed)
-          ? 'procedure'
-          : 'fact');
-
-  const tier: MemoryTier =
-    input.suggestedTier ??
-    (trimmed.length > 0 && trimmed.length <= 160 && (kind === 'preference' || kind === 'decision')
-      ? 'hot_index'
-      : 'cold_note');
-
-  const defaultTopicByKind: Record<MemoryKind, string> = {
-    fact: 'facts/chat',
-    preference: 'preferences/workflow',
-    decision: 'decisions/chat',
-    procedure: 'procedures/chat',
-    episode: 'episodes/chat',
-  };
-
-  const topicPath =
-    input.suggestedTopicPath?.trim() || defaultTopicByKind[kind];
-
-  const sourceUri = input.conversationId
-    ? `fdb://${input.spaceId}/conversations/${input.conversationId}/messages/${input.messageId}`
-    : `fdb://${input.spaceId}/messages/${input.messageId}`;
-
-  return {
-    content: trimmed,
-    kind,
-    tier,
-    topicPath,
-    sourceUri,
-  };
-}
 
 export function MemoryInlineSavePopover({
   spaceId,
