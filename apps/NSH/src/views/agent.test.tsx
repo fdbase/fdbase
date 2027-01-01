@@ -497,9 +497,9 @@ describe("Agent Workbench pure reducers & store invariants", () => {
     expect(coalescer.hasPending()).toBe(false);
     coalescer.dispose();
 
-    // 2. Reasoning auto-expand while streaming & auto-collapse on done (respecting manual override)
+    // 2. Reasoning defaults collapsed even while streaming, and strictly preserves manual override
     const r0 = createInitialReasoningCollapseState(true);
-    expect(r0.expanded).toBe(true);
+    expect(r0.expanded).toBe(false);
     const r1 = reduceReasoningCollapseState(r0, { type: "sync_streaming", streaming: false });
     expect(r1.expanded).toBe(false);
     const r2 = reduceReasoningCollapseState(r1, { type: "toggle" });
@@ -1001,11 +1001,12 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     await app.press("id:agent-effort-cycle");
     await app.waitUntil(() => app.texts().includes("低"));
 
-    // 3. ReasoningBlock auto-expands while streaming thinking_delta, then auto-collapses on finish
+    // 3. ReasoningBlock defaults collapsed while streaming with live tail excerpt capsule
     await app.press("id:harness-emit-thinking-start");
     await app.waitFor("id:agent-msg-run-zcode-1-reasoning");
-    await app.waitFor("id:agent-msg-run-zcode-1-reasoning-content");
-    expect(app.texts().join(" ")).toContain("梳理架构边界与依赖关系");
+    expect(app.shows("id:agent-msg-run-zcode-1-reasoning-content")).toBe(false);
+    await app.waitFor("id:agent-msg-run-zcode-1-reasoning-preview");
+    expect(app.texts().join(" ")).toContain("第二步：核对工具调用分组规则");
 
     // 4. Consecutive read/search tools group into collapsible ToolGroupBlock
     await app.press("id:harness-emit-tool-group");
@@ -1016,12 +1017,16 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     expect(app.texts()).toContain("读取 ChatStreamPane.tsx");
     expect(app.texts()).toContain("检索 Tone UI 规范");
 
-    // Finish thinking -> ReasoningBlock auto-collapses cleanly into summary pill
+    // Finish turn -> completed turn rolls up cleanly into compact 「已工作 Ns」 collapsible
     await app.press("id:harness-emit-thinking-done");
-    await app.waitUntil(() => !app.shows("id:agent-msg-run-zcode-1-reasoning-content"));
-    expect(app.texts().join(" ")).toContain("已思考 1.4s");
+    await app.waitFor("id:agent-msg-run-zcode-1-turn-work-toggle");
+    expect(app.shows("id:agent-msg-run-zcode-1-turn-work-content")).toBe(false);
+    expect(app.texts().join(" ")).toContain("已工作");
 
-    // Manual toggle re-expands collapsed ReasoningBlock
+    // Expand outer rollup, then manually expand ReasoningBlock inside
+    await app.press("id:agent-msg-run-zcode-1-turn-work-toggle");
+    await app.waitFor("id:agent-msg-run-zcode-1-turn-work-content");
+    expect(app.texts().join(" ")).toContain("已思考 1.4s");
     await app.press("id:agent-msg-run-zcode-1-reasoning-toggle");
     await app.waitFor("id:agent-msg-run-zcode-1-reasoning-content");
 

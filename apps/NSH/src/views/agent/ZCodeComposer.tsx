@@ -8,89 +8,43 @@
  * (`POPOVER` -> `INLINE_EDIT` -> `STREAM_ABORT`) with zero raw `keymap.bind("escape")`.
  */
 import {
-  cleanup,
-  computed,
-  effect,
-  type InputRef,
-  type JSX,
-  keymap,
-  linkedSignal,
-  type PasteEvent,
-  signal,
-  Text,
-  untracked,
-  View,
+  cleanup, computed, effect, type InputRef, type JSX, keymap, linkedSignal,
+  type PasteEvent, signal, Text, untracked, View,
 } from "nsh";
 import { Button, Input } from "nsh/base";
 import { resolvedLocale, t } from "../../lib/i18n";
 import { ESCAPE_PRIORITY, registerEscapeLayer } from "../../lib/shortcuts";
 import { pushToast, typographyPrefs } from "../../lib/store";
 import type {
-  ExecutionPermissionMode,
-  GatewayModelItem,
-  HarnessAgentInfo,
-  ReasoningEffortLevel,
+  ExecutionPermissionMode, GatewayModelItem, HarnessAgentInfo, ReasoningEffortLevel,
 } from "../../lib/types";
 import { MOTION, resolveMotionStyle, ToneIcon, ToneTooltip } from "../../ui";
 import { appendMentionToken } from "./agentState";
 import {
-  applyWorkspaceRefSelection,
-  bindComposerNormalKeys,
-  dispatchBuiltinSlashCommand,
-  extractMentionTriggerAtCaret,
-  extractSlashTrigger,
-  filterAndSortWorkspaceRefs,
-  filterSlashCommandsAndSkills,
-  getBuiltinSlashCommands,
-  groupWorkspaceRefs,
-  type MentionTriggerMatch,
-  normalizeLeadingSlashAlias,
-  type SlashCommandItem,
+  applyWorkspaceRefSelection, bindComposerNormalKeys, dispatchBuiltinSlashCommand,
+  extractMentionTriggerAtCaret, extractSlashTrigger, filterAndSortWorkspaceRefs,
+  filterSlashCommandsAndSkills, getBuiltinSlashCommands, groupWorkspaceRefs,
+  type MentionTriggerMatch, normalizeLeadingSlashAlias, type SlashCommandItem,
   type WorkspaceRefItem,
 } from "./chatWorkspaceRefs";
 import {
-  canSubmitComposerPayload,
-  classifyFileDropEvent,
-  classifyPasteEvent,
-  type ComposerAttachment,
-  createFileDragCounter,
-  type FileDropEventLike,
-  type LegacyAttachmentLike,
-  MAX_ATTACHMENT_FILE_BYTES,
-  mergeAttachments,
+  canSubmitComposerPayload, classifyFileDropEvent, classifyPasteEvent,
+  type ComposerAttachment, createFileDragCounter, type FileDropEventLike,
+  type LegacyAttachmentLike, MAX_ATTACHMENT_FILE_BYTES, mergeAttachments,
   partitionClassifiedAttachments,
 } from "./composerAttachments";
 import {
-  bindComposerEscapeLayers,
-  clearComposerDraft,
-  type ComposerQuoteRef,
-  getCachedComposerDraft,
-  getCachedPromptHistory,
-  isCaretOnFirstLine,
-  isCaretOnLastLine,
-  loadComposerDraft,
-  loadPromptHistory,
-  navigatePromptHistory,
-  recordSentPrompt,
-  saveComposerDraftNow,
-  scheduleSaveComposerDraft,
+  bindComposerEscapeLayers, clearComposerDraft, type ComposerQuoteRef,
+  getCachedComposerDraft, getCachedPromptHistory, isCaretOnFirstLine, isCaretOnLastLine,
+  loadComposerDraft, loadPromptHistory, navigatePromptHistory, recordSentPrompt,
+  saveComposerDraftNow, scheduleSaveComposerDraft,
 } from "./composerDraftStore";
 import {
-  type ComposerAttachmentItem,
-  type ComposerAttachmentKind,
-  type ComposerMentionGroup,
-  type ComposerMentionOption,
-  type ComposerMentionResourceKind,
-  type ComposerSendPayloadMeta,
-  EFFORT_KEYS,
-  extractComposerMentionQuery,
-  extractComposerSlashQuery,
-  filterComposerSlashCommands,
-  formatAttachmentSize,
-  insertMentionOption,
-  matchSlashSubmission,
-  normalizeAnyAttachment,
-  resolveAttachmentIconName,
+  type ComposerAttachmentItem, type ComposerAttachmentKind, type ComposerMentionGroup,
+  type ComposerMentionOption, type ComposerMentionResourceKind, type ComposerSendPayloadMeta,
+  EFFORT_KEYS, extractComposerMentionQuery, extractComposerSlashQuery,
+  filterComposerSlashCommands, formatAttachmentSize, insertMentionOption,
+  matchSlashSubmission, normalizeAnyAttachment, resolveAttachmentIconName,
 } from "./composerHelpers";
 import {
   ComposerAttachmentChipsStrip,
@@ -112,6 +66,11 @@ import { type ContextUsageBreakdown, ContextUsagePopover } from "./ContextUsageP
 import { ModelSelectorPopover, ModelTriggerButton } from "./ModelSelectorPopover";
 import { cycleSafePermissionMode, ModeSwitchPopover } from "./ModeSwitchPopover";
 import {
+  ComposerStreamingHint,
+  SelectionReferenceChipStrip,
+  type SelectionReferenceItem,
+} from "./SelectionReferenceChip";
+import {
   ComposerChipsStrip,
   type ComposerSlashCommand,
   SlashCommandPopover,
@@ -125,23 +84,13 @@ import {
 } from "./zcodeChatModel";
 
 export type {
-  ComposerAttachmentItem,
-  ComposerAttachmentKind,
-  ComposerMentionGroup,
-  ComposerMentionOption,
-  ComposerMentionResourceKind,
-  ComposerQuoteRef,
-  ComposerSendPayloadMeta,
-  ComposerSlashCommand,
+  ComposerAttachmentItem, ComposerAttachmentKind, ComposerMentionGroup,
+  ComposerMentionOption, ComposerMentionResourceKind, ComposerQuoteRef,
+  ComposerSendPayloadMeta, ComposerSlashCommand, SelectionReferenceItem,
 };
 export {
-  extractComposerMentionQuery,
-  extractComposerSlashQuery,
-  filterComposerSlashCommands,
-  formatAttachmentSize,
-  insertMentionOption,
-  matchSlashSubmission,
-  resolveAttachmentIconName,
+  extractComposerMentionQuery, extractComposerSlashQuery, filterComposerSlashCommands,
+  formatAttachmentSize, insertMentionOption, matchSlashSubmission, resolveAttachmentIconName,
 };
 
 export interface ZCodeComposerProps {
@@ -186,6 +135,10 @@ export interface ZCodeComposerProps {
   onQueuePromote?: (id: string) => void;
   onQueueClearAll?: () => void;
   quotedMessage?: ComposerQuoteRef | null;
+  selectionReferences?: readonly SelectionReferenceItem[];
+  onRemoveSelectionReference?: (id: string) => void;
+  onClearSelectionReferences?: () => void;
+  onRestoreSelectionReferences?: (refs: SelectionReferenceItem[]) => void;
   editingMessage?: { id: string; text: string } | null;
   onCancelEditMessage?: () => void;
   onSubmitEditMessage?: (id: string, text: string) => void | Promise<void>;
@@ -716,6 +669,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
     const snapshotText = composerText();
     const snapshotAttachments = [...meta.attachments];
     const snapshotRefs = [...meta.contextRefs];
+    const snapshotSelRefs = [...(props.selectionReferences ?? [])];
 
     if (props.editingMessage && props.onSubmitEditMessage) {
       try {
@@ -745,12 +699,14 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       await Promise.resolve(props.onSend(raw, meta));
       if (raw.trim()) promptHistory.set(await recordSentPrompt(raw, props.testIDPrefix));
     } catch {
+      lastSubmitAt = 0;
       composerText.set(snapshotText);
       lastSelection = { start: snapshotText.length, end: snapshotText.length };
       if (props.onAttachmentsChange || props.attachments === undefined) {
         updateAttachments(snapshotAttachments);
       }
       updateContextRefs(snapshotRefs);
+      if (snapshotSelRefs.length > 0) props.onRestoreSelectionReferences?.(snapshotSelRefs);
       if (props.draftKey && props.draftValue === undefined) {
         void saveComposerDraftNow(props.draftKey, snapshotText);
       }
@@ -1230,6 +1186,12 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             </View>
           </If>
 
+          <SelectionReferenceChipStrip
+            testIDPrefix={props.testIDPrefix}
+            items={props.selectionReferences ?? []}
+            onRemove={(id) => props.onRemoveSelectionReference?.(id)}
+            onClearAll={props.onClearSelectionReferences}
+          />
           <ComposerTopBanners
             testIDPrefix={props.testIDPrefix}
             dropZoneActive={dropZoneActive()}
@@ -1525,6 +1487,13 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                   </Text>
                 </View>
               </If>
+              <ComposerStreamingHint
+                testIDPrefix={props.testIDPrefix}
+                streaming={props.streaming}
+                hidden={escArmedHint() || isCompact520()}
+                hasEnqueue={Boolean(props.onEnqueue)}
+                hasSteer={Boolean(props.onSteer)}
+              />
 
               <ContextUsagePopover
                 usedTokens={props.contextUsedTokens ?? 0}

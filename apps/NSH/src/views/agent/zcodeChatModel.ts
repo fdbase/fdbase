@@ -10,6 +10,7 @@ import type { ChatToolCall } from "../../lib/types";
 import type { ToolTraceStep } from "../bots/MessageRichBlocks";
 
 export * from "./agentChatHelpers";
+export * from "./zcodeCraftModel";
 
 /* ── 1. Scroll-Aware Adaptive Streaming Delta Coalescer (ZC-02) ───────── */
 
@@ -175,11 +176,8 @@ export interface ReasoningCollapseState {
 }
 
 export function createInitialReasoningCollapseState(streaming: boolean): ReasoningCollapseState {
-  return {
-    expanded: streaming,
-    userToggled: false,
-    wasStreaming: streaming,
-  };
+  // ZCode rhythm: default collapsed single-line capsule even while streaming so reasoning never hijacks 220px.
+  return { expanded: false, userToggled: false, wasStreaming: streaming };
 }
 
 export type ReasoningCollapseEvent =
@@ -191,30 +189,14 @@ export function reduceReasoningCollapseState(
   event: ReasoningCollapseEvent,
 ): ReasoningCollapseState {
   if (event.type === "toggle") {
-    return {
-      ...prev,
-      expanded: !prev.expanded,
-      userToggled: true,
-    };
+    return { ...prev, expanded: !prev.expanded, userToggled: true };
   }
-
   const nextStreaming = event.streaming;
-  if (nextStreaming === prev.wasStreaming) {
-    return prev;
-  }
-
-  if (nextStreaming) {
-    return {
-      expanded: prev.userToggled ? prev.expanded : true,
-      userToggled: prev.userToggled,
-      wasStreaming: true,
-    };
-  }
-
+  if (nextStreaming === prev.wasStreaming) return prev;
   return {
     expanded: prev.userToggled ? prev.expanded : false,
     userToggled: prev.userToggled,
-    wasStreaming: false,
+    wasStreaming: nextStreaming,
   };
 }
 
@@ -527,11 +509,17 @@ export interface BoundedSummaryScroller<T> {
 
 export function createBoundedSummaryScroller<T>(
   onDisplay: (item: T) => void,
-  opts?: { stepIntervalMs?: number; maxPending?: number; driftThresholdMs?: number },
+  opts?: {
+    stepIntervalMs?: number;
+    maxPending?: number;
+    driftThresholdMs?: number;
+    now?: () => number;
+  },
 ): BoundedSummaryScroller<T> {
   const intervalMs = opts?.stepIntervalMs ?? 180;
   const maxPending = Math.max(1, opts?.maxPending ?? 2);
   const driftThresholdMs = opts?.driftThresholdMs ?? 250;
+  const nowFn = opts?.now ?? Date.now;
 
   const queue: T[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -540,10 +528,10 @@ export function createBoundedSummaryScroller<T>(
 
   const scheduleNext = () => {
     if (timer !== null || queue.length === 0) return;
-    scheduledAt = Date.now();
+    scheduledAt = nowFn();
     timer = setTimeout(() => {
       timer = null;
-      const elapsed = Date.now() - scheduledAt;
+      const elapsed = nowFn() - scheduledAt;
       if (elapsed - intervalMs > driftThresholdMs && queue.length > 1) {
         const tail = queue[queue.length - 1];
         queue.length = 0;
@@ -551,12 +539,8 @@ export function createBoundedSummaryScroller<T>(
         return;
       }
       const next = queue.shift();
-      if (next !== undefined) {
-        onDisplay(next);
-      }
-      if (queue.length > 0) {
-        scheduleNext();
-      }
+      if (next !== undefined) onDisplay(next);
+      if (queue.length > 0) scheduleNext();
     }, intervalMs);
   };
 

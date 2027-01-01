@@ -1713,7 +1713,8 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
 
     await app.press("id:harness-emit-thinking-start");
     await app.waitFor("id:bots-stream-bot-dev-reasoning");
-    await app.waitFor("id:bots-stream-bot-dev-reasoning-content");
+    expect(app.shows("id:bots-stream-bot-dev-reasoning-content")).toBe(false);
+    await app.waitFor("id:bots-stream-bot-dev-reasoning-preview");
     expect(app.texts().join(" ")).toContain("正在分析版本发布清单和契约变更");
 
     await app.type("id:bots-composer-input", "请顺便检查变更日志");
@@ -1731,7 +1732,7 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     expect(app.texts()).toContain("读取变更日志");
 
     await app.press("id:harness-emit-thinking-done");
-    await app.waitUntil(() => !app.shows("id:bots-stream-bot-dev-reasoning-content"));
+    expect(app.shows("id:bots-stream-bot-dev-reasoning-content")).toBe(false);
     expect(app.texts().join(" ")).toContain("已思考 3.4s");
   });
 

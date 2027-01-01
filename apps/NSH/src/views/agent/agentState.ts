@@ -77,6 +77,7 @@ import type {
   InspectorTab,
   PendingMessageJump,
   PendingPermissionRequest,
+  SelectionReferenceItem,
   TimelineMarkerItem,
   TurnCheckpointEntry,
 } from "./agentTypes";
@@ -124,9 +125,12 @@ import type { TurnDiagnosticMetric } from "./SessionDiagnosticsPane";
 import type { StreamStage } from "./StreamStatusStrip";
 import type { ThreadSearchHit } from "./ThreadSearchHitList";
 import {
+  appendSelectionReference,
   dequeueFollowUp,
   getSupportedEffortLevels,
+  prependSelectionReferences,
   type QueuedMessageItem,
+  removeSelectionReference,
   resolveDefaultGatewayModel,
   type StreamRecoveryErrorInfo,
   syncEffortForModel,
@@ -134,62 +138,27 @@ import {
 } from "./zcodeChatModel";
 
 export {
-  appendCompactionRecord,
-  appendMentionToken,
-  applyEdgeEventToMessages,
-  BUILTIN_ZEROCLAW_ENGINE_ID,
-  BUILTIN_ZEROCLAW_ID,
-  clearPersistedTranscript,
-  clearThreadDraft,
-  computeDiffFiles,
-  extractCompactionRecords,
-  extractMentions,
-  formatHarnessAgentName,
-  isBuiltinZeroClawHarness,
-  isCompactionMessage,
-  LOCAL_TRANSCRIPT_PREFIX,
-  MAX_PERSISTED_LOCAL_MESSAGES,
-  MAX_PERSISTED_THREAD_DRAFTS,
-  mergeConversationMessages,
-  PINNED_THREADS_STORAGE_KEY,
-  PREFERRED_ENGINE_STORAGE_KEY,
-  prepareMessagesForRegenerate,
-  readPersistedTranscript,
-  readPinnedThreadIds,
-  readPreferredEngine,
-  readThreadDraft,
-  resolveAgentEngineIconId,
-  resolveDefaultEngineSelection,
-  sortAvailableHarnesses,
-  THREAD_DRAFTS_STORAGE_KEY,
-  togglePinnedThreadId,
-  truncateMessagesForEdit,
-  writePersistedTranscript,
-  writePinnedThreadIds,
-  writePreferredEngine,
-  writeThreadDraft,
+  appendCompactionRecord, appendMentionToken, applyEdgeEventToMessages,
+  BUILTIN_ZEROCLAW_ENGINE_ID, BUILTIN_ZEROCLAW_ID, clearPersistedTranscript,
+  clearThreadDraft, computeDiffFiles, extractCompactionRecords, extractMentions,
+  formatHarnessAgentName, isBuiltinZeroClawHarness, isCompactionMessage,
+  LOCAL_TRANSCRIPT_PREFIX, MAX_PERSISTED_LOCAL_MESSAGES, MAX_PERSISTED_THREAD_DRAFTS,
+  mergeConversationMessages, PINNED_THREADS_STORAGE_KEY, PREFERRED_ENGINE_STORAGE_KEY,
+  prepareMessagesForRegenerate, readPersistedTranscript, readPinnedThreadIds,
+  readPreferredEngine, readThreadDraft, resolveAgentEngineIconId,
+  resolveDefaultEngineSelection, sortAvailableHarnesses, THREAD_DRAFTS_STORAGE_KEY,
+  togglePinnedThreadId, truncateMessagesForEdit, writePersistedTranscript,
+  writePinnedThreadIds, writePreferredEngine, writeThreadDraft,
 };
 export type {
-  AgentAttachmentItem,
-  AppendCompactionInput,
-  AppendCompactionResult,
-  CompactionRecord,
-  EditTruncateResult,
-  RegeneratePrepareResult,
+  AgentAttachmentItem, AppendCompactionInput, AppendCompactionResult,
+  CompactionRecord, EditTruncateResult, RegeneratePrepareResult,
 };
 export type {
-  DiffFileEntry,
-  DynamicInspectorTab,
-  EdgeEventApplyResult,
-  FallbackNotice,
-  FixedInspectorTab,
-  InspectorTab,
-  PendingMessageJump,
-  PendingPermissionRequest,
-  PermissionDecision,
-  SavedScrollPosition,
-  TimelineMarkerItem,
-  TurnCheckpointEntry,
+  DiffFileEntry, DynamicInspectorTab, EdgeEventApplyResult, FallbackNotice,
+  FixedInspectorTab, InspectorTab, PendingMessageJump, PendingPermissionRequest,
+  PermissionDecision, SavedScrollPosition, SelectionReferenceItem,
+  TimelineMarkerItem, TurnCheckpointEntry,
 } from "./agentTypes";
 
 export interface AgentWorkbenchStore extends BaseAgentWorkbenchStore {
@@ -249,6 +218,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   const memoryHubEnabled = signal<boolean>(true);
   const queuedMessages = signal<QueuedMessageItem[]>([]);
   const queuePaused = signal<boolean>(false);
+  const selectionReferences = signal<SelectionReferenceItem[]>([]);
   const contextUsedTokens = signal<number>(0);
   const messages = signal<ChatMessage[]>([]);
   const timelineMarkers = signal<TimelineMarkerItem[]>([]);
@@ -668,6 +638,16 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     void writeThreadDraft(convId, text);
   };
 
+  const addSelectionReference = (item: SelectionReferenceItem): boolean => {
+    const res = appendSelectionReference(selectionReferences(), item);
+    if (res.added) selectionReferences.set(res.list);
+    return res.added;
+  };
+  const removeSelectionReferenceById = (id: string) => {
+    selectionReferences.set(removeSelectionReference(selectionReferences(), id));
+  };
+  const clearSelectionReferences = () => selectionReferences.set([]);
+
   const swapConversationIsolation = (prevId: string, nextId: string) => {
     if (prevId && prevId !== nextId) {
       convIsolation.save(prevId, {
@@ -689,6 +669,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       pendingQuestions.set(nextIso.pendingQuestions);
       queuedMessages.set(nextIso.queuedMessages);
       queuePaused.set(nextIso.queuePaused);
+      selectionReferences.set([]);
       streamError.set(nextIso.streamError);
       turnMetrics.set(nextIso.turnMetrics);
       contextUsedTokens.set(nextIso.contextUsedTokens);
@@ -759,8 +740,10 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
   };
 
   const sendPromptWithMeta = async (promptText: string) => {
-    const trimmed = promptText.trim();
+    const rawTrimmed = promptText.trim();
     const pendingAttachments = attachments();
+    const refsSnapshot = [...selectionReferences()];
+    const trimmed = prependSelectionReferences(refsSnapshot, rawTrimmed, t("agent.quote.prefixTag"));
     if (!trimmed && pendingAttachments.length === 0) return;
     const isLocalHarness = selectedEngineId().startsWith("harness:");
 
@@ -806,8 +789,13 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
       void clearThreadDraft(convId);
     }
 
+    const restoreSelectionRefsOnFailure = () => {
+      if (refsSnapshot.length === 0) return;
+      selectionReferences.update((cur) => (cur.length > 0 ? cur : refsSnapshot));
+    };
     batch(() => {
       if (pendingAttachments.length > 0) attachments.set([]);
+      if (refsSnapshot.length > 0) selectionReferences.set([]);
       activeDraft.set("");
       streamStartedAt.set(Date.now());
     });
@@ -817,6 +805,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
           attachments: cloudPayload.attachments,
           workspaceRefs: cloudPayload.workspaceRefs,
           displayAttachments: cloudPayload.displayAttachments,
+          onSendFailure: restoreSelectionRefsOnFailure,
         });
       } else {
         const localSuffix =
@@ -825,8 +814,13 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
                 .map((a) => `[Attachment: ${a.name} (${a.uri ?? a.localPath ?? a.id})]`)
                 .join("\n")}`
             : "";
-        await streamOps.sendPrompt(`${trimmed}${localSuffix}`);
+        await streamOps.sendPrompt(`${trimmed}${localSuffix}`, {
+          onSendFailure: restoreSelectionRefsOnFailure,
+        });
       }
+    } catch (err) {
+      restoreSelectionRefsOnFailure();
+      throw err;
     } finally {
       if (!streaming()) streamStartedAt.set(null);
     }
@@ -932,6 +926,7 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     memoryHubEnabled,
     queuedMessages,
     queuePaused,
+    selectionReferences,
     contextUsedTokens,
     messages,
     timelineMarkers,
@@ -1008,6 +1003,9 @@ export function createAgentWorkbenchStore(): AgentWorkbenchStore {
     selectConversation,
     jumpToConversationMessage,
     clearPendingJumpMessage,
+    addSelectionReference,
+    removeSelectionReference: removeSelectionReferenceById,
+    clearSelectionReferences,
     createNewThread,
     sendPrompt: sendPromptWithMeta,
     cancelActiveRun,

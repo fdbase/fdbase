@@ -2042,19 +2042,16 @@ export const en: MessageCatalog = {
   "agent.tools.tailOutput": "Tail Logs",
   "agent.tools.cancelBackground": "Cancel Task",
   "agent.tools.truncatedLog": "Showing last 8 KB of log",
-
   "agent.subagent.summary": "Subagent · {name}",
   "agent.subagent.inspect": "Inspect",
   "agent.subagent.running": "Running",
   "agent.subagent.completed": "Completed",
-
   "agent.perm.allowSession": "Allow Session",
   "agent.perm.allowedSession": "Allowed for session",
   "agent.perm.shortcutHints": "1 Once · 2 Session · 3 Deny",
   "agent.perm.denyReasonPlaceholder": "Optional: tell the agent why or suggest an alternative…",
   "agent.perm.denyWithReason": "Deny with Note",
   "agent.perm.modeBadge": "Mode: {mode}",
-
   "agent.question.title": "Input Needed",
   "agent.question.stepOf": "Question {current} of {total}",
   "agent.question.submit": "Submit Answers",
@@ -2063,14 +2060,12 @@ export const en: MessageCatalog = {
   "agent.question.autoContinueIn": "Auto-continuing with default in {time}",
   "agent.question.paused": "Countdown paused",
   "agent.question.answered": "Answers submitted",
-
   "agent.msg.copy": "Copy",
   "agent.msg.copied": "Copied",
   "agent.msg.editResend": "Edit & Resend",
   "agent.msg.regenerate": "Regenerate",
   "agent.msg.saveEdit": "Save & Resend",
   "agent.msg.cancelEdit": "Cancel",
-
   "agent.checkpoint.summary": "{count} files changed this turn",
   "agent.checkpoint.filesChanged": "+{added} / -{deleted}",
   "agent.checkpoint.rollback": "Rollback Turn",
@@ -2082,7 +2077,6 @@ export const en: MessageCatalog = {
   "agent.checkpoint.headMismatchWarning": "Git HEAD moved since this checkpoint was taken; safe rollback aborted.",
   "agent.checkpoint.restoredToast": "Rolled back turn changes",
   "agent.checkpoint.noFiles": "No file changes in this turn",
-
   "agent.diff.stage": "Stage",
   "agent.diff.stageAll": "Stage All",
   "agent.diff.unstage": "Unstage",
@@ -2101,7 +2095,6 @@ export const en: MessageCatalog = {
   "agent.diff.openFileAtLine": "{path}:{line}",
   "agent.diff.bgShellsTab": "Background",
   "agent.diff.bgShellEmpty": "No background shell tasks",
-
   "agent.worktree.carryChanges": "Carry uncommitted changes",
   "agent.worktree.audit": "Audit Worktrees",
   "agent.worktree.cleanupOrphans": "Clean Orphans",
@@ -2110,7 +2103,6 @@ export const en: MessageCatalog = {
   "agent.worktree.prunableBadge": "Prunable",
   "agent.worktree.occupiedError": "Worktree is held by an active run or terminal; stop it before removing",
   "agent.worktree.cleanedToast": "Cleaned {count} orphan worktrees, freed {size}",
-
   "agent.stream.reconnecting": "Disconnected, reconnecting (attempt {attempt})…",
   "agent.stream.disconnected": "Live stream interrupted",
   "agent.stream.retryNow": "Reconnect Now",
@@ -2122,20 +2114,17 @@ export const en: MessageCatalog = {
   "agent.recovery.retryAction": "Retry Turn",
   "agent.recovery.switchModelAction": "Switch Model",
   "agent.recovery.openProvidersAction": "Check Providers",
-
   "agent.queue.count": "{count} queued",
   "agent.queue.sendNow": "Send Now",
   "agent.queue.edit": "Edit",
   "agent.queue.moveUp": "Move Up",
   "agent.queue.clearAll": "Clear Queue",
-
   "agent.context.usage": "{pct}% used",
   "agent.context.usedTokens": "{used} / {limit} tokens",
   "agent.context.compactNow": "Compact Context",
   "agent.context.compacting": "Compacting context…",
   "agent.context.compactedDivider": "Earlier messages compacted",
   "agent.context.highWarning": "Context near limit; compaction recommended",
-
   "agent.slash.title": "Commands",
   "agent.slash.compact": "/compact",
   "agent.slash.compactDesc": "Compact conversation history while preserving key context",
@@ -2145,14 +2134,12 @@ export const en: MessageCatalog = {
   "agent.slash.planDesc": "Toggle read-only Plan mode (blocks writes & shell)",
   "agent.slash.runtime": "/runtime",
   "agent.slash.runtimeDesc": "Inspect effective runtime configuration snapshot",
-
   "agent.find.placeholder": "Find in conversation…",
   "agent.find.matches": "{current} / {total}",
   "agent.find.noMatches": "No matches",
   "agent.find.prev": "Previous",
   "agent.find.next": "Next",
   "agent.find.close": "Close Find",
-
   "agent.threads.selectedCount": "{count} selected",
   "agent.threads.batchDelete": "Delete Selected",
   "agent.threads.batchDeleteTitle": "Delete Selected Conversations",
@@ -2163,6 +2150,17 @@ export const en: MessageCatalog = {
   "agent.composer.dropFilesHint": "Drop files to attach to message",
   "agent.composer.attachLimitHint": "Text over 15 KB is converted to an attachment",
   "agent.composer.historyHint": "Press ↑ on the first line to recall previous prompt",
+  "agent.composer.streamQueueSteerHint": "Enter queue · ⌘Enter steer",
+  "agent.composer.streamQueueOnlyHint": "Enter queue",
+  "agent.composer.streamSteerOnlyHint": "⌘Enter steer",
+  "agent.turn.workedFor": "Worked for {elapsed}",
+  "agent.turn.workedForSteps": "Worked for {elapsed} · {count} steps",
+  "agent.turn.workedSteps": "Worked · {count} steps",
+  "agent.turn.workedBriefly": "Worked briefly",
+  "agent.quote.followUp": "Quote follow-up",
+  "agent.quote.removeRefA11y": "Remove quote reference",
+  "agent.quote.clearAll": "Clear quotes",
+  "agent.quote.prefixTag": "Quote",
   /* ── Home First-Run Checklist (ZC-27) ────────────────────────────── */
   "home.checklist.title": "Get Started",
   "home.checklist.dismiss": "Dismiss",

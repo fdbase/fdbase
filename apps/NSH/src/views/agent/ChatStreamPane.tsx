@@ -6,32 +6,18 @@
  * - Unified `ZCodeComposer` (single-box Steer / Queue / Edit / Modes / unified `/compact`)
  */
 import {
-  cleanup,
-  computed,
-  effect,
-  type JSX,
-  keymap,
-  linkedSignal,
-  List,
-  type ListRef,
-  signal,
-  Text,
-  View,
+  cleanup, computed, effect, type JSX, keymap, linkedSignal,
+  List, type ListRef, signal, Text, View,
 } from "nsh";
 import { Button, type TextViewRef } from "nsh/base";
 import { MemoryInlineDistillModal } from "../../components/chat/MemoryInlineDistillModal";
 import {
-  type DistillMemorySuggestion,
-  suggestMemoryFromMessage,
+  type DistillMemorySuggestion, suggestMemoryFromMessage,
 } from "../../components/chat/memoryInlineHelpers";
 import { apiClient } from "../../lib/api";
 import { resolvedLocale, t } from "../../lib/i18n";
 import {
-  activeRouteParams,
-  activeSpaceId,
-  navigate,
-  pushToast,
-  windowWidth,
+  activeRouteParams, activeSpaceId, navigate, pushToast, windowWidth,
 } from "../../lib/store";
 import { formatQuotedMessage } from "../bots/MessageRichBlocks";
 import { parseDiffLineStatsByFile } from "./agentConvIsolation";
@@ -64,17 +50,12 @@ import {
   ZCodeComposer,
 } from "./ZCodeComposer";
 import {
-  collapseAdjacentSettledApprovals,
-  createInitialStreamScrollFollowState,
-  createSeenMotionGate,
-  formatApprovalPresentation,
-  mapApprovalStatusToOutcome,
-  reduceStreamingExitState,
-  resolveStreamScrollFollowState,
-  type SettledApprovalSummaryItem,
-  STREAM_COLLAPSE_EXIT_MS,
-  type StreamingExitState,
-  type StreamScrollFollowState,
+  collapseAdjacentSettledApprovals, createBoundedExpandStateStore,
+  createInitialStreamScrollFollowState, createSeenMotionGate,
+  formatApprovalPresentation, mapApprovalStatusToOutcome,
+  reduceStreamingExitState, resolveStreamScrollFollowState,
+  type SettledApprovalSummaryItem, STREAM_COLLAPSE_EXIT_MS,
+  type StreamingExitState, type StreamScrollFollowState,
 } from "./zcodeChatModel";
 
 export interface ChatStreamPaneProps {
@@ -103,6 +84,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const draftClearNonce = signal(0);
 
   const motionGate = createSeenMotionGate();
+  const toolExpandStore = createBoundedExpandStateStore();
   const textViewRefs = new Map<string, TextViewRef>();
   let exitTimer: ReturnType<typeof setTimeout> | null = null;
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
@@ -133,6 +115,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       scrollMeasureTimer = null;
     }
     textViewRefs.clear();
+    toolExpandStore.clear();
     findIndex.clear();
   });
 
@@ -156,6 +139,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     if (convId === lastConvForScroll) return;
     lastConvForScroll = convId;
     motionGate.clear();
+    toolExpandStore.clear();
     const msgs = props.store.messages();
     motionGate.seed(msgs.map((m) => m.id));
     lastSeenMessageCount = msgs.length;
@@ -737,12 +721,14 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                         changedFiles={resolveChangedFilesForMessage(item().id)}
                         searchMatches={msgMatches()}
                         currentSearchMatch={currentMatchInMsg()}
+                        expandStore={toolExpandStore}
                         onTextViewRef={(ref) => {
                           const id = item().id;
                           if (ref) textViewRefs.set(id, ref);
                           else textViewRefs.delete(id);
                         }}
                         onQuote={(q) => quotedMessage.set(q)}
+                        onQuoteFollowUp={(ref) => props.store.addSelectionReference(ref)}
                         onDistillMemory={(msg) =>
                           distillSuggestion.set(
                             suggestMemoryFromMessage({
@@ -916,6 +902,12 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         onQueueEdit={(id, text) => props.store.editQueuedMessage(id, text)}
         onQueuePromote={(id) => props.store.promoteQueuedMessage(id)}
         quotedMessage={quotedMessage()}
+        selectionReferences={props.store.selectionReferences()}
+        onRemoveSelectionReference={(id) => props.store.removeSelectionReference(id)}
+        onClearSelectionReferences={() => props.store.clearSelectionReferences()}
+        onRestoreSelectionReferences={(refs) => {
+          for (const r of refs) props.store.addSelectionReference(r);
+        }}
         editingMessage={
           props.store.editingMessage()
             ? {

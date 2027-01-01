@@ -1,12 +1,12 @@
 /**
- * ToolGroupBlock — ZCode-grade categorized tool call & consecutive read/search grouping
- * block shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`) (ZC-04/ZC-26).
- * - Uses native `<Collapsible reveal revealSpring={COLLAPSIBLE_SPRING}>` (zero JS height clip).
+ * ToolGroupBlock — ZCode-grade categorized tool call, consecutive read/search grouping,
+ * turn-level 「已工作 Ns」 outer process rollup, and session-scoped bounded LRU (200) expand state.
+ * Shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`) (ZC-04/ZC-26).
+ * - Native `<Collapsible reveal revealSpring={COLLAPSIBLE_SPRING}>` (zero JS height clip).
  * - Delegates specialized tool rendering to `ToolStepRenderers` (Edit/Execute/Read&Search/MCP/Subagent).
- * - Renders inline approvals via shared `HitlApprovalCard` (eliminating duplicate approval cards).
- * - Fill-OR-Border (no `bg-tint-field border`), zero `text-[11px]`, zero `transition-all`.
+ * - Fill-OR-Border (no `bg-tint-field border`), font sizes `>= 12px`, zero `transition-all`.
  */
-import { type JSX, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, type JSX, signal, Text, View } from "nsh";
 import { Button, Collapsible } from "nsh/base";
 import { t } from "../../lib/i18n";
 import type { ApprovalItem } from "../../lib/types";
@@ -18,6 +18,7 @@ import {
   G2,
   resolveMotionStyle,
 } from "./motionPresets";
+import { ReasoningBlock } from "./ReasoningBlock";
 import {
   CategorizedToolStepBody,
   SubagentSummaryRow,
@@ -26,8 +27,11 @@ import {
   type ToolStepActionCallbacks,
 } from "./ToolStepRenderers";
 import {
+  type BoundedExpandStateStore,
   classifyToolStep,
-  computeTurnWorkSummary,
+  computeTurnProcessRollup,
+  createBoundedExpandStateStore,
+  DEFAULT_EXPAND_STATE_LRU_CAP,
   formatApprovalPresentation,
   formatToolDuration,
   groupConsecutiveToolSteps,
@@ -36,16 +40,28 @@ import {
   type UnifiedToolStep,
 } from "./zcodeChatModel";
 
+export interface TurnReasoningPayload {
+  thinking: string;
+  streaming?: boolean;
+  elapsedMs?: number | null;
+}
+
 export interface ToolGroupBlockProps extends ToolStepActionCallbacks {
   steps: UnifiedToolStep[];
+  reasoning?: TurnReasoningPayload | null;
+  hasFinalProse?: boolean;
+  expandStore?: BoundedExpandStateStore;
+  sessionKey?: string;
   approvalsById?: Map<string, ApprovalItem>;
   onDecideApproval?: (
     approval: ApprovalItem,
     decision: "approved" | "rejected",
   ) => void | Promise<void>;
   defaultExpanded?: boolean;
+  defaultTurnExpanded?: boolean;
   isLive?: boolean;
   testIDPrefix?: string;
+  onReasoningUserOverrideChange?: (expanded: boolean) => void;
 }
 
 function toolStatusLabel(status: UnifiedToolStatus): string {
@@ -57,6 +73,8 @@ function toolStatusLabel(status: UnifiedToolStatus): string {
 
 function SingleToolCard(props: {
   step: UnifiedToolStep;
+  expandStore: BoundedExpandStateStore;
+  scopePrefix: string;
   approval?: ApprovalItem | null;
   onDecideApproval?: (
     approval: ApprovalItem,
@@ -68,15 +86,16 @@ function SingleToolCard(props: {
   testIDPrefix?: string;
 }): JSX.Element {
   const category = () => classifyToolStep(props.step);
+  const entryKey = () => `${props.scopePrefix}:step:${props.step.id}`;
   const autoOpenEditOrExec = () =>
     (category() === "edit" && Boolean(props.step.filePath || props.step.diffPatch)) ||
     (category() === "execute" && props.step.status === "running");
 
-  const expanded = signal(
+  const defaultOpen =
     Boolean(props.defaultExpanded) ||
-      props.step.status === "failed" ||
-      autoOpenEditOrExec(),
-  );
+    props.step.status === "failed" ||
+    autoOpenEditOrExec();
+  const expanded = signal(props.expandStore.get(entryKey()) ?? defaultOpen);
 
   const durationLabel = () => formatToolDuration(props.step.durationMs);
   const canExpand = () =>
@@ -124,6 +143,8 @@ function SingleToolCard(props: {
           <CategorizedToolStepBody
             step={props.step}
             callbacks={props.callbacks}
+            expandStore={props.expandStore}
+            expandKey={`${props.scopePrefix}:mcp-args:${props.step.id}`}
             testIDPrefix={
               props.testIDPrefix ? `${props.testIDPrefix}-step-${props.step.id}` : undefined
             }
@@ -137,7 +158,10 @@ function SingleToolCard(props: {
           accessibilityState={{ expanded: expanded() }}
           style={resolveMotionStyle(AGENT_MOTION.hover)}
           onPress={() => {
-            if (canExpand()) expanded.update((v) => !v);
+            if (!canExpand()) return;
+            const next = !expanded();
+            expanded.set(next);
+            props.expandStore.set(entryKey(), next);
           }}
           class="w-full flex-row items-center justify-between gap-2"
         >
@@ -224,27 +248,25 @@ function SingleToolCard(props: {
 
 function ReadSearchGroupCard(props: {
   block: Extract<ToolStepBlock, { kind: "group" }>;
+  expandStore: BoundedExpandStateStore;
+  scopePrefix: string;
   callbacks?: ToolStepActionCallbacks;
   defaultExpanded?: boolean;
   isLive?: boolean;
   testIDPrefix?: string;
 }): JSX.Element {
-  const expanded = signal(
-    Boolean(props.defaultExpanded) || props.block.status === "failed",
-  );
-  const expandedStepId = signal<string | null>(null);
+  const groupKey = () => `${props.scopePrefix}:group:${props.block.id}`;
+  const defaultOpen = Boolean(props.defaultExpanded) || props.block.status === "failed";
+  const expanded = signal(props.expandStore.get(groupKey()) ?? defaultOpen);
+  const rowToggleNonce = signal(0);
 
   const count = () => props.block.steps.length;
   const durationLabel = () => formatToolDuration(props.block.totalDurationMs);
 
   const summaryText = () => {
     const status = props.block.status;
-    if (status === "running") {
-      return t("agent.tools.groupRunning", { count: count() });
-    }
-    if (status === "failed") {
-      return t("agent.tools.groupFailed", { count: count() });
-    }
+    if (status === "running") return t("agent.tools.groupRunning", { count: count() });
+    if (status === "failed") return t("agent.tools.groupFailed", { count: count() });
     return t("agent.tools.groupDone", { count: count() });
   };
 
@@ -263,9 +285,13 @@ function ReadSearchGroupCard(props: {
         >
           <Each of={props.block.steps} key={(s) => s.id}>
             {(step) => {
+              const rowKey = () => `${props.scopePrefix}:group-item:${step().id}`;
               const hasDetail = () =>
                 Boolean(step().args || step().output || step().error || step().filePath);
-              const isRowOpen = () => expandedStepId() === step().id;
+              const isRowOpen = () => {
+                void rowToggleNonce();
+                return Boolean(props.expandStore.get(rowKey()));
+              };
               const dur = () => formatToolDuration(step().durationMs);
               return (
                 <Collapsible
@@ -277,6 +303,8 @@ function ReadSearchGroupCard(props: {
                     <CategorizedToolStepBody
                       step={step()}
                       callbacks={props.callbacks}
+                      expandStore={props.expandStore}
+                      expandKey={`${props.scopePrefix}:mcp-args:${step().id}`}
                       testIDPrefix={
                         props.testIDPrefix
                           ? `${props.testIDPrefix}-group-item-${step().id}`
@@ -295,7 +323,8 @@ function ReadSearchGroupCard(props: {
                     style={resolveMotionStyle(AGENT_MOTION.hover)}
                     onPress={() => {
                       if (!hasDetail()) return;
-                      expandedStepId.set(isRowOpen() ? null : step().id);
+                      props.expandStore.set(rowKey(), !isRowOpen());
+                      rowToggleNonce.update((n) => n + 1);
                     }}
                     class="w-full flex-row items-center justify-between gap-2 py-0.5"
                   >
@@ -333,7 +362,11 @@ function ReadSearchGroupCard(props: {
         testID={props.testIDPrefix ? `${props.testIDPrefix}-group-toggle` : undefined}
         accessibilityState={{ expanded: expanded() }}
         style={resolveMotionStyle(AGENT_MOTION.hover)}
-        onPress={() => expanded.update((v) => !v)}
+        onPress={() => {
+          const next = !expanded();
+          expanded.set(next);
+          props.expandStore.set(groupKey(), next);
+        }}
         class="self-start max-w-full h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
       >
         <ToolStatusGlyph status={props.block.status} isLive={props.isLive} />
@@ -360,9 +393,72 @@ function ReadSearchGroupCard(props: {
 }
 
 export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
-  const blocks = () => groupConsecutiveToolSteps(props.steps);
-  const workSummary = () => computeTurnWorkSummary(props.steps);
-  const turnCollapsed = signal(false);
+  const localStore = createBoundedExpandStateStore(DEFAULT_EXPAND_STATE_LRU_CAP);
+  const expandStore = () => props.expandStore ?? localStore;
+  const scopePrefix = () => props.testIDPrefix || "turn";
+  const rollupKey = () => `${scopePrefix()}:turn-rollup`;
+  const rollupVersion = signal(0);
+
+  effect(() => {
+    if (!props.expandStore && props.sessionKey !== undefined) {
+      localStore.resetForScope(props.sessionKey);
+    }
+  });
+
+  cleanup(() => {
+    localStore.clear();
+  });
+
+  const blocks = computed(() => groupConsecutiveToolSteps(props.steps));
+  const hasReasoning = computed(() => Boolean(props.reasoning?.thinking?.length));
+  const rollup = computed(() =>
+    computeTurnProcessRollup({
+      streaming: Boolean(props.isLive || props.reasoning?.streaming),
+      steps: props.steps,
+      hasReasoning: hasReasoning(),
+      reasoningElapsedMs: props.reasoning?.elapsedMs,
+      hasFinalProse: props.hasFinalProse,
+    }),
+  );
+
+  const isTurnExpanded = computed<boolean>(() => {
+    void rollupVersion();
+    const saved = expandStore().get(rollupKey());
+    if (saved !== undefined) return saved;
+    return rollup().hasError || Boolean(props.defaultTurnExpanded);
+  });
+
+  const toggleTurnRollup = () => {
+    const next = !isTurnExpanded();
+    expandStore().set(rollupKey(), next);
+    rollupVersion.update((n) => n + 1);
+  };
+
+  const handleReasoningOverride = (expanded: boolean) => {
+    if (expanded) {
+      // Preserve manual user expand across live -> completed transition (never auto-collapse).
+      expandStore().set(rollupKey(), true);
+      rollupVersion.update((n) => n + 1);
+    }
+    props.onReasoningUserOverrideChange?.(expanded);
+  };
+
+  const turnRollupLabel = computed<string>(() => {
+    const info = rollup();
+    if (info.formattedDuration && info.totalSteps > 0) {
+      return t("agent.turn.workedForSteps", {
+        elapsed: info.formattedDuration,
+        count: info.totalSteps,
+      });
+    }
+    if (info.formattedDuration) {
+      return t("agent.turn.workedFor", { elapsed: info.formattedDuration });
+    }
+    if (info.totalSteps > 0) {
+      return t("agent.turn.workedSteps", { count: info.totalSteps });
+    }
+    return t("agent.turn.workedBriefly");
+  });
 
   const callbacks: ToolStepActionCallbacks = {
     onOpenFile: props.onOpenFile,
@@ -370,79 +466,115 @@ export function ToolGroupBlock(props: ToolGroupBlockProps): JSX.Element {
     onInspectSubagent: props.onInspectSubagent,
   };
 
-  const showTurnSummaryPill = () =>
-    !workSummary().running &&
-    workSummary().totalSteps >= 3 &&
-    workSummary().totalDurationMs > 0;
+  const renderInnerBody = (): JSX.Element => (
+    <View class="w-full gap-1.5">
+      <If when={hasReasoning()}>
+        <ReasoningBlock
+          thinking={props.reasoning?.thinking ?? ""}
+          streaming={Boolean(props.reasoning?.streaming)}
+          elapsedMs={props.reasoning?.elapsedMs}
+          testIDPrefix={props.testIDPrefix}
+          onUserOverrideChange={handleReasoningOverride}
+        />
+      </If>
+      <Each of={blocks()} key={(b) => b.id}>
+        {(block) => (
+          <If
+            when={block().kind === "group"}
+            else={(() => {
+              const single = block() as Extract<ToolStepBlock, { kind: "single" }>;
+              const linkedApproval = single.step.approvalId
+                ? props.approvalsById?.get(single.step.approvalId) ?? null
+                : null;
+              return (
+                <SingleToolCard
+                  step={single.step}
+                  expandStore={expandStore()}
+                  scopePrefix={scopePrefix()}
+                  approval={linkedApproval}
+                  onDecideApproval={props.onDecideApproval}
+                  callbacks={callbacks}
+                  defaultExpanded={props.defaultExpanded}
+                  isLive={props.isLive}
+                  testIDPrefix={props.testIDPrefix}
+                />
+              );
+            })()}
+          >
+            <ReadSearchGroupCard
+              block={block() as Extract<ToolStepBlock, { kind: "group" }>}
+              expandStore={expandStore()}
+              scopePrefix={scopePrefix()}
+              callbacks={callbacks}
+              defaultExpanded={props.defaultExpanded}
+              isLive={props.isLive}
+              testIDPrefix={props.testIDPrefix}
+            />
+          </If>
+        )}
+      </Each>
+    </View>
+  );
 
   return (
-    <If when={props.steps.length > 0}>
+    <If when={props.steps.length > 0 || hasReasoning()}>
       <View
         testID={props.testIDPrefix ? `${props.testIDPrefix}-tools` : undefined}
         class="w-full gap-1.5"
       >
-        <If when={showTurnSummaryPill()}>
-          <Button
-            testID={props.testIDPrefix ? `${props.testIDPrefix}-turn-work-toggle` : undefined}
-            accessibilityState={{ expanded: !turnCollapsed() }}
-            style={resolveMotionStyle(AGENT_MOTION.hover)}
-            onPress={() => turnCollapsed.update((v) => !v)}
-            class="self-start h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+        <If when={rollup().shouldRollup} else={renderInnerBody()}>
+          <Collapsible
+            testID={props.testIDPrefix ? `${props.testIDPrefix}-turn-work` : undefined}
+            open={isTurnExpanded()}
+            reveal={true}
+            revealSpring={COLLAPSIBLE_SPRING}
+            class="w-full gap-1.5"
+            content={
+              <View
+                testID={
+                  props.testIDPrefix ? `${props.testIDPrefix}-turn-work-content` : undefined
+                }
+                class="w-full gap-1.5 pl-2 border-l border-border"
+              >
+                {renderInnerBody()}
+              </View>
+            }
           >
-            <ToneIcon name="check" size={12} class="tint-added shrink-0" />
-            <Text class="text-xs font-medium text-ink-secondary tabular-nums">
-              {`${t("agent.status.done")} · ${workSummary().totalSteps} · ${formatToolDuration(workSummary().totalDurationMs)}`}
-            </Text>
-            <ToneIcon
-              name={turnCollapsed() ? "chevron-right" : "chevron-down"}
-              size={12}
-              class="tint-ink-tertiary shrink-0"
-            />
-          </Button>
+            <Button
+              testID={
+                props.testIDPrefix ? `${props.testIDPrefix}-turn-work-toggle` : undefined
+              }
+              accessibilityLabel={turnRollupLabel()}
+              accessibilityState={{ expanded: isTurnExpanded() }}
+              style={resolveMotionStyle(AGENT_MOTION.hover)}
+              onPress={toggleTurnRollup}
+              class="self-start max-w-full h-7 px-2.5 rounded-full bg-tint-field hover:bg-tint-strong flex-row items-center gap-1.5"
+            >
+              <ToneIcon
+                name={rollup().hasError ? "alert-circle" : "check"}
+                size={12}
+                class={rollup().hasError ? "tint-destructive shrink-0" : "tint-added shrink-0"}
+              />
+              <Text
+                testID={
+                  props.testIDPrefix ? `${props.testIDPrefix}-turn-work-label` : undefined
+                }
+                class="text-xs font-medium text-ink-secondary tabular-nums truncate"
+              >
+                {turnRollupLabel()}
+              </Text>
+              <View
+                style={{
+                  ...resolveMotionStyle(AGENT_MOTION.chevron),
+                  transform: isTurnExpanded() ? [{ rotate: "90deg" }] : [{ rotate: "0deg" }],
+                }}
+                class="shrink-0"
+              >
+                <ToneIcon name="chevron-right" size={12} class="tint-ink-tertiary" />
+              </View>
+            </Button>
+          </Collapsible>
         </If>
-
-        <Collapsible
-          open={!turnCollapsed()}
-          reveal={true}
-          revealSpring={COLLAPSIBLE_SPRING}
-          class="w-full"
-          content={
-            <View class="w-full gap-1.5">
-              <Each of={blocks()} key={(b) => b.id}>
-                {(block) => (
-                  <If
-                    when={block().kind === "group"}
-                    else={(() => {
-                      const single = block() as Extract<ToolStepBlock, { kind: "single" }>;
-                      const linkedApproval = single.step.approvalId
-                        ? props.approvalsById?.get(single.step.approvalId) ?? null
-                        : null;
-                      return (
-                        <SingleToolCard
-                          step={single.step}
-                          approval={linkedApproval}
-                          onDecideApproval={props.onDecideApproval}
-                          callbacks={callbacks}
-                          defaultExpanded={props.defaultExpanded}
-                          isLive={props.isLive}
-                          testIDPrefix={props.testIDPrefix}
-                        />
-                      );
-                    })()}
-                  >
-                    <ReadSearchGroupCard
-                      block={block() as Extract<ToolStepBlock, { kind: "group" }>}
-                      callbacks={callbacks}
-                      defaultExpanded={props.defaultExpanded}
-                      isLive={props.isLive}
-                      testIDPrefix={props.testIDPrefix}
-                    />
-                  </If>
-                )}
-              </Each>
-            </View>
-          }
-        />
       </View>
     </If>
   );

@@ -2040,19 +2040,16 @@ export const zhCN = {
   "agent.tools.tailOutput": "查看最新日志",
   "agent.tools.cancelBackground": "终止任务",
   "agent.tools.truncatedLog": "仅展示末尾 8 KB 日志",
-
   "agent.subagent.summary": "子代理 · {name}",
   "agent.subagent.inspect": "查看过程",
   "agent.subagent.running": "执行中",
   "agent.subagent.completed": "已完成",
-
   "agent.perm.allowSession": "本会话允许",
   "agent.perm.allowedSession": "本会话已允许",
   "agent.perm.shortcutHints": "1 仅此次 · 2 本会话 · 3 拒绝",
   "agent.perm.denyReasonPlaceholder": "可选：告知 Agent 拒绝原因或替代方案…",
   "agent.perm.denyWithReason": "拒绝并反馈",
   "agent.perm.modeBadge": "权限：{mode}",
-
   "agent.question.title": "需要你的确认",
   "agent.question.stepOf": "第 {current} / {total} 题",
   "agent.question.submit": "提交回答",
@@ -2061,14 +2058,12 @@ export const zhCN = {
   "agent.question.autoContinueIn": "{time} 后自动按默认选项继续",
   "agent.question.paused": "已暂停倒计时",
   "agent.question.answered": "已提交回答",
-
   "agent.msg.copy": "复制",
   "agent.msg.copied": "已复制",
   "agent.msg.editResend": "编辑重发",
   "agent.msg.regenerate": "重新生成",
   "agent.msg.saveEdit": "保存并重发",
   "agent.msg.cancelEdit": "取消编辑",
-
   "agent.checkpoint.summary": "本轮变更 {count} 个文件",
   "agent.checkpoint.filesChanged": "+{added} / -{deleted}",
   "agent.checkpoint.rollback": "回滚此轮",
@@ -2080,7 +2075,6 @@ export const zhCN = {
   "agent.checkpoint.headMismatchWarning": "当前 Git HEAD 与检查点创建时不一致，已中止非破坏性回滚。",
   "agent.checkpoint.restoredToast": "已回滚本轮文件变更",
   "agent.checkpoint.noFiles": "本轮无文件变更",
-
   "agent.diff.stage": "暂存",
   "agent.diff.stageAll": "全部暂存",
   "agent.diff.unstage": "取消暂存",
@@ -2099,7 +2093,6 @@ export const zhCN = {
   "agent.diff.openFileAtLine": "{path}:{line}",
   "agent.diff.bgShellsTab": "后台任务",
   "agent.diff.bgShellEmpty": "暂无后台 Shell 任务",
-
   "agent.worktree.carryChanges": "携带当前未提交改动",
   "agent.worktree.audit": "巡检工作树",
   "agent.worktree.cleanupOrphans": "清理孤儿工作树",
@@ -2108,7 +2101,6 @@ export const zhCN = {
   "agent.worktree.prunableBadge": "可修剪",
   "agent.worktree.occupiedError": "该工作树仍有活跃运行任务或终端，请先停止后再删除",
   "agent.worktree.cleanedToast": "已清理 {count} 个残留工作树，释放 {size}",
-
   "agent.stream.reconnecting": "连接已断开，正在重连（第 {attempt} 次）…",
   "agent.stream.disconnected": "实时流连接中断",
   "agent.stream.retryNow": "立即重连",
@@ -2120,20 +2112,17 @@ export const zhCN = {
   "agent.recovery.retryAction": "重试本轮",
   "agent.recovery.switchModelAction": "切换模型",
   "agent.recovery.openProvidersAction": "检查供应商配置",
-
   "agent.queue.count": "队列中 {count} 条",
   "agent.queue.sendNow": "立即发送",
   "agent.queue.edit": "编辑",
   "agent.queue.moveUp": "优先发送",
   "agent.queue.clearAll": "清空队列",
-
   "agent.context.usage": "已用 {pct}%",
   "agent.context.usedTokens": "{used} / {limit} tokens",
   "agent.context.compactNow": "压缩上下文",
   "agent.context.compacting": "正在压缩上下文…",
   "agent.context.compactedDivider": "以上历史已压缩摘要",
   "agent.context.highWarning": "上下文接近上限，建议执行压缩",
-
   "agent.slash.title": "快捷命令",
   "agent.slash.compact": "/compact",
   "agent.slash.compactDesc": "压缩当前对话上下文并保留关键结论",
@@ -2143,14 +2132,12 @@ export const zhCN = {
   "agent.slash.planDesc": "切换只读规划模式（禁写文件与 Shell）",
   "agent.slash.runtime": "/runtime",
   "agent.slash.runtimeDesc": "检视当前会话生效环境快照",
-
   "agent.find.placeholder": "在当前对话中查找…",
   "agent.find.matches": "{current} / {total}",
   "agent.find.noMatches": "无匹配",
   "agent.find.prev": "上一处",
   "agent.find.next": "下一处",
   "agent.find.close": "关闭查找",
-
   "agent.threads.selectedCount": "已选 {count} 个对话",
   "agent.threads.batchDelete": "批量删除",
   "agent.threads.batchDeleteTitle": "删除所选对话",
@@ -2161,6 +2148,17 @@ export const zhCN = {
   "agent.composer.dropFilesHint": "松开以附加文件到消息",
   "agent.composer.attachLimitHint": "文本超过 15 KB 将自动转为附件",
   "agent.composer.historyHint": "首行按 ↑ 召回上一条输入",
+  "agent.composer.streamQueueSteerHint": "Enter 排队 · ⌘Enter 插队",
+  "agent.composer.streamQueueOnlyHint": "Enter 排队",
+  "agent.composer.streamSteerOnlyHint": "⌘Enter 插队",
+  "agent.turn.workedFor": "已工作 {elapsed}",
+  "agent.turn.workedForSteps": "已工作 {elapsed} · {count} 步",
+  "agent.turn.workedSteps": "已工作 · {count} 步",
+  "agent.turn.workedBriefly": "已工作片刻",
+  "agent.quote.followUp": "引用追问",
+  "agent.quote.removeRefA11y": "移除引用",
+  "agent.quote.clearAll": "清空引用",
+  "agent.quote.prefixTag": "引用",
   /* ── Home First-Run Checklist (ZC-27) ────────────────────────────── */
   "home.checklist.title": "快速上手",
   "home.checklist.dismiss": "不再提示",

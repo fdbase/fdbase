@@ -23,6 +23,7 @@ import {
   resolveMotionStyle,
 } from "./motionPresets";
 import {
+  type BoundedExpandStateStore,
   classifyToolStep,
   formatToolDuration,
   type ToolStepCategory,
@@ -260,9 +261,17 @@ export function ExecuteToolStepBody(props: {
 /** MCP / generic specialized body: result-first layout, args folded behind `<Collapsible>`. */
 export function McpToolStepBody(props: {
   step: UnifiedToolStep;
+  expandStore?: BoundedExpandStateStore;
+  expandKey?: string;
   testIDPrefix?: string;
 }): JSX.Element {
-  const showArgs = signal(false);
+  const storeKey = () => props.expandKey ?? `mcp-args:${props.step.id}`;
+  const showArgs = signal(props.expandStore?.get(storeKey()) ?? false);
+  const toggleArgs = () => {
+    const next = !showArgs();
+    showArgs.set(next);
+    props.expandStore?.set(storeKey(), next);
+  };
 
   return (
     <View
@@ -294,9 +303,10 @@ export function McpToolStepBody(props: {
           content={<MonoCodeBox text={props.step.args ?? ""} />}
         >
           <Button
+            testID={props.testIDPrefix ? `${props.testIDPrefix}-args-toggle` : undefined}
             accessibilityState={{ expanded: showArgs() }}
             style={resolveMotionStyle(AGENT_MOTION.hover)}
-            onPress={() => showArgs.update((v) => !v)}
+            onPress={toggleArgs}
             class="self-start flex-row items-center gap-1 px-1.5 py-0.5 rounded-sm hover:bg-tint-strong"
           >
             <ToneIcon
@@ -375,6 +385,8 @@ export function SubagentSummaryRow(props: {
 export function CategorizedToolStepBody(props: {
   step: UnifiedToolStep;
   callbacks?: ToolStepActionCallbacks;
+  expandStore?: BoundedExpandStateStore;
+  expandKey?: string;
   testIDPrefix?: string;
 }): JSX.Element {
   const category = () => classifyToolStep(props.step);
@@ -396,7 +408,12 @@ export function CategorizedToolStepBody(props: {
         />
       </If>
       <If when={category() !== "edit" && category() !== "execute"}>
-        <McpToolStepBody step={props.step} testIDPrefix={props.testIDPrefix} />
+        <McpToolStepBody
+          step={props.step}
+          expandStore={props.expandStore}
+          expandKey={props.expandKey}
+          testIDPrefix={props.testIDPrefix}
+        />
       </If>
     </View>
   );

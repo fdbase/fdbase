@@ -48,6 +48,7 @@ export interface SendPromptOptions {
   attachments?: ChatAttachmentInput[];
   workspaceRefs?: string[];
   displayAttachments?: ChatMessageAttachment[];
+  onSendFailure?: () => void;
 }
 
 export interface AgentStreamOpsContext {
@@ -178,6 +179,7 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
     pauseQueueOnError?: boolean;
     toastOnError?: boolean;
     drainQueueOnFinish?: boolean;
+    onSendFailure?: () => void;
     execute: (onEvent: (ev: ChatStreamEvent) => void, signal: AbortSignal) => Promise<void>;
   }) => {
     const { convId } = params;
@@ -270,6 +272,7 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
         setConvStreamError(convId, errInfo, Boolean(params.pauseQueueOnError));
         if (isActiveConv(convId)) ctx.streaming.set(false);
       });
+      if (!hasPartial) params.onSendFailure?.();
       ctx.markConvRunning(convId, false);
       if (params.toastOnError) {
         pushToast({ title: t("agent.err.execFailed"), description: errMsg, severity: "danger" });
@@ -388,18 +391,15 @@ export function createAgentStreamOps(ctx: AgentStreamOpsContext) {
         ctx.markConvRunning(convId, false);
         ctx.setActiveRunConversationId(null);
         ctx.persistLocalMessages(convId, settled);
+        opts?.onSendFailure?.();
         pushToast({ title: t("agent.err.engineStartToast"), description: msg, severity: "danger" });
       }
       return;
     }
 
     await runServerSseTurn({
-      convId,
-      assistantId,
-      userId: userMsg.id,
-      turnStartedAt,
-      pauseQueueOnError: true,
-      drainQueueOnFinish: true,
+      convId, assistantId, userId: userMsg.id, turnStartedAt,
+      pauseQueueOnError: true, drainQueueOnFinish: true, onSendFailure: opts?.onSendFailure,
       execute: (onEvent, signal) =>
         apiClient.streamChat(
           convId,

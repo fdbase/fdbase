@@ -24,6 +24,7 @@ import {
 } from "../bots/MessageRichBlocks";
 import { formatChatMessageTime } from "./agentConvIsolation";
 import { type CompactionRecord, isCompactionMessage } from "./agentState";
+import type { SelectionReferenceItem } from "./agentTypes";
 import { extractFileLinksFromText } from "./chatFileLinks";
 import { CompactionDivider } from "./CompactionDivider";
 import { HitlApprovalCard } from "./HitlApprovalCard";
@@ -34,14 +35,16 @@ import {
   G2,
   resolveMotionStyle,
 } from "./motionPresets";
-import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolGroupBlock } from "./ToolGroupBlock";
 import { TurnFileSummaryCard } from "./TurnFileSummaryCard";
 import type { ComposerQuoteRef } from "./ZCodeComposer";
 import {
+  type BoundedExpandStateStore,
   chatToolCallsToUnifiedSteps,
+  createSelectionReferenceItem,
   formatApprovalPayloadWithRedaction,
   formatApprovalPresentation,
+  readTextViewSelectedText,
   type SeenMotionGate,
 } from "./zcodeChatModel";
 
@@ -106,8 +109,11 @@ export interface ChatMessageRowProps {
   changedFiles?: { path: string; added: number; deleted: number }[];
   searchMatches?: TextViewRange[];
   currentSearchMatch?: number | null;
+  expandStore?: BoundedExpandStateStore;
   onTextViewRef?: (ref: TextViewRef | null) => void;
+  getSelectedText?: (messageId: string) => string | null | undefined;
   onQuote: (quote: ComposerQuoteRef) => void;
+  onQuoteFollowUp?: (ref: SelectionReferenceItem) => void;
   onDistillMemory: (msg: ChatMessage) => void;
   onOpenFdbUri: (ref: FdbUriRef) => void;
   onStartEdit: (messageId: string) => void;
@@ -132,6 +138,7 @@ export interface ChatMessageRowProps {
 }
 
 export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
+  let localTextViewRef: TextViewRef | null = null;
   const isUser = () => props.message.role === "user";
   const isCompaction = () => isCompactionMessage(props.message);
   const rowMotionStyle = createGatedRowMotion(
@@ -152,11 +159,25 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
     !props.message.thinking &&
     (props.message.tool_calls?.length ?? 0) === 0;
   const splitTools = () => splitBookkeepingToolCalls(props.message.tool_calls ?? []);
+  const hasProcessWork = () =>
+    Boolean(props.message.thinking) || splitTools().regular.length > 0;
   const fileLinks = computed(() =>
     isUser() ? [] : extractFileLinksFromText(props.message.content ?? ""),
   );
   const compactionMeta = () =>
     resolveCompactionMetadata(props.message, props.compactionRecord);
+
+  const handleQuoteFollowUp = () => {
+    const selected =
+      props.getSelectedText?.(props.message.id) ?? readTextViewSelectedText(localTextViewRef);
+    const refItem = createSelectionReferenceItem({
+      messageId: props.message.id,
+      senderLabel: senderLabel(),
+      content: props.message.content,
+      selectedText: selected,
+    });
+    if (refItem) props.onQuoteFollowUp?.(refItem);
+  };
 
   return (
     <If
@@ -184,15 +205,6 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                   <StreamWaitingRow />
                 </If>
 
-                <If when={Boolean(props.message.thinking)}>
-                  <ReasoningBlock
-                    thinking={props.message.thinking ?? ""}
-                    streaming={thinkingStreaming()}
-                    elapsedMs={props.message.thinking_elapsed_ms}
-                    testIDPrefix={`agent-msg-${props.message.id}`}
-                  />
-                </If>
-
                 <If when={splitTools().bookkeeping.length > 0}>
                   <MemoryInlineBookkeepingPill
                     calls={splitTools().bookkeeping}
@@ -200,9 +212,20 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                   />
                 </If>
 
-                <If when={splitTools().regular.length > 0}>
+                <If when={hasProcessWork()}>
                   <ToolGroupBlock
                     steps={chatToolCallsToUnifiedSteps(splitTools().regular, props.isLive)}
+                    reasoning={
+                      props.message.thinking
+                        ? {
+                            thinking: props.message.thinking,
+                            streaming: thinkingStreaming(),
+                            elapsedMs: props.message.thinking_elapsed_ms,
+                          }
+                        : null
+                    }
+                    hasFinalProse={Boolean(props.message.content.trim())}
+                    expandStore={props.expandStore}
                     isLive={props.isLive}
                     onOpenFile={(relPath, line) => props.onOpenFile(relPath, line)}
                     onOpenBackgroundTask={props.onOpenBackgroundTask}
@@ -218,7 +241,10 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
                     isUser={isUser()}
                     searchMatches={props.searchMatches}
                     currentSearchMatch={props.currentSearchMatch}
-                    onTextViewRef={props.onTextViewRef}
+                    onTextViewRef={(ref) => {
+                      localTextViewRef = ref;
+                      props.onTextViewRef?.(ref);
+                    }}
                     onOpenFdbUri={props.onOpenFdbUri}
                     onSendToTerminal={props.onSendToTerminal}
                     onSaveAsPage={(payload) => props.onSaveAsPage(payload.code, payload.language)}
@@ -344,28 +370,43 @@ export function ChatMessageRow(props: ChatMessageRowProps): JSX.Element {
           </If>
 
           <If when={!props.editing && !props.message.streaming && Boolean(props.message.content.trim())}>
-            <MessageActionBar
-              content={props.message.content}
-              timestamp={formatChatMessageTime(props.message.created_at)}
-              hoverReveal={true}
-              disabled={props.busy}
-              align={isUser() ? "end" : "start"}
-              testIDPrefix={`agent-msg-${props.message.id}`}
-              onQuote={() =>
-                props.onQuote({
-                  id: props.message.id,
-                  senderLabel: senderLabel(),
-                  content: props.message.content,
-                })
-              }
-              onSaveMemory={() => props.onDistillMemory(props.message)}
-              onEdit={isUser() ? () => props.onStartEdit(props.message.id) : undefined}
-              onRegenerate={
-                !isUser() && props.isLastAssistant && props.onRegenerate
-                  ? () => props.onRegenerate?.(props.message.id)
-                  : undefined
-              }
-            />
+            <View class={`flex-row flex-wrap items-center gap-1 ${isUser() ? "justify-end" : "justify-start"}`}>
+              <MessageActionBar
+                content={props.message.content}
+                timestamp={formatChatMessageTime(props.message.created_at)}
+                hoverReveal={true}
+                disabled={props.busy}
+                align={isUser() ? "end" : "start"}
+                testIDPrefix={`agent-msg-${props.message.id}`}
+                onQuote={() =>
+                  props.onQuote({
+                    id: props.message.id,
+                    senderLabel: senderLabel(),
+                    content: props.message.content,
+                  })
+                }
+                onSaveMemory={() => props.onDistillMemory(props.message)}
+                onEdit={isUser() ? () => props.onStartEdit(props.message.id) : undefined}
+                onRegenerate={
+                  !isUser() && props.isLastAssistant && props.onRegenerate
+                    ? () => props.onRegenerate?.(props.message.id)
+                    : undefined
+                }
+              />
+              <If when={!isUser() && Boolean(props.onQuoteFollowUp)}>
+                <Button
+                  testID={`agent-msg-${props.message.id}-quote-followup`}
+                  accessibilityLabel={t("agent.quote.followUp")}
+                  disabled={props.busy}
+                  style={resolveMotionStyle(AGENT_MOTION.press)}
+                  onPress={handleQuoteFollowUp}
+                  class="h-7 px-2 rounded-sm bg-transparent hover:bg-tint-field active:scale-[0.97] flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                >
+                  <ToneIcon name="quote" size={12} class="tint-ink-secondary shrink-0" />
+                  <Text class="text-xs text-ink-secondary">{t("agent.quote.followUp")}</Text>
+                </Button>
+              </If>
+            </View>
           </If>
         </View>
       }

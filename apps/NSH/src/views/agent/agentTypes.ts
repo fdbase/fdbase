@@ -87,6 +87,15 @@ export interface FallbackNotice {
   reason: string;
 }
 
+export interface SelectionReferenceItem {
+  id: string;
+  messageId: string;
+  senderLabel: string;
+  excerpt: string;
+  fullText: string;
+  fromSelection: boolean;
+}
+
 export interface EdgeEventApplyResult {
   messages: ChatMessage[];
   permissions: PendingPermissionRequest[];
@@ -116,6 +125,7 @@ export interface AgentWorkbenchStore {
   memoryHubEnabled: Signal<boolean>;
   queuedMessages: Signal<QueuedMessageItem[]>;
   queuePaused: Signal<boolean>;
+  selectionReferences: Signal<SelectionReferenceItem[]>;
   contextUsedTokens: Signal<number>;
   messages: Signal<ChatMessage[]>;
   timelineMarkers: Signal<TimelineMarkerItem[]>;
@@ -185,6 +195,9 @@ export interface AgentWorkbenchStore {
   editQueuedMessage(id: string, text: string): void;
   promoteQueuedMessage(id: string): void;
   toggleQueuePaused(): void;
+  addSelectionReference(item: SelectionReferenceItem): boolean;
+  removeSelectionReference(id: string): void;
+  clearSelectionReferences(): void;
   selectConversation(id: string): Promise<void>;
   jumpToConversationMessage(convId: string, messageId?: string): Promise<void>;
   clearPendingJumpMessage(): void;
