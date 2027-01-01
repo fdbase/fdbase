@@ -1,0 +1,73 @@
+/* Workspace Unified Creation UX — strictly theme.css tokens (Tone UI 90/9/1) */
+.ws-create-popover { min-width: 248px; max-width: 300px; }
+.ws-create-menu { display: flex; flex-direction: column; gap: var(--space-2); }
+.ws-create-menu-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--secondary); margin-top: var(--space-2); flex-shrink: 0; }
+.ws-create-menu-sep { height: 1px; margin: var(--space-4) var(--space-6); background-color: var(--border); }
+.ws-create-menu-group-label { padding: var(--space-4) var(--space-10) var(--space-2); font-size: var(--badge-text); font-weight: 500; color: var(--tertiary); }
+.ws-create-menu-empty { padding: var(--space-12) var(--space-10); text-align: center; font-size: var(--text-caption); color: var(--tertiary); }
+
+/* Tree Row Hover Quick-Add (+) */
+.kb-tree-row-actions { display: inline-flex; align-items: center; gap: var(--space-2); margin-right: var(--space-4); flex-shrink: 0; }
+.kb-tree-row-actions .kb-tree-more-btn { margin-right: 0; }
+.kb-tree-quick-add-btn {
+  width: 24px; height: 24px; border-radius: var(--radius-xs);
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--tertiary); opacity: 0; flex-shrink: 0;
+  transition: opacity var(--hover), background-color var(--hover), color var(--hover);
+}
+.kb-tree-row-wrap:hover .kb-tree-quick-add-btn,
+.kb-tree-row-wrap:focus-within .kb-tree-quick-add-btn { opacity: 1; }
+.kb-tree-quick-add-btn:hover { background-color: var(--field-strong); color: var(--text); }
+
+/* Empty Page Canvas & Notion-style EmptyPageStarter (tonal fill, no border) */
+.kb-doc-inner.is-empty-page .ws-block-editor { height: auto; }
+.kb-doc-inner.is-empty-page .kb-editor-textarea { flex: 0 0 auto; min-height: 96px; }
+.ws-empty-starter {
+  margin-top: var(--space-16); padding-top: var(--space-16); border-top: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: var(--space-12);
+}
+.ws-empty-starter-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); }
+.ws-empty-starter-prompt { font-size: var(--text-caption); color: var(--tertiary); }
+.ws-empty-starter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--space-8); }
+.ws-empty-starter-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-4);
+  padding: var(--space-10) var(--space-12); border-radius: var(--radius-s);
+  background-color: var(--group); color: var(--text); text-align: left;
+  transition: background-color var(--hover), transform var(--press);
+}
+.ws-empty-starter-card:hover:not(:disabled) { background-color: var(--field-strong); }
+.ws-empty-starter-card:active:not(:disabled) { transform: scale(0.98); }
+.ws-empty-starter-card:disabled { opacity: 0.4; cursor: not-allowed; }
+.ws-empty-starter-card-top { display: flex; align-items: center; gap: var(--space-6); min-width: 0; }
+.ws-empty-starter-icon { display: inline-flex; align-items: center; justify-content: center; color: var(--secondary); flex-shrink: 0; }
+.ws-empty-starter-title { font-size: var(--text-callout); font-weight: 500; color: var(--text); }
+.ws-empty-starter-desc { font-size: var(--text-caption); color: var(--tertiary); line-height: var(--leading-tight); }
+.ws-empty-starter-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-8); }
+.ws-empty-starter-chip {
+  height: 30px; padding: 0 var(--space-12); border-radius: var(--radius-pill);
+  background-color: var(--field); color: var(--secondary); font-size: var(--text-caption); font-weight: 500;
+  display: inline-flex; align-items: center; gap: var(--space-6);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+.ws-empty-starter-chip:hover:not(:disabled) { background-color: var(--field-strong); color: var(--text); }
+.ws-empty-starter-chip:active:not(:disabled) { transform: scale(0.98); }
+.ws-empty-starter-chip:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Floating Error Toast (--panel + --outline + --shadow-popover) */
+.ws-create-toast {
+  position: fixed; right: 24px; bottom: 24px; z-index: 60; max-width: 380px;
+  padding: var(--space-10) var(--space-12); border-radius: var(--radius-m);
+  border: 1px solid var(--outline); background-color: var(--panel); box-shadow: var(--shadow-popover);
+  display: flex; align-items: center; gap: var(--space-8); color: var(--danger); font-size: var(--text-caption);
+}
+.ws-create-toast-text { flex: 1; min-width: 0; line-height: var(--leading-tight); }
+.ws-create-toast-close {
+  width: 22px; height: 22px; border-radius: var(--radius-xs);
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--tertiary); flex-shrink: 0; transition: background-color var(--hover), color var(--hover);
+}
+.ws-create-toast-close:hover { background-color: var(--field); color: var(--text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-tree-quick-add-btn, .ws-empty-starter-card, .ws-empty-starter-chip, .ws-create-toast-close { transition: none; }
+}

@@ -27,3 +27,40 @@ export interface PageVersionSummary {
 }
 export interface PageVersionDetail extends PageVersionSummary { content_md: string; }
 export interface PageVersionListResponse { versions: PageVersionSummary[]; }
+
+export type WorkspaceCreateOptionGroup = 'core' | 'extension';
+export type WorkspaceCreateMode =
+  | 'instant_page'
+  | 'instant_table'
+  | 'upload_file'
+  | 'plugin_resource';
+
+export interface WorkspaceCreateNodeOption {
+  provider_plugin: string;
+  node_kind: string;
+  group: WorkspaceCreateOptionGroup;
+  create_mode: WorkspaceCreateMode;
+  title_zh: string;
+  title_en: string;
+  description_zh: string;
+  description_en: string;
+  icon: string;
+  supports_children: boolean;
+}
+
+export interface WorkspacePageTemplate {
+  id: string;
+  icon: string;
+  title_zh: string;
+  title_en: string;
+  description_zh: string;
+  description_en: string;
+  suggested_title_zh: string;
+  suggested_title_en: string;
+  content_markdown: string;
+}
+
+export interface WorkspaceCreateOptionsResponse {
+  node_types: WorkspaceCreateNodeOption[];
+  page_templates: WorkspacePageTemplate[];
+}

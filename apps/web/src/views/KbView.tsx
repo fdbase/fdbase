@@ -1,17 +1,18 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import {
-  BookOpen, Check, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, FileText,
-  Folder, History, MoreHorizontal, Pencil, Plus, Save, Search, Table2, Trash2, Upload, X,
+  AlertCircle, BookOpen, Check, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, FileText,
+  Folder, History, MoreHorizontal, Pencil, Plus, Save, Search, Trash2, Upload, X,
 } from 'lucide-react';
-import { humanizeApiError } from '../api/client';
-import { createTable } from '../api/endpoints';
 import type { DocumentId, DocumentSummary, FolderId, TableId } from '../api/types';
+import type { WorkspacePageTemplate } from '../api/workspaceTypes';
 import { WorkspaceTablesTreeSection } from '../components/kb/WorkspaceTablesTreeSection';
 import { BlockWorkspaceEditor } from '../components/workspace/BlockWorkspaceEditor';
+import { EmptyPageStarter } from '../components/workspace/EmptyPageStarter';
+import { WorkspaceCreateMenu } from '../components/workspace/WorkspaceCreateMenu';
 import { WorkspaceDrawers, WorkspaceMemoryCanvas } from '../components/workspace/WorkspaceMemoryCanvas';
 import { WorkspaceTreePanel } from '../components/workspace/WorkspaceTreePanel';
-import { isVirtualMemoryNode } from '../components/workspace/workspaceTreeModel';
 import { formatDateShort, formatFileSize, useKb } from '../hooks/useKb';
+import { resolveTemplateTitle, useWorkspaceCreate } from '../hooks/useWorkspaceCreate';
 import { guardFormImeEnter } from '../lib/ime';
 import { Dialog, Popover, Select } from '../primitives';
 import { useAppWorkspace } from '../state/app-store';
@@ -35,23 +36,57 @@ export function KbView({
   onSelectTable,
   rosterCollapsed = false,
 }: KbViewProps) {
-  const { isPluginEnabled } = useAppWorkspace();
+  const { isPluginEnabled, plugins } = useAppWorkspace();
   const kb = useKb({ selectedDocumentId, onSelectDocument });
-  const [quickTable, setQuickTable] = useState<{ phase: 'idle' | 'creating'; error: string | null }>({ phase: 'idle', error: null });
-  const creatingTable = quickTable.phase === 'creating';
+  const { setEditorMode, editTitle, applyTemplateToActiveDoc } = kb;
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const tablesEnabled = isPluginEnabled('core.tables');
+  const pluginsVersion = useMemo(
+    () => plugins.map((p) => `${p.id}:${p.enabled ? '1' : '0'}`).join(','),
+    [plugins],
+  );
+  const handleEnterEditMode = useCallback(() => setEditorMode('edit'), [setEditorMode]);
+  const wsCreate = useWorkspaceCreate({
+    effectiveSpaceId: kb.effectiveSpaceId,
+    tablesEnabled,
+    pluginsVersion,
+    flushSave: kb.handleSaveDocument,
+    reloadSpace: kb.loadSpaceTree,
+    expandNode: kb.expandNode,
+    expandFolder: kb.expandFolder,
+    closePopovers: kb.closePopovers,
+    onSelectDocument,
+    onSelectTable,
+    onEnterEditMode: handleEnterEditMode,
+  });
+  const { pendingFocusDocId, consumePendingFocusDocId } = wsCreate;
 
-  const handleCreateQuickTable = useCallback(async () => {
-    if (!kb.effectiveSpaceId || !onSelectTable || creatingTable) return;
-    setQuickTable({ phase: 'creating', error: null });
-    kb.setAddMenuOpen(false);
-    try {
-      const created = await createTable({ space_id: kb.effectiveSpaceId, name: '未命名数据表' });
-      setQuickTable({ phase: 'idle', error: null });
-      onSelectTable(created.table.id);
-    } catch (err) {
-      setQuickTable({ phase: 'idle', error: humanizeApiError(err) });
-    }
-  }, [creatingTable, kb, onSelectTable]);
+  useEffect(() => {
+    if (!pendingFocusDocId || kb.docDetail?.id !== pendingFocusDocId) return;
+    const targetDocId = pendingFocusDocId;
+    const rafId = window.requestAnimationFrame(() => {
+      const input = titleInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      consumePendingFocusDocId(targetDocId);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [consumePendingFocusDocId, kb.docDetail?.id, pendingFocusDocId]);
+
+  const activeDocNode = useMemo(
+    () => (kb.docDetail ? kb.unifiedTree.docNodeByDocId.get(kb.docDetail.id) : undefined),
+    [kb.docDetail, kb.unifiedTree.docNodeByDocId],
+  );
+
+  const handleApplyPageTemplate = useCallback(
+    (template: WorkspacePageTemplate) => {
+      const nextTitle = resolveTemplateTitle(editTitle, template);
+      void applyTemplateToActiveDoc(nextTitle, template.content_markdown);
+    },
+    [applyTemplateToActiveDoc, editTitle],
+  );
 
   const renderDocRow = (doc: DocumentSummary, depth: number): ReactNode => {
     const isSelected = doc.id === selectedDocumentId;
@@ -203,7 +238,7 @@ export function KbView({
                         <button
                           type="button"
                           className="roster-row-menu-item"
-                          onClick={() => kb.openNewDocModal(folder.id)}
+                          onClick={() => void wsCreate.createInstantBlankPage(null, folder.id)}
                         >
                           <FilePlus2 size={13} strokeWidth={1.75} />
                           <span>新建文档</span>
@@ -254,7 +289,13 @@ export function KbView({
 
   const { modal } = kb;
   const hasWorkspaceTableNodes = kb.workspaceNodes.some((n) => !n.archived_at && n.node_kind === 'table');
-  const selectableParentNodes = kb.workspaceNodes.filter((n) => !n.archived_at && !isVirtualMemoryNode(n));
+  const showEmptyStarter = Boolean(
+    kb.docDetail &&
+      kb.docDetail.kind === 'markdown' &&
+      kb.editorMode === 'edit' &&
+      kb.editContent.trim() === '' &&
+      !kb.isEditorComposing,
+  );
 
   return (
     <div className="kb-shell">
@@ -284,49 +325,23 @@ export function KbView({
                 <Popover.Trigger
                   className="roster-circle-btn"
                   aria-label="新建知识节点"
-                  title="新建文档、多维表格或上传文件"
-                  disabled={!kb.effectiveSpaceId || kb.uploading || creatingTable}
+                  title="新建空白文档、多维表格或上传文件"
+                  disabled={!kb.effectiveSpaceId || kb.uploading || wsCreate.createBusy}
                 >
                   <Plus size={15} strokeWidth={1.75} />
                 </Popover.Trigger>
                 <Popover.Portal>
                   <Popover.Positioner side="bottom" align="end" sideOffset={8}>
-                    <Popover.Popup className="roster-row-menu">
-                      <button
-                        type="button"
-                        className="ws-create-menu-item"
-                        onClick={() => kb.openNewDocModal('')}
-                      >
-                        <FileText size={14} strokeWidth={1.75} />
-                        <span className="ws-create-menu-text">
-                          <span className="ws-create-menu-label">新建文档</span>
-                        </span>
-                      </button>
-                      {onSelectTable && isPluginEnabled('core.tables') ? (
-                        <button
-                          type="button"
-                          className="ws-create-menu-item"
-                          disabled={creatingTable}
-                          onClick={() => void handleCreateQuickTable()}
-                        >
-                          <Table2 size={14} strokeWidth={1.75} />
-                          <span className="ws-create-menu-text">
-                            <span className="ws-create-menu-label">
-                              {creatingTable ? '创建数据表中…' : '新建多维表格'}
-                            </span>
-                          </span>
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="ws-create-menu-item"
-                        onClick={() => kb.handleTriggerUpload(undefined)}
-                      >
-                        <Upload size={14} strokeWidth={1.75} />
-                        <span className="ws-create-menu-text">
-                          <span className="ws-create-menu-label">上传文件</span>
-                        </span>
-                      </button>
+                    <Popover.Popup className="roster-row-menu ws-create-popover">
+                      <WorkspaceCreateMenu
+                        options={wsCreate.nodeTypes}
+                        canCreateTable={Boolean(onSelectTable && tablesEnabled)}
+                        busy={wsCreate.createBusy || kb.uploading}
+                        onCreatePage={() => void wsCreate.createInstantBlankPage(null, null)}
+                        onCreateTable={() => void wsCreate.createInstantTable(null)}
+                        onUploadFile={() => kb.handleTriggerUpload(undefined)}
+                        onCreateExtension={(opt) => void wsCreate.createExtensionNode(opt, null)}
+                      />
                     </Popover.Popup>
                   </Popover.Positioner>
                 </Popover.Portal>
@@ -377,9 +392,9 @@ export function KbView({
           ) : null}
 
           <div className="kb-roster-scroll">
-            {kb.treeError || quickTable.error ? (
+            {kb.treeError ? (
               <div className="kb-roster-error" role="alert">
-                <span>{kb.treeError || quickTable.error}</span>
+                <span>{kb.treeError}</span>
               </div>
             ) : null}
 
@@ -436,12 +451,16 @@ export function KbView({
                     unifiedTree={kb.unifiedTree} expandedNodes={kb.expandedNodes}
                     selectedDocumentId={selectedDocumentId} selectedMemoryNodeId={kb.selectedMemoryNode?.id ?? null}
                     activeDocId={kb.docDetail?.id ?? null} activeDocEditTitle={kb.editTitle} openMenuKey={kb.openMenuKey}
+                    nodeTypes={wsCreate.nodeTypes} extensionOptions={wsCreate.extensionOptions}
+                    tablesEnabled={Boolean(onSelectTable && tablesEnabled)}
                     onToggleNodeExpanded={kb.toggleNodeExpanded} onSetRowMenuOpen={kb.setRowMenuOpen}
                     onSelectDocument={(id) => void kb.requestSelectDocument(id)} onSelectTable={onSelectTable}
                     onSelectMemoryNode={(node) => void kb.handleSelectMemoryNode(node)}
                     onTogglePinNode={(node) => void kb.handleTogglePinNode(node)}
-                    onCreateSubpage={(parentId) => kb.openNewDocModal('', parentId)}
+                    onCreateSubpage={(parentId) => void wsCreate.createInstantBlankPage(parentId, null)}
+                    onCreateSubtable={onSelectTable && tablesEnabled ? (parentId) => void wsCreate.createInstantTable(parentId) : undefined}
                     onUploadSubfile={(parentId) => kb.handleTriggerUpload(undefined, parentId)}
+                    onCreateSubExtension={(opt, parentId) => void wsCreate.createExtensionNode(opt, parentId)}
                     onDuplicateNode={(node) => void kb.handleDuplicateNode(node)}
                     onMoveNode={(node, dir) => void kb.handleMoveNode(node, dir)}
                     onRenameNode={(node) => kb.openRenameModal({ kind: 'workspace_node', node })}
@@ -481,8 +500,8 @@ export function KbView({
               <button
                 type="button"
                 className="kb-btn-primary"
-                disabled={!kb.effectiveSpaceId}
-                onClick={() => kb.openNewDocModal('')}
+                disabled={!kb.effectiveSpaceId || wsCreate.createBusy}
+                onClick={() => void wsCreate.createInstantBlankPage(null, null)}
               >
                 <FilePlus2 size={15} strokeWidth={1.9} />
                 <span>新建文档</span>
@@ -529,6 +548,7 @@ export function KbView({
               </div>
               <div className="kb-doc-title-row">
                 <input
+                  ref={titleInputRef}
                   type="text"
                   className="kb-doc-title-input"
                   value={kb.editTitle}
@@ -605,14 +625,33 @@ export function KbView({
           ) : null}
 
           <div className="kb-doc-body">
-            <div className="kb-doc-inner">
+            <div className={`kb-doc-inner${showEmptyStarter ? ' is-empty-page' : ''}`}>
               {kb.docDetail.kind === 'markdown' ? (
-                <BlockWorkspaceEditor
-                  spaceId={kb.docDetail.space_id} value={kb.editContent} mode={kb.editorMode} onChange={kb.setEditContent}
-                  onCompositionStart={kb.handleEditorCompositionStart} onCompositionEnd={kb.handleEditorCompositionEnd}
-                  onKeyDown={kb.handleEditorKeyDown} onOpenTable={onSelectTable}
-                  onOpenDocument={(id) => void kb.requestSelectDocument(id)} wikiPages={kb.wikiPages}
-                />
+                <>
+                  <BlockWorkspaceEditor
+                    spaceId={kb.docDetail.space_id} value={kb.editContent} mode={kb.editorMode} onChange={kb.setEditContent}
+                    onCompositionStart={kb.handleEditorCompositionStart} onCompositionEnd={kb.handleEditorCompositionEnd}
+                    onKeyDown={kb.handleEditorKeyDown} onOpenTable={onSelectTable}
+                    onOpenDocument={(id) => void kb.requestSelectDocument(id)} wikiPages={kb.wikiPages}
+                  />
+                  <EmptyPageStarter
+                    visible={showEmptyStarter}
+                    templates={wsCreate.pageTemplates}
+                    tablesEnabled={Boolean(onSelectTable && tablesEnabled)}
+                    busy={wsCreate.createBusy || kb.saving}
+                    onApplyTemplate={handleApplyPageTemplate}
+                    onConvertToTable={
+                      onSelectTable && tablesEnabled && kb.docDetail
+                        ? () => {
+                            if (kb.docDetail) {
+                              void wsCreate.convertBlankPageToTable(kb.docDetail, activeDocNode);
+                            }
+                          }
+                        : undefined
+                    }
+                    onUploadFile={() => kb.handleTriggerUpload(undefined, activeDocNode?.parent_id ?? undefined)}
+                  />
+                </>
               ) : (
                 <>
                   <div className="kb-file-card">
@@ -795,99 +834,6 @@ export function KbView({
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* New Markdown Document Dialog */}
-      <Dialog.Root
-        open={modal.kind === 'new_doc'}
-        onOpenChange={(open) => {
-          if (!open) kb.closeModal();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="roster-dialog-backdrop" />
-          <Dialog.Popup className="roster-dialog-popup is-compact">
-            <div className="roster-dialog-header">
-              <Dialog.Title className="roster-dialog-title">
-                {modal.kind === 'new_doc' && modal.parentNodeId ? '新建子页面' : '新建 Markdown 文档'}
-              </Dialog.Title>
-              <Dialog.Close className="roster-dialog-close" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-
-            {modal.kind === 'new_doc' ? (
-              <form
-                onSubmit={(e) => void kb.handleCreateDoc(e)}
-                onKeyDown={guardFormImeEnter}
-              >
-                <div className="roster-dialog-body">
-                  {modal.error ? (
-                    <div className="roster-dialog-error" role="alert">
-                      {modal.error}
-                    </div>
-                  ) : null}
-
-                  <div className="roster-dialog-field">
-                    <label htmlFor="kb-new-doc-folder" className="roster-dialog-label">
-                      {kb.unifiedTree.useWorkspaceTree ? '上级节点' : '所在文件夹'}
-                    </label>
-                    <Select
-                      id="kb-new-doc-folder"
-                      ariaLabel={kb.unifiedTree.useWorkspaceTree ? '上级节点' : '所在文件夹'}
-                      value={kb.unifiedTree.useWorkspaceTree ? modal.parentNodeId : modal.folderId}
-                      onChange={(nextId) => kb.updateNewDocField(kb.unifiedTree.useWorkspaceTree ? 'parentNodeId' : 'folderId', nextId)}
-                      options={kb.unifiedTree.useWorkspaceTree
-                        ? [{ value: '', label: '工作区根目录' }, ...selectableParentNodes.map((n) => ({ value: n.id, label: n.title_cache || '未命名节点' }))]
-                        : [{ value: '', label: '空间根目录' }, ...kb.folders.map((folder) => ({ value: folder.id, label: folder.name }))]}
-                      disabled={modal.phase === 'submitting'}
-                    />
-                  </div>
-
-                  <div className="roster-dialog-field">
-                    <label
-                      htmlFor="kb-new-doc-title"
-                      className="roster-dialog-label"
-                    >
-                      文档标题
-                    </label>
-                    <input
-                      id="kb-new-doc-title"
-                      type="text"
-                      className="roster-dialog-input"
-                      value={modal.title}
-                      onChange={(e) =>
-                        kb.updateNewDocField('title', e.target.value)
-                      }
-                      placeholder="例如：生产发布 Checklist"
-                      disabled={modal.phase === 'submitting'}
-                      autoFocus
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div className="roster-dialog-footer">
-                  <Dialog.Close
-                    className="roster-dialog-btn"
-                    disabled={modal.phase === 'submitting'}
-                  >
-                    取消
-                  </Dialog.Close>
-                  <button
-                    type="submit"
-                    className="roster-dialog-btn is-primary"
-                    disabled={
-                      modal.phase === 'submitting' || !modal.title.trim()
-                    }
-                  >
-                    {modal.phase === 'submitting' ? '创建中…' : '创建并编辑'}
-                  </button>
-                </div>
-              </form>
-            ) : null}
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
-
       {/* Rename Dialog */}
       <Dialog.Root
         open={modal.kind === 'rename'}
@@ -1021,6 +967,25 @@ export function KbView({
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
+
+      {wsCreate.createError ? (
+        <div
+          className="ws-create-toast"
+          role="alert"
+          data-testid="ws-create-error-toast"
+        >
+          <AlertCircle size={15} strokeWidth={1.85} aria-hidden="true" />
+          <span className="ws-create-toast-text">{wsCreate.createError}</span>
+          <button
+            type="button"
+            className="ws-create-toast-close"
+            aria-label="关闭错误提示"
+            onClick={wsCreate.dismissCreateError}
+          >
+            <X size={13} strokeWidth={1.85} />
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

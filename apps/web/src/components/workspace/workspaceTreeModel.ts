@@ -1,5 +1,5 @@
 import type { DocumentId, DocumentSummary, MemoryEntryView, SpaceId, TableId } from '../../api/types';
-import type { WorkspaceNode, WorkspaceNodeId, WorkspaceNodeReorderItem } from '../../api/workspaceTypes';
+import type { WorkspaceCreateNodeOption, WorkspaceNode, WorkspaceNodeId, WorkspaceNodeReorderItem } from '../../api/workspaceTypes';
 
 export const MEMORY_PROJECTION_FOLDER_KIND = 'memory_projection_folder';
 export const MEMORY_PROJECTION_FILE_KIND = 'memory_projection_file';
@@ -10,6 +10,21 @@ export const isVirtualMemoryNode = (node: WorkspaceNode): boolean =>
   node.node_kind === MEMORY_PROJECTION_FOLDER_KIND || node.node_kind === MEMORY_PROJECTION_FILE_KIND;
 export const buildPageTargetUri = (spaceId: SpaceId, docId: DocumentId) => `fdb://${spaceId}/page/${docId}`;
 export const buildFileTargetUri = (spaceId: SpaceId, docId: DocumentId) => `fdb://${spaceId}/file/${docId}`;
+export const buildTableTargetUri = (spaceId: SpaceId, tableId: TableId) => `fdb://${spaceId}/table/${tableId}`;
+
+export function canCreateChildUnderNode(
+  node: WorkspaceNode,
+  nodeTypes?: readonly Pick<WorkspaceCreateNodeOption, 'provider_plugin' | 'node_kind' | 'supports_children'>[],
+): boolean {
+  if (isVirtualMemoryNode(node) || node.node_kind === 'file') return false;
+  if (nodeTypes && nodeTypes.length > 0) {
+    const matched = nodeTypes.find(
+      (opt) => opt.provider_plugin === node.provider_plugin && opt.node_kind === node.node_kind,
+    );
+    if (matched) return matched.supports_children;
+  }
+  return true;
+}
 
 function extractTargetId(uri: string, allowed: ReadonlySet<string>): string | null {
   const trimmed = uri.trim();

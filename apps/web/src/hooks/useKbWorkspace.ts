@@ -5,11 +5,11 @@ import {
   createWorkspaceNode, duplicateWorkspaceNode, listTrashWorkspaceNodes, listWorkspaceNodes,
   permanentDeleteWorkspaceNode, reorderWorkspaceNodes, restoreWorkspaceNode, updateWorkspaceNode,
 } from '../api/workspace';
-import type { DocumentDetail, DocumentId, DocumentSummary, MemoryEntryView, SpaceId } from '../api/types';
+import type { DocumentDetail, DocumentId, DocumentSummary, MemoryEntryView, SpaceId, TableId } from '../api/types';
 import type { WorkspaceNode, WorkspaceNodeId } from '../api/workspaceTypes';
 import {
-  buildFileTargetUri, buildMemoryProjectionPreview, buildPageTargetUri, buildUnifiedWorkspaceTree,
-  computeMoveReorderItems, extractDocIdFromUri, isVirtualMemoryNode,
+  buildFileTargetUri, buildMemoryProjectionPreview, buildPageTargetUri, buildTableTargetUri,
+  buildUnifiedWorkspaceTree, computeMoveReorderItems, extractDocIdFromUri, isVirtualMemoryNode,
 } from '../components/workspace/workspaceTreeModel';
 
 export type KbDrawerState = { kind: 'none' } | { kind: 'trash' } | { kind: 'versions' };
@@ -55,6 +55,28 @@ export async function ensureWorkspaceNodeForDoc(
   }
 }
 
+export async function ensureWorkspaceNodeForTable(
+  spaceId: SpaceId, tableId: TableId, tableName: string, parentNodeId?: WorkspaceNodeId | null,
+): Promise<WorkspaceNode | null> {
+  const targetUri = buildTableTargetUri(spaceId, tableId);
+  try {
+    return await createWorkspaceNode(spaceId, {
+      parent_id: parentNodeId ?? null, provider_plugin: 'core.tables', node_kind: 'table',
+      target_uri: targetUri, title_cache: tableName, icon: 'table-2',
+    });
+  } catch (err) {
+    if (err instanceof ApiRequestError && err.status === 409) {
+      const existing = (await listWorkspaceNodes(spaceId)).nodes.find((n) => n.target_uri === targetUri);
+      if (!existing) return null;
+      return (parentNodeId && (existing.parent_id ?? null) !== parentNodeId) || existing.title_cache !== tableName
+        ? updateWorkspaceNode(existing.id, { ...(parentNodeId ? { parent_id: parentNodeId } : {}), title_cache: tableName, icon: 'table-2' })
+        : existing;
+    }
+    if (err instanceof ApiRequestError && err.status === 404) return null;
+    throw err;
+  }
+}
+
 export function useKbAutoSave<E extends { detail: DocumentDetail | null; title: string; content: string; phase: string; actionError: string | null }>(opts: {
   editor: E; isDirty: boolean; compositionTick: number;
   editorComposingRef: { current: boolean }; titleComposingRef: { current: boolean };
@@ -68,20 +90,22 @@ export function useKbAutoSave<E extends { detail: DocumentDetail | null; title: 
   const editorRef = useRef(editor);
   editorRef.current = editor;
   useEffect(() => () => { if (autoSaveTimerRef.current !== null) window.clearTimeout(autoSaveTimerRef.current); }, []);
-  const handleSaveDocument = useCallback(async (): Promise<boolean> => {
+  const handleSaveDocument = useCallback(async (override?: { title?: string; content?: string }): Promise<boolean> => {
     while (saveInFlightRef.current) { if (!(await saveInFlightRef.current)) return false; }
     const cur = editorRef.current;
-    if (!cur.detail || (cur.title === cur.detail.title && (cur.detail.kind !== 'markdown' || cur.content === cur.detail.content_md))) return true;
-    const trimmedTitle = cur.title.trim();
+    const effectiveTitle = override?.title ?? cur.title;
+    const effectiveContent = override?.content ?? cur.content;
+    if (!cur.detail || (effectiveTitle === cur.detail.title && (cur.detail.kind !== 'markdown' || effectiveContent === cur.detail.content_md))) return true;
+    const trimmedTitle = effectiveTitle.trim();
     if (!trimmedTitle) { setEditor((p) => ({ ...p, actionError: '文档标题不能为空。' })); return false; }
     if (autoSaveTimerRef.current !== null) { window.clearTimeout(autoSaveTimerRef.current); autoSaveTimerRef.current = null; }
     const { id: targetId, kind: targetKind, version: expectedVersion, title: prevTitle } = cur.detail;
-    const nextContent = cur.content;
+    const nextContent = effectiveContent;
     const run = (async (): Promise<boolean> => {
       setEditor((p) => ({ ...p, phase: 'saving', actionError: null }));
       try {
         const updated = await updateKbDocument(targetId, { title: trimmedTitle, content_md: targetKind === 'markdown' ? nextContent : null, expected_version: expectedVersion });
-        const apply = (p: E): E => p.detail?.id !== targetId ? p : { ...p, detail: updated, title: p.title !== cur.title ? p.title : updated.title, content: p.content !== cur.content ? p.content : updated.content_md, phase: 'idle' };
+        const apply = (p: E): E => p.detail?.id !== targetId ? p : { ...p, detail: updated, title: p.title !== effectiveTitle ? p.title : updated.title, content: p.content !== effectiveContent ? p.content : updated.content_md, phase: 'idle' };
         editorRef.current = apply(editorRef.current);
         setEditor(apply);
         if (trimmedTitle !== prevTitle) {

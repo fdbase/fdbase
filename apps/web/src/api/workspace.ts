@@ -3,10 +3,12 @@ import type { DocumentDetail, DocumentId, SpaceId } from './types';
 import type {
   CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, PageVersionDetail, PageVersionListResponse,
   PermanentDeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest, UpdateWorkspaceNodeRequest,
-  WorkspaceNode, WorkspaceNodeId, WorkspaceNodeListResponse,
+  WorkspaceCreateOptionsResponse, WorkspaceNode, WorkspaceNodeId, WorkspaceNodeListResponse,
 } from './workspaceTypes';
 
 const enc = encodeURIComponent;
+export const getWorkspaceCreateOptions = (spaceId: SpaceId, signal?: AbortSignal) =>
+  apiFetch<WorkspaceCreateOptionsResponse>(`/api/v1/spaces/${enc(spaceId)}/workspace/create-options`, { method: 'GET', signal });
 export const listWorkspaceNodes = (spaceId: SpaceId, signal?: AbortSignal) =>
   apiFetch<WorkspaceNodeListResponse>(`/api/v1/spaces/${enc(spaceId)}/workspace/nodes`, { method: 'GET', signal });
 export const createWorkspaceNode = (spaceId: SpaceId, req: CreateWorkspaceNodeRequest, signal?: AbortSignal) =>

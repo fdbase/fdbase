@@ -10,7 +10,6 @@ import {
 } from 'react';
 import { humanizeApiError } from '../api/client';
 import {
-  createKbDocument,
   createKbFolder,
   deleteKbDocument,
   deleteKbFolder,
@@ -73,13 +72,6 @@ export type KbModalState =
       error: string | null;
     }
   | {
-      kind: 'new_doc';
-      folderId: FolderId | ''; parentNodeId: WorkspaceNodeId | '';
-      title: string;
-      phase: 'idle' | 'submitting';
-      error: string | null;
-    }
-  | {
       kind: 'rename';
       target: KbModalTarget;
       value: string;
@@ -114,6 +106,7 @@ interface KbEditorState {
   content: string;
   mode: KbEditorMode;
   phase: KbAsyncPhase;
+  composing: boolean;
   loadError: string | null;
   actionError: string | null;
   copyStatus: 'idle' | 'copied';
@@ -201,6 +194,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     content: '',
     mode: 'edit',
     phase: 'idle',
+    composing: false,
     loadError: null,
     actionError: null,
     copyStatus: 'idle',
@@ -525,11 +519,6 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     });
   }, []);
 
-  const openNewDocModal = useCallback((folderId: FolderId | '' = '', parentNodeId: WorkspaceNodeId | '' = '') => {
-    setPopover({ kind: 'none' });
-    setModal({ kind: 'new_doc', folderId, parentNodeId, title: '', phase: 'idle', error: null });
-  }, []);
-
   const openRenameModal = useCallback((target: KbModalTarget) => {
     setPopover({ kind: 'none' });
     const value = target.kind === 'folder' ? target.folder.name : target.kind === 'document' ? target.doc.title : target.node.title_cache;
@@ -550,15 +539,6 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     (field: 'parentId' | 'name', value: string) => {
       setModal((prev) =>
         prev.kind === 'new_folder' ? { ...prev, [field]: value } : prev,
-      );
-    },
-    [],
-  );
-
-  const updateNewDocField = useCallback(
-    (field: 'folderId' | 'parentNodeId' | 'title', value: string) => {
-      setModal((prev) =>
-        prev.kind === 'new_doc' ? { ...prev, [field]: value } : prev,
       );
     },
     [],
@@ -608,54 +588,6 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
       }
     },
     [effectiveSpaceId, loadSpaceTree, modal],
-  );
-
-  const handleCreateDoc = useCallback(
-    async (e: FormEvent<HTMLFormElement>) => {
-      e.preventDefault();
-      if (modal.kind !== 'new_doc') return;
-      if (!effectiveSpaceId || !modal.title.trim() || modal.phase === 'submitting') {
-        return;
-      }
-
-      const trimmedTitle = modal.title.trim();
-      const folderId = modal.folderId || null;
-      const parentNodeId = modal.parentNodeId || null;
-
-      setModal((prev) =>
-        prev.kind === 'new_doc'
-          ? { ...prev, phase: 'submitting', error: null }
-          : prev,
-      );
-      try {
-        if (!(await handleSaveDocument())) { setModal((p) => (p.kind === 'new_doc' ? { ...p, phase: 'idle' } : p)); return; }
-        const created = await createKbDocument({
-          space_id: effectiveSpaceId,
-          folder_id: folderId,
-          title: trimmedTitle,
-          content_md: `# ${trimmedTitle}\n\n`,
-        });
-        await ensureWorkspaceNodeForDoc(effectiveSpaceId, created, 'page', parentNodeId);
-        if (created.folder_id) {
-          setExpandedFolders((prev) => ({
-            ...prev,
-            [created.folder_id as FolderId]: true,
-          }));
-        }
-        if (parentNodeId) expandNode(parentNodeId);
-        setModal({ kind: 'none' });
-        setEditor((prev) => ({ ...prev, mode: 'edit' }));
-        await loadSpaceTree(effectiveSpaceId);
-        onSelectDocument(created.id);
-      } catch (err) {
-        setModal((prev) =>
-          prev.kind === 'new_doc'
-            ? { ...prev, phase: 'idle', error: humanizeApiError(err) }
-            : prev,
-        );
-      }
-    },
-    [effectiveSpaceId, expandNode, handleSaveDocument, loadSpaceTree, modal, onSelectDocument],
   );
 
   const handleRenameSubmit = useCallback(
@@ -761,6 +693,10 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     }));
   }, []);
 
+  const expandFolder = useCallback((folderId: FolderId) => {
+    setExpandedFolders((prev) => (prev[folderId] ? prev : { ...prev, [folderId]: true }));
+  }, []);
+
   const setAddMenuOpen = useCallback((open: boolean) => {
     setPopover((prev) =>
       open
@@ -847,9 +783,28 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
 
   const handleEditorCompositionStart = useCallback(() => {
     editorComposingRef.current = true;
+    setEditor((prev) => (prev.composing ? prev : { ...prev, composing: true }));
   }, []);
 
-  const handleEditorCompositionEnd = useCallback(() => { editorComposingRef.current = false; setCompositionTick((p) => p + 1); }, []);
+  const handleEditorCompositionEnd = useCallback(() => {
+    editorComposingRef.current = false;
+    setEditor((prev) => (prev.composing ? { ...prev, composing: false } : prev));
+    setCompositionTick((p) => p + 1);
+  }, []);
+
+  const applyTemplateToActiveDoc = useCallback(
+    async (nextTitle: string, contentMarkdown: string) => {
+      setEditor((prev) => ({
+        ...prev,
+        title: nextTitle,
+        content: contentMarkdown,
+        mode: 'edit',
+        actionError: null,
+      }));
+      await handleSaveDocument({ title: nextTitle, content: contentMarkdown });
+    },
+    [handleSaveDocument],
+  );
 
   const handleEditorKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -960,9 +915,11 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     handleSelectSpace,
     requestSelectDocument,
     reloadWorkspace,
+    loadSpaceTree,
+    closePopovers,
     unifiedTree, workspaceNodes: ws.workspaceNodes, trashedNodes: ws.trashedNodes,
     loadingTrash: ws.trashPhase === 'loading', trashError: ws.trashError,
-    expandedNodes, toggleNodeExpanded, wikiPages, handleTogglePinNode, handleDuplicateNode,
+    expandedNodes, toggleNodeExpanded, expandNode, wikiPages, handleTogglePinNode, handleDuplicateNode,
     handleMoveNode, handleRestoreTrashNode, handlePermanentDeleteTrashNode, handleRestoredVersion,
     selectedMemoryNode: ws.memoryNode, memoryPreview, loadingMemoryPreview: ws.memoryPhase === 'loading',
     memoryPreviewError: ws.memoryError, handleSelectMemoryNode, trashOpen: ws.drawer.kind === 'trash',
@@ -976,6 +933,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     treeError: tree.error,
     expandedFolders,
     toggleFolderExpanded,
+    expandFolder,
     childFoldersByParent,
     docsByFolder,
 
@@ -1002,6 +960,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     editTitle: editor.title,
     editContent: editor.content,
     editorMode: editor.mode,
+    isEditorComposing: editor.composing,
     copiedPreview: editor.copyStatus === 'copied',
     isDirty,
     docBreadcrumb,
@@ -1009,6 +968,7 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     setEditContent,
     setEditorMode,
     handleSaveDocument,
+    applyTemplateToActiveDoc,
     handleDownload,
     handleCopyPreview,
     handleTitleCompositionStart,
@@ -1033,14 +993,11 @@ export function useKb({ selectedDocumentId, onSelectDocument }: UseKbOptions) {
     modal,
     closeModal,
     openNewFolderModal,
-    openNewDocModal,
     openRenameModal,
     openDeleteModal,
     updateNewFolderField,
-    updateNewDocField,
     updateRenameValue,
     handleCreateFolder,
-    handleCreateDoc,
     handleRenameSubmit,
     handleDeleteConfirm,
   };
