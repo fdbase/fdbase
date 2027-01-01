@@ -7,7 +7,7 @@
 import { batch, computed, setColorScheme, signal, Storage } from "nsh";
 import { ToastManager } from "nsh/base";
 import { animateLayout } from "../ui/motion";
-import { apiClient, configureApiClient } from "./api";
+import { apiClient, configureApiClient, type SseConnectionState } from "./api";
 import { applyPersistedLocale, PREF_LOCALE, t } from "./i18n";
 import { nativeBridge } from "./native";
 import {
@@ -1168,13 +1168,145 @@ export function dispatchBotStreamEvent(ev: BotStreamEvent): void {
   }
 }
 
-let stopSystemSse: (() => void) | null = null;
+export interface ConnectionStatus {
+  state: "connected" | "reconnecting" | "offline";
+  attempt: number;
+  sinceMs: number | null;
+  lastError?: string | null;
+}
+
+const RECONNECT_BANNER_DELAY_MS = 1_500;
+
+export const connectionState = signal<ConnectionStatus>({
+  state: "connected",
+  attempt: 0,
+  sinceMs: null,
+  lastError: null,
+});
+
+/** ZC-29: Shown when SSE has >=1 consecutive failure or stays disconnected >1.5s; auto-hides on recovery. */
+export const showReconnectBanner = signal<boolean>(false);
+let reconnectBannerTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearReconnectBannerTimer(): void {
+  if (reconnectBannerTimer) {
+    clearTimeout(reconnectBannerTimer);
+    reconnectBannerTimer = null;
+  }
+}
+
+export function updateConnectionState(next: {
+  status: "connecting" | "connected" | "reconnecting" | "offline";
+  consecutiveFailures: number;
+  lastError?: string | null;
+}): void {
+  const prev = connectionState();
+  const now = Date.now();
+  if (next.status === "connected") {
+    clearReconnectBannerTimer();
+    connectionState.set({
+      state: "connected",
+      attempt: 0,
+      sinceMs: null,
+      lastError: null,
+    });
+    showReconnectBanner.set(false);
+    return;
+  }
+
+  const mappedState = next.status === "offline" ? "offline" : "reconnecting";
+  const sinceMs = prev.sinceMs ?? now;
+  connectionState.set({
+    state: mappedState,
+    attempt: next.consecutiveFailures,
+    sinceMs,
+    lastError: next.lastError ?? null,
+  });
+
+  if (next.consecutiveFailures >= 1 || now - sinceMs >= RECONNECT_BANNER_DELAY_MS) {
+    clearReconnectBannerTimer();
+    showReconnectBanner.set(true);
+  } else if (!reconnectBannerTimer) {
+    reconnectBannerTimer = setTimeout(() => {
+      reconnectBannerTimer = null;
+      if (connectionState().state !== "connected") {
+        showReconnectBanner.set(true);
+      }
+    }, RECONNECT_BANNER_DELAY_MS);
+  }
+}
+
+/** Debounced SSE connection state (`dropGrace = 5000ms`, `401` surfaces immediately at `0ms`). */
+export const sseConnectionState = signal<SseConnectionState>("connecting");
+export const sseOffline = computed<boolean>(() => sseConnectionState() === "offline");
+
+let stopSystemSse: ((() => void) & { reconnectNow?: () => void }) | null = null;
+let resyncInFlight: Promise<void> | null = null;
+
+export function reconnectSystemEventsNow(): void {
+  if (stopSystemSse?.reconnectNow) {
+    stopSystemSse.reconnectNow();
+    return;
+  }
+  const spaceId = activeSpaceId();
+  if (authToken() && spaceId) {
+    restartSystemEventStream(spaceId);
+  }
+}
+
+/**
+ * Performs a seamless background full resync after `resync_required`.
+ * Preserves existing UI state while fetching and swaps atomically via `batch()` once ready,
+ * without tearing down the already-connected SSE stream.
+ */
+export async function resyncBootstrapInBackground(spaceId: string): Promise<void> {
+  if (!authToken()) return;
+  if (resyncInFlight) return resyncInFlight;
+  const task = (async () => {
+    try {
+      const [boot, savedSpaceId] = await Promise.all([
+        apiClient.getBootstrap(),
+        Storage.getItem(PREF_SPACE).catch(() => null),
+      ]);
+      batch(() => {
+        currentUser.set(boot.user);
+        if (boot.spaces.length > 0) {
+          spaces.set(boot.spaces);
+          const currentId = activeSpaceId();
+          const nextSpaceId = boot.spaces.some((sp) => sp.id === currentId)
+            ? currentId
+            : savedSpaceId && boot.spaces.some((sp) => sp.id === savedSpaceId)
+              ? savedSpaceId
+              : boot.default_space_id ?? boot.spaces[0].id;
+          if (nextSpaceId !== currentId) {
+            activeSpaceId.set(nextSpaceId);
+          }
+        }
+        bootError.set(null);
+      });
+      await syncPendingApprovals(activeSpaceId() || spaceId);
+      triggerDataRefresh();
+    } catch {
+      // Keep existing rendered state intact on transient resync failure.
+    }
+  })();
+  resyncInFlight = task;
+  try {
+    await task;
+  } finally {
+    if (resyncInFlight === task) {
+      resyncInFlight = null;
+    }
+  }
+}
 
 function restartSystemEventStream(spaceId: string): void {
   if (stopSystemSse) {
     stopSystemSse();
     stopSystemSse = null;
   }
+  sseConnectionState.set("connecting");
+  clearReconnectBannerTimer();
   if (!authToken() || !spaceId) return;
   stopSystemSse = apiClient.subscribeSystemEvents(
     spaceId,
@@ -1226,7 +1358,13 @@ function restartSystemEventStream(spaceId: string): void {
       }
     },
     () => {
-      void hydrateBootstrapData();
+      void resyncBootstrapInBackground(spaceId);
+    },
+    {
+      onConnectionStateChange: (state) => {
+        sseConnectionState.set(state);
+      },
+      onStateChange: (st) => updateConnectionState(st),
     },
   );
 }

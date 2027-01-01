@@ -216,4 +216,34 @@ struct OIDCAndPairURITests {
                 == .valid(ParsedPairURI(origin: "http://127.0.0.1:8080", code: "DEV_PAIR_12345"))
         )
     }
+
+    @Test("PairCodeURIValidator classifies Tailscale/LAN/Public routes and strips container bridges")
+    func pairCodeURIValidatorRouteClassificationAndBridgeFiltering() throws {
+        #expect(PairCodeURIValidator.isContainerBridgeHost("172.17.0.1") == true)
+        #expect(PairCodeURIValidator.isContainerBridgeHost("192.168.64.2") == true)
+        #expect(PairCodeURIValidator.isContainerBridgeHost("169.254.10.20") == true)
+        #expect(PairCodeURIValidator.isContainerBridgeHost("192.168.1.42") == false)
+        #expect(PairCodeURIValidator.isTailscaleHost("100.88.12.3") == true)
+        #expect(PairCodeURIValidator.isTailscaleHost("mac-studio.tail1234.ts.net") == true)
+        #expect(PairCodeURIValidator.classifyRouteKind(origin: "https://100.88.12.3:8443") == .tailscale)
+        #expect(PairCodeURIValidator.classifyRouteKind(origin: "https://192.168.1.42:8443") == .lan)
+        #expect(PairCodeURIValidator.classifyRouteKind(origin: "https://fdbase.example.com") == .publicEndpoint)
+
+        let bridgeRes = PairCodeURIValidator.validateDirectRouteOrigin("https://172.17.0.1:8443")
+        #expect(bridgeRes == .invalid(.invalidOriginHost))
+
+        let uri = "fdb://pair?origin=https%3A%2F%2Ffdbase.example.com&lan=https%3A%2F%2F192.168.1.42%3A8443&tailscale=https%3A%2F%2F100.88.12.3%3A8443&code=MULTI_ROUTE_99"
+        let parsed = PairCodeURIValidator.validate(uri)
+        #expect(
+            parsed == .valid(
+                ParsedPairURI(
+                    origin: "https://fdbase.example.com",
+                    code: "MULTI_ROUTE_99",
+                    spkiPin: nil,
+                    lanOrigin: "https://192.168.1.42:8443",
+                    tailscaleOrigin: "https://100.88.12.3:8443"
+                )
+            )
+        )
+    }
 }

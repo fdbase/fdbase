@@ -765,3 +765,97 @@
 .zcode-queue-submit-btn:active {
   transform: scale(0.97);
 }
+
+/* ==========================================================================
+   C4: Two-State Approval Governance (320px scroll cap, Agent's note, settled folding)
+   ========================================================================== */
+
+.zcode-approval-scroll-box {
+  position: relative;
+  max-height: 320px;
+  overflow-y: auto;
+  border-radius: var(--radius-s);
+  background-color: var(--code-bg, var(--field));
+}
+
+.zcode-approval-scroll-hint {
+  position: sticky;
+  bottom: 0;
+  padding: var(--space-2) var(--space-8);
+  text-align: center;
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  background-color: var(--code-bg, var(--field));
+  pointer-events: none;
+}
+
+.zcode-approval-agent-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.zcode-approval-agent-note-label {
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.zcode-approval-btn-dimmed {
+  opacity: 0.4;
+}
+
+.zcode-settled-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  width: 100%;
+  padding: var(--space-4) var(--space-2);
+  background-color: transparent;
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  text-align: left;
+}
+
+.zcode-settled-line-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.zcode-settled-status {
+  flex-shrink: 0;
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.zcode-settled-status.is-failed {
+  color: var(--danger);
+}
+
+.zcode-settled-status.is-denied {
+  color: var(--text);
+}
+
+.zcode-settled-chevron {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--tertiary);
+}
+
+.zcode-settled-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.zcode-settled-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-left: var(--space-12);
+}

@@ -12,11 +12,14 @@ import {
   AtSign,
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
   CornerUpLeft,
   File,
   FileText,
   FolderOpen,
   FolderPlus,
+  Loader2,
   MessageSquareQuote,
   Mic,
   Plus,
@@ -77,7 +80,14 @@ import {
   type LocalRunPermissionItem,
   type LocalRunTurn,
 } from './chat-local-harness';
-import { formatApprovalCopy } from './chat/approvalCopy';
+import {
+  collapseAdjacentSettledApprovals,
+  formatApprovalCopy,
+  formatApprovalPayloadPreview,
+  formatSettledOutcomeLabel,
+  mapApprovalStatusToOutcome,
+  type SettledApprovalItem,
+} from './chat/approvalCopy';
 import { MarkdownText } from './chat/MarkdownText';
 import { ReasoningBlock } from './chat/ReasoningBlock';
 import {
@@ -196,21 +206,8 @@ function riskLabel(level: ApprovalSummary['risk_level']): string {
   }
 }
 
-function approvalStatusLabel(status: ApprovalSummary['status']): string {
-  switch (status) {
-    case 'pending':
-      return '待审批';
-    case 'approved':
-      return '已批准';
-    case 'rejected':
-      return '已拒绝';
-    case 'expired':
-      return '已过期';
-  }
-}
-
 /* ==========================================================================
-   Inline Approval Card inside Chat Stream (Codync Asking Card Anatomy)
+   Inline Approval Card inside Chat Stream (Two-State Governance)
    ========================================================================== */
 
 interface InlineApprovalCardProps {
@@ -221,6 +218,58 @@ interface InlineApprovalCardProps {
   onJumpToApprovals?: (approvalId?: ApprovalId) => void;
 }
 
+function SettledApprovalGroupRow({
+  items,
+  headline,
+  summaryStatusLabel,
+  summaryOutcome,
+}: {
+  items: readonly SettledApprovalItem[];
+  headline: string;
+  summaryStatusLabel: string | null;
+  summaryOutcome: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="zcode-settled-group" data-toggles-row>
+      <button
+        type="button"
+        className={`zcode-settled-line is-${summaryOutcome}`}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <span className="zcode-settled-line-title truncate">{headline}</span>
+        {summaryStatusLabel ? (
+          <span className={`zcode-settled-status is-${summaryOutcome}`}>
+            {summaryStatusLabel}
+          </span>
+        ) : null}
+        <span className="zcode-settled-chevron" aria-hidden="true">
+          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </span>
+      </button>
+      {expanded ? (
+        <div className="zcode-settled-group-items">
+          {items.map((item) => {
+            const label = formatSettledOutcomeLabel(item.outcome);
+            return (
+              <div key={item.id} className="zcode-settled-line">
+                <span className="zcode-settled-line-title truncate">{item.title}</span>
+                {item.toolName ? (
+                  <code className="chat-approval-tool-code">{item.toolName}</code>
+                ) : null}
+                {label ? (
+                  <span className={`zcode-settled-status is-${item.outcome}`}>{label}</span>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function InlineApprovalCard({
   approval,
   busy,
@@ -228,29 +277,34 @@ function InlineApprovalCard({
   onDecide,
   onJumpToApprovals,
 }: InlineApprovalCardProps) {
+  const [pendingDecision, setPendingDecision] = useState<'approve' | 'reject' | null>(null);
   const isPending = approval.status === 'pending';
   const copy = formatApprovalCopy({
     title: approval.title,
     summary: approval.summary,
     actionKind: approval.action_kind,
   });
+  const payloadPreview = useMemo(
+    () => formatApprovalPayloadPreview(approval.payload_json),
+    [approval.payload_json],
+  );
+  const activeDecision = busy ? pendingDecision : null;
 
   if (!isPending) {
+    const outcome = mapApprovalStatusToOutcome(approval.status);
+    const statusLabel = formatSettledOutcomeLabel(outcome);
     return (
       <div
-        className={`chat-inline-approval is-settled is-${approval.status}`}
+        className={`zcode-settled-line is-${outcome}`}
         role="region"
         aria-label={`审批结果：${copy.title}`}
       >
-        <span className="chat-inline-approval-badge">
-          <span className="chat-approval-dot" aria-hidden="true" />
-          <span>{approvalStatusLabel(approval.status)}</span>
-        </span>
-        <span className="chat-inline-approval-settled-title truncate">
-          {copy.title}
-        </span>
+        <span className="zcode-settled-line-title truncate">{copy.title}</span>
         {copy.toolName ? (
           <code className="chat-approval-tool-code">{copy.toolName}</code>
+        ) : null}
+        {statusLabel ? (
+          <span className={`zcode-settled-status is-${outcome}`}>{statusLabel}</span>
         ) : null}
         {onJumpToApprovals ? (
           <button
@@ -264,6 +318,12 @@ function InlineApprovalCard({
       </div>
     );
   }
+
+  const handlePick = (decision: 'approve' | 'reject') => {
+    if (busy) return;
+    setPendingDecision(decision);
+    onDecide(approval.id, decision);
+  };
 
   return (
     <div
@@ -287,8 +347,23 @@ function InlineApprovalCard({
           <code className="chat-approval-tool-code">{copy.toolName}</code>
         ) : null}
       </div>
+
+      {payloadPreview ? (
+        <div className="zcode-approval-scroll-box">
+          <pre className="chat-local-perm-pre selectable">{payloadPreview.text}</pre>
+          {payloadPreview.text.length > 320 || payloadPreview.truncated ? (
+            <div className="zcode-approval-scroll-hint" aria-hidden="true">
+              滚动查看全部
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {copy.summary ? (
-        <div className="chat-inline-approval-well">{copy.summary}</div>
+        <div className="zcode-approval-agent-note">
+          <span className="zcode-approval-agent-note-label">Agent&apos;s note</span>
+          <span>{copy.summary}</span>
+        </div>
       ) : null}
 
       {error ? (
@@ -301,20 +376,27 @@ function InlineApprovalCard({
         <div className="chat-inline-approval-actions">
           <button
             type="button"
-            className="chat-approval-btn-reject"
+            className={`chat-approval-btn-reject${busy && activeDecision !== 'reject' ? ' zcode-approval-btn-dimmed' : ''}`}
             disabled={busy}
-            onClick={() => onDecide(approval.id, 'reject')}
+            onClick={() => handlePick('reject')}
           >
-            拒绝
+            {busy && activeDecision === 'reject' ? (
+              <Loader2 size={12} strokeWidth={2} className="thinking-row-spin" />
+            ) : null}
+            <span>拒绝</span>
           </button>
           <button
             type="button"
-            className="chat-approval-btn-approve"
+            className={`chat-approval-btn-approve${busy && activeDecision !== 'approve' ? ' zcode-approval-btn-dimmed' : ''}`}
             disabled={busy}
-            onClick={() => onDecide(approval.id, 'approve')}
+            onClick={() => handlePick('approve')}
           >
-            <Check size={13} strokeWidth={2} />
-            <span>{busy ? '处理中…' : '批准执行'}</span>
+            {busy && activeDecision === 'approve' ? (
+              <Loader2 size={12} strokeWidth={2} className="thinking-row-spin" />
+            ) : (
+              <Check size={13} strokeWidth={2} />
+            )}
+            <span>批准执行</span>
           </button>
         </div>
 
@@ -397,17 +479,21 @@ function LocalRunTurnView({
           ) : null}
 
           {turn.thinking ? (
-            <ReasoningBlock
-              content={turn.thinking}
-              isStreaming={turn.status === 'streaming' && !turn.content}
-            />
+            <div data-toggles-row>
+              <ReasoningBlock
+                content={turn.thinking}
+                isStreaming={turn.status === 'streaming' && !turn.content}
+              />
+            </div>
           ) : null}
 
           {turn.toolSteps.length > 0 ? (
-            <ToolGroupBlock
-              steps={turn.toolSteps}
-              isStreaming={turn.status === 'streaming'}
-            />
+            <div data-toggles-row>
+              <ToolGroupBlock
+                steps={turn.toolSteps}
+                isStreaming={turn.status === 'streaming'}
+              />
+            </div>
           ) : null}
 
           {turn.content ? (
@@ -427,98 +513,143 @@ function LocalRunTurnView({
           ) : null}
 
           {turn.diffPatches.map((patch) => (
-            <DiffPatchArtifactCard
-              key={patch.id}
-              path={patch.path}
-              diff={patch.diff}
-              worktreeId={patch.worktreeId}
-              language={patch.language}
-            />
+            <div key={patch.id} data-toggles-row>
+              <DiffPatchArtifactCard
+                path={patch.path}
+                diff={patch.diff}
+                worktreeId={patch.worktreeId}
+                language={patch.language}
+              />
+            </div>
           ))}
 
-          {turn.permissions.map((perm) => {
-            const isPending =
-              perm.status === 'pending' || perm.status === 'submitting';
-            if (!isPending) {
-              const settledTone =
-                perm.status === 'allowed' ? 'is-approved' : 'is-rejected';
-              return (
-                <div
-                  key={perm.requestId}
-                  className={`chat-inline-approval is-settled ${settledTone}`}
-                  role="region"
-                  aria-label={`操作确认结果：${perm.title}`}
-                >
-                  <span className="chat-inline-approval-badge">
-                    <span className="chat-approval-dot" aria-hidden="true" />
-                    <span>{perm.status === 'allowed' ? '已允许' : '已拒绝'}</span>
-                  </span>
-                  <span className="chat-inline-approval-settled-title truncate">
-                    {perm.title}
-                  </span>
-                </div>
-              );
-            }
-            return (
-              <div
-                key={perm.requestId}
-                className="chat-inline-approval is-pending"
-                role="region"
-                aria-label={`本机操作确认：${perm.title}`}
-              >
-                <div className="chat-inline-approval-head">
-                  <span className="chat-inline-approval-badge">
-                    <span className="chat-approval-dot" aria-hidden="true" />
-                    <span>等待确认</span>
-                  </span>
-                  <span className="chat-risk-pill">{perm.toolName}</span>
-                </div>
-
-                <div className="chat-inline-approval-title">{perm.title}</div>
-                {perm.description ? (
-                  <div className="chat-inline-approval-well">
-                    {perm.description}
-                  </div>
-                ) : null}
-                {perm.inputPreview ? (
-                  <pre className="chat-local-perm-pre">{perm.inputPreview}</pre>
-                ) : null}
-                {perm.error ? (
-                  <div className="chat-inline-error" role="alert">
-                    {perm.error}
-                  </div>
-                ) : null}
-
-                <div className="chat-inline-approval-footer">
-                  <div className="chat-inline-approval-actions">
-                    <button
-                      type="button"
-                      className="chat-approval-btn-reject"
-                      disabled={perm.status === 'submitting'}
-                      onClick={() =>
-                        onRespondPermission(turn.runId, perm, 'deny')
-                      }
-                    >
-                      拒绝
-                    </button>
-                    <button
-                      type="button"
-                      className="chat-approval-btn-approve"
-                      disabled={perm.status === 'submitting'}
-                      onClick={() =>
-                        onRespondPermission(turn.runId, perm, 'allow_once')
-                      }
-                    >
-                      <Check size={13} strokeWidth={2} />
-                      <span>
-                        {perm.status === 'submitting' ? '处理中…' : '允许本次'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
+          {(() => {
+            const settledPerms: SettledApprovalItem[] = turn.permissions
+              .filter((p) => p.status !== 'pending' && p.status !== 'submitting')
+              .map((p) => ({
+                id: p.requestId,
+                title: p.title,
+                toolName: p.toolName,
+                outcome: mapApprovalStatusToOutcome(
+                  p.status === 'allowed' ? 'approved' : 'denied',
+                ),
+              }));
+            const collapsedSettled = collapseAdjacentSettledApprovals(settledPerms);
+            const pendingPerms = turn.permissions.filter(
+              (p) => p.status === 'pending' || p.status === 'submitting',
             );
-          })}
+            return (
+              <>
+                {collapsedSettled.map((entry) => {
+                  if (entry.kind === 'group') {
+                    return (
+                      <SettledApprovalGroupRow
+                        key={entry.id}
+                        items={entry.items}
+                        headline={entry.headline}
+                        summaryStatusLabel={entry.summaryStatusLabel}
+                        summaryOutcome={entry.summaryOutcome}
+                      />
+                    );
+                  }
+                  const label = formatSettledOutcomeLabel(entry.item.outcome);
+                  return (
+                    <div
+                      key={entry.item.id}
+                      className={`zcode-settled-line is-${entry.item.outcome}`}
+                      role="region"
+                      aria-label={`操作确认结果：${entry.item.title}`}
+                    >
+                      <span className="zcode-settled-line-title truncate">
+                        {entry.item.title}
+                      </span>
+                      {entry.item.toolName ? (
+                        <code className="chat-approval-tool-code">
+                          {entry.item.toolName}
+                        </code>
+                      ) : null}
+                      {label ? (
+                        <span className={`zcode-settled-status is-${entry.item.outcome}`}>
+                          {label}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {pendingPerms.map((perm) => {
+                  const preview = formatApprovalPayloadPreview(perm.inputPreview);
+                  const isSubmitting = perm.status === 'submitting';
+                  return (
+                    <div
+                      key={perm.requestId}
+                      className="chat-inline-approval is-pending"
+                      role="region"
+                      aria-label={`本机操作确认：${perm.title}`}
+                    >
+                      <div className="chat-inline-approval-head">
+                        <span className="chat-inline-approval-badge">
+                          <span className="chat-approval-dot" aria-hidden="true" />
+                          <span>等待确认</span>
+                        </span>
+                        <span className="chat-risk-pill">{perm.toolName}</span>
+                      </div>
+
+                      <div className="chat-inline-approval-title">{perm.title}</div>
+                      {preview ? (
+                        <div className="zcode-approval-scroll-box">
+                          <pre className="chat-local-perm-pre selectable">{preview.text}</pre>
+                          {preview.text.length > 320 || preview.truncated ? (
+                            <div className="zcode-approval-scroll-hint" aria-hidden="true">
+                              滚动查看全部
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {perm.description ? (
+                        <div className="zcode-approval-agent-note">
+                          <span className="zcode-approval-agent-note-label">
+                            Agent&apos;s note
+                          </span>
+                          <span>{perm.description}</span>
+                        </div>
+                      ) : null}
+                      {perm.error ? (
+                        <div className="chat-inline-error" role="alert">
+                          {perm.error}
+                        </div>
+                      ) : null}
+
+                      <div className="chat-inline-approval-footer">
+                        <div className="chat-inline-approval-actions">
+                          <button
+                            type="button"
+                            className={`chat-approval-btn-reject${isSubmitting ? ' zcode-approval-btn-dimmed' : ''}`}
+                            disabled={isSubmitting}
+                            onClick={() => onRespondPermission(turn.runId, perm, 'deny')}
+                          >
+                            拒绝
+                          </button>
+                          <button
+                            type="button"
+                            className="chat-approval-btn-approve"
+                            disabled={isSubmitting}
+                            onClick={() => onRespondPermission(turn.runId, perm, 'allow_once')}
+                          >
+                            {isSubmitting ? (
+                              <Loader2 size={12} strokeWidth={2} className="thinking-row-spin" />
+                            ) : (
+                              <Check size={13} strokeWidth={2} />
+                            )}
+                            <span>允许本次</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
+            );
+          })()}
 
           {turn.errorMessage ? (
             <div className="composer-error-bar" role="alert">
@@ -806,12 +937,8 @@ export function LiveChatCanvas({
     [conversation, localTurns],
   );
 
-  // Keep stream scrolled to bottom when local harness events arrive.
-  useEffect(() => {
-    if (conversationLocalTurns.length > 0) {
-      requestAnimationFrame(() => scrollToBottom('auto'));
-    }
-  }, [conversationLocalTurns, scrollToBottom]);
+  // Scroll ownership is managed exclusively by useSmartScrollAnchor (ResizeObserver
+  // follows same-frame when pinned and never hijacks when the user scrolled up).
 
   const fillComposerDraft = (text: string) => {
     handleComposerChange({
@@ -1400,18 +1527,22 @@ export function LiveChatCanvas({
                     ) : null}
 
                     {!isUser && (thinkingContent || thinkingIsStreaming) ? (
-                      <ReasoningBlock
-                        content={thinkingContent}
-                        isStreaming={thinkingIsStreaming}
-                        elapsedMs={thinkingElapsedMs}
-                      />
+                      <div data-toggles-row>
+                        <ReasoningBlock
+                          content={thinkingContent}
+                          isStreaming={thinkingIsStreaming}
+                          elapsedMs={thinkingElapsedMs}
+                        />
+                      </div>
                     ) : null}
 
                     {!isUser && visibleSteps.length > 0 ? (
-                      <ToolGroupBlock
-                        steps={visibleSteps}
-                        isStreaming={msg.status === 'streaming'}
-                      />
+                      <div data-toggles-row>
+                        <ToolGroupBlock
+                          steps={visibleSteps}
+                          isStreaming={msg.status === 'streaming'}
+                        />
+                      </div>
                     ) : null}
                     {!isUser ? <MemoryBookkeepingSlot steps={bookkeepingSteps} /> : null}
 
@@ -1529,6 +1660,7 @@ export function LiveChatCanvas({
 
       <ZCodeComposer
         textareaRef={textareaRef}
+        draftKey={conversation.id}
         value={draft}
         placeholder={
           isLocalEngineSelected
@@ -1536,6 +1668,13 @@ export function LiveChatCanvas({
             : '输入消息，/ 调用技能或工具，@ 引用知识库，Enter 发送…'
         }
         isStreaming={isAnyStreaming}
+        hasOpenOverlay={
+          composerMenu !== 'none' ||
+          slashOpen ||
+          skillPickerOpen ||
+          mentionOpen ||
+          Boolean(previewCitation)
+        }
         models={gatewayModels}
         selectedModelKey={currentModelSelectValue}
         recentModelKeys={recentModelKeys}

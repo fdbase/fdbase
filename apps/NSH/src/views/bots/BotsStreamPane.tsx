@@ -18,6 +18,7 @@
 import {
   cleanup,
   computed,
+  createMotion,
   effect,
   type JSX,
   keymap,
@@ -66,8 +67,16 @@ import {
   ZCodeComposer,
 } from "../agent/ZCodeComposer";
 import {
+  collapseAdjacentSettledApprovals,
+  createSeenMotionGate,
   formatApprovalPresentation,
+  formatToolDuration,
+  mapApprovalStatusToOutcome,
   type QueuedMessageItem,
+  reduceStreamingExitState,
+  type SeenMotionGate,
+  STREAM_COLLAPSE_EXIT_MS,
+  type StreamingExitState,
   toolTraceStepsToUnifiedSteps,
   type UnifiedToolStep as ZCodeUnifiedToolStep,
 } from "../agent/zcodeChatModel";
@@ -99,6 +108,7 @@ import {
   MessageActionBar,
   MessageRichBody,
   type SaveCodeAsPagePayload,
+  SettledApprovalGroupRow,
   type ToolTraceStep,
 } from "./MessageRichBlocks";
 
@@ -623,6 +633,8 @@ function BotMessageRow(props: {
   senderLabel: string;
   senderBot?: BotSummary | null;
   linkedApprovals: ApprovalItem[];
+  motionGate: SeenMotionGate;
+  isAtBottom: boolean;
   approvalsById: Map<string, ApprovalItem>;
   isLive: boolean;
   isLatestBotReply: boolean;
@@ -643,13 +655,31 @@ function BotMessageRow(props: {
     note?: string,
   ) => Promise<void>;
 }): JSX.Element {
-  const motion = createMessageEnterMotion(props.isLive);
   if (props.isLive && props.onSettled) {
     queueMicrotask(() => props.onSettled?.());
   }
   const isUser = () => props.message.sender_type === "user";
   const isSystem = () => props.message.sender_type === "system";
   const isSummary = () => isBotSummaryMessage(props.message);
+
+  const motionDecision = props.motionGate.resolve({
+    id: props.message.id,
+    isUser: isUser(),
+    isAtBottom: props.isAtBottom,
+  });
+  const motion = motionDecision.animate
+    ? createMotion({
+        enter: {
+          keyframes: {
+            opacity: [0, 1],
+            translateY: motionDecision.translateY,
+            scale: motionDecision.scale,
+          },
+          duration: motionDecision.durationMs,
+          easing: motionDecision.easing,
+        },
+      })
+    : { style: {} };
 
   const parsed = computed(() =>
     isUser() ? null : parseBotMessageContent(props.message.content),
@@ -895,7 +925,6 @@ function BotStreamingRow(props: {
       .filter((s) => s.length > 0);
     return parts.join("\n\n");
   });
-
   const thinkingStreaming = () =>
     (Boolean(props.draft.thinking) && !props.draft.thinking_done && !props.draft.done) ||
     (parsedContent().thinkingUnclosed && !props.draft.done);
@@ -975,11 +1004,15 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
   const scrolledUpThreadId = signal<string | null>(null);
   const unreadCount = signal<number>(0);
   const quotedMessage = signal<QuotedMessageRef | null>(null);
+  const streamExit = signal<StreamingExitState>({ visible: false, exiting: false });
   const editingMessage = signal<{ id: string; text: string } | null>(null);
   const fileDragActive = signal(false);
   const isUserScrolling = signal(false);
   const activeHighlightMsgId = signal<string | null>(null);
   const activeHighlightApprovalId = signal<string | null>(null);
+  const motionGate = createSeenMotionGate();
+  let lastThreadId: string | null = null;
+  let exitTimer: ReturnType<typeof setTimeout> | null = null;
 
   const dragCounter = createFileDragCounter();
   const scrollCache = createThreadScrollCache(20);
@@ -1003,6 +1036,19 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
   const isDirectChat = computed<boolean>(
     () => (props.activeThread?.participant_bot_ids.length ?? 0) === 1,
   );
+
+  cleanup(() => {
+    if (exitTimer !== null) clearTimeout(exitTimer);
+  });
+
+  effect(() => {
+    const tid = props.activeThread?.id ?? null;
+    if (tid !== lastThreadId) {
+      lastThreadId = tid;
+      motionGate.clear();
+      motionGate.seed(props.messages.map((m) => m.id));
+    }
+  });
 
   // Sync away-from-bottom state to parent's adaptive delta coalescer
   effect(() => {
@@ -1274,6 +1320,26 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
     return props.threadApprovals.filter((a) => !linked.has(a.id));
   });
 
+  const unlinkedPendingApprovals = computed<ApprovalItem[]>(() =>
+    unlinkedApprovals().filter((a) => a.status === "pending"),
+  );
+
+  const collapsedUnlinkedSettled = computed(() =>
+    collapseAdjacentSettledApprovals(
+      unlinkedApprovals()
+        .filter((a) => a.status !== "pending")
+        .map((a) => {
+          const pres = formatApprovalPresentation({ title: a.title, toolName: a.tool_name });
+          return {
+            id: a.id,
+            title: pres.title,
+            toolCode: pres.toolCode,
+            outcome: mapApprovalStatusToOutcome(a.status),
+          };
+        }),
+    ),
+  );
+
   const activeStreamingCount = computed<number>(
     () => resolvedStreamingDrafts().filter((d) => !d.done).length,
   );
@@ -1316,6 +1382,24 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
   const starterPrompts = computed<string[]>(() =>
     buildStarterPrompts(props.participantBots, isDirectChat()),
   );
+
+  effect(() => {
+    const active = hasLiveStreaming();
+    const next = reduceStreamingExitState(streamExit(), { type: "stream_change", active });
+    if (next.visible !== streamExit().visible || next.exiting !== streamExit().exiting) {
+      streamExit.set(next);
+    }
+    if (exitTimer !== null) {
+      clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+    if (next.exiting) {
+      exitTimer = setTimeout(() => {
+        exitTimer = null;
+        streamExit.set(reduceStreamingExitState(streamExit(), { type: "exit_done" }));
+      }, STREAM_COLLAPSE_EXIT_MS);
+    }
+  });
 
   const handleSend = async (rawText: string, meta?: ComposerSendPayloadMeta) => {
     const quote = activeQuote();
@@ -1378,8 +1462,10 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
             {props.activeThread?.title ??
               (props.selectedBot ? props.selectedBot.name : "AI 同事协作工作台")}
           </Text>
-          <If when={hasLiveStreaming()}>
-            <ToneBadge label={bt("msg.streaming")} tone="warning" />
+          <If when={streamExit().visible}>
+            <View class={streamExit().exiting ? "opacity-40" : ""}>
+              <ToneBadge label={bt("msg.streaming")} tone="warning" />
+            </View>
           </If>
           <If when={props.participantBots.length > 0}>
             <View class="flex-row items-center gap-1 overflow-hidden">
@@ -1507,7 +1593,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                     contentClass="py-4 gap-1"
                     testID="bots-message-list"
                     onScroll={(ev) => {
-                      const isAway = ev.offset.y > 48;
+                      const isAway = ev.offset.y > 12;
                       const nextId = isAway ? (props.activeThread?.id ?? null) : null;
                       if (nextId !== scrolledUpThreadId()) {
                         scrolledUpThreadId.set(nextId);
@@ -1561,6 +1647,8 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
                                       senderLabel={resolveSenderLabel(msg)}
                                       senderBot={senderBot}
                                       linkedApprovals={linked}
+                                      motionGate={motionGate}
+                                      isAtBottom={!scrolledUp()}
                                       approvalsById={effectiveApprovalsById()}
                                       isLive={live}
                                       isLatestBotReply={latestBotMessageId() === msg.id}
@@ -1680,11 +1768,17 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         </View>
       </If>
 
-      {/* Thread-level Pending Inline HITL Approvals (deduplicated against history + live streams) */}
-      <If when={unlinkedApprovals().length > 0}>
+      {/* Thread-level Pending & Collapsed Settled HITL Approvals (deduplicated against history + live streams) */}
+      <If when={unlinkedPendingApprovals().length > 0 || collapsedUnlinkedSettled().length > 0}>
         <View class="items-center px-5 pb-2">
           <View class="w-full max-w-[780px] gap-2">
-            <Each of={unlinkedApprovals()} key={(a) => a.id}>
+            <Each
+              of={collapsedUnlinkedSettled()}
+              key={(e) => (e.kind === "group" ? e.id : e.item.id)}
+            >
+              {(entry) => <SettledApprovalGroupRow entry={entry()} />}
+            </Each>
+            <Each of={unlinkedPendingApprovals()} key={(a) => a.id}>
               {(approval) => (
                 <BotInlineApprovalCard
                   approval={approval()}
@@ -1759,11 +1853,11 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
       {/* Unified ZCode Single-Box Native Composer */}
       <ZCodeComposer
         testIDPrefix="bots"
+        draftKey={props.draftKey ?? props.activeThread?.id ?? "bots-default"}
         modelTriggerTestID="bots-model-trigger"
         modelPickerTestID="bots-model-picker"
         stopBtnTestID="bots-stop-btn"
         initialText={props.draftValue ?? ""}
-        draftKey={props.draftKey}
         placeholder={
           isDirectChat() && props.participantBots[0]
             ? `向 ${props.participantBots[0].name} 发消息…`
@@ -1771,6 +1865,7 @@ export function BotsStreamPane(props: BotsStreamPaneProps): JSX.Element {
         }
         accessibilityLabel="向 AI 同事发送消息"
         streaming={hasLiveStreaming()}
+        hasOpenOverlay={props.drawerMode !== null}
         models={props.gatewayModels ?? []}
         selectedModelId={props.selectedModelId ?? null}
         recentModelIds={props.recentModelIds ?? []}

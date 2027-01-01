@@ -176,6 +176,7 @@ impl Modify for BearerSecurityAddon {
         auth::me,
         auth::logout,
         compat::create_pair_code,
+        compat::preview_pair_code,
         compat::redeem_pair_code,
         compat::create_web_ticket,
         compat::redeem_web_ticket,

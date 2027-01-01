@@ -150,3 +150,50 @@ test('radii and spacing scales in tone-tokens.json match theme.css', () => {
     assert.equal(`${px}px`, cssVal, `spacing drift on --space-${step}`);
   }
 });
+
+test('spacing and radius rulers are strictly monotonic, grid-aligned, and concentric across mobile/web', () => {
+  const cssSpaceEntries = Object.entries(toneTokens.spacing.themeCssScalePx)
+    .map(([k, v]) => [Number(k), v])
+    .sort((a, b) => a[0] - b[0]);
+  assert.ok(cssSpaceEntries.length >= 10, 'expected full spacing ruler in tone-tokens.json');
+  for (let i = 0; i < cssSpaceEntries.length; i++) {
+    const [keyNum, px] = cssSpaceEntries[i];
+    assert.equal(keyNum, px, `spacing token key --space-${keyNum} must equal ${px}px`);
+    assert.equal(px % 2, 0, `spacing step ${px}px must align to the 2px/4px grid`);
+    if (i > 0) {
+      assert.ok(px > cssSpaceEntries[i - 1][1], 'spacing ruler must be strictly increasing');
+    }
+  }
+
+  for (const [step, pt] of Object.entries(toneTokens.spacing.scalePtDp)) {
+    assert.equal(pt % 2, 0, `mobile spacing.scalePtDp[${step}] (${pt}pt) must align to 2pt grid`);
+    if (pt <= 40) {
+      assert.equal(
+        lightVars[`--space-${pt}`],
+        `${pt}px`,
+        `mobile spacing step ${step} (${pt}pt) missing matching --space-${pt} in theme.css`,
+      );
+    }
+  }
+
+  for (const [name, pt] of Object.entries(toneTokens.spacing.semanticPtDp)) {
+    assert.ok(pt > 0 && pt % 2 === 0, `semantic spacing ${name} (${pt}pt) must be a positive 2pt multiple`);
+  }
+
+  const radiusCrossMap = [
+    ['sm', '--radius-xs'],
+    ['md', '--radius-s'],
+    ['lg', '--radius-l'],
+    ['xl', '--radius-xl'],
+  ];
+  for (const [mobileKey, cssVar] of radiusCrossMap) {
+    const pt = toneTokens.radii.scalePtDp[mobileKey];
+    assert.equal(lightVars[cssVar], `${pt}px`, `radius parity drift between scalePtDp.${mobileKey} and ${cssVar}`);
+  }
+
+  assert.equal(
+    toneTokens.radii.scalePtDp.xl - toneTokens.radii.scalePtDp.sm,
+    toneTokens.radii.scalePtDp.lg,
+    'concentric radius rule R_inner = R_outer - padding must hold for xl - sm == lg',
+  );
+});

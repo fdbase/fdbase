@@ -49,6 +49,9 @@ export interface ModelSelectorPopoverProps {
   harnesses?: HarnessAgentInfo[];
   selectedEngineId?: string;
   showSpaceDefault?: boolean;
+  runningMode?: string | null;
+  targetMode?: string | null;
+  modeWaits?: boolean;
   /** Controlled open state when rendered as a native `<TonePopover>` with `trigger`. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -60,6 +63,8 @@ export interface ModelSelectorPopoverProps {
   onSelectEffort?: (level: ReasoningEffortLevel) => void;
   onSelectModel: (model: GatewayModelItem) => void;
   onSelectEngine?: (engineId: string) => void;
+  onStopAndApplyMode?: () => void;
+  onKeepRunningMode?: () => void;
   onTogglePinModel?: (modelId: string) => void;
   onOpenProviderSettings?: () => void;
   usageHint?: string | null;
@@ -266,6 +271,12 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
   const isLocalHarnessActive = () =>
     Boolean(props.selectedEngineId && props.selectedEngineId.startsWith("harness:"));
 
+  const waitsForNextTurn = () =>
+    Boolean(
+      props.modeWaits ||
+        (props.runningMode && props.targetMode && props.runningMode !== props.targetMode),
+    );
+
   const activeKey = () => {
     const items = flatItems();
     if (items.length === 0) return "";
@@ -357,6 +368,52 @@ export function ModelSelectorPanel(props: ModelSelectorPopoverProps): JSX.Elemen
       testID={props.testID ?? `${prefix()}-model-picker`}
       class="w-[336px] gap-1.5"
     >
+      {/* Deferred Mode Switch Banner (runningMode vs modeWaits) */}
+      <If when={waitsForNextTurn()}>
+        <View
+          testID={`${prefix()}-mode-waits-banner`}
+          style={G2}
+          class="px-2.5 py-2 rounded-sm bg-tint-field gap-1.5"
+        >
+          <View class="flex-row items-center gap-1.5">
+            <ToneIcon name="clock" size={13} class="tint-foreground shrink-0" />
+            <Text class="text-xs font-medium text-foreground flex-1 min-w-0 truncate">
+              {props.runningMode
+                ? `下一轮生效（当前运行：${props.runningMode}）`
+                : "下一轮生效"}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-1.5 flex-wrap">
+            <If when={Boolean(props.onStopAndApplyMode)}>
+              <Button
+                testID={`${prefix()}-mode-stop-apply`}
+                style={resolveMotionStyle(MOTION.press)}
+                onPress={() => {
+                  props.onStopAndApplyMode?.();
+                  props.onClose();
+                }}
+                class="px-2 py-1 rounded-sm bg-tint-strong"
+              >
+                <Text class="text-xs font-medium text-foreground">立即停止并应用</Text>
+              </Button>
+            </If>
+            <If when={Boolean(props.onKeepRunningMode)}>
+              <Button
+                testID={`${prefix()}-mode-keep-running`}
+                style={resolveMotionStyle(MOTION.press)}
+                onPress={() => {
+                  props.onKeepRunningMode?.();
+                  props.onClose();
+                }}
+                class="px-2 py-1 rounded-sm bg-transparent hover:bg-tint-strong"
+              >
+                <Text class="text-xs text-ink-secondary">保持当前模式</Text>
+              </Button>
+            </If>
+          </View>
+        </View>
+      </If>
+
       {/* Fill-OR-Border Search Field (zero border on filled surface, IME-safe rawQuery/filterQuery) */}
       <View style={G2} class="h-8 px-2.5 rounded-sm bg-tint-field flex-row items-center gap-1.5">
         <ToneIcon name="search" size={13} class="tint-ink-tertiary shrink-0" />

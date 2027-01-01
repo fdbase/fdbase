@@ -188,28 +188,87 @@ pub fn sanitize_capabilities(raw: &[String]) -> Result<Vec<String>, AppError> {
     Ok(out)
 }
 
-/// Resolved `@mention` / `@all` routing plan for a thread message.
+/// Default per-bot timeout (in seconds) for concurrent group fanout.
+pub const DEFAULT_BOT_REPLY_TIMEOUT_SECS: u64 = 90;
+
+/// Anti-anchoring 4-point guidance injected into blind-write parallel bots in 2+ bot turns.
+pub const PARALLEL_ANTI_ANCHORING_GUIDANCE: &str = "[Group parallel turn rules]\n1. Lead with unique facts or observations specific to your role.\n2. Include at least one concrete counter-argument or risk against your own position.\n3. If required information is missing, state who or what to ask instead of guessing.\n4. This is an opinion/discussion turn, not an execution turn — do not modify files or perform mutations.";
+
+/// Pleasantry termination rule injected into unmentioned single-bot turns so "thanks / ok"
+/// never cascades `(pass)` across the whole group.
+pub const SINGLE_BOT_PLEASANTRY_GUIDANCE: &str = "[Group routing rule]\nIf the user message is a brief pleasantry, acknowledgement, or sign-off (e.g. \"谢谢\", \"thanks\", \"好的\", \"ok\"), reply briefly to close the exchange and NEVER output `(pass)`. Only output `(pass)` when the request is genuinely outside your scope and another bot should answer.";
+
+/// Final summarizer fusion guidance for 2+ bot group turns.
+pub const SUMMARIZER_FUSION_GUIDANCE: &str = "Fuse your own independent perspective with the parallel bots' responses into a single concise reply (do not duplicate yourself). Lead with a direct conclusion plus at most one line of unresolved/open items, avoid unnecessary follow-up questions, and if any parallel bot timed out or failed, note it briefly without fabricating their input.";
+
+/// How a thread message was routed across candidate bots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupRoutingMode {
+    /// Explicit `@slug` or `@all` mentions targeted one or more bots.
+    ExplicitMention,
+    /// No `@` mention was present; routed by priority (pending approval > last speaker > first bot)
+    /// with `(pass)` cascade fallback.
+    UnmentionedFallback,
+    /// No active bots were available to handle the message.
+    None,
+}
+
+/// Resolved `@mention` / `@all` / unmentioned routing plan for a thread message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MentionPlan {
     /// Deduplicated normalized mention tokens extracted from the message (`"all"` or bot slugs).
     pub mentioned_slugs: Vec<String>,
-    /// Enabled bots targeted for concurrent reply generation, in deterministic order.
+    /// Enabled bots targeted for blind parallel reply generation (`N-1` when `summarizer_bot` is
+    /// `Some`, `1` for single-bot turns).
     pub target_bots: Vec<BotSummary>,
+    /// Ordered `(pass)` cascade chain for unmentioned turns (starts with the top-priority bot).
+    pub fallback_chain: Vec<BotSummary>,
     /// Whether `@all` was present in the message.
     pub broadcast_all: bool,
-    /// Deterministic final summarizer bot selected when 2+ bots respond.
+    /// Deterministic final fusion summarizer bot selected when 2+ bots participate.
+    /// Excluded from `target_bots` so it speaks once (fusing its own view + parallel replies).
     pub summarizer_bot: Option<BotSummary>,
+    /// Routing mode chosen for this turn.
+    pub routing_mode: GroupRoutingMode,
 }
 
 /// Extracts `@slug` and `@all` mentions from `content`, resolves them against `enabled_bots`,
-/// and deterministically picks a final summarizer when 2 or more bots are targeted.
+/// and deterministically splits 2+ participating bots into `target_bots` (first `N-1` blind
+/// parallel bots) + `summarizer_bot` (last explicitly `@`-mentioned bot, or `@all @B` -> `B`,
+/// falling back to `preferred_summarizer_id` or canonical last slug).
 #[must_use]
 pub fn extract_mentions(
     content: &str,
     enabled_bots: &[BotSummary],
     preferred_summarizer_id: Option<Uuid>,
 ) -> MentionPlan {
+    plan_group_routing(content, enabled_bots, preferred_summarizer_id, None, None)
+}
+
+/// Plans group-chat bot routing for a user message:
+/// - With explicit `@slug` / `@all`: splits `2+` bots into `N-1` blind `target_bots` + 1 final
+///   `summarizer_bot` (defaulting to the user's last explicit `@slug`; `@all @B` picks `B`).
+/// - Without `@`: selects 1 bot by priority (`pending_approval_bot_id` > `last_speaker_bot_id` >
+///   first active bot) and populates `fallback_chain` for `(pass)` cascade.
+#[must_use]
+pub fn plan_group_routing(
+    content: &str,
+    enabled_bots: &[BotSummary],
+    preferred_summarizer_id: Option<Uuid>,
+    pending_approval_bot_id: Option<Uuid>,
+    last_speaker_bot_id: Option<Uuid>,
+) -> MentionPlan {
     let active_bots: Vec<BotSummary> = enabled_bots.iter().filter(|b| b.enabled).cloned().collect();
+    if active_bots.is_empty() {
+        return MentionPlan {
+            mentioned_slugs: Vec::new(),
+            target_bots: Vec::new(),
+            fallback_chain: Vec::new(),
+            broadcast_all: false,
+            summarizer_bot: None,
+            routing_mode: GroupRoutingMode::None,
+        };
+    }
 
     let by_slug: HashMap<String, BotSummary> = active_bots
         .iter()
@@ -219,8 +278,9 @@ pub fn extract_mentions(
     let raw_tokens = scan_at_tokens(content);
     let mut mentioned_slugs: Vec<String> = Vec::new();
     let mut seen_slugs: HashSet<String> = HashSet::new();
-    let mut target_bots: Vec<BotSummary> = Vec::new();
+    let mut participants: Vec<BotSummary> = Vec::new();
     let mut seen_bot_ids: HashSet<Uuid> = HashSet::new();
+    let mut last_explicit_bot: Option<BotSummary> = None;
     let mut broadcast_all = false;
 
     for token in raw_tokens {
@@ -235,8 +295,9 @@ pub fn extract_mentions(
             if seen_slugs.insert(bot.slug.clone()) {
                 mentioned_slugs.push(bot.slug.clone());
             }
+            last_explicit_bot = Some(bot.clone());
             if seen_bot_ids.insert(bot.id) {
-                target_bots.push(bot.clone());
+                participants.push(bot.clone());
             }
         }
     }
@@ -246,39 +307,164 @@ pub fn extract_mentions(
         sorted_active.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
         for bot in sorted_active {
             if seen_bot_ids.insert(bot.id) {
-                target_bots.push(bot);
+                participants.push(bot);
             }
         }
     }
 
-    let summarizer_bot =
-        select_final_summarizer(&target_bots, &active_bots, preferred_summarizer_id);
+    if !participants.is_empty() {
+        let summarizer_bot = select_final_summarizer(
+            &participants,
+            last_explicit_bot.as_ref(),
+            preferred_summarizer_id,
+        );
+        let parallel_bots = if let Some(ref sum_bot) = summarizer_bot {
+            participants
+                .into_iter()
+                .filter(|b| b.id != sum_bot.id)
+                .collect()
+        } else {
+            participants
+        };
+        return MentionPlan {
+            mentioned_slugs,
+            target_bots: parallel_bots,
+            fallback_chain: Vec::new(),
+            broadcast_all,
+            summarizer_bot,
+            routing_mode: GroupRoutingMode::ExplicitMention,
+        };
+    }
+
+    let fallback_chain = build_unmentioned_fallback_chain(
+        &active_bots,
+        pending_approval_bot_id,
+        last_speaker_bot_id,
+    );
+    let first_target = fallback_chain.first().cloned().into_iter().collect();
 
     MentionPlan {
-        mentioned_slugs,
-        target_bots,
-        broadcast_all,
-        summarizer_bot,
+        mentioned_slugs: Vec::new(),
+        target_bots: first_target,
+        fallback_chain,
+        broadcast_all: false,
+        summarizer_bot: None,
+        routing_mode: GroupRoutingMode::UnmentionedFallback,
     }
 }
 
 fn select_final_summarizer(
-    target_bots: &[BotSummary],
-    active_bots: &[BotSummary],
+    participants: &[BotSummary],
+    last_explicit_bot: Option<&BotSummary>,
     preferred_summarizer_id: Option<Uuid>,
 ) -> Option<BotSummary> {
-    if target_bots.len() < 2 {
+    if participants.len() < 2 {
         return None;
     }
+    if let Some(explicit) = last_explicit_bot
+        && participants.iter().any(|b| b.id == explicit.id)
+    {
+        return Some(explicit.clone());
+    }
     if let Some(pref_id) = preferred_summarizer_id
-        && let Some(bot) = active_bots.iter().find(|b| b.id == pref_id)
+        && let Some(bot) = participants.iter().find(|b| b.id == pref_id)
     {
         return Some(bot.clone());
     }
-    // Deterministic fallback: pick the last responding bot in canonical slug order.
-    let mut ordered: Vec<&BotSummary> = target_bots.iter().collect();
+    let mut ordered: Vec<&BotSummary> = participants.iter().collect();
     ordered.sort_by(|a, b| a.slug.cmp(&b.slug).then_with(|| a.id.cmp(&b.id)));
     ordered.last().map(|b| (*b).clone())
+}
+
+fn build_unmentioned_fallback_chain(
+    active_bots: &[BotSummary],
+    pending_approval_bot_id: Option<Uuid>,
+    last_speaker_bot_id: Option<Uuid>,
+) -> Vec<BotSummary> {
+    let mut chain = Vec::with_capacity(active_bots.len());
+    let mut seen = HashSet::with_capacity(active_bots.len());
+    for priority_id in [pending_approval_bot_id, last_speaker_bot_id]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(bot) = active_bots.iter().find(|b| b.id == priority_id)
+            && seen.insert(bot.id)
+        {
+            chain.push(bot.clone());
+        }
+    }
+    for bot in active_bots {
+        if seen.insert(bot.id) {
+            chain.push(bot.clone());
+        }
+    }
+    chain
+}
+
+/// Returns `true` when a bot reply signals `(pass)` (empty, standalone `(pass)`, or trailing
+/// `(pass)` not part of a Markdown checklist line such as `- lint (pass)`).
+#[must_use]
+pub fn is_pass_reply(reply: &str) -> bool {
+    let trimmed = reply.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("(pass)") {
+        return true;
+    }
+    let Some(last_line) = trimmed.lines().rev().find(|l| !l.trim().is_empty()) else {
+        return true;
+    };
+    let line = last_line.trim();
+    if line.eq_ignore_ascii_case("(pass)") {
+        return true;
+    }
+    if line.len() >= 6 && line[line.len() - 6..].eq_ignore_ascii_case("(pass)") {
+        let is_list_item = line.starts_with("- ")
+            || line.starts_with("* ")
+            || line.starts_with("+ ")
+            || line.starts_with("• ")
+            || line.starts_with("[x]")
+            || line.starts_with("[ ]")
+            || line
+                .split_once(". ")
+                .is_some_and(|(num, _)| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()));
+        return !is_list_item;
+    }
+    false
+}
+
+/// Finds the latest active bot in `recent_history` that has a `"pending_approval"` tool trace.
+#[must_use]
+pub fn find_pending_approval_bot_id(
+    recent_history: &[fdbase_proto::dto::bots::BotThreadMessageDto],
+    candidate_bots: &[BotSummary],
+) -> Option<Uuid> {
+    let active_ids: HashSet<Uuid> = candidate_bots
+        .iter()
+        .filter(|b| b.enabled)
+        .map(|b| b.id)
+        .collect();
+    recent_history.iter().rev().find_map(|msg| {
+        (msg.sender_type == "bot" && msg.content.contains("\"status\":\"pending_approval\""))
+            .then_some(msg.sender_bot_id?)
+            .filter(|id| active_ids.contains(id))
+    })
+}
+
+/// Finds the most recent active bot speaker in `recent_history`.
+#[must_use]
+pub fn find_last_speaker_bot_id(
+    recent_history: &[fdbase_proto::dto::bots::BotThreadMessageDto],
+    candidate_bots: &[BotSummary],
+) -> Option<Uuid> {
+    let active_ids: HashSet<Uuid> = candidate_bots
+        .iter()
+        .filter(|b| b.enabled)
+        .map(|b| b.id)
+        .collect();
+    recent_history.iter().rev().find_map(|msg| {
+        (msg.sender_type == "bot")
+            .then_some(msg.sender_bot_id?)
+            .filter(|id| active_ids.contains(id))
+    })
 }
 
 fn scan_at_tokens(content: &str) -> Vec<String> {
@@ -471,6 +657,45 @@ fn normalize_team_task_status(raw: &str) -> Result<&'static str, AppError> {
     }
 }
 
+/// Pure synthetic fallback reply used when no live LLM provider is configured.
+#[must_use]
+pub fn synthesize_bot_reply(bot: &BotSummary, user_content: &str) -> String {
+    let model_label = bot.model.as_deref().unwrap_or("default");
+    let preview: String = user_content.chars().take(160).collect();
+    if bot.system_prompt.is_empty() {
+        format!(
+            "[@{} · {} / {}] Acknowledged request: \"{preview}\"",
+            bot.slug, bot.harness_engine, model_label
+        )
+    } else {
+        let role_hint: String = bot.system_prompt.chars().take(80).collect();
+        format!(
+            "[@{} · {} / {}] ({role_hint}) Acknowledged request: \"{preview}\"",
+            bot.slug, bot.harness_engine, model_label
+        )
+    }
+}
+
+/// Pure synthetic fallback summary used when no live LLM provider is configured.
+#[must_use]
+pub fn synthesize_summary(
+    summarizer: &BotSummary,
+    user_content: &str,
+    replies: &[(BotSummary, String)],
+) -> String {
+    let responders: Vec<String> = replies
+        .iter()
+        .map(|(b, _)| format!("@{}", b.slug))
+        .collect();
+    let preview: String = user_content.chars().take(120).collect();
+    format!(
+        "[Summary by @{}] Consolidated {} bot response(s) ({}) for: \"{preview}\"",
+        summarizer.slug,
+        replies.len(),
+        responders.join(", "),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
@@ -606,29 +831,40 @@ mod tests {
         assert!(!single.broadcast_all);
         assert!(single.summarizer_bot.is_none());
 
-        // Multi-mention -> deduplicated + deterministic summarizer (preferred or last in slug order)
+        // Multi-mention splits into N-1 blind parallel bots + last explicit @slug summarizer
         let multi = extract_mentions(
             "@qa and @architect and @QA please check @legacy",
             &bots,
             None,
         );
         assert_eq!(multi.mentioned_slugs, vec!["qa", "architect"]);
-        assert_eq!(multi.target_bots.len(), 2);
-        assert_eq!(multi.target_bots[0].slug, "qa");
-        assert_eq!(multi.target_bots[1].slug, "architect");
+        assert_eq!(multi.target_bots.len(), 1);
+        assert_eq!(multi.target_bots[0].slug, "architect");
         assert_eq!(
             multi.summarizer_bot.as_ref().map(|b| b.slug.as_str()),
             Some("qa")
         );
 
-        // Preferred summarizer overrides fallback
-        let multi_pref = extract_mentions("@qa @architect", &bots, Some(arch.id));
+        // Last explicit @mention wins as summarizer (@qa @architect -> architect)
+        let multi_last = extract_mentions("@qa @architect", &bots, Some(qa.id));
         assert_eq!(
-            multi_pref.summarizer_bot.as_ref().map(|b| b.id),
+            multi_last.summarizer_bot.as_ref().map(|b| b.id),
             Some(arch.id)
         );
+        assert_eq!(multi_last.target_bots.len(), 1);
+        assert_eq!(multi_last.target_bots[0].slug, "qa");
 
-        // @all broadcasts to all enabled bots only, excluding disabled bots
+        // @all @architect picks architect as summarizer and runs remaining bots in parallel
+        let all_override = extract_mentions("@all @architect review", &bots, Some(qa.id));
+        assert!(all_override.broadcast_all);
+        assert_eq!(
+            all_override.summarizer_bot.as_ref().map(|b| b.id),
+            Some(arch.id)
+        );
+        assert_eq!(all_override.target_bots.len(), 1);
+        assert_eq!(all_override.target_bots[0].slug, "qa");
+
+        // Bare @all uses preferred summarizer or canonical last slug, excluding it from parallel
         let all_plan = extract_mentions("Status update @all!", &bots, None);
         assert!(all_plan.broadcast_all);
         assert_eq!(all_plan.mentioned_slugs, vec!["all"]);
@@ -637,11 +873,53 @@ mod tests {
             .iter()
             .map(|b| b.slug.as_str())
             .collect();
-        assert_eq!(slugs, vec!["architect", "qa"]);
+        assert_eq!(slugs, vec!["architect"]);
         assert_eq!(
             all_plan.summarizer_bot.as_ref().map(|b| b.slug.as_str()),
             Some("qa")
         );
+    }
+
+    #[test]
+    fn unmentioned_routing_prioritizes_pending_approval_then_last_speaker_then_first_bot() {
+        let a = sample_bot("alpha", "Alpha", true);
+        let b = sample_bot("beta", "Beta", true);
+        let c = sample_bot("gamma", "Gamma", true);
+        let bots = vec![a.clone(), b.clone(), c.clone()];
+
+        // Priority 1: pending approval > last speaker > first
+        let p1 = plan_group_routing("继续处理", &bots, None, Some(c.id), Some(b.id));
+        assert_eq!(p1.routing_mode, GroupRoutingMode::UnmentionedFallback);
+        assert!(p1.summarizer_bot.is_none());
+        assert_eq!(p1.target_bots.len(), 1);
+        assert_eq!(p1.target_bots[0].id, c.id);
+        let chain1: Vec<&str> = p1.fallback_chain.iter().map(|x| x.slug.as_str()).collect();
+        assert_eq!(chain1, vec!["gamma", "beta", "alpha"]);
+
+        // Priority 2: last speaker > first
+        let p2 = plan_group_routing("好的", &bots, None, None, Some(b.id));
+        assert_eq!(p2.target_bots[0].id, b.id);
+        let chain2: Vec<&str> = p2.fallback_chain.iter().map(|x| x.slug.as_str()).collect();
+        assert_eq!(chain2, vec!["beta", "alpha", "gamma"]);
+
+        // Priority 3: first bot when neither pending nor prior speaker exists
+        let p3 = plan_group_routing("你好", &bots, None, None, None);
+        assert_eq!(p3.target_bots[0].id, a.id);
+        let chain3: Vec<&str> = p3.fallback_chain.iter().map(|x| x.slug.as_str()).collect();
+        assert_eq!(chain3, vec!["alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn pass_reply_detection_recognizes_pass_and_excludes_checklist_items() {
+        assert!(is_pass_reply(""));
+        assert!(is_pass_reply("   "));
+        assert!(is_pass_reply("(pass)"));
+        assert!(is_pass_reply("  (PASS)  "));
+        assert!(is_pass_reply("Out of my scope. (pass)"));
+        assert!(!is_pass_reply("- lint (pass)"));
+        assert!(!is_pass_reply("* build (pass)"));
+        assert!(!is_pass_reply("1. unit tests (pass)"));
+        assert!(!is_pass_reply("All checks passed."));
     }
 
     #[test]

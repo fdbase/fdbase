@@ -19,6 +19,7 @@ import {
   type JSX,
   keymap,
   reduceMotion,
+  Scroll,
   signal,
   Text,
   View,
@@ -54,7 +55,10 @@ import {
 } from "../agent/motionPresets";
 import { ToolGroupBlock } from "../agent/ToolGroupBlock";
 import {
+  type CollapsedSettledApprovalEntry,
+  formatApprovalPayloadWithRedaction,
   formatApprovalPresentation,
+  formatSettledOutcomeLabel,
   toolTraceStepsToUnifiedSteps,
 } from "../agent/zcodeChatModel";
 import {
@@ -697,7 +701,89 @@ export function MessageActionBar(props: MessageActionBarProps): JSX.Element {
   );
 }
 
-/* ── ZC-05: Unified Approval Card (keyboard 1/3, note, bilingual) ─────── */
+export function SettledApprovalGroupRow(props: {
+  entry: CollapsedSettledApprovalEntry;
+}): JSX.Element {
+  const expanded = signal(false);
+
+  if (props.entry.kind === "single") {
+    const item = props.entry.item;
+    const statusLabel = formatSettledOutcomeLabel(item.outcome);
+    return (
+      <View class="w-full py-1 px-1 flex-row items-center gap-2">
+        <Text class="text-xs text-ink-secondary truncate flex-1">{item.title}</Text>
+        <If when={Boolean(item.toolCode)}>
+          <Text class="text-xs font-mono text-ink-tertiary shrink-0">
+            {item.toolCode ?? ""}
+          </Text>
+        </If>
+        <If when={Boolean(statusLabel)}>
+          <Text
+            class={`text-xs shrink-0 ${
+              item.outcome === "failed"
+                ? "text-destructive"
+                : item.outcome === "denied"
+                  ? "text-foreground"
+                  : "text-ink-tertiary"
+            }`}
+          >
+            {statusLabel ?? ""}
+          </Text>
+        </If>
+      </View>
+    );
+  }
+
+  const group = props.entry;
+  return (
+    <View testID={group.id} class="w-full gap-1">
+      <Button
+        testID={`${group.id}-toggle`}
+        style={resolveMotionStyle(AGENT_MOTION.hover)}
+        onPress={() => expanded.update((v) => !v)}
+        class="w-full py-1 px-1 flex-row items-center gap-2 bg-transparent"
+      >
+        <Text class="text-xs text-ink-secondary truncate flex-1">{group.headline}</Text>
+        <If when={Boolean(group.summaryStatusLabel)}>
+          <Text
+            class={`text-xs shrink-0 ${
+              group.summaryOutcome === "failed"
+                ? "text-destructive"
+                : group.summaryOutcome === "denied"
+                  ? "text-foreground"
+                  : "text-ink-tertiary"
+            }`}
+          >
+            {group.summaryStatusLabel ?? ""}
+          </Text>
+        </If>
+        <ToneIcon
+          name={expanded() ? "chevron-down" : "chevron-right"}
+          size={12}
+          class="tint-ink-tertiary shrink-0"
+        />
+      </Button>
+      <If when={expanded()}>
+        <View class="pl-3 gap-1">
+          <Each of={group.items} key={(i) => i.id}>
+            {(item) => (
+              <View class="w-full py-0.5 flex-row items-center gap-2">
+                <Text class="text-xs text-ink-secondary truncate flex-1">{item().title}</Text>
+                <If when={Boolean(formatSettledOutcomeLabel(item().outcome))}>
+                  <Text class="text-xs text-ink-tertiary shrink-0">
+                    {formatSettledOutcomeLabel(item().outcome) ?? ""}
+                  </Text>
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/* ── ZC-05: Unified Approval Card (keyboard 1/3, note, redaction, bilingual) ─ */
 
 export function InlineApprovalCard(props: {
   approval: ApprovalItem;
@@ -710,12 +796,13 @@ export function InlineApprovalCard(props: {
   ) => void | Promise<void>;
   testID?: string;
 }): JSX.Element {
-  const submitting = signal(false);
+  const submittingDecision = signal<"approved" | "rejected" | null>(null);
   const denyNoteOpen = signal(false);
   const denyNote = signal("");
   const motion = createMessageEnterMotion(Boolean(props.isLive));
 
   const isPending = () => props.approval.status === "pending";
+  const isSubmitting = () => submittingDecision() !== null;
 
   const presentation = () =>
     formatApprovalPresentation({
@@ -724,21 +811,24 @@ export function InlineApprovalCard(props: {
       payloadPreview: props.approval.payload_preview,
     });
 
+  const redactedPayload = () =>
+    formatApprovalPayloadWithRedaction(presentation().payloadPreview);
+
   const handleDecision = async (decision: "approved" | "rejected", note?: string) => {
-    if (!isPending() || submitting()) return;
-    submitting.set(true);
+    if (!isPending() || isSubmitting()) return;
+    submittingDecision.set(decision);
     try {
       const cleanNote = note?.trim() ? note.trim() : undefined;
       await Promise.resolve(props.onDecide(props.approval, decision, cleanNote));
       denyNoteOpen.set(false);
       denyNote.set("");
     } finally {
-      submitting.set(false);
+      submittingDecision.set(null);
     }
   };
 
   effect(() => {
-    if (!isPending() || submitting() || props.enableShortcuts === false) {
+    if (!isPending() || isSubmitting() || props.enableShortcuts === false) {
       return undefined;
     }
     const unbind = keymap.bind(
@@ -797,9 +887,16 @@ export function InlineApprovalCard(props: {
         <ToneBadge label={statusLabel()} tone={badgeTone()} />
       </View>
 
-      <If when={Boolean(presentation().payloadPreview)}>
-        <View style={G2} class="rounded-md bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
+      <If when={Boolean(redactedPayload())}>
+        <View style={G2} class="rounded-md bg-code-bg overflow-hidden">
+          <Scroll class="max-h-[320px]" contentClass="px-3 py-2">
+            <Text class="text-xs font-mono text-foreground">{redactedPayload()?.text ?? ""}</Text>
+          </Scroll>
+          <If when={(redactedPayload()?.text.length ?? 0) > 320 || Boolean(redactedPayload()?.truncated)}>
+            <View class="px-3 py-1 bg-code-bg items-center">
+              <Text class="text-xs text-ink-tertiary">滚动查看全部</Text>
+            </View>
+          </If>
         </View>
       </If>
 
@@ -832,8 +929,9 @@ export function InlineApprovalCard(props: {
                   variant="danger"
                   size="sm"
                   label={t("agent.perm.denyWithReason")}
-                  disabled={submitting()}
-                  class="shrink-0"
+                  busy={submittingDecision() === "rejected"}
+                  disabled={isSubmitting()}
+                  class={`shrink-0 ${isSubmitting() && submittingDecision() !== "rejected" ? "opacity-40" : ""}`}
                   testID={`approval-reject-${props.approval.id}`}
                   onPress={() => void handleDecision("rejected", denyNote())}
                 />
@@ -843,8 +941,9 @@ export function InlineApprovalCard(props: {
                 variant="ghost"
                 size="sm"
                 label={isEnLocale() ? "Reject" : "驳回"}
-                disabled={submitting()}
-                class="min-w-[60px] shrink-0"
+                busy={submittingDecision() === "rejected"}
+                disabled={isSubmitting()}
+                class={`min-w-[60px] shrink-0 ${isSubmitting() && submittingDecision() !== "rejected" ? "opacity-40" : ""}`}
                 testID={`approval-reject-${props.approval.id}`}
                 onPress={() => void handleDecision("rejected")}
               />
@@ -852,8 +951,8 @@ export function InlineApprovalCard(props: {
                 variant="ghost"
                 size="sm"
                 label={t("agent.perm.denyWithReason")}
-                disabled={submitting()}
-                class="shrink-0"
+                disabled={isSubmitting()}
+                class={`shrink-0 ${isSubmitting() ? "opacity-40" : ""}`}
                 testID={`hitl-deny-reason-toggle-${props.approval.id}`}
                 onPress={() => denyNoteOpen.set(true)}
               />
@@ -862,8 +961,9 @@ export function InlineApprovalCard(props: {
               variant="primary"
               size="sm"
               label={isEnLocale() ? "Approve" : "批准"}
-              busy={submitting()}
-              class="min-w-[60px] shrink-0"
+              busy={submittingDecision() === "approved"}
+              disabled={isSubmitting()}
+              class={`min-w-[60px] shrink-0 ${isSubmitting() && submittingDecision() !== "approved" ? "opacity-40" : ""}`}
               testID={`approval-approve-${props.approval.id}`}
               onPress={() => void handleDecision("approved")}
             />

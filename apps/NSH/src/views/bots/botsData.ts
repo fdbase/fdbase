@@ -10,12 +10,15 @@ import type {
   BotPluginBindingInput,
   BotReplyDeltaEvent,
   BotSummary,
+  BotTeamTask,
   BotThinkingDeltaEvent,
   BotThreadSummary,
   BotToolStepEvent,
   BotTriggerDto,
   BotTriggerEventType,
   BotTriggerKind,
+  CreateBotRequest,
+  UpdateBotRequest,
 } from "../../lib/types";
 import { normalizeToolStepStatus, type ToolTraceStep } from "./MessageRichBlocks";
 
@@ -1748,4 +1751,258 @@ export function reduceBotAttentionDots(
   apply(ev.bot_id);
   apply(ev.thread_id);
   return next;
+}
+
+/* ── C9: Plan Read-Only, Work Capsule, and Bot Local Harness Binding ─── */
+
+export type WorktreeModeOption = "side_by_side" | "always" | "off";
+
+export const WORKTREE_MODE_OPTIONS: readonly WorktreeModeOption[] = [
+  "side_by_side",
+  "always",
+  "off",
+];
+
+export type LocalProjectAccessMode = "read_only" | "edit";
+
+export interface BotLocalProjectBinding {
+  path: string;
+  access: LocalProjectAccessMode;
+}
+
+export interface BotLocalHarnessFields {
+  bound_node_slug?: string | null;
+  local_projects_json?: BotLocalProjectBinding[] | null;
+  worktree_mode?: WorktreeModeOption | null;
+  max_concurrent_tasks?: number | null;
+}
+
+export type BotSummaryWithHarness = BotSummary & BotLocalHarnessFields;
+export type CreateBotRequestWithHarness = CreateBotRequest & BotLocalHarnessFields;
+export type UpdateBotRequestWithHarness = UpdateBotRequest & BotLocalHarnessFields;
+
+export type WorkTaskPhase =
+  | "turn"
+  | "background"
+  | "awaiting_user"
+  | "awaiting_external"
+  | "settling";
+
+export type WorkTaskStoppedBy = "user" | "bot" | "system" | "watchdog";
+
+export interface BotWorkTaskFields {
+  phase?: WorkTaskPhase | null;
+  after_task_id?: string | null;
+  worktree_branch?: string | null;
+  stopped_by?: WorkTaskStoppedBy | null;
+  report_delivered_at?: string | null;
+}
+
+export type BotTeamTaskWithWorkCapsule = BotTeamTask & BotWorkTaskFields;
+
+export interface WorkCapsuleSummary {
+  readonly pendingApprovals: number;
+  readonly runningCount: number;
+  readonly queuedCount: number;
+  readonly undeliveredReports: number;
+  readonly activeTaskTitle: string | null;
+  readonly headline: string;
+}
+
+export function normalizeWorktreeMode(raw?: string | null): WorktreeModeOption {
+  const norm = (raw ?? "").trim().toLowerCase();
+  if (norm === "always" || norm === "off" || norm === "side_by_side") {
+    return norm;
+  }
+  return "side_by_side";
+}
+
+export function formatWorktreeModeLabel(raw?: string | null): string {
+  const mode = normalizeWorktreeMode(raw);
+  if (mode === "always") return "始终隔离";
+  if (mode === "off") return "关闭";
+  return "同仓并发隔离";
+}
+
+export function clampMaxConcurrentTasks(raw?: number | null): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return 3;
+  return Math.max(1, Math.min(16, Math.round(raw)));
+}
+
+export function parseBotLocalProjects(raw: unknown): BotLocalProjectBinding[] {
+  let list: unknown = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      list = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const out: BotLocalProjectBinding[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as { path?: unknown; access?: unknown };
+    const p = typeof rec.path === "string" ? rec.path.trim() : "";
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    const access: LocalProjectAccessMode =
+      rec.access === "edit" ? "edit" : "read_only";
+    out.push({ path: p, access });
+  }
+  return out;
+}
+
+const SENSITIVE_PROJECT_SEGMENTS = [
+  ".ssh",
+  ".env",
+  ".aws",
+  ".gnupg",
+  "keychains",
+  ".kube",
+  ".git-credentials",
+];
+
+function normalizePosixPrefix(p: string): string {
+  const trimmed = p.trim().replace(/\\/g, "/");
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
+}
+
+/**
+ * Fail-Closed validation for Bot `local_projects_json` paths before saving.
+ * Rejects relative paths, `..` traversal, sensitive credential segments, and
+ * any directory outside `trustedFolders` when `FolderTrustStore` grants are provided.
+ */
+export function validateBotLocalProjectPath(
+  rawPath: string,
+  trustedFolders?: readonly string[] | null,
+): { readonly valid: boolean; readonly normalized: string; readonly reason?: string } {
+  const normalized = normalizePosixPrefix(rawPath);
+  if (!normalized) {
+    return { valid: false, normalized: "", reason: "请输入项目目录路径" };
+  }
+  const isAbs = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
+  if (!isAbs) {
+    return { valid: false, normalized, reason: "必须填写绝对路径（例如 /Users/you/repo）" };
+  }
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.some((s) => s === "..")) {
+    return { valid: false, normalized, reason: "禁止包含 .. 路径穿越" };
+  }
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (SENSITIVE_PROJECT_SEGMENTS.some((bad) => lower === bad || lower.startsWith(".env."))) {
+      return { valid: false, normalized, reason: `禁止授权敏感目录或凭据段「${seg}」` };
+    }
+  }
+  if (trustedFolders !== undefined && trustedFolders !== null) {
+    const trustedClean = trustedFolders.map(normalizePosixPrefix).filter(Boolean);
+    const allowed = trustedClean.some(
+      (root) => normalized === root || normalized.startsWith(`${root}/`),
+    );
+    if (!allowed) {
+      return {
+        valid: false,
+        normalized,
+        reason: "目录未在 FolderTrustStore 授权列表中（Fail-Closed 已拦截）",
+      };
+    }
+  }
+  return { valid: true, normalized };
+}
+
+/**
+ * Evaluates whether an engine can truthfully run a read-only `/plan` thread.
+ * Built-in `zeroclaw` physically removes write tools; external CLIs require OS
+ * read-only confinement and are disabled rather than offering fake read-only.
+ */
+export function evaluatePlanReadOnlySupport(
+  engine: string,
+  osSandboxAvailable: boolean,
+): { readonly allowed: boolean; readonly reason?: string } {
+  const norm = engine.trim().toLowerCase();
+  if (!norm || norm === "zeroclaw" || norm === "builtin") {
+    return { allowed: true };
+  }
+  if (osSandboxAvailable) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: `外部引擎 ${formatHarnessEngineLabel(engine)} 当前无法启用系统只读沙箱，拒绝假只读`,
+  };
+}
+
+export function taskPhaseLabel(phase?: string | null): string {
+  switch ((phase ?? "").trim().toLowerCase()) {
+    case "turn":
+      return "推理执行";
+    case "background":
+      return "后台子进程";
+    case "awaiting_user":
+      return "等待你确认";
+    case "awaiting_external":
+      return "等待外部";
+    case "settling":
+      return "收口简报";
+    default:
+      return "推理执行";
+  }
+}
+
+export function taskPhaseTone(
+  phase?: string | null,
+): "neutral" | "accent" | "warning" | "danger" | "success" {
+  switch ((phase ?? "").trim().toLowerCase()) {
+    case "awaiting_user":
+      return "warning";
+    case "background":
+    case "turn":
+      return "accent";
+    case "settling":
+      return "success";
+    default:
+      return "neutral";
+  }
+}
+
+export function summarizeWorkCapsule(
+  tasks: readonly BotTeamTaskWithWorkCapsule[],
+  pendingApprovals = 0,
+): WorkCapsuleSummary {
+  const running = tasks.filter((t) => t.status.toLowerCase() === "running");
+  const queued = tasks.filter((t) => {
+    const s = t.status.toLowerCase();
+    return s === "pending" || s === "queued";
+  });
+  const undelivered = tasks.filter((t) => {
+    const s = t.status.toLowerCase();
+    return (s === "completed" || s === "failed") && !t.report_delivered_at;
+  });
+  const activeTaskTitle = running[0]?.title ?? null;
+
+  let headline = "工作箱空闲";
+  if (pendingApprovals > 0) {
+    headline = `待审批 · ${pendingApprovals}`;
+  } else if (running.length > 1) {
+    headline = `运行中 · ${running[0].title} 等 ${running.length} 项`;
+  } else if (running.length === 1) {
+    headline = `运行中 · ${running[0].title}`;
+  } else if (queued.length > 0) {
+    headline = `排队中 · ${queued.length} 项任务`;
+  } else if (undelivered.length > 0) {
+    headline = `待投递简报 · ${undelivered.length}`;
+  }
+
+  return {
+    pendingApprovals,
+    runningCount: running.length,
+    queuedCount: queued.length,
+    undeliveredReports: undelivered.length,
+    activeTaskTitle,
+    headline,
+  };
 }

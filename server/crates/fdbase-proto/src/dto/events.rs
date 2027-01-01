@@ -63,6 +63,12 @@ pub enum SystemEvent {
         resource_kind: String,
         resource_id: String,
     },
+    Hello {
+        boot_id: uuid::Uuid,
+        current_rev: u64,
+        oldest_available_rev: u64,
+        catch_up_count: u64,
+    },
     ResyncRequired {
         requested_since: u64,
         oldest_available_rev: u64,
@@ -242,6 +248,21 @@ mod tests {
             serde_json::from_value::<SystemEvent>(thinking_json)?,
             thinking
         );
+
+        let boot_id = uuid::Uuid::new_v4();
+        let hello = SystemEvent::Hello {
+            boot_id,
+            current_rev: 42,
+            oldest_available_rev: 1,
+            catch_up_count: 5,
+        };
+        let hello_json = serde_json::to_value(&hello)?;
+        assert_eq!(hello_json["type"], "hello");
+        assert_eq!(hello_json["boot_id"], boot_id.to_string());
+        assert_eq!(hello_json["current_rev"], 42);
+        assert_eq!(hello_json["oldest_available_rev"], 1);
+        assert_eq!(hello_json["catch_up_count"], 5);
+        assert_eq!(serde_json::from_value::<SystemEvent>(hello_json)?, hello);
 
         Ok(())
     }

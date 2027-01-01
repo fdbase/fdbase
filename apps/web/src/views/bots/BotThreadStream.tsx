@@ -45,12 +45,52 @@ async function copyPlainText(text: string): Promise<void> {
   document.body.removeChild(helper);
 }
 
+function isQuietPassBotMessage(msg: BotThreadMessage): boolean {
+  if (msg.sender_kind !== 'bot' && msg.sender_kind !== 'system') return false;
+  const trimmed = msg.content.trim();
+  if (trimmed === '' || trimmed.toLowerCase() === '(pass)') return true;
+  const lastLine = trimmed.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
+  if (/^(?:[-*+]\s|\d+[.)]\s)/.test(lastLine)) return false;
+  const lower = lastLine.toLowerCase();
+  return lower === '(pass)' || lower.endsWith(' (pass)') || lower.endsWith('。(pass)');
+}
+
+type StreamEntry =
+  | { readonly kind: 'message'; readonly msg: BotThreadMessage }
+  | { readonly kind: 'collapsed_pass'; readonly key: string; readonly count: number; readonly latestAt: string };
+
 export function BotThreadStream({
   activeThread, activeBot, bots, messages, streamingDrafts, sending,
   onStartDirectChat, onOpenCreateRoom, onOpenCreateBot, onQuoteMessage, onApprovalResolved,
 }: BotThreadStreamProps) {
   const copyTimerRef = useRef<number | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  const streamEntries = useMemo<StreamEntry[]>(() => {
+    const out: StreamEntry[] = [];
+    let idx = 0;
+    while (idx < messages.length) {
+      if (isQuietPassBotMessage(messages[idx])) {
+        const start = idx;
+        while (idx < messages.length && isQuietPassBotMessage(messages[idx])) idx += 1;
+        const count = idx - start;
+        if (count >= 2) {
+          out.push({
+            kind: 'collapsed_pass',
+            key: `quiet-pass-${messages[start].id}-${count}`,
+            count,
+            latestAt: messages[idx - 1].created_at,
+          });
+        } else {
+          out.push({ kind: 'message', msg: messages[start] });
+        }
+      } else {
+        out.push({ kind: 'message', msg: messages[idx] });
+        idx += 1;
+      }
+    }
+    return out;
+  }, [messages]);
 
   const botNameById = useMemo(() => new Map(bots.map((b) => [b.id, b.display_name])), [bots]);
   const contentSignature = useMemo(() => {
@@ -153,7 +193,16 @@ export function BotThreadStream({
             </div>
           ) : null}
 
-          {messages.map((msg) => {
+          {streamEntries.map((entry) => {
+            if (entry.kind === 'collapsed_pass') {
+              return (
+                <div key={entry.key} className="bots-system-notice">
+                  <span>值班巡检（{entry.count} 次无异常）</span>
+                  <span className="bots-message-time tabular-nums">{formatMessageTime(entry.latestAt)}</span>
+                </div>
+              );
+            }
+            const msg = entry.msg;
             const isUser = msg.sender_kind === 'user';
             if (msg.sender_kind === 'system') {
               return (

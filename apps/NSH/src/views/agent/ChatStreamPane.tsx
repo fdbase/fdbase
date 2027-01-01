@@ -1,10 +1,12 @@
 /**
  * ChatStreamPane — Unified ZCode-grade centered chat canvas (`core.chat`) combining:
  * - ZC-02/04/05/06/14/16/17/18/19/26/29/32/33: Runtime Inspector & Session Diagnostics header triggers,
- *   Stale Config Epoch banner, `⌘F` `ConversationFindBar`, Live-Only entrance guard (`seenMessageIds`),
- *   TTFT 30Hz breath, scroll-aware delta coalescing, `ListRef.measureScrollPosition`,
- *   `ScrollToBottomPill`, `HitlApprovalCard`, `AskUserQuestionCard`, `TurnFileSummaryCard`,
- *   `TimelineMarkerDivider`, `TurnNavigatorRail`, `StreamRecoveryBanner`, semantic `path:line` chips
+ *   Stale Config Epoch banner, `⌘F` `ConversationFindBar`, `seen` asymmetric entrance motion gating
+ *   (peer 220ms / self 360ms), 360ms streaming collapse-exit badge, TTFT 30Hz breath, scroll-aware
+ *   delta coalescing, `ListRef.measureScrollPosition`, `ScrollToBottomPill`, `HitlApprovalCard`
+ *   (with `••••` redaction + 64 KiB cap) + adjacent settled approval folding (`SettledApprovalGroupRow`),
+ *   `AskUserQuestionCard`, `TurnFileSummaryCard`, `TimelineMarkerDivider`, `TurnNavigatorRail`,
+ *   `StreamRecoveryBanner`, semantic `path:line` chips
  * - 100x Desktop Chat (`bac0238`): `ChatEmptyHero`, `CompactionDivider`, inline `MessageEditCard`,
  *   restrained `StreamStatusStrip`, `fdb://` workspace asset preview, Export Markdown,
  *   `/` Slash commands, grouped `@mention` (Bots + Workspace), attachments, per-thread draft sync
@@ -56,6 +58,7 @@ import {
   formatQuotedMessage,
   MessageActionBar,
   MessageRichBody,
+  SettledApprovalGroupRow,
 } from "../bots/MessageRichBlocks";
 import {
   type AgentWorkbenchStore,
@@ -80,7 +83,6 @@ import { MessageEditCard } from "./MessageEditCard";
 import {
   AGENT_MOTION,
   animateAgentLayout,
-  createMessageEnterMotion,
   createTtftBreathSpec,
   G2,
   resolveMotionStyle,
@@ -101,15 +103,45 @@ import {
 } from "./ZCodeComposer";
 import {
   chatToolCallsToUnifiedSteps,
+  collapseAdjacentSettledApprovals,
   createInitialStreamScrollFollowState,
+  createSeenMotionGate,
+  formatApprovalPayloadWithRedaction,
   formatApprovalPresentation,
+  mapApprovalStatusToOutcome,
+  reduceStreamingExitState,
   resolveStreamScrollFollowState,
+  type SeenMotionGate,
+  type SettledApprovalSummaryItem,
+  STREAM_COLLAPSE_EXIT_MS,
+  type StreamingExitState,
   type StreamScrollFollowState,
 } from "./zcodeChatModel";
 
 export interface ChatStreamPaneProps {
   store: AgentWorkbenchStore;
   onRequestSearchFocus?: () => void;
+}
+
+function createGatedRowMotion(
+  gate: SeenMotionGate,
+  id: string,
+  isUser: boolean,
+  isAtBottom: boolean,
+) {
+  const decision = gate.resolve({ id, isUser, isAtBottom });
+  if (!decision.animate || reduceMotion()) return {};
+  return createMotion({
+    enter: {
+      keyframes: {
+        opacity: [0, 1],
+        translateY: decision.translateY,
+        scale: decision.scale,
+      },
+      duration: decision.durationMs,
+      easing: decision.easing,
+    },
+  }).style;
 }
 
 function StreamWaitingRow(): JSX.Element {
@@ -177,6 +209,8 @@ function resolveCompactionMetadata(
 
 function MessageRow(props: {
   message: ChatMessage;
+  motionGate: SeenMotionGate;
+  isAtBottom: boolean;
   compactionRecord?: CompactionRecord;
   editing: boolean;
   isLive: boolean;
@@ -210,7 +244,12 @@ function MessageRow(props: {
 }): JSX.Element {
   const isUser = () => props.message.role === "user";
   const isCompaction = () => isCompactionMessage(props.message);
-  const motion = createMessageEnterMotion(props.isLive);
+  const rowMotionStyle = createGatedRowMotion(
+    props.motionGate,
+    props.message.id,
+    isUser(),
+    props.isAtBottom,
+  );
   const senderLabel = () =>
     isUser()
       ? currentUser().name || t("common.localMachine")
@@ -235,7 +274,7 @@ function MessageRow(props: {
       else={
         <View
           testID={`agent-msg-${props.message.id}`}
-          style={motion.style}
+          style={rowMotionStyle}
           class={`group w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
         >
           <If
@@ -370,6 +409,9 @@ function MessageRow(props: {
                         toolName: approval().tool_name,
                         payloadPreview: approval().payload_preview,
                       });
+                    const redactedDetail = () =>
+                      formatApprovalPayloadWithRedaction(pres().payloadPreview)?.text ??
+                      pres().payloadPreview;
                     return (
                       <If
                         when={Boolean(dreamBatch())}
@@ -378,7 +420,7 @@ function MessageRow(props: {
                             approvalId={approval().id}
                             testID={`server-approval-${approval().id}`}
                             title={pres().title}
-                            detail={pres().payloadPreview}
+                            detail={redactedDetail()}
                             toolCode={pres().toolCode}
                             riskLevel={approval().risk_level ?? "medium"}
                             status={approval().status}
@@ -462,6 +504,7 @@ function MessageRow(props: {
 export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   const scrollFollow = signal<StreamScrollFollowState>(createInitialStreamScrollFollowState());
   const streamTick = signal(0);
+  const streamExit = signal<StreamingExitState>({ visible: false, exiting: false });
   const distillSuggestion = signal<DistillMemorySuggestion | null>(null);
   const quotedMessage = linkedSignal<ComposerQuoteRef | null>(() => {
     void props.store.activeConversationId();
@@ -478,6 +521,9 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
 
   // Track user-typed drafts per conversation so external hydration/switches always re-sync composer
   const localTypedDrafts = new Map<string, string>();
+  const motionGate = createSeenMotionGate();
+  let lastConvId: string | null = null;
+  let exitTimer: ReturnType<typeof setTimeout> | null = null;
   let listRef: ListRef | null = null;
   let findAnchor: { messageId: string; matchIdx: number } | null = null;
   let scrollMeasureTimer: ReturnType<typeof setTimeout> | null = null;
@@ -496,6 +542,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
   );
 
   cleanup(() => {
+    if (exitTimer !== null) clearTimeout(exitTimer);
     unbindFindKey();
     if (scrollMeasureTimer) {
       clearTimeout(scrollMeasureTimer);
@@ -504,16 +551,20 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     findIndex.clear();
   });
 
-  // Track conversation switches: save & restore scroll position via native `measureScrollPosition`
+  // Track conversation switches: seed motion gate / seen IDs and restore scroll position
   effect(() => {
     const convId = props.store.activeConversationId();
     if (convId === lastConvForScroll) return;
     lastConvForScroll = convId;
+    lastConvId = convId || null;
     seenMessageIds.clear();
-    for (const m of props.store.messages()) {
+    motionGate.clear();
+    const msgs = props.store.messages();
+    for (const m of msgs) {
       seenMessageIds.add(m.id);
     }
-    lastSeenMessageCount = props.store.messages().length;
+    motionGate.seed(msgs.map((m) => m.id));
+    lastSeenMessageCount = msgs.length;
     props.store.setStreamAwayFromBottom(false);
     queueMicrotask(() => {
       scrollFollow.set(createInitialStreamScrollFollowState());
@@ -528,6 +579,25 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           animated: false,
         });
       });
+    }
+  });
+
+  // 360ms streaming collapse exit state machine
+  effect(() => {
+    const active = props.store.streaming();
+    const next = reduceStreamingExitState(streamExit(), { type: "stream_change", active });
+    if (next.visible !== streamExit().visible || next.exiting !== streamExit().exiting) {
+      streamExit.set(next);
+    }
+    if (exitTimer !== null) {
+      clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+    if (next.exiting) {
+      exitTimer = setTimeout(() => {
+        exitTimer = null;
+        streamExit.set(reduceStreamingExitState(streamExit(), { type: "exit_done" }));
+      }, STREAM_COLLAPSE_EXIT_MS);
     }
   });
 
@@ -704,6 +774,42 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     return `${convId}:sync:${draft}`;
   });
 
+  const pendingPermissionsOnly = computed(() =>
+    props.store.pendingPermissions().filter((p) => p.status === "pending" || p.status === "submitting"),
+  );
+  const pendingServerApprovalsOnly = computed(() =>
+    props.store.serverApprovals().filter((a) => a.status === "pending"),
+  );
+  const collapsedSettledApprovals = computed(() => {
+    const items: SettledApprovalSummaryItem[] = [
+      ...props.store
+        .pendingPermissions()
+        .filter((p) => p.status !== "pending" && p.status !== "submitting")
+        .map((p) => {
+          const pres = formatApprovalPresentation({ title: p.title, toolName: p.toolName });
+          return {
+            id: p.requestId,
+            title: pres.title,
+            toolCode: pres.toolCode,
+            outcome: mapApprovalStatusToOutcome(p.status),
+          };
+        }),
+      ...props.store
+        .serverApprovals()
+        .filter((a) => a.status !== "pending")
+        .map((a) => {
+          const pres = formatApprovalPresentation({ title: a.title, toolName: a.tool_name });
+          return {
+            id: a.id,
+            title: pres.title,
+            toolCode: pres.toolCode,
+            outcome: mapApprovalStatusToOutcome(a.status),
+          };
+        }),
+    ];
+    return collapseAdjacentSettledApprovals(items);
+  });
+
   const handleSend = async (rawText: string) => {
     const quote = quotedMessage();
     const payload = quote
@@ -840,7 +946,6 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       });
     }
   };
-
   const isWideForRail = () => windowWidth() >= 1120;
 
   return (
@@ -851,8 +956,10 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           <Text class="text-base font-semibold text-foreground truncate">
             {props.store.activeConversation()?.title ?? t("common.newConversation")}
           </Text>
-          <If when={props.store.streaming()}>
-            <ToneBadge label={t("agent.status.running")} tone="warning" />
+          <If when={streamExit().visible}>
+            <View class={streamExit().exiting ? "opacity-40" : ""}>
+              <ToneBadge label={t("agent.status.running")} tone="warning" />
+            </View>
           </If>
         </View>
 
@@ -1045,6 +1152,8 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                     <View class="w-full">
                       <MessageRow
                         message={item()}
+                        motionGate={motionGate}
+                        isAtBottom={scrollFollow().following}
                         compactionRecord={compactionsById().get(item().id)}
                         editing={editingMessageId() === item().id}
                         isLive={isLive()}
@@ -1152,17 +1261,25 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         </View>
       </If>
 
-      {/* Pending Inline HITL Approvals, Dream Batch Approvals & AskUserQuestion Cards */}
+      {/* Pending & Settled Inline HITL Approvals, Dream Batch Approvals & AskUserQuestion Cards */}
       <If
         when={
-          props.store.pendingPermissions().length > 0 ||
-          props.store.serverApprovals().length > 0 ||
+          pendingPermissionsOnly().length > 0 ||
+          pendingServerApprovalsOnly().length > 0 ||
+          collapsedSettledApprovals().length > 0 ||
           props.store.pendingQuestions().length > 0
         }
       >
         <View class="items-center px-5 pb-2 shrink-0">
           <View class="w-full max-w-[780px] gap-2">
-            <Each of={props.store.pendingPermissions()} key={(p) => p.requestId}>
+            <Each
+              of={collapsedSettledApprovals()}
+              key={(e) => (e.kind === "group" ? e.id : e.item.id)}
+            >
+              {(entry) => <SettledApprovalGroupRow entry={entry()} />}
+            </Each>
+
+            <Each of={pendingPermissionsOnly()} key={(p) => p.requestId}>
               {(perm) => {
                 const pres = () =>
                   formatApprovalPresentation({
@@ -1170,6 +1287,9 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                     toolName: perm().toolName,
                     payloadPreview: perm().payloadPreview,
                   });
+                const redactedDetail = () =>
+                  formatApprovalPayloadWithRedaction(perm().payloadPreview)?.text ??
+                  pres().payloadPreview;
                 const cardStatus = (): "pending" | "approved" | "rejected" => {
                   if (perm().status === "deny") return "rejected";
                   if (perm().status === "approve_once" || perm().status === "allow_workspace") {
@@ -1187,7 +1307,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                   <HitlApprovalCard
                     approvalId={perm().requestId}
                     title={pres().title}
-                    detail={pres().payloadPreview}
+                    detail={redactedDetail()}
                     toolCode={pres().toolCode}
                     riskLevel={perm().riskLevel}
                     status={cardStatus()}
@@ -1209,7 +1329,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
               }}
             </Each>
 
-            <Each of={props.store.serverApprovals()} key={(a) => a.id}>
+            <Each of={pendingServerApprovalsOnly()} key={(a) => a.id}>
               {(approval) => {
                 const dreamBatch = () => extractDreamBatchFromApproval(approval());
                 const pres = () =>
@@ -1218,6 +1338,9 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                     toolName: approval().tool_name,
                     payloadPreview: approval().payload_preview,
                   });
+                const redactedDetail = () =>
+                  formatApprovalPayloadWithRedaction(pres().payloadPreview)?.text ??
+                  pres().payloadPreview;
                 return (
                   <If
                     when={Boolean(dreamBatch())}
@@ -1226,7 +1349,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                         approvalId={approval().id}
                         testID={`server-approval-${approval().id}`}
                         title={pres().title}
-                        detail={pres().payloadPreview}
+                        detail={redactedDetail()}
                         toolCode={pres().toolCode}
                         riskLevel={approval().risk_level ?? "medium"}
                         status={approval().status}
@@ -1265,7 +1388,6 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           </View>
         </View>
       </If>
-
       {/* Restrained Streaming Stage Strip */}
       <If when={props.store.streaming()}>
         <View class="items-center px-5 pb-1.5">
@@ -1354,6 +1476,14 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         onCycleEffort={() => props.store.cycleReasoningEffort()}
         onClearQuote={() => quotedMessage.set(null)}
         onRemoveQueued={(id) => props.store.removeQueuedMessage(id)}
+        onSteerQueued={
+          props.store.activeRunId()
+            ? (item) => {
+                props.store.removeQueuedMessage(item.id);
+                void props.store.steerActiveRun(item.text);
+              }
+            : undefined
+        }
         onSend={handleSend}
         onEnqueue={(text) => props.store.enqueueMessage(text)}
         onSteer={

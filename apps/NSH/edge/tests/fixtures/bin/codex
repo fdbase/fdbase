@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+/**
+ * Deterministic stand-in CLI for `codex` used by edge/harness tests.
+ * Never makes network calls or touches real user credentials.
+ */
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const args = process.argv.slice(2);
+const scenario = process.env.FDBASE_STANDIN_SCENARIO || 'ok';
+
+if (process.env.FDBASE_STANDIN_LOG) {
+  fs.appendFileSync(
+    process.env.FDBASE_STANDIN_LOG,
+    `${JSON.stringify({ cli: 'codex', standin: true, args, scenario })}\n`,
+  );
+}
+
+if (args.includes('--version') || args.includes('-V')) {
+  console.log('codex-cli 0.42.0-standin (FDBase Test Stand-in)');
+  process.exit(0);
+}
+
+if (scenario === 'rate_limit') {
+  console.error('Error: usage_limit_reached (codex stand-in)');
+  process.exit(1);
+}
+
+if (scenario === 'error') {
+  console.error('Error: stand-in simulated codex failure');
+  process.exit(1);
+}
+
+if (args.includes('app-server')) {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (msg.method === 'account/rateLimits/read') {
+      console.log(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id ?? 1,
+          result: {
+            windows: [{ name: 'primary', usedPct: 18, resetsAt: '2026-01-01T17:00:00Z' }],
+          },
+        }),
+      );
+    } else if (msg.id !== undefined) {
+      console.log(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { status: 'ok', standin: true, echoMethod: msg.method ?? null },
+        }),
+      );
+    }
+  });
+  rl.on('close', () => process.exit(0));
+} else {
+  console.log(
+    JSON.stringify({
+      type: 'turn.completed',
+      standin: true,
+      cli: 'codex',
+      output: `[standin:codex] ${args.join(' ') || 'ready'}`,
+    }),
+  );
+}

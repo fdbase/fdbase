@@ -668,6 +668,58 @@
         ]
       }
     },
+    "/api/v1/auth/pair-codes/preview": {
+      "post": {
+        "tags": [
+          "Compatibility"
+        ],
+        "summary": "Read-only, non-consuming preview of a single-use pairing code.",
+        "description": "Repeated calls return desensitized organization/instance metadata, remaining TTL, and a\n6-digit verification fingerprint without consuming the code.",
+        "operationId": "preview_pair_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairCodePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Non-consuming pairing code preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairCodePreviewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, or already redeemed pair code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/pair-codes/redeem": {
       "post": {
         "tags": [
@@ -4763,6 +4815,18 @@
               ],
               "format": "int64",
               "minimum": 0
+            }
+          },
+          {
+            "name": "boot_id",
+            "in": "query",
+            "description": "Optional server boot ID from a previous `hello` frame to detect restarts.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           {
@@ -20538,11 +20602,37 @@
           "org_id": {
             "$ref": "#/components/schemas/OrgId"
           },
+          "progress_note": {
+            "type": "string"
+          },
           "prompt_template": {
             "type": "string"
           },
+          "quiet_pass_enabled": {
+            "type": "boolean"
+          },
           "require_hitl": {
             "type": "boolean"
+          },
+          "retry_attempt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "retry_not_before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "schedule_summary": {
+            "type": "string"
+          },
+          "setup_wait_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "sop_graph_json": {},
           "space_id": {
@@ -20554,6 +20644,9 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "time_zone": {
+            "type": "string"
           },
           "updated_at": {
             "type": "string",
@@ -20576,6 +20669,9 @@
           "started_at"
         ],
         "properties": {
+          "acted": {
+            "type": "boolean"
+          },
           "bot_id": {
             "type": "string",
             "format": "uuid"
@@ -22530,8 +22626,20 @@
           "name": {
             "type": "string"
           },
+          "progress_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "prompt_template": {
             "type": "string"
+          },
+          "quiet_pass_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "require_hitl": {
             "type": [
@@ -22546,6 +22654,12 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "time_zone": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -28811,6 +28925,61 @@
           }
         }
       },
+      "PairCodePreviewRequest": {
+        "type": "object",
+        "description": "Request payload to preview a single-use pairing code without consuming it\n(`POST /api/v1/auth/pair-codes/preview`).",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "PairCodePreviewResponse": {
+        "type": "object",
+        "description": "Non-consuming preview metadata returned by `POST /api/v1/auth/pair-codes/preview`.",
+        "required": [
+          "org_name",
+          "instance_name",
+          "origin",
+          "username",
+          "display_name",
+          "expires_at",
+          "ttl_seconds",
+          "verification_fingerprint"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "instance_name": {
+            "type": "string"
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "username": {
+            "type": "string"
+          },
+          "verification_fingerprint": {
+            "type": "string"
+          }
+        }
+      },
       "PairCodeRedeemRequest": {
         "type": "object",
         "description": "Request payload to redeem a single-use pairing code (`POST /api/v1/auth/pair-codes/redeem`).",
@@ -31548,6 +31717,43 @@
           {
             "type": "object",
             "required": [
+              "boot_id",
+              "current_rev",
+              "oldest_available_rev",
+              "catch_up_count",
+              "type"
+            ],
+            "properties": {
+              "boot_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "catch_up_count": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "current_rev": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "oldest_available_rev": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "hello"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "requested_since",
               "oldest_available_rev",
               "current_rev",
@@ -32908,9 +33114,21 @@
               "null"
             ]
           },
+          "progress_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "prompt_template": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "quiet_pass_enabled": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -32927,6 +33145,12 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "time_zone": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

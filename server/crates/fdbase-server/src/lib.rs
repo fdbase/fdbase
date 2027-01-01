@@ -82,6 +82,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::compat::create_pair_code),
         )
         .route(
+            "/api/v1/auth/pair-codes/preview",
+            post(routes::compat::preview_pair_code),
+        )
+        .route(
             "/api/v1/auth/pair-codes/redeem",
             post(routes::compat::redeem_pair_code),
         )

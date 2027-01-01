@@ -427,11 +427,12 @@ public final class MonoAudioResampler: @unchecked Sendable {
 /// resampling into `16_000 Hz` mono `Float32` frames.
 public actor AVAudioEngineVoiceProcessingAdapter: VoiceProcessingAudioInputProtocol {
     #if canImport(AVFoundation)
-    // safety-audit: AVAudioEngine instance is exclusively created, started, tapped, and stopped on AVAudioEngineVoiceProcessingAdapter actor methods.
+    // safety-audit: AVAudioEngine instance and configuration-change token are exclusively mutated on AVAudioEngineVoiceProcessingAdapter actor methods.
     private final class EngineBox: @unchecked Sendable {
         let engine = AVAudioEngine()
         var tapInstalled = false
         var hardwareSampleRate: Double = 16_000
+        var configChangeObserver: (any NSObjectProtocol)?
     }
     private var engineBox: EngineBox?
     #endif
@@ -566,35 +567,57 @@ public actor AVAudioEngineVoiceProcessingAdapter: VoiceProcessingAudioInputProto
         }
         #endif
 
-        let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+        // Always read true hardware sample rate from `inputFormat(forBus: 0)` to avoid
+        // AVAudioEngine tap crashes after AirPods / Bluetooth HFP route hot-swaps.
+        let hwInputFormat = inputNode.inputFormat(forBus: 0)
+        let fallbackOutputFormat = inputNode.outputFormat(forBus: 0)
+        let effectiveSampleRate = hwInputFormat.sampleRate > 0 ? hwInputFormat.sampleRate : fallbackOutputFormat.sampleRate
+        let effectiveChannels = hwInputFormat.channelCount > 0 ? hwInputFormat.channelCount : fallbackOutputFormat.channelCount
+        guard effectiveSampleRate > 0, effectiveChannels > 0 else {
             // Headless CI simulator without virtual audio input device: fall back cleanly without crashing.
             return dspApplied
         }
 
+        let tapFormat = (hwInputFormat.sampleRate > 0 && hwInputFormat.channelCount > 0)
+            ? hwInputFormat
+            : fallbackOutputFormat
+
         ringBuffer.reset()
         let spscRef = ringBuffer
-        inputNode.installTap(onBus: 0, bufferSize: 1_024, format: hwFormat) { pcmBuffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1_024, format: tapFormat) { pcmBuffer, _ in
             let frames = Int(pcmBuffer.frameLength)
             let chCount = Int(pcmBuffer.format.channelCount)
             guard frames > 0, chCount > 0, let channels = pcmBuffer.floatChannelData else {
                 return
             }
+            let mixChannels = chCount > 2 ? 1 : chCount
             _ = spscRef.writeNonInterleavedMonoMix(
                 channels: channels,
-                channelCount: chCount,
+                channelCount: mixChannels,
                 frameCount: frames
             )
         }
         box.tapInstalled = true
-        box.hardwareSampleRate = hwFormat.sampleRate
+        box.hardwareSampleRate = effectiveSampleRate
+        box.configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: box.engine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            Task { await self.recoverFromConfigurationChange() }
+        }
 
         do {
             box.engine.prepare()
             try box.engine.start()
             engineBox = box
-            startDrainLoop(hardwareSampleRate: hwFormat.sampleRate, targetRate: targetSampleRate)
+            startDrainLoop(hardwareSampleRate: effectiveSampleRate, targetRate: targetSampleRate)
         } catch {
+            if let token = box.configChangeObserver {
+                NotificationCenter.default.removeObserver(token)
+                box.configChangeObserver = nil
+            }
             if box.tapInstalled {
                 inputNode.removeTap(onBus: 0)
                 box.tapInstalled = false
@@ -602,6 +625,14 @@ public actor AVAudioEngineVoiceProcessingAdapter: VoiceProcessingAudioInputProto
             throw error
         }
         return dspApplied
+    }
+
+    private func recoverFromConfigurationChange() async {
+        guard isRunning, enableHardwareEngine else { return }
+        await teardownHardwareEngine()
+        _ = try? startHardwareAudioEngineIfAvailable(
+            requestedDSP: lastVoiceProcessingFlag && lastMode == .voiceChat
+        )
     }
     #endif
 
@@ -649,6 +680,10 @@ public actor AVAudioEngineVoiceProcessingAdapter: VoiceProcessingAudioInputProto
         #if canImport(AVFoundation)
         if let box = engineBox {
             engineBox = nil
+            if let token = box.configChangeObserver {
+                NotificationCenter.default.removeObserver(token)
+                box.configChangeObserver = nil
+            }
             if box.tapInstalled {
                 box.engine.inputNode.removeTap(onBus: 0)
                 box.tapInstalled = false

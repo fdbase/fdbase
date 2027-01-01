@@ -24,6 +24,7 @@ import {
 } from "../lib/store";
 import type { QuickCaptureMode } from "../lib/types";
 import { G2, ToneButton, ToneInput, ToneSegmented, type ToneSegmentedItem } from "../ui";
+import { ToneDictationBar } from "../ui/ToneDictationBar";
 import { shellText } from "./shellHelpers";
 
 const MODES: { id: QuickCaptureMode; labelKey: MessageKey; placeholderKey: MessageKey; ctaKey: MessageKey }[] = [
@@ -192,9 +193,23 @@ function QuickCaptureInner(): JSX.Element {
         />
 
         <View class="flex-row items-center justify-between gap-2 pt-1">
-          <Text class="text-xs text-ink-tertiary tabular-nums">
-            {`${getWorkbenchShortcutLabel("quick_capture.submit")} ${shellText("提交", "Submit")} · ${getWorkbenchShortcutLabel("quick_capture.mode_note")}–3 ${shellText("切模式", "Mode")}`}
-          </Text>
+          <View class="flex-row items-center gap-2">
+            <ToneDictationBar
+              value={() => body()}
+              onChange={(next) => setBody(next)}
+              onError={(msg) =>
+                pushToast({
+                  title: t("agent.voiceStartA11y"),
+                  description: msg,
+                  severity: "warning",
+                })
+              }
+              testIDPrefix="quick-capture-dictation"
+            />
+            <Text class="text-xs text-ink-tertiary tabular-nums">
+              {`${getWorkbenchShortcutLabel("quick_capture.submit")} ${shellText("提交", "Submit")} · ${getWorkbenchShortcutLabel("quick_capture.mode_note")}–3 ${shellText("切模式", "Mode")}`}
+            </Text>
+          </View>
           <View class="flex-row items-center gap-2">
             <ToneButton
               variant="ghost"

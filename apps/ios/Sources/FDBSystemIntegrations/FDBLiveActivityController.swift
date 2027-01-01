@@ -13,19 +13,25 @@ public struct FDBVoiceCaptureLiveState: Sendable, Codable, Equatable, Hashable {
     public let isVoiceDetected: Bool
     public let pendingUploadCount: Int
     public let isInterrupted: Bool
+    public let startedAt: Date
+    public let isFinished: Bool
 
     public init(
         workspaceName: String,
         durationSeconds: Int,
         isVoiceDetected: Bool,
         pendingUploadCount: Int,
-        isInterrupted: Bool = false
+        isInterrupted: Bool = false,
+        startedAt: Date? = nil,
+        isFinished: Bool = false
     ) {
         self.workspaceName = String(workspaceName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
         self.durationSeconds = max(0, durationSeconds)
         self.isVoiceDetected = isVoiceDetected
         self.pendingUploadCount = max(0, pendingUploadCount)
         self.isInterrupted = isInterrupted
+        self.startedAt = startedAt ?? Date().addingTimeInterval(-TimeInterval(max(0, durationSeconds)))
+        self.isFinished = isFinished
     }
 }
 
@@ -66,6 +72,11 @@ public struct FDBApprovalCountdownLiveState: Sendable, Codable, Equatable, Hasha
     public let pendingCount: Int
     public let highestRiskTier: FDBApprovalRiskSummaryTier
     public let nearestExpiryEpochSeconds: Int64?
+
+    public var nearestExpiryDate: Date? {
+        guard let epoch = nearestExpiryEpochSeconds, epoch > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(epoch))
+    }
 
     public init(
         workspaceName: String,
@@ -204,6 +215,11 @@ public actor MockLiveActivityController: LiveActivityPublishing {
 
 /// Production iOS 18 `ActivityKit` controller gracefully no-oping when Live Activities are disabled or unsupported.
 public actor SystemLiveActivityController: LiveActivityPublishing {
+    /// Uniform 15-minute staleness horizon so Lock Screen cards honestly indicate delayed updates.
+    public static let staleInterval: TimeInterval = 15 * 60
+    /// Terminal retention window (60 seconds) before auto-dismissing completed activities.
+    public static let terminalDismissalInterval: TimeInterval = 60
+
     public init() {}
 
     public func syncVoiceCaptureActivity(
@@ -217,12 +233,31 @@ public actor SystemLiveActivityController: LiveActivityPublishing {
         }
         guard let state else {
             for activity in matching {
-                await activity.end(nil, dismissalPolicy: .immediate)
+                let terminal = FDBVoiceCaptureLiveState(
+                    workspaceName: activity.content.state.workspaceName,
+                    durationSeconds: activity.content.state.durationSeconds,
+                    isVoiceDetected: false,
+                    pendingUploadCount: activity.content.state.pendingUploadCount,
+                    isInterrupted: false,
+                    startedAt: activity.content.state.startedAt,
+                    isFinished: true
+                )
+                let finalContent = ActivityContent(
+                    state: terminal,
+                    staleDate: Date().addingTimeInterval(Self.staleInterval)
+                )
+                await activity.end(
+                    finalContent,
+                    dismissalPolicy: .after(Date().addingTimeInterval(Self.terminalDismissalInterval))
+                )
             }
             return
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let content = ActivityContent(state: state, staleDate: nil)
+        let content = ActivityContent(
+            state: state,
+            staleDate: Date().addingTimeInterval(Self.staleInterval)
+        )
         if let existing = matching.first {
             await existing.update(content)
         } else {
@@ -245,12 +280,28 @@ public actor SystemLiveActivityController: LiveActivityPublishing {
         }
         guard let state, state.pendingCount > 0 else {
             for activity in matching {
-                await activity.end(nil, dismissalPolicy: .immediate)
+                let terminal = FDBApprovalCountdownLiveState(
+                    workspaceName: activity.content.state.workspaceName,
+                    pendingCount: 0,
+                    highestRiskTier: .low,
+                    nearestExpiryEpochSeconds: nil
+                )
+                let finalContent = ActivityContent(
+                    state: terminal,
+                    staleDate: Date().addingTimeInterval(Self.staleInterval)
+                )
+                await activity.end(
+                    finalContent,
+                    dismissalPolicy: .after(Date().addingTimeInterval(Self.terminalDismissalInterval))
+                )
             }
             return
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let content = ActivityContent(state: state, staleDate: nil)
+        let content = ActivityContent(
+            state: state,
+            staleDate: Date().addingTimeInterval(Self.staleInterval)
+        )
         if let existing = matching.first {
             await existing.update(content)
         } else {

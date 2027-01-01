@@ -176,6 +176,11 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
     });
   });
 
+  // Note: NSH native `<Terminal>` binds `"escape"` with `for_focus: true, when: Always`
+  // exclusively while the terminal has keyboard focus, forwarding `\x1b` via `onData`
+  // without leaking to outer drawers/sheets/dialogs, while leaving `Escape` free for
+  // CommandPalette, QuickCapture, and Chat Composer whenever the terminal is unfocused.
+
   // ZC-03: Deliver code-block "Insert to Terminal" payload without trailing `\r`
   effect(() => {
     const pending = props.store.pendingTerminalInsert();
@@ -188,7 +193,6 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
       termRef?.focus();
     }
   });
-
   cleanup(() => {
     stopOutputSub();
     stopExitSub();
@@ -225,7 +229,10 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
             <Button
               testID="pty-clear-btn"
               style={resolveMotionStyle(AGENT_MOTION.press)}
-              onPress={() => termRef?.reset()}
+              onPress={() => {
+                termRef?.reset();
+                termRef?.focus();
+              }}
               class="px-2 py-0.5 rounded-sm bg-tint-field hover:bg-tint-strong active:scale-[0.97]"
             >
               <Text class="text-xs text-foreground">{t("agent.terminal.clear")}</Text>
@@ -258,7 +265,7 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
           class="flex-1 p-2"
           onData={({ data }) => {
             const sid = sessionId();
-            if (sid) {
+            if (sid && running()) {
               void nativeBridge.ptyWrite(sid, data).catch(() => undefined);
             }
           }}

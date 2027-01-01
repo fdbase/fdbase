@@ -6,11 +6,11 @@
 //! verified Unix Domain Socket using bounded NDJSON frames with monotonic sequence ACKs and
 //! persistent pending HITL approval cards.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,22 @@ pub const DEFAULT_RING_MAX_LINES: usize = 4096;
 pub const DEFAULT_RING_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Hard ceiling on a single NDJSON wire frame or spool record (1 MiB) to prevent OOM.
 pub const MAX_SHIM_FRAME_BYTES: usize = 1024 * 1024;
+/// Default stdin-EOF exit grace period for external CLIs (10s) so OAuth refresh tokens flush cleanly.
+pub const DEFAULT_EXIT_GRACE: Duration = Duration::from_secs(10);
+/// Default SIGTERM grace period for nested child process groups (5s < 10s exit grace).
+pub const DEFAULT_NESTED_GRACE: Duration = Duration::from_secs(5);
+/// Hard deadline for nested child group shutdown before SIGKILL (7s < 10s exit grace).
+pub const DEFAULT_NESTED_DEADLINE: Duration = Duration::from_secs(7);
+
+const LOOPBACK_NO_PROXY_ENTRIES: &[&str] = &["127.0.0.1", "localhost", "::1"];
+const PROXY_URL_ENV_KEYS: &[&str] = &[
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
 
 #[cfg(unix)]
 const LIVE_BROADCAST_CAPACITY: usize = 2048;
@@ -544,6 +560,7 @@ pub struct ShimSpawnConfig {
     pub env: BTreeMap<String, String>,
     pub socket_path: PathBuf,
     pub spool_path: Option<PathBuf>,
+    pub pid_dir: Option<PathBuf>,
     pub ring_max_lines: usize,
     pub ring_max_bytes: usize,
 }
@@ -563,9 +580,334 @@ impl ShimSpawnConfig {
             env: BTreeMap::new(),
             socket_path: socket_path.into(),
             spool_path: None,
+            pid_dir: None,
             ring_max_lines: DEFAULT_RING_MAX_LINES,
             ring_max_bytes: DEFAULT_RING_MAX_BYTES,
         }
+    }
+}
+
+fn is_socks_proxy_value(val: &str) -> bool {
+    let trimmed = val.trim().to_ascii_lowercase();
+    trimmed.starts_with("socks://")
+        || trimmed.starts_with("socks4://")
+        || trimmed.starts_with("socks4a://")
+        || trimmed.starts_with("socks5://")
+        || trimmed.starts_with("socks5h://")
+}
+
+fn merge_loopback_no_proxy(existing: Option<&str>) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(raw) = existing {
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            if seen.insert(key) {
+                entries.push(trimmed.to_string());
+            }
+        }
+    }
+    for loopback in LOOPBACK_NO_PROXY_ENTRIES {
+        if seen.insert((*loopback).to_string()) {
+            entries.push((*loopback).to_string());
+        }
+    }
+    entries.join(",")
+}
+
+/// Sanitizes system proxy environment variables in a `BTreeMap`:
+/// - Strips SOCKS proxy schemes (`socks*://`) that break Python `urllib` and Node HTTP clients.
+/// - Preserves HTTP/HTTPS proxies and guarantees loopback addresses (`127.0.0.1`, `localhost`, `::1`)
+///   are included in both `no_proxy` and `NO_PROXY`.
+pub fn sanitize_proxy_env_btreemap(env: &mut BTreeMap<String, String>) {
+    let mut has_proxy = false;
+    for key in PROXY_URL_ENV_KEYS {
+        if let Some(val) = env.get(*key) {
+            if is_socks_proxy_value(val) || val.trim().is_empty() {
+                env.remove(*key);
+            } else {
+                has_proxy = true;
+            }
+        }
+    }
+    let existing_no_proxy = env.get("no_proxy").or_else(|| env.get("NO_PROXY")).cloned();
+    if has_proxy || existing_no_proxy.is_some() {
+        let merged = merge_loopback_no_proxy(existing_no_proxy.as_deref());
+        env.insert("no_proxy".to_string(), merged.clone());
+        env.insert("NO_PROXY".to_string(), merged);
+    }
+}
+
+/// Sanitizes system proxy environment variables in a `HashMap` (same rules as
+/// [`sanitize_proxy_env_btreemap`]).
+pub fn sanitize_proxy_env_hashmap(env: &mut HashMap<String, String>) {
+    let mut has_proxy = false;
+    for key in PROXY_URL_ENV_KEYS {
+        if let Some(val) = env.get(*key) {
+            if is_socks_proxy_value(val) || val.trim().is_empty() {
+                env.remove(*key);
+            } else {
+                has_proxy = true;
+            }
+        }
+    }
+    let existing_no_proxy = env.get("no_proxy").or_else(|| env.get("NO_PROXY")).cloned();
+    if has_proxy || existing_no_proxy.is_some() {
+        let merged = merge_loopback_no_proxy(existing_no_proxy.as_deref());
+        env.insert("no_proxy".to_string(), merged.clone());
+        env.insert("NO_PROXY".to_string(), merged);
+    }
+}
+
+/// Pre-warms an external CLI binary by running `<binary> --version` with sanitized proxy env and
+/// a bounded timeout, warming macOS Gatekeeper and dyld caches prior to live session launch.
+pub async fn prewarm_cli_binary(
+    binary_path: &Path,
+    env: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> EdgeResult<bool> {
+    let mut sanitized = env.clone();
+    sanitize_proxy_env_btreemap(&mut sanitized);
+
+    let mut cmd = tokio::process::Command::new(binary_path);
+    cmd.arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    for (k, v) in &sanitized {
+        cmd.env(k, v);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => return Err(EdgeError::Io(err)),
+    };
+
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => Ok(status.success()),
+        Ok(Err(err)) => Err(EdgeError::Io(err)),
+        Err(_) => {
+            let _ = child.start_kill();
+            Ok(false)
+        }
+    }
+}
+
+/// Returns a deterministic identifier for the current OS boot, used alongside PID & start-time
+/// records in `.pids/` so orphan reaping never kills recycled PIDs after a machine reboot.
+pub fn current_boot_id() -> String {
+    static BOOT_ID: OnceLock<String> = OnceLock::new();
+    BOOT_ID
+        .get_or_init(|| {
+            if let Some(id) = read_os_boot_id() {
+                return id;
+            }
+            format!("boot-fallback-{}", uuid::Uuid::new_v4().simple())
+        })
+        .clone()
+}
+
+fn read_os_boot_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = fs::read_to_string("/proc/sys/kernel/random/boot_id") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut tv = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        let mut size = std::mem::size_of::<libc::timeval>();
+        let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+        // SAFETY: `mib` points to a 2-element CTL_KERN/KERN_BOOTTIME array, `tv` is properly
+        // aligned for `libc::timeval`, and `size` equals `size_of::<libc::timeval>()`.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                2,
+                (&mut tv as *mut libc::timeval).cast::<libc::c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && tv.tv_sec > 0 {
+            return Some(format!("macos-boot-{}-{}", tv.tv_sec, tv.tv_usec));
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+fn query_process_start_time(pid: u32) -> Option<u64> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut sys = System::new();
+    let target = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    sys.process(target).map(|p| p.start_time())
+}
+
+/// Persistent `.pids/<session>.json` record binding a spawned shim child to its OS boot ID and
+/// process start time for safe orphan detection across IPC host restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PidRecord {
+    pub session_id: String,
+    pub pid: u32,
+    pub boot_id: String,
+    pub recorded_at_ms: u64,
+    pub proc_start_time: Option<u64>,
+    pub socket_path: PathBuf,
+}
+
+fn sanitize_pid_filename(session_id: &str) -> String {
+    let clean: String = session_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "session".to_string()
+    } else {
+        clean
+    }
+}
+
+/// Directory-backed store for `.pids/<session>.json` records with `boot_id` orphan reaping.
+#[derive(Debug, Clone)]
+pub struct ShimPidStore {
+    dir: PathBuf,
+}
+
+impl ShimPidStore {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn record_path(&self, session_id: &str) -> PathBuf {
+        self.dir
+            .join(format!("{}.json", sanitize_pid_filename(session_id)))
+    }
+
+    /// Writes a `0600` `.pids/<session>.json` record (rejecting symlinks).
+    pub fn record(&self, rec: &PidRecord) -> EdgeResult<PathBuf> {
+        ensure_private_dir(&self.dir)?;
+        let path = self.record_path(&rec.session_id);
+        verify_not_symlink(&path)?;
+        let bytes = serde_json::to_vec(rec)?;
+        fs::write(&path, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(path)
+    }
+
+    /// Removes the `.pids/<session>.json` record if it exists.
+    pub fn remove(&self, session_id: &str) -> EdgeResult<()> {
+        let path = self.record_path(session_id);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(EdgeError::Io(err)),
+        }
+    }
+
+    /// Lists all valid `PidRecord` entries stored in `.pids/`.
+    pub fn list(&self) -> EdgeResult<Vec<PidRecord>> {
+        if !self.dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut records = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if verify_not_symlink(&path).is_err() {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(rec) = serde_json::from_str::<PidRecord>(&raw)
+            {
+                records.push(rec);
+            }
+        }
+        Ok(records)
+    }
+
+    /// Reaps stale orphan shim records not present in `active_sessions`:
+    /// - If `rec.boot_id != current_boot`: the machine rebooted; deletes stale metadata without
+    ///   signaling any PID.
+    /// - If `rec.boot_id == current_boot`: verifies process liveness and start-time match before
+    ///   sending `SIGTERM`/`SIGKILL` to the detached process group, then deletes the PID file.
+    pub fn reap_stale_orphans(
+        &self,
+        current_boot: &str,
+        active_sessions: &HashSet<String>,
+    ) -> EdgeResult<Vec<String>> {
+        let mut reaped = Vec::new();
+        for rec in self.list()? {
+            if active_sessions.contains(&rec.session_id) {
+                continue;
+            }
+            if rec.boot_id == current_boot {
+                let live_start = query_process_start_time(rec.pid);
+                let matches_live = match (live_start, rec.proc_start_time) {
+                    (Some(actual), Some(expected)) => actual == expected,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                if matches_live {
+                    #[cfg(unix)]
+                    {
+                        let _ = unix_impl::send_process_group_signal(
+                            rec.pid,
+                            ShimSignalKind::Terminate,
+                        );
+                        std::thread::sleep(Duration::from_millis(50));
+                        if query_process_start_time(rec.pid) == live_start {
+                            let _ =
+                                unix_impl::send_process_group_signal(rec.pid, ShimSignalKind::Kill);
+                        }
+                    }
+                }
+                let _ = fs::remove_file(&rec.socket_path);
+            }
+            let _ = self.remove(&rec.session_id);
+            reaped.push(rec.session_id);
+        }
+        Ok(reaped)
     }
 }
 
@@ -717,14 +1059,30 @@ mod unix_impl {
         pub(super) pid: u32,
         pub(super) socket_path: PathBuf,
         pub(super) spool_path: Option<PathBuf>,
+        pub(super) pid_dir: Option<PathBuf>,
         pub(super) journal: Mutex<ShimJournal>,
         pub(super) state: Mutex<(ShimSessionState, Option<i32>)>,
         pub(super) live_tx: broadcast::Sender<ShimServerFrame>,
-        pub(super) stdin_tx: mpsc::Sender<String>,
+        pub(super) stdin_tx: Mutex<Option<mpsc::Sender<String>>>,
         pub(super) shutdown: CancellationToken,
     }
 
     impl ShimHostInner {
+        pub(super) fn close_stdin(&self) {
+            if let Ok(mut guard) = self.stdin_tx.lock() {
+                let _ = guard.take();
+            }
+        }
+
+        pub(super) fn clone_stdin_tx(&self) -> Option<mpsc::Sender<String>> {
+            self.stdin_tx.lock().ok().and_then(|g| g.clone())
+        }
+
+        pub(super) fn remove_pid_record(&self) {
+            if let Some(ref pid_dir) = self.pid_dir {
+                let _ = ShimPidStore::new(pid_dir).remove(&self.session_id);
+            }
+        }
         pub(super) fn append_and_broadcast(
             &self,
             stream: ShimOutputStream,
@@ -848,6 +1206,9 @@ mod unix_impl {
                 .map_err(|e| EdgeError::Ipc(format!("agent-shim UDS bind join failed: {e}")))??;
             let listener = UnixListener::from_std(std_listener)?;
 
+            let mut sanitized_env = config.env.clone();
+            sanitize_proxy_env_btreemap(&mut sanitized_env);
+
             let mut cmd = Command::new(&config.program);
             cmd.args(&config.args)
                 .stdin(Stdio::piped())
@@ -856,7 +1217,7 @@ mod unix_impl {
             if let Some(ref cwd) = config.cwd {
                 cmd.current_dir(cwd);
             }
-            for (k, v) in &config.env {
+            for (k, v) in &sanitized_env {
                 cmd.env(k, v);
             }
             // SAFETY: `libc::setsid()` is async-signal-safe per POSIX.1-2008 and creates a new
@@ -898,15 +1259,30 @@ mod unix_impl {
             let (stdin_tx, mut stdin_rx) = mpsc::channel::<String>(STDIN_CHANNEL_CAPACITY);
             let shutdown = CancellationToken::new();
 
+            if let Some(ref pid_dir) = config.pid_dir {
+                let rec = PidRecord {
+                    session_id: session_id.clone(),
+                    pid,
+                    boot_id: current_boot_id(),
+                    recorded_at_ms: now_epoch_ms(),
+                    proc_start_time: query_process_start_time(pid),
+                    socket_path: socket_path.clone(),
+                };
+                if let Err(err) = ShimPidStore::new(pid_dir).record(&rec) {
+                    warn!(session_id = %session_id, %err, "failed to persist agent-shim pid record");
+                }
+            }
+
             let inner = Arc::new(ShimHostInner {
                 session_id: session_id.clone(),
                 pid,
                 socket_path: socket_path.clone(),
                 spool_path: config.spool_path.clone(),
+                pid_dir: config.pid_dir.clone(),
                 journal: Mutex::new(journal),
                 state: Mutex::new((ShimSessionState::Running, None)),
                 live_tx,
-                stdin_tx,
+                stdin_tx: Mutex::new(Some(stdin_tx)),
                 shutdown: shutdown.clone(),
             });
 
@@ -960,6 +1336,7 @@ mod unix_impl {
                         inner_reap.set_state(ShimSessionState::Failed, None);
                     }
                 }
+                inner_reap.remove_pid_record();
             });
 
             // UDS accept loop with SO_PEERCRED / getpeereid UID verification
@@ -1058,9 +1435,60 @@ mod unix_impl {
             send_process_group_signal(self.inner.pid, kind)
         }
 
+        /// Closes child `stdin` (sending EOF) so external CLIs can flush OAuth tokens and exit cleanly.
+        pub fn close_stdin(&self) {
+            self.inner.close_stdin();
+        }
+
+        /// Stops the detached CLI gracefully:
+        /// 1. Closes `stdin` (EOF) and waits up to `stdin_grace` (default `DEFAULT_EXIT_GRACE` = 10s)
+        ///    so external CLIs like Claude Code can flush OAuth refresh tokens to disk.
+        /// 2. If still running, sends `SIGTERM` to the process group and waits up to `term_grace`.
+        /// 3. If still running, sends `SIGKILL` to the process group.
+        ///
+        /// Returns `Ok(true)` if the child exited cleanly on `stdin` EOF before signals were needed.
+        pub async fn graceful_stop(
+            &self,
+            stdin_grace: Duration,
+            term_grace: Duration,
+        ) -> EdgeResult<bool> {
+            self.inner.close_stdin();
+            let stdin_deadline = tokio::time::Instant::now() + stdin_grace;
+            while tokio::time::Instant::now() < stdin_deadline {
+                let (st, _) = self.state();
+                if matches!(st, ShimSessionState::Exited | ShimSessionState::Failed) {
+                    self.inner.shutdown.cancel();
+                    let _ = tokio::fs::remove_file(&self.inner.socket_path).await;
+                    self.inner.remove_pid_record();
+                    return Ok(true);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            let _ = send_process_group_signal(self.inner.pid, ShimSignalKind::Terminate);
+            let term_deadline = tokio::time::Instant::now() + term_grace;
+            while tokio::time::Instant::now() < term_deadline {
+                let (st, _) = self.state();
+                if matches!(st, ShimSessionState::Exited | ShimSessionState::Failed) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            let (st, _) = self.state();
+            if !matches!(st, ShimSessionState::Exited | ShimSessionState::Failed) {
+                let _ = send_process_group_signal(self.inner.pid, ShimSignalKind::Kill);
+            }
+            self.inner.shutdown.cancel();
+            let _ = tokio::fs::remove_file(&self.inner.socket_path).await;
+            self.inner.remove_pid_record();
+            Ok(false)
+        }
+
         /// Gracefully terminates the entire child process group (`SIGTERM` then `SIGKILL` after
         /// `grace`) and shuts down the UDS listener so zero orphan descendants survive.
         pub async fn terminate(&self, grace: Duration) -> EdgeResult<()> {
+            self.inner.close_stdin();
             send_process_group_signal(self.inner.pid, ShimSignalKind::Terminate)?;
             let deadline = tokio::time::Instant::now() + grace;
             while tokio::time::Instant::now() < deadline {
@@ -1073,15 +1501,18 @@ mod unix_impl {
             let _ = send_process_group_signal(self.inner.pid, ShimSignalKind::Kill);
             self.inner.shutdown.cancel();
             let _ = tokio::fs::remove_file(&self.inner.socket_path).await;
+            self.inner.remove_pid_record();
             Ok(())
         }
 
         /// Immediately kills the entire child process group (`SIGKILL` via `killpg`) and closes
         /// the UDS listener.
         pub async fn kill(&self) -> EdgeResult<()> {
+            self.inner.close_stdin();
             send_process_group_signal(self.inner.pid, ShimSignalKind::Kill)?;
             self.inner.shutdown.cancel();
             let _ = tokio::fs::remove_file(&self.inner.socket_path).await;
+            self.inner.remove_pid_record();
             Ok(())
         }
 
@@ -1355,7 +1786,11 @@ mod unix_impl {
                 }
             }
             ShimClientFrame::Stdin { data } => {
-                if inner.stdin_tx.send(data).await.is_err() {
+                let sent = match inner.clone_stdin_tx() {
+                    Some(tx) => tx.send(data).await.is_ok(),
+                    None => false,
+                };
+                if !sent {
                     write_ndjson_frame(
                         writer,
                         &ShimServerFrame::Error {
@@ -1545,6 +1980,16 @@ mod non_unix_stub {
             unsupported_err()
         }
 
+        pub fn close_stdin(&self) {}
+
+        pub async fn graceful_stop(
+            &self,
+            _stdin_grace: Duration,
+            _term_grace: Duration,
+        ) -> EdgeResult<bool> {
+            unsupported_err()
+        }
+
         pub async fn terminate(&self, _grace: Duration) -> EdgeResult<()> {
             unsupported_err()
         }
@@ -1602,6 +2047,13 @@ mod non_unix_stub {
 pub use non_unix_stub::{AgentShimClient, AgentShimHost};
 #[cfg(unix)]
 pub use unix_impl::{AgentShimClient, AgentShimHost};
+
+/// Process-wide singleton `ShimRegistry` shared across default external CLI harness sessions
+/// so IPC host restarts can discover and re-attach to running `agent-shim` instances.
+pub fn global_shim_registry() -> &'static ShimRegistry {
+    static GLOBAL_REGISTRY: OnceLock<ShimRegistry> = OnceLock::new();
+    GLOBAL_REGISTRY.get_or_init(ShimRegistry::new)
+}
 
 /// Thread-safe in-memory registry tracking active `agent-shim` sessions.
 #[derive(Default)]
@@ -2008,5 +2460,139 @@ mod tests {
             reaped,
             "entire detached process group (including background sleep) must be reaped"
         );
+    }
+
+    #[test]
+    fn proxy_sanitization_strips_socks_and_injects_loopback_no_proxy() {
+        let mut map = HashMap::new();
+        map.insert(
+            "HTTPS_PROXY".to_string(),
+            format!("{}://proxy.corp.local:8080", "http"),
+        );
+        map.insert(
+            "ALL_PROXY".to_string(),
+            format!("{}://127.0.0.1:1080", "socks5h"),
+        );
+        map.insert(
+            "http_proxy".to_string(),
+            format!("{}://127.0.0.1:1081", "SOCKS5"),
+        );
+        map.insert(
+            "no_proxy".to_string(),
+            "internal.local,localhost".to_string(),
+        );
+
+        sanitize_proxy_env_hashmap(&mut map);
+
+        assert_eq!(
+            map.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://proxy.corp.local:8080")
+        );
+        assert!(!map.contains_key("ALL_PROXY"));
+        assert!(!map.contains_key("http_proxy"));
+        let np = map.get("no_proxy").unwrap();
+        assert!(np.contains("internal.local"));
+        assert!(np.contains("127.0.0.1"));
+        assert!(np.contains("localhost"));
+        assert!(np.contains("::1"));
+        assert_eq!(map.get("NO_PROXY"), map.get("no_proxy"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prewarm_and_graceful_stop_closes_stdin_cleanly_before_signals() {
+        let dir = tempdir().unwrap();
+        let ok = prewarm_cli_binary(
+            Path::new("/usr/bin/env"),
+            &BTreeMap::new(),
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        // `/usr/bin/env --version` may succeed on GNU or exit non-zero on BSD; call must complete cleanly.
+        let _ = ok;
+
+        let sock = dir.path().join("graceful.sock");
+        let pid_dir = dir.path().join(".pids");
+        let mut cfg = ShimSpawnConfig::new(
+            "/bin/sh",
+            vec![
+                "-c".to_string(),
+                "echo ready; cat > /dev/null; echo flushed_oauth".to_string(),
+            ],
+            sock.clone(),
+        );
+        cfg.session_id = "graceful-eof-test".to_string();
+        cfg.pid_dir = Some(pid_dir.clone());
+
+        let host = AgentShimHost::spawn(cfg).await.unwrap();
+        let store = ShimPidStore::new(&pid_dir);
+        assert_eq!(store.list().unwrap().len(), 1);
+
+        let mut client = AgentShimClient::connect(&sock).await.unwrap();
+        client.attach(0).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if let Some(ShimServerFrame::Line { line, .. }) =
+                tokio::time::timeout(rem, client.next_frame())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                && line == "ready"
+            {
+                break;
+            }
+        }
+
+        // `cat` exits immediately upon stdin EOF, so graceful_stop must return Ok(true).
+        let clean = host
+            .graceful_stop(Duration::from_secs(5), Duration::from_millis(200))
+            .await
+            .unwrap();
+        assert!(clean, "child should exit cleanly on stdin EOF");
+        assert!(store.list().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pid_store_reaps_cross_boot_stale_records_without_killing_and_keeps_active() {
+        let dir = tempdir().unwrap();
+        let store = ShimPidStore::new(dir.path().join(".pids"));
+        let my_pid = std::process::id();
+
+        // Cross-boot record using current process PID must ONLY delete metadata, never kill self!
+        store
+            .record(&PidRecord {
+                session_id: "old-boot-sess".to_string(),
+                pid: my_pid,
+                boot_id: "previous-boot-id-000".to_string(),
+                recorded_at_ms: 1,
+                proc_start_time: None,
+                socket_path: dir.path().join("old.sock"),
+            })
+            .unwrap();
+
+        // Active session on current boot must be untouched.
+        let boot = current_boot_id();
+        store
+            .record(&PidRecord {
+                session_id: "active-sess".to_string(),
+                pid: my_pid,
+                boot_id: boot.clone(),
+                recorded_at_ms: 2,
+                proc_start_time: query_process_start_time(my_pid),
+                socket_path: dir.path().join("active.sock"),
+            })
+            .unwrap();
+
+        let mut active = HashSet::new();
+        active.insert("active-sess".to_string());
+
+        let reaped = store.reap_stale_orphans(&boot, &active).unwrap();
+        assert_eq!(reaped, vec!["old-boot-sess".to_string()]);
+        let remaining = store.list().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].session_id, "active-sess");
     }
 }

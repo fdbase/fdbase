@@ -57,32 +57,110 @@ public struct ToneHeaderBar<Leading: View, Trailing: View>: View {
     }
 }
 
+/// Semantic single-dot notification state (`needsYou > failed > unread`, zero numeric badges).
+public enum ToneNotificationDot: String, Sendable, Hashable, Comparable {
+    case unread
+    case failed
+    case needsYou
+
+    public var priority: Int {
+        switch self {
+        case .unread: 1
+        case .failed: 2
+        case .needsYou: 3
+        }
+    }
+
+    public static func < (lhs: ToneNotificationDot, rhs: ToneNotificationDot) -> Bool {
+        lhs.priority < rhs.priority
+    }
+
+    /// Resolves the highest-priority single dot across multiple states (`needsYou > failed > unread`).
+    public static func highestPriority(_ dots: [ToneNotificationDot]) -> ToneNotificationDot? {
+        dots.max()
+    }
+
+    /// Coral red (`#C4503E` light / `#E07A66` dark) distinct from destructive `--danger`.
+    public static let failedDotColor = ToneAdaptiveColor(
+        light: ToneColorValue(
+            hex: "#C4503E",
+            srgbRed: 196.0 / 255.0,
+            srgbGreen: 80.0 / 255.0,
+            srgbBlue: 62.0 / 255.0
+        ),
+        dark: ToneColorValue(
+            hex: "#E07A66",
+            srgbRed: 224.0 / 255.0,
+            srgbGreen: 122.0 / 255.0,
+            srgbBlue: 102.0 / 255.0
+        )
+    )
+
+    func fillColor(in theme: ToneTheme, for colorScheme: ColorScheme) -> Color {
+        switch self {
+        case .needsYou:
+            theme.colors.warning.color(for: colorScheme)
+        case .failed:
+            Self.failedDotColor.color(for: colorScheme)
+        case .unread:
+            theme.colors.primary.color(for: colorScheme)
+        }
+    }
+
+    var accessibilityDescription: String {
+        switch self {
+        case .needsYou: "Needs attention"
+        case .failed: "Failed"
+        case .unread: "Unread"
+        }
+    }
+}
+
 /// Tab item descriptor for `ToneTabBar`.
 public struct ToneTabItem: Identifiable, Sendable, Hashable {
     public let id: String
     public let title: String
     public let systemImage: String
-    public let badgeCount: Int
+    public let dot: ToneNotificationDot?
     public let accessibilityIdentifier: String?
 
     public init(
         id: String,
         title: String,
         systemImage: String,
-        badgeCount: Int = 0,
+        dot: ToneNotificationDot? = nil,
         accessibilityIdentifier: String? = nil
     ) {
         self.id = id
         self.title = title
         self.systemImage = systemImage
-        self.badgeCount = badgeCount
+        self.dot = dot
         self.accessibilityIdentifier = accessibilityIdentifier
+    }
+
+    /// Legacy compatibility initializer mapping any positive count to a semantic `.needsYou` dot (zero numeric pills).
+    public init(
+        id: String,
+        title: String,
+        systemImage: String,
+        badgeCount: Int,
+        accessibilityIdentifier: String? = nil
+    ) {
+        self.init(
+            id: id,
+            title: title,
+            systemImage: systemImage,
+            dot: badgeCount > 0 ? .needsYou : nil,
+            accessibilityIdentifier: accessibilityIdentifier
+        )
     }
 }
 
 /// Solid-first bottom tab bar (`56pt`, opaque `bgSurface` + `0.5pt` top hairline),
 /// strictly `>= 44×44pt` per tab and decoupled from Liquid Glass.
 public struct ToneTabBar: View {
+    private static let dotDiameter: CGFloat = 8
+
     @Environment(\.toneTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -116,14 +194,15 @@ public struct ToneTabBar: View {
                                     .font(.system(size: ToneTokens.TouchTargets.iconLg, weight: isSelected ? .semibold : .regular))
                                     .frame(width: ToneTokens.TouchTargets.iconXl, height: ToneTokens.TouchTargets.iconXl)
 
-                                if item.badgeCount > 0 {
-                                    Text(item.badgeCount > 99 ? "99+" : "\(item.badgeCount)")
-                                        .toneFont(.xs, weight: .semibold, monospacedDigits: true)
-                                        .foregroundStyle(theme.colors.inkOnDanger.color(for: colorScheme))
-                                        .padding(.horizontal, ToneTokens.Spacing.space1)
-                                        .background(theme.colors.dangerSolid.color(for: colorScheme))
-                                        .toneClippedCapsule()
-                                        .offset(x: 10, y: -6)
+                                if let dot = item.dot {
+                                    Circle()
+                                        .fill(dot.fillColor(in: theme, for: colorScheme))
+                                        .frame(width: Self.dotDiameter, height: Self.dotDiameter)
+                                        .overlay(
+                                            Circle()
+                                                .stroke(theme.colors.bgSurface.color(for: colorScheme), lineWidth: 1.5)
+                                        )
+                                        .offset(x: 3, y: -1)
                                 }
                             }
                             Text(item.title)
@@ -140,6 +219,7 @@ public struct ToneTabBar: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(item.title)
+                    .accessibilityValue(item.dot?.accessibilityDescription ?? "")
                     .accessibilityIdentifier(item.accessibilityIdentifier ?? "fdb.tab.\(item.id)")
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                 }

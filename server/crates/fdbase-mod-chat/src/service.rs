@@ -12,13 +12,9 @@ use fdbase_proto::dto::chat::{
     ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
     SendMessageRequest, UpdateConversationRequest,
 };
-use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::ext::ToolExecutionOutput;
-use fdbase_proto::dto::kb::DocumentCitation;
-use fdbase_proto::{
-    AppError, ConversationId, MessageId, MessageRole, MessageStatus, Principal, SpaceId,
-};
-use serde_json::{Value, json};
+use fdbase_proto::{AppError, ConversationId, MessageRole, MessageStatus, Principal, SpaceId};
+use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -27,22 +23,46 @@ use crate::bridge::{
     ChatToolBridge,
 };
 use crate::domain::{
-    build_cancelled_metadata, build_completed_metadata, build_failed_metadata,
     build_suspended_metadata, clamp_message_limit, format_pending_approval_message,
     normalize_agent_color, normalize_agent_name, normalize_create_title, normalize_optional_str,
-    resolve_preview, resolve_updated_model_override, validate_message_content,
-    validate_updated_title,
+    resolve_updated_model_override, validate_message_content, validate_updated_title,
 };
 use crate::react::{self, ReactOutcome, ReactParams};
 use crate::repo::ChatRepo;
 use crate::zeroclaw::{self, ChatEngine, ZeroClawChatOptions};
+pub use crate::zeroclaw_adapters::{
+    PlanReadOnlyToolBridge, plan_builtin_tool_descriptors, prune_descriptors_for_plan_mode,
+};
+
+#[path = "plan_work.rs"]
+pub mod plan_work;
+#[path = "plan_work_repo.rs"]
+pub mod plan_work_repo;
+#[path = "plan_work_service.rs"]
+mod plan_work_service;
+#[path = "service_finalize.rs"]
+mod service_finalize;
+#[path = "work_capsule.rs"]
+pub mod work_capsule;
+
+use service_finalize::build_standard_approval_message;
 
 pub use crate::domain::{
     ApprovalTrigger, ToolTraceStep, detect_approval_trigger, detect_tool_command, make_preview,
 };
-pub(crate) use crate::react::StreamDriveOutcome;
 #[cfg(test)]
-pub(crate) use crate::react::drive_llm_stream;
+pub(crate) use crate::react::{StreamDriveOutcome, drive_llm_stream};
+pub use plan_work::{
+    ChatPlanVersion, MAX_PLAN_CONTENT_BYTES, MAX_PROPOSED_TASKS, PLAN_CONVERSATION_PREFIX,
+    PLAN_TOOL_PROPOSE_START_WORK, PLAN_TOOL_SAVE_PLAN, PlanCommand, PlanStatus, PlanVersionLedger,
+    ProposalStatus, ProposedWorkTask, SpawnedWorkTaskSpec, StoppedBy, TitleBy,
+    WATCHDOG_APPROVAL_REMINDER_SECS, WATCHDOG_FAILING_THRESHOLD, WATCHDOG_INTERVAL_SECS,
+    WATCHDOG_LOOPING_THRESHOLD, WATCHDOG_QUIET_SECS, WATCHDOG_SETTLE_DEADLINE_SECS, WatchdogAction,
+    WatchdogSignals, WorkCapsuleSummary, WorkCompletionReport, WorkPhase, WorkTaskRecord,
+    build_completion_report, build_plan_task_payload, collect_undelivered_reports,
+    detect_plan_command, evaluate_watchdog, is_plan_conversation_title, schedule_runnable_tasks,
+    should_archive_task, summarize_work_capsule, validate_plan_content, validate_proposed_tasks,
+};
 
 /// Default token budget used when compacting conversation history for LLM turns.
 pub const DEFAULT_HISTORY_TOKEN_BUDGET: TokenBudget = TokenBudget {
@@ -372,6 +392,7 @@ impl ChatService {
         }
 
         let parsed_tool = detect_tool_command(&req.content)?;
+
         let citation_dtos: Vec<_> = citations.iter().map(|c| c.citation.clone()).collect();
         let user_metadata = if citation_dtos.is_empty() {
             json!({})
@@ -445,7 +466,9 @@ impl ChatService {
                 )
                 .await;
         }
-
+        let effective_tools = self
+            .resolve_plan_mode_tools(principal, &conv, &user_msg.content, tools)
+            .await;
         let params = ReactParams {
             repo: &self.repo,
             principal,
@@ -458,7 +481,7 @@ impl ChatService {
             reasoning_effort: normalize_optional_str(req.reasoning_effort.as_deref()),
             cancel: &cancel,
             llm: &llm,
-            tools: tools.as_ref(),
+            tools: effective_tools.as_ref(),
             stream_tx: &stream_tx,
         };
 
@@ -599,249 +622,6 @@ impl ChatService {
             }
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn finalize_approval_gate<F>(
-        &self,
-        principal: &Principal,
-        conv: &ConversationSummary,
-        assistant_msg_id: MessageId,
-        approval_req: CreateApprovalRequest,
-        build_message: F,
-        failure_trace: &[ToolTraceStep],
-        approvals: Arc<dyn ChatApprovalBridge>,
-        events: Arc<dyn ChatEventBridge>,
-        stream_tx: &mpsc::Sender<ChatStreamEvent>,
-    ) -> Result<MessageView, AppError>
-    where
-        F: FnOnce(&ApprovalSummary) -> (String, Value),
-    {
-        let approval = match approvals.request_approval(principal, approval_req).await {
-            Ok(summary) => summary,
-            Err(err) => {
-                self.fail_assistant_message(
-                    principal,
-                    assistant_msg_id,
-                    &err,
-                    failure_trace,
-                    stream_tx,
-                )
-                .await;
-                return Err(err);
-            }
-        };
-
-        let (assistant_text, metadata) = build_message(&approval);
-        let finalized = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                &assistant_text,
-                Some(approval.id),
-                MessageStatus::Completed,
-                metadata,
-            )
-            .await?;
-
-        let preview = make_preview(&assistant_text);
-        self.repo
-            .touch_conversation_preview(conv.id, principal.org_id, &preview, finalized.created_at)
-            .await?;
-
-        let _ = stream_tx
-            .send(ChatStreamEvent::ApprovalRequired { approval })
-            .await;
-        let _ = stream_tx
-            .send(ChatStreamEvent::Completed {
-                message: finalized.clone(),
-                usage: None,
-            })
-            .await;
-        self.emit_conversation_updated(principal, conv.id, AttentionDot::PendingApproval, &events)
-            .await;
-
-        Ok(finalized)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn finalize_stream_outcome(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        assistant_msg_id: MessageId,
-        user_content: &str,
-        citation_dtos: &[DocumentCitation],
-        tool_outputs: &[ToolExecutionOutput],
-        tool_trace: &[ToolTraceStep],
-        outcome: StreamDriveOutcome,
-        events: Arc<dyn ChatEventBridge>,
-        stream_tx: &mpsc::Sender<ChatStreamEvent>,
-    ) -> Result<MessageView, AppError> {
-        let (status, content, metadata, attention_dot, usage_opt, err_to_return) = match outcome {
-            StreamDriveOutcome::Completed {
-                content,
-                thinking,
-                thinking_elapsed_ms,
-                usage,
-            } => {
-                let token_usage = usage.to_token_usage();
-                let metadata = build_completed_metadata(
-                    &usage,
-                    &token_usage,
-                    &thinking,
-                    thinking_elapsed_ms,
-                    citation_dtos,
-                    tool_outputs,
-                    tool_trace,
-                );
-                (
-                    MessageStatus::Completed,
-                    content,
-                    metadata,
-                    AttentionDot::Unread,
-                    Some(token_usage),
-                    None,
-                )
-            }
-            StreamDriveOutcome::Cancelled { partial_content } => (
-                MessageStatus::Cancelled,
-                partial_content,
-                build_cancelled_metadata(citation_dtos, tool_outputs, tool_trace),
-                AttentionDot::None,
-                None,
-                None,
-            ),
-            StreamDriveOutcome::Failed {
-                partial_content,
-                error,
-            } => (
-                MessageStatus::Failed,
-                partial_content,
-                build_failed_metadata(&error, tool_trace),
-                AttentionDot::Failed,
-                None,
-                Some(error),
-            ),
-        };
-
-        if let Some(error) = err_to_return {
-            let _ = self
-                .repo
-                .finalize_assistant_message(
-                    assistant_msg_id,
-                    principal.org_id,
-                    &content,
-                    None,
-                    status,
-                    metadata,
-                )
-                .await;
-            let _ = stream_tx
-                .send(ChatStreamEvent::Error {
-                    code: error.error_code().to_string(),
-                    message: error.to_string(),
-                })
-                .await;
-            self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
-                .await;
-            return Err(error);
-        }
-
-        let finalized = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                &content,
-                None,
-                status,
-                metadata,
-            )
-            .await?;
-        let preview = resolve_preview(&content, user_content);
-        self.repo
-            .touch_conversation_preview(
-                conversation_id,
-                principal.org_id,
-                &preview,
-                finalized.created_at,
-            )
-            .await?;
-
-        let event = if status == MessageStatus::Cancelled {
-            ChatStreamEvent::Cancelled
-        } else {
-            ChatStreamEvent::Completed {
-                message: finalized.clone(),
-                usage: usage_opt,
-            }
-        };
-        let _ = stream_tx.send(event).await;
-        self.emit_conversation_updated(principal, conversation_id, attention_dot, &events)
-            .await;
-        Ok(finalized)
-    }
-
-    async fn fail_assistant_message(
-        &self,
-        principal: &Principal,
-        assistant_msg_id: MessageId,
-        err: &AppError,
-        tool_trace: &[ToolTraceStep],
-        stream_tx: &mpsc::Sender<ChatStreamEvent>,
-    ) {
-        let metadata = build_failed_metadata(err, tool_trace);
-        let _ = self
-            .repo
-            .finalize_assistant_message(
-                assistant_msg_id,
-                principal.org_id,
-                "",
-                None,
-                MessageStatus::Failed,
-                metadata,
-            )
-            .await;
-        let _ = stream_tx
-            .send(ChatStreamEvent::Error {
-                code: err.error_code().to_string(),
-                message: err.to_string(),
-            })
-            .await;
-    }
-
-    async fn emit_conversation_updated(
-        &self,
-        principal: &Principal,
-        conversation_id: ConversationId,
-        attention_dot: AttentionDot,
-        events: &Arc<dyn ChatEventBridge>,
-    ) {
-        if let Ok(updated_conv) = self.get_conversation(principal, conversation_id).await {
-            events.emit(SystemEvent::ConversationUpdated {
-                conversation: updated_conv,
-                attention_dot,
-            });
-        }
-    }
-}
-
-fn build_standard_approval_message(
-    approval: &ApprovalSummary,
-    citation_dtos: &[DocumentCitation],
-) -> (String, Value) {
-    let mut metadata = json!({
-        "approval_id": approval.id,
-        "action_kind": approval.action_kind,
-        "risk_level": approval.risk_level,
-    });
-    if !citation_dtos.is_empty()
-        && let Some(obj) = metadata.as_object_mut()
-    {
-        obj.insert("citations".to_string(), json!(citation_dtos));
-    }
-    (format!("Approval required: {}", approval.title), metadata)
 }
 
 #[cfg(test)]

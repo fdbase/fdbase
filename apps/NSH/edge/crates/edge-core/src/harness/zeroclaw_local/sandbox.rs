@@ -95,6 +95,48 @@ impl LocalWorkspaceSandbox {
         extra_env: &HashMap<String, String>,
         kill_grace: Duration,
     ) -> EdgeResult<Self> {
+        Self::open_with_mode(
+            raw_cwd,
+            allowed_roots,
+            trust_store,
+            home_dir,
+            extra_env,
+            kill_grace,
+            false,
+        )
+    }
+
+    /// Opens a strictly read-only workspace sandbox for `/plan` threads where write/shell
+    /// tool invocations are deterministically rejected at the sandbox layer as well.
+    pub fn open_read_only(
+        raw_cwd: &str,
+        allowed_roots: &[PathBuf],
+        trust_store: Option<Arc<FolderTrustStore>>,
+        home_dir: Option<PathBuf>,
+        extra_env: &HashMap<String, String>,
+        kill_grace: Duration,
+    ) -> EdgeResult<Self> {
+        Self::open_with_mode(
+            raw_cwd,
+            allowed_roots,
+            trust_store,
+            home_dir,
+            extra_env,
+            kill_grace,
+            true,
+        )
+    }
+
+    /// Opens a capability-hardened sandbox rooted at `cwd` with explicit `read_only_mode`.
+    pub fn open_with_mode(
+        raw_cwd: &str,
+        allowed_roots: &[PathBuf],
+        trust_store: Option<Arc<FolderTrustStore>>,
+        home_dir: Option<PathBuf>,
+        extra_env: &HashMap<String, String>,
+        kill_grace: Duration,
+        read_only_mode: bool,
+    ) -> EdgeResult<Self> {
         let cwd = resolve_sandboxed_cwd(raw_cwd, allowed_roots)?;
         if let Some(ref store) = trust_store {
             store.check_access(&cwd, FolderTrustLevel::ReadOnly)?;
@@ -115,9 +157,15 @@ impl LocalWorkspaceSandbox {
             home_dir,
             env,
             kill_grace,
-            plan_mode: false,
+            plan_mode: read_only_mode,
             bg_shell_dir: None,
         })
+    }
+
+    /// Returns `true` when this sandbox is locked to read-only `/plan` mode.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.plan_mode
     }
 
     /// Configures read-only Plan mode confinement (defense-in-depth blocking writes and shell).

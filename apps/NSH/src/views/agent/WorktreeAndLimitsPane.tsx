@@ -44,15 +44,30 @@ function formatUsageDisplay(usage: UsageLimitInfo): string {
   return `${used}`;
 }
 
-function resolveFallbackStatus(profile: FallbackProfile): {
+type FallbackProfileWithRecovery = FallbackProfile & {
+  recovered?: boolean;
+  recoveredAt?: string | null;
+};
+
+function isProfileRecovered(profile: FallbackProfileWithRecovery): boolean {
+  return (
+    profile.enabled !== false &&
+    profile.healthState !== "auth_blocked" &&
+    profile.healthState !== "quota_cooldown" &&
+    profile.recovered === true
+  );
+}
+
+function resolveFallbackStatus(profile: FallbackProfileWithRecovery): {
   label: string;
   tone: "neutral" | "success" | "warning" | "danger";
+  recovered: boolean;
 } {
   if (profile.enabled === false) {
-    return { label: t("agent.worktree.fallbackDisabled"), tone: "neutral" };
+    return { label: t("agent.worktree.fallbackDisabled"), tone: "neutral", recovered: false };
   }
   if (profile.healthState === "auth_blocked") {
-    return { label: t("agent.worktree.fallbackBlocked"), tone: "danger" };
+    return { label: t("agent.worktree.fallbackBlocked"), tone: "danger", recovered: false };
   }
   if (
     profile.healthState === "quota_cooldown" ||
@@ -65,9 +80,13 @@ function resolveFallbackStatus(profile: FallbackProfile): {
           ? `${t("agent.worktree.fallbackCooldown")} ${secs}s`
           : t("agent.worktree.fallbackCooldown"),
       tone: "warning",
+      recovered: false,
     };
   }
-  return { label: t("agent.worktree.fallbackHealthy"), tone: "success" };
+  if (isProfileRecovered(profile)) {
+    return { label: "Recovered", tone: "success", recovered: true };
+  }
+  return { label: t("agent.worktree.fallbackHealthy"), tone: "success", recovered: false };
 }
 
 export interface WorktreeInspectorPaneProps {
@@ -343,31 +362,57 @@ export function WorktreeInspectorPane(props: WorktreeInspectorPaneProps): JSX.El
             </Text>
             <Each of={props.store.fallbackProfiles()} key={(p) => p.id}>
               {(profile) => {
-                const badge = () => resolveFallbackStatus(profile());
+                const prof = () => profile() as FallbackProfileWithRecovery;
+                const badge = () => resolveFallbackStatus(prof());
                 const label = () =>
-                  profile().label ||
-                  profile().name ||
-                  profile().engine ||
-                  profile().provider ||
-                  profile().id;
+                  prof().label ||
+                  prof().name ||
+                  prof().engine ||
+                  prof().provider ||
+                  prof().id;
+                const targetEngineId = () => prof().engine ?? prof().provider ?? "";
+                const handleSwitchBack = () => {
+                  const eng = targetEngineId().trim();
+                  if (!eng) return;
+                  const selector = eng.includes(":") ? eng : `harness:${eng}`;
+                  props.store.selectEngine(selector);
+                  void props.store.loadLimitsAndFallback();
+                };
                 return (
                   <View
-                    testID={`fallback-profile-${profile().id}`}
+                    testID={`fallback-profile-${prof().id}`}
                     class="flex-row items-center justify-between gap-2"
                   >
                     <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                      <If when={badge().recovered}>
+                        <View
+                          testID={`fallback-recovered-dot-${prof().id}`}
+                          class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                        />
+                      </If>
                       <EngineIcon
-                        engineId={profile().engine ?? profile().provider ?? "space:default"}
+                        engineId={prof().engine ?? prof().provider ?? "space:default"}
                         size={14}
                       />
                       <Text class="text-xs font-medium text-foreground truncate">{label()}</Text>
-                      <If when={Boolean(profile().model)}>
+                      <If when={Boolean(prof().model)}>
                         <Text class="text-xs font-mono text-ink-tertiary truncate">
-                          {profile().model}
+                          {prof().model}
                         </Text>
                       </If>
                     </View>
-                    <ToneBadge label={badge().label} tone={badge().tone} />
+                    <View class="flex-row items-center gap-1.5 shrink-0">
+                      <ToneBadge label={badge().label} tone={badge().tone} />
+                      <If when={badge().recovered && Boolean(targetEngineId())}>
+                        <ToneButton
+                          variant="secondary"
+                          size="sm"
+                          label="Switch back"
+                          testID={`fallback-switch-back-${prof().id}`}
+                          onPress={handleSwitchBack}
+                        />
+                      </If>
+                    </View>
                   </View>
                 );
               }}

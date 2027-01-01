@@ -71,6 +71,8 @@ export interface CreateBotTriggerFullRequest {
   sop_graph_json?: unknown;
   enabled?: boolean | null;
   require_hitl?: boolean | null;
+  time_zone?: string | null;
+  quiet_pass_enabled?: boolean | null;
 }
 
 export interface UpdateBotTriggerFullRequest {
@@ -82,6 +84,8 @@ export interface UpdateBotTriggerFullRequest {
   sop_graph_json?: unknown;
   enabled?: boolean | null;
   require_hitl?: boolean | null;
+  time_zone?: string | null;
+  quiet_pass_enabled?: boolean | null;
 }
 
 export interface RunBotTriggerWithContextRequest {

@@ -805,6 +805,8 @@ mod tests {
                 prompt_tokens: 12_000,
                 completion_tokens: 3_500,
             }],
+            by_day: Vec::new(),
+            by_provider: Vec::new(),
         };
 
         let locked = resolve_team_usage_with_role(false, &widget, &usage, 18, 9, 25);

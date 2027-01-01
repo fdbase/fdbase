@@ -23,14 +23,14 @@ pub const DEFAULT_CLI_PROBE_TIMEOUT_MS: u64 = 3_000;
 pub const DEFAULT_LOCAL_MODEL_PROBE_TIMEOUT_MS: u64 = 1_500;
 pub const DEFAULT_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
 pub const LOGIN_SHELL_PATH_CACHE_TTL: Duration = Duration::from_secs(300);
-pub const LOGIN_SHELL_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub const LOGIN_SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 pub const LOGIN_SHELL_PATH_START_SENTINEL: &str = "__FDBASE_PATH_START__";
 pub const LOGIN_SHELL_PATH_END_SENTINEL: &str = "__FDBASE_PATH_END__";
 pub const LOCAL_ASR_ENGINE_ID: &str = "ext-local-asr";
 pub const DEFAULT_LOCAL_ASR_BASE_URL: &str = "http://127.0.0.1:18095";
 pub const LOCAL_ASR_CLI_BINARY: &str = "local-asr";
 
-const MAX_LOGIN_SHELL_STDOUT_BYTES: u64 = 64 * 1024;
+const MAX_LOGIN_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 
 type LoginShellPathCacheEntry = (Instant, Vec<PathBuf>);
 type LoginShellPathCache = std::sync::RwLock<Option<LoginShellPathCacheEntry>>;
@@ -721,47 +721,60 @@ fn login_shell_probe_disabled() -> bool {
 }
 
 #[cfg(unix)]
-fn probe_login_shell_path_uncached() -> Vec<PathBuf> {
-    use std::io::Read;
+fn probe_login_shell_path_with_shell(
+    shell_path: &Path,
+    is_fish: bool,
+    extra_env: &HashMap<String, String>,
+    timeout: Duration,
+) -> Vec<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command as StdCommand, Stdio};
 
-    let Some((shell_path, is_fish)) = resolve_allowlisted_login_shell() else {
+    let probe_dir = std::env::temp_dir().join(format!(
+        "fdbase-path-probe-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    if std::fs::create_dir_all(&probe_dir).is_err() {
         return Vec::new();
-    };
+    }
+    let _ = std::fs::set_permissions(&probe_dir, std::fs::Permissions::from_mode(0o700));
+    let out_file = probe_dir.join("path.out");
+
     let probe_cmd = if is_fish {
         format!(
-            "printf '{LOGIN_SHELL_PATH_START_SENTINEL}%s{LOGIN_SHELL_PATH_END_SENTINEL}' (string join ':' $PATH)"
+            "printf '{LOGIN_SHELL_PATH_START_SENTINEL}%s{LOGIN_SHELL_PATH_END_SENTINEL}' (string join ':' $PATH) > $FDBASE_PATH_PROBE_OUT"
         )
     } else {
         format!(
-            "printf '{LOGIN_SHELL_PATH_START_SENTINEL}%s{LOGIN_SHELL_PATH_END_SENTINEL}' \"$PATH\""
+            "printf '{LOGIN_SHELL_PATH_START_SENTINEL}%s{LOGIN_SHELL_PATH_END_SENTINEL}' \"$PATH\" > \"$FDBASE_PATH_PROBE_OUT\""
         )
     };
 
-    let sanitized_env = build_sanitized_env(&[]);
-    let mut cmd = StdCommand::new(&shell_path);
-    cmd.args(["-l", "-c", &probe_cmd])
+    let mut sanitized_env = build_sanitized_env_raw(&[]);
+    for (k, v) in extra_env {
+        sanitized_env.insert(k.clone(), v.clone());
+    }
+    sanitized_env.insert(
+        "FDBASE_PATH_PROBE_OUT".to_string(),
+        out_file.to_string_lossy().to_string(),
+    );
+
+    let mut cmd = StdCommand::new(shell_path);
+    // Use interactive login shell (`-i -l -c`) writing `$PATH` to a private 0700 temp file
+    // with null stdio so background jobs in `.zshrc` (e.g. `sleep 30 &`) never hold a pipe FD open.
+    cmd.args(["-i", "-l", "-c", &probe_cmd])
         .env_clear()
         .envs(&sanitized_env)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::null());
 
     let Ok(mut child) = cmd.spawn() else {
+        let _ = std::fs::remove_dir_all(&probe_dir);
         return Vec::new();
     };
 
-    let stdout_reader = child.stdout.take().map(|stdout| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout
-                .take(MAX_LOGIN_SHELL_STDOUT_BYTES)
-                .read_to_end(&mut buf);
-            buf
-        })
-    });
-
-    let deadline = Instant::now() + LOGIN_SHELL_PROBE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let mut exited = false;
     loop {
         match child.try_wait() {
@@ -775,7 +788,7 @@ fn probe_login_shell_path_uncached() -> Vec<PathBuf> {
                     let _ = child.wait();
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(10));
             }
             Err(_) => {
                 let _ = child.kill();
@@ -785,23 +798,87 @@ fn probe_login_shell_path_uncached() -> Vec<PathBuf> {
         }
     }
 
-    if !exited {
+    let raw_bytes = if exited {
+        std::fs::read(&out_file).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let _ = std::fs::remove_dir_all(&probe_dir);
+
+    if raw_bytes.is_empty() {
         return Vec::new();
     }
-
-    let raw_bytes = stdout_reader
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let stdout_str = String::from_utf8_lossy(&raw_bytes);
-    extract_sentinel_path(&stdout_str)
+    let bounded = &raw_bytes[..raw_bytes.len().min(MAX_LOGIN_SHELL_OUTPUT_BYTES)];
+    let out_str = String::from_utf8_lossy(bounded);
+    extract_sentinel_path(&out_str)
         .map(|raw| parse_deduped_path_dirs(&raw))
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
+fn probe_login_shell_path_uncached() -> Vec<PathBuf> {
+    let Some((shell_path, is_fish)) = resolve_allowlisted_login_shell() else {
+        return Vec::new();
+    };
+    probe_login_shell_path_with_shell(
+        &shell_path,
+        is_fish,
+        &HashMap::new(),
+        LOGIN_SHELL_PROBE_TIMEOUT,
+    )
+}
+
+/// Reads User and Machine `Path` entries from the Windows Registry.
+#[cfg(windows)]
+fn probe_windows_registry_path() -> Vec<PathBuf> {
+    use std::process::{Command as StdCommand, Stdio};
+
+    let mut dirs = Vec::new();
+    let mut seen = HashSet::new();
+    for key in [
+        r"HKCU\Environment",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    ] {
+        let Ok(output) = StdCommand::new("reg")
+            .args(["query", key, "/v", "Path"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.to_ascii_lowercase().starts_with("path") {
+                let mut parts = trimmed.splitn(3, char::is_whitespace);
+                let _name = parts.next();
+                let _ty = parts.next();
+                if let Some(raw_val) = parts.next().map(str::trim) {
+                    for dir in std::env::split_paths(raw_val) {
+                        if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
+                            dirs.push(dir);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dirs
+}
+
 /// Probes the user's allowlisted login shell for its `PATH` directories on Unix, cached for 5
-/// minutes. Returns an empty vector on Windows or when `FDBASE_DISABLE_LOGIN_SHELL_PROBE=1`.
+/// minutes. On Windows, reads User/Machine `Path` from the Registry. Returns an empty vector
+/// when `FDBASE_DISABLE_LOGIN_SHELL_PROBE=1`.
 pub fn probe_login_shell_path() -> Vec<PathBuf> {
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        probe_windows_registry_path()
+    }
+    #[cfg(all(not(unix), not(windows)))]
     {
         Vec::new()
     }
@@ -829,31 +906,57 @@ pub fn probe_login_shell_path() -> Vec<PathBuf> {
     }
 }
 
-pub(crate) fn collect_path_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut push_unique = |p: PathBuf| {
-        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
-            dirs.push(p);
-        }
-    };
+/// Parses a semver-like directory name (e.g. `v22.1.0`, `v9.11.2`, `20.14.0-rc.1`) into a
+/// numeric `(major, minor, patch)` tuple for descending version comparison.
+fn parse_semver_tuple(name: &str) -> Option<(u64, u64, u64)> {
+    let stripped = name.trim().strip_prefix('v').unwrap_or(name.trim());
+    let core = stripped.split(['-', '+']).next().unwrap_or(stripped);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
 
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for p in std::env::split_paths(&path_var) {
-            push_unique(p);
+/// Discovers `~/.nvm/versions/node/*/bin` directories sorted by numeric semver descending
+/// (so `v22.1.0` strictly precedes `v9.11.2`).
+pub(crate) fn collect_nvm_node_bin_dirs(home_dir: &Path) -> Vec<PathBuf> {
+    let node_versions_dir = home_dir.join(".nvm").join("versions").join("node");
+    let Ok(entries) = std::fs::read_dir(&node_versions_dir) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<((u64, u64, u64), String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let bin_dir = entry.path().join("bin");
+        if let Some(semver) = parse_semver_tuple(&name) {
+            versions.push((semver, name, bin_dir));
         }
     }
+    versions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    versions.into_iter().map(|(_, _, p)| p).collect()
+}
 
+/// Collects expanded well-known developer tool directories (Homebrew, nvm, pnpm, volta, fnm,
+/// mise, asdf, bun, cargo, local bin, go bin).
+pub(crate) fn collect_well_known_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
     #[cfg(unix)]
     {
-        for p in probe_login_shell_path() {
-            push_unique(p);
-        }
         for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
-            push_unique(PathBuf::from(extra));
+            out.push(PathBuf::from(extra));
         }
         if let Some(home) = home_dir {
+            out.extend(collect_nvm_node_bin_dirs(home));
             for rel in [
+                "Library/pnpm",
+                ".local/share/pnpm",
                 ".volta/bin",
                 ".fnm/current/bin",
                 ".local/share/mise/shims",
@@ -863,14 +966,73 @@ pub(crate) fn collect_path_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> 
                 ".local/bin",
                 "go/bin",
             ] {
-                push_unique(home.join(rel));
+                out.push(home.join(rel));
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if let Some(home) = home_dir {
+            for rel in [
+                r"AppData\Local\pnpm",
+                r".volta\bin",
+                r".bun\bin",
+                r".cargo\bin",
+                r"go\bin",
+            ] {
+                out.push(home.join(rel));
+            }
+        }
+    }
+    #[cfg(all(not(unix), not(windows)))]
     let _ = home_dir;
+    out
+}
 
+/// Merges PATH directories in strict 5-level hydration order:
+/// 1. `FDBASE_PATH_FIRST`
+/// 2. Login shell / Registry PATH (strictly before process `/usr/bin`)
+/// 3. Current process `PATH`
+/// 4. Expanded well-known developer tool directories
+pub(crate) fn merge_hydrated_path_dirs(
+    path_first: Vec<PathBuf>,
+    login_shell: Vec<PathBuf>,
+    process_path: Vec<PathBuf>,
+    well_known: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            dirs.push(p);
+        }
+    };
+
+    for p in path_first {
+        push_unique(p);
+    }
+    for p in login_shell {
+        push_unique(p);
+    }
+    for p in process_path {
+        push_unique(p);
+    }
+    for p in well_known {
+        push_unique(p);
+    }
     dirs
+}
+
+pub(crate) fn collect_path_search_dirs(home_dir: Option<&Path>) -> Vec<PathBuf> {
+    let path_first = std::env::var_os("FDBASE_PATH_FIRST")
+        .map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let login_shell = probe_login_shell_path();
+    let process_path = std::env::var_os("PATH")
+        .map(|v| std::env::split_paths(&v).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let well_known = collect_well_known_dirs(home_dir);
+    merge_hydrated_path_dirs(path_first, login_shell, process_path, well_known)
 }
 
 pub(crate) fn resolve_binary_in_dirs(binary_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
@@ -971,8 +1133,9 @@ pub fn default_edge_data_dir() -> PathBuf {
     PathBuf::from(".fdbase-edge")
 }
 
-/// Returns a sanitized copy of the current process environment with sensitive keys scrubbed.
-pub fn build_sanitized_env(extra_scrub: &[&str]) -> HashMap<String, String> {
+/// Returns a raw sanitized copy of the current process environment without triggering PATH
+/// hydration (used internally by the login-shell probe itself to avoid recursion).
+fn build_sanitized_env_raw(extra_scrub: &[&str]) -> HashMap<String, String> {
     let extra_upper: HashSet<String> = extra_scrub.iter().map(|k| k.to_ascii_uppercase()).collect();
     std::env::vars()
         .filter(|(k, _)| {
@@ -980,6 +1143,20 @@ pub fn build_sanitized_env(extra_scrub: &[&str]) -> HashMap<String, String> {
             !is_scrubbed_secret_env_key(&up) && !extra_upper.contains(&up)
         })
         .collect()
+}
+
+/// Returns a sanitized copy of the current process environment with sensitive keys scrubbed
+/// and `PATH` hydrated via the 5-level discovery order (written back for child processes).
+pub fn build_sanitized_env(extra_scrub: &[&str]) -> HashMap<String, String> {
+    let mut env = build_sanitized_env_raw(extra_scrub);
+    let home = home_dir_fallback();
+    let dirs = collect_path_search_dirs(home.as_deref());
+    if !dirs.is_empty()
+        && let Ok(joined) = std::env::join_paths(&dirs)
+    {
+        env.insert("PATH".to_string(), joined.to_string_lossy().to_string());
+    }
+    env
 }
 
 /// Clears the 60s in-memory discovery cache so the next call probes fresh host state.
@@ -2583,6 +2760,93 @@ mod tests {
         }
         let unique_count: HashSet<&PathBuf> = dirs.iter().collect();
         assert_eq!(unique_count.len(), dirs.len());
+    }
+
+    #[test]
+    fn login_shell_path_strictly_precedes_usr_bin() {
+        let dirs = merge_hydrated_path_dirs(
+            vec![PathBuf::from("/fdbase/override/bin")],
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/Users/dev/.nvm/versions/node/v22.1.0/bin"),
+            ],
+            vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+            vec![PathBuf::from("/usr/local/bin")],
+        );
+        let idx_override = dirs
+            .iter()
+            .position(|p| p == Path::new("/fdbase/override/bin"))
+            .unwrap();
+        let idx_brew = dirs
+            .iter()
+            .position(|p| p == Path::new("/opt/homebrew/bin"))
+            .unwrap();
+        let idx_nvm = dirs
+            .iter()
+            .position(|p| p == Path::new("/Users/dev/.nvm/versions/node/v22.1.0/bin"))
+            .unwrap();
+        let idx_usr_bin = dirs
+            .iter()
+            .position(|p| p == Path::new("/usr/bin"))
+            .unwrap();
+        assert!(idx_override < idx_brew);
+        assert!(idx_brew < idx_usr_bin);
+        assert!(idx_nvm < idx_usr_bin);
+    }
+
+    #[test]
+    fn nvm_versions_sorted_by_numeric_semver_descending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let node_root = tmp.path().join(".nvm").join("versions").join("node");
+        for ver in ["v9.11.2", "v22.1.0", "v18.20.4", "v22.10.0", "v10.0.0"] {
+            std::fs::create_dir_all(node_root.join(ver).join("bin")).unwrap();
+        }
+        let nvm_dirs = collect_nvm_node_bin_dirs(tmp.path());
+        let names: Vec<String> = nvm_dirs
+            .iter()
+            .filter_map(|p| p.parent()?.file_name()?.to_str().map(ToString::to_string))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["v22.10.0", "v22.1.0", "v18.20.4", "v10.0.0", "v9.11.2"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zshrc_background_sleep_completes_under_200ms_without_hanging() {
+        let Some((shell_path, is_fish)) = validate_login_shell_candidate("/bin/zsh") else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let zshrc = tmp.path().join(".zshrc");
+        std::fs::write(
+            &zshrc,
+            "sleep 30 &\nexport PATH=\"/tmp/fdbase-custom-zsh-bin:$PATH\"\n",
+        )
+        .unwrap();
+        let mut extra = HashMap::new();
+        extra.insert(
+            "ZDOTDIR".to_string(),
+            tmp.path().to_string_lossy().to_string(),
+        );
+
+        let started = Instant::now();
+        let dirs = probe_login_shell_path_with_shell(
+            &shell_path,
+            is_fish,
+            &extra,
+            LOGIN_SHELL_PROBE_TIMEOUT,
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "login shell probe with background sleep took {elapsed:?} (>= 200ms)"
+        );
+        assert!(
+            dirs.contains(&PathBuf::from("/tmp/fdbase-custom-zsh-bin")),
+            "expected custom zsh PATH entry in {dirs:?}"
+        );
     }
 
     #[test]

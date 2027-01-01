@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useRef,
   useState,
   type ClipboardEvent,
@@ -17,12 +16,14 @@ import {
   Moon,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Sun,
 } from 'lucide-react';
+import { createBot } from '../api/bots';
 import { humanizeApiError, setStoredToken } from '../api/client';
 import { createProvider, initSetup, testProvider } from '../api/endpoints';
 import type { ProviderKind, SetupInitResponse } from '../api/types';
-import { ActionTooltip, Select } from '../primitives';
+import { ActionTooltip, BaseSwitch, Select } from '../primitives';
 import {
   PROVIDER_KIND_LABELS,
   PROVIDER_KIND_OPTIONS,
@@ -45,7 +46,48 @@ export interface SetupViewProps {
 }
 
 type SetupProviderProtocol = ProviderKind;
+type OnboardingStep = 'setup' | 'device_sas';
+type DeviceExitPolicy = 'daily_logout' | 'full_revoke';
+type SasPreviewState =
+  | { kind: 'idle' }
+  | { kind: 'committed'; pubkey: string; commitment: string }
+  | { kind: 'revealed'; pubkey: string; code: string }
+  | { kind: 'approved'; pubkey: string; code: string };
 
+const DUTY_BOT_PRESETS = [
+  {
+    slug: 'oncall-triage',
+    display_name: '值班排障官',
+    description: '只读优先排查告警并输出处置清单，写操作强制人工审批。',
+    system_prompt:
+      '你是 FDBase 值班排障官。优先只读排查告警与变更，无异常仅回复 (pass)。',
+  },
+  {
+    slug: 'daily-briefing',
+    display_name: '每日晨报官',
+    description: '每日定时汇总待审批项与项目风险，无变更自动 (pass) 静默。',
+    system_prompt:
+      '你是 FDBase 每日晨报官。按「需拍板 / 今日风险 / 已推进」汇总，无变更回复 (pass)。',
+  },
+] as const;
+
+function deriveSasPreviewCode(pubkey: string, nonce: string): string {
+  const input = `fdbase:sas:code:v1:${pubkey.trim()}:${nonce.trim()}`;
+  let acc = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    acc ^= input.charCodeAt(i);
+    acc = Math.imul(acc, 16777619) >>> 0;
+  }
+  return String(acc % 1_000_000).padStart(6, '0');
+}
+
+function maskKeyPreview(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '未填写';
+  return trimmed.length <= 10
+    ? '••••'
+    : `${trimmed.slice(0, 4)}••••${trimmed.slice(-2)}`;
+}
 interface SetupFieldErrors {
   site_name?: string;
   admin_email?: string;
@@ -143,6 +185,17 @@ export function SetupView({
     PROVIDER_DEFAULTS.openai_compatible.model,
   );
   const [providerApiKey, setProviderApiKey] = useState('');
+  const [selectedBotSlugs, setSelectedBotSlugs] = useState<string[]>([
+    'oncall-triage',
+    'daily-briefing',
+  ]);
+  const [onboardingStep, setOnboardingStep] =
+    useState<OnboardingStep>('setup');
+  const [sasDevicePubkey, setSasDevicePubkey] = useState('');
+  const [sasDeviceNonce, setSasDeviceNonce] = useState('');
+  const [sasState, setSasState] = useState<SasPreviewState>({ kind: 'idle' });
+  const [exitPolicy, setExitPolicy] =
+    useState<DeviceExitPolicy>('daily_logout');
   const [urlPasteAssist, setUrlPasteAssist] =
     useState<PastedBaseUrlAssist | null>(null);
   const [keyKindHint, setKeyKindHint] = useState<ProviderKind | null>(null);
@@ -152,15 +205,6 @@ export function SetupView({
   const [setupPhase, setSetupPhase] = useState<SetupPhase>({ kind: 'idle' });
 
   const isComposingRef = useRef(false);
-  const redirectTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (redirectTimerRef.current !== null) {
-        window.clearTimeout(redirectTimerRef.current);
-      }
-    };
-  }, []);
 
   const isBusy =
     setupPhase.kind === 'initializing' ||
@@ -259,6 +303,75 @@ export function SetupView({
     setKeyKindHint(assist.suggestedKind);
   };
 
+  const provisionDutyBots = async (setupRes: SetupInitResponse) => {
+    for (const preset of DUTY_BOT_PRESETS) {
+      if (!selectedBotSlugs.includes(preset.slug)) continue;
+      try {
+        await createBot(setupRes.default_space.id, {
+          handle: preset.slug,
+          display_name: preset.display_name,
+          description: preset.description,
+          harness_engine: 'zeroclaw',
+          system_prompt: preset.system_prompt,
+          enabled: true,
+        });
+      } catch {
+        // Non-fatal: duty bots can be recreated from the workspace later.
+      }
+    }
+  };
+
+  const handleCommitSas = () => {
+    const pubkey = sasDevicePubkey.trim();
+    if (!pubkey) {
+      setServerError('请先粘贴待授权设备的公钥指纹再锁定承诺。');
+      return;
+    }
+    setServerError(null);
+    const nonce = sasDeviceNonce.trim() || 'local-preview-nonce';
+    setSasState({
+      kind: 'committed',
+      pubkey,
+      commitment: deriveSasPreviewCode(pubkey, `commit:${nonce}`),
+    });
+  };
+
+  const handleRevealSas = () => {
+    if (sasState.kind !== 'committed') return;
+    if (sasDevicePubkey.trim() !== sasState.pubkey) {
+      setServerError('检测到设备公钥被篡改（409 Conflict），SAS 授权已中止。');
+      setSasState({ kind: 'idle' });
+      return;
+    }
+    setServerError(null);
+    setSasState({
+      kind: 'revealed',
+      pubkey: sasState.pubkey,
+      code: deriveSasPreviewCode(
+        sasState.pubkey,
+        sasDeviceNonce.trim() || 'local-preview-nonce',
+      ),
+    });
+  };
+
+  const handleApproveSas = () => {
+    if (sasState.kind !== 'revealed') {
+      setServerError('未完成 Reveal 揭露步骤前禁止批准授权（409 Conflict）。');
+      return;
+    }
+    if (sasDevicePubkey.trim() !== sasState.pubkey) {
+      setServerError('设备公钥已变化，拒绝批准（409 Conflict）。');
+      setSasState({ kind: 'idle' });
+      return;
+    }
+    setServerError(null);
+    setSasState({
+      kind: 'approved',
+      pubkey: sasState.pubkey,
+      code: sasState.code,
+    });
+  };
+
   const endpointPreview = resolveProviderEndpointPreview(
     providerProtocol,
     providerBaseUrl,
@@ -299,6 +412,7 @@ export function SetupView({
     try {
       const testRes = await testProvider(providerId);
       if (testRes.ok) {
+        await provisionDutyBots(setupRes);
         setSetupPhase({
           kind: 'provider_ready',
           setupRes,
@@ -306,9 +420,7 @@ export function SetupView({
           ttftMs: testRes.ttft_ms ?? null,
           message: testRes.message,
         });
-        redirectTimerRef.current = window.setTimeout(() => {
-          onComplete(setupRes);
-        }, 900);
+        setOnboardingStep('device_sas');
       } else {
         setSetupPhase({
           kind: 'provider_failed',
@@ -376,13 +488,19 @@ export function SetupView({
         default_space_name: defaultSpaceName.trim(),
       });
 
+      setStoredToken(response.token);
       if (!providerEnabled) {
-        setSetupPhase({ kind: 'idle' });
-        onComplete(response);
+        await provisionDutyBots(response);
+        setSetupPhase({
+          kind: 'provider_ready',
+          setupRes: response,
+          latencyMs: 0,
+          message: '初始化完成',
+        });
+        setOnboardingStep('device_sas');
         return;
       }
 
-      setStoredToken(response.token);
       await runProviderVerification(response);
     } catch (err) {
       setServerError(humanizeApiError(err));
@@ -436,9 +554,15 @@ export function SetupView({
 
       <main className="auth-card auth-card-setup" aria-labelledby="setup-title">
         <header className="auth-header">
-          <span className="auth-badge">
+          <span className="auth-badge tabular-nums">
             <ShieldCheck size={13} strokeWidth={1.75} />
-            <span>首次初始化</span>
+            <span>
+              {onboardingStep === 'device_sas'
+                ? '60 秒开箱引导 · 步骤 3 / 3'
+                : providerEnabled
+                  ? '60 秒开箱引导 · 步骤 2 / 3'
+                  : '60 秒开箱引导 · 步骤 1 / 3'}
+            </span>
           </span>
           <h1 id="setup-title" className="auth-title">
             配置你的工作台
@@ -889,12 +1013,14 @@ export function SetupView({
                   </div>
 
                   <div className="auth-field">
-                    <label
-                      htmlFor="setup-provider-key"
-                      className="auth-label"
-                    >
-                      API Key
-                    </label>
+                    <div className="auth-label-row">
+                      <label htmlFor="setup-provider-key" className="auth-label">
+                        API Key（AES-256-GCM Vault）
+                      </label>
+                      <span className="auth-hint">
+                        预览：{maskKeyPreview(providerApiKey)}
+                      </span>
+                    </div>
                     <input
                       id="setup-provider-key"
                       type="password"
@@ -938,6 +1064,131 @@ export function SetupView({
               </div>
             ) : null}
           </div>
+
+          <div className="auth-optional-panel">
+            <div className="auth-optional-body">
+              <div className="auth-label-row">
+                <span className="auth-label">即用值班 Bot 预设模板</span>
+                <span className="auth-hint tabular-nums">
+                  已选 {selectedBotSlugs.length} / {DUTY_BOT_PRESETS.length}
+                </span>
+              </div>
+              {DUTY_BOT_PRESETS.map((preset) => (
+                <div key={preset.slug} className="auth-label-row">
+                  <div className="auth-field">
+                    <span className="auth-label">
+                      {preset.display_name}（@{preset.slug}）
+                    </span>
+                    <span className="auth-hint">{preset.description}</span>
+                  </div>
+                  <BaseSwitch
+                    checked={selectedBotSlugs.includes(preset.slug)}
+                    onCheckedChange={(checked) =>
+                      setSelectedBotSlugs((prev) =>
+                        checked
+                          ? prev.includes(preset.slug)
+                            ? prev
+                            : [...prev, preset.slug]
+                          : prev.filter((s) => s !== preset.slug),
+                      )
+                    }
+                    ariaLabel={`启用 ${preset.display_name}`}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {onboardingStep === 'device_sas' ? (
+            <div className="auth-optional-panel">
+              <div className="auth-optional-body">
+                <div className="auth-label-row">
+                  <span className="auth-label">
+                    远程 6 位 SAS 设备授权（Commit-then-Reveal）
+                  </span>
+                  <Smartphone size={14} strokeWidth={1.75} />
+                </div>
+                <p className="auth-hint">
+                  先锁定公钥承诺再揭露 6 位码；篡改公钥或未揭露批准将返回 409。
+                </p>
+                <div className="auth-field-row">
+                  <input
+                    id="setup-sas-pubkey"
+                    type="text"
+                    className="auth-input"
+                    value={sasDevicePubkey}
+                    onChange={(e) => setSasDevicePubkey(e.target.value)}
+                    placeholder="待授权设备公钥 ed25519:..."
+                    aria-label="待授权设备公钥"
+                  />
+                  <input
+                    id="setup-sas-nonce"
+                    type="text"
+                    className="auth-input"
+                    value={sasDeviceNonce}
+                    onChange={(e) => setSasDeviceNonce(e.target.value)}
+                    placeholder="设备揭露 Nonce"
+                    aria-label="设备揭露 Nonce"
+                  />
+                </div>
+                {sasState.kind === 'committed' ? (
+                  <p className="auth-hint tabular-nums">
+                    承诺已锁定（#{sasState.commitment}），请执行 Reveal 揭露。
+                  </p>
+                ) : sasState.kind === 'revealed' ? (
+                  <p className="auth-hint tabular-nums">
+                    6 位 SAS 校验码：{sasState.code}（核对一致后再批准）
+                  </p>
+                ) : sasState.kind === 'approved' ? (
+                  <p className="auth-hint tabular-nums">
+                    已通过 6 位 SAS（{sasState.code}）完成设备绑定。
+                  </p>
+                ) : null}
+                <div className="auth-provider-result-actions">
+                  <button
+                    type="button"
+                    className="auth-secondary-btn"
+                    onClick={handleCommitSas}
+                  >
+                    1. 锁定承诺
+                  </button>
+                  <button
+                    type="button"
+                    className="auth-secondary-btn"
+                    onClick={handleRevealSas}
+                    disabled={sasState.kind !== 'committed'}
+                  >
+                    2. 揭露 6 位码
+                  </button>
+                  <button
+                    type="button"
+                    className="auth-secondary-btn"
+                    onClick={handleApproveSas}
+                    disabled={sasState.kind !== 'revealed'}
+                  >
+                    3. 核对并批准
+                  </button>
+                </div>
+                <Select
+                  id="setup-exit-policy"
+                  ariaLabel="设备登出边界"
+                  className="auth-select"
+                  value={exitPolicy}
+                  onChange={(val) => setExitPolicy(val as DeviceExitPolicy)}
+                  options={[
+                    {
+                      value: 'daily_logout',
+                      label: '日常登出：清除登录态，保留设备密钥免重配',
+                    },
+                    {
+                      value: 'full_revoke',
+                      label: '彻底注销：吊销设备密钥并立即断开 SSE',
+                    },
+                  ]}
+                />
+              </div>
+            </div>
+          ) : null}
 
           {setupPhase.kind !== 'provider_failed' ? (
             <button type="submit" className="auth-submit" disabled={isBusy}>

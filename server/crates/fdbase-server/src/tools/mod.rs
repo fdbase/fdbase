@@ -5,7 +5,8 @@
 //! `fdbase-mod-meetings`, `fdbase-mod-projects`, `fdbase-mod-collab`, `fdbase-mod-refinery`,
 //! `fdbase-mod-gitkb`) completely decoupled from each other.
 
-mod bots;
+pub mod bots;
+pub mod bots_c12;
 mod calendar_meetings;
 mod canvas;
 mod collab_refinery;
@@ -39,7 +40,9 @@ use fdbase_proto::{
 };
 use serde_json::{Value, json};
 
-use self::bots::{TeamDelegateTaskTool, TeamListBotsTool, TeamListTasksTool};
+use self::bots::{
+    ChatRequestDecisionTool, TeamDelegateTaskTool, TeamListBotsTool, TeamListTasksTool,
+};
 use self::calendar_meetings::{
     CalendarCreateEventTool, CalendarListEventsTool, MeetingsCreateActionItemTool,
     MeetingsSearchTool,
@@ -107,6 +110,7 @@ pub fn build_default_tool_registry(
     registry.register(Arc::new(TeamListBotsTool::new(Arc::clone(&bots))))?;
     registry.register(Arc::new(TeamDelegateTaskTool::new(Arc::clone(&bots))))?;
     registry.register(Arc::new(TeamListTasksTool::new(bots)))?;
+    registry.register(Arc::new(ChatRequestDecisionTool::new()))?;
     registry.register(Arc::new(MemoryRecallTool::new(Arc::clone(&memory))))?;
     registry.register(Arc::new(MemoryIngestTool::new(Arc::clone(&memory))))?;
     registry.register(Arc::new(MemoryForgetTool::new(memory)))?;
