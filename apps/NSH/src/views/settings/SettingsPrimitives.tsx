@@ -65,7 +65,6 @@ export function SettingsGroupCard(props: SettingsGroupCardProps): JSX.Element {
 
 export interface SettingsRowProps {
   title: string;
-  description?: string;
   control?: JSX.Element;
   borderBottom?: boolean;
   testID?: string;
@@ -76,15 +75,10 @@ export function SettingsRow(props: SettingsRowProps): JSX.Element {
   return (
     <View
       testID={props.testID}
-      class={`min-h-[54px] px-4 py-3 ${props.borderBottom ? "border-b border-border " : ""}gap-2.5`}
+      class={`min-h-[48px] px-4 py-3 ${props.borderBottom ? "border-b border-border " : ""}gap-2.5`}
     >
       <View class="flex-row items-center justify-between gap-4">
-        <View class="flex-1 min-w-0 gap-0.5">
-          <Text class="text-sm font-medium text-foreground">{props.title}</Text>
-          <If when={Boolean(props.description)}>
-            <Text class="text-xs text-ink-secondary">{props.description ?? ""}</Text>
-          </If>
-        </View>
+        <Text class="text-sm font-medium text-foreground flex-1 min-w-0">{props.title}</Text>
         <If when={Boolean(props.control)}>
           <View class="shrink-0 flex-row items-center gap-2">{props.control}</View>
         </If>

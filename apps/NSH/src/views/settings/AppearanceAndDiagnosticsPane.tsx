@@ -145,7 +145,6 @@ export function AppearanceSettingsPane(): JSX.Element {
       <SettingsGroupCard highlighted={settingsHighlightAnchor() === "appearance-theme"}>
         <SettingsRow
           title={t("settings.appearance.label")}
-          description={t("settings.appearance.themeDesc")}
           control={
             <ToneSegmented
               items={appearanceOptions()}

@@ -104,7 +104,6 @@ export function GeneralSettingsPane(): JSX.Element {
       <SettingsGroupCard highlighted={settingsHighlightAnchor() === "general-language"}>
           <SettingsRow
             title={t("settings.language.label")}
-            description={t("settings.general.languageDesc")}
             borderBottom={platform.os === "macos"}
             control={
               <StyledSelect
@@ -124,7 +123,6 @@ export function GeneralSettingsPane(): JSX.Element {
           <If when={platform.os === "macos"}>
             <SettingsRow
               title={t("settings.general.menuBarIcon")}
-              description={t("settings.general.menuBarIconDesc")}
               control={
                 <ToneSwitch
                   checked={showMenuBarIcon()}
@@ -149,25 +147,20 @@ export function GeneralSettingsPane(): JSX.Element {
               animateAgentLayout(160);
               proxySectionOpen.update((v) => !v);
             }}
-            class="min-h-[54px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
+            class="min-h-[48px] px-4 py-3 flex-row items-center justify-between gap-3 hover:bg-tint-field"
           >
-            <View class="flex-1 min-w-0 gap-0.5">
-              <View class="flex-row items-center gap-2 min-w-0">
-                <ToneIcon
-                  name={isProxyExpanded() ? "chevron-down" : "chevron-right"}
-                  size={14}
-                  class="tint-ink-tertiary"
-                />
-                <Text class="text-sm font-medium text-foreground">
-                  {t("settings.network.title")}
-                </Text>
-                <If when={proxyEnabled()}>
-                  <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
-                </If>
-              </View>
-              <Text class="text-xs text-ink-secondary pl-5">
-                {t("settings.general.networkDesc")}
+            <View class="flex-row items-center gap-2 min-w-0 flex-1">
+              <ToneIcon
+                name={isProxyExpanded() ? "chevron-down" : "chevron-right"}
+                size={14}
+                class="tint-ink-tertiary"
+              />
+              <Text class="text-sm font-medium text-foreground">
+                {t("settings.network.title")}
               </Text>
+              <If when={proxyEnabled()}>
+                <ToneBadge label={t("settings.runtime.proxyActive")} tone="success" />
+              </If>
             </View>
           </Button>
 
