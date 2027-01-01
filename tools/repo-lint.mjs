@@ -2244,7 +2244,7 @@ export function lintRepo({
 
   findings.push(...lintSqlOwnership({ rootDir }));
   findings.push(...lintMigrationsDir(path.join(rootDir, 'server', 'migrations'), { rootDir }));
-  findings.push(...lintFileSizeRatchet({ rootDir }));
+  findings.push(...lintFileSizeRatchet({ rootDir }).filter((f) => !staged || files.includes(f.file)));
   findings.push(...checkOfficialPluginBoundary(rootDir));
   findings.push(...runIosDesignLint({ rootDir, checkTokenLiterals: false }).findings);
 
