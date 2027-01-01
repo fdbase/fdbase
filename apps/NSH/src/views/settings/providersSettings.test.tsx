@@ -26,6 +26,7 @@ import {
   validateExtraHeadersJson,
 } from "./providerPresets";
 import {
+  resolveSettingsSectionAlias,
   searchSettings,
   SETTINGS_SEARCH_INDEX,
   settingsHighlightAnchor,
@@ -325,7 +326,7 @@ describe("Three-layer scope RBAC (ZC-30) & bilingual settings fuzzy search (ZC-2
 
     const proxyHits = searchSettings("代理");
     expect(proxyHits.length).toBeGreaterThan(0);
-    expect(proxyHits.some((h) => h.entry.section === "servers" && h.entry.anchor === "network-proxy")).toBe(true);
+    expect(proxyHits.some((h) => h.entry.section === "general" && h.entry.anchor === "network-proxy")).toBe(true);
 
     const airgapHits = searchSettings("气隙");
     expect(airgapHits[0]?.entry.section).toBe("diagnostics");
@@ -335,12 +336,23 @@ describe("Three-layer scope RBAC (ZC-30) & bilingual settings fuzzy search (ZC-2
     expect(mcpHits[0]?.entry.section).toBe("mcp");
 
     const fallbackHits = searchSettings("fallback");
-    expect(fallbackHits[0]?.entry.section).toBe("usage");
+    expect(fallbackHits[0]?.entry.section).toBe("models");
     expect(fallbackHits[0]?.entry.anchor).toBe("fallback-chain");
 
     const roleHits = searchSettings("subagent");
-    expect(roleHits[0]?.entry.section).toBe("providers");
+    expect(roleHits[0]?.entry.section).toBe("models");
     expect(roleHits[0]?.entry.anchor).toBe("model-roles");
+
+    // Backwards-compatible legacy section aliasing
+    expect(resolveSettingsSectionAlias("providers")).toEqual({ section: "models" });
+    expect(resolveSettingsSectionAlias("ai")).toEqual({ section: "models" });
+    expect(resolveSettingsSectionAlias("network")).toEqual({
+      section: "general",
+      anchor: "network-proxy",
+    });
+    expect(resolveSettingsSectionAlias("harness")).toEqual({ section: "engines" });
+    expect(resolveSettingsSectionAlias("trust")).toEqual({ section: "permissions" });
+    expect(resolveSettingsSectionAlias(undefined)).toEqual({ section: "general" });
 
     const emptyHits = searchSettings("zzzz-no-such-setting-xyz");
     expect(emptyHits.length).toBe(0);

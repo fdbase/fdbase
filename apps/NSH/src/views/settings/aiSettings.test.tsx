@@ -153,41 +153,44 @@ describe("AI Settings pure helpers & presets", () => {
   });
 });
 
-describe("AI & Models Settings Hub (headless E2E)", () => {
-  test("full flow: overview, test provider, preset add, local Ollama import, effort & catalog, engines/fallback, usage 7d, delete", async () => {
+describe("Unified Models & Providers Settings Hub (headless E2E)", () => {
+  test("full flow: overview, test provider, preset add, local Ollama discovery import, effort & catalog, fallback reorder, usage 7d, delete", async () => {
     const app = await open("./AiSettingsTestHarness.tsx", {
       width: 1280,
       height: 860,
       locale: "zh-Hans-CN",
     });
 
-    // Navigate to AI & Models section in SettingsView
-    await app.waitFor("id:settings-nav-ai");
-    await app.press("id:settings-nav-ai");
-    await app.waitFor("id:ai-settings-pane");
-    await app.waitFor("id:ai-provider-row-prov-openai");
+    // Navigate to unified Models & Providers section in SettingsView
+    await app.waitFor("id:settings-nav-models");
+    await app.press("id:settings-nav-models");
+    await app.waitFor("id:models-settings-pane");
+    await app.waitFor("id:provider-row-prov-openai");
 
-    // 1. Overview strip & provider connection test
-    expect(app.texts()).toContain("AI 与模型");
+    // 1. Overview strip & provider inference probe
+    expect(app.texts()).toContain("模型与供应商");
     expect(app.texts()).toContain("OpenAI Primary");
-    await app.press("id:ai-provider-test-prov-openai");
-    await app.waitFor("text:连通正常 · 142 ms");
+    await app.press("id:provider-test-inf-prov-openai");
+    await app.waitFor("text:TTFT 142ms · 142ms");
 
     // 2. Add provider via DeepSeek preset + API Key -> appears in list
-    await app.press("id:ai-add-provider-btn");
-    await app.waitFor("id:ai-provider-editor-dialog");
-    await app.press("id:ai-preset-deepseek");
-    await app.type("id:ai-editor-api-key", "sk-deepseek-test-key");
-    await app.press("id:ai-editor-save");
+    await app.press("id:models-add-provider-btn");
+    await app.waitFor("id:provider-preset-deepseek");
+    await app.press("id:provider-preset-deepseek");
+    await app.type("id:provider-form-apikey", "sk-deepseek-test-key");
+    await app.press("id:provider-form-save-btn");
     await app.waitFor("text:DeepSeek");
 
-    // 3. One-click import running local Ollama server -> becomes 已接入
+    // 3. Switch to Local Discovery tab -> one-click import running local Ollama server
+    await app.press("id:models-tab-discovery");
+    await app.waitFor("id:local-discovery-subpane");
     await app.waitFor("id:ai-local-import-ollama");
     await app.press("id:ai-local-import-ollama");
     await app.waitFor("text:已接入");
-    expect(app.texts()).toContain("Ollama");
 
-    // 4. Switch default reasoning effort to high & expand model capability catalog
+    // 4. Switch to Model Roles tab -> switch default reasoning effort to high & expand catalog
+    await app.press("id:models-tab-roles");
+    await app.waitFor("id:models-roles-tab-panel");
     await app.press("text:深度");
     await app.waitFor("text:effort:high");
     await app.press("id:ai-catalog-toggle");
@@ -195,35 +198,30 @@ describe("AI & Models Settings Hub (headless E2E)", () => {
     expect(app.texts()).toContain("思考");
     expect(app.texts()).toContain("视觉");
 
-    // 5. Switch to Local Engines tab -> ZeroClaw + CLI Harnesses + Fallback move up
-    await app.press("id:ai-tab-engines");
-    await app.waitFor("id:ai-engine-row-zeroclaw");
-    await app.waitFor("id:ai-engine-row-claude");
-    await app.waitFor("id:ai-fallback-row-fb-codex");
-    expect(app.texts()).toContain("ZeroClaw");
-    expect(app.texts()).toContain("Claude Code");
-    expect(app.texts()).toContain("冷却中 (45s)");
-
-    await app.press("id:ai-fallback-up-fb-codex");
+    // 5. Switch to Fallback Chain tab -> move Codex CLI up
+    await app.press("id:models-tab-fallback");
+    await app.waitFor("id:fallback-chain-subpane");
+    await app.waitFor("id:fallback-up-fb-codex");
+    await app.press("id:fallback-up-fb-codex");
     await app.waitFor("text:fb:fb-codex,fb-claude");
 
-    // 6. Switch to Usage Ledger tab -> verify 30d tokens & switch to 7d
-    await app.press("id:ai-tab-usage");
-    await app.waitFor("id:ai-usage-total-tokens");
+    // 6. Switch to Usage section -> verify 30d tokens & switch to 7d
+    await app.press("id:settings-nav-usage");
+    await app.waitFor("id:provider-usage-subpane");
+    await app.waitFor("id:usage-total-tokens");
     await app.waitFor("text:days:30");
     expect(app.texts()).toContain("240.0K");
-    expect(app.texts()).toContain("5h window");
 
-    await app.press("id:ai-usage-range-7");
+    await app.press("id:usage-range-7d");
     await app.waitFor("text:days:7");
     await app.waitFor("text:60.0K");
 
-    // 7. Return to Providers tab and delete provider via alertdialog confirmation
-    await app.press("id:ai-tab-providers");
-    await app.waitFor("id:ai-provider-delete-prov-openai");
-    await app.press("id:ai-provider-delete-prov-openai");
-    await app.waitFor("id:ai-provider-delete-confirm");
-    await app.press("id:ai-provider-delete-confirm");
+    // 7. Return to Models -> Providers tab and delete provider via alertdialog confirmation
+    await app.press("id:settings-nav-models");
+    await app.waitFor("id:provider-delete-prov-openai");
+    await app.press("id:provider-delete-prov-openai");
+    await app.waitFor("id:provider-delete-confirm-btn");
+    await app.press("id:provider-delete-confirm-btn");
     await app.waitFor("text:del:prov-openai");
   });
 });

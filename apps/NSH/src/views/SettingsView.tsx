@@ -1,25 +1,39 @@
 /**
- * SettingsView — Three-Layer Scope Architecture (`ZC-30`) + Global Fuzzy Search (`ZC-27`):
- * - Group 1 (Current Instance — PG17): `providers`, `ai`, `mcp`, `skills`, `usage`, `servers`, `plugins`
- *   with compact Instance Scope Header (local portable PG17 vs remote enterprise server, quick switcher,
- *   and automatic non-OrgAdmin read-only banner + write suppression).
- * - Group 2 (Local Edge Compute): `harness`, `trust`, `compute`, `audio` (with enterprise policy lock notice).
- * - Group 3 (App Preferences): `appearance`, `diagnostics`.
- * - Top-of-sidebar `⌘/` fuzzy search bar (`settingsSearchIndex.ts`) jumping directly with 2s highlight.
+ * SettingsView — ZCode-style dedicated 2-column Settings view aligned with Tone UI v1.3:
+ * - 248px sidebar: top `← Back to Workspace` button, `⌘/` fuzzy search, 4 human-friendly groups
+ *   (14 items, every item with a 16px monochrome ToneIcon), and compact bottom Instance Switcher Footer.
+ * - Right canvas: `max-w-[740px]` standard (`max-w-[920px]` for dense `plugins`/`approvals`),
+ *   clean 24px headers, `rounded-[12px]` grouped cards, and on-demand read-only / policy-lock banners.
+ * - Full backwards-compatible section ID aliasing (`providers`/`ai` -> `models`, `network` -> `general`,
+ *   `harness` -> `engines`, `trust` -> `permissions`).
  */
-import { cleanup, type InputRef, type JSX, keymap, linkedSignal, Scroll, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  effect,
+  type InputRef,
+  type JSX,
+  keymap,
+  linkedSignal,
+  Scroll,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
 import { ESCAPE_PRIORITY, registerEscapeLayer } from "../lib/shortcuts";
 import {
+  activeRoute,
   activeRouteParams,
   activeServer,
   activeServerId,
+  canonicalizeSettingsSection,
   currentUser,
+  exitSettings,
   servers,
   switchServer,
 } from "../lib/store";
-import type { SettingsSection } from "../lib/types";
+import type { CanonicalSettingsSection, SettingsSection } from "../lib/types";
 import {
   animateLayout,
   G2,
@@ -27,24 +41,24 @@ import {
   resolveMotionStyle,
   ToneBadge,
   ToneIcon,
+  type ToneIconName,
   ToneInput,
   TonePopover,
   TonePopoverContent,
 } from "../ui";
 import { ApprovalsView } from "./ApprovalsView";
-import { AiSettingsPane } from "./settings/AiSettingsPane";
 import {
   AppearanceSettingsPane,
   DiagnosticsSettingsPane,
 } from "./settings/AppearanceAndDiagnosticsPane";
 import { AudioSettingsPane } from "./settings/AudioSettingsPane";
 import { ComputeSettingsPane } from "./settings/ComputeSettingsPane";
-import { FallbackChainSubpane } from "./settings/FallbackChainSubpane";
+import { GeneralSettingsPane } from "./settings/GeneralSettingsPane";
 import { HarnessSettingsPane } from "./settings/HarnessSettingsPane";
 import { McpSettingsPane } from "./settings/McpSettingsPane";
+import { ModelsSettingsPane } from "./settings/ModelsSettingsPane";
 import { PluginsSettingsPane } from "./settings/PluginsSettingsPane";
 import { isOrgAdminRole } from "./settings/providerPresets";
-import { ProvidersSettingsPane } from "./settings/ProvidersSettingsPane";
 import { ProviderUsageSubpane } from "./settings/ProviderUsageSubpane";
 import { ServersSettingsPane } from "./settings/ServersSettingsPane";
 import {
@@ -57,55 +71,90 @@ import { SkillsSettingsPane } from "./settings/SkillsSettingsPane";
 import { TrustSettingsPane } from "./settings/TrustSettingsPane";
 
 interface SectionNavItem {
-  id: SettingsSection;
+  id: CanonicalSettingsSection;
   labelKey: MessageKey;
+  icon: ToneIconName;
 }
 
-const INSTANCE_SECTIONS: readonly SectionNavItem[] = [
-  { id: "providers", labelKey: "settings.nav.providers" },
-  { id: "ai", labelKey: "settings.nav.ai" },
-  { id: "mcp", labelKey: "settings.nav.mcp" },
-  { id: "skills", labelKey: "settings.nav.skills" },
-  { id: "usage", labelKey: "settings.nav.usage" },
-  { id: "servers", labelKey: "settings.nav.servers" },
-  { id: "plugins", labelKey: "settings.nav.plugins" },
-  { id: "approvals", labelKey: "settings.nav.approvals" },
+interface SectionNavGroup {
+  id: string;
+  labelKey: MessageKey;
+  items: readonly SectionNavItem[];
+}
+
+const SETTINGS_NAV_GROUPS: readonly SectionNavGroup[] = [
+  {
+    id: "basic",
+    labelKey: "settings.group.basic",
+    items: [
+      { id: "general", labelKey: "settings.nav.general", icon: "sliders-horizontal" },
+      { id: "appearance", labelKey: "settings.nav.appearance", icon: "palette" },
+      { id: "models", labelKey: "settings.nav.models", icon: "cpu" },
+    ],
+  },
+  {
+    id: "agent",
+    labelKey: "settings.group.agent",
+    items: [
+      { id: "plugins", labelKey: "settings.nav.plugins", icon: "blocks" },
+      { id: "mcp", labelKey: "settings.nav.mcp", icon: "cable" },
+      { id: "skills", labelKey: "settings.nav.skills", icon: "wand-2" },
+      { id: "engines", labelKey: "settings.nav.engines", icon: "terminal" },
+      { id: "permissions", labelKey: "settings.nav.permissions", icon: "shield" },
+    ],
+  },
+  {
+    id: "device",
+    labelKey: "settings.group.device",
+    items: [
+      { id: "servers", labelKey: "settings.nav.servers", icon: "server" },
+      { id: "compute", labelKey: "settings.nav.compute", icon: "laptop" },
+      { id: "audio", labelKey: "settings.nav.audio", icon: "mic" },
+    ],
+  },
+  {
+    id: "system",
+    labelKey: "settings.group.system",
+    items: [
+      { id: "usage", labelKey: "settings.nav.usage", icon: "bar-chart-3" },
+      { id: "approvals", labelKey: "settings.nav.approvals", icon: "check-square" },
+      { id: "diagnostics", labelKey: "settings.nav.diagnostics", icon: "activity" },
+    ],
+  },
 ];
 
-const EDGE_SECTIONS: readonly SectionNavItem[] = [
-  { id: "harness", labelKey: "settings.nav.harness" },
-  { id: "trust", labelKey: "settings.nav.trust" },
-  { id: "compute", labelKey: "settings.nav.compute" },
-  { id: "audio", labelKey: "settings.nav.audio" },
-];
-
-const APP_SECTIONS: readonly SectionNavItem[] = [
-  { id: "appearance", labelKey: "settings.nav.appearance" },
-  { id: "diagnostics", labelKey: "settings.nav.diagnostics" },
-];
-
-const INSTANCE_SECTION_IDS = new Set<SettingsSection>([
-  "providers",
+const INSTANCE_SECTION_IDS = new Set<CanonicalSettingsSection>([
+  "models",
+  "plugins",
   "mcp",
   "skills",
-  "usage",
   "servers",
-  "network",
-  "plugins",
+  "usage",
   "approvals",
 ]);
 
-const EDGE_SECTION_IDS = new Set<SettingsSection>(["harness", "trust", "compute", "audio"]);
+const EDGE_SECTION_IDS = new Set<CanonicalSettingsSection>([
+  "engines",
+  "permissions",
+  "compute",
+  "audio",
+]);
 
 export function SettingsView(): JSX.Element {
-  const activeSection = linkedSignal<SettingsSection>(() => {
-    const requested = activeRouteParams().settingsSection;
-    if (requested === "network") return "servers";
-    return requested ?? "providers";
-  });
+  const activeSection = linkedSignal<CanonicalSettingsSection>(() =>
+    canonicalizeSettingsSection(activeRouteParams().settingsSection),
+  );
 
   const searchQuery = signal("");
   let searchInputRef: InputRef | null = null;
+
+  // Trigger search highlight if route params arrived with an anchor (e.g. legacy "network" alias)
+  effect(() => {
+    const anchor = activeRouteParams().anchor;
+    if (anchor) {
+      triggerSettingsHighlight(anchor);
+    }
+  });
 
   let stopSearchKey = () => {};
   try {
@@ -119,6 +168,10 @@ export function SettingsView(): JSX.Element {
   const stopEsc = registerEscapeLayer(ESCAPE_PRIORITY.INLINE_EDIT, () => {
     if (searchQuery().trim().length > 0) {
       searchQuery.set("");
+      return true;
+    }
+    if (activeRoute() === "settings") {
+      exitSettings();
       return true;
     }
     return false;
@@ -154,9 +207,11 @@ export function SettingsView(): JSX.Element {
 
   const selectSection = (section: SettingsSection, anchor?: string) => {
     animateLayout(150);
-    activeSection.set(section === "network" ? "servers" : section);
-    if (anchor) {
-      triggerSettingsHighlight(anchor);
+    const canonical = canonicalizeSettingsSection(section);
+    activeSection.set(canonical);
+    const resolvedAnchor = anchor ?? (section === "network" ? "network-proxy" : undefined);
+    if (resolvedAnchor) {
+      triggerSettingsHighlight(resolvedAnchor);
     }
   };
 
@@ -167,12 +222,21 @@ export function SettingsView(): JSX.Element {
         selected={selected()}
         accessibilityLabel={t(item().labelKey)}
         testID={`settings-nav-${item().id}`}
-        style={resolveMotionStyle(MOTION.hover)}
+        style={{ ...G2, ...resolveMotionStyle(MOTION.hover) }}
         onPress={() => selectSection(item().id)}
-        class={`w-full h-8 px-2.5 rounded-[8px] flex-row items-center ${selected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"}`}
+        class={`w-full h-[34px] px-2.5 rounded-[8px] flex-row items-center gap-2.5 ${
+          selected() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
+        }`}
       >
+        <ToneIcon
+          name={item().icon}
+          size={16}
+          class={selected() ? "tint-foreground" : "tint-ink-secondary"}
+        />
         <Text
-          class={`text-sm ${selected() ? "font-medium text-foreground" : "text-foreground"}`}
+          class={`text-sm truncate flex-1 ${
+            selected() ? "font-medium text-foreground" : "text-foreground"
+          }`}
         >
           {t(item().labelKey)}
         </Text>
@@ -186,12 +250,31 @@ export function SettingsView(): JSX.Element {
     return srv.isLocal ? t("account.localInstance") : srv.name || srv.origin;
   };
 
+  const currentServerTag = () => {
+    const srv = activeServer();
+    if (!srv) return "";
+    return srv.isLocal ? t("settings.scope.localTag") : t("settings.scope.remoteTag");
+  };
+
   return (
     <View testID="settings-view" class="flex-1 bg-background flex-row min-w-0">
-      {/* 224px Three-Layer Scoped Settings Sidebar */}
-      <View class="w-[224px] bg-sidebar border-r border-border flex-col shrink-0">
-        {/* Global Fuzzy Search (`⌘/`, ZC-27) */}
-        <View class="px-3 pt-3 pb-2 border-b border-border">
+      {/* 248px Dedicated Settings Sidebar */}
+      <View class="w-[248px] bg-sidebar border-r border-border flex-col shrink-0">
+        {/* Top Return-to-Workspace & Fuzzy Search */}
+        <View class="px-3 pt-3 pb-2.5 gap-2 border-b border-border">
+          <Button
+            testID="settings-back-btn"
+            accessibilityLabel={t("settings.backToWorkspace")}
+            style={{ ...G2, ...resolveMotionStyle(MOTION.hover) }}
+            onPress={exitSettings}
+            class="w-full h-[34px] px-2.5 rounded-[8px] flex-row items-center gap-2 hover:bg-tint-field active:scale-[0.98]"
+          >
+            <ToneIcon name="arrow-left" size={15} class="tint-ink-secondary" />
+            <Text class="text-sm font-medium text-foreground truncate">
+              {t("settings.backToWorkspace")}
+            </Text>
+          </Button>
+
           <ToneInput
             ref={(node) => {
               searchInputRef = node;
@@ -217,49 +300,25 @@ export function SettingsView(): JSX.Element {
           />
         </View>
 
-        <Scroll class="flex-1" contentClass="p-3 gap-4">
+        {/* Grouped Navigation / Search Results */}
+        <Scroll class="flex-1" contentClass="p-3 gap-[18px]">
           <If
             when={searchQuery().trim().length > 0}
             else={
-              <>
-                {/* Layer 1: Current Instance (PG17) */}
-                <View testID="settings-group-instance" class="gap-0.5">
-                  <View class="px-2.5 pb-1 flex-row items-center justify-between gap-1">
-                    <Text class="text-xs font-medium text-ink-tertiary">
-                      {t("settings.scope.instance")}
+              <Each of={[...SETTINGS_NAV_GROUPS]} key={(g) => g.id}>
+                {(group) => (
+                  <View testID={`settings-group-${group().id}`} class="gap-0.5">
+                    <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
+                      {t(group().labelKey)}
                     </Text>
-                    <Text class="text-xs text-ink-tertiary truncate max-w-[100px]">
-                      {currentServerDisplayName()}
-                    </Text>
+                    <Each of={[...group().items]} key={(s) => s.id}>
+                      {(item) => renderNavItem(item)}
+                    </Each>
                   </View>
-                  <Each of={[...INSTANCE_SECTIONS]} key={(s) => s.id}>
-                    {(item) => renderNavItem(item)}
-                  </Each>
-                </View>
-
-                {/* Layer 2: Local Edge Compute */}
-                <View testID="settings-group-edge" class="gap-0.5">
-                  <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
-                    {t("settings.scope.edge")}
-                  </Text>
-                  <Each of={[...EDGE_SECTIONS]} key={(s) => s.id}>
-                    {(item) => renderNavItem(item)}
-                  </Each>
-                </View>
-
-                {/* Layer 3: App Preferences */}
-                <View testID="settings-group-app" class="gap-0.5">
-                  <Text class="px-2.5 pb-1 text-xs font-medium text-ink-tertiary">
-                    {t("settings.scope.app")}
-                  </Text>
-                  <Each of={[...APP_SECTIONS]} key={(s) => s.id}>
-                    {(item) => renderNavItem(item)}
-                  </Each>
-                </View>
-              </>
+                )}
+              </Each>
             }
           >
-            {/* Fuzzy Search Results */}
             <View testID="settings-search-results" class="gap-1">
               <If
                 when={searchResults().length > 0}
@@ -296,6 +355,78 @@ export function SettingsView(): JSX.Element {
             </View>
           </If>
         </Scroll>
+
+        {/* Compact Bottom Instance Scope Footer (replaces heavy top canvas banner) */}
+        <View
+          testID="settings-scope-footer"
+          class="px-2.5 py-2.5 border-t border-border shrink-0"
+        >
+          <TonePopover
+            placement="top"
+            align="start"
+            trigger={
+              <Button
+                testID="settings-scope-switch-trigger"
+                accessibilityLabel={t("settings.scope.switchInstance")}
+                style={{ ...G2, ...resolveMotionStyle(MOTION.hover) }}
+                class="w-full px-2.5 py-2 rounded-[10px] hover:bg-tint-field flex-row items-center gap-2.5"
+              >
+                <View class="w-7 h-7 rounded-[8px] bg-tint-field items-center justify-center shrink-0">
+                  <ToneIcon
+                    name={activeServer()?.isLocal !== false ? "laptop" : "server"}
+                    size={14}
+                    class="tint-ink-secondary"
+                  />
+                </View>
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <View class="flex-row items-center gap-1.5">
+                    <Text class="text-xs font-medium text-foreground truncate">
+                      {currentServerDisplayName()}
+                    </Text>
+                    <If when={Boolean(currentServerTag())}>
+                      <ToneBadge label={currentServerTag()} tone="neutral" />
+                    </If>
+                  </View>
+                  <Text class="text-xs font-mono text-ink-tertiary truncate">
+                    {activeServer()?.origin ?? t("settings.diag.disconnected")}
+                  </Text>
+                </View>
+                <ToneIcon name="chevron-up" size={13} class="tint-ink-tertiary shrink-0" />
+              </Button>
+            }
+          >
+            <TonePopoverContent class="min-w-[220px]">
+              <Text class="px-2.5 py-1 text-xs font-medium text-ink-tertiary">
+                {t("settings.scope.instance")}
+              </Text>
+              <Each of={servers()} key={(s) => s.id}>
+                {(srv) => (
+                  <Button
+                    testID={`settings-scope-server-${srv().id}`}
+                    onPress={() => void switchServer(srv().id)}
+                    class={`h-8 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${
+                      activeServerId() === srv().id ? "bg-tint-strong" : "hover:bg-tint-field"
+                    }`}
+                  >
+                    <View class="flex-row items-center gap-2 min-w-0 flex-1">
+                      <ToneIcon
+                        name={srv().isLocal ? "laptop" : "server"}
+                        size={13}
+                        class="tint-ink-secondary"
+                      />
+                      <Text class="text-xs text-foreground truncate">
+                        {srv().isLocal ? t("account.localInstance") : srv().name}
+                      </Text>
+                    </View>
+                    <If when={activeServerId() === srv().id}>
+                      <ToneIcon name="check" size={12} class="tint-foreground" />
+                    </If>
+                  </Button>
+                )}
+              </Each>
+            </TonePopoverContent>
+          </TonePopover>
+        </View>
       </View>
 
       {/* Right Content Canvas */}
@@ -303,95 +434,26 @@ export function SettingsView(): JSX.Element {
         <View
           class={`w-full gap-5 ${
             activeSection() === "plugins" || activeSection() === "approvals"
-              ? "max-w-[980px]"
-              : activeSection() === "ai"
-                ? "max-w-[780px]"
-                : "max-w-[760px]"
+              ? "max-w-[920px]"
+              : "max-w-[740px]"
           }`}
         >
-          {/* Compact Instance Scope Header (`ZC-30`) on all Instance-scoped sections */}
-          <If when={INSTANCE_SECTION_IDS.has(activeSection())}>
+          {/* On-demand Read-Only Notice (only shown when active remote instance is non-admin) */}
+          <If when={INSTANCE_SECTION_IDS.has(activeSection()) && isInstanceReadOnly()}>
             <View
               style={G2}
-              testID="settings-instance-scope-header"
-              class="rounded-[12px] bg-surface px-3.5 py-2.5 gap-2"
+              testID="settings-instance-readonly-banner"
+              class="rounded-[12px] bg-surface px-3.5 py-2.5 flex-row items-center gap-2"
             >
-              <View class="flex-row items-center justify-between gap-3 flex-wrap">
-                <View class="flex-row items-center gap-2 min-w-0 flex-1">
-                  <ToneIcon
-                    name={activeServer()?.isLocal ? "laptop" : "globe"}
-                    size={14}
-                    class="tint-ink-secondary"
-                  />
-                  <Text class="text-xs font-medium text-foreground truncate">
-                    {t("settings.scope.currentServerBadge", {
-                      name: currentServerDisplayName(),
-                    })}
-                  </Text>
-                  <If when={Boolean(activeServer()?.origin)}>
-                    <Text class="text-xs font-mono text-ink-tertiary truncate">
-                      {activeServer()?.origin ?? ""}
-                    </Text>
-                  </If>
-                </View>
-
-                <View class="flex-row items-center gap-2 shrink-0">
-                  <If when={isInstanceReadOnly()}>
-                    <ToneBadge label={t("settings.mcp.toolReadOnly")} tone="warning" />
-                  </If>
-                  <If when={servers().length > 1}>
-                    <TonePopover
-                      placement="bottom"
-                      align="end"
-                      trigger={
-                        <Button
-                          testID="settings-scope-switch-trigger"
-                          accessibilityLabel={t("settings.servers.switch")}
-                          style={resolveMotionStyle(MOTION.press)}
-                          class="h-7 px-2 rounded-sm bg-tint-field hover:bg-tint-strong flex-row items-center gap-1"
-                        >
-                          <Text class="text-xs font-medium text-foreground">
-                            {t("settings.servers.switch")}
-                          </Text>
-                          <ToneIcon name="chevron-down" size={12} class="tint-ink-tertiary" />
-                        </Button>
-                      }
-                    >
-                      <TonePopoverContent class="min-w-[200px]">
-                        <Each of={servers()} key={(s) => s.id}>
-                          {(srv) => (
-                            <Button
-                              testID={`settings-scope-server-${srv().id}`}
-                              onPress={() => void switchServer(srv().id)}
-                              class={`h-8 px-2.5 rounded-sm flex-row items-center justify-between gap-2 ${activeServerId() === srv().id ? "bg-tint-strong" : "hover:bg-tint-field"}`}
-                            >
-                              <Text class="text-xs text-foreground truncate">
-                                {srv().isLocal ? t("account.localInstance") : srv().name}
-                              </Text>
-                              <If when={activeServerId() === srv().id}>
-                                <ToneIcon name="check" size={12} class="tint-cobalt" />
-                              </If>
-                            </Button>
-                          )}
-                        </Each>
-                      </TonePopoverContent>
-                    </TonePopover>
-                  </If>
-                </View>
-              </View>
-
-              <If when={isInstanceReadOnly()}>
-                <View testID="settings-instance-readonly-banner" class="flex-row items-center gap-1.5">
-                  <ToneIcon name="lock" size={12} class="tint-attention" />
-                  <Text class="text-xs text-attention">
-                    {t("settings.scope.instanceReadOnly")}
-                  </Text>
-                </View>
-              </If>
+              <ToneIcon name="lock" size={14} class="tint-attention" />
+              <Text class="text-xs text-attention flex-1">
+                {t("settings.scope.instanceReadOnly")}
+              </Text>
+              <ToneBadge label={t("settings.mcp.toolReadOnly")} tone="warning" />
             </View>
           </If>
 
-          {/* Enterprise Policy Lock Notice on Local Edge Sections (`ZC-30`) */}
+          {/* On-demand Enterprise Policy Lock Notice on Local Device/Engine Sections */}
           <If when={EDGE_SECTION_IDS.has(activeSection()) && hasEdgePolicyLock()}>
             <View
               style={G2}
@@ -405,9 +467,18 @@ export function SettingsView(): JSX.Element {
             </View>
           </If>
 
-          {/* Mounted Sections */}
-          <If when={activeSection() === "providers"}>
-            <ProvidersSettingsPane readOnly={isInstanceReadOnly()} />
+          {/* Mounted Sections (14 canonical items) */}
+          <If when={activeSection() === "general"}>
+            <GeneralSettingsPane />
+          </If>
+          <If when={activeSection() === "appearance"}>
+            <AppearanceSettingsPane />
+          </If>
+          <If when={activeSection() === "models"}>
+            <ModelsSettingsPane readOnly={isInstanceReadOnly()} />
+          </If>
+          <If when={activeSection() === "plugins"}>
+            <PluginsSettingsPane />
           </If>
           <If when={activeSection() === "mcp"}>
             <McpSettingsPane readOnly={isInstanceReadOnly()} />
@@ -415,29 +486,14 @@ export function SettingsView(): JSX.Element {
           <If when={activeSection() === "skills"}>
             <SkillsSettingsPane readOnly={isInstanceReadOnly()} />
           </If>
-          <If when={activeSection() === "usage"}>
-            <View class="gap-6">
-              <ProviderUsageSubpane readOnly={isInstanceReadOnly()} />
-              <FallbackChainSubpane readOnly={false} />
-            </View>
+          <If when={activeSection() === "engines"}>
+            <HarnessSettingsPane readOnly={hasEdgePolicyLock()} />
           </If>
-          <If when={activeSection() === "ai"}>
-            <AiSettingsPane />
+          <If when={activeSection() === "permissions"}>
+            <TrustSettingsPane />
           </If>
           <If when={activeSection() === "servers"}>
             <ServersSettingsPane />
-          </If>
-          <If when={activeSection() === "plugins"}>
-            <PluginsSettingsPane />
-          </If>
-          <If when={activeSection() === "approvals"}>
-            <ApprovalsView embedded={true} />
-          </If>
-          <If when={activeSection() === "harness"}>
-            <HarnessSettingsPane readOnly={hasEdgePolicyLock()} />
-          </If>
-          <If when={activeSection() === "trust"}>
-            <TrustSettingsPane />
           </If>
           <If when={activeSection() === "compute"}>
             <ComputeSettingsPane />
@@ -445,8 +501,11 @@ export function SettingsView(): JSX.Element {
           <If when={activeSection() === "audio"}>
             <AudioSettingsPane />
           </If>
-          <If when={activeSection() === "appearance"}>
-            <AppearanceSettingsPane />
+          <If when={activeSection() === "usage"}>
+            <ProviderUsageSubpane readOnly={isInstanceReadOnly()} />
+          </If>
+          <If when={activeSection() === "approvals"}>
+            <ApprovalsView embedded={true} />
           </If>
           <If when={activeSection() === "diagnostics"}>
             <DiagnosticsSettingsPane />
