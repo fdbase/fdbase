@@ -69,8 +69,12 @@
 }
 
 /* Reserve top-right clearance on main stage headers when Side Pane is collapsed */
-.app-workspace-panels:not(.is-sidepane-open) .page-frame-header,
-.app-workspace-panels:not(.is-sidepane-open) .tables-toolbar {
+.app-workspace-panels:not(.is-sidepane-open) .tone-page-frame-header,
+.app-workspace-panels:not(.is-sidepane-open) .tables-topbar,
+.app-workspace-panels:not(.is-sidepane-open) .kb-doc-topbar,
+.app-workspace-panels:not(.is-sidepane-open) .ext-header,
+.app-workspace-panels:not(.is-sidepane-open) .bots-main-header,
+.app-workspace-panels:not(.is-sidepane-open) .agent-hub-pane-header {
   padding-right: calc(var(--space-40) + var(--space-12));
 }
 
