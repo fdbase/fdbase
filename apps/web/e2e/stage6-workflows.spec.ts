@@ -22,7 +22,7 @@ async function withIsolatedPage(
   }
 }
 
-test.describe('Stage 6 E2E: Workflows DAG HITL Resume & Ontology Governance', () => {
+test.describe('Stage 6 E2E: Workflows DAG HITL Resume', () => {
   let server: IsolatedServerHandle | null = null;
 
   test.beforeAll(async () => {
@@ -36,7 +36,7 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume & Ontology Governance', ()
     }
   });
 
-  test('DAG workflow creation, HITL suspend/resume without step replay, ontology OSP/PSP governance & dual-theme zero overflow', async () => {
+  test('DAG workflow creation, HITL suspend/resume without step replay & dual-theme zero overflow', async () => {
     if (!server) {
       throw new Error('Isolated server was not initialized');
     }
@@ -111,7 +111,7 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume & Ontology Governance', ()
       const navRail = page.locator('nav[aria-label="主导航"]');
       await expect(navRail).toBeVisible({ timeout: 20_000 });
 
-      const workflowsNavBtn = navRail.locator('button[aria-label="工作流"]');
+      const workflowsNavBtn = navRail.locator('button[aria-label="工作流引擎"]');
       await expect(workflowsNavBtn).toBeVisible();
       await workflowsNavBtn.click();
 
@@ -274,97 +274,11 @@ test.describe('Stage 6 E2E: Workflows DAG HITL Resume & Ontology Governance', ()
       await ledgerSheet.locator('button[aria-label="关闭"]').click();
       await expect(ledgerSheet).toHaveCount(0);
 
-      // Verify zero horizontal overflow in both light & dark themes on Workflows tab
-      await checkBothThemesNoOverflow('WorkflowsView workflows tab');
+      // Verify zero horizontal overflow in both light & dark themes on Workflows view
+      await checkBothThemesNoOverflow('WorkflowsView');
 
       // -----------------------------------------------------------------------
-      // 5. Switch to 本体治理 Tab, Create ObjectType & Object, Verify OSP/PSP & Overflow
-      // -----------------------------------------------------------------------
-      const workspaceTabs = page.locator(
-        '[role="tablist"][aria-label="工作流与本体治理切换"]',
-      );
-      const ontologyTab = workspaceTabs.getByRole('tab', { name: '本体治理' });
-      await ontologyTab.click();
-      await expect(ontologyTab).toHaveAttribute('aria-selected', 'true');
-
-      // Create ObjectType with OSP & PSP policies
-      await page.getByRole('button', { name: '新建对象类型' }).click();
-      const createTypeDialog = page.getByRole('dialog');
-      await expect(
-        createTypeDialog.getByRole('heading', { name: '新建本体对象类型' }),
-      ).toBeVisible();
-
-      await createTypeDialog
-        .locator('input[placeholder="customer_account"]')
-        .fill('enterprise_customer');
-      await createTypeDialog
-        .locator('input[placeholder="客户主数据"]')
-        .fill('企业客户');
-      await createTypeDialog
-        .getByRole('button', { name: '创建对象类型' })
-        .click();
-      await expect(createTypeDialog).toHaveCount(0);
-
-      // Verify ObjectType chip & OSP/PSP badges
-      const typeChip = page.locator('.wf-onto-type-chip', {
-        hasText: '企业客户',
-      });
-      await expect(typeChip).toBeVisible({ timeout: 10_000 });
-      await expect(typeChip).toContainText('enterprise_customer');
-      await expect(typeChip).toContainText('PSP 1');
-
-      const policyBar = page.locator('.wf-policy-bar');
-      await expect(policyBar).toBeVisible();
-      await expect(policyBar).toContainText(
-        'OSP 行级允许角色：owner, admin, member',
-      );
-      await expect(policyBar).toContainText('仅本人可见角色：member');
-      await expect(policyBar).toContainText('PSP 受保列：1/2');
-
-      // Create Object instance
-      await page.getByRole('button', { name: '新建对象实例' }).click();
-      const createObjDialog = page.getByRole('dialog');
-      await expect(
-        createObjDialog.getByRole('heading', { name: '新建本体对象实例' }),
-      ).toBeVisible();
-
-      await createObjDialog
-        .locator('input[placeholder="例如：华东重点客户 A"]')
-        .fill('星河科技集团');
-      await createObjDialog
-        .locator('input[placeholder="CUST-001"]')
-        .fill('ENT-001');
-      await createObjDialog
-        .locator('textarea.wf-textarea')
-        .fill(
-          JSON.stringify(
-            {
-              name: '星河科技',
-              secret_phone: '13800138000',
-            },
-            null,
-            2,
-          ),
-        );
-      await createObjDialog.getByRole('button', { name: '创建对象' }).click();
-      await expect(createObjDialog).toHaveCount(0);
-
-      // Verify object row renders with PSP status and live policy projection badge
-      const objectRow = page.locator('.wf-onto-table tbody tr', {
-        hasText: '星河科技集团',
-      });
-      await expect(objectRow).toBeVisible({ timeout: 10_000 });
-      await expect(objectRow).toContainText('ENT-001');
-      await expect(objectRow).toContainText('星河科技');
-      await expect(objectRow).toContainText('13800138000');
-      await expect(objectRow.locator('.wf-psp-pill')).toBeVisible();
-      await expect(policyBar).toContainText('策略已实时投影');
-
-      // Verify zero horizontal overflow in both light & dark themes on Ontology tab
-      await checkBothThemesNoOverflow('WorkflowsView ontology tab');
-
-      // -----------------------------------------------------------------------
-      // 6. Assert Zero Errors (0 console.error, 0 pageerror, 0 HTTP 5xx)
+      // 5. Assert Zero Errors (0 console.error, 0 pageerror, 0 HTTP 5xx)
       // -----------------------------------------------------------------------
       monitor.assertZeroErrors();
     });

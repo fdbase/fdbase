@@ -123,12 +123,12 @@ test('reasoning state machine auto-expands while streaming, auto-collapses on fi
 
 test('tool grouping merges consecutive read/search tools and keeps write/approval/failed steps prominent', () => {
   const steps = [
-    { id: '1', tool_name: 'core.kb.search', status: 'completed', duration_ms: 120 },
-    { id: '2', tool_name: 'core.kb.read', status: 'completed', duration_ms: 80 },
+    { id: '1', tool_name: 'core.workspace.search', status: 'completed', duration_ms: 120 },
+    { id: '2', tool_name: 'core.workspace.read', status: 'completed', duration_ms: 80 },
     { id: '3', tool_name: 'core.tables.query', status: 'completed', duration_ms: 220 },
     { id: '4', tool_name: 'core.tables.update_record', status: 'pending_approval', approval_id: 'apr-1' },
-    { id: '5', tool_name: 'core.gitkb.search', status: 'running' },
-    { id: '6', tool_name: 'core.kb.get', status: 'failed', output: 'not found' },
+    { id: '5', tool_name: 'core.meetings.search', status: 'running' },
+    { id: '6', tool_name: 'core.workspace.get', status: 'failed', output: 'not found' },
   ];
 
   assert.equal(classifyToolStep(steps[0]), 'read_search');
@@ -150,7 +150,7 @@ test('tool grouping merges consecutive read/search tools and keeps write/approva
 
   // Isolated single read step stays single; failed read step stays prominent
   assert.equal(grouped[2].kind, 'single');
-  assert.equal(grouped[2].step.tool_name, 'core.gitkb.search');
+  assert.equal(grouped[2].step.tool_name, 'core.meetings.search');
   assert.equal(grouped[3].kind, 'single');
   assert.equal(grouped[3].prominent, true);
   assert.equal(grouped[3].step.status, 'failed');

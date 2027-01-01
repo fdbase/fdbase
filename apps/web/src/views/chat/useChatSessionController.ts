@@ -74,9 +74,7 @@ const VALID_NAV_SECTIONS: ReadonlySet<NavSection> = new Set([
   'tables',
   'calendar',
   'meetings',
-  'projects',
   'workflows',
-  'devstudio',
   'extensions',
   'settings',
 ]);

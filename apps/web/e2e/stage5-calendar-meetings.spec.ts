@@ -123,7 +123,7 @@ test.describe('Stage 5 E2E: CalendarView, MeetingsView & Core Plugin Lossless To
       await expect(navRail).toBeVisible({ timeout: 20_000 });
 
       const calendarNavBtn = navRail.locator('button[aria-label="日程日历"]');
-      const meetingsNavBtn = navRail.locator('button[aria-label="会议纪要"]');
+      const meetingsNavBtn = navRail.locator('button[aria-label="会议录音与纪要"]');
       await expect(calendarNavBtn).toBeVisible();
       await expect(meetingsNavBtn).toBeVisible();
 

@@ -77,8 +77,8 @@ test.describe('Stage 2 Core E2E against real fdbased + web/dist', () => {
     await page.getByRole('button', { name: '创建空间' }).click();
     await expect(page.getByText(`已创建空间「${spaceName}」`)).toBeVisible();
 
-    // Navigate to Knowledge Base, switch to the new space, and create a Markdown document
-    await navRail.getByRole('button', { name: '知识库' }).click();
+    // Navigate to Knowledge Workspace, switch to the new space, and create a Markdown document
+    await navRail.getByRole('button', { name: '知识工作区' }).click();
     const kbSpaceSelect = page.locator('select[aria-label="选择所属空间"]');
     await expect(kbSpaceSelect).toBeVisible();
     await kbSpaceSelect.selectOption({ label: spaceName });
@@ -137,7 +137,7 @@ test.describe('Stage 2 Core E2E against real fdbased + web/dist', () => {
     // -----------------------------------------------------------------------
     // 3. Create Table + Trigger HITL table_create_record + Approve -> 1 row
     // -----------------------------------------------------------------------
-    await navRail.getByRole('button', { name: '数据表' }).click();
+    await navRail.getByRole('button', { name: '多维表格' }).click();
     const tablesSpaceSelect = page.locator('select[aria-label="选择所属空间"]');
     await expect(tablesSpaceSelect).toBeVisible();
     await tablesSpaceSelect.selectOption({ label: spaceName });
@@ -182,14 +182,14 @@ test.describe('Stage 2 Core E2E against real fdbased + web/dist', () => {
     });
 
     // Return to TablesView and confirm record count is now 1 with Acme Corp persisted
-    await navRail.getByRole('button', { name: '数据表' }).click();
+    await navRail.getByRole('button', { name: '多维表格' }).click();
     await expect(page.locator('.tables-footer')).toContainText('共 1 条记录', {
       timeout: 15_000,
     });
     await expect(page.locator('.tables-grid')).toContainText('Acme Corp');
 
     // -----------------------------------------------------------------------
-    // 4. Core Plugin toggle (core.kb) hides & restores NavRail entry + data
+    // 4. Core Plugin toggle (core.workspace) hides & restores NavRail entry + data
     // -----------------------------------------------------------------------
     await navRail.getByRole('button', { name: '系统设置' }).click();
     await page.getByRole('button', { name: '核心插件' }).click();
@@ -201,22 +201,22 @@ test.describe('Stage 2 Core E2E against real fdbased + web/dist', () => {
       await pluginSpaceSelect.selectOption({ label: spaceName });
     }
 
-    const kbPluginRow = page.locator('.settings-row', { hasText: 'core.kb' });
+    const kbPluginRow = page.locator('.settings-row', { hasText: 'core.workspace' });
     await expect(kbPluginRow).toBeVisible();
     const kbSwitch = kbPluginRow.locator('button[role="switch"]');
     await expect(kbSwitch).toHaveAttribute('aria-checked', 'true');
 
-    // Disable core.kb -> NavRail KB button disappears
+    // Disable core.workspace -> NavRail workspace button disappears
     await kbSwitch.click();
     await expect(kbSwitch).toHaveAttribute('aria-checked', 'false', { timeout: 10_000 });
-    await expect(navRail.locator('button[aria-label="知识库"]')).toHaveCount(0);
+    await expect(navRail.locator('button[aria-label="知识工作区"]')).toHaveCount(0);
 
-    // Re-enable core.kb -> NavRail KB button reappears and original KB doc is intact
+    // Re-enable core.workspace -> NavRail workspace button reappears and original doc is intact
     await kbSwitch.click();
     await expect(kbSwitch).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 });
-    await expect(navRail.locator('button[aria-label="知识库"]')).toHaveCount(1);
+    await expect(navRail.locator('button[aria-label="知识工作区"]')).toHaveCount(1);
 
-    await navRail.locator('button[aria-label="知识库"]').click();
+    await navRail.locator('button[aria-label="知识工作区"]').click();
     await page.locator('select[aria-label="选择所属空间"]').selectOption({ label: spaceName });
     await expect(page.locator('.kb-roster')).toContainText(kbDocTitle);
 

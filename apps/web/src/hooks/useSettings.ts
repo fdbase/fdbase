@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  compareCorePluginOrder,
+  isRetainedCorePluginId,
+} from '../plugins/corePlugins';
 import { apiClient, humanizeApiError } from '../api/client';
 import {
   checkUpdates,
@@ -1565,9 +1569,10 @@ export function useSettingsPlugins(
 
   const corePlugins = useMemo(
     () =>
-      items.filter(
-        (item) => item.category === 'core' || item.id.startsWith('core.'),
-      ),
+      items
+        .filter((item) => isRetainedCorePluginId(item.id))
+        .slice()
+        .sort((a, b) => compareCorePluginOrder(a.id, b.id)),
     [items],
   );
 

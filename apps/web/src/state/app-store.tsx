@@ -31,7 +31,6 @@ import type {
   ApprovalSummary,
   AttentionDot,
   AuthResponse,
-  CollabActivityEvent,
   ConversationSummary,
   OrgSummary,
   PluginSummary,
@@ -44,6 +43,10 @@ import type {
   UserSummary,
   VersionInfo,
 } from '../api/types';
+import {
+  CORE_PLUGIN_ID_SET,
+  createDefaultEnabledCorePlugins,
+} from '../plugins/corePlugins';
 import {
   AppActionsContext,
   AppApprovalsContext,
@@ -90,23 +93,6 @@ export {
 } from './app-store-contexts';
 /* eslint-enable react-refresh/only-export-components */
 
-const DEFAULT_ENABLED_CORE_PLUGINS = new Set<string>([
-  'core.chat',
-  'core.kb',
-  'core.tables',
-  'core.calendar',
-  'core.meetings',
-  'core.projects',
-  'core.collab',
-  'core.refinery',
-  'core.gitkb',
-  'core.workflows',
-  'core.ontology',
-  'core.connectors',
-  'core.channels',
-  'core.devstudio',
-]);
-
 export function AppProvider({ children }: { children: ReactNode }) {
   const isEmbeddedDesktop = isEmbeddedDesktopMode();
   const [bootState, setBootState] = useState<BootState>('loading');
@@ -137,9 +123,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [attentionDots, setAttentionDots] = useState<
     Record<string, AttentionDot>
   >({});
-  const [collabEventSeq, setCollabEventSeq] = useState<number>(0);
-  const [lastCollabEvent, setLastCollabEvent] =
-    useState<CollabActivityEvent | null>(null);
   const [resyncEpoch, setResyncEpoch] = useState<number>(0);
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckResponse | null>(
     null,
@@ -342,8 +325,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setConversations([]);
     setApprovals([]);
     setAttentionDots({});
-    setCollabEventSeq(0);
-    setLastCollabEvent(null);
     setResyncEpoch(0);
     setUpdateCheck(null);
   }, []);
@@ -409,8 +390,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setApprovals,
     setConversations,
     setAttentionDots,
-    setLastCollabEvent,
-    setCollabEventSeq,
     setResyncEpoch,
     setPlugins,
     setUpdateCheck,
@@ -463,17 +442,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [resetSessionData]);
 
   const enabledPlugins = useMemo<Record<string, boolean>>(() => {
-    const map: Record<string, boolean> = {};
-    for (const id of DEFAULT_ENABLED_CORE_PLUGINS) map[id] = true;
-    for (const plugin of plugins) map[plugin.id] = plugin.enabled;
+    const map: Record<string, boolean> = createDefaultEnabledCorePlugins();
+    for (const plugin of plugins) {
+      if (plugin.id.startsWith('core.') && !CORE_PLUGIN_ID_SET.has(plugin.id)) {
+        continue;
+      }
+      map[plugin.id] = plugin.enabled;
+    }
     return map;
   }, [plugins]);
 
   const isPluginEnabled = useCallback(
     (pluginId: string): boolean => {
-      if (plugins.length === 0) return DEFAULT_ENABLED_CORE_PLUGINS.has(pluginId);
+      if (pluginId.startsWith('core.') && !CORE_PLUGIN_ID_SET.has(pluginId)) {
+        return false;
+      }
+      if (plugins.length === 0) {
+        return CORE_PLUGIN_ID_SET.has(pluginId);
+      }
       const match = plugins.find((item) => item.id === pluginId);
-      return match ? match.enabled : DEFAULT_ENABLED_CORE_PLUGINS.has(pluginId);
+      if (!match) {
+        return CORE_PLUGIN_ID_SET.has(pluginId);
+      }
+      return match.enabled;
     },
     [plugins],
   );
@@ -541,8 +532,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const realtimeValue = useMemo<AppRealtimeContextValue>(
-    () => ({ collabEventSeq, lastCollabEvent, resyncEpoch }),
-    [collabEventSeq, lastCollabEvent, resyncEpoch],
+    () => ({ resyncEpoch }),
+    [resyncEpoch],
   );
 
   const actionsValue = useMemo<AppActionsContextValue>(

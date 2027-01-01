@@ -184,7 +184,7 @@ describe('Wave 2 app-store context split & re-render isolation', () => {
     teardownDom = null;
   });
 
-  it('isolates SSE approval, conversation, and collab events from unrelated Session, Workspace, and Actions subscribers', async () => {
+  it('isolates SSE approval, conversation, and resync events from unrelated Session, Workspace, and Actions subscribers', async () => {
     const counts = {
       session: 0,
       workspace: 0,
@@ -196,7 +196,7 @@ describe('Wave 2 app-store context split & re-render isolation', () => {
     };
     let latestPendingCount = -1;
     let latestConvCount = -1;
-    let latestCollabSeq = -1;
+    let latestResyncEpoch = -1;
     let latestCompatEmail: string | undefined;
 
     const SessionProbe = memo(function SessionProbe() {
@@ -230,9 +230,9 @@ describe('Wave 2 app-store context split & re-render isolation', () => {
     });
 
     const RealtimeProbe = memo(function RealtimeProbe() {
-      const { collabEventSeq } = useAppRealtime();
+      const { resyncEpoch } = useAppRealtime();
       counts.realtime += 1;
-      latestCollabSeq = collabEventSeq;
+      latestResyncEpoch = resyncEpoch;
       return null;
     });
 
@@ -314,27 +314,19 @@ describe('Wave 2 app-store context split & re-render isolation', () => {
     expect(counts.realtime).toBe(afterApproval.realtime);
     expect(counts.actions).toBe(afterApproval.actions);
 
-    // 3. Emit SSE collab_activity -> ONLY Realtime (and CompatStore) should re-render.
+    // 3. Emit SSE resync_required -> Realtime increments resyncEpoch and Actions remain referentially stable.
     const afterConv = { ...counts };
     await act(async () => {
       emit!({
-        type: 'collab_activity',
-        org_id: 'org-1',
-        space_id: 'space-1',
-        target_uri: 'fdb://page/doc-1',
-        thread_id: 'thread-1',
-        action: 'comment_created',
-        actor_name: 'Alice',
-        mentions: ['user-1'],
+        type: 'resync_required',
+        requested_since: 0,
+        oldest_available_rev: 1,
+        current_rev: 5,
       });
     });
 
-    expect(latestCollabSeq).toBe(1);
+    expect(latestResyncEpoch).toBe(1);
     expect(counts.realtime).toBe(afterConv.realtime + 1);
-    expect(counts.session).toBe(afterConv.session);
-    expect(counts.workspace).toBe(afterConv.workspace);
-    expect(counts.conversations).toBe(afterConv.conversations);
-    expect(counts.approvals).toBe(afterConv.approvals);
     expect(counts.actions).toBe(afterConv.actions);
   });
 });
