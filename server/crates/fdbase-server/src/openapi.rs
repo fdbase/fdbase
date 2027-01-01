@@ -18,8 +18,9 @@ use fdbase_proto::dto::calendar::{
     ImportIcsResponse, UpdateCalendarEventRequest, UpdateCalendarRequest,
 };
 use fdbase_proto::dto::chat::{
-    ChatStreamEvent, ConversationSummary, CreateConversationRequest, MessageView,
-    SendMessageRequest, TokenUsage, UpdateConversationRequest,
+    ChatStreamEvent, ConversationSummary, CreateConversationRequest, EditMessageStreamRequest,
+    MessageView, RegenerateMessageRequest, SendMessageRequest, TokenUsage, TruncateMessagesRequest,
+    TruncateMessagesResponse, UpdateConversationRequest,
 };
 use fdbase_proto::dto::collab::{
     CollabAnchor, CollabCommentView, CollabPresenceHeartbeatRequest, CollabPresenceMember,
@@ -274,6 +275,9 @@ impl Modify for BearerSecurityAddon {
         chat::delete_conversation,
         chat::list_messages,
         chat::stream_message,
+        chat::truncate_messages,
+        chat::edit_and_resend_stream,
+        chat::regenerate_last_message,
         chat::stop_stream,
         kb::list_folders,
         kb::create_folder,
@@ -436,7 +440,10 @@ impl Modify for BearerSecurityAddon {
         mcp::update_mcp_server,
         mcp::delete_mcp_server,
         mcp::sync_mcp_server,
+        mcp::reset_mcp_server_circuit,
         mcp::invoke_mcp_tool,
+        mcp::preview_import_mcp_servers,
+        mcp::import_mcp_servers,
         mcp::handle_inbound_mcp,
         skills::list_skills,
         skills::create_skill,
@@ -607,6 +614,10 @@ impl Modify for BearerSecurityAddon {
         UpdateConversationRequest,
         MessageView,
         SendMessageRequest,
+        TruncateMessagesRequest,
+        TruncateMessagesResponse,
+        EditMessageStreamRequest,
+        RegenerateMessageRequest,
         TokenUsage,
         ChatStreamEvent,
         StopStreamResponse,

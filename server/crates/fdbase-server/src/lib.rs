@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod bot_executor;
+pub mod bot_mcp;
 pub mod bot_tools;
 pub mod bot_trigger_scheduler;
 pub mod canvas_service;
@@ -288,6 +289,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/conversations/{id}/messages/stream",
             post(routes::chat::stream_message),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/truncate",
+            post(routes::chat::truncate_messages),
+        )
+        .route(
+            "/api/v1/conversations/{id}/messages/{message_id}/edit",
+            post(routes::chat::edit_and_resend_stream),
+        )
+        .route(
+            "/api/v1/conversations/{id}/regenerate",
+            post(routes::chat::regenerate_last_message),
         )
         .route(
             "/api/v1/conversations/{id}/stop",
@@ -713,12 +726,24 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::mcp::list_mcp_servers).post(routes::mcp::create_mcp_server),
         )
         .route(
+            "/api/v1/mcp/servers/import/preview",
+            post(routes::mcp::preview_import_mcp_servers),
+        )
+        .route(
+            "/api/v1/mcp/servers/import",
+            post(routes::mcp::import_mcp_servers),
+        )
+        .route(
             "/api/v1/mcp/servers/{id}",
             patch(routes::mcp::update_mcp_server).delete(routes::mcp::delete_mcp_server),
         )
         .route(
             "/api/v1/mcp/servers/{id}/sync",
             post(routes::mcp::sync_mcp_server),
+        )
+        .route(
+            "/api/v1/mcp/servers/{id}/reset-circuit",
+            post(routes::mcp::reset_mcp_server_circuit),
         )
         .route(
             "/api/v1/mcp/servers/{id}/invoke",
