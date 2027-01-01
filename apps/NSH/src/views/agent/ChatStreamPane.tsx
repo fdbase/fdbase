@@ -1,57 +1,92 @@
 /**
  * ChatStreamPane — ZCode-grade centered chat canvas (`core.chat`):
- * - Single ultra-clean 52px header (Title + optional running badge)
- * - Centered reading column (`max-w-[780px]`) with inverted `<List>`, subtle message entrance motion,
- *   smart auto-scroll + floating `回到底部` pill, and centered empty prompt
- * - ZCode-style `ReasoningBlock` (auto-expanded while streaming, auto-collapses into `已思考 3.4s`)
- * - ZCode-style `ToolGroupBlock` (consecutive read/search grouping, duration, expandable args/output/error)
- * - Shared `MessageRichBody` (standalone `CodeBlockCard` with copy) & `MessageActionBar`
- * - Unified single-box `ZCodeComposer` (`rounded-[22px]`) with `ModelSelectorPopover`,
- *   Thought Level cycle button, Context Usage indicator, queued follow-up pill, `@mention` picker,
- *   voice dictation toggle, quote-reply banner, and fixed `28×28` Send ↔ Stop slot
- * - Width-locked inline HITL permission cards (`/api/v1/approvals/{id}/decide` & local harness)
+ * - Single ultra-clean 52px header (Title + 360ms collapse-exit running badge)
+ * - Centered reading column (`max-w-[780px]`) with inverted `<List>`, `seen` asymmetric
+ *   entrance motion gating (peer 220ms / self 360ms), smart auto-scroll + floating pill
+ * - Two-state inline HITL approval cards (320px scroll cap, •••• redaction, 64 KiB cap,
+ *   Agent's note bottom isolation, per-button spinner + 0.4 sibling dim, settled folding)
+ * - Unified single-box `ZCodeComposer` (standalone steerText removed & merged into queue bar)
  */
-import { computed, type JSX, List, type ListRef, signal, Text, View } from "nsh";
+import {
+  cleanup,
+  computed,
+  createMotion,
+  effect,
+  type JSX,
+  List,
+  type ListRef,
+  Scroll,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../../lib/i18n";
 import { activeRouteParams } from "../../lib/store";
 import type { ApprovalItem, ChatMessage } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneIcon, ToneInput } from "../../ui";
+import { ToneBadge, ToneButton, ToneIcon } from "../../ui";
 import {
   formatQuotedMessage,
   MessageActionBar,
   MessageRichBody,
+  SettledApprovalGroupRow,
 } from "../bots/MessageRichBlocks";
 import {
   type AgentWorkbenchStore,
   type PendingPermissionRequest,
   type PermissionDecision,
 } from "./agentState";
-import {
-  AGENT_MOTION,
-  createFloatingPillMotion,
-  createMessageEnterMotion,
-  G2,
-} from "./motionPresets";
+import { AGENT_MOTION, createFloatingPillMotion, G2 } from "./motionPresets";
 import { ReasoningBlock } from "./ReasoningBlock";
 import { ToolGroupBlock } from "./ToolGroupBlock";
 import { type ComposerQuoteRef, ZCodeComposer } from "./ZCodeComposer";
 import {
   chatToolCallsToUnifiedSteps,
+  collapseAdjacentSettledApprovals,
+  createSeenMotionGate,
+  formatApprovalPayloadWithRedaction,
   formatApprovalPresentation,
+  formatSettledOutcomeLabel,
+  mapApprovalStatusToOutcome,
+  reduceStreamingExitState,
+  type SeenMotionGate,
+  type SettledApprovalSummaryItem,
+  STREAM_COLLAPSE_EXIT_MS,
+  type StreamingExitState,
 } from "./zcodeChatModel";
 
 export interface ChatStreamPaneProps {
   store: AgentWorkbenchStore;
 }
 
+function createGatedRowMotion(
+  gate: SeenMotionGate,
+  id: string,
+  isUser: boolean,
+  isAtBottom: boolean,
+) {
+  const decision = gate.resolve({ id, isUser, isAtBottom });
+  if (!decision.animate) return {};
+  return createMotion({
+    enter: {
+      keyframes: {
+        opacity: [0, 1],
+        translateY: decision.translateY,
+        scale: decision.scale,
+      },
+      duration: decision.durationMs,
+      easing: decision.easing,
+    },
+  }).style;
+}
+
 function PermissionApprovalCard(props: {
   item: PendingPermissionRequest;
   onDecide: (requestId: string, decision: PermissionDecision) => void;
 }): JSX.Element {
+  const activeDecision = signal<PermissionDecision | null>(null);
   const isPending = () => props.item.status === "pending";
   const isSubmitting = () => props.item.status === "submitting";
-  const motion = createMessageEnterMotion();
 
   const presentation = () =>
     formatApprovalPresentation({
@@ -60,17 +95,50 @@ function PermissionApprovalCard(props: {
       payloadPreview: props.item.payloadPreview,
     });
 
-  const settledLabel = () => {
-    if (props.item.status === "approve_once") return t("agent.perm.approvedOnce");
-    if (props.item.status === "allow_workspace") return t("agent.perm.allowedWorkspace");
-    if (props.item.status === "deny") return t("agent.perm.denied");
-    return t("agent.approval.pending");
+  const redactedPayload = () =>
+    formatApprovalPayloadWithRedaction(props.item.payloadPreview);
+
+  const handlePress = (decision: PermissionDecision) => {
+    if (isSubmitting()) return;
+    activeDecision.set(decision);
+    props.onDecide(props.item.requestId, decision);
   };
+
+  if (!isPending() && !isSubmitting()) {
+    const outcome = mapApprovalStatusToOutcome(props.item.status);
+    const statusLabel = formatSettledOutcomeLabel(outcome);
+    return (
+      <View
+        testID={`hitl-card-${props.item.requestId}`}
+        class="w-full py-1 px-1 flex-row items-center gap-2"
+      >
+        <Text class="text-xs text-ink-secondary truncate flex-1">{presentation().title}</Text>
+        <If when={Boolean(presentation().toolCode)}>
+          <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+            {presentation().toolCode ?? ""}
+          </Text>
+        </If>
+        <If when={Boolean(statusLabel)}>
+          <Text
+            class={`text-[11px] shrink-0 ${
+              outcome === "failed"
+                ? "text-destructive"
+                : outcome === "denied"
+                  ? "text-foreground"
+                  : "text-ink-tertiary"
+            }`}
+          >
+            {statusLabel ?? ""}
+          </Text>
+        </If>
+      </View>
+    );
+  }
 
   return (
     <View
       testID={`hitl-card-${props.item.requestId}`}
-      style={{ ...G2, ...motion.style }}
+      style={G2}
       class="rounded-[14px] bg-panel border border-outline p-3.5 gap-2.5"
     >
       <View class="flex-row items-center justify-between gap-2">
@@ -83,15 +151,19 @@ function PermissionApprovalCard(props: {
             </Text>
           </If>
         </View>
-        <ToneBadge
-          label={settledLabel()}
-          tone={isPending() || isSubmitting() ? "warning" : "neutral"}
-        />
+        <ToneBadge label={t("agent.approval.pending")} tone="warning" />
       </View>
 
-      <If when={Boolean(presentation().payloadPreview)}>
-        <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
+      <If when={Boolean(redactedPayload())}>
+        <View style={G2} class="rounded-[8px] bg-code-bg overflow-hidden">
+          <Scroll class="max-h-[320px]" contentClass="px-3 py-2">
+            <Text class="text-xs font-mono text-foreground">{redactedPayload()?.text ?? ""}</Text>
+          </Scroll>
+          <If when={(redactedPayload()?.text.length ?? 0) > 320 || Boolean(redactedPayload()?.truncated)}>
+            <View class="px-3 py-1 bg-code-bg items-center">
+              <Text class="text-[11px] text-ink-tertiary">滚动查看全部</Text>
+            </View>
+          </If>
         </View>
       </If>
 
@@ -99,37 +171,45 @@ function PermissionApprovalCard(props: {
         <Text class="text-xs text-destructive">{props.item.error}</Text>
       </If>
 
-      <If when={isPending() || isSubmitting()}>
-        <View class="flex-row items-center justify-end gap-2">
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={t("agent.perm.deny")}
-            disabled={isSubmitting()}
-            class="min-w-[60px]"
-            testID={`hitl-deny-${props.item.requestId}`}
-            onPress={() => props.onDecide(props.item.requestId, "deny")}
-          />
-          <ToneButton
-            variant="secondary"
-            size="sm"
-            label={t("agent.perm.allowWorkspace")}
-            disabled={isSubmitting()}
-            class="min-w-[84px]"
-            testID={`hitl-workspace-${props.item.requestId}`}
-            onPress={() => props.onDecide(props.item.requestId, "allow_workspace")}
-          />
-          <ToneButton
-            variant="primary"
-            size="sm"
-            label={t("agent.perm.allowOnce")}
-            busy={isSubmitting()}
-            class="min-w-[84px]"
-            testID={`hitl-once-${props.item.requestId}`}
-            onPress={() => props.onDecide(props.item.requestId, "approve_once")}
-          />
+      <If when={Boolean(presentation().payloadPreview) && presentation().payloadPreview !== props.item.payloadPreview}>
+        <View class="pt-2 border-t border-border gap-0.5">
+          <Text class="text-[11px] text-ink-tertiary">Agent&apos;s note</Text>
+          <Text class="text-xs text-ink-secondary">{presentation().payloadPreview}</Text>
         </View>
       </If>
+
+      <View class="flex-row items-center justify-end gap-2">
+        <ToneButton
+          variant="ghost"
+          size="sm"
+          label={t("agent.perm.deny")}
+          busy={isSubmitting() && activeDecision() === "deny"}
+          disabled={isSubmitting()}
+          class={`min-w-[60px] ${isSubmitting() && activeDecision() !== "deny" ? "opacity-40" : ""}`}
+          testID={`hitl-deny-${props.item.requestId}`}
+          onPress={() => handlePress("deny")}
+        />
+        <ToneButton
+          variant="secondary"
+          size="sm"
+          label={t("agent.perm.allowWorkspace")}
+          busy={isSubmitting() && activeDecision() === "allow_workspace"}
+          disabled={isSubmitting()}
+          class={`min-w-[84px] ${isSubmitting() && activeDecision() !== "allow_workspace" ? "opacity-40" : ""}`}
+          testID={`hitl-workspace-${props.item.requestId}`}
+          onPress={() => handlePress("allow_workspace")}
+        />
+        <ToneButton
+          variant="primary"
+          size="sm"
+          label={t("agent.perm.allowOnce")}
+          busy={isSubmitting() && activeDecision() === "approve_once"}
+          disabled={isSubmitting()}
+          class={`min-w-[84px] ${isSubmitting() && activeDecision() !== "approve_once" ? "opacity-40" : ""}`}
+          testID={`hitl-once-${props.item.requestId}`}
+          onPress={() => handlePress("approve_once")}
+        />
+      </View>
     </View>
   );
 }
@@ -138,15 +218,15 @@ function ServerApprovalInlineCard(props: {
   approval: ApprovalItem;
   onDecide: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
 }): JSX.Element {
-  const submitting = signal(false);
-  const motion = createMessageEnterMotion();
+  const submittingDecision = signal<"approved" | "rejected" | null>(null);
 
   const submit = async (decision: "approved" | "rejected") => {
-    submitting.set(true);
+    if (submittingDecision() !== null) return;
+    submittingDecision.set(decision);
     try {
       await Promise.resolve(props.onDecide(props.approval, decision));
     } finally {
-      submitting.set(false);
+      submittingDecision.set(null);
     }
   };
 
@@ -157,23 +237,51 @@ function ServerApprovalInlineCard(props: {
       payloadPreview: props.approval.payload_preview,
     });
 
+  const redactedPayload = () =>
+    formatApprovalPayloadWithRedaction(presentation().payloadPreview);
+
+  if (props.approval.status !== "pending") {
+    const outcome = mapApprovalStatusToOutcome(props.approval.status);
+    const statusLabel = formatSettledOutcomeLabel(outcome);
+    return (
+      <View
+        testID={`server-approval-${props.approval.id}`}
+        class="w-full py-1 px-1 flex-row items-center gap-2"
+      >
+        <Text class="text-xs text-ink-secondary truncate flex-1">{presentation().title}</Text>
+        <If when={Boolean(presentation().toolCode)}>
+          <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+            {presentation().toolCode ?? ""}
+          </Text>
+        </If>
+        <If when={Boolean(statusLabel)}>
+          <Text
+            class={`text-[11px] shrink-0 ${
+              outcome === "failed"
+                ? "text-destructive"
+                : outcome === "denied"
+                  ? "text-foreground"
+                  : "text-ink-tertiary"
+            }`}
+          >
+            {statusLabel ?? ""}
+          </Text>
+        </If>
+      </View>
+    );
+  }
+
+  const isSubmitting = () => submittingDecision() !== null;
+
   return (
     <View
       testID={`server-approval-${props.approval.id}`}
-      style={{ ...G2, ...motion.style }}
+      style={G2}
       class="rounded-[14px] bg-panel border border-outline p-3 gap-2"
     >
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <View
-            class={`w-2 h-2 rounded-full shrink-0 ${
-              props.approval.status === "pending"
-                ? "bg-warning"
-                : props.approval.status === "approved"
-                  ? "bg-added"
-                  : "bg-destructive"
-            }`}
-          />
+          <View class="w-2 h-2 rounded-full shrink-0 bg-warning" />
           <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
           <If when={Boolean(presentation().toolCode)}>
             <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
@@ -181,53 +289,60 @@ function ServerApprovalInlineCard(props: {
             </Text>
           </If>
         </View>
-        <ToneBadge
-          label={
-            props.approval.status === "pending"
-              ? t("agent.approval.pending")
-              : props.approval.status === "approved"
-                ? t("agent.approval.approved")
-                : t("agent.approval.rejected")
-          }
-          tone={props.approval.status === "pending" ? "warning" : "neutral"}
+        <ToneBadge label={t("agent.approval.pending")} tone="warning" />
+      </View>
+
+      <If when={Boolean(redactedPayload())}>
+        <View style={G2} class="rounded-[8px] bg-code-bg overflow-hidden">
+          <Scroll class="max-h-[320px]" contentClass="px-3 py-2">
+            <Text class="text-xs font-mono text-foreground">{redactedPayload()?.text ?? ""}</Text>
+          </Scroll>
+          <If when={(redactedPayload()?.text.length ?? 0) > 320 || Boolean(redactedPayload()?.truncated)}>
+            <View class="px-3 py-1 bg-code-bg items-center">
+              <Text class="text-[11px] text-ink-tertiary">滚动查看全部</Text>
+            </View>
+          </If>
+        </View>
+      </If>
+
+      <View class="flex-row items-center justify-end gap-2">
+        <ToneButton
+          variant="ghost"
+          size="sm"
+          label={t("agent.perm.deny")}
+          busy={submittingDecision() === "rejected"}
+          disabled={isSubmitting()}
+          class={`min-w-[60px] ${isSubmitting() && submittingDecision() !== "rejected" ? "opacity-40" : ""}`}
+          onPress={() => void submit("rejected")}
+        />
+        <ToneButton
+          variant="primary"
+          size="sm"
+          label={t("agent.approval.approve")}
+          busy={submittingDecision() === "approved"}
+          disabled={isSubmitting()}
+          class={`min-w-[60px] ${isSubmitting() && submittingDecision() !== "approved" ? "opacity-40" : ""}`}
+          onPress={() => void submit("approved")}
         />
       </View>
-      <If when={Boolean(presentation().payloadPreview)}>
-        <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
-        </View>
-      </If>
-      <If when={props.approval.status === "pending"}>
-        <View class="flex-row items-center justify-end gap-2">
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={t("agent.perm.deny")}
-            disabled={submitting()}
-            class="min-w-[60px]"
-            onPress={() => void submit("rejected")}
-          />
-          <ToneButton
-            variant="primary"
-            size="sm"
-            label={t("agent.approval.approve")}
-            busy={submitting()}
-            class="min-w-[60px]"
-            onPress={() => void submit("approved")}
-          />
-        </View>
-      </If>
     </View>
   );
 }
 
 function MessageRow(props: {
   message: ChatMessage;
+  motionGate: SeenMotionGate;
+  isAtBottom: boolean;
   onQuote: (quote: ComposerQuoteRef) => void;
   onServerApproval: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
 }): JSX.Element {
   const isUser = () => props.message.role === "user";
-  const motion = createMessageEnterMotion();
+  const rowMotionStyle = createGatedRowMotion(
+    props.motionGate,
+    props.message.id,
+    isUser(),
+    props.isAtBottom,
+  );
   const senderLabel = () => (isUser() ? "我" : props.message.bot_name || "AI 助手");
   const thinkingStreaming = () =>
     Boolean(props.message.streaming) && !props.message.thinking_done;
@@ -235,7 +350,7 @@ function MessageRow(props: {
   return (
     <View
       testID={`agent-msg-${props.message.id}`}
-      style={motion.style}
+      style={rowMotionStyle}
       class={`w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
     >
       <View
@@ -311,12 +426,46 @@ function FloatingScrollBottomPill(props: { onPress: () => void }): JSX.Element {
 }
 
 export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
-  // Independent per-field signal per NSH #7538
-  const steerText = signal("");
   const scrolledUp = signal(false);
   const quotedMessage = signal<ComposerQuoteRef | null>(null);
-
+  const streamExit = signal<StreamingExitState>({ visible: false, exiting: false });
+  const motionGate = createSeenMotionGate();
+  let lastConvId: string | null = null;
+  let exitTimer: ReturnType<typeof setTimeout> | null = null;
   let listRef: ListRef | null = null;
+
+  cleanup(() => {
+    if (exitTimer !== null) clearTimeout(exitTimer);
+  });
+
+  // Seed seen message IDs when switching conversations so history never replays entrance motion.
+  effect(() => {
+    const convId = props.store.activeConversation()?.id ?? null;
+    if (convId !== lastConvId) {
+      lastConvId = convId;
+      motionGate.clear();
+      motionGate.seed(props.store.invertedMessages().map((m) => m.id));
+    }
+  });
+
+  // 360ms streaming collapse exit state machine
+  effect(() => {
+    const active = props.store.streaming();
+    const next = reduceStreamingExitState(streamExit(), { type: "stream_change", active });
+    if (next.visible !== streamExit().visible || next.exiting !== streamExit().exiting) {
+      streamExit.set(next);
+    }
+    if (exitTimer !== null) {
+      clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+    if (next.exiting) {
+      exitTimer = setTimeout(() => {
+        exitTimer = null;
+        streamExit.set(reduceStreamingExitState(streamExit(), { type: "exit_done" }));
+      }, STREAM_COLLAPSE_EXIT_MS);
+    }
+  });
 
   const mentionOptions = computed(() => [
     { slug: "all", label: "@all", subtitle: t("agent.mentionAll"), testID: "mention-all-btn" },
@@ -327,6 +476,42 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       testID: `mention-bot-${b.slug}`,
     })),
   ]);
+
+  const pendingPermissionsOnly = computed(() =>
+    props.store.pendingPermissions().filter((p) => p.status === "pending" || p.status === "submitting"),
+  );
+  const pendingServerApprovalsOnly = computed(() =>
+    props.store.serverApprovals().filter((a) => a.status === "pending"),
+  );
+  const collapsedSettledApprovals = computed(() => {
+    const items: SettledApprovalSummaryItem[] = [
+      ...props.store
+        .pendingPermissions()
+        .filter((p) => p.status !== "pending" && p.status !== "submitting")
+        .map((p) => {
+          const pres = formatApprovalPresentation({ title: p.title, toolName: p.toolName });
+          return {
+            id: p.requestId,
+            title: pres.title,
+            toolCode: pres.toolCode,
+            outcome: mapApprovalStatusToOutcome(p.status),
+          };
+        }),
+      ...props.store
+        .serverApprovals()
+        .filter((a) => a.status !== "pending")
+        .map((a) => {
+          const pres = formatApprovalPresentation({ title: a.title, toolName: a.tool_name });
+          return {
+            id: a.id,
+            title: pres.title,
+            toolCode: pres.toolCode,
+            outcome: mapApprovalStatusToOutcome(a.status),
+          };
+        }),
+    ];
+    return collapseAdjacentSettledApprovals(items);
+  });
 
   const handleSend = async (rawText: string) => {
     const quote = quotedMessage();
@@ -339,13 +524,6 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     await props.store.sendPrompt(payload);
   };
 
-  const handleSteer = async () => {
-    const text = steerText().trim();
-    if (!text) return;
-    steerText.set("");
-    await props.store.steerActiveRun(text);
-  };
-
   return (
     <View class="flex-1 bg-background flex-col min-w-0">
       {/* Single 52px Chat Header */}
@@ -354,8 +532,10 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           <Text class="text-base font-semibold text-foreground truncate">
             {props.store.activeConversation()?.title ?? t("common.newConversation")}
           </Text>
-          <If when={props.store.streaming()}>
-            <ToneBadge label={t("agent.status.running")} tone="warning" />
+          <If when={streamExit().visible}>
+            <View class={streamExit().exiting ? "opacity-40" : ""}>
+              <ToneBadge label={t("agent.status.running")} tone="warning" />
+            </View>
           </If>
         </View>
       </View>
@@ -383,13 +563,15 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
               contentClass="py-4 gap-1"
               testID="agent-chat-list"
               onScroll={(ev) => {
-                const isAway = ev.offset.y > 48;
+                const isAway = ev.offset.y > 12;
                 if (isAway !== scrolledUp()) scrolledUp.set(isAway);
               }}
             >
               {(item) => (
                 <MessageRow
                   message={item()}
+                  motionGate={motionGate}
+                  isAtBottom={!scrolledUp()}
                   onQuote={(q) => quotedMessage.set(q)}
                   onServerApproval={(approval, decision) =>
                     void props.store.decideServerApproval(approval, decision)
@@ -400,7 +582,6 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
           </View>
         </If>
 
-        {/* Subtle Floating Jump-to-Bottom Pill */}
         <If when={scrolledUp()}>
           <FloatingScrollBottomPill
             onPress={() => {
@@ -411,16 +592,22 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         </If>
       </View>
 
-      {/* Pending Inline HITL Permission Approvals & Server Approvals */}
+      {/* Pending & Settled Inline HITL Approvals */}
       <If
         when={
-          props.store.pendingPermissions().length > 0 ||
-          props.store.serverApprovals().length > 0
+          pendingPermissionsOnly().length > 0 ||
+          pendingServerApprovalsOnly().length > 0 ||
+          collapsedSettledApprovals().length > 0
         }
       >
         <View class="items-center px-5 pb-2">
           <View class="w-full max-w-[780px] gap-2">
-            <Each of={props.store.pendingPermissions()} key={(p) => p.requestId}>
+            <Each of={collapsedSettledApprovals()} key={(e) => (e.kind === "group" ? e.id : e.item.id)}>
+              {(entry) => (
+                <SettledApprovalGroupRow entry={entry()} />
+              )}
+            </Each>
+            <Each of={pendingPermissionsOnly()} key={(p) => p.requestId}>
               {(perm) => (
                 <PermissionApprovalCard
                   item={perm()}
@@ -430,7 +617,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                 />
               )}
             </Each>
-            <Each of={props.store.serverApprovals()} key={(a) => a.id}>
+            <Each of={pendingServerApprovalsOnly()} key={(a) => a.id}>
               {(approval) => (
                 <ServerApprovalInlineCard
                   approval={approval()}
@@ -444,33 +631,10 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         </View>
       </If>
 
-      {/* Active Local Run Steer Input */}
-      <If when={props.store.streaming() && Boolean(props.store.activeRunId())}>
-        <View class="items-center px-5 pb-2">
-          <View class="w-full max-w-[780px] flex-row items-center gap-2">
-            <ToneInput
-              value={steerText()}
-              placeholder={t("agent.steerPlaceholder")}
-              accessibilityLabel={t("agent.steerA11y")}
-              testID="agent-steer-input"
-              class="flex-1"
-              onChange={(v) => steerText.set(v)}
-              onSubmit={() => void handleSteer()}
-            />
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              label={t("agent.steerBtn")}
-              testID="agent-steer-btn"
-              onPress={() => void handleSteer()}
-            />
-          </View>
-        </View>
-      </If>
-
-      {/* Unified ZCode Single-Box Native Composer */}
+      {/* Unified ZCode Single-Box Native Composer (steer merged into queue bar) */}
       <ZCodeComposer
         testIDPrefix="agent"
+        draftKey={props.store.activeConversation()?.id ?? "agent-default"}
         modelTriggerTestID="agent-engine-trigger"
         modelPickerTestID="agent-engine-picker"
         stopBtnTestID="agent-cancel-btn"
@@ -500,6 +664,14 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         onCycleEffort={() => props.store.cycleReasoningEffort()}
         onClearQuote={() => quotedMessage.set(null)}
         onRemoveQueued={(id) => props.store.removeQueuedMessage(id)}
+        onSteerQueued={
+          props.store.activeRunId()
+            ? (item) => {
+                props.store.removeQueuedMessage(item.id);
+                void props.store.steerActiveRun(item.text);
+              }
+            : undefined
+        }
         onSend={handleSend}
         onEnqueue={(text) => props.store.enqueueMessage(text)}
         onStop={() => void props.store.cancelActiveRun()}

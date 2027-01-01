@@ -1,13 +1,8 @@
 /**
  * ZCodeComposer — Unified ZCode-grade single-box native composer (`rounded-[22px]`)
  * shared by BOTH `ChatStreamPane` (`core.chat`) and `BotsStreamPane` (`core.bots`).
- * - Top strip: quote reply banner, attachment chips, and queued follow-up message pills.
- * - Center: auto-growing multi-line `<Input>` (zero nested box, Chinese IME guarded).
- * - Bottom toolbar:
- *   - Left: Model Selector Popover trigger + Thought Level cycle control (`关闭/低/中/高`)
- *     + `@mention` picker trigger (+ optional quick mentions or voice toggle).
- *   - Right: compact Context Usage indicator (`tabular-nums`) + queue action while
- *     streaming + fixed `28×28` Send ↔ Stop circular button.
+ * Supports per-key draft isolation, queue bar with "立即插队", optional `dictationSlot`
+ * for C6, Chinese IME & repeat guards, and 500ms double-Esc emergency stop.
  */
 import { cleanup, computed, effect, type JSX, keymap, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
@@ -25,8 +20,11 @@ import { ModelSelectorPopover } from "./ModelSelectorPopover";
 import { AGENT_MOTION, G2 } from "./motionPresets";
 import {
   computeContextUsageDisplay,
+  createDoubleEscController,
+  DOUBLE_ESC_WINDOW_MS,
   getEffortMeterProgress,
   type QueuedMessageItem,
+  sharedNshDraftStore,
 } from "./zcodeChatModel";
 
 export interface ComposerQuoteRef {
@@ -49,10 +47,12 @@ export interface ComposerMentionOption {
 
 export interface ZCodeComposerProps {
   testIDPrefix: string;
+  draftKey?: string;
   placeholder: string;
   accessibilityLabel: string;
   initialText?: string;
   streaming: boolean;
+  hasOpenOverlay?: boolean;
   models: GatewayModelItem[];
   selectedModelId: string | null;
   recentModelIds?: string[];
@@ -71,6 +71,7 @@ export interface ZCodeComposerProps {
   quickMentions?: { slug: string; label: string; testID: string }[];
   autoMentionTrigger?: boolean;
   voiceDictationActive?: boolean;
+  dictationSlot?: JSX.Element | null;
   onToggleVoice?: () => void;
   onRegisterTextAppender?: (appender: (snippet: string) => void) => () => void;
   onSelectModel: (model: GatewayModelItem) => void;
@@ -79,6 +80,7 @@ export interface ZCodeComposerProps {
   onClearQuote?: () => void;
   onRemoveAttachment?: (id: string) => void;
   onRemoveQueued?: (id: string) => void;
+  onSteerQueued?: (item: QueuedMessageItem) => void;
   onSend: (text: string) => void | Promise<void>;
   onEnqueue?: (text: string) => void;
   onStop?: () => void;
@@ -103,18 +105,55 @@ function effortLabelText(level: ReasoningEffortLevel): string {
 }
 
 export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
-  // Independent per-field signal per NSH v0.12
-  const composerText = signal(props.initialText ?? "");
+  const initialKey = props.draftKey ?? "";
+  const initialDraft =
+    props.initialText || (initialKey ? sharedNshDraftStore.get(initialKey) : "");
+  const composerText = signal(initialDraft);
   const composerFocused = signal(false);
   const mentionPickerForced = signal(false);
   const mentionActiveIdx = signal(0);
   const modelPickerOpen = signal(false);
+  const escArmedHint = signal(false);
 
   let composerComposing = false;
+  let lastDraftKey = initialKey;
+  let lastSubmitAt = 0;
+  let escHintTimer: ReturnType<typeof setTimeout> | null = null;
+  const doubleEsc = createDoubleEscController(DOUBLE_ESC_WINDOW_MS);
+
+  cleanup(() => {
+    if (escHintTimer !== null) {
+      clearTimeout(escHintTimer);
+      escHintTimer = null;
+    }
+  });
+
+  // Per-target-key draft isolation
+  effect(() => {
+    const key = props.draftKey ?? "";
+    if (key && key !== lastDraftKey) {
+      if (lastDraftKey) {
+        sharedNshDraftStore.set(lastDraftKey, composerText());
+      }
+      lastDraftKey = key;
+      composerComposing = false;
+      doubleEsc.reset();
+      escArmedHint.set(false);
+      composerText.set(sharedNshDraftStore.get(key));
+    }
+  });
+
+  const updateDraft = (next: string) => {
+    composerText.set(next);
+    if (lastDraftKey) {
+      sharedNshDraftStore.set(lastDraftKey, next);
+    }
+  };
 
   if (props.onRegisterTextAppender) {
     const unregister = props.onRegisterTextAppender((snippet) => {
-      composerText.update((cur) => (cur.trim() ? `${cur.trimEnd()} ${snippet}` : snippet));
+      const cur = composerText();
+      updateDraft(cur.trim() ? `${cur.trimEnd()} ${snippet}` : snippet);
     });
     cleanup(() => {
       unregister();
@@ -146,9 +185,9 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
 
   const handlePickMention = (slug: string) => {
     if (props.autoMentionTrigger) {
-      composerText.set(insertAtMention(composerText(), slug));
+      updateDraft(insertAtMention(composerText(), slug));
     } else {
-      composerText.update((cur) => appendMentionToken(cur, slug));
+      updateDraft(appendMentionToken(composerText(), slug));
     }
     mentionPickerForced.set(false);
     mentionActiveIdx.set(0);
@@ -156,12 +195,16 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
 
   const handleSubmitOrEnqueue = async () => {
     if (composerComposing) return;
+    const now = Date.now();
+    if (now - lastSubmitAt < 120) return;
+    lastSubmitAt = now;
+
     const raw = composerText().trim();
     if (!raw) return;
 
     if (props.streaming) {
       if (props.onEnqueue) {
-        composerText.set("");
+        updateDraft("");
         mentionPickerForced.set(false);
         modelPickerOpen.set(false);
         props.onEnqueue(raw);
@@ -169,16 +212,24 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
       return;
     }
 
-    composerText.set("");
+    updateDraft("");
     mentionPickerForced.set(false);
     mentionActiveIdx.set(0);
     modelPickerOpen.set(false);
     await Promise.resolve(props.onSend(raw));
   };
 
-  // Keyboard navigation for pickers with strict 0-leak cleanup
+  // Keyboard navigation + 500ms double-Esc scope stack emergency stop
   effect(() => {
     const unbinds: (() => void)[] = [];
+    const blockingOverlay =
+      showMentionPicker() || modelPickerOpen() || Boolean(props.hasOpenOverlay);
+
+    if (blockingOverlay || !props.streaming) {
+      doubleEsc.reset();
+      escArmedHint.set(false);
+    }
+
     if (showMentionPicker()) {
       unbinds.push(
         keymap.bind(
@@ -223,6 +274,32 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
           { when: "always" },
         ),
       );
+    } else if (props.streaming && props.onStop) {
+      unbinds.push(
+        keymap.bind(
+          "escape",
+          () => {
+            const action = doubleEsc.handleEscape({
+              nowMs: Date.now(),
+              isStreaming: props.streaming,
+              hasBlockingOverlay: Boolean(props.hasOpenOverlay),
+              isComposing: composerComposing,
+            });
+            if (action === "armed") {
+              escArmedHint.set(true);
+              if (escHintTimer !== null) clearTimeout(escHintTimer);
+              escHintTimer = setTimeout(() => {
+                escHintTimer = null;
+                escArmedHint.set(false);
+              }, DOUBLE_ESC_WINDOW_MS + 40);
+            } else if (action === "stop") {
+              escArmedHint.set(false);
+              props.onStop?.();
+            }
+          },
+          { when: "always" },
+        ),
+      );
     }
     return () => {
       for (const unbind of unbinds) {
@@ -238,6 +315,18 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
   const contextUsage = computed(() =>
     computeContextUsageDisplay(props.contextUsedTokens ?? 0, props.contextWindow ?? 0),
   );
+
+  const effectivePlaceholder = computed(() => {
+    if (props.streaming) {
+      return props.onSteerQueued
+        ? "正在回复中，输入消息可排队或立即插队（双击 Esc 停止）…"
+        : "正在回复中，输入消息加入队列（双击 Esc 停止）…";
+    }
+    if (props.quotedMessage) {
+      return `回复 ${props.quotedMessage.senderLabel}…`;
+    }
+    return props.placeholder;
+  });
 
   const hasText = () => composerText().trim().length > 0;
 
@@ -296,7 +385,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
         </View>
       </If>
 
-      {/* Unified Single-Box Floating Composer (22px outer / 10px pad -> 12px concentric inner) */}
+      {/* Unified Single-Box Floating Composer */}
       <View class="items-center px-5 pb-4 pt-1">
         <View
           testID={`${props.testIDPrefix}-composer-box`}
@@ -305,6 +394,9 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             composerFocused() ? "border-ring" : "border-border hover:border-outline"
           }`}
         >
+          {/* Optional Dictation Slot reserved for C6 */}
+          {props.dictationSlot ?? null}
+
           {/* Top Bar: Quote Reply Banner */}
           <If when={Boolean(props.quotedMessage)}>
             <View
@@ -352,18 +444,15 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             </View>
           </If>
 
-          {/* Top Bar: Queued Follow-Up Messages */}
+          {/* Top Bar: Queued Follow-Up Messages with "立即插队" */}
           <If when={Boolean(props.queuedMessages && props.queuedMessages.length > 0)}>
-            <View
-              testID={`${props.testIDPrefix}-queue-bar`}
-              class="gap-1"
-            >
+            <View testID={`${props.testIDPrefix}-queue-bar`} class="gap-1">
               <Each of={props.queuedMessages ?? []} key={(q) => q.id}>
                 {(item, idx) => (
                   <View
                     testID={`${props.testIDPrefix}-queue-item-${item().id}`}
                     style={G2}
-                    class="rounded-[12px] bg-tint-field border border-border px-2.5 py-1.5 flex-row items-center justify-between gap-2"
+                    class="rounded-[12px] bg-tint-field px-2.5 py-1.5 flex-row items-center justify-between gap-2"
                   >
                     <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                       <View class="px-1.5 py-0.5 rounded-full bg-tint-strong shrink-0">
@@ -373,25 +462,37 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                       </View>
                       <Text class="text-xs text-foreground truncate flex-1">{item().text}</Text>
                     </View>
-                    <Button
-                      testID={`${props.testIDPrefix}-queue-remove-${item().id}`}
-                      accessibilityLabel={t("agent.queue.remove")}
-                      style={AGENT_MOTION.press}
-                      onPress={() => props.onRemoveQueued?.(item().id)}
-                      class="w-5 h-5 rounded-full items-center justify-center hover:bg-tint-strong shrink-0"
-                    >
-                      <ToneIcon name="x" size={11} class="tint-ink-secondary" />
-                    </Button>
+                    <View class="flex-row items-center gap-1 shrink-0">
+                      <If when={props.streaming && Boolean(props.onSteerQueued)}>
+                        <Button
+                          testID={`${props.testIDPrefix}-queue-steer-${item().id}`}
+                          style={AGENT_MOTION.press}
+                          onPress={() => props.onSteerQueued?.(item())}
+                          class="px-2 py-0.5 rounded-full bg-tint-strong hover:bg-panel active:scale-[0.97]"
+                        >
+                          <Text class="text-[11px] font-medium text-foreground">立即插队</Text>
+                        </Button>
+                      </If>
+                      <Button
+                        testID={`${props.testIDPrefix}-queue-remove-${item().id}`}
+                        accessibilityLabel={t("agent.queue.remove")}
+                        style={AGENT_MOTION.press}
+                        onPress={() => props.onRemoveQueued?.(item().id)}
+                        class="w-5 h-5 rounded-full items-center justify-center hover:bg-tint-strong shrink-0"
+                      >
+                        <ToneIcon name="x" size={11} class="tint-ink-secondary" />
+                      </Button>
+                    </View>
                   </View>
                 )}
               </Each>
             </View>
           </If>
 
-          {/* Auto-growing Multi-line Input (zero nested box) */}
+          {/* Auto-growing Multi-line Input */}
           <Input
             value={composerText()}
-            placeholder={props.placeholder}
+            placeholder={effectivePlaceholder()}
             multiline={true}
             autoCorrect={false}
             spellCheck={false}
@@ -405,7 +506,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
             onCompositionChange={({ composing }) => {
               composerComposing = composing;
             }}
-            onChange={({ value }) => composerText.set(value)}
+            onChange={({ value }) => updateDraft(value)}
             onSubmit={() => {
               if (!composerComposing) void handleSubmitOrEnqueue();
             }}
@@ -413,9 +514,7 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
 
           {/* Bottom Toolbar */}
           <View class="flex-row items-center justify-between gap-2">
-            {/* Left Controls: Model Selector + Thought Level + @mention + Optional Voice/Quick Mentions */}
             <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-              {/* Model / Engine Selector Trigger */}
               <Button
                 testID={props.modelTriggerTestID ?? `${props.testIDPrefix}-model-trigger`}
                 accessibilityLabel={t("agent.selectEngineA11y")}
@@ -436,7 +535,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 <ToneIcon name="chevron-down" size={12} class="tint-ink-secondary shrink-0" />
               </Button>
 
-              {/* Thought Level Cycle Control */}
               <If when={props.supportedEffortLevels.length > 0}>
                 <Button
                   testID={`${props.testIDPrefix}-effort-cycle`}
@@ -484,7 +582,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 </Button>
               </If>
 
-              {/* @mention Trigger */}
               <If when={(props.mentionOptions?.length ?? 0) > 0}>
                 <Button
                   testID={`${props.testIDPrefix}-mention-trigger`}
@@ -505,7 +602,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 </Button>
               </If>
 
-              {/* Quick Mentions (Bots) */}
               <If when={Boolean(props.quickMentions && props.quickMentions.length > 0)}>
                 <View class="flex-row items-center gap-1 overflow-hidden">
                   <Each of={props.quickMentions ?? []} key={(q) => q.slug}>
@@ -523,7 +619,6 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
                 </View>
               </If>
 
-              {/* Voice Dictation Toggle (Chat) */}
               <If when={Boolean(props.onToggleVoice)}>
                 <Button
                   testID={`${props.testIDPrefix}-voice-toggle`}
@@ -564,8 +659,18 @@ export function ZCodeComposer(props: ZCodeComposerProps): JSX.Element {
               </If>
             </View>
 
-            {/* Right Controls: Context Usage + Queue Button (while streaming) + Fixed 28x28 Send/Stop */}
             <View class="flex-row items-center gap-1.5 shrink-0">
+              <If when={escArmedHint()}>
+                <View
+                  testID={`${props.testIDPrefix}-esc-hint`}
+                  class="px-2 py-0.5 rounded-full bg-tint-field"
+                >
+                  <Text class="text-[11px] font-medium text-ink-secondary">
+                    再按一次 Esc 停止
+                  </Text>
+                </View>
+              </If>
+
               <If when={Boolean(contextUsage())}>
                 <View
                   testID={`${props.testIDPrefix}-context-usage`}
