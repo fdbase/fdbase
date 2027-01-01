@@ -32,6 +32,7 @@ impl PiRpcAdapter {
 
         let mut env = build_sanitized_env(&[]);
         apply_sanitized_extra_env(&mut env, &ctx.env, &[]);
+        crate::network_proxy::active_network_proxy_config().inject_into_child_env(&mut env);
 
         let state_machine = Arc::new(Mutex::new(RunRaceStateMachine::new()));
         state_machine.lock().await.mark_starting()?;

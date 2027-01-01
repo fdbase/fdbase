@@ -16,13 +16,23 @@ use super::sandbox::LocalWorkspaceSandbox;
 pub struct LocalWorkspaceToolRegistry {
     sandbox: Arc<LocalWorkspaceSandbox>,
     specs: Vec<AgentToolSpec>,
+    plan_mode: bool,
 }
 
 impl LocalWorkspaceToolRegistry {
     pub fn new(sandbox: Arc<LocalWorkspaceSandbox>) -> Self {
+        Self::new_with_plan_mode(sandbox, false)
+    }
+
+    pub fn new_with_plan_mode(sandbox: Arc<LocalWorkspaceSandbox>, plan_mode: bool) -> Self {
+        let mut specs = local_coding_tool_specs();
+        if plan_mode {
+            specs.retain(|s| s.risk_level == AgentToolRiskLevel::ReadOnly);
+        }
         Self {
             sandbox,
-            specs: local_coding_tool_specs(),
+            specs,
+            plan_mode,
         }
     }
 }
@@ -38,7 +48,20 @@ impl AgentToolRegistry for LocalWorkspaceToolRegistry {
         cancel: CancellationToken,
     ) -> AgentBoxFuture<'a, AgentResult<AgentToolResult>> {
         let sandbox = Arc::clone(&self.sandbox);
+        let plan_mode = self.plan_mode;
         Box::pin(async move {
+            if plan_mode && matches!(call.name.as_str(), "file_edit" | "file_write" | "run_shell") {
+                return Ok(AgentToolResult {
+                    call_id: call.id,
+                    tool_name: call.name,
+                    output: serde_json::json!({
+                        "error": "PLAN_MODE_READ_ONLY: mutating and shell tools are blocked while plan_mode is active"
+                    })
+                    .to_string(),
+                    success: false,
+                    metadata: None,
+                });
+            }
             match sandbox
                 .execute_tool(&call.name, &call.arguments, cancel)
                 .await

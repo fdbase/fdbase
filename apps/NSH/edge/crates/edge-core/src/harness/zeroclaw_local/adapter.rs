@@ -19,6 +19,7 @@ use crate::harness::types::{
     AdapterStartContext, LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessProtocol,
     LocalHarnessSession, ManagedProcess, RunRaceStateMachine,
 };
+use crate::permission_rules::PermissionRulesStore;
 
 use super::events::agent_usage_to_local;
 pub use super::events::{LocalHarnessEventSink, LocalHitlApprovalHandler};
@@ -55,13 +56,32 @@ impl ZeroClawLocalAdapter {
     /// `rustls/ring` HTTP LLM provider bridge and Space `MemoryHub` (when bound in `ctx.env`
     /// or `ctx.request.memory_hub_mcp`).
     pub async fn start(ctx: AdapterStartContext) -> EdgeResult<LocalHarnessSession> {
-        let llm_config = EdgeLlmConfig::resolve(ctx.request.model.as_deref(), &ctx.env)?;
+        Self::start_with_trust_and_rules(ctx, None, None).await
+    }
+
+    /// Starts an in-process sandboxed ZeroClaw local session with injected `FolderTrustStore`
+    /// (`ReadOnly` hard-blocks writes) and workspace `PermissionRulesStore`.
+    pub async fn start_with_trust_and_rules(
+        ctx: AdapterStartContext,
+        trust_store: Option<Arc<FolderTrustStore>>,
+        permission_rules: Option<Arc<PermissionRulesStore>>,
+    ) -> EdgeResult<LocalHarnessSession> {
+        let mut llm_config = EdgeLlmConfig::resolve(ctx.request.model.as_deref(), &ctx.env)?;
+        llm_config.reasoning_effort = ctx.request.reasoning_effort.clone();
         let billing_mode = llm_config.billing_mode.to_string();
         let provider: Arc<dyn AgentModelProvider> =
             Arc::new(EdgeHttpModelProvider::new(llm_config)?);
         let memory =
             resolve_space_memory_provider_with_mcp(&ctx.env, ctx.request.memory_hub_mcp.as_ref());
-        Self::start_with_provider_and_memory(ctx, provider, memory, billing_mode, None).await
+        Self::start_with_provider_memory_and_rules(
+            ctx,
+            provider,
+            memory,
+            billing_mode,
+            trust_store,
+            permission_rules,
+        )
+        .await
     }
 
     /// Starts an in-process sandboxed ZeroClaw local session with an injected
@@ -75,7 +95,15 @@ impl ZeroClawLocalAdapter {
     ) -> EdgeResult<LocalHarnessSession> {
         let memory =
             resolve_space_memory_provider_with_mcp(&ctx.env, ctx.request.memory_hub_mcp.as_ref());
-        Self::start_with_provider_and_memory(ctx, provider, memory, billing_mode, trust_store).await
+        Self::start_with_provider_memory_and_rules(
+            ctx,
+            provider,
+            memory,
+            billing_mode,
+            trust_store,
+            None,
+        )
+        .await
     }
 
     /// Starts an in-process sandboxed ZeroClaw local session with explicit `AgentModelProvider`
@@ -87,6 +115,30 @@ impl ZeroClawLocalAdapter {
         billing_mode: String,
         trust_store: Option<Arc<FolderTrustStore>>,
     ) -> EdgeResult<LocalHarnessSession> {
+        Self::start_with_provider_memory_and_rules(
+            ctx,
+            provider,
+            memory,
+            billing_mode,
+            trust_store,
+            None,
+        )
+        .await
+    }
+
+    /// Starts an in-process sandboxed ZeroClaw local session with explicit provider, memory,
+    /// `FolderTrustStore`, and workspace `PermissionRulesStore`.
+    pub async fn start_with_provider_memory_and_rules(
+        ctx: AdapterStartContext,
+        provider: Arc<dyn AgentModelProvider>,
+        memory: Arc<dyn AgentMemoryProvider>,
+        billing_mode: String,
+        trust_store: Option<Arc<FolderTrustStore>>,
+        permission_rules: Option<Arc<PermissionRulesStore>>,
+    ) -> EdgeResult<LocalHarnessSession> {
+        let plan_mode = ctx.request.plan_mode;
+        let permission_mode = ctx.request.permission_mode;
+        let workspace_root = ctx.resolved_cwd.clone();
         let sandbox = Arc::new(LocalWorkspaceSandbox::open(
             &ctx.resolved_cwd.to_string_lossy(),
             &ctx.allowed_roots,
@@ -95,8 +147,9 @@ impl ZeroClawLocalAdapter {
             &ctx.env,
             ctx.kill_grace,
         )?);
-        let tool_registry: Arc<dyn AgentToolRegistry> =
-            Arc::new(LocalWorkspaceToolRegistry::new(sandbox));
+        let tool_registry: Arc<dyn AgentToolRegistry> = Arc::new(
+            LocalWorkspaceToolRegistry::new_with_plan_mode(sandbox, plan_mode),
+        );
 
         let state_machine = Arc::new(Mutex::new(RunRaceStateMachine::new()));
         state_machine.lock().await.mark_starting()?;
@@ -158,13 +211,17 @@ impl ZeroClawLocalAdapter {
         let done_loop = done_token.clone();
 
         let exit_handle = tokio::spawn(async move {
-            let approvals: Arc<dyn AgentApprovalHandler> = Arc::new(LocalHitlApprovalHandler::new(
-                run_id_loop.clone(),
-                server_id.clone(),
-                conversation_id.clone(),
-                sm_loop.clone(),
-                event_tx.clone(),
-            ));
+            let approvals: Arc<dyn AgentApprovalHandler> =
+                Arc::new(LocalHitlApprovalHandler::with_policy(
+                    run_id_loop.clone(),
+                    server_id.clone(),
+                    conversation_id.clone(),
+                    sm_loop.clone(),
+                    event_tx.clone(),
+                    Some(workspace_root),
+                    permission_mode,
+                    permission_rules,
+                ));
             let event_sink: Arc<dyn AgentEventSink> = Arc::new(LocalHarnessEventSink::new(
                 run_id_loop.clone(),
                 server_id.clone(),
@@ -178,9 +235,17 @@ impl ZeroClawLocalAdapter {
                 .with_memory(memory)
                 .with_approvals(approvals);
 
+            let system_prompt = if plan_mode {
+                format!(
+                    "{LOCAL_ZEROCLAW_SYSTEM_PROMPT}\n\n[PLAN MODE ACTIVE]: You are in read-only planning mode. Inspect files and produce a concrete plan without modifying files or executing shell commands."
+                )
+            } else {
+                LOCAL_ZEROCLAW_SYSTEM_PROMPT.to_string()
+            };
+
             let run_cfg = AgentRunConfig {
                 session_id: Some(external_session_id.clone()),
-                system_prompt: Some(LOCAL_ZEROCLAW_SYSTEM_PROMPT.to_string()),
+                system_prompt: Some(system_prompt),
                 max_steps: Self::DEFAULT_MAX_STEPS,
                 parallel_tool_calls: true,
                 auto_approve_read_only: true,

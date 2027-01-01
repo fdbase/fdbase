@@ -2,6 +2,7 @@
 //! approvals and event streams into `edge-core`'s `RunRaceStateMachine` and `LocalHarnessEvent`.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use fdbase_agent_zeroclaw::{
@@ -16,11 +17,19 @@ use crate::harness::types::{
     LocalHarnessEvent, LocalHarnessEventPayload, LocalHarnessUsage, PermissionDecision,
     PermissionOption, RunRaceStateMachine,
 };
+use crate::permission_rules::{
+    AddPermissionRuleRequest, PermissionMode, PermissionRuleKind, PermissionRulesStore,
+};
 
 use super::sandbox::LocalDiffPatch;
 
 /// Slot 4a (`AgentApprovalHandler`): bridges ZeroClaw HITL approval requests into
 /// `RunRaceStateMachine` and emits `LocalHarnessEventPayload::PermissionRequest`.
+///
+/// Enforces orthogonal `PermissionMode` (`ask` | `guarded` | `auto`), persisted workspace
+/// allowlist rules (`<data_dir>/permission-rules.json`), and relaxed execution policy
+/// (a single denied mutating tool returns `ApprovalDecision::Deny { reason }` without
+/// cancelling read-only tools in the same turn).
 pub struct LocalHitlApprovalHandler {
     run_id: String,
     server_id: Option<String>,
@@ -28,6 +37,9 @@ pub struct LocalHitlApprovalHandler {
     state_machine: Arc<Mutex<RunRaceStateMachine>>,
     event_tx: mpsc::Sender<LocalHarnessEvent>,
     session_approved_tools: Mutex<HashSet<String>>,
+    workspace_root: Option<PathBuf>,
+    permission_mode: PermissionMode,
+    permission_rules: Option<Arc<PermissionRulesStore>>,
 }
 
 impl LocalHitlApprovalHandler {
@@ -38,6 +50,29 @@ impl LocalHitlApprovalHandler {
         state_machine: Arc<Mutex<RunRaceStateMachine>>,
         event_tx: mpsc::Sender<LocalHarnessEvent>,
     ) -> Self {
+        Self::with_policy(
+            run_id,
+            server_id,
+            conversation_id,
+            state_machine,
+            event_tx,
+            None,
+            PermissionMode::Guarded,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_policy(
+        run_id: String,
+        server_id: Option<String>,
+        conversation_id: Option<String>,
+        state_machine: Arc<Mutex<RunRaceStateMachine>>,
+        event_tx: mpsc::Sender<LocalHarnessEvent>,
+        workspace_root: Option<PathBuf>,
+        permission_mode: PermissionMode,
+        permission_rules: Option<Arc<PermissionRulesStore>>,
+    ) -> Self {
         Self {
             run_id,
             server_id,
@@ -45,7 +80,52 @@ impl LocalHitlApprovalHandler {
             state_machine,
             event_tx,
             session_approved_tools: Mutex::new(HashSet::new()),
+            workspace_root,
+            permission_mode,
+            permission_rules,
         }
+    }
+
+    fn is_allowlisted_by_workspace_rules(&self, request: &ApprovalRequest) -> bool {
+        let (Some(ws), Some(store)) = (&self.workspace_root, &self.permission_rules) else {
+            return false;
+        };
+        if request.tool_name == "run_shell" {
+            if let Some(cmd) = request.arguments.get("command").and_then(|v| v.as_str()) {
+                return store.allows_bash_command(ws, cmd);
+            }
+            return false;
+        }
+        store.allows_tool(ws, &request.tool_name)
+    }
+
+    fn persist_workspace_rule(&self, request: &ApprovalRequest) {
+        let (Some(ws), Some(store)) = (&self.workspace_root, &self.permission_rules) else {
+            return;
+        };
+        let (kind, pattern) = if request.tool_name == "run_shell" {
+            let cmd = request
+                .arguments
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let prefix: String = cmd.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+            if prefix.is_empty() {
+                return;
+            }
+            (PermissionRuleKind::BashPrefix, prefix)
+        } else if request.tool_name.starts_with("mcp__") {
+            (PermissionRuleKind::McpTool, request.tool_name.clone())
+        } else {
+            (PermissionRuleKind::ToolName, request.tool_name.clone())
+        };
+        let _ = store.add(AddPermissionRuleRequest {
+            workspace_root: ws.to_string_lossy().to_string(),
+            kind,
+            pattern,
+            note: Some("approved via inline HITL allow_workspace".to_string()),
+        });
     }
 }
 
@@ -56,12 +136,22 @@ impl AgentApprovalHandler for LocalHitlApprovalHandler {
         cancel: CancellationToken,
     ) -> AgentBoxFuture<'a, AgentResult<ApprovalDecision>> {
         Box::pin(async move {
+            // `PermissionMode::Auto` approves workspace-scoped mutating tools automatically
+            // (FolderTrust::ReadOnly and plan_mode hard-block before/during tool execution).
+            if self.permission_mode == PermissionMode::Auto {
+                return Ok(ApprovalDecision::Allow);
+            }
+
             if self
                 .session_approved_tools
                 .lock()
                 .await
                 .contains(&request.tool_name)
             {
+                return Ok(ApprovalDecision::Allow);
+            }
+
+            if self.is_allowlisted_by_workspace_rules(&request) {
                 return Ok(ApprovalDecision::Allow);
             }
 
@@ -100,6 +190,11 @@ impl AgentApprovalHandler for LocalHitlApprovalHandler {
                                     kind: Some("allow_always".to_string()),
                                 },
                                 PermissionOption {
+                                    option_id: "allow_workspace".to_string(),
+                                    label: "Always allow in workspace".to_string(),
+                                    kind: Some("allow_workspace".to_string()),
+                                },
+                                PermissionOption {
                                     option_id: "deny".to_string(),
                                     label: "Deny".to_string(),
                                     kind: Some("reject_once".to_string()),
@@ -127,25 +222,42 @@ impl AgentApprovalHandler for LocalHitlApprovalHandler {
             };
 
             if decision.behavior.eq_ignore_ascii_case("allow") {
-                let session_scope = decision
+                let workspace_scope = decision
                     .scope
                     .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("session"))
+                    .is_some_and(|s| s.eq_ignore_ascii_case("workspace"))
                     || decision
                         .option_id
                         .as_deref()
-                        .is_some_and(|s| s == "allow_session");
-                if session_scope {
+                        .is_some_and(|s| s == "allow_workspace");
+                if workspace_scope {
+                    self.persist_workspace_rule(&request);
                     self.session_approved_tools
                         .lock()
                         .await
                         .insert(request.tool_name);
+                } else {
+                    let session_scope = decision
+                        .scope
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("session"))
+                        || decision
+                            .option_id
+                            .as_deref()
+                            .is_some_and(|s| s == "allow_session");
+                    if session_scope {
+                        self.session_approved_tools
+                            .lock()
+                            .await
+                            .insert(request.tool_name);
+                    }
                 }
                 Ok(ApprovalDecision::Allow)
             } else {
                 Ok(ApprovalDecision::Deny {
                     reason: decision
                         .reason
+                        .filter(|r| !r.trim().is_empty())
                         .unwrap_or_else(|| format!("user denied tool '{}'", request.tool_name)),
                 })
             }

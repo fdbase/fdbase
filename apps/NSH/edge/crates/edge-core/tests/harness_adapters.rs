@@ -73,6 +73,9 @@ fn base_run_request(run_id: &str, engine: &str, cwd: &std::path::Path) -> LocalH
         own_memory_mode: Default::default(),
         strict_setting_sources: false,
         memory_hub_mcp: None,
+        reasoning_effort: None,
+        plan_mode: false,
+        permission_mode: Default::default(),
     }
 }
 
