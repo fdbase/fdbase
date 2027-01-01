@@ -268,6 +268,7 @@ impl ToolHandler for TableCreateRecordTool {
                     CreateRecordRequest {
                         data,
                         body_markdown,
+                        parent_record_id: None,
                     },
                 )
                 .await?;
@@ -338,6 +339,8 @@ impl ToolHandler for TableUpdateRecordTool {
                         data,
                         body_markdown,
                         expected_version: None,
+                        parent_record_id: None,
+                        clear_parent: None,
                     },
                 )
                 .await?;

@@ -345,6 +345,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
         Some(&CreateRecordRequest {
             data: json!({ "note": "LOSSLESS_TABLE_TOKEN row payload" }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -534,6 +535,7 @@ async fn plugin_toggle_hides_routes_tools_search_and_preserves_pg17_data_lossles
         Some(&CreateRecordRequest {
             data: json!({ "note": "blocked" }),
             body_markdown: None,
+            parent_record_id: None,
         }),
     )
     .await?;

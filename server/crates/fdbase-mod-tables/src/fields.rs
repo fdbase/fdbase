@@ -9,19 +9,26 @@ use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use fdbase_proto::dto::tables::TableFieldView;
 use fdbase_proto::{AppError, FieldType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+pub use crate::fields_cell::{parse_strict_calendar_date, validate_strong_cell_value};
+use crate::fields_feishu::{
+    parse_ai_field_options, parse_auto_number_options, parse_button_options, parse_lookup_options,
+    validate_barcode_options, validate_bi_relation_options, validate_currency_options,
+    validate_number_options, validate_progress_options, validate_rating_options,
+    validate_stage_options,
+};
 use crate::formula::validate_formula_syntax;
 pub use crate::rollup::{
-    RollupAgg, RollupOptions, compute_rollup, enrich_records_computed_fields, extract_relation_ids,
-    parse_rollup_options, topological_sort_formula_fields,
+    RollupAgg, RollupOptions, compute_rollup, enrich_records_all_computed_fields,
+    enrich_records_computed_fields, extract_relation_ids, parse_rollup_options,
+    topological_sort_formula_fields,
 };
 
-/// Unified field kind covering both legacy base [`FieldType`] variants and W20 strong field types.
+/// Unified field kind covering base [`FieldType`] variants and full Feishu Bitable strong field types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrongFieldType {
@@ -38,6 +45,24 @@ pub enum StrongFieldType {
     Relation,
     Rollup,
     Formula,
+    Currency,
+    Progress,
+    Rating,
+    Phone,
+    Barcode,
+    Location,
+    Attachment,
+    Stage,
+    Group,
+    BiRelation,
+    Lookup,
+    CreatedTime,
+    UpdatedTime,
+    CreatedBy,
+    UpdatedBy,
+    AutoNumber,
+    Button,
+    AiField,
 }
 
 impl StrongFieldType {
@@ -58,6 +83,24 @@ impl StrongFieldType {
             Self::Relation => "relation",
             Self::Rollup => "rollup",
             Self::Formula => "formula",
+            Self::Currency => "currency",
+            Self::Progress => "progress",
+            Self::Rating => "rating",
+            Self::Phone => "phone",
+            Self::Barcode => "barcode",
+            Self::Location => "location",
+            Self::Attachment => "attachment",
+            Self::Stage => "stage",
+            Self::Group => "group",
+            Self::BiRelation => "bi_relation",
+            Self::Lookup => "lookup",
+            Self::CreatedTime => "created_time",
+            Self::UpdatedTime => "updated_time",
+            Self::CreatedBy => "created_by",
+            Self::UpdatedBy => "updated_by",
+            Self::AutoNumber => "auto_number",
+            Self::Button => "button",
+            Self::AiField => "ai_field",
         }
     }
 
@@ -65,13 +108,27 @@ impl StrongFieldType {
     #[must_use]
     pub const fn to_storage_field_type(self) -> FieldType {
         match self {
-            Self::Text | Self::Member | Self::Relation | Self::Rollup | Self::Formula => {
-                FieldType::Text
-            }
-            Self::Number => FieldType::Number,
+            Self::Text
+            | Self::Member
+            | Self::Relation
+            | Self::Rollup
+            | Self::Formula
+            | Self::Phone
+            | Self::Barcode
+            | Self::Location
+            | Self::Attachment
+            | Self::Group
+            | Self::BiRelation
+            | Self::Lookup
+            | Self::CreatedBy
+            | Self::UpdatedBy
+            | Self::AutoNumber
+            | Self::Button
+            | Self::AiField => FieldType::Text,
+            Self::Number | Self::Currency | Self::Progress | Self::Rating => FieldType::Number,
             Self::Boolean => FieldType::Boolean,
-            Self::Date | Self::DateRange => FieldType::Date,
-            Self::Select => FieldType::Select,
+            Self::Date | Self::DateRange | Self::CreatedTime | Self::UpdatedTime => FieldType::Date,
+            Self::Select | Self::Stage => FieldType::Select,
             Self::MultiSelect => FieldType::MultiSelect,
             Self::Url => FieldType::Url,
             Self::Email => FieldType::Email,
@@ -99,6 +156,11 @@ impl StrongFieldType {
         if options_json.get("relation_field").is_some() && options_json.get("agg").is_some() {
             return Self::Rollup;
         }
+        if options_json.get("relation_field").is_some()
+            && options_json.get("target_field").is_some()
+        {
+            return Self::Lookup;
+        }
         if options_json.get("target_table_id").is_some()
             || options_json.get("relation_target").is_some()
         {
@@ -114,10 +176,45 @@ impl StrongFieldType {
         Self::resolve(field.field_type, &field.options_json)
     }
 
-    /// Returns `true` for dynamically computed fields (`rollup` and `formula`).
+    /// Returns `true` for read-only dynamically computed or system-synthesized fields.
     #[must_use]
     pub const fn is_computed(self) -> bool {
-        matches!(self, Self::Rollup | Self::Formula)
+        matches!(
+            self,
+            Self::Rollup
+                | Self::Formula
+                | Self::Lookup
+                | Self::CreatedTime
+                | Self::UpdatedTime
+                | Self::CreatedBy
+                | Self::UpdatedBy
+                | Self::AutoNumber
+        )
+    }
+
+    /// Returns `true` for computed/system fields that cannot be pushed down directly to SQL
+    /// columns and therefore require bounded in-memory evaluation when filtered/sorted.
+    #[must_use]
+    pub const fn requires_memory_eval(self) -> bool {
+        matches!(
+            self,
+            Self::Rollup | Self::Formula | Self::Lookup | Self::CreatedBy | Self::UpdatedBy
+        )
+    }
+
+    /// Returns `true` for numeric field kinds supporting numeric sort/filter/aggregation.
+    #[must_use]
+    pub const fn is_numeric(self) -> bool {
+        matches!(
+            self,
+            Self::Number | Self::Currency | Self::Progress | Self::Rating
+        )
+    }
+
+    /// Returns `true` for one-way or bidirectional relation fields.
+    #[must_use]
+    pub const fn is_relation_like(self) -> bool {
+        matches!(self, Self::Relation | Self::BiRelation)
     }
 }
 
@@ -160,6 +257,24 @@ impl FromStr for StrongFieldType {
             "relation" => Ok(Self::Relation),
             "rollup" => Ok(Self::Rollup),
             "formula" => Ok(Self::Formula),
+            "currency" => Ok(Self::Currency),
+            "progress" => Ok(Self::Progress),
+            "rating" => Ok(Self::Rating),
+            "phone" => Ok(Self::Phone),
+            "barcode" => Ok(Self::Barcode),
+            "location" => Ok(Self::Location),
+            "attachment" => Ok(Self::Attachment),
+            "stage" => Ok(Self::Stage),
+            "group" => Ok(Self::Group),
+            "bi_relation" => Ok(Self::BiRelation),
+            "lookup" => Ok(Self::Lookup),
+            "created_time" => Ok(Self::CreatedTime),
+            "updated_time" => Ok(Self::UpdatedTime),
+            "created_by" => Ok(Self::CreatedBy),
+            "updated_by" => Ok(Self::UpdatedBy),
+            "auto_number" => Ok(Self::AutoNumber),
+            "button" => Ok(Self::Button),
+            "ai_field" => Ok(Self::AiField),
             other => Err(AppError::BadRequest(format!(
                 "unsupported field type '{other}'"
             ))),
@@ -222,6 +337,12 @@ pub fn validate_field_options(field_type: FieldType, options_json: &Value) -> Re
 
     match StrongFieldType::resolve(field_type, options_json) {
         StrongFieldType::Select | StrongFieldType::MultiSelect => validate_select_options(obj)?,
+        StrongFieldType::Stage => validate_stage_options(obj)?,
+        StrongFieldType::Number => validate_number_options(obj)?,
+        StrongFieldType::Currency => validate_currency_options(obj)?,
+        StrongFieldType::Progress => validate_progress_options(obj)?,
+        StrongFieldType::Rating => validate_rating_options(obj)?,
+        StrongFieldType::Barcode => validate_barcode_options(obj)?,
         StrongFieldType::DateRange => validate_date_range_options(obj)?,
         StrongFieldType::Member => {
             if let Some(v) = obj.get("multiple")
@@ -233,19 +354,39 @@ pub fn validate_field_options(field_type: FieldType, options_json: &Value) -> Re
             }
         }
         StrongFieldType::Relation => validate_relation_options(obj)?,
+        StrongFieldType::BiRelation => validate_bi_relation_options(obj)?,
         StrongFieldType::Rollup => {
             let _ = parse_rollup_options(options_json)?;
+        }
+        StrongFieldType::Lookup => {
+            let _ = parse_lookup_options(options_json)?;
         }
         StrongFieldType::Formula => {
             let parsed = parse_formula_options(options_json)?;
             validate_formula_syntax(&parsed.expression)?;
         }
+        StrongFieldType::AutoNumber => {
+            let _ = parse_auto_number_options(options_json)?;
+        }
+        StrongFieldType::Button => {
+            let _ = parse_button_options(options_json)?;
+        }
+        StrongFieldType::AiField => {
+            let _ = parse_ai_field_options(options_json)?;
+        }
         StrongFieldType::Text
-        | StrongFieldType::Number
         | StrongFieldType::Boolean
         | StrongFieldType::Date
         | StrongFieldType::Url
-        | StrongFieldType::Email => {}
+        | StrongFieldType::Email
+        | StrongFieldType::Phone
+        | StrongFieldType::Location
+        | StrongFieldType::Attachment
+        | StrongFieldType::Group
+        | StrongFieldType::CreatedTime
+        | StrongFieldType::UpdatedTime
+        | StrongFieldType::CreatedBy
+        | StrongFieldType::UpdatedBy => {}
     }
 
     Ok(())
@@ -321,7 +462,7 @@ pub fn canonicalize_field_options(field_type: FieldType, options_json: Value) ->
     let strong_type = StrongFieldType::resolve(field_type, &options_json);
     if !matches!(
         strong_type,
-        StrongFieldType::Select | StrongFieldType::MultiSelect
+        StrongFieldType::Select | StrongFieldType::MultiSelect | StrongFieldType::Stage
     ) {
         return options_json;
     }
@@ -412,6 +553,10 @@ fn validate_date_range_options(obj: &Map<String, Value>) -> Result<(), AppError>
         ));
     }
     Ok(())
+}
+
+pub(crate) fn validate_select_options_map(obj: &Map<String, Value>) -> Result<(), AppError> {
+    validate_select_options(obj)
 }
 
 fn validate_select_options(obj: &Map<String, Value>) -> Result<(), AppError> {
@@ -507,306 +652,6 @@ fn validate_relation_options(obj: &Map<String, Value>) -> Result<(), AppError> {
         ));
     }
     Ok(())
-}
-
-// ============================================================================
-// Cell Value Validation
-// ============================================================================
-
-/// Strictly validates an ISO-8601 calendar date (`YYYY-MM-DD`, or `YYYY-MM-DD[T ]HH:MM...`)
-/// against real calendar dates (rejecting impossible dates like `2026-02-30` or `2026-13-01`
-/// that would crash PostgreSQL `::date` casts).
-pub fn parse_strict_calendar_date(raw: &str, field_key: &str) -> Result<NaiveDate, AppError> {
-    let trimmed = raw.trim();
-    let bytes = trimmed.as_bytes();
-    if bytes.len() < 10
-        || !bytes[0..4].iter().all(u8::is_ascii_digit)
-        || bytes[4] != b'-'
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
-        || bytes[7] != b'-'
-        || !bytes[8..10].iter().all(u8::is_ascii_digit)
-    {
-        return Err(AppError::BadRequest(format!(
-            "field '{field_key}' expects a valid YYYY-MM-DD calendar date (got '{trimmed}')"
-        )));
-    }
-
-    let date = NaiveDate::parse_from_str(&trimmed[..10], "%Y-%m-%d").map_err(|_| {
-        AppError::BadRequest(format!(
-            "field '{field_key}' has invalid calendar date '{trimmed}'"
-        ))
-    })?;
-
-    if trimmed.len() > 10 {
-        let sep = bytes[10];
-        if !matches!(sep, b'T' | b't' | b' ') {
-            return Err(AppError::BadRequest(format!(
-                "field '{field_key}' has invalid ISO date/time format '{trimmed}'"
-            )));
-        }
-        let valid_ts = DateTime::parse_from_rfc3339(trimmed).is_ok()
-            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
-            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f").is_ok()
-            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M").is_ok()
-            || NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M").is_ok();
-        if !valid_ts {
-            return Err(AppError::BadRequest(format!(
-                "field '{field_key}' has invalid ISO timestamp '{trimmed}'"
-            )));
-        }
-    }
-
-    Ok(date)
-}
-
-/// Validates a non-null cell value against a [`TableFieldView`], supporting both base
-/// [`FieldType`]s and extended W20 strong field types.
-pub fn validate_strong_cell_value(field: &TableFieldView, value: &Value) -> Result<(), AppError> {
-    let key = &field.key;
-    match StrongFieldType::from_field(field) {
-        StrongFieldType::Text => {
-            if !value.is_string() {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' expects a string ({})",
-                    field.field_type
-                )));
-            }
-        }
-        StrongFieldType::Date => {
-            let s = value.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!(
-                    "field '{key}' expects a YYYY-MM-DD date string ({})",
-                    field.field_type
-                ))
-            })?;
-            if !s.trim().is_empty() {
-                let _ = parse_strict_calendar_date(s, key)?;
-            }
-        }
-        StrongFieldType::Number => {
-            if !value.is_number() {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' expects a number"
-                )));
-            }
-        }
-        StrongFieldType::Boolean => {
-            if !value.is_boolean() {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' expects a boolean"
-                )));
-            }
-        }
-        StrongFieldType::Url => {
-            let s = value.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects a URL string"))
-            })?;
-            let trimmed = s.trim();
-            if !trimmed.is_empty() {
-                let parsed = url::Url::parse(trimmed).map_err(|_| {
-                    AppError::BadRequest(format!("field '{key}' has invalid URL '{trimmed}'"))
-                })?;
-                if !matches!(parsed.scheme(), "http" | "https") {
-                    return Err(AppError::BadRequest(format!(
-                        "field '{key}' URL must use http or https scheme"
-                    )));
-                }
-            }
-        }
-        StrongFieldType::Email => {
-            let s = value.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects an email string"))
-            })?;
-            let trimmed = s.trim();
-            if !trimmed.is_empty() && !is_valid_email(trimmed) {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' has invalid email '{trimmed}'"
-                )));
-            }
-        }
-        StrongFieldType::Select => {
-            let s = value.as_str().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects a string choice"))
-            })?;
-            if !s.is_empty() {
-                let opts = extract_select_options(&field.options_json);
-                if !opts.is_empty() && !opts.iter().any(|o| o.label == s) {
-                    return Err(AppError::BadRequest(format!(
-                        "field '{key}' value '{s}' is not in allowed choices"
-                    )));
-                }
-            }
-        }
-        StrongFieldType::MultiSelect => {
-            let arr = value.as_array().ok_or_else(|| {
-                AppError::BadRequest(format!("field '{key}' expects an array of strings"))
-            })?;
-            let opts = extract_select_options(&field.options_json);
-            for item in arr {
-                let s = item.as_str().ok_or_else(|| {
-                    AppError::BadRequest(format!(
-                        "field '{key}' multi_select items must be strings"
-                    ))
-                })?;
-                if !opts.is_empty() && !opts.iter().any(|o| o.label == s) {
-                    return Err(AppError::BadRequest(format!(
-                        "field '{key}' choice '{s}' is not in allowed choices"
-                    )));
-                }
-            }
-        }
-        StrongFieldType::DateRange => validate_date_range_cell(key, value)?,
-        StrongFieldType::Member => validate_member_cell(key, &field.options_json, value)?,
-        StrongFieldType::Relation => validate_relation_cell(key, value)?,
-        StrongFieldType::Rollup | StrongFieldType::Formula => {
-            return Err(AppError::BadRequest(format!(
-                "field '{key}' is a computed {} field and cannot be written directly",
-                StrongFieldType::from_field(field)
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_date_range_cell(key: &str, value: &Value) -> Result<(), AppError> {
-    if let Some(s) = value.as_str() {
-        if !s.trim().is_empty() {
-            let _ = parse_strict_calendar_date(s, key)?;
-        }
-        return Ok(());
-    }
-    let Some(obj) = value.as_object() else {
-        return Err(AppError::BadRequest(format!(
-            "field '{key}' date_range expects a date string or {{ start, end?, reminder_at? }} object"
-        )));
-    };
-    let start = obj
-        .get("start")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AppError::BadRequest(format!(
-                "field '{key}' date_range requires non-empty string 'start'"
-            ))
-        })?;
-    let start_date = parse_strict_calendar_date(start, key)?;
-
-    if let Some(end_val) = obj.get("end")
-        && !end_val.is_null()
-    {
-        let end = end_val.as_str().map(str::trim).ok_or_else(|| {
-            AppError::BadRequest(format!("field '{key}' date_range 'end' must be a string"))
-        })?;
-        if !end.is_empty() {
-            let end_date = parse_strict_calendar_date(end, key)?;
-            if end_date < start_date {
-                return Err(AppError::BadRequest(format!(
-                    "field '{key}' date_range 'end' ({end}) cannot be before 'start' ({start})"
-                )));
-            }
-        }
-    }
-
-    if let Some(rem) = obj.get("reminder_at")
-        && !rem.is_null()
-    {
-        let rem_str = rem.as_str().map(str::trim).ok_or_else(|| {
-            AppError::BadRequest(format!(
-                "field '{key}' date_range 'reminder_at' must be a string"
-            ))
-        })?;
-        if !rem_str.is_empty() {
-            let _ = parse_strict_calendar_date(rem_str, key)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_member_cell(key: &str, options_json: &Value, value: &Value) -> Result<(), AppError> {
-    let multiple_allowed = options_json
-        .get("multiple")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-
-    if let Some(arr) = value.as_array() {
-        if !multiple_allowed {
-            return Err(AppError::BadRequest(format!(
-                "field '{key}' member does not allow multiple values"
-            )));
-        }
-        for item in arr {
-            validate_single_member_item(key, item)?;
-        }
-        return Ok(());
-    }
-    validate_single_member_item(key, value)
-}
-
-fn validate_single_member_item(key: &str, item: &Value) -> Result<(), AppError> {
-    if let Some(s) = item.as_str() {
-        if s.trim().is_empty() {
-            return Err(AppError::BadRequest(format!(
-                "field '{key}' member identifier must not be empty"
-            )));
-        }
-        return Ok(());
-    }
-    if let Some(obj) = item.as_object()
-        && obj
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    {
-        return Ok(());
-    }
-    Err(AppError::BadRequest(format!(
-        "field '{key}' member expects a user ID string or {{ id, name? }} object"
-    )))
-}
-
-fn validate_relation_cell(key: &str, value: &Value) -> Result<(), AppError> {
-    if let Some(arr) = value.as_array() {
-        for item in arr {
-            validate_single_relation_item(key, item)?;
-        }
-        return Ok(());
-    }
-    validate_single_relation_item(key, value)
-}
-
-fn validate_single_relation_item(key: &str, item: &Value) -> Result<(), AppError> {
-    if item.is_string() {
-        return Ok(());
-    }
-    if let Some(obj) = item.as_object()
-        && obj
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    {
-        return Ok(());
-    }
-    Err(AppError::BadRequest(format!(
-        "field '{key}' relation expects record ID string(s) or {{ id, label? }} object(s)"
-    )))
-}
-
-fn is_valid_email(email: &str) -> bool {
-    if email.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let mut parts = email.split('@');
-    let Some(local) = parts.next() else {
-        return false;
-    };
-    let Some(domain) = parts.next() else {
-        return false;
-    };
-    if parts.next().is_some() || local.is_empty() || domain.is_empty() {
-        return false;
-    }
-    domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
 }
 
 #[cfg(test)]

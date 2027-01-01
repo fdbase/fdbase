@@ -224,6 +224,7 @@ async fn execute_plan(
             let r = CreateRecordRequest {
                 data: row.clone(),
                 body_markdown: Some(plan.extraction.excerpt.clone()),
+                parent_record_id: None,
             };
             let created = svc.tables.create_record(p, tid, r).await?;
             svc.core.events.publish(SystemEvent::TableUpdated {

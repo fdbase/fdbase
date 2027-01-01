@@ -282,6 +282,7 @@ async fn pg17_tables_security_ai_tools_hitl_sse_search_shares_canvas_and_workspa
         Some(&CreateRecordRequest {
             data: json!({ "title": "CLASSIFIED_SPACE_B_ROW" }),
             body_markdown: Some("secret body".to_string()),
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -323,6 +324,7 @@ async fn pg17_tables_security_ai_tools_hitl_sse_search_shares_canvas_and_workspa
         Some(&CreateRecordRequest {
             data: json!({ "title": "Blocked" }),
             body_markdown: None,
+            parent_record_id: None,
         }),
     )
     .await?;
@@ -337,6 +339,7 @@ async fn pg17_tables_security_ai_tools_hitl_sse_search_shares_canvas_and_workspa
         Some(&CreateRecordRequest {
             data: json!({ "title": "Hyperion Enterprise", "amount": 50, "status": "Won" }),
             body_markdown: Some("Notes about QuantumFlux architecture in body.".to_string()),
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )
@@ -381,6 +384,8 @@ async fn pg17_tables_security_ai_tools_hitl_sse_search_shares_canvas_and_workspa
             data: json!({ "amount": 60 }),
             body_markdown: None,
             expected_version: None,
+            parent_record_id: None,
+            clear_parent: None,
         }),
         StatusCode::OK,
     )

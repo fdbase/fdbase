@@ -10,6 +10,7 @@ use sqlx::{Postgres, QueryBuilder};
 
 use crate::aggregate::PG_NUMERIC_REGEX;
 use crate::domain::{SortSpec, ValidatedRecordQuery};
+use crate::fields::StrongFieldType;
 use crate::query_eval::{
     FilterCondition, FilterGroup, FilterLogicOp, FilterNode, FilterOperator, MAX_FILTER_DEPTH,
     SortDir, SortRule,
@@ -157,6 +158,11 @@ fn push_record_sort(qb: &mut QueryBuilder<'_, Postgres>, query: &ValidatedRecord
             qb.push(query.sort_dir_sql);
             qb.push(", id ASC");
         }
+        SortSpec::RowSeq => {
+            qb.push(" ORDER BY row_seq ");
+            qb.push(query.sort_dir_sql);
+            qb.push(" NULLS LAST, id ASC");
+        }
         SortSpec::FieldText(key) => {
             qb.push(" ORDER BY (data_json ->> ");
             qb.push_bind(key.clone());
@@ -236,7 +242,34 @@ fn push_sql_filter_condition(
     }
 
     let field_opt = fields_by_key.get(key).copied();
-    let is_number_field = field_opt.is_some_and(|f| f.field_type == FieldType::Number);
+    if let Some(f) = field_opt {
+        match StrongFieldType::from_field(f) {
+            StrongFieldType::CreatedTime => {
+                push_sql_system_condition(
+                    qb,
+                    "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+                    cond,
+                );
+                return;
+            }
+            StrongFieldType::UpdatedTime => {
+                push_sql_system_condition(
+                    qb,
+                    "to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+                    cond,
+                );
+                return;
+            }
+            StrongFieldType::AutoNumber => {
+                push_sql_system_condition(qb, "COALESCE(row_seq::text, '')", cond);
+                return;
+            }
+            _ => {}
+        }
+    }
+    let is_number_field = field_opt.is_some_and(|f| {
+        StrongFieldType::from_field(f).is_numeric() || f.field_type == FieldType::Number
+    });
 
     match cond.op {
         FilterOperator::IsEmpty => push_sql_is_empty(qb, key),
@@ -718,29 +751,52 @@ fn push_view_sorts(
             "body_markdown" => {
                 qb.push(format!("body_markdown {dir_sql} NULLS LAST"));
             }
+            "row_seq" => {
+                qb.push(format!("row_seq {dir_sql} NULLS LAST"));
+            }
             _ => {
-                let is_num = fields_by_key
+                let strong_opt = fields_by_key
                     .get(key)
-                    .is_some_and(|f| f.field_type == FieldType::Number);
-                if is_num {
-                    push_sql_numeric_expr(qb, key);
-                    qb.push(format!(" {dir_sql} NULLS LAST"));
-                } else {
-                    qb.push("(CASE WHEN jsonb_typeof(data_json -> ");
-                    qb.push_bind(key.to_string());
-                    qb.push(") = 'object' THEN COALESCE(data_json -> ");
-                    qb.push_bind(key.to_string());
-                    qb.push(" ->> 'start', data_json -> ");
-                    qb.push_bind(key.to_string());
-                    qb.push(" ->> 'name', data_json -> ");
-                    qb.push_bind(key.to_string());
-                    qb.push(" ->> 'label', data_json -> ");
-                    qb.push_bind(key.to_string());
-                    qb.push(" ->> 'id', data_json ->> ");
-                    qb.push_bind(key.to_string());
-                    qb.push(") ELSE data_json ->> ");
-                    qb.push_bind(key.to_string());
-                    qb.push(format!(" END) {dir_sql} NULLS LAST"));
+                    .map(|f| StrongFieldType::from_field(f));
+                match strong_opt {
+                    Some(StrongFieldType::CreatedTime) => {
+                        qb.push(format!("created_at {dir_sql} NULLS LAST"));
+                    }
+                    Some(StrongFieldType::UpdatedTime) => {
+                        qb.push(format!("updated_at {dir_sql} NULLS LAST"));
+                    }
+                    Some(StrongFieldType::AutoNumber) => {
+                        qb.push(format!("row_seq {dir_sql} NULLS LAST"));
+                    }
+                    Some(st) if st.is_numeric() => {
+                        push_sql_numeric_expr(qb, key);
+                        qb.push(format!(" {dir_sql} NULLS LAST"));
+                    }
+                    _ => {
+                        let is_num = fields_by_key
+                            .get(key)
+                            .is_some_and(|f| f.field_type == FieldType::Number);
+                        if is_num {
+                            push_sql_numeric_expr(qb, key);
+                            qb.push(format!(" {dir_sql} NULLS LAST"));
+                        } else {
+                            qb.push("(CASE WHEN jsonb_typeof(data_json -> ");
+                            qb.push_bind(key.to_string());
+                            qb.push(") = 'object' THEN COALESCE(data_json -> ");
+                            qb.push_bind(key.to_string());
+                            qb.push(" ->> 'start', data_json -> ");
+                            qb.push_bind(key.to_string());
+                            qb.push(" ->> 'name', data_json -> ");
+                            qb.push_bind(key.to_string());
+                            qb.push(" ->> 'label', data_json -> ");
+                            qb.push_bind(key.to_string());
+                            qb.push(" ->> 'id', data_json ->> ");
+                            qb.push_bind(key.to_string());
+                            qb.push(") ELSE data_json ->> ");
+                            qb.push_bind(key.to_string());
+                            qb.push(format!(" END) {dir_sql} NULLS LAST"));
+                        }
+                    }
                 }
             }
         }

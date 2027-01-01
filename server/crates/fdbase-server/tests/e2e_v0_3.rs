@@ -880,6 +880,7 @@ async fn pg17_v0_2_to_v0_3_hot_upgrade_and_broken_binary_automatic_rollback_dril
         Some(&CreateRecordRequest {
             data: json!({ "title": "pre-upgrade-row" }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )

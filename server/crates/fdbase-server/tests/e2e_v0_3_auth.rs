@@ -1495,6 +1495,7 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         Some(&CreateRecordRequest {
             data: json!({ "title": "Row 1 Public Value" }),
             body_markdown: None,
+            parent_record_id: None,
         }),
         StatusCode::CREATED,
     )

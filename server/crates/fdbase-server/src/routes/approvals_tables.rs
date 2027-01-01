@@ -44,6 +44,7 @@ pub(super) async fn execute_approved_bot_table_action(
                         CreateRecordRequest {
                             data,
                             body_markdown,
+                            parent_record_id: None,
                         },
                     )
                     .await?;
@@ -99,6 +100,8 @@ pub(super) async fn execute_approved_bot_table_action(
                             data,
                             body_markdown,
                             expected_version: None,
+                            parent_record_id: None,
+                            clear_parent: None,
                         },
                     )
                     .await?;

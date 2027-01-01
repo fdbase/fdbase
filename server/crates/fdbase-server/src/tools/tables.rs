@@ -7,7 +7,7 @@ use std::str::FromStr;
 use fdbase_mod_tables::{FilterGroup, SortRule, StrongFieldType, TablesService};
 use fdbase_proto::dto::tables::{
     CreateFieldRequest, CreateTableRequest, QueryRecordsRequest, TableAggregateRequest,
-    TableRecordView,
+    TableRecordView, TableViewConfig,
 };
 use fdbase_proto::{AppError, Principal, RecordId, SpaceId, TableId};
 use serde_json::{Map, Value, json};
@@ -105,21 +105,72 @@ pub fn parse_create_table_args(
         .and_then(Value::as_str)
         .map(str::to_string);
     let icon = args.get("icon").and_then(Value::as_str).map(str::to_string);
-    let fields: Option<Vec<CreateFieldRequest>> = args
-        .get("fields")
+    let fields: Option<Vec<CreateFieldRequest>> = match args.get("fields").filter(|v| !v.is_null())
+    {
+        None => None,
+        Some(Value::Array(items)) => {
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                parsed.push(parse_strong_create_field_arg(item)?);
+            }
+            Some(parsed)
+        }
+        Some(_) => {
+            return Err(AppError::BadRequest(
+                "invalid 'fields' specification: expected an array".into(),
+            ));
+        }
+    };
+    let views: Option<Vec<TableViewConfig>> = args
+        .get("views")
         .filter(|v| !v.is_null())
         .cloned()
         .map(serde_json::from_value)
         .transpose()
-        .map_err(|err| AppError::BadRequest(format!("invalid 'fields' specification: {err}")))?;
+        .map_err(|err| AppError::BadRequest(format!("invalid 'views' specification: {err}")))?;
     Ok(CreateTableRequest {
         space_id,
         name,
         description,
         icon,
         fields,
-        views: None,
+        views,
     })
+}
+
+/// Parses a single field definition accepting any of the 27+ [`StrongFieldType`] names
+/// directly in `field_type` by normalizing to PG storage [`FieldType`] + `options_json.semantic_type`.
+pub fn parse_strong_create_field_arg(item: &Value) -> Result<CreateFieldRequest, AppError> {
+    let mut normalized = item.clone();
+    if let Some(obj) = normalized.as_object_mut()
+        && let Some(raw_ft) = obj
+            .get("field_type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        && let Ok(strong) = raw_ft.parse::<StrongFieldType>()
+    {
+        let base_ft = strong.to_storage_field_type();
+        obj.insert(
+            "field_type".to_string(),
+            Value::String(base_ft.as_str().to_string()),
+        );
+        if strong.as_str() != base_ft.as_str() {
+            let opts = obj
+                .entry("options_json".to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(opts_map) = opts.as_object_mut()
+                && !opts_map.contains_key("semantic_type")
+                && !opts_map.contains_key("kind")
+            {
+                opts_map.insert(
+                    "semantic_type".to_string(),
+                    Value::String(strong.as_str().to_string()),
+                );
+            }
+        }
+    }
+    serde_json::from_value(normalized)
+        .map_err(|err| AppError::BadRequest(format!("invalid field specification: {err}")))
 }
 
 /// Truncates a string to `max_chars` Unicode scalar values, returning `(preview, was_truncated)`.
@@ -236,7 +287,7 @@ pub async fn exec_table_get_schema_shared(
                 "key": f.key,
                 "name": f.name,
                 "field_type": f.field_type,
-                "semantic_type": format!("{semantic:?}").to_lowercase(),
+                "semantic_type": semantic.as_str(),
                 "computed": semantic.is_computed(),
                 "required": f.required,
                 "options_json": f.options_json,
@@ -502,6 +553,8 @@ mod tests {
             data: json!({ "title": title, "notes": extra, "secret": "hidden" }),
             body_markdown: body.to_string(),
             version: 1,
+            row_seq: None,
+            parent_record_id: None,
             created_by: None,
             updated_by: None,
             created_at: Utc::now(),
