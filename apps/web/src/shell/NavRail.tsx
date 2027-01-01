@@ -49,7 +49,6 @@ export interface NavRailProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   enabledPlugins?: Record<string, boolean>;
-  pendingApprovalCount: number;
   chatDot?: NavDotKind | null;
   updateCheck: UpdateCheckResponse | null;
   versionLabel: string;

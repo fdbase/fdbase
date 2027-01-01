@@ -1,0 +1,232 @@
+import { act, useEffect, type ChangeEvent } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatStreamEvent, ConversationSummary } from '../api/types';
+import { installMiniDom } from '../test/miniDom';
+
+const mockState = vi.hoisted(() => ({
+  listMessages: vi.fn(async () => []),
+  streamChatMessage: vi.fn(),
+  refreshApprovals: vi.fn(async () => {}),
+  refreshConversations: vi.fn(async () => {}),
+  clearConversationPendingApproval: vi.fn(),
+}));
+
+vi.mock('../state/app-store', () => ({
+  useAppState: () => ({
+    user: {
+      id: 'user-1',
+      display_name: 'Alice',
+      email: 'alice@example.com',
+      role: 'owner',
+    },
+    approvals: [],
+    refreshApprovals: mockState.refreshApprovals,
+    refreshConversations: mockState.refreshConversations,
+    clearConversationPendingApproval:
+      mockState.clearConversationPendingApproval,
+  }),
+}));
+
+vi.mock('./useGatewayModels', () => ({
+  useGatewayModels: () => ({
+    models: [],
+    recentKeys: [],
+    markRecentModel: vi.fn(),
+  }),
+}));
+
+vi.mock('../api/endpoints', () => ({
+  decideApproval: vi.fn(async () => ({})),
+  listKbDocuments: vi.fn(async () => []),
+  listMessages: mockState.listMessages,
+  listTables: vi.fn(async () => []),
+  listTools: vi.fn(async () => []),
+  stopConversationStream: vi.fn(async () => ({ stopped: true })),
+}));
+
+vi.mock('../api/client', () => ({
+  editMessageAndResend: vi.fn(async () => {}),
+  humanizeApiError: (err: unknown) =>
+    err instanceof Error ? err.message : String(err),
+  listSkills: vi.fn(async () => []),
+  regenerateMessage: vi.fn(async () => {}),
+  streamChatMessage: mockState.streamChatMessage,
+}));
+
+import { useChatCanvas } from './useChatCanvas';
+
+function makeConversation(
+  overrides: Partial<ConversationSummary> = {},
+): ConversationSummary {
+  return {
+    id: 'conv-1',
+    org_id: 'org-1',
+    space_id: 'space-1',
+    title: 'Initial Title',
+    agent_name: 'FDBase Agent',
+    agent_color: 'neutral',
+    provider_id: null,
+    model_override: null,
+    last_message_preview: '',
+    pending_approval_count: 0,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('useChatCanvas P1-W1 regression: conversation object-identity refresh during active stream', () => {
+  let root: Root | null = null;
+  let teardownDom: (() => void) | null = null;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const dom = installMiniDom();
+    teardownDom = dom.teardown;
+    root = createRoot(dom.container);
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    teardownDom?.();
+    teardownDom = null;
+  });
+
+  it('does NOT abort an active stream or wipe traces/thinking/queue/usage when conversation summary object identity changes for the same id', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let emitStreamEvent: ((ev: ChatStreamEvent) => void) | null = null;
+    let resolveStream: (() => void) | null = null;
+
+    mockState.streamChatMessage.mockImplementation(
+      (
+        _convId: string,
+        _body: unknown,
+        onEvent: (ev: ChatStreamEvent) => void,
+        signal?: AbortSignal,
+      ) => {
+        capturedSignal = signal;
+        emitStreamEvent = onEvent;
+        return new Promise<void>((resolve) => {
+          resolveStream = resolve;
+        });
+      },
+    );
+
+    let latestHook: ReturnType<typeof useChatCanvas> | null = null;
+    function Harness({ conv }: { conv: ConversationSummary | null }) {
+      const hook = useChatCanvas(conv);
+      useEffect(() => {
+        latestHook = hook;
+      });
+      latestHook = hook;
+      return null;
+    }
+
+    const convV1 = makeConversation({
+      id: 'conv-1',
+      title: '新对话',
+      updated_at: '2026-01-01T00:00:00Z',
+    });
+
+    await act(async () => {
+      root!.render(<Harness conv={convV1} />);
+    });
+
+    expect(mockState.listMessages).toHaveBeenCalledTimes(1);
+
+    // Start streaming a prompt.
+    await act(async () => {
+      void latestHook!.handleSend({ extraContext: '帮我查询最新审批状态' });
+    });
+
+    expect(mockState.streamChatMessage).toHaveBeenCalledTimes(1);
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal!.aborted).toBe(false);
+    expect(latestHook!.isStreaming).toBe(true);
+
+    // Emit thinking, tool_call, and usage events while stream is in flight, plus enqueue a follow-up message.
+    await act(async () => {
+      emitStreamEvent!({
+        type: 'thinking_delta',
+        delta: '正在检索空间上下文…',
+      });
+      emitStreamEvent!({
+        type: 'tool_started',
+        tool_name: 'approvals.list',
+        arguments: { space_id: 'space-1' },
+      });
+      emitStreamEvent!({
+        type: 'done',
+        usage: {
+          prompt_tokens: 120,
+          completion_tokens: 45,
+          total_tokens: 165,
+        },
+      });
+      latestHook!.handleComposerChange({
+        target: { value: '顺便导出表格', selectionStart: 6 },
+      } as unknown as ChangeEvent<HTMLTextAreaElement>);
+    });
+
+    await act(async () => {
+      latestHook!.handleQueueDraft();
+    });
+
+    expect(Object.keys(latestHook!.streamedToolTraces)).toHaveLength(1);
+    expect(Object.keys(latestHook!.streamedThinking)).toHaveLength(1);
+    expect(latestHook!.queuedMessages).toHaveLength(1);
+    expect(latestHook!.usedTokens).toBe(165);
+
+    // Simulate autoTitleConversation() / refreshConversations() / SSE conversation_updated
+    // delivering a brand-new ConversationSummary object reference with the SAME `id`.
+    const convV2 = makeConversation({
+      id: 'conv-1',
+      title: '查询最新审批状态',
+      pending_approval_count: 1,
+      updated_at: '2026-01-01T00:00:05Z',
+    });
+    expect(convV2).not.toBe(convV1);
+    expect(convV2.id).toBe(convV1.id);
+
+    await act(async () => {
+      root!.render(<Harness conv={convV2} />);
+    });
+
+    // P1-W1 core assertions: stream must remain alive and all live stream state must stay intact!
+    expect(capturedSignal!.aborted).toBe(false);
+    expect(latestHook!.isStreaming).toBe(true);
+    expect(Object.keys(latestHook!.streamedToolTraces)).toHaveLength(1);
+    expect(Object.keys(latestHook!.streamedThinking)).toHaveLength(1);
+    expect(latestHook!.queuedMessages).toHaveLength(1);
+    expect(latestHook!.usedTokens).toBe(165);
+    expect(mockState.listMessages).toHaveBeenCalledTimes(1);
+
+    // Switching to a DIFFERENT conversation id MUST abort the stream and reset state.
+    const convOther = makeConversation({
+      id: 'conv-2',
+      title: '另一段对话',
+    });
+
+    await act(async () => {
+      root!.render(<Harness conv={convOther} />);
+    });
+
+    expect(capturedSignal!.aborted).toBe(true);
+    expect(latestHook!.isStreaming).toBe(false);
+    expect(Object.keys(latestHook!.streamedToolTraces)).toHaveLength(0);
+    expect(Object.keys(latestHook!.streamedThinking)).toHaveLength(0);
+    expect(latestHook!.queuedMessages).toHaveLength(0);
+    expect(latestHook!.usedTokens).toBeNull();
+    expect(mockState.listMessages).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveStream?.();
+    });
+  });
+});

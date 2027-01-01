@@ -118,7 +118,7 @@ export function ApprovalInboxPopover({
               <div className="approval-inbox-list">
                 {pendingItems.map((item) => {
                   const expanded = expandedId === item.id;
-                  const busy = busyId === item.id;
+                  const isAnyBusy = busyId !== null;
                   const payloadText = formatPayloadPreview(item.payload_json);
                   return (
                     <div key={item.id} className="approval-inbox-card">
@@ -185,7 +185,7 @@ export function ApprovalInboxPopover({
                           <button
                             type="button"
                             className="approval-inbox-reject-btn"
-                            disabled={busy}
+                            disabled={isAnyBusy}
                             onClick={() => void handleDecide(item, 'reject')}
                           >
                             <X size={12} strokeWidth={2} aria-hidden="true" />
@@ -194,7 +194,7 @@ export function ApprovalInboxPopover({
                           <button
                             type="button"
                             className="approval-inbox-approve-btn"
-                            disabled={busy}
+                            disabled={isAnyBusy}
                             onClick={() => void handleDecide(item, 'approve')}
                           >
                             <Check size={12} strokeWidth={2} aria-hidden="true" />

@@ -308,6 +308,12 @@
   pointer-events: none;
 }
 
+.approval-inbox-dot .notification-dot {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--window-chrome);
+}
+
 .approval-inbox-popover {
   z-index: 60;
   width: 360px;
@@ -322,7 +328,7 @@
   gap: var(--space-10);
   overflow: hidden;
   transform-origin: var(--transform-origin);
-  transition: opacity var(--fade), transform var(--layout);
+  transition: opacity var(--fade), transform var(--morph);
 }
 
 .approval-inbox-popover[data-starting-style],
@@ -502,21 +508,26 @@
   border-radius: var(--radius-pill);
   font-size: var(--text-caption);
   font-weight: 500;
-  transition: background-color var(--hover), opacity var(--hover), transform var(--press);
+  transition: background-color var(--hover), color var(--hover), opacity var(--hover), transform var(--press);
 }
 
 .approval-inbox-reject-btn {
+  background-color: transparent;
+  color: var(--secondary);
+}
+
+.approval-inbox-reject-btn:hover:not(:disabled) {
   background-color: var(--field);
   color: var(--text);
 }
 
-.approval-inbox-reject-btn:hover:not(:disabled) {
-  background-color: var(--field-strong);
+.approval-inbox-approve-btn {
+  background-color: var(--field);
+  color: var(--text);
 }
 
-.approval-inbox-approve-btn {
-  background-color: var(--accent-fill);
-  color: var(--on-accent);
+.approval-inbox-approve-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
 }
 
 .approval-inbox-approve-btn:active:not(:disabled),
@@ -526,6 +537,6 @@
 
 .approval-inbox-reject-btn:disabled,
 .approval-inbox-approve-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: not-allowed;
 }

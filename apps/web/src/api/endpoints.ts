@@ -16,6 +16,8 @@ import type {
   BulkImportRecordsResponse,
   ChannelBindingId,
   ChannelBindingSummary,
+  ChannelImCardCallbackRequest,
+  ChannelImCardCallbackResponse,
   ChannelImCardSummary,
   CompactionRecord,
   ConversationId,
@@ -60,6 +62,7 @@ import type {
   RecordId,
   RemoteSyncReceipt,
   SearchChatMessagesResponse,
+  SendChannelImCardRequest,
   SetupInitRequest,
   SetupInitResponse,
   SetupStatusResponse,
@@ -793,6 +796,31 @@ export function listChannelCards(
     method: 'GET',
     signal,
   });
+}
+
+export function sendChannelImCard(
+  body: SendChannelImCardRequest,
+  signal?: AbortSignal,
+): Promise<ChannelImCardSummary> {
+  return apiFetch<ChannelImCardSummary>('/api/v1/channels/cards', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function submitChannelImCardCallback(
+  body: ChannelImCardCallbackRequest,
+  signal?: AbortSignal,
+): Promise<ChannelImCardCallbackResponse> {
+  return apiFetch<ChannelImCardCallbackResponse>(
+    '/api/v1/channels/cards/callback',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    },
+  );
 }
 
 export function dispatchChannelApprovalCard(

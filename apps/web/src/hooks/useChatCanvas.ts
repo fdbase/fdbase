@@ -494,6 +494,8 @@ export function useChatCanvas(
     [pinToBottom, scrollToBottom],
   );
 
+  const conversationId = conversation?.id ?? null;
+
   useEffect(() => {
     // Abort any in-flight stream when switching conversations.
     if (activeStreamAbortRef.current) {
@@ -513,19 +515,19 @@ export function useChatCanvas(
     setQueuedMessages([]);
     setLastUsage(null);
 
-    if (!conversation) {
+    if (!conversationId) {
       setMessages([]);
       setHistoryPhase({ kind: 'idle' });
       return;
     }
 
     const controller = new AbortController();
-    void loadHistory(conversation.id, controller.signal);
+    void loadHistory(conversationId, controller.signal);
 
     return () => {
       controller.abort();
     };
-  }, [conversation, loadHistory]);
+  }, [conversationId, loadHistory]);
 
   // Cleanup active stream & follow-up timers on unmount or conversation switch.
   useEffect(() => {

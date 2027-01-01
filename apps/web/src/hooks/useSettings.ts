@@ -813,9 +813,9 @@ function extractRoleFormState(
 ): ModelRoleFormState {
   if (!roles) return EMPTY_MODEL_ROLES;
   return {
-    default: encodeRoleSelection(roles.default ?? roles.default_chat, providers),
-    title: encodeRoleSelection(roles.title ?? roles.fast_auxiliary, providers),
-    compact: encodeRoleSelection(roles.compact ?? roles.compaction, providers),
+    default: encodeRoleSelection(roles.default, providers),
+    title: encodeRoleSelection(roles.title, providers),
+    compact: encodeRoleSelection(roles.compact, providers),
     subagent: encodeRoleSelection(roles.subagent, providers),
   };
 }

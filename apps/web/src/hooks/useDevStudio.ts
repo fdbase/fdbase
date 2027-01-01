@@ -62,7 +62,7 @@ export function useDevStudio(activeSpaceId: SpaceId | null) {
         ] = await Promise.all([
           listConnectors(activeSpaceId, signal),
           listChannelBindings(activeSpaceId, signal),
-          listChannelCards(activeSpaceId, signal),
+          listChannelCards(activeSpaceId, undefined, signal),
           listDevStudioProbes(activeSpaceId, signal),
           listFitoutInstalls(activeSpaceId, signal),
         ]);

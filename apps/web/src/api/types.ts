@@ -282,9 +282,11 @@ export interface GatewayModelEntry {
   provider_kind: string;
   capabilities: GatewayModelCapabilities;
   context_window: number;
+  max_output_tokens?: number | null;
   supported_effort_levels: string[];
   default_effort?: string | null;
   is_default: boolean;
+  has_override?: boolean;
 }
 
 export interface GatewayModelsResponse {
@@ -298,11 +300,28 @@ export interface ModelUsageBreakdown {
   completion_tokens: number;
 }
 
+export interface DailyUsageBreakdown {
+  day: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface ProviderUsageBreakdown {
+  provider_id?: string | null;
+  provider_name: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
 export interface UsageSummary {
   total_requests: number;
   prompt_tokens: number;
   completion_tokens: number;
   by_model: ModelUsageBreakdown[];
+  by_day?: DailyUsageBreakdown[];
+  by_provider?: ProviderUsageBreakdown[];
 }
 
 export interface ApprovalSummary {
@@ -366,9 +385,6 @@ export interface ModelRoleAssignments {
   title?: ModelRoleValue;
   compact?: ModelRoleValue;
   subagent?: ModelRoleValue;
-  default_chat?: ModelRoleValue;
-  fast_auxiliary?: ModelRoleValue;
-  compaction?: ModelRoleValue;
 }
 
 export interface SystemSettingsView {
@@ -452,9 +468,16 @@ export interface SendMessageRequest {
   provider_id?: ProviderId | null;
   model_override?: string | null;
   referenced_doc_ids?: DocumentId[];
+  reasoning_effort?: ReasoningEffort | null;
+}
+
+/**
+ * Streaming send request matching `server/crates/fdbase-server/src/routes/chat.rs::StreamMessageRequest`
+ * (`#[serde(flatten)] base: SendMessageRequest` + `attachments` + `workspace_refs`).
+ */
+export interface StreamMessageRequest extends SendMessageRequest {
   workspace_refs?: string[];
   attachments?: ChatAttachmentInput[];
-  reasoning_effort?: ReasoningEffort | null;
 }
 
 export interface EditMessageAndResendRequest {
@@ -679,6 +702,9 @@ export interface SignedReleaseManifest {
   channel: string;
   min_compatible_version: string;
   published_at: string;
+  seq?: number;
+  expires_at?: string | null;
+  key_id?: string | null;
   notes_md: string;
   artifacts: ReleaseArtifact[];
 }
@@ -837,6 +863,7 @@ export interface TableSummary {
   record_count: number;
   field_count: number;
   views?: TableViewConfig[];
+  views_json?: unknown;
   created_by?: UserId | null;
   created_at: string;
   updated_at: string;
@@ -1098,7 +1125,7 @@ export interface ApiTokenSummary {
 
 export interface CreateApiTokenRequest {
   name: string;
-  scopes: ApiTokenScope[];
+  scopes?: ApiTokenScope[];
   expires_in_days?: number | null;
 }
 
@@ -1183,7 +1210,16 @@ export interface McpDiscoveredTool {
   name: string;
   description: string;
   input_schema: Record<string, unknown>;
-  read_only: boolean;
+  read_only?: boolean;
+}
+
+export interface McpToolStats {
+  call_count?: number;
+  error_count?: number;
+  avg_latency_ms?: number;
+  last_latency_ms?: number;
+  last_error?: string | null;
+  last_called_at?: string | null;
 }
 
 export interface McpServerSummary {
@@ -1203,6 +1239,8 @@ export interface McpServerSummary {
   last_error: string | null;
   last_healthy_at: string | null;
   discovered_tools: McpDiscoveredTool[];
+  disabled_tools?: string[];
+  tool_stats?: Record<string, McpToolStats>;
   created_at: string;
   updated_at: string;
 }
@@ -1217,6 +1255,7 @@ export interface CreateMcpServerRequest {
   headers_json?: Record<string, string> | null;
   enabled?: boolean;
   allow_private?: boolean;
+  disabled_tools?: string[] | null;
 }
 
 export interface UpdateMcpServerRequest {
@@ -1228,6 +1267,7 @@ export interface UpdateMcpServerRequest {
   enabled?: boolean;
   allow_private?: boolean;
   reset_circuit?: boolean;
+  disabled_tools?: string[] | null;
 }
 
 export interface McpSyncResponse {
@@ -1261,7 +1301,7 @@ export interface SkillSecurityFinding {
 
 export interface SkillScanReport {
   safe: boolean;
-  findings: SkillSecurityFinding[];
+  findings?: SkillSecurityFinding[];
 }
 
 export interface SkillSummary {
@@ -1884,14 +1924,14 @@ export interface MemoryEntryView {
   provider_id: string;
   strategy_skill_slug: string;
   kind: MemoryKind;
-  tier: MemoryTier;
-  topic_path: string;
-  summary_line: string;
-  content_fingerprint: string;
-  author_kind: MemoryAuthorKind;
-  token_estimate: number;
-  redaction_count: number;
-  version_rev: number;
+  tier?: MemoryTier;
+  topic_path?: string;
+  summary_line?: string;
+  content_fingerprint?: string;
+  author_kind?: MemoryAuthorKind;
+  token_estimate?: number;
+  redaction_count?: number;
+  version_rev?: number;
   content: string;
   source_uri: string;
   source_label: string;
@@ -1999,19 +2039,21 @@ export interface UpdateMemoryProviderConfigRequest {
 }
 
 /* ==========================================================================
-   Channels Approval Cards & Callbacks (P1-3)
+   Channels (`core.channels`) — 1-to-1 with crates/fdbase-proto/src/dto/channels.rs
+   & crates/fdbase-mod-channels/src/protocol.rs
    ========================================================================== */
 
 export type ChannelBindingId = string;
 export type ChannelCardId = string;
+
 export type ChannelProviderKind =
-  | 'telegram'
-  | 'slack'
-  | 'webhook'
   | 'feishu'
   | 'wecom'
-  | 'discord'
-  | (string & {});
+  | 'email'
+  | 'webhook'
+  | 'custom';
+
+export type ChannelCardStatus = 'sent' | 'approved' | 'rejected' | 'expired';
 
 export type ApprovalActionKind = 'approve' | 'reject' | 'comment';
 
@@ -2022,7 +2064,9 @@ export interface ChannelBindingSummary {
   provider_kind: ChannelProviderKind;
   display_name: string;
   external_chat_id: string;
+  conversation_id: ConversationId | null;
   enabled: boolean;
+  has_signing_secret: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -2032,22 +2076,47 @@ export interface CreateChannelBindingRequest {
   provider_kind: ChannelProviderKind;
   display_name: string;
   external_chat_id: string;
-  webhook_url?: string | null;
+  conversation_id?: ConversationId | null;
   signing_secret?: string | null;
 }
 
 export interface ChannelImCardSummary {
   id: ChannelCardId;
-  org_id: OrgId;
+  binding_id: ChannelBindingId;
   space_id: SpaceId;
-  channel_id: ChannelBindingId;
+  approval_id: ApprovalId;
+  callback_token: string;
+  title: string;
+  summary: string;
+  status: ChannelCardStatus;
+  expires_at: string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface SendChannelImCardRequest {
+  binding_id: ChannelBindingId;
   approval_id: ApprovalId;
   title: string;
   summary: string;
-  status: string;
-  expires_at: string;
-  created_at: string;
-  updated_at: string;
+  ttl_secs?: number | null;
+}
+
+export interface ChannelImCardCallbackRequest {
+  callback_token: string;
+  decision: ApprovalDecision;
+  timestamp: number;
+  nonce: string;
+  signature: string;
+  actor_external_id: string;
+  note?: string | null;
+}
+
+export interface ChannelImCardCallbackResponse {
+  card: ChannelImCardSummary;
+  approval_id: ApprovalId;
+  decision: ApprovalDecision;
+  verified: boolean;
 }
 
 export interface DispatchApprovalNotificationRequest {

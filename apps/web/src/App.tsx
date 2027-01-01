@@ -10,6 +10,7 @@ import {
   DesktopInspectorDrawer,
   type DesktopInspectorTab,
 } from './components/DesktopInspectorDrawer';
+import type { LiveSettingsSection } from './hooks/useSettings';
 import { TooltipProvider } from './primitives';
 import { NavRail, type NavDotKind, type NavSection } from './shell/NavRail';
 import { SplitCard } from './shell/SplitCard';
@@ -321,6 +322,8 @@ function WorkspaceApp() {
   } = useAppState();
 
   const [activeSection, setActiveSection] = useState<NavSection>('chat');
+  const [activeSettingsSection, setActiveSettingsSection] =
+    useState<LiveSettingsSection>('spaces');
   const [selectedConversationId, setSelectedConversationId] =
     useState<ConversationId | null>(null);
   const [navHistory, setNavHistory] = useState<NavHistoryState>({
@@ -404,6 +407,13 @@ function WorkspaceApp() {
   const handleNavigateSection = useCallback(
     (next: NavSection) => {
       const target = isSectionEnabled(next) ? next : fallbackSection;
+      if (target === 'approvals') {
+        setActiveSettingsSection('approvals');
+      } else if (target === 'settings') {
+        setActiveSettingsSection((prev) =>
+          prev === 'approvals' ? 'spaces' : prev,
+        );
+      }
       setActiveSection(target);
       pushNavHistory(
         target,
@@ -411,6 +421,22 @@ function WorkspaceApp() {
       );
     },
     [fallbackSection, isSectionEnabled, pushNavHistory, selectedConversationId],
+  );
+
+  const handleSelectSettingsSection = useCallback(
+    (next: LiveSettingsSection) => {
+      setActiveSettingsSection(next);
+      const targetNav: NavSection =
+        next === 'approvals' ? 'approvals' : 'settings';
+      if (effectiveSection !== targetNav) {
+        const resolved = isSectionEnabled(targetNav)
+          ? targetNav
+          : fallbackSection;
+        setActiveSection(resolved);
+        pushNavHistory(resolved, null);
+      }
+    },
+    [effectiveSection, fallbackSection, isSectionEnabled, pushNavHistory],
   );
 
   const handleSelectConversationWithHistory = useCallback(
@@ -452,6 +478,13 @@ function WorkspaceApp() {
       const resolvedSec = isSectionEnabled(target.section)
         ? target.section
         : fallbackSection;
+      if (resolvedSec === 'approvals') {
+        setActiveSettingsSection('approvals');
+      } else if (resolvedSec === 'settings') {
+        setActiveSettingsSection((prev) =>
+          prev === 'approvals' ? 'spaces' : prev,
+        );
+      }
       setActiveSection(resolvedSec);
       if (resolvedSec === 'chat') {
         setSelectedConversationId(target.conversationId);
@@ -471,6 +504,13 @@ function WorkspaceApp() {
       const resolvedSec = isSectionEnabled(target.section)
         ? target.section
         : fallbackSection;
+      if (resolvedSec === 'approvals') {
+        setActiveSettingsSection('approvals');
+      } else if (resolvedSec === 'settings') {
+        setActiveSettingsSection((prev) =>
+          prev === 'approvals' ? 'spaces' : prev,
+        );
+      }
       setActiveSection(resolvedSec);
       if (resolvedSec === 'chat') {
         setSelectedConversationId(target.conversationId);
@@ -929,7 +969,6 @@ function WorkspaceApp() {
             activeSection={effectiveSection}
             onSelectSection={handleNavigateSection}
             enabledPlugins={enabledPlugins}
-            pendingApprovalCount={pendingApprovalCount}
             chatDot={chatNavDot}
             updateCheck={updateCheck}
             versionLabel={versionLabel}
@@ -1028,23 +1067,7 @@ function WorkspaceApp() {
                     </div>
                   }
                 >
-                  {effectiveSection === 'approvals' ? (
-                    <SettingsView
-                      initialSection="approvals"
-                      section="approvals"
-                      onSectionChange={(next) => {
-                        if (next !== 'approvals') {
-                          handleNavigateSection('settings');
-                        }
-                      }}
-                      selectedApprovalId={selectedApprovalId}
-                      onSelectApproval={setSelectedApprovalId}
-                      onJumpToConversation={(convId) => {
-                        handleSelectConversationWithHistory(convId);
-                      }}
-                      onOpenWhatsNew={() => setOverlay({ kind: 'whats_new' })}
-                    />
-                  ) : effectiveSection === 'bots' ? (
+                  {effectiveSection === 'bots' ? (
                     <BotsMatrixView />
                   ) : effectiveSection === 'kb' ? (
                     <KbView
@@ -1075,6 +1098,12 @@ function WorkspaceApp() {
                     />
                   ) : (
                     <SettingsView
+                      section={
+                        effectiveSection === 'approvals'
+                          ? 'approvals'
+                          : activeSettingsSection
+                      }
+                      onSectionChange={handleSelectSettingsSection}
                       selectedApprovalId={selectedApprovalId}
                       onSelectApproval={setSelectedApprovalId}
                       onJumpToConversation={(convId) => {

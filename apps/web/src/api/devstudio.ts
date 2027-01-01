@@ -1,11 +1,25 @@
 import { apiFetch } from './client';
-import type {
-  ApprovalDecision,
-  ApprovalId,
-  ConversationId,
-  OrgId,
-  SpaceId,
-  UserId,
+import type { ApprovalId, OrgId, SpaceId, UserId } from './types';
+
+export {
+  createChannelBinding,
+  deleteChannelBinding,
+  listChannelBindings,
+  listChannelCards,
+  sendChannelImCard,
+  submitChannelImCardCallback,
+} from './endpoints';
+export type {
+  ChannelBindingId,
+  ChannelBindingSummary,
+  ChannelCardId,
+  ChannelCardStatus,
+  ChannelImCardCallbackRequest,
+  ChannelImCardCallbackResponse,
+  ChannelImCardSummary,
+  ChannelProviderKind,
+  CreateChannelBindingRequest,
+  SendChannelImCardRequest,
 } from './types';
 
 /* ==========================================================================
@@ -98,83 +112,7 @@ export interface ConnectorSyncResult {
   outbound_echo_token: string | null;
 }
 
-/* ==========================================================================
-   Channels (`core.channels`) — 1-to-1 with crates/fdbase-proto/src/dto/channels.rs
-   ========================================================================== */
-
-export type ChannelBindingId = string;
-export type ChannelCardId = string;
-
-export type ChannelProviderKind =
-  | 'feishu'
-  | 'wecom'
-  | 'email'
-  | 'webhook'
-  | 'custom';
-
-export type ChannelCardStatus = 'sent' | 'approved' | 'rejected' | 'expired';
-
-export interface ChannelBindingSummary {
-  id: ChannelBindingId;
-  org_id: OrgId;
-  space_id: SpaceId;
-  provider_kind: ChannelProviderKind;
-  display_name: string;
-  external_chat_id: string;
-  conversation_id: ConversationId | null;
-  enabled: boolean;
-  has_signing_secret: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateChannelBindingRequest {
-  space_id: SpaceId;
-  provider_kind: ChannelProviderKind;
-  display_name: string;
-  external_chat_id: string;
-  conversation_id?: ConversationId | null;
-  signing_secret?: string | null;
-}
-
-export interface ChannelImCardSummary {
-  id: ChannelCardId;
-  binding_id: ChannelBindingId;
-  space_id: SpaceId;
-  approval_id: ApprovalId;
-  callback_token: string;
-  title: string;
-  summary: string;
-  status: ChannelCardStatus;
-  expires_at: string;
-  created_at: string;
-  resolved_at: string | null;
-}
-
-export interface SendChannelImCardRequest {
-  binding_id: ChannelBindingId;
-  approval_id: ApprovalId;
-  title: string;
-  summary: string;
-  ttl_secs?: number | null;
-}
-
-export interface ChannelImCardCallbackRequest {
-  callback_token: string;
-  decision: ApprovalDecision;
-  timestamp: number;
-  nonce: string;
-  signature: string;
-  actor_external_id: string;
-  note?: string | null;
-}
-
-export interface ChannelImCardCallbackResponse {
-  card: ChannelImCardSummary;
-  approval_id: ApprovalId;
-  decision: ApprovalDecision;
-  verified: boolean;
-}
+/* Channels (`core.channels`) DTOs are unified in `./types` and re-exported above. */
 
 /* ==========================================================================
    DevStudio (`core.devstudio`) — 1-to-1 with crates/fdbase-proto/src/dto/devstudio.rs
@@ -356,39 +294,6 @@ export function listConnectorRuns(
       signal,
     },
   );
-}
-
-export function listChannelBindings(
-  spaceId: SpaceId,
-  signal?: AbortSignal,
-): Promise<ChannelBindingSummary[]> {
-  const qs = buildQuery({ space_id: spaceId });
-  return apiFetch<ChannelBindingSummary[]>(`/api/v1/channels/bindings${qs}`, {
-    method: 'GET',
-    signal,
-  });
-}
-
-export function createChannelBinding(
-  req: CreateChannelBindingRequest,
-  signal?: AbortSignal,
-): Promise<ChannelBindingSummary> {
-  return apiFetch<ChannelBindingSummary>('/api/v1/channels/bindings', {
-    method: 'POST',
-    body: JSON.stringify(req),
-    signal,
-  });
-}
-
-export function listChannelCards(
-  spaceId: SpaceId,
-  signal?: AbortSignal,
-): Promise<ChannelImCardSummary[]> {
-  const qs = buildQuery({ space_id: spaceId });
-  return apiFetch<ChannelImCardSummary[]>(`/api/v1/channels/cards${qs}`, {
-    method: 'GET',
-    signal,
-  });
 }
 
 export function listDevStudioProbes(

@@ -1484,11 +1484,11 @@ function SpaceSkillsTab() {
                   <div className="ext-scan-banner is-danger">
                     <ShieldAlert size={15} strokeWidth={1.75} />
                     <span>
-                      发现 {scanState.report.findings.length} 项安全风险，请修复后再保存：
+                      发现 {(scanState.report.findings ?? []).length} 项安全风险，请修复后再保存：
                     </span>
                   </div>
                   <div className="ext-finding-list">
-                    {scanState.report.findings.map((finding, idx) => (
+                    {(scanState.report.findings ?? []).map((finding, idx) => (
                       <div
                         key={`${finding.rule_id}-${finding.line}-${idx}`}
                         className="ext-finding-item"

@@ -38,7 +38,6 @@ import type {
   RecordId,
   RecordMarkdownProjection,
   RegenerateMessageRequest,
-  SendMessageRequest,
   SessionId,
   SessionSummary,
   ShareLinkId,
@@ -46,6 +45,7 @@ import type {
   SkillScanReport,
   SkillSummary,
   SpaceId,
+  StreamMessageRequest,
   SystemEvent,
   TableId,
   TableObsidianExportResponse,
@@ -525,7 +525,7 @@ async function streamChatSsePost(
 
 export async function streamChatMessage(
   conversationId: ConversationId,
-  body: SendMessageRequest,
+  body: StreamMessageRequest,
   onEvent: (ev: ChatStreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
