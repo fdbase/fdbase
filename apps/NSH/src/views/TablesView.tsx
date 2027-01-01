@@ -5,112 +5,46 @@
  * All view renderers, in-cell popovers, modals, cross-platform wire contracts, and
  * cached formula/rollup evaluation live in cohesive modules under `./tables/`.
  */
-import { cleanup, computed, effect, type JSX, signal, View } from "nsh";
-import {
-  CodeBlockHighlight,
-  createRichEditor,
-  type DataTableColumn,
-  type DataTableRef,
-  type DataTableSelection,
-  type DataTableSort,
-  type RichEditorSession,
-  RichLink,
-  StarterKit,
-  TaskList,
-} from "nsh/base";
+import { cleanup, effect, type JSX, View } from "nsh";
 import { resolvedLocale, t } from "../lib/i18n";
 import { activeSpaceId, dataRefreshTick, newItemRequest } from "../lib/store";
-import type {
-  TableDashboardConfig,
-  TableField,
-  TableFormConfig,
-  TableRecord,
-  TableSchema,
-  TableViewMode,
-} from "../lib/types";
+import type { TableRecord } from "../lib/types";
 import { ToneEmpty } from "../ui";
 import {
   type ChromeBreadcrumb,
   type PageChromeMeta,
   WorkspacePageChrome,
 } from "./workspace/chrome/WorkspacePageChrome";
-import {
-  applyAdvancedTableQuery,
-  type TableFilterGroup,
-  type TableGroupByConfig,
-  type TableSortRule,
-  type TableStarterPreset,
-} from "./workspace/workspaceData";
-import { RowAsPageModal } from "./tables/RowAsPageModal";
-import {
-  type ExtendedFieldKind,
-  type ExtendedFieldMeta,
-  type ExtendedTableSavedView,
-  formatStrongCellValue,
-  type RollupAggregateOp,
-  type SelectOptionItem,
-  type SpaceMemberOption,
-} from "./tables/tableContract";
+import { TableDialogsOverlay, TableRowPageOverlay } from "./tables/TableCanvasOverlays";
+import { createTableCanvasState } from "./tables/tableCanvasState";
 import { createTableCrudActions } from "./tables/tableCrudActions";
 import {
   createTableDataLoader,
   deleteTableSessionCache,
   writeTableSessionCache,
 } from "./tables/tableDataLoader";
+import { createTableDerivedState } from "./tables/tableDerivedState";
 import { createTableExportActions } from "./tables/tableExportActions";
 import {
   createTableFeishuActions,
   createTableRecordPatcher,
 } from "./tables/tableFeishuActions";
 import { createTableFieldActions } from "./tables/tableFieldActions";
+import { TableFilterSortBar } from "./tables/TableFilterSortBar";
 import {
-  createDefaultFeishuFieldDraft,
-  type FeishuFieldDraftState,
-} from "./tables/TableFieldExtraConfig";
-import { groupRecordsByConfig, TableFilterSortBar } from "./tables/TableFilterSortBar";
-import {
-  computeTableDerivedBatch,
-  type TableDerivedBatchResult,
-} from "./tables/tableFormulaEngine";
-import type { GridCellRange } from "./tables/TableGridCellEditor";
-import {
-  applyFrozenColumnOrder,
-  getVisibleFields,
-  type GridCellCoord,
   restoreAllHiddenColumns,
-  type RowPageOpenMode,
   toggleColumnVisibility,
   toggleFrozenColumn,
 } from "./tables/tableGridHelpers";
 import { createTableGridInteraction } from "./tables/tableGridInteraction";
 import { TableGridView } from "./tables/TableGridView";
 import { TableHeaderBar } from "./tables/TableHeaderBar";
-import { TableModals } from "./tables/TableModals";
 import { TableSecondaryViews } from "./tables/TableSecondaryViews";
 import { createRelationLinkOpener } from "./tables/tableRelationLink";
 import { createTableRowDrawerActions } from "./tables/tableRowDrawerActions";
 import { createTableSavedViewActions } from "./tables/tableSavedViewActions";
 import { TablesSidebar } from "./tables/TablesSidebar";
 import { createTableStoragePrefs } from "./tables/tableStoragePrefs";
-
-function createRowBodySession(initialMarkdown: string): RichEditorSession {
-  return createRichEditor({
-    content: initialMarkdown,
-    format: "markdown",
-    editable: true,
-    extensions: [
-      StarterKit.configure({
-        codeBlockHighlight: false,
-        taskList: false,
-        link: false,
-        image: { inline: true },
-      }),
-      CodeBlockHighlight,
-      TaskList,
-      RichLink,
-    ],
-  });
-}
 
 export interface TableCanvasProps {
   hideSidebar?: boolean;
@@ -131,179 +65,45 @@ export interface TableCanvasProps {
 
 export function TableCanvas(props: TableCanvasProps): JSX.Element {
   const zh = () => resolvedLocale() === "zh-CN";
-
-  const tables = signal<TableSchema[]>([]);
-  const activeTableId = signal<string | null>(null);
-  const records = signal<TableRecord[]>([]);
-  const recordsTotal = signal<number>(0);
-  const loading = signal<boolean>(true);
-  const loadingMore = signal<boolean>(false);
-  const viewMode = signal<TableViewMode>("grid");
-
-  // Filter, sort, grouping & view-specific selectors
-  const filterBarOpen = signal<boolean>(false);
-  const searchRaw = signal<string>("");
-  const searchCommitted = signal<string>("");
-  const filterFieldKey = signal<string>("__all__");
-  const filterValueRaw = signal<string>("");
-  const filterValueCommitted = signal<string>("");
-  const tableSort = signal<DataTableSort | null>(null);
-  const tableSelection = signal<DataTableSelection | null>(null);
-  const columnWidths = signal<Record<string, number>>({});
-  const kanbanGroupByField = signal<string | null>(null);
-  const calendarDateField = signal<string | null>(null);
-  const ganttEndDateField = signal<string | null>(null);
-  const hierarchyEnabled = signal<boolean>(false);
-  const viewLocked = signal<boolean>(false);
-  const viewOwnerUserId = signal<string | null>(null);
-  const activeFormConfig = signal<TableFormConfig | null>(null);
-  const activeDashboardConfig = signal<TableDashboardConfig | null>(null);
-
-  // Saved Views (unified with first-class `dashboard`)
-  const savedViews = signal<ExtendedTableSavedView[]>([]);
-  const activeSavedViewId = signal<string | null>(null);
-  const saveViewDialogOpen = signal<boolean>(false);
-  const saveViewName = signal<string>("");
-  const saveViewError = signal<string | null>(null);
-  const advancedFilterGroup = signal<TableFilterGroup | null>(null);
-  const advancedSorts = signal<TableSortRule[]>([]);
-  const groupByConfig = signal<TableGroupByConfig | null>(null);
-
-  // W20: Extended field metadata, sibling table record cache & space members
-  const fieldMetaByKey = signal<Record<string, ExtendedFieldMeta>>({});
-  const relatedRecordsByTable = signal<Record<string, TableRecord[]>>({});
-  const spaceMembers = signal<SpaceMemberOption[]>([]);
-
-  // Local fallback chrome state (when standalone without external `nodeMeta`)
-  const localIcon = signal<string | null>(null);
-  const localCoverUrl = signal<string | null>(null);
-  const localCoverPosition = signal<number>(0.5);
-  const localIsPinned = signal<boolean>(false);
-
-  // Opt-in inline edit bar + W19 cell focus/edit/range signals
-  const inlineBarOpen = signal<boolean>(false);
-  const selectedRowIndex = signal<number | null>(null);
-  const focusedCell = signal<GridCellCoord | null>(null);
-  const selectionRange = signal<GridCellRange | null>(null);
-  const editingCell = signal<GridCellCoord | null>(null);
-  const editSeedText = signal<string | null>(null);
-  const gridImeComposing = signal<boolean>(false);
-  const inlineFieldKey = signal<string>("");
-  const inlineEditValue = signal<string>("");
-  const inlineBoolValue = signal<boolean>(false);
-  const inlineSaving = signal<boolean>(false);
-
-  // W22: Hidden/frozen columns & inline bottom `+ New Row`
-  const hiddenColumnKeys = signal<string[]>([]);
-  const frozenColumnKeys = signal<string[]>([]);
-  const inlineCreatingRow = signal<boolean>(false);
-  const deleteFieldTarget = signal<TableField | null>(null);
-  const deletingField = signal<boolean>(false);
-
-  // W23: Row-as-Page 3-mode viewer & reorderable property order
-  const drawerRecord = signal<TableRecord | null>(null);
-  const drawerDraftCells = signal<TableRecord["cells"]>({});
-  const drawerSaving = signal<boolean>(false);
-  const drawerLiveSyncing = signal<boolean>(false);
-  const drawerComposing = signal<boolean>(false);
-  const rowPageMode = signal<RowPageOpenMode>("peek");
-  const propertyOrder = signal<string[]>([]);
-
-  // Dialog signals
-  const createTableOpen = signal<boolean>(false);
-  const createTableName = signal<string>("");
-  const createTablePreset = signal<TableStarterPreset["key"]>("tasks");
-  const createTableError = signal<string | null>(null);
-  const creatingTable = signal<boolean>(false);
-
-  const renameTableOpen = signal<boolean>(false);
-  const renameTableName = signal<string>("");
-  const renameTableError = signal<string | null>(null);
-  const renamingTable = signal<boolean>(false);
-  const deleteTableTarget = signal<TableSchema | null>(null);
-  const deletingTable = signal<boolean>(false);
-
-  const fieldDialogOpen = signal<boolean>(false);
-  const editingFieldId = signal<string | null>(null);
-  const newFieldName = signal<string>("");
-  const newFieldType = signal<ExtendedFieldKind>("text");
-  const newFieldOptionItems = signal<SelectOptionItem[]>([]);
-  const newFieldRelationTarget = signal<string>("");
-  const newFieldReminderEnabled = signal<boolean>(false);
-  const newFieldAllowMultipleMembers = signal<boolean>(false);
-  const newFieldRollupRelationKey = signal<string>("");
-  const newFieldRollupTargetKey = signal<string>("");
-  const newFieldRollupOp = signal<RollupAggregateOp>("count");
-  const newFieldFormulaExpr = signal<string>("");
-  const feishuFieldDraft = signal<FeishuFieldDraftState>(createDefaultFeishuFieldDraft());
-  const insertFieldPosition = signal<number | null>(null);
-  const fieldError = signal<string | null>(null);
-  const savingField = signal<boolean>(false);
-
-  const createRecOpen = signal<boolean>(false);
-  const createRecTitle = signal<string>("");
-  const createRecStatus = signal<string>("");
-  const createRecError = signal<string | null>(null);
-  const creatingRec = signal<boolean>(false);
-
-  const importDialogOpen = signal<boolean>(false);
-  const importingRecords = signal<boolean>(false);
-
-  const rowEditorSession = createRowBodySession("");
-  let dataTableRef: DataTableRef | null = null;
+  const state = createTableCanvasState();
+  const {
+    tables, activeTableId, records, recordsTotal, loading, loadingMore, viewMode,
+    filterBarOpen, searchRaw, searchCommitted, filterFieldKey, filterValueRaw, filterValueCommitted,
+    tableSort, tableSelection, columnWidths, kanbanGroupByField, calendarDateField, ganttEndDateField,
+    hierarchyEnabled, viewLocked, viewOwnerUserId, activeFormConfig, activeDashboardConfig,
+    savedViews, activeSavedViewId, saveViewDialogOpen, saveViewName, saveViewError,
+    advancedFilterGroup, advancedSorts, groupByConfig,
+    fieldMetaByKey, relatedRecordsByTable, spaceMembers,
+    localIcon, localCoverUrl, localCoverPosition, localIsPinned,
+    inlineBarOpen, selectedRowIndex, focusedCell, selectionRange, editingCell, editSeedText,
+    gridImeComposing, inlineFieldKey, inlineEditValue, inlineBoolValue, inlineSaving,
+    hiddenColumnKeys, frozenColumnKeys, inlineCreatingRow, deleteFieldTarget, deletingField,
+    drawerRecord, drawerDraftCells, drawerSaving, drawerLiveSyncing, drawerComposing,
+    rowPageMode, propertyOrder,
+    createTableOpen, createTableName, createTablePreset, createTableError, creatingTable,
+    renameTableOpen, renameTableName, renameTableError, renamingTable, deleteTableTarget, deletingTable,
+    fieldDialogOpen, editingFieldId, newFieldName, newFieldType, newFieldOptionItems,
+    newFieldRelationTarget, newFieldReminderEnabled, newFieldAllowMultipleMembers,
+    newFieldRollupRelationKey, newFieldRollupTargetKey, newFieldRollupOp, newFieldFormulaExpr,
+    feishuFieldDraft, insertFieldPosition, fieldError, savingField,
+    createRecOpen, createRecTitle, createRecStatus, createRecError, creatingRec,
+    importDialogOpen, importingRecords, rowEditorSession,
+  } = state;
 
   cleanup(() => {
     rowEditorSession.dispose();
   });
 
-  const activeTable = computed<TableSchema | null>(() => {
-    const id = activeTableId();
-    if (!id) return null;
-    return tables().find((tb) => tb.id === id) ?? null;
+  const derived = createTableDerivedState(state, {
+    getNodeMeta: () => props.nodeMeta,
+    getExternalBreadcrumbs: () => props.externalBreadcrumbs,
   });
-
-  const siblingTables = computed<TableSchema[]>(() => {
-    const id = activeTableId();
-    return tables().filter((tb) => tb.id !== id);
-  });
-
-  const effectiveIcon = computed<string | null>(() => {
-    if (props.nodeMeta && props.nodeMeta.icon !== undefined) return props.nodeMeta.icon ?? null;
-    return localIcon();
-  });
-
-  const effectiveCoverUrl = computed<string | null>(() => {
-    if (props.nodeMeta && props.nodeMeta.coverUrl !== undefined) {
-      return props.nodeMeta.coverUrl ?? null;
-    }
-    return localCoverUrl();
-  });
-
-  const effectiveCoverPosition = computed<number>(() => {
-    if (props.nodeMeta && typeof props.nodeMeta.coverPosition === "number") {
-      return props.nodeMeta.coverPosition;
-    }
-    return localCoverPosition();
-  });
-
-  const effectiveIsPinned = computed<boolean>(() => {
-    if (props.nodeMeta && typeof props.nodeMeta.isPinned === "boolean") {
-      return props.nodeMeta.isPinned;
-    }
-    return localIsPinned();
-  });
-
-  const tableBreadcrumbs = computed<ChromeBreadcrumb[]>(() => {
-    if (props.externalBreadcrumbs && props.externalBreadcrumbs.length > 0) {
-      return props.externalBreadcrumbs;
-    }
-    const tbl = activeTable();
-    if (!tbl) return [];
-    return [
-      { id: "tables-root", title: t("tables.title") },
-      { id: tbl.id, title: tbl.name, icon: effectiveIcon() ?? "icon:table-2" },
-    ];
-  });
+  const {
+    activeTable, siblingTables, effectiveIcon, effectiveCoverUrl, effectiveCoverPosition,
+    effectiveIsPinned, tableBreadcrumbs, derivedBatch, effectiveSorts, visibleRecords,
+    groupedGridSections, selectedGridRecord, visibleFields, dataTableColumns, dataTableRows,
+    activeInlineField, hasMoreRecords,
+  } = derived;
 
   /* ── Local Storage Preferences & Single-Shot Data Loader ───────────── */
 
@@ -451,130 +251,6 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     }
   });
 
-  /* ── Single-Pass Memoized Rollup + Formula Computation ─────────────── */
-
-  const derivedBatch = computed<TableDerivedBatchResult>(() => {
-    const tbl = activeTable();
-    if (!tbl) return { enrichedRecords: [], computedCellMap: new Map() };
-    return computeTableDerivedBatch(
-      records(),
-      tbl.fields,
-      fieldMetaByKey(),
-      relatedRecordsByTable(),
-    );
-  });
-
-  const effectiveFilterGroup = computed<TableFilterGroup | null>(() => {
-    const base = advancedFilterGroup();
-    const legacyField = filterFieldKey() === "__all__" ? "" : filterFieldKey();
-    const legacyVal = filterValueCommitted().trim();
-    if (!legacyField || !legacyVal) return base;
-    const legacyCond = { field: legacyField, op: "contains" as const, value: legacyVal };
-    if (!base || base.conditions.length === 0) {
-      return { op: "and", conditions: [legacyCond] };
-    }
-    return { op: "and", conditions: [legacyCond, base] };
-  });
-
-  const effectiveSorts = computed<TableSortRule[]>(() => {
-    const adv = advancedSorts();
-    if (adv.length > 0) return adv;
-    const sort = tableSort();
-    if (sort?.key && sort.direction) {
-      return [{ field: sort.key, dir: sort.direction === "descending" ? "desc" : "asc" }];
-    }
-    return [];
-  });
-
-  const visibleRecords = computed<TableRecord[]>(() => {
-    const tbl = activeTable();
-    if (!tbl) return [];
-    return applyAdvancedTableQuery(derivedBatch().enrichedRecords, tbl.fields, {
-      query: searchCommitted(),
-      filterGroup: effectiveFilterGroup(),
-      sorts: effectiveSorts(),
-    });
-  });
-
-  const groupedGridSections = computed(() => {
-    const tbl = activeTable();
-    const gb = groupByConfig();
-    if (!tbl || !gb?.field) return [];
-    return groupRecordsByConfig(visibleRecords(), tbl.fields, gb);
-  });
-
-  const selectedGridRecord = computed<TableRecord | null>(() => {
-    const idx = selectedRowIndex();
-    if (idx === null) return null;
-    return visibleRecords()[idx] ?? null;
-  });
-
-  const visibleFields = computed<TableField[]>(() => {
-    const tbl = activeTable();
-    if (!tbl) return [];
-    const shown = getVisibleFields(tbl.fields, hiddenColumnKeys());
-    return applyFrozenColumnOrder(shown, frozenColumnKeys());
-  });
-
-  const dataTableColumns = computed<DataTableColumn[]>(() => {
-    const tbl = activeTable();
-    if (!tbl) return [];
-    const widths = columnWidths();
-    const fields = visibleFields();
-    return fields.map((field, index) => ({
-      key: field.key,
-      title: field.name,
-      width: widths[`${tbl.id}:${field.key}`] ?? Math.max(field.width ?? 150, 120),
-      minWidth: 100,
-      maxWidth: 520,
-      grow: index === 0 ? 2 : 1,
-      fitPadding: 24,
-      sortable: false,
-      resizable: true,
-      align: field.type === "number" ? "end" : "start",
-      headerClass: "px-2 text-xs font-medium text-ink-secondary",
-      cellClass:
-        field.type === "number"
-          ? "px-0 text-sm text-foreground tabular-nums"
-          : "px-0 text-sm text-foreground",
-    }));
-  });
-
-  const dataTableRows = computed<Record<string, string>[]>(() => {
-    const tbl = activeTable();
-    const fields = visibleFields();
-    if (!tbl || fields.length === 0) return [];
-    const metaMap = fieldMetaByKey();
-    const relMap = relatedRecordsByTable();
-    const members = spaceMembers();
-    const computedMap = derivedBatch().computedCellMap;
-    return visibleRecords().map((rec) => {
-      const row: Record<string, string> = {};
-      for (const field of fields) {
-        const cached = computedMap.get(`${rec.id}:${field.key}`);
-        if (cached) {
-          row[field.key] = cached.display;
-        } else {
-          row[field.key] = formatStrongCellValue(field, rec.cells[field.key], {
-            meta: metaMap[field.key],
-            spaceMembers: members,
-            relatedRecordsByTable: relMap,
-          });
-        }
-      }
-      return row;
-    });
-  });
-
-  const activeInlineField = computed<TableField | null>(() => {
-    const tbl = activeTable();
-    if (!tbl || tbl.fields.length === 0) return null;
-    const key = inlineFieldKey();
-    return tbl.fields.find((f) => f.key === key) ?? tbl.fields[0] ?? null;
-  });
-
-  const hasMoreRecords = computed<boolean>(() => records().length < recordsTotal());
-
   /* ── Record Patching with Sequence Tracking & Optimistic Locking ───── */
 
   const patchRecordSafely = createTableRecordPatcher({
@@ -689,7 +365,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
     editSeedText,
     tableSelection,
     gridImeComposing,
-    getDataTableRef: () => dataTableRef,
+    getDataTableRef: () => state.dataTableRef.current,
     patchRecordSafely,
   });
 
@@ -1043,7 +719,7 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
                 inlineCreatingRow={inlineCreatingRow()}
                 hierarchyEnabled={hierarchyEnabled()}
                 onBindDataTableRef={(node) => {
-                  dataTableRef = node;
+                  state.dataTableRef.current = node;
                 }}
                 onGridKeyDown={handleGridKeyDown}
                 onGroupByChange={(next) => groupByConfig.set(next)}
@@ -1195,137 +871,42 @@ export function TableCanvas(props: TableCanvasProps): JSX.Element {
         </If>
 
         {/* W23: Row-as-Page 3-Mode Open Modal */}
-        <RowAsPageModal
-          open={Boolean(drawerRecord())}
-          mode={rowPageMode()}
-          spaceId={activeSpaceId()}
-          table={activeTable()}
-          record={drawerRecord()}
-          draftCells={drawerDraftCells()}
-          fieldMetaByKey={fieldMetaByKey()}
-          siblingTables={siblingTables()}
-          relatedRecordsByTable={relatedRecordsByTable()}
-          spaceMembers={spaceMembers()}
-          computedCellMap={derivedBatch().computedCellMap}
-          propertyOrder={propertyOrder()}
-          saving={drawerSaving()}
-          liveSyncing={drawerLiveSyncing()}
-          editorSession={rowEditorSession}
-          onModeChange={handleRowPageModeChange}
-          onPropertyOrderChange={persistPropertyOrder}
-          onEnsureRelatedRecords={ensureRelatedRecords}
-          onEnsureFieldOption={handleEnsureFieldOption}
-          onClose={closeRowDrawer}
-          onCellChange={handleDrawerLiveCellChange}
-          onSave={() => void handleSaveRowDrawer()}
-          onDelete={handleDeleteDrawerRecord}
-          onCopyMarkdown={() => void handleCopyObsidianProjection()}
-          onOpenRelation={openRelationLink}
-          onTriggerButton={handleTriggerTableButton}
-          onAiFillCell={handleAiFillCell}
-          onComposingChange={(comp) => drawerComposing.set(comp)}
+        <TableRowPageOverlay
+          state={state}
+          derived={derived}
+          actions={{
+            onModeChange: handleRowPageModeChange,
+            onPropertyOrderChange: persistPropertyOrder,
+            onEnsureRelatedRecords: ensureRelatedRecords,
+            onEnsureFieldOption: handleEnsureFieldOption,
+            onClose: closeRowDrawer,
+            onCellChange: handleDrawerLiveCellChange,
+            onSave: handleSaveRowDrawer,
+            onDelete: handleDeleteDrawerRecord,
+            onCopyMarkdown: handleCopyObsidianProjection,
+            onOpenRelation: openRelationLink,
+            onTriggerButton: handleTriggerTableButton,
+            onAiFillCell: handleAiFillCell,
+          }}
         />
       </View>
 
       {/* Modular Table Dialogs (Create/Rename/Delete, Field Manager + Palette, Import CSV/JSON) */}
-      <TableModals
-        activeTable={activeTable()}
-        tables={tables()}
-        records={derivedBatch().enrichedRecords}
-        fieldMetaByKey={fieldMetaByKey()}
-        deleteFieldTarget={deleteFieldTarget()}
-        deletingField={deletingField()}
-        onCloseDeleteField={() => deleteFieldTarget.set(null)}
-        onConfirmDeleteField={() => void handleConfirmDeleteField()}
-        createTableOpen={createTableOpen()}
-        createTableName={createTableName()}
-        createTablePreset={createTablePreset()}
-        createTableError={createTableError()}
-        creatingTable={creatingTable()}
-        onCloseCreateTable={() => createTableOpen.set(false)}
-        onCreateTableNameChange={(v) => {
-          createTableName.set(v);
-          if (createTableError()) createTableError.set(null);
+      <TableDialogsOverlay
+        state={state}
+        derived={derived}
+        actions={{
+          onConfirmDeleteField: handleConfirmDeleteField,
+          onConfirmCreateTable: handleCreateTable,
+          onEditExistingField: handleOpenEditField,
+          onDeleteExistingField: handleDeleteField,
+          onConfirmSaveField: handleSaveField,
+          onConfirmCreateRec: handleCreateRecord,
+          onConfirmRenameTable: handleRenameTable,
+          onConfirmSaveView: handleConfirmSaveView,
+          onConfirmDeleteTable: handleDeleteTable,
+          onConfirmImportRecords: handleBulkImportRecords,
         }}
-        onCreateTablePresetChange={(v) => createTablePreset.set(v)}
-        onConfirmCreateTable={() => void handleCreateTable()}
-        fieldDialogOpen={fieldDialogOpen()}
-        editingFieldId={editingFieldId()}
-        newFieldName={newFieldName()}
-        newFieldType={newFieldType()}
-        newFieldOptionItems={newFieldOptionItems()}
-        newFieldRelationTarget={newFieldRelationTarget()}
-        newFieldReminderEnabled={newFieldReminderEnabled()}
-        newFieldAllowMultipleMembers={newFieldAllowMultipleMembers()}
-        newFieldRollupRelationKey={newFieldRollupRelationKey()}
-        newFieldRollupTargetKey={newFieldRollupTargetKey()}
-        newFieldRollupOp={newFieldRollupOp()}
-        newFieldFormulaExpr={newFieldFormulaExpr()}
-        feishuDraft={feishuFieldDraft()}
-        fieldError={fieldError()}
-        savingField={savingField()}
-        onCloseFieldDialog={() => {
-          editingFieldId.set(null);
-          fieldDialogOpen.set(false);
-        }}
-        onEditExistingField={handleOpenEditField}
-        onDeleteExistingField={(f) => void handleDeleteField(f)}
-        onFieldNameChange={(v) => {
-          newFieldName.set(v);
-          if (fieldError()) fieldError.set(null);
-        }}
-        onFieldTypeChange={(v) => newFieldType.set(v)}
-        onFieldOptionItemsChange={(items) => newFieldOptionItems.set(items)}
-        onFieldRelationTargetChange={(v) => newFieldRelationTarget.set(v)}
-        onFieldReminderToggle={() => newFieldReminderEnabled.update((v) => !v)}
-        onFieldAllowMultiMembersToggle={() => newFieldAllowMultipleMembers.update((v) => !v)}
-        onFieldRollupRelationKeyChange={(v) => newFieldRollupRelationKey.set(v)}
-        onFieldRollupTargetKeyChange={(v) => newFieldRollupTargetKey.set(v)}
-        onFieldRollupOpChange={(v) => newFieldRollupOp.set(v)}
-        onFieldFormulaExprChange={(v) => newFieldFormulaExpr.set(v)}
-        onPatchFeishuDraft={(patch) =>
-          feishuFieldDraft.update((prev) => ({ ...prev, ...patch }))
-        }
-        onConfirmSaveField={() => void handleSaveField()}
-        createRecOpen={createRecOpen()}
-        createRecTitle={createRecTitle()}
-        createRecStatus={createRecStatus()}
-        createRecError={createRecError()}
-        creatingRec={creatingRec()}
-        onCloseCreateRec={() => createRecOpen.set(false)}
-        onCreateRecTitleChange={(v) => {
-          createRecTitle.set(v);
-          if (createRecError()) createRecError.set(null);
-        }}
-        onCreateRecStatusChange={(v) => createRecStatus.set(v)}
-        onConfirmCreateRec={() => void handleCreateRecord()}
-        renameTableOpen={renameTableOpen()}
-        renameTableName={renameTableName()}
-        renameTableError={renameTableError()}
-        renamingTable={renamingTable()}
-        onCloseRenameTable={() => renameTableOpen.set(false)}
-        onRenameTableNameChange={(v) => {
-          renameTableName.set(v);
-          if (renameTableError()) renameTableError.set(null);
-        }}
-        onConfirmRenameTable={() => void handleRenameTable()}
-        saveViewDialogOpen={saveViewDialogOpen()}
-        saveViewName={saveViewName()}
-        saveViewError={saveViewError()}
-        onCloseSaveView={() => saveViewDialogOpen.set(false)}
-        onSaveViewNameChange={(v) => {
-          saveViewName.set(v);
-          if (saveViewError()) saveViewError.set(null);
-        }}
-        onConfirmSaveView={handleConfirmSaveView}
-        deleteTableTarget={deleteTableTarget()}
-        deletingTable={deletingTable()}
-        onCloseDeleteTable={() => deleteTableTarget.set(null)}
-        onConfirmDeleteTable={() => void handleDeleteTable()}
-        importDialogOpen={importDialogOpen()}
-        importingRecords={importingRecords()}
-        onCloseImportDialog={() => importDialogOpen.set(false)}
-        onConfirmImportRecords={handleBulkImportRecords}
       />
     </View>
   );
