@@ -15,12 +15,14 @@ pub mod check;
 pub mod compaction;
 pub mod compliance;
 pub mod eval_bench;
+mod eval_bench_data;
 pub mod fingerprint;
 pub mod lifecycle;
 pub mod metrics;
 pub mod opening;
 pub mod policy;
 pub mod secrets;
+mod secrets_rules;
 pub mod store;
 pub mod tokens;
 

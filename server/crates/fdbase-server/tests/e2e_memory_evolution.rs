@@ -70,16 +70,13 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
     let dreamer_plugin = plugins
         .plugins
         .iter()
-        .find(|p| p.plugin_id == CORE_PLUGIN_MEMORY_DREAMER);
+        .find(|p| p.id == CORE_PLUGIN_MEMORY_DREAMER);
     assert!(
         dreamer_plugin.is_some(),
         "core.memory_dreamer must be registered"
     );
     if let Some(p) = dreamer_plugin {
-        assert!(
-            !p.effective_enabled,
-            "core.memory_dreamer must default to disabled"
-        );
+        assert!(!p.enabled, "core.memory_dreamer must default to disabled");
     }
 
     // M2: When core.memory_dreamer is disabled, trigger silently skips with 0 LLM calls.
@@ -296,7 +293,7 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
         Some(token),
         Some(&UpdatePluginStateRequest {
             plugin_id: CORE_PLUGIN_MEMORY_DREAMER.to_string(),
-            enabled: true,
+            enabled: Some(true),
             space_id: Some(space_id),
         }),
         StatusCode::OK,
@@ -537,6 +534,7 @@ async fn pg17_e2e_memory_evolution_m1_to_m7_and_e4_e5_e7() -> Result<(), Box<dyn
             name: "Second Space".to_string(),
             slug: Some(format!("second-{}", Uuid::new_v4().simple())),
             description: None,
+            accent_color: None,
         }),
         StatusCode::CREATED,
     )

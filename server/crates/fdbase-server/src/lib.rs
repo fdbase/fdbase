@@ -210,70 +210,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/spaces/{space_id}/memory/{entry_id}/restore",
             post(routes::memory::restore_memory_version),
         )
-        // Memory Evolution (ADR-0006 P2 M1–M7 & E4/E5/E7)
-        .route(
-            "/api/v1/spaces/{space_id}/memory/policy",
-            get(routes::memory_evolution::get_memory_policy)
-                .put(routes::memory_evolution::update_memory_policy),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/dream-runs",
-            get(routes::memory_evolution::list_dream_runs),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/dream-runs/trigger",
-            post(routes::memory_evolution::trigger_dream_run),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/undo",
-            post(routes::memory_evolution::undo_dream_run),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/proposals/decide",
-            post(routes::memory_evolution::decide_dream_run_proposals),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/dream-runs/{run_id}/decide",
-            post(routes::memory_evolution::decide_dream_run_proposals),
-        )
-        .route(
-            "/api/v1/me/memory/preference-opt-in",
-            get(routes::memory_evolution::get_preference_opt_in)
-                .put(routes::memory_evolution::update_preference_opt_in),
-        )
-        .route(
-            "/api/v1/users/me/memory/cross-space-preferences",
-            get(routes::memory_evolution::get_preference_opt_in)
-                .put(routes::memory_evolution::update_preference_opt_in),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/projection/writeback",
-            post(routes::memory_evolution::memory_projection_writeback),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/batch-import",
-            post(routes::memory_evolution::batch_import_memory),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/import",
-            post(routes::memory_evolution::batch_import_memory),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/search-history",
-            post(routes::memory_evolution::search_memory_history),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/forget-subject",
-            post(routes::memory_evolution::forget_memory_subject),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/rtbf/export",
-            post(routes::memory_evolution::forget_memory_subject),
-        )
-        .route(
-            "/api/v1/spaces/{space_id}/memory/metrics",
-            get(routes::memory_evolution::get_memory_metrics),
-        )
+        .merge(routes::memory_evolution::memory_evolution_router())
         // Unified Knowledge Workspace (`core.workspace`, ADR-0005 Phase 1)
         .route(
             "/api/v1/spaces/{space_id}/workspace/nodes",
