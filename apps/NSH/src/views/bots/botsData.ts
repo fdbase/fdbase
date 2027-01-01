@@ -36,15 +36,29 @@ export const LOCAL_HARNESS_KINDS: readonly LocalHarnessKind[] = [
   "acp",
 ];
 
+export interface BotComputeNodeOption {
+  slug: string;
+  name: string;
+  online: boolean;
+  capabilities?: string[];
+  allowed_roots?: string[];
+  installed_harnesses?: string[];
+  last_seen_at?: string | null;
+}
+
 export interface LocalHarnessBinding {
   /** Preferred local harness executor on the bound compute node (matches server `LocalHarnessBinding.harness`). */
   harness: LocalHarnessKind;
-  /** Optional target compute node slug/identifier (e.g. `desktop-mac-studio`). */
+  /** Optional target compute node slug/identifier (e.g. `desktop-mac-studio`); omit/null to auto-match online node. */
   compute_node_id?: string | null;
   /** Optional preferred workspace directory inside the node's authorized roots. */
   workspace_dir?: string | null;
   /** When `true` (default), gracefully fall back to cloud execution if the target node is offline. */
   fallback_to_cloud: boolean;
+  /** Optional worktree isolation mode (`side_by_side` | `always` | `off`). */
+  worktree_mode?: WorktreeModeOption | null;
+  /** Optional max concurrent local tasks (`1..=16`). */
+  max_concurrent_tasks?: number | null;
 }
 
 export interface BotHarnessStatus {
@@ -58,22 +72,91 @@ export interface BotHarnessStatus {
   node_capabilities?: string[];
   node_protocol_version?: string | null;
   node_last_seen_at?: string | null;
+  available_nodes?: BotComputeNodeOption[];
 }
 
-export type BotSummaryWithHarness = BotSummary &
-  BotLocalHarnessFields & {
-    local_harness_binding?: LocalHarnessBinding | null;
-  };
+export type BotSummaryWithHarness = BotSummary & {
+  local_harness_binding?: LocalHarnessBinding | null;
+};
 
-export type CreateBotPayloadWithHarness = CreateBotRequest &
-  BotLocalHarnessFields & {
-    local_harness_binding?: LocalHarnessBinding | null;
-  };
+export type CreateBotPayloadWithHarness = CreateBotRequest & {
+  local_harness_binding?: LocalHarnessBinding | null;
+};
 
-export type UpdateBotPayloadWithHarness = UpdateBotRequest &
-  BotLocalHarnessFields & {
-    local_harness_binding?: LocalHarnessBinding | null;
-  };
+export type UpdateBotPayloadWithHarness = UpdateBotRequest & {
+  local_harness_binding?: LocalHarnessBinding | null;
+};
+
+function normalizeStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function normalizeAvailableComputeNodes(raw: unknown): BotComputeNodeOption[] {
+  if (!Array.isArray(raw)) return [];
+  const bySlug = new Map<string, BotComputeNodeOption>();
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const slug = item.trim();
+      if (!slug || bySlug.has(slug)) continue;
+      bySlug.set(slug, {
+        slug,
+        name: slug,
+        online: true,
+        capabilities: [],
+        allowed_roots: [],
+        installed_harnesses: [],
+        last_seen_at: null,
+      });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const slug = typeof rec.slug === "string" ? rec.slug.trim() : "";
+    if (!slug) continue;
+    const name =
+      typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : slug;
+    const option: BotComputeNodeOption = {
+      slug,
+      name,
+      online: Boolean(rec.online),
+      capabilities: normalizeStringList(rec.capabilities),
+      allowed_roots: normalizeStringList(rec.allowed_roots),
+      installed_harnesses: normalizeStringList(rec.installed_harnesses),
+      last_seen_at:
+        typeof rec.last_seen_at === "string" && rec.last_seen_at.trim()
+          ? rec.last_seen_at.trim()
+          : null,
+    };
+    const prev = bySlug.get(slug);
+    if (!prev || (!prev.online && option.online)) {
+      bySlug.set(slug, option);
+    }
+  }
+  return Array.from(bySlug.values()).sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function mergeComputeNodeOptions(
+  primary?: readonly BotComputeNodeOption[] | null,
+  fallback?: readonly (string | BotComputeNodeOption)[] | null,
+): BotComputeNodeOption[] {
+  const combined: unknown[] = [];
+  if (Array.isArray(primary)) combined.push(...primary);
+  if (Array.isArray(fallback)) combined.push(...fallback);
+  return normalizeAvailableComputeNodes(combined);
+}
 
 export function normalizeLocalHarnessKind(raw?: string | null): LocalHarnessKind {
   const norm = (raw ?? "").trim().toLowerCase();
@@ -101,11 +184,21 @@ export function normalizeLocalHarnessBinding(raw: unknown): LocalHarnessBinding 
     typeof rec.workspace_dir === "string" && rec.workspace_dir.trim()
       ? rec.workspace_dir.trim()
       : null;
+  const worktreeMode =
+    typeof rec.worktree_mode === "string" && rec.worktree_mode.trim()
+      ? normalizeWorktreeMode(rec.worktree_mode)
+      : undefined;
+  const maxConcurrentTasks =
+    typeof rec.max_concurrent_tasks === "number" && Number.isFinite(rec.max_concurrent_tasks)
+      ? clampMaxConcurrentTasks(rec.max_concurrent_tasks)
+      : undefined;
   return {
     harness: normalizeLocalHarnessKind(rawKind),
     compute_node_id: computeNodeId,
     workspace_dir: workspaceDir,
     fallback_to_cloud: typeof rec.fallback_to_cloud === "boolean" ? rec.fallback_to_cloud : true,
+    ...(worktreeMode !== undefined ? { worktree_mode: worktreeMode } : {}),
+    ...(maxConcurrentTasks !== undefined ? { max_concurrent_tasks: maxConcurrentTasks } : {}),
   };
 }
 
@@ -115,6 +208,8 @@ export function serializeLocalHarnessBinding(input: {
   computeNodeId: string;
   workspaceDir: string;
   fallbackToCloud: boolean;
+  worktreeMode?: WorktreeModeOption | null;
+  maxConcurrentTasks?: number | null;
 }): LocalHarnessBinding | null {
   if (!input.enabled) return null;
   const nodeId = input.computeNodeId.trim();
@@ -124,6 +219,12 @@ export function serializeLocalHarnessBinding(input: {
     ...(nodeId ? { compute_node_id: nodeId } : {}),
     ...(workDir ? { workspace_dir: workDir } : {}),
     fallback_to_cloud: Boolean(input.fallbackToCloud),
+    ...(input.worktreeMode !== undefined && input.worktreeMode !== null
+      ? { worktree_mode: normalizeWorktreeMode(input.worktreeMode) }
+      : {}),
+    ...(typeof input.maxConcurrentTasks === "number" && Number.isFinite(input.maxConcurrentTasks)
+      ? { max_concurrent_tasks: clampMaxConcurrentTasks(input.maxConcurrentTasks) }
+      : {}),
   };
 }
 
@@ -2024,23 +2125,6 @@ export const WORKTREE_MODE_OPTIONS: readonly WorktreeModeOption[] = [
   "off",
 ];
 
-export type LocalProjectAccessMode = "read_only" | "edit";
-
-export interface BotLocalProjectBinding {
-  path: string;
-  access: LocalProjectAccessMode;
-}
-
-export interface BotLocalHarnessFields {
-  bound_node_slug?: string | null;
-  local_projects_json?: BotLocalProjectBinding[] | null;
-  worktree_mode?: WorktreeModeOption | null;
-  max_concurrent_tasks?: number | null;
-}
-
-export type CreateBotRequestWithHarness = CreateBotRequest & BotLocalHarnessFields;
-export type UpdateBotRequestWithHarness = UpdateBotRequest & BotLocalHarnessFields;
-
 export type WorkTaskPhase =
   | "turn"
   | "background"
@@ -2087,91 +2171,6 @@ export function formatWorktreeModeLabel(raw?: string | null): string {
 export function clampMaxConcurrentTasks(raw?: number | null): number {
   if (typeof raw !== "number" || !Number.isFinite(raw)) return 3;
   return Math.max(1, Math.min(16, Math.round(raw)));
-}
-
-export function parseBotLocalProjects(raw: unknown): BotLocalProjectBinding[] {
-  let list: unknown = raw;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return [];
-    try {
-      list = JSON.parse(trimmed);
-    } catch {
-      return [];
-    }
-  }
-  if (!Array.isArray(list)) return [];
-  const out: BotLocalProjectBinding[] = [];
-  const seen = new Set<string>();
-  for (const item of list) {
-    if (!item || typeof item !== "object") continue;
-    const rec = item as { path?: unknown; access?: unknown };
-    const p = typeof rec.path === "string" ? rec.path.trim() : "";
-    if (!p || seen.has(p)) continue;
-    seen.add(p);
-    const access: LocalProjectAccessMode =
-      rec.access === "edit" ? "edit" : "read_only";
-    out.push({ path: p, access });
-  }
-  return out;
-}
-
-const SENSITIVE_PROJECT_SEGMENTS = [
-  ".ssh",
-  ".env",
-  ".aws",
-  ".gnupg",
-  "keychains",
-  ".kube",
-  ".git-credentials",
-];
-
-function normalizePosixPrefix(p: string): string {
-  const trimmed = p.trim().replace(/\\/g, "/");
-  return trimmed.length > 1 ? trimmed.replace(/\/+$/, "") : trimmed;
-}
-
-/**
- * Fail-Closed validation for Bot `local_projects_json` paths before saving.
- * Rejects relative paths, `..` traversal, sensitive credential segments, and
- * any directory outside `trustedFolders` when `FolderTrustStore` grants are provided.
- */
-export function validateBotLocalProjectPath(
-  rawPath: string,
-  trustedFolders?: readonly string[] | null,
-): { readonly valid: boolean; readonly normalized: string; readonly reason?: string } {
-  const normalized = normalizePosixPrefix(rawPath);
-  if (!normalized) {
-    return { valid: false, normalized: "", reason: "请输入项目目录路径" };
-  }
-  const isAbs = normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized);
-  if (!isAbs) {
-    return { valid: false, normalized, reason: "必须填写绝对路径（例如 /Users/you/repo）" };
-  }
-  const segments = normalized.split("/").filter(Boolean);
-  if (segments.some((s) => s === "..")) {
-    return { valid: false, normalized, reason: "禁止包含 .. 路径穿越" };
-  }
-  for (const seg of segments) {
-    const lower = seg.toLowerCase();
-    if (SENSITIVE_PROJECT_SEGMENTS.some((bad) => lower === bad || lower.startsWith(".env."))) {
-      return { valid: false, normalized, reason: `禁止授权敏感目录或凭据段「${seg}」` };
-    }
-  }
-  if (trustedFolders !== undefined && trustedFolders !== null) {
-    const trustedClean = trustedFolders.map(normalizePosixPrefix).filter(Boolean);
-    const allowed = trustedClean.some(
-      (root) => normalized === root || normalized.startsWith(`${root}/`),
-    );
-    if (!allowed) {
-      return {
-        valid: false,
-        normalized,
-        reason: "目录未在 FolderTrustStore 授权列表中（Fail-Closed 已拦截）",
-      };
-    }
-  }
-  return { valid: true, normalized };
 }
 
 /**

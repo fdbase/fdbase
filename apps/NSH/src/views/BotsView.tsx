@@ -81,6 +81,7 @@ import {
   listSpaceSkills,
   postBotThreadMessageClean,
   runBotTriggerWithContext,
+  serializeComposerAttachmentsForBot,
   type CreateBotTeamTaskFullRequest,
   type CreateBotTriggerFullRequest,
   type SpaceSkillSummary,
@@ -92,6 +93,7 @@ import {
   updateBotTriggerFull,
 } from "./bots/botsApiExt";
 import {
+  type BotComputeNodeOption,
   type BotHarnessStatus,
   type BotRolePreset,
   type BotSummaryWithHarness,
@@ -100,6 +102,7 @@ import {
   fetchBotHarnessStatus,
   findDirectThreadForBot,
   type LocalHarnessBinding,
+  mergeComputeNodeOptions,
   updateBotHarnessBinding,
 } from "./bots/botsData";
 import {
@@ -214,6 +217,7 @@ export function BotsView(): JSX.Element {
 
   const gatewayModels = signal<GatewayModelItem[]>([]);
   const selectedModelId = signal<string | null>(null);
+  const explicitModelOverride = signal<string | null>(null);
   const recentModelIds = signal<string[]>([]);
   const reasoningEffort = signal<ReasoningEffortLevel>("medium");
   const harnessStatusLoading = signal(false);
@@ -326,6 +330,15 @@ export function BotsView(): JSX.Element {
   const activeQueuedMessages = computed(() =>
     activeThreadId() ? (queuedByThreadId()[activeThreadId()!] ?? []) : [],
   );
+  const availableComputeNodes = computed<BotComputeNodeOption[]>(() => {
+    const collected: BotComputeNodeOption[] = [];
+    for (const status of Object.values(harnessStatusByBotId())) {
+      if (Array.isArray(status.available_nodes)) {
+        collected.push(...status.available_nodes);
+      }
+    }
+    return mergeComputeNodeOptions(collected);
+  });
   const selectedModel = computed(() =>
     selectedModelId() ? gatewayModels().find((m) => m.id === selectedModelId()) ?? null : null,
   );
@@ -401,6 +414,7 @@ export function BotsView(): JSX.Element {
     if (cb || ct) clearBotAttentionDot(cb, ct);
   };
   const syncModelForBot = (bot: BotSummary | null, models = gatewayModels()) => {
+    explicitModelOverride.set(null);
     if (models.length === 0) return;
     const resolved =
       (bot?.model ? models.find((m) => m.id === bot.model) : null) ??
@@ -1085,6 +1099,7 @@ export function BotsView(): JSX.Element {
 
   const handleSelectModel = (model: GatewayModelItem) => {
     selectedModelId.set(model.id);
+    explicitModelOverride.set(model.id);
     recentModelIds.update((prev) =>
       [model.id, ...prev.filter((id) => id !== model.id)].slice(0, 5),
     );
@@ -1146,7 +1161,14 @@ export function BotsView(): JSX.Element {
   };
 
   const handleSendMessage = async (text: string, meta?: ComposerSendPayloadMeta) => {
-    const trimmed = text.trim();
+    const rawAttachments =
+      meta?.attachments && meta.attachments.length > 0 ? meta.attachments : attachments();
+    const serializedAttachments = serializeComposerAttachmentsForBot(rawAttachments);
+    const trimmed =
+      text.trim() ||
+      (serializedAttachments.length > 0
+        ? serializedAttachments.map((a) => `[附件: ${a.name}]`).join(" ")
+        : "");
     const s = activeSpaceId();
     if (!trimmed || !s || sending()) return;
 
@@ -1196,6 +1218,7 @@ export function BotsView(): JSX.Element {
     activeSendAbort = controller;
     sending.set(true);
     try {
+      const modelOverride = explicitModelOverride()?.trim() || undefined;
       const res = await postBotThreadMessageClean(
         s,
         targetTid,
@@ -1203,6 +1226,8 @@ export function BotsView(): JSX.Element {
           content: trimmed,
           reasoning_effort:
             supportedEffortLevels().length > 0 ? reasoningEffort() : undefined,
+          ...(modelOverride ? { model: modelOverride } : {}),
+          ...(serializedAttachments.length > 0 ? { attachments: serializedAttachments } : {}),
         },
         controller.signal,
       );
@@ -1680,6 +1705,7 @@ export function BotsView(): JSX.Element {
         selectedBot={selectedBot()}
         harnessStatus={selectedBot() ? (harnessStatusByBotId()[selectedBot()!.id] ?? null) : null}
         harnessStatusLoading={harnessStatusLoading()}
+        availableComputeNodes={availableComputeNodes()}
         bindings={activeBindings()}
         bindingsLoading={bindingsLoading()}
         tasks={teamTasks()}
@@ -1807,6 +1833,7 @@ export function BotsView(): JSX.Element {
 
       <CreateBotDialog
         open={createBotOpen()}
+        availableComputeNodes={availableComputeNodes()}
         gatewayModels={gatewayModels()}
         initialPresetId={createBotPresetId()}
         onClose={() => createBotOpen.set(false)}

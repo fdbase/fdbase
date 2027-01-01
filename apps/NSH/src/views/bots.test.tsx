@@ -329,10 +329,32 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
         compute_node_id: "desktop-mac-studio",
         workspace_dir: "services/api",
         fallback_to_cloud: true,
+        worktree_mode: "side_by_side",
+        max_concurrent_tasks: 3,
       },
       node_online: true,
       routing_mode: "local_ready",
       status_message: "节点 desktop-mac-studio 在线，将优先通过本机 ZeroClaw 执行代码任务",
+      available_nodes: [
+        {
+          slug: "desktop-mac-studio",
+          name: "Mac Studio",
+          online: true,
+          capabilities: ["exec", "git"],
+          allowed_roots: ["/Users/dev/fdbase", "services/api"],
+          installed_harnesses: ["zeroclaw", "claude"],
+          last_seen_at: "2026-04-02T10:00:00Z",
+        },
+        {
+          slug: "linux-build-box",
+          name: "Linux Build Box",
+          online: false,
+          capabilities: ["exec"],
+          allowed_roots: ["/srv/builds"],
+          installed_harnesses: ["zeroclaw"],
+          last_seen_at: "2026-04-01T18:00:00Z",
+        },
+      ],
     }),
     "PUT */api/v1/spaces/default/bots/bot-dev/harness": jsonResp({
       bot_id: "bot-dev",
@@ -341,12 +363,25 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
       local_harness_binding: {
         harness: "claude",
         compute_node_id: "desktop-mac-studio",
-        workspace_dir: "apps/NSH",
-        fallback_to_cloud: false,
+        workspace_dir: "/Users/dev/fdbase",
+        fallback_to_cloud: true,
+        worktree_mode: "always",
+        max_concurrent_tasks: 4,
       },
       node_online: true,
       routing_mode: "local_ready",
       status_message: "节点 desktop-mac-studio 在线，已切换至本机 Claude 执行",
+      available_nodes: [
+        {
+          slug: "desktop-mac-studio",
+          name: "Mac Studio",
+          online: true,
+          capabilities: ["exec", "git"],
+          allowed_roots: ["/Users/dev/fdbase", "services/api"],
+          installed_harnesses: ["zeroclaw", "claude"],
+          last_seen_at: "2026-04-02T10:00:00Z",
+        },
+      ],
     }),
     "GET */api/v1/spaces/default/bots/bot-data/harness": jsonResp({
       bot_id: "bot-data",
@@ -466,6 +501,10 @@ function buildBotsNetwork(overrides?: Record<string, StubResponse>): Record<stri
       },
     ]),
     "GET */api/v1/spaces/default/bots/threads/th-direct-researcher/messages*": jsonResp([]),
+    "POST */api/v1/spaces/default/bots/threads/th-release/cancel": jsonResp({
+      cancelled: true,
+      thread_id: "th-release",
+    }),
     "POST */api/v1/spaces/default/bots/threads/th-release/messages": jsonResp({
       user_message: {
         id: "msg-3",
@@ -1764,23 +1803,113 @@ describe("BotsView (headless UI integration against core.bots OpenAPI contracts)
     expect(app.texts().join(" ")).toContain("apps/NSH/src/views/BotsView.tsx");
     expect(app.texts().join(" ")).toContain("+const y = 3;");
 
-    // Create bot dialog supports local compute-node harness binding
+    // Create bot dialog supports unified local compute-node harness mounting with node chips & allowed_roots quick-picks
     await app.press("id:bots-new-bot-btn");
     await app.waitFor("id:bots-create-local-harness-section");
     await app.press("id:bots-create-routing-local");
     await app.waitFor("id:bots-create-local-harness-fields");
     await app.waitFor("id:bots-create-local-harness-zeroclaw");
-    await app.type("id:bots-create-local-node-input", "desktop-mac-studio");
-    await app.type("id:bots-create-local-workdir-input", "services/api");
+    await app.waitFor("id:bots-create-local-node-auto");
+    await app.waitFor("id:bots-create-local-node-pick-desktop-mac-studio");
+    await app.press("id:bots-create-local-node-pick-desktop-mac-studio");
+    await app.waitFor("id:bots-create-local-root-pick-0");
+    await app.press("id:bots-create-local-root-pick-0");
+    await app.press("id:bots-create-local-wt-always");
+    await app.press("id:bots-create-local-concurrency-inc");
     await app.press("id:bots-create-bot-cancel");
 
-    // Settings drawer edits local harness binding and persists via PUT /harness
+    // Settings drawer consolidates into ONE authoritative local-harness section (no duplicate ghost section)
     await app.press("id:bots-header-harness-badge");
     await app.waitFor("id:bots-drawer-local-harness-section");
+    expect(app.shows("id:bots-local-harness-section")).toBe(false);
     await app.waitFor("id:bots-drawer-local-harness-fields");
+    await app.waitFor("id:bots-drawer-local-node-auto");
+    await app.waitFor("id:bots-drawer-local-node-pick-desktop-mac-studio");
+    await app.waitFor("id:bots-drawer-local-node-pick-linux-build-box");
+    await app.waitFor("id:bots-drawer-local-root-pick-0");
+    await app.press("id:bots-drawer-local-root-pick-0");
     await app.press("id:bots-drawer-local-harness-claude");
+    await app.press("id:bots-drawer-local-wt-always");
+    await app.press("id:bots-drawer-local-concurrency-inc");
     await app.press("id:bots-settings-save-btn");
     await app.waitFor("text:已保存 研发搭子 设定与权限");
+  });
+
+  test("renders harness_status as clean Tone UI banner (no raw JSON) and system approval diff_patch via DiffPatchCollapsible", async () => {
+    const noticeMsg =
+      "本地算力节点「desktop-mac-studio」(zeroclaw) 当前离线，已启用 fallback_to_cloud，自动降级为云端执行。";
+    const statusJson = JSON.stringify({
+      routing_mode: "fallback_to_cloud",
+      harness: "zeroclaw",
+      compute_node_id: "desktop-mac-studio",
+      node_online: false,
+      fallback_to_cloud: true,
+      message: noticeMsg,
+    });
+    const baseNet = buildBotsNetwork();
+    const customNet: Record<string, StubResponse> = {
+      ...baseNet,
+      "GET */api/v1/spaces/default/bots/threads/th-release/messages*": jsonResp([
+        {
+          id: "msg-harness-1",
+          org_id: "org-1",
+          thread_id: "th-release",
+          sender_type: "bot",
+          sender_user_id: null,
+          sender_bot_id: "bot-dev",
+          content: `\`\`\`harness_status\n${statusJson}\n\`\`\`\n\n> ${noticeMsg}\n\n已在云端完成核验并输出报告。`,
+          mentioned_bot_slugs: [],
+          is_summary: false,
+          rev: 1,
+          created_at: "2026-04-02T09:54:00.000Z",
+        },
+        {
+          id: "msg-sys-diff-1",
+          org_id: "org-1",
+          thread_id: "th-release",
+          sender_type: "system",
+          sender_user_id: null,
+          sender_bot_id: null,
+          content:
+            "已批准并完成本机节点执行：\n```diff_patch\n" +
+            JSON.stringify({
+              node_slug: "desktop-mac-studio",
+              harness: "claude",
+              diff_patches: [
+                {
+                  path: "server/crates/fdbase-mod-bots/src/domain.rs",
+                  diff: "@@ -1,2 +1,3 @@\n-old\n+new\n+added",
+                },
+              ],
+            }) +
+            "\n```",
+          mentioned_bot_slugs: [],
+          is_summary: false,
+          rev: 2,
+          created_at: "2026-04-02T09:56:00.000Z",
+        },
+      ]),
+    };
+
+    const app = await open("./bots/BotsTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: customNet,
+    });
+    await app.waitFor("id:bots-view");
+    await app.waitFor("id:bots-msg-msg-harness-1-harness-status-0");
+    const allTexts = app.texts().join(" ");
+    expect(allTexts).toContain("已回退云端");
+    expect(allTexts).toContain("desktop-mac-studio");
+    expect(allTexts).toContain("已在云端完成核验并输出报告。");
+    expect(allTexts).not.toContain('"routing_mode"');
+
+    // System approval callback message with diff_patch renders collapsible diff viewer cleanly
+    await app.waitFor("id:bots-msg-msg-sys-diff-1-diff-1-toggle");
+    await app.press("id:bots-msg-msg-sys-diff-1-diff-1-toggle");
+    await app.waitFor("id:bots-msg-msg-sys-diff-1-diff-1-body");
+    expect(app.texts().join(" ")).toContain("server/crates/fdbase-mod-bots/src/domain.rs");
   });
 
   // ── New E2E UI Regression Tests (7 Scenarios) ─────────────────────────

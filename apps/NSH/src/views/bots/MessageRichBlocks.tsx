@@ -67,14 +67,17 @@ import {
 } from "../agent/zcodeChatModel";
 import { ChatInlineChartCard, parseChatChartSpec } from "./ChatInlineChartCard";
 import {
+  dedupeEchoedHarnessStatusMarkdown,
   extractApprovalIdsFromContent,
   type FileLineLinkRef,
   formatQuotedMessage,
+  type HarnessStatusBlockData,
   isShellLanguage,
   linkifyFileLineRefs,
   type MessageMarkdownSection,
   normalizeToolStepStatus,
   parseFileLineLink,
+  parseHarnessStatusBlock,
   parseMessageSegments as parseBaseMessageSegments,
   parseToolTraceBlock,
   type SaveCodeAsPagePayload,
@@ -86,11 +89,13 @@ export {
   extractApprovalIdsFromContent,
   type FileLineLinkRef,
   formatQuotedMessage,
+  type HarnessStatusBlockData,
   isShellLanguage,
   linkifyFileLineRefs,
   type MessageMarkdownSection,
   normalizeToolStepStatus,
   parseFileLineLink,
+  parseHarnessStatusBlock,
   parseToolTraceBlock,
   type SaveCodeAsPagePayload,
   splitToolTraceSections,
@@ -110,6 +115,7 @@ export type MessageContentSegment =
   | { kind: "text"; content: string }
   | { kind: "code"; language: string; code: string }
   | { kind: "tool_trace"; steps: ToolTraceStep[] }
+  | { kind: "harness_status"; status: HarnessStatusBlockData }
   | {
       kind: "diff_patch";
       patches: NodeDiffPatchItem[];
@@ -121,6 +127,7 @@ export type MessageContentSegment =
 type RichBodySection =
   | { kind: "markdown"; content: string }
   | { kind: "tool_trace"; steps: ToolTraceStep[] }
+  | { kind: "harness_status"; status: HarnessStatusBlockData }
   | {
       kind: "diff_patch";
       patches: NodeDiffPatchItem[];
@@ -205,18 +212,29 @@ export function parseDiffPatchBlock(
             ? (rec.diff_patches as unknown[])
             : Array.isArray(rec?.patches)
               ? (rec.patches as unknown[])
-              : rec && typeof rec.diff === "string"
+              : rec &&
+                  (typeof rec.diff === "string" ||
+                    typeof rec.patch === "string" ||
+                    typeof rec.unified_diff === "string")
                 ? [rec]
                 : [];
         const patches: NodeDiffPatchItem[] = [];
         for (const item of rawList) {
           if (!item || typeof item !== "object") continue;
           const obj = item as Record<string, unknown>;
-          const diff = typeof obj.diff === "string" ? obj.diff : "";
+          const diff =
+            typeof obj.diff === "string"
+              ? obj.diff
+              : typeof obj.patch === "string"
+                ? obj.patch
+                : typeof obj.unified_diff === "string"
+                  ? obj.unified_diff
+                  : "";
           if (!diff.trim()) continue;
+          const rawPath = obj.path ?? obj.file_path ?? obj.file;
           const path =
-            typeof obj.path === "string" && obj.path.trim()
-              ? obj.path.trim()
+            typeof rawPath === "string" && rawPath.trim()
+              ? rawPath.trim()
               : "patch.diff";
           const stats = countDiffPatchStats(diff);
           patches.push({
@@ -231,7 +249,12 @@ export function parseDiffPatchBlock(
         if (patches.length > 0) {
           return {
             patches,
-            nodeSlug: typeof rec?.node_slug === "string" ? rec.node_slug : null,
+            nodeSlug:
+              typeof rec?.node_slug === "string"
+                ? rec.node_slug
+                : typeof rec?.compute_node_id === "string"
+                  ? rec.compute_node_id
+                  : null,
             harness: typeof rec?.harness === "string" ? rec.harness : null,
             summary: typeof rec?.summary === "string" ? rec.summary : null,
           };
@@ -252,30 +275,46 @@ export function parseDiffPatchBlock(
   );
   if (!hasDiffMarkers) return null;
 
-  let path = "workspace.patch";
+  // Support multi-file raw unified diffs split on `diff --git`
+  const chunks: string[][] = [];
+  let current: string[] = [];
   for (const line of lines) {
-    const gitMatch = /^diff --git a\/.+ b\/(.+)$/.exec(line);
-    if (gitMatch?.[1]) {
-      path = gitMatch[1].trim();
-      break;
-    }
-    const plusMatch = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
-    if (plusMatch?.[1] && plusMatch[1].trim() !== "/dev/null") {
-      path = plusMatch[1].trim();
-      break;
+    if (line.startsWith("diff --git ") && current.length > 0) {
+      chunks.push(current);
+      current = [line];
+    } else {
+      current.push(line);
     }
   }
-  const stats = countDiffPatchStats(trimmed);
-  return {
-    patches: [
-      {
-        path,
-        diff: trimmed,
-        added: stats.added,
-        deleted: stats.deleted,
-      },
-    ],
-  };
+  if (current.length > 0) chunks.push(current);
+
+  const patches: NodeDiffPatchItem[] = [];
+  for (const chunkLines of chunks) {
+    const chunkText = chunkLines.join("\n").trim();
+    if (!chunkText) continue;
+    let path = "workspace.patch";
+    for (const line of chunkLines) {
+      const gitMatch = /^diff --git a\/.+ b\/(.+)$/.exec(line);
+      if (gitMatch?.[1]) {
+        path = gitMatch[1].trim();
+        break;
+      }
+      const plusMatch = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
+      if (plusMatch?.[1] && plusMatch[1].trim() !== "/dev/null") {
+        path = plusMatch[1].trim();
+        break;
+      }
+    }
+    const stats = countDiffPatchStats(chunkText);
+    patches.push({
+      path,
+      diff: chunkText,
+      added: stats.added,
+      deleted: stats.deleted,
+    });
+  }
+
+  return patches.length > 0 ? { patches } : null;
 }
 
 /**
@@ -306,7 +345,7 @@ function splitRichSections(content: string): RichBodySection[] {
   const base = splitToolTraceSections(content);
   const out: RichBodySection[] = [];
   for (const sec of base) {
-    if (sec.kind === "tool_trace") {
+    if (sec.kind === "tool_trace" || sec.kind === "harness_status") {
       out.push(sec);
       continue;
     }
@@ -1416,10 +1455,98 @@ export function DiffPatchCollapsible(props: {
   );
 }
 
+function resolveHarnessStatusPresentation(routingMode: string): {
+  label: string;
+  tone: "neutral" | "accent" | "warning" | "danger" | "success";
+  icon: ToneIconName;
+} {
+  const mode = routingMode.trim().toLowerCase();
+  if (mode === "local_unavailable") {
+    return {
+      label: isEnLocale() ? "Local Offline" : "本机节点离线",
+      tone: "danger",
+      icon: "alert-circle",
+    };
+  }
+  if (mode === "fallback_to_cloud") {
+    return {
+      label: isEnLocale() ? "Fallback to Cloud" : "已回退云端",
+      tone: "warning",
+      icon: "alert-circle",
+    };
+  }
+  if (mode === "local_ready") {
+    return {
+      label: isEnLocale() ? "Local Ready" : "本机算力就绪",
+      tone: "success",
+      icon: "cpu",
+    };
+  }
+  if (mode === "cloud_only") {
+    return {
+      label: isEnLocale() ? "Cloud Execution" : "云端执行",
+      tone: "neutral",
+      icon: "info",
+    };
+  }
+  return {
+    label: routingMode,
+    tone: "neutral",
+    icon: "cpu",
+  };
+}
+
+export function HarnessStatusBanner(props: {
+  status: HarnessStatusBlockData;
+  testID?: string;
+}): JSX.Element {
+  const presentation = () => resolveHarnessStatusPresentation(props.status.routingMode);
+  const iconTint = () => {
+    const tone = presentation().tone;
+    if (tone === "danger") return "tint-destructive";
+    if (tone === "warning") return "tint-warning";
+    if (tone === "success") return "tint-added";
+    return "tint-ink-secondary";
+  };
+
+  return (
+    <View
+      testID={props.testID}
+      style={G2}
+      class="w-full rounded-lg border border-border bg-tint-group px-3 py-2 flex-row items-start gap-2.5"
+    >
+      <View class="pt-0.5 shrink-0">
+        <ToneIcon name={presentation().icon} size={14} class={iconTint()} />
+      </View>
+      <View class="min-w-0 flex-1 gap-1">
+        <View class="flex-row flex-wrap items-center gap-1.5">
+          <ToneBadge label={presentation().label} tone={presentation().tone} />
+          <If when={Boolean(props.status.computeNodeId)}>
+            <View class="rounded-sm bg-tint-field px-1.5 py-0.5">
+              <Text class="text-xs font-mono text-foreground">
+                {props.status.computeNodeId ?? ""}
+              </Text>
+            </View>
+          </If>
+          <If when={Boolean(props.status.harness)}>
+            <Text class="text-xs font-mono text-ink-tertiary">
+              {props.status.harness ?? ""}
+            </Text>
+          </If>
+        </View>
+        <Text class="text-xs text-ink-secondary leading-relaxed">
+          {props.status.message}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 /* ── Unified MessageRichBody Powered by Native Incremental `<TextView>` ── */
 
 const CHAT_TEXT_VIEW_EXTENSIONS: MarkdownExtension[] = [
   { name: "tool_trace", language: "tool_trace" },
+  { name: "harness_status", language: "harness_status" },
   { name: "diff_patch", language: "diff_patch" },
   { name: "node_run_task", language: "node_run_task" },
   { name: "diff", language: "diff" },
@@ -1488,6 +1615,33 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
               props.testIDPrefix ? `${props.testIDPrefix}-trace-${currentIdx}` : undefined
             }
           />
+        );
+      }
+      return <View />;
+    }
+
+    if (node.name === "harness_status") {
+      const parsedStatus = parseHarnessStatusBlock(body);
+      if (parsedStatus) {
+        return (
+          <HarnessStatusBanner
+            status={parsedStatus}
+            testID={
+              props.testIDPrefix
+                ? `${props.testIDPrefix}-harness-status-${currentIdx}`
+                : undefined
+            }
+          />
+        );
+      }
+      if (props.streaming) {
+        return (
+          <View class="rounded-lg border border-border bg-tint-group px-3 py-2 flex-row items-center gap-2">
+            <ToneIcon name="cpu" size={13} class="tint-ink-tertiary shrink-0" />
+            <Text class="text-xs text-ink-secondary">
+              {isEnLocale() ? "Syncing compute-node status…" : "正在同步本机算力状态…"}
+            </Text>
+          </View>
         );
       }
       return <View />;
@@ -1586,7 +1740,11 @@ export function MessageRichBody(props: MessageRichBodyProps): JSX.Element {
             }
           >
             <TextView
-              markdown={props.isUser ? props.content : linkifyFileLineRefs(props.content)}
+              markdown={
+                props.isUser
+                  ? props.content
+                  : linkifyFileLineRefs(dedupeEchoedHarnessStatusMarkdown(props.content))
+              }
               options={getToneMarkdownOptions(Boolean(props.streaming && !props.isUser))}
               extensions={props.isUser ? undefined : CHAT_TEXT_VIEW_EXTENSIONS}
               renderCustom={props.isUser ? undefined : renderCustomNode}

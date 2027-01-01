@@ -10,14 +10,25 @@ export interface ToolTraceStep {
   approvalId?: string | null;
 }
 
+export interface HarnessStatusBlockData {
+  routingMode: string;
+  harness?: string | null;
+  computeNodeId?: string | null;
+  nodeOnline?: boolean;
+  fallbackToCloud?: boolean;
+  message: string;
+}
+
 export type MessageContentSegment =
   | { kind: "text"; content: string }
   | { kind: "code"; language: string; code: string }
-  | { kind: "tool_trace"; steps: ToolTraceStep[] };
+  | { kind: "tool_trace"; steps: ToolTraceStep[] }
+  | { kind: "harness_status"; status: HarnessStatusBlockData };
 
 export type MessageMarkdownSection =
   | { kind: "markdown"; content: string }
-  | { kind: "tool_trace"; steps: ToolTraceStep[] };
+  | { kind: "tool_trace"; steps: ToolTraceStep[] }
+  | { kind: "harness_status"; status: HarnessStatusBlockData };
 
 export interface FileLineLinkRef {
   raw: string;
@@ -167,7 +178,71 @@ export function parseToolTraceBlock(raw: string): ToolTraceStep[] {
 }
 
 /**
- * Splits a Markdown message into `text`, `code` (fenced code blocks), and `tool_trace` segments.
+ * Parses a fenced ```` ```harness_status\n{...}\n``` ```` payload into a structured
+ * `HarnessStatusBlockData` object so raw JSON never leaks into chat bubbles.
+ */
+export function parseHarnessStatusBlock(raw: string): HarnessStatusBlockData | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>;
+      const routingRaw = rec.routing_mode ?? rec.routingMode ?? "cloud_only";
+      const routingMode = String(routingRaw).trim() || "cloud_only";
+      const harnessRaw = rec.harness;
+      const harness =
+        typeof harnessRaw === "string" && harnessRaw.trim() ? harnessRaw.trim() : null;
+      const nodeRaw = rec.compute_node_id ?? rec.computeNodeId ?? rec.node_slug ?? rec.nodeSlug;
+      const computeNodeId =
+        typeof nodeRaw === "string" && nodeRaw.trim() ? nodeRaw.trim() : null;
+      const nodeOnline =
+        typeof rec.node_online === "boolean"
+          ? rec.node_online
+          : typeof rec.nodeOnline === "boolean"
+            ? rec.nodeOnline
+            : undefined;
+      const fallbackToCloud =
+        typeof rec.fallback_to_cloud === "boolean"
+          ? rec.fallback_to_cloud
+          : typeof rec.fallbackToCloud === "boolean"
+            ? rec.fallbackToCloud
+            : undefined;
+      const msgRaw = rec.message ?? rec.status_message ?? rec.statusMessage ?? rec.reason;
+      const message =
+        typeof msgRaw === "string" && msgRaw.trim()
+          ? msgRaw.trim()
+          : routingMode === "fallback_to_cloud"
+            ? "本机算力节点离线，已自动回退云端执行。"
+            : routingMode === "local_unavailable"
+              ? "本机算力节点离线，已暂停执行。"
+              : routingMode === "local_ready"
+                ? "本机算力节点在线就绪。"
+                : "当前运行在云端默认模式。";
+      return {
+        routingMode,
+        harness,
+        computeNodeId,
+        nodeOnline,
+        fallbackToCloud,
+        message,
+      };
+    }
+  } catch {
+    // Non-JSON or truncated partial JSON during streaming
+    if (trimmed.startsWith("{")) return null;
+  }
+
+  return {
+    routingMode: "info",
+    message: trimmed,
+  };
+}
+
+/**
+ * Splits a Markdown message into `text`, `code` (fenced code blocks), `tool_trace`,
+ * and `harness_status` segments.
  */
 export function parseMessageSegments(content: string): MessageContentSegment[] {
   if (!content) return [];
@@ -189,10 +264,16 @@ export function parseMessageSegments(content: string): MessageContentSegment[] {
   const flushFence = () => {
     const body = fenceBuf.join("\n");
     const lang = fenceLang.trim();
-    if (lang.toLowerCase() === "tool_trace") {
+    const lowerLang = lang.toLowerCase();
+    if (lowerLang === "tool_trace") {
       const steps = parseToolTraceBlock(body);
       if (steps.length > 0) {
         segments.push({ kind: "tool_trace", steps });
+      }
+    } else if (lowerLang === "harness_status") {
+      const status = parseHarnessStatusBlock(body);
+      if (status) {
+        segments.push({ kind: "harness_status", status });
       }
     } else {
       segments.push({ kind: "code", language: lang || "text", code: body });
@@ -228,17 +309,17 @@ export function parseMessageSegments(content: string): MessageContentSegment[] {
 }
 
 /**
- * Splits ONLY ```tool_trace``` fences out of Markdown while keeping all standard Markdown
- * and regular code fences intact for native `<TextView options={{ streaming }} />` rendering.
+ * Splits ```tool_trace``` and ```harness_status``` fences out of Markdown while keeping all
+ * standard Markdown and regular code fences intact for native `<TextView options={{ streaming }} />` rendering.
  */
 export function splitToolTraceSections(content: string): MessageMarkdownSection[] {
   if (!content) return [];
   const lines = content.split(/\r?\n/);
   const sections: MessageMarkdownSection[] = [];
   let mdBuf: string[] = [];
-  let inTrace = false;
+  let specialFence: "tool_trace" | "harness_status" | null = null;
   let inNormalFence = false;
-  let traceBuf: string[] = [];
+  let specialBuf: string[] = [];
 
   const flushMd = () => {
     const joined = mdBuf.join("\n").trim();
@@ -248,34 +329,43 @@ export function splitToolTraceSections(content: string): MessageMarkdownSection[
     mdBuf = [];
   };
 
-  const flushTrace = () => {
-    const steps = parseToolTraceBlock(traceBuf.join("\n"));
-    if (steps.length > 0) {
-      sections.push({ kind: "tool_trace", steps });
+  const flushSpecial = () => {
+    const raw = specialBuf.join("\n");
+    if (specialFence === "tool_trace") {
+      const steps = parseToolTraceBlock(raw);
+      if (steps.length > 0) {
+        sections.push({ kind: "tool_trace", steps });
+      }
+    } else if (specialFence === "harness_status") {
+      const status = parseHarnessStatusBlock(raw);
+      if (status) {
+        sections.push({ kind: "harness_status", status });
+      }
     }
-    traceBuf = [];
-    inTrace = false;
+    specialBuf = [];
+    specialFence = null;
   };
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (!inTrace && !inNormalFence) {
+    if (!specialFence && !inNormalFence) {
       const openMatch = /^```([a-zA-Z0-9_+-]*)\s*$/.exec(trimmed);
       if (openMatch) {
-        if ((openMatch[1] ?? "").toLowerCase() === "tool_trace") {
+        const lower = (openMatch[1] ?? "").toLowerCase();
+        if (lower === "tool_trace" || lower === "harness_status") {
           flushMd();
-          inTrace = true;
-          traceBuf = [];
+          specialFence = lower;
+          specialBuf = [];
           continue;
         }
         inNormalFence = true;
       }
       mdBuf.push(line);
-    } else if (inTrace) {
+    } else if (specialFence) {
       if (trimmed === "```") {
-        flushTrace();
+        flushSpecial();
       } else {
-        traceBuf.push(line);
+        specialBuf.push(line);
       }
     } else {
       mdBuf.push(line);
@@ -285,8 +375,8 @@ export function splitToolTraceSections(content: string): MessageMarkdownSection[
     }
   }
 
-  if (inTrace) {
-    flushTrace();
+  if (specialFence) {
+    flushSpecial();
   }
   flushMd();
   return sections;
@@ -307,9 +397,61 @@ export function extractApprovalIdsFromContent(content: string): string[] {
   return ids;
 }
 
+/**
+ * Removes an immediately-following redundant echoed status line (`> <message>` or `<message>`)
+ * that `bot_executor_harness` appends right after a fenced ```` ```harness_status ```` block,
+ * so the rendered `HarnessStatusBanner` does not repeat the same notice twice.
+ */
+export function dedupeEchoedHarnessStatusMarkdown(markdown: string): string {
+  if (!markdown || !markdown.includes("```harness_status")) return markdown;
+  const lines = markdown.split(/\r?\n/);
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^```harness_status\s*$/i.test(line.trim())) {
+      const fenceLines: string[] = [line];
+      i += 1;
+      const bodyLines: string[] = [];
+      let closed = false;
+      while (i < lines.length) {
+        fenceLines.push(lines[i]);
+        if (lines[i].trim() === "```") {
+          closed = true;
+          i += 1;
+          break;
+        }
+        bodyLines.push(lines[i]);
+        i += 1;
+      }
+      out.push(...fenceLines);
+      if (closed) {
+        const parsed = parseHarnessStatusBlock(bodyLines.join("\n"));
+        if (parsed?.message) {
+          let lookahead = i;
+          while (lookahead < lines.length && lines[lookahead].trim() === "") {
+            lookahead += 1;
+          }
+          if (lookahead < lines.length) {
+            const candidate = lines[lookahead].trim().replace(/^>\s*/, "").trim();
+            if (candidate === parsed.message.trim()) {
+              i = lookahead + 1;
+            }
+          }
+        }
+      }
+      continue;
+    }
+    out.push(line);
+    i += 1;
+  }
+  return out.join("\n");
+}
+
 export function formatQuotedMessage(senderLabel: string, content: string): string {
   const cleaned = content
     .replace(/```tool_trace[\s\S]*?```/g, "")
+    .replace(/```harness_status[\s\S]*?```/g, "")
     .replace(/\s+/g, " ")
     .trim();
   const excerpt = cleaned.length > 90 ? `${cleaned.slice(0, 90)}…` : cleaned;
