@@ -1,47 +1,79 @@
 /**
- * ChatStreamPane — ZCode-grade centered chat canvas (`core.chat`):
- * - Single ultra-clean 52px header (Title + optional running badge)
- * - Centered reading column (`max-w-[780px]`) with inverted `<List>`, subtle message entrance motion,
- *   smart auto-scroll + floating `回到底部` pill, and centered empty prompt
- * - ZCode-style `ReasoningBlock` & `ToolGroupBlock`
- * - P0-2 enhancements:
- *   - Clickable `fdb://` link & written Page/Table asset chips opening right-hand split `AssetPreviewPane`
- *   - User message inline 「编辑并重发」 (IME-safe) & Assistant message 「重新生成」
- *   - Context Compaction visual divider + expandable summary card
- *   - Unified `ZCodeComposer` wired with attachments, Space `@` mentions, and `/` slash commands
+ * ChatStreamPane — ZCode-grade centered chat canvas (`core.chat`) with M6 inline memory loop:
+ * - Single ultra-clean 52px header (Title + running badge + restrained Export Markdown & Inspector toggles)
+ * - Centered reading column (`max-w-[780px]`): `ChatEmptyHero` quick-start prompts when empty,
+ *   inverted `<List>` with `CompactionDivider`, `ReasoningBlock`, `MemoryInlineBookkeepingPill`,
+ *   `ToolGroupBlock`, `MessageRichBody` (`fdb://` workspace preview chips), `MemoryInlineAttribution`,
+ *   `MemoryInlineDreamApprovalCard`, inline `MessageEditCard` (edit & resend),
+ *   and `MessageActionBar` (copy / quote / save-as-memory / edit / regenerate)
+ * - Restrained `StreamStatusStrip` with 1s elapsed timer (strict `cleanup`, zero `effect` signal writes)
+ * - Rich-context `ZCodeComposer`: grouped `@mention` (Bots + Workspace resources), `/` Slash commands,
+ *   attachments strip & picker + drag/drop/paste, per-conversation `draftKey` sync, and empty-input `↑` quick edit
+ * - Width-locked inline HITL permission cards, server approval cards & `MemoryInlineDistillModal`
  */
-import { computed, type JSX, List, type ListRef, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import { t } from "../../lib/i18n";
-import { activeRouteParams, typographyPrefs } from "../../lib/store";
-import type { ApprovalItem, ChatMessage } from "../../lib/types";
-import { ToneBadge, ToneButton, ToneIcon, ToneInput } from "../../ui";
 import {
+  computed,
+  effect,
+  type JSX,
+  linkedSignal,
+  List,
+  type ListRef,
+  signal,
+  Text,
+  View,
+} from "nsh";
+import { Button } from "nsh/base";
+import { MemoryInlineAttribution } from "../../components/chat/MemoryInlineAttribution";
+import { MemoryInlineBookkeepingPill } from "../../components/chat/MemoryInlineBookkeepingPill";
+import { MemoryInlineDistillModal } from "../../components/chat/MemoryInlineDistillModal";
+import { MemoryInlineDreamApprovalCard } from "../../components/chat/MemoryInlineDreamApprovalCard";
+import {
+  type DistillMemorySuggestion,
+  extractDreamBatchFromApproval,
+  splitBookkeepingToolCalls,
+  suggestMemoryFromMessage,
+} from "../../components/chat/memoryInlineHelpers";
+import { apiClient } from "../../lib/api";
+import { resolvedLocale, t } from "../../lib/i18n";
+import { activeRouteParams, activeSpaceId, pushToast } from "../../lib/store";
+import type { ApprovalItem, ChatMessage } from "../../lib/types";
+import { ToneBadge, ToneButton, ToneIcon, ToneInput, ToneTooltip } from "../../ui";
+import {
+  type FdbUriRef,
   formatQuotedMessage,
   MessageActionBar,
   MessageRichBody,
 } from "../bots/MessageRichBlocks";
 import {
   type AgentWorkbenchStore,
+  type CompactionRecord,
+  isCompactionMessage,
   type PendingPermissionRequest,
   type PermissionDecision,
 } from "./agentState";
+import { ChatEmptyHero, type QuickPromptItem } from "./ChatEmptyHero";
 import {
-  type CompactionPayload,
-  decodeCompactionMessage,
-  extractFdbAssetRefsFromText,
-  extractWrittenAssetsFromToolCalls,
-  type FdbAssetRef,
-} from "./chatP02Model";
+  extractFdbResourceRefs,
+  getChatSlashCommands,
+} from "./chatWorkspaceRefs";
+import { CompactionDivider } from "./CompactionDivider";
+import { MessageEditCard } from "./MessageEditCard";
 import {
   AGENT_MOTION,
+  animateAgentLayout,
   createFloatingPillMotion,
   createMessageEnterMotion,
   G2,
 } from "./motionPresets";
 import { ReasoningBlock } from "./ReasoningBlock";
+import type { ComposerSlashCommand } from "./SlashCommandPopover";
+import { StreamStatusStrip } from "./StreamStatusStrip";
 import { ToolGroupBlock } from "./ToolGroupBlock";
-import { type ComposerMentionOption, type ComposerQuoteRef, ZCodeComposer } from "./ZCodeComposer";
+import {
+  type ComposerMentionOption,
+  type ComposerQuoteRef,
+  ZCodeComposer,
+} from "./ZCodeComposer";
 import {
   chatToolCallsToUnifiedSteps,
   formatApprovalPresentation,
@@ -49,6 +81,7 @@ import {
 
 export interface ChatStreamPaneProps {
   store: AgentWorkbenchStore;
+  onRequestSearchFocus?: () => void;
 }
 
 function PermissionApprovalCard(props: {
@@ -143,7 +176,13 @@ function PermissionApprovalCard(props: {
 function ServerApprovalInlineCard(props: {
   approval: ApprovalItem;
   onDecide: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
+  onDecideDreamBatch: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => void | Promise<void>;
 }): JSX.Element {
+  const dreamBatch = () => extractDreamBatchFromApproval(props.approval);
   const submitting = signal(false);
   const motion = createMessageEnterMotion();
 
@@ -164,296 +203,249 @@ function ServerApprovalInlineCard(props: {
     });
 
   return (
-    <View
-      testID={`server-approval-${props.approval.id}`}
-      style={{ ...G2, ...motion.style }}
-      class="rounded-[14px] bg-panel border border-outline p-3 gap-2"
-    >
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <View
-            class={`w-2 h-2 rounded-full shrink-0 ${
-              props.approval.status === "pending"
-                ? "bg-warning"
-                : props.approval.status === "approved"
-                  ? "bg-added"
-                  : "bg-destructive"
-            }`}
-          />
-          <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
-          <If when={Boolean(presentation().toolCode)}>
-            <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
-              {presentation().toolCode ?? ""}
-            </Text>
+    <If
+      when={Boolean(dreamBatch())}
+      else={
+        <View
+          testID={`server-approval-${props.approval.id}`}
+          style={{ ...G2, ...motion.style }}
+          class="rounded-[14px] bg-panel border border-outline p-3 gap-2"
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2 flex-1 min-w-0">
+              <View
+                class={`w-2 h-2 rounded-full shrink-0 ${
+                  props.approval.status === "pending"
+                    ? "bg-warning"
+                    : props.approval.status === "approved"
+                      ? "bg-added"
+                      : "bg-destructive"
+                }`}
+              />
+              <Text class="text-sm font-medium text-foreground truncate">{presentation().title}</Text>
+              <If when={Boolean(presentation().toolCode)}>
+                <Text class="text-[11px] font-mono text-ink-tertiary shrink-0">
+                  {presentation().toolCode ?? ""}
+                </Text>
+              </If>
+            </View>
+            <ToneBadge
+              label={
+                props.approval.status === "pending"
+                  ? t("agent.approval.pending")
+                  : props.approval.status === "approved"
+                    ? t("agent.approval.approved")
+                    : t("agent.approval.rejected")
+              }
+              tone={props.approval.status === "pending" ? "warning" : "neutral"}
+            />
+          </View>
+          <If when={Boolean(presentation().payloadPreview)}>
+            <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
+              <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
+            </View>
+          </If>
+          <If when={props.approval.status === "pending"}>
+            <View class="flex-row items-center justify-end gap-2">
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                label={t("agent.perm.deny")}
+                disabled={submitting()}
+                class="min-w-[60px]"
+                onPress={() => void submit("rejected")}
+              />
+              <ToneButton
+                variant="primary"
+                size="sm"
+                label={t("agent.approval.approve")}
+                busy={submitting()}
+                class="min-w-[60px]"
+                onPress={() => void submit("approved")}
+              />
+            </View>
           </If>
         </View>
-        <ToneBadge
-          label={
-            props.approval.status === "pending"
-              ? t("agent.approval.pending")
-              : props.approval.status === "approved"
-                ? t("agent.approval.approved")
-                : t("agent.approval.rejected")
-          }
-          tone={props.approval.status === "pending" ? "warning" : "neutral"}
-        />
-      </View>
-      <If when={Boolean(presentation().payloadPreview)}>
-        <View style={G2} class="rounded-[8px] bg-code-bg px-3 py-2">
-          <Text class="text-xs font-mono text-foreground">{presentation().payloadPreview}</Text>
-        </View>
-      </If>
-      <If when={props.approval.status === "pending"}>
-        <View class="flex-row items-center justify-end gap-2">
-          <ToneButton
-            variant="ghost"
-            size="sm"
-            label={t("agent.perm.deny")}
-            disabled={submitting()}
-            class="min-w-[60px]"
-            onPress={() => void submit("rejected")}
-          />
-          <ToneButton
-            variant="primary"
-            size="sm"
-            label={t("agent.approval.approve")}
-            busy={submitting()}
-            class="min-w-[60px]"
-            onPress={() => void submit("approved")}
-          />
-        </View>
-      </If>
-    </View>
+      }
+    >
+      <MemoryInlineDreamApprovalCard
+        batch={dreamBatch()!}
+        onDecide={props.onDecideDreamBatch}
+      />
+    </If>
   );
 }
 
-function CompactionDividerCard(props: {
-  messageId: string;
-  payload: CompactionPayload;
-}): JSX.Element {
-  const expanded = signal(false);
-  return (
-    <View testID={`compaction-divider-${props.messageId}`} class="w-full py-2.5 gap-2">
-      <View class="w-full flex-row items-center gap-2.5">
-        <View class="flex-1 h-[1px] bg-border" />
-        <Button
-          testID={`compaction-toggle-${props.messageId}`}
-          style={AGENT_MOTION.press}
-          onPress={() => expanded.update((v) => !v)}
-          class="px-2.5 py-1 rounded-full bg-tint-field hover:bg-tint-strong border border-border flex-row items-center gap-1.5"
-        >
-          <ToneIcon name="layers" size={11} class="tint-ink-secondary" />
-          <Text class="text-[11px] font-medium text-ink-secondary">
-            {`上下文已压缩 · 折叠 ${props.payload.compactedCount} 条历史消息`}
-          </Text>
-          <ToneIcon
-            name={expanded() ? "chevron-down" : "chevron-right"}
-            size={11}
-            class="tint-ink-tertiary"
-          />
-        </Button>
-        <View class="flex-1 h-[1px] bg-border" />
-      </View>
-
-      <If when={expanded()}>
-        <View
-          testID={`compaction-summary-${props.messageId}`}
-          style={G2}
-          class="rounded-[12px] bg-panel border border-border px-3.5 py-2.5 gap-1"
-        >
-          <Text class="text-xs font-medium text-foreground">历史上下文摘要</Text>
-          <Text class="text-xs text-ink-secondary leading-relaxed">{props.payload.summary}</Text>
-        </View>
-      </If>
-    </View>
-  );
-}
-
-function assetChipIcon(kind: FdbAssetRef["kind"]) {
-  if (kind === "table" || kind === "record") return "table-2" as const;
-  if (kind === "page") return "book-open" as const;
-  if (kind === "code") return "code" as const;
-  return "file-text" as const;
+function resolveCompactionMetadata(
+  msg: ChatMessage,
+  record: CompactionRecord | undefined,
+): { compactedCount: number; summary: string; createdAt: string } {
+  if (record) {
+    return {
+      compactedCount: record.compactedCount,
+      summary: record.summary,
+      createdAt: record.createdAt,
+    };
+  }
+  const meta = msg.metadata;
+  const rawCount = Number(meta?.compactedCount ?? meta?.compacted_count ?? 0);
+  const compactedCount = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0;
+  const summary =
+    typeof meta?.summary === "string"
+      ? meta.summary
+      : msg.content.replace(/<!--\s*fdb:compaction[\s\S]*?-->/g, "").trim();
+  const createdAt =
+    typeof meta?.createdAt === "string"
+      ? meta.createdAt
+      : typeof meta?.created_at === "string"
+        ? meta.created_at
+        : msg.created_at;
+  return { compactedCount, summary, createdAt };
 }
 
 function MessageRow(props: {
   message: ChatMessage;
-  streaming: boolean;
+  compactionRecord?: CompactionRecord;
+  editing: boolean;
+  isLastAssistant: boolean;
+  busy: boolean;
   onQuote: (quote: ComposerQuoteRef) => void;
-  onEditResend: (userMsgId: string, newContent: string) => void | Promise<void>;
-  onRegenerate: (assistantMsgId: string) => void | Promise<void>;
-  onOpenAsset: (refOrUri: string | FdbAssetRef) => void;
+  onDistillMemory: (msg: ChatMessage) => void;
+  onOpenFdbUri: (ref: FdbUriRef) => void;
+  onStartEdit: (messageId: string) => void;
+  onCancelEdit: () => void;
+  onConfirmEdit: (messageId: string, nextContent: string) => void | Promise<void>;
+  onRegenerate: (assistantMessageId: string) => void;
   onServerApproval: (approval: ApprovalItem, decision: "approved" | "rejected") => void;
+  onDreamBatchDecide: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => void | Promise<void>;
 }): JSX.Element {
-  const compaction = () => decodeCompactionMessage(props.message);
   const isUser = () => props.message.role === "user";
-  const editing = signal(false);
-  const editDraft = signal("");
-  let editComposing = false;
-
+  const isCompaction = () => isCompactionMessage(props.message);
   const motion = createMessageEnterMotion();
-  const senderLabel = () => (isUser() ? "我" : props.message.bot_name || "AI 助手");
+  const isEn = () => resolvedLocale() === "en";
+  const senderLabel = () =>
+    isUser()
+      ? isEn()
+        ? "Me"
+        : "我"
+      : props.message.bot_name || (isEn() ? "AI Assistant" : "AI 助手");
   const thinkingStreaming = () =>
     Boolean(props.message.streaming) && !props.message.thinking_done;
-
-  const assetRefs = computed<FdbAssetRef[]>(() => {
-    if (isUser()) return [];
-    const fromText = extractFdbAssetRefsFromText(props.message.content);
-    const fromTools = extractWrittenAssetsFromToolCalls(props.message.tool_calls);
-    const merged: FdbAssetRef[] = [];
-    const seen = new Set<string>();
-    for (const r of [...fromText, ...fromTools]) {
-      if (!seen.has(r.uri)) {
-        seen.add(r.uri);
-        merged.push(r);
-      }
-    }
-    return merged;
-  });
-
-  const startEdit = () => {
-    editDraft.set(props.message.content);
-    editing.set(true);
-  };
-
-  const commitEdit = async () => {
-    if (editComposing) return;
-    const next = editDraft().trim();
-    editing.set(false);
-    if (!next) return;
-    await Promise.resolve(props.onEditResend(props.message.id, next));
-  };
+  const splitTools = () => splitBookkeepingToolCalls(props.message.tool_calls ?? []);
+  const compactionMeta = () =>
+    resolveCompactionMetadata(props.message, props.compactionRecord);
 
   return (
     <If
-      when={Boolean(compaction())}
+      when={isCompaction()}
       else={
         <View
           testID={`agent-msg-${props.message.id}`}
           style={motion.style}
           class={`w-full py-1.5 gap-1 ${isUser() ? "items-end" : "items-start"}`}
         >
-          <View
-            style={G2}
-            class={`gap-2 ${
-              isUser()
-                ? editing()
-                  ? "w-full max-w-[90%] rounded-[16px] px-3.5 py-2.5 bg-panel border border-ring"
-                  : "max-w-[85%] rounded-[16px] px-3.5 py-2.5 bg-chat-user"
-                : "max-w-full w-full px-1 py-1.5 bg-chat-agent"
-            }`}
-          >
-            <If when={Boolean(props.message.thinking)}>
-              <ReasoningBlock
-                thinking={props.message.thinking ?? ""}
-                streaming={thinkingStreaming()}
-                elapsedMs={props.message.thinking_elapsed_ms}
-                testIDPrefix={`agent-msg-${props.message.id}`}
-              />
-            </If>
+          <If
+            when={isUser() && props.editing}
+            else={
+              <View
+                style={G2}
+                class={`gap-2 ${
+                  isUser()
+                    ? "max-w-[85%] rounded-[16px] px-3.5 py-2.5 bg-chat-user"
+                    : "max-w-full w-full px-1 py-1.5 bg-chat-agent"
+                }`}
+              >
+                <If when={Boolean(props.message.thinking)}>
+                  <ReasoningBlock
+                    thinking={props.message.thinking ?? ""}
+                    streaming={thinkingStreaming()}
+                    elapsedMs={props.message.thinking_elapsed_ms}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
 
-            <If when={Boolean(props.message.tool_calls && props.message.tool_calls.length > 0)}>
-              <ToolGroupBlock
-                steps={chatToolCallsToUnifiedSteps(props.message.tool_calls ?? [])}
-                testIDPrefix={`agent-msg-${props.message.id}`}
-              />
-            </If>
+                <If when={splitTools().bookkeeping.length > 0}>
+                  <MemoryInlineBookkeepingPill
+                    calls={splitTools().bookkeeping}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
 
-            <If
-              when={editing()}
-              else={
+                <If when={splitTools().regular.length > 0}>
+                  <ToolGroupBlock
+                    steps={chatToolCallsToUnifiedSteps(splitTools().regular)}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
+
                 <MessageRichBody
                   content={props.message.content}
                   streaming={props.message.streaming}
                   isUser={isUser()}
-                  onLinkPress={(url) => {
-                    if (url.toLowerCase().startsWith("fdb://")) {
-                      props.onOpenAsset(url);
-                    }
-                  }}
+                  onOpenFdbUri={props.onOpenFdbUri}
                   testIDPrefix={`agent-msg-${props.message.id}`}
                 />
-              }
-            >
-              <View testID={`agent-msg-${props.message.id}-edit-box`} class="gap-2 w-full">
-                <Input
-                  value={editDraft()}
-                  multiline={true}
-                  autoFocus={true}
-                  accessibilityLabel="编辑消息内容"
-                  testID={`agent-msg-${props.message.id}-edit-input`}
-                  style={{ fontWeight: typographyPrefs().uiFontWeight }}
-                  class="w-full min-h-[44px] max-h-[140px] text-sm text-foreground bg-transparent"
-                  onCompositionChange={({ composing }) => {
-                    editComposing = composing;
-                  }}
-                  onChange={({ value }) => editDraft.set(value)}
-                  onSubmit={() => {
-                    if (!editComposing) void commitEdit();
-                  }}
-                />
-                <View class="flex-row items-center justify-end gap-1.5">
-                  <ToneButton
-                    variant="ghost"
-                    size="sm"
-                    label="取消"
-                    testID={`agent-msg-${props.message.id}-edit-cancel`}
-                    onPress={() => editing.set(false)}
-                  />
-                  <ToneButton
-                    variant="primary"
-                    size="sm"
-                    label="保存并重发"
-                    testID={`agent-msg-${props.message.id}-edit-submit`}
-                    onPress={() => void commitEdit()}
-                  />
-                </View>
-              </View>
-            </If>
 
-            {/* Clickable fdb:// Citation & Written Asset Preview Chips */}
-            <If when={assetRefs().length > 0}>
-              <View
-                testID={`agent-msg-${props.message.id}-assets`}
-                class="flex-row flex-wrap items-center gap-1.5 pt-0.5"
-              >
-                <Each of={assetRefs()} key={(r) => r.uri}>
-                  {(asset) => (
-                    <Button
-                      testID={`asset-chip-${asset().id}`}
-                      style={AGENT_MOTION.press}
-                      onPress={() => props.onOpenAsset(asset())}
-                      class="px-2.5 py-1 rounded-[10px] bg-tint-field hover:bg-tint-strong border border-border flex-row items-center gap-1.5 active:scale-[0.98]"
-                    >
-                      <ToneIcon
-                        name={assetChipIcon(asset().kind)}
-                        size={12}
-                        class="tint-foreground shrink-0"
-                      />
-                      <Text class="text-xs font-medium text-foreground max-w-[180px] truncate">
-                        {asset().label}
-                      </Text>
-                      <ToneIcon name="eye" size={11} class="tint-ink-tertiary shrink-0" />
-                    </Button>
+                <If
+                  when={
+                    !isUser() &&
+                    Boolean(
+                      props.message.memory_attributions &&
+                        props.message.memory_attributions.length > 0,
+                    )
+                  }
+                >
+                  <MemoryInlineAttribution
+                    items={props.message.memory_attributions ?? []}
+                    testIDPrefix={`agent-msg-${props.message.id}`}
+                  />
+                </If>
+
+                <If when={Boolean(props.message.dream_batch_approval)}>
+                  <MemoryInlineDreamApprovalCard
+                    batch={props.message.dream_batch_approval!}
+                    onDecide={props.onDreamBatchDecide}
+                  />
+                </If>
+
+                <If when={props.message.approval}>
+                  {(approval) => (
+                    <ServerApprovalInlineCard
+                      approval={approval()}
+                      onDecide={props.onServerApproval}
+                      onDecideDreamBatch={props.onDreamBatchDecide}
+                    />
                   )}
-                </Each>
+                </If>
               </View>
-            </If>
+            }
+          >
+            <View class="w-full max-w-[85%]">
+              <MessageEditCard
+                initialContent={props.message.content}
+                busy={props.busy}
+                testIDPrefix={`agent-msg-${props.message.id}-edit-card`}
+                onCancel={props.onCancelEdit}
+                onConfirm={(next) => props.onConfirmEdit(props.message.id, next)}
+              />
+            </View>
+          </If>
 
-            <If when={props.message.approval}>
-              {(approval) => (
-                <ServerApprovalInlineCard
-                  approval={approval()}
-                  onDecide={props.onServerApproval}
-                />
-              )}
-            </If>
-          </View>
-
-          <If when={!props.message.streaming && !editing() && Boolean(props.message.content.trim())}>
+          <If
+            when={
+              !props.editing &&
+              !props.message.streaming &&
+              Boolean(props.message.content.trim())
+            }
+          >
             <MessageActionBar
               content={props.message.content}
               align={isUser() ? "end" : "start"}
+              disabled={props.busy}
               testIDPrefix={`agent-msg-${props.message.id}`}
               onQuote={() =>
                 props.onQuote({
@@ -462,10 +454,11 @@ function MessageRow(props: {
                   content: props.message.content,
                 })
               }
-              onEdit={isUser() && !props.streaming ? startEdit : undefined}
+              onSaveMemory={() => props.onDistillMemory(props.message)}
+              onEdit={isUser() ? () => props.onStartEdit(props.message.id) : undefined}
               onRegenerate={
-                !isUser() && !props.streaming
-                  ? () => void props.onRegenerate(props.message.id)
+                !isUser() && props.isLastAssistant
+                  ? () => props.onRegenerate(props.message.id)
                   : undefined
               }
             />
@@ -473,9 +466,11 @@ function MessageRow(props: {
         </View>
       }
     >
-      <CompactionDividerCard
-        messageId={props.message.id}
-        payload={compaction()!}
+      <CompactionDivider
+        compactedCount={compactionMeta().compactedCount}
+        summary={compactionMeta().summary}
+        createdAt={compactionMeta().createdAt}
+        testIDPrefix={`agent-compaction-${props.message.id}`}
       />
     </If>
   );
@@ -499,30 +494,133 @@ function FloatingScrollBottomPill(props: { onPress: () => void }): JSX.Element {
 }
 
 export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
-  // Independent per-field signal per NSH #7538
+  // Independent per-field signals per NSH v0.12 (zero signal writes inside `effect`)
   const steerText = signal("");
   const scrolledUp = signal(false);
-  const quotedMessage = signal<ComposerQuoteRef | null>(null);
+  const streamTick = signal(0);
+  const distillSuggestion = signal<DistillMemorySuggestion | null>(null);
+  const quotedMessage = linkedSignal<ComposerQuoteRef | null>(() => {
+    void props.store.activeConversationId();
+    return null;
+  });
+  const editingMessageId = linkedSignal<string | null>(() => {
+    void props.store.activeConversationId();
+    return null;
+  });
 
+  // Track user-typed drafts per conversation so external hydration/switches always re-sync composer
+  const localTypedDrafts = new Map<string, string>();
   let listRef: ListRef | null = null;
 
-  const mentionOptions = computed<ComposerMentionOption[]>(() => [
+  // 1s streaming elapsed ticker with strict interval teardown (async callback only, 0 sync signal writes)
+  effect(() => {
+    if (!props.store.streaming()) return;
+    const timer = setInterval(() => {
+      streamTick.update((n) => n + 1);
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  });
+
+  const streamElapsedSec = computed<number | undefined>(() => {
+    if (!props.store.streaming()) return undefined;
+    void streamTick();
+    const startedAt = props.store.streamStartedAt();
+    if (!startedAt || !Number.isFinite(startedAt)) return 0;
+    return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  });
+
+  const heroPrompts = computed<QuickPromptItem[]>(() => [
     {
-      slug: "all",
-      label: "@all",
-      subtitle: t("agent.mentionAll"),
-      kind: "bot",
-      testID: "mention-all-btn",
+      id: "summarize",
+      label: t("agent.hero.promptSummarizeLabel"),
+      prompt: t("agent.hero.promptSummarizePrompt"),
     },
-    ...props.store.bots().map((b) => ({
-      slug: b.slug,
-      label: `@${b.slug}`,
-      subtitle: b.name,
-      kind: "bot" as const,
-      testID: `mention-bot-${b.slug}`,
-    })),
-    ...props.store.spaceMentions(),
+    {
+      id: "review-diff",
+      label: t("agent.hero.promptReviewDiffLabel"),
+      prompt: t("agent.hero.promptReviewDiffPrompt"),
+    },
+    {
+      id: "memory",
+      label: t("agent.hero.promptMemoryLabel"),
+      prompt: t("agent.hero.promptMemoryPrompt"),
+    },
+    {
+      id: "plan",
+      label: t("agent.hero.promptPlanLabel"),
+      prompt: t("agent.hero.promptPlanPrompt"),
+    },
   ]);
+
+  const compactionsById = computed<Map<string, CompactionRecord>>(() => {
+    const map = new Map<string, CompactionRecord>();
+    for (const rec of props.store.compactions()) {
+      map.set(rec.id, rec);
+    }
+    return map;
+  });
+
+  const lastAssistantMessageId = computed<string | null>(() => {
+    const list = props.store.messages();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
+      if (m.role === "assistant" && !m.streaming && !isCompactionMessage(m)) {
+        return m.id;
+      }
+    }
+    return null;
+  });
+
+  const mentionOptions = computed<ComposerMentionOption[]>(() => {
+    const botItems: ComposerMentionOption[] = [
+      {
+        slug: "all",
+        label: "@all",
+        subtitle: t("agent.mentionAll"),
+        group: "bot",
+        testID: "mention-all-btn",
+      },
+      ...props.store.bots().map((b) => ({
+        slug: b.slug,
+        label: `@${b.slug}`,
+        subtitle: b.name,
+        group: "bot" as const,
+        testID: `mention-bot-${b.slug}`,
+      })),
+    ];
+    const workspaceItems: ComposerMentionOption[] = props.store.workspaceMentions().map((m) => ({
+      slug: m.slug,
+      label: m.label,
+      subtitle: m.subtitle,
+      group: "workspace" as const,
+      resourceKind: m.resourceKind,
+      insertText: m.insertText,
+      testID: `mention-ws-${m.id}`,
+    }));
+    return [...botItems, ...workspaceItems];
+  });
+
+  const slashCommands = computed<ComposerSlashCommand[]>(() =>
+    getChatSlashCommands(resolvedLocale()),
+  );
+
+  const effectiveDraftValue = computed<string>(() => {
+    const storeDraft = props.store.activeDraft();
+    if (storeDraft) return storeDraft;
+    return props.store.messages().length === 0 ? (activeRouteParams().initialPrompt ?? "") : "";
+  });
+
+  const composerDraftKey = computed<string>(() => {
+    const convId = props.store.activeConversationId() || "new";
+    const draft = effectiveDraftValue();
+    const typed = localTypedDrafts.get(convId);
+    if (typed !== undefined && typed === draft) {
+      return `${convId}:local`;
+    }
+    return `${convId}:sync:${draft}`;
+  });
 
   const handleSend = async (rawText: string) => {
     const quote = quotedMessage();
@@ -530,9 +628,91 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
       ? `${formatQuotedMessage(quote.senderLabel, quote.content)}${rawText}`
       : rawText;
     quotedMessage.set(null);
+    editingMessageId.set(null);
     scrolledUp.set(false);
     listRef?.scrollToOffset({ offset: 0, animated: true });
     await props.store.sendPrompt(payload);
+  };
+
+  const handleConfirmEdit = async (messageId: string, nextContent: string) => {
+    editingMessageId.set(null);
+    scrolledUp.set(false);
+    listRef?.scrollToOffset({ offset: 0, animated: true });
+    await props.store.editMessageAndResend(messageId, nextContent);
+  };
+
+  const handleRegenerate = async (assistantMessageId: string) => {
+    editingMessageId.set(null);
+    scrolledUp.set(false);
+    listRef?.scrollToOffset({ offset: 0, animated: true });
+    await props.store.regenerateLastReply(assistantMessageId);
+  };
+
+  const handleEditLastUserMessage = () => {
+    if (props.store.streaming()) return;
+    const list = props.store.messages();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const msg = list[i];
+      if (msg.role === "user" && !isCompactionMessage(msg)) {
+        editingMessageId.set(msg.id);
+        return;
+      }
+    }
+  };
+
+  const handleExecuteSlashCommand = async (cmd: ComposerSlashCommand, args: string) => {
+    const trimmedArgs = args.trim();
+    switch (cmd.id) {
+      case "new":
+        await props.store.createNewThread(trimmedArgs || undefined);
+        return;
+      case "compact":
+        await props.store.compactActiveConversation();
+        return;
+      case "summarize": {
+        const prompt =
+          trimmedArgs ||
+          (resolvedLocale() === "en"
+            ? "Summarize the key conclusions and action items from this conversation."
+            : "请总结当前对话的核心结论与后续待办事项。");
+        await handleSend(prompt);
+        return;
+      }
+      case "search":
+        props.onRequestSearchFocus?.();
+        return;
+      case "diff":
+        animateAgentLayout(180);
+        props.store.inspectorTab.set("diff");
+        props.store.inspectorOpen.set(true);
+        void props.store.loadDiff();
+        return;
+      case "terminal":
+        animateAgentLayout(180);
+        props.store.inspectorTab.set("terminal");
+        props.store.inspectorOpen.set(true);
+        return;
+      case "preview": {
+        const ref = trimmedArgs ? extractFdbResourceRefs(trimmedArgs)[0] : undefined;
+        if (ref) {
+          await props.store.openFdbAssetPreview(ref);
+        } else {
+          animateAgentLayout(180);
+          props.store.inspectorTab.set("preview");
+          props.store.inspectorOpen.set(true);
+        }
+        return;
+      }
+      case "clear": {
+        const convId = props.store.activeConversationId() || "new";
+        localTypedDrafts.delete(convId);
+        props.store.setActiveDraft("");
+        props.store.clearAttachments();
+        return;
+      }
+      default:
+        return;
+    }
   };
 
   const handleSteer = async () => {
@@ -542,10 +722,48 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
     await props.store.steerActiveRun(text);
   };
 
+  const handleDreamBatchDecide = async (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    selectedProposalIds: string[],
+  ) => {
+    try {
+      const updated = await apiClient.decideDreamBatchApproval(
+        approvalId,
+        decision,
+        selectedProposalIds,
+      );
+      props.store.messages.update((list) =>
+        list.map((m) => {
+          if (m.dream_batch_approval?.approval_id === approvalId) {
+            return {
+              ...m,
+              dream_batch_approval: {
+                ...m.dream_batch_approval,
+                status: updated.status,
+              },
+            };
+          }
+          if (m.approval?.id === approvalId) {
+            return { ...m, approval: updated };
+          }
+          return m;
+        }),
+      );
+      props.store.serverApprovals.update((list) => list.filter((a) => a.id !== approvalId));
+    } catch (err) {
+      pushToast({
+        title: t("agent.err.approvalFailed"),
+        description: err instanceof Error ? err.message : String(err),
+        severity: "danger",
+      });
+    }
+  };
+
   return (
     <View class="flex-1 bg-background flex-col min-w-0">
       {/* Single 52px Chat Header */}
-      <View class="h-[52px] px-5 flex-row items-center justify-between gap-3">
+      <View class="h-[52px] px-5 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <Text testID="agent-chat-title" class="text-base font-semibold text-foreground truncate">
             {props.store.activeConversation()?.title ?? t("common.newConversation")}
@@ -554,16 +772,68 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
             <ToneBadge label={t("agent.status.running")} tone="warning" />
           </If>
         </View>
+
+        <View class="flex-row items-center gap-1 shrink-0">
+          <Button
+            testID="agent-export-markdown-btn"
+            accessibilityLabel={t("agent.header.exportMarkdown")}
+            tooltip={<ToneTooltip label={t("agent.header.exportMarkdown")} placement="bottom" />}
+            style={AGENT_MOTION.press}
+            onPress={() => void props.store.exportActiveConversationMarkdown()}
+            class="w-7 h-7 rounded-full items-center justify-center bg-transparent hover:bg-tint-field active:scale-[0.95] shrink-0"
+          >
+            <ToneIcon name="file-text" size={14} class="tint-ink-secondary" />
+          </Button>
+          <Button
+            testID="agent-inspector-toggle-btn"
+            accessibilityLabel={
+              props.store.inspectorOpen()
+                ? t("nav.closeInspectorA11y")
+                : t("agent.header.openInspector")
+            }
+            selected={props.store.inspectorOpen()}
+            tooltip={
+              <ToneTooltip
+                label={
+                  props.store.inspectorOpen()
+                    ? t("nav.closeInspector")
+                    : t("agent.header.openInspector")
+                }
+                shortcut="⌘J"
+                placement="bottom"
+              />
+            }
+            style={AGENT_MOTION.press}
+            onPress={() => {
+              animateAgentLayout(180);
+              props.store.inspectorOpen.update((v) => !v);
+            }}
+            class={`w-7 h-7 rounded-full items-center justify-center active:scale-[0.95] shrink-0 ${
+              props.store.inspectorOpen() ? "bg-tint-strong" : "bg-transparent hover:bg-tint-field"
+            }`}
+          >
+            <ToneIcon
+              name={props.store.inspectorOpen() ? "panel-right" : "panel-right-open"}
+              size={14}
+              class={props.store.inspectorOpen() ? "tint-foreground" : "tint-ink-secondary"}
+            />
+          </Button>
+        </View>
       </View>
 
-      {/* Centered Reading Column: Empty State OR Inverted Streaming List */}
+      {/* Centered Reading Column: Empty Hero OR Inverted Streaming List */}
       <View class="flex-1 min-h-0 items-center relative">
         <If
           when={props.store.invertedMessages().length > 0}
           else={
-            <View class="flex-1 w-full max-w-[780px] items-center justify-center px-5">
-              <Text class="text-xl font-semibold text-foreground">{t("agent.emptyGreeting")}</Text>
-            </View>
+            <ChatEmptyHero
+              greeting={t("agent.emptyGreeting")}
+              engineLabel={props.store.selectedEngineLabel()}
+              workspaceHint={props.store.repoRoot() || undefined}
+              prompts={heroPrompts()}
+              testIDPrefix="agent-empty-hero"
+              onSelectPrompt={(prompt) => void handleSend(prompt)}
+            />
           }
         >
           <View class="flex-1 min-h-0 w-full max-w-[780px] px-5">
@@ -586,18 +856,30 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
               {(item) => (
                 <MessageRow
                   message={item()}
-                  streaming={props.store.streaming()}
+                  compactionRecord={compactionsById().get(item().id)}
+                  editing={editingMessageId() === item().id}
+                  isLastAssistant={lastAssistantMessageId() === item().id}
+                  busy={props.store.streaming()}
                   onQuote={(q) => quotedMessage.set(q)}
-                  onEditResend={(msgId, nextText) =>
-                    void props.store.editAndResendMessage(msgId, nextText)
+                  onDistillMemory={(msg) =>
+                    distillSuggestion.set(
+                      suggestMemoryFromMessage({
+                        content: msg.content,
+                        spaceId: activeSpaceId(),
+                        conversationId: msg.conversation_id || props.store.activeConversationId(),
+                        messageId: msg.id,
+                      }),
+                    )
                   }
-                  onRegenerate={(msgId) =>
-                    void props.store.regenerateAssistantMessage(msgId)
-                  }
-                  onOpenAsset={(refOrUri) => void props.store.openAssetPreview(refOrUri)}
+                  onOpenFdbUri={(ref) => void props.store.openFdbAssetPreview(ref)}
+                  onStartEdit={(id) => editingMessageId.set(id)}
+                  onCancelEdit={() => editingMessageId.set(null)}
+                  onConfirmEdit={(id, next) => void handleConfirmEdit(id, next)}
+                  onRegenerate={(id) => void handleRegenerate(id)}
                   onServerApproval={(approval, decision) =>
                     void props.store.decideServerApproval(approval, decision)
                   }
+                  onDreamBatchDecide={handleDreamBatchDecide}
                 />
               )}
             </List>
@@ -641,6 +923,7 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
                   onDecide={(item, decision) =>
                     void props.store.decideServerApproval(item, decision)
                   }
+                  onDecideDreamBatch={handleDreamBatchDecide}
                 />
               )}
             </Each>
@@ -672,6 +955,25 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         </View>
       </If>
 
+      {/* Restrained Streaming Stage Strip */}
+      <If when={props.store.streaming()}>
+        <View class="items-center px-5 pb-1.5">
+          <View class="w-full max-w-[780px]">
+            <StreamStatusStrip
+              stage={props.store.streamStage()}
+              elapsedSec={streamElapsedSec()}
+              toolName={props.store.activeToolName() ?? undefined}
+              queuedCount={props.store.queuedMessages().length}
+              testIDPrefix="agent-stream-status"
+              onOpenInspector={() => {
+                animateAgentLayout(180);
+                props.store.inspectorOpen.set(true);
+              }}
+            />
+          </View>
+        </View>
+      </If>
+
       {/* Unified ZCode Single-Box Native Composer */}
       <ZCodeComposer
         testIDPrefix="agent"
@@ -681,6 +983,13 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         placeholder={t("agent.composerPlaceholder")}
         accessibilityLabel={t("agent.composerA11y")}
         initialText={activeRouteParams().initialPrompt ?? ""}
+        draftKey={composerDraftKey()}
+        draftValue={effectiveDraftValue()}
+        onDraftChange={(text) => {
+          const convId = props.store.activeConversationId() || "new";
+          localTypedDrafts.set(convId, text);
+          props.store.setActiveDraft(text);
+        }}
         streaming={props.store.streaming()}
         models={props.store.gatewayModels()}
         selectedModelId={props.store.selectedModelId()}
@@ -698,7 +1007,13 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         attachments={props.store.attachments()}
         mentionOptions={mentionOptions()}
         autoMentionTrigger={true}
-        enableAttachments={true}
+        slashCommands={slashCommands()}
+        onExecuteSlashCommand={(cmd, args) => void handleExecuteSlashCommand(cmd, args)}
+        onPickAttachment={() => void props.store.pickAndAttachLocalFile()}
+        onAddAttachmentPaths={(paths) => props.store.addAttachmentPaths(paths)}
+        onAddAttachmentFiles={(files) => props.store.addAttachmentFiles(files)}
+        onRemoveAttachment={(id) => props.store.removeAttachment(id)}
+        onEditLastUserMessage={handleEditLastUserMessage}
         voiceDictationActive={props.store.voiceDictationActive()}
         onToggleVoice={() => void props.store.toggleVoiceDictation()}
         onRegisterTextAppender={(appender) => props.store.onVoiceTranscript(appender)}
@@ -706,14 +1021,18 @@ export function ChatStreamPane(props: ChatStreamPaneProps): JSX.Element {
         onSelectEngine={(engineId) => props.store.selectEngine(engineId)}
         onCycleEffort={() => props.store.cycleReasoningEffort()}
         onClearQuote={() => quotedMessage.set(null)}
-        onAddAttachmentPaths={(paths) => props.store.addAttachmentPaths(paths)}
-        onAddAttachmentFiles={(files) => props.store.addAttachmentFiles(files)}
-        onRemoveAttachment={(id) => props.store.removeAttachment(id)}
         onRemoveQueued={(id) => props.store.removeQueuedMessage(id)}
-        onExecuteSlashCommand={(cmd) => void props.store.executeSlashCommand(cmd)}
         onSend={handleSend}
         onEnqueue={(text) => props.store.enqueueMessage(text)}
         onStop={() => void props.store.cancelActiveRun()}
+      />
+
+      {/* M6 One-Click Save-as-Memory Modal */}
+      <MemoryInlineDistillModal
+        open={Boolean(distillSuggestion())}
+        spaceId={activeSpaceId()}
+        suggestion={distillSuggestion()}
+        onClose={() => distillSuggestion.set(null)}
       />
     </View>
   );

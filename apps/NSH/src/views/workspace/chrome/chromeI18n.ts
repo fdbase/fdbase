@@ -7,6 +7,8 @@ import { resolvedLocale } from "../../../lib/i18n";
 
 export interface ChromeCopy {
   // Top bar & status
+  navigateBack: string;
+  navigateForward: string;
   saved: string;
   saving: string;
   unsaved: string;
@@ -18,11 +20,19 @@ export interface ChromeCopy {
   unpinPage: string;
   moreActions: string;
   outlineAndBacklinks: string;
+  versionHistory: string;
   duplicate: string;
   randomCover: string;
   exportMarkdown: string;
   rename: string;
   delete: string;
+  // Typography & width controls (W13)
+  fullWidth: string;
+  centeredWidth: string;
+  fontSizeLabel: string;
+  fontSizeSmall: string;
+  fontSizeNormal: string;
+  fontSizeLarge: string;
   // Cover & header hover actions
   addIcon: string;
   changeIcon: string;
@@ -41,6 +51,14 @@ export interface ChromeCopy {
   coverTabCustom: string;
   coverRandomBtn: string;
   coverRemoveBtn: string;
+  coverThemeAll: string;
+  coverThemeLight: string;
+  coverThemeDark: string;
+  coverThemeBadgeLight: string;
+  coverThemeBadgeDark: string;
+  coverThemeBadgeBoth: string;
+  coverCropLabel: string;
+  coverCropDragHint: string;
   coverUploadLocal: string;
   coverUploadHint: string;
   coverUrlPlaceholder: string;
@@ -93,10 +111,12 @@ export interface ChromeCopy {
 }
 
 const ZH_CN: ChromeCopy = {
+  navigateBack: "后退",
+  navigateForward: "前进",
   saved: "已保存",
   saving: "保存中…",
-  unsaved: "未保存",
-  lastEditedPrefix: "上次编辑",
+  unsaved: "• 未保存",
+  lastEditedPrefix: "已编辑",
   copyLink: "复制链接",
   linkCopied: "已复制页面链接",
   copyLinkFailed: "复制链接失败",
@@ -104,11 +124,18 @@ const ZH_CN: ChromeCopy = {
   unpinPage: "取消收藏",
   moreActions: "更多操作",
   outlineAndBacklinks: "大纲与反向链接",
+  versionHistory: "版本历史",
   duplicate: "创建副本",
-  randomCover: "随机换封面",
+  randomCover: "随机封面",
   exportMarkdown: "导出 Markdown",
   rename: "重命名",
   delete: "删除",
+  fullWidth: "宽幅页面",
+  centeredWidth: "居中阅读",
+  fontSizeLabel: "字号",
+  fontSizeSmall: "小",
+  fontSizeNormal: "标准",
+  fontSizeLarge: "大",
   addIcon: "添加图标",
   changeIcon: "更改图标",
   addCover: "添加封面",
@@ -125,6 +152,14 @@ const ZH_CN: ChromeCopy = {
   coverTabCustom: "上传/链接",
   coverRandomBtn: "随机封面",
   coverRemoveBtn: "移除",
+  coverThemeAll: "全部",
+  coverThemeLight: "浅色推荐",
+  coverThemeDark: "深色推荐",
+  coverThemeBadgeLight: "浅色",
+  coverThemeBadgeDark: "深色",
+  coverThemeBadgeBoth: "通用",
+  coverCropLabel: "垂直裁剪",
+  coverCropDragHint: "上下拖动预览或滑动调节焦点",
   coverUploadLocal: "选择本地图片…",
   coverUploadHint: "支持 JPG、PNG、WebP 或粘贴图片链接",
   coverUrlPlaceholder: "粘贴图片 URL 或本地路径…",
@@ -144,7 +179,7 @@ const ZH_CN: ChromeCopy = {
   gradFjord: "深湾",
   gradClay: "陶土",
   gradInk: "墨韵",
-  iconTabEmoji: "Emoji",
+  iconTabEmoji: "单色",
   iconTabMono: "单色图标",
   iconRandomBtn: "随机",
   iconRemoveBtn: "移除",
@@ -174,9 +209,11 @@ const ZH_CN: ChromeCopy = {
 };
 
 const EN: ChromeCopy = {
+  navigateBack: "Back",
+  navigateForward: "Forward",
   saved: "Saved",
   saving: "Saving…",
-  unsaved: "Unsaved",
+  unsaved: "• Unsaved",
   lastEditedPrefix: "Edited",
   copyLink: "Copy link",
   linkCopied: "Page link copied",
@@ -185,11 +222,18 @@ const EN: ChromeCopy = {
   unpinPage: "Remove from favorites",
   moreActions: "More actions",
   outlineAndBacklinks: "Outline & backlinks",
+  versionHistory: "Version history",
   duplicate: "Duplicate",
   randomCover: "Random cover",
   exportMarkdown: "Export Markdown",
   rename: "Rename",
   delete: "Delete",
+  fullWidth: "Full width",
+  centeredWidth: "Centered",
+  fontSizeLabel: "Font size",
+  fontSizeSmall: "Small",
+  fontSizeNormal: "Default",
+  fontSizeLarge: "Large",
   addIcon: "Add icon",
   changeIcon: "Change icon",
   addCover: "Add cover",
@@ -204,8 +248,16 @@ const EN: ChromeCopy = {
   coverTabGallery: "Gallery",
   coverTabGradient: "Gradients",
   coverTabCustom: "Upload / Link",
-  coverRandomBtn: "Random",
+  coverRandomBtn: "Random cover",
   coverRemoveBtn: "Remove",
+  coverThemeAll: "All",
+  coverThemeLight: "Light",
+  coverThemeDark: "Dark",
+  coverThemeBadgeLight: "Light",
+  coverThemeBadgeDark: "Dark",
+  coverThemeBadgeBoth: "Both",
+  coverCropLabel: "Vertical crop",
+  coverCropDragHint: "Drag preview vertically or slide to adjust focal point",
   coverUploadLocal: "Choose local image…",
   coverUploadHint: "Supports JPG, PNG, WebP or paste an image URL",
   coverUrlPlaceholder: "Paste image URL or local file path…",
@@ -225,7 +277,7 @@ const EN: ChromeCopy = {
   gradFjord: "Fjord",
   gradClay: "Clay",
   gradInk: "Ink",
-  iconTabEmoji: "Emoji",
+  iconTabEmoji: "Icons",
   iconTabMono: "Monochrome",
   iconRandomBtn: "Random",
   iconRemoveBtn: "Remove",
@@ -258,11 +310,32 @@ export function chromeCopy(): ChromeCopy {
   return resolvedLocale() === "en" ? EN : ZH_CN;
 }
 
-/** Formats an ISO timestamp as compact `MM-DD HH:mm` for the quiet 45px top bar. */
+/** Formats an ISO timestamp as compact `MM-DD HH:mm` for the quiet 46px top bar. */
 export function formatChromeTimestamp(iso: string | null | undefined): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * Formats the concise single-segment top bar save status (W7):
+ * - saving -> `保存中…` / `Saving…`
+ * - dirty  -> `• 未保存` / `• Unsaved`
+ * - saved  -> `已编辑 MM-DD HH:mm` (or `已保存` when no valid timestamp)
+ * - unset  -> `已编辑 MM-DD HH:mm` (or empty string when no valid timestamp)
+ */
+export function formatChromeSaveStatus(
+  saveStatus: "saved" | "dirty" | "saving" | undefined,
+  updatedAt: string | null | undefined,
+): string {
+  const copy = chromeCopy();
+  if (saveStatus === "saving") return copy.saving;
+  if (saveStatus === "dirty") return copy.unsaved;
+  const formatted = formatChromeTimestamp(updatedAt);
+  if (saveStatus === "saved") {
+    return formatted ? `${copy.lastEditedPrefix} ${formatted}` : copy.saved;
+  }
+  return formatted ? `${copy.lastEditedPrefix} ${formatted}` : "";
 }

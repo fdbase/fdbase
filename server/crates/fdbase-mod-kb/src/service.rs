@@ -3,6 +3,7 @@
 //! hybrid CJK + English full-text search, and space-isolated `@` citation resolution.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use fdbase_platform::blob::BlobStore;
 use fdbase_platform::db::DbPool;
@@ -11,6 +12,7 @@ use fdbase_proto::dto::kb::{
     FolderSummary, KbSearchHit, UpdateDocumentRequest, UpdateFolderRequest,
 };
 use fdbase_proto::{AppError, DocumentId, DocumentKind, FolderId, Principal, Role, SpaceId};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 pub use crate::domain::{
@@ -27,22 +29,36 @@ use crate::repo::{
     InsertFileDocumentParams, InsertMarkdownDocumentParams, KbRepo, ListDocumentsParams,
     SearchDocumentsParams, UpdateDocumentParams,
 };
+use crate::versions::{
+    PageVersionDetail, PageVersionSummary, ensure_versions_schema, get_page_version,
+    list_page_versions, record_initial_snapshot, record_update_snapshot, restore_page_version,
+};
 
 /// PostgreSQL 17 + `BlobStore` Knowledge Base service enforcing strict `org_id` + `space_id` isolation.
 #[derive(Debug, Clone)]
 pub struct KbService {
     repo: KbRepo,
     blobs: BlobStore,
+    versions_ready: Arc<OnceCell<()>>,
 }
 
 impl KbService {
     /// Creates a new `KbService` backed by PostgreSQL 17 and `BlobStore`.
     #[must_use]
-    pub const fn new(db: DbPool, blobs: BlobStore) -> Self {
+    pub fn new(db: DbPool, blobs: BlobStore) -> Self {
         Self {
             repo: KbRepo::new(db),
             blobs,
+            versions_ready: Arc::new(OnceCell::new()),
         }
+    }
+
+    async fn ensure_versions_ready(&self) -> Result<(), AppError> {
+        let db = self.repo.db();
+        self.versions_ready
+            .get_or_try_init(|| async { ensure_versions_schema(db).await })
+            .await
+            .map(|_| ())
     }
 
     /// Returns a reference to the underlying database pool.
@@ -209,7 +225,8 @@ impl KbService {
         let content_md = req.content_md.unwrap_or_default();
         let size_bytes = content_md.len() as i64;
 
-        self.repo
+        let created = self
+            .repo
             .insert_markdown_document(InsertMarkdownDocumentParams {
                 org_id: principal.org_id,
                 space_id: req.space_id,
@@ -219,7 +236,12 @@ impl KbService {
                 content_md: &content_md,
                 created_by: principal.user_id,
             })
-            .await
+            .await?;
+
+        self.ensure_versions_ready().await?;
+        let _ = record_initial_snapshot(self.repo.db(), &created, principal.user_id).await?;
+
+        Ok(created)
     }
 
     /// Updates a document's title, folder placement, or markdown body, incrementing `version`
@@ -234,7 +256,7 @@ impl KbService {
 
         let new_title = match req.title {
             Some(raw) => validate_document_title(&raw)?,
-            None => existing.title,
+            None => existing.title.clone(),
         };
 
         let new_folder_id = match req.folder_id {
@@ -257,10 +279,11 @@ impl KbService {
                 };
                 (content, size)
             }
-            None => (existing.content_md, existing.size_bytes),
+            None => (existing.content_md.clone(), existing.size_bytes),
         };
 
-        self.repo
+        let updated = self
+            .repo
             .update_document(UpdateDocumentParams {
                 org_id: principal.org_id,
                 doc_id,
@@ -270,7 +293,71 @@ impl KbService {
                 size_bytes: new_size_bytes,
                 updated_by: principal.user_id,
             })
-            .await
+            .await?;
+
+        if updated.kind == DocumentKind::Markdown {
+            self.ensure_versions_ready().await?;
+            let _ = record_update_snapshot(self.repo.db(), &existing, &updated, principal.user_id)
+                .await?;
+        }
+
+        Ok(updated)
+    }
+
+    // ========================================================================
+    // Page Version History (W18)
+    // ========================================================================
+
+    /// Lists historical snapshots for a KB page ordered newest first.
+    pub async fn list_page_versions(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        page_id: DocumentId,
+        limit: i64,
+    ) -> Result<Vec<PageVersionSummary>, AppError> {
+        self.ensure_versions_ready().await?;
+        list_page_versions(self.repo.db(), principal.org_id, space_id, page_id, limit).await
+    }
+
+    /// Fetches a single full KB page snapshot (`title` + `content_md`).
+    pub async fn get_page_version(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        page_id: DocumentId,
+        version_id: Uuid,
+    ) -> Result<PageVersionDetail, AppError> {
+        self.ensure_versions_ready().await?;
+        get_page_version(
+            self.repo.db(),
+            principal.org_id,
+            space_id,
+            page_id,
+            version_id,
+        )
+        .await
+    }
+
+    /// Restores a KB page to a historical snapshot, saving the current state as a snapshot first
+    /// so every restore remains 100% reversible.
+    pub async fn restore_page_version(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        page_id: DocumentId,
+        version_id: Uuid,
+    ) -> Result<DocumentDetail, AppError> {
+        self.ensure_versions_ready().await?;
+        restore_page_version(
+            self.repo.db(),
+            principal.org_id,
+            space_id,
+            page_id,
+            version_id,
+            principal.user_id,
+        )
+        .await
     }
 
     /// Deletes a document and removes any backing blob from `BlobStore`.

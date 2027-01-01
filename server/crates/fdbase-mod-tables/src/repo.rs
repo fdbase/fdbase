@@ -598,6 +598,29 @@ impl TablesRepo {
 
         rows.iter().map(row_to_record_view).collect()
     }
+
+    pub(crate) async fn list_records_by_ids(
+        &self,
+        org_id: OrgId,
+        table_id: TableId,
+        ids: &[Uuid],
+    ) -> Result<Vec<TableRecordView>, AppError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT {RECORD_COLS} FROM table_records WHERE table_id = $1 AND org_id = $2 AND id = ANY($3)"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(table_id.as_uuid())
+            .bind(org_id.as_uuid())
+            .bind(ids)
+            .fetch_all(self.db.pool())
+            .await
+            .map_err(internal_err("failed fetching linked table records"))?;
+
+        rows.iter().map(row_to_record_view).collect()
+    }
 }
 
 async fn insert_field_row<'e, E>(

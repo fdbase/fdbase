@@ -1,0 +1,658 @@
+/* ==========================================================================
+   Memory Inline Chat Components (M6 + E7 + M3)
+   Tone UI 90/9/1 grayscale · theme.css tokens only · fill OR border never both
+   Zero transition-all · Floating layers use --panel + --outline + --shadow-popover
+   ========================================================================== */
+
+.mem-inline-citations {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: 100%;
+}
+
+.mem-citation-pill {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.mem-citation-pill:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-citation-pill:active {
+  transform: scale(0.98);
+}
+
+.mem-citation-stale-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--warning);
+  flex-shrink: 0;
+}
+
+.mem-citation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-10);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.mem-citation-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--background);
+}
+
+.mem-citation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.mem-citation-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.mem-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mem-inline-badge.is-hot {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.mem-inline-badge.is-stale {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.mem-inline-badge.is-danger {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.mem-inline-mono {
+  font-family: var(--mono);
+}
+
+.mem-citation-id {
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-citation-topic {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-citation-summary {
+  margin: 0;
+  font-size: var(--text-callout);
+  color: var(--text);
+  line-height: var(--leading-body);
+  word-break: break-word;
+  user-select: text;
+}
+
+.mem-citation-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.mem-citation-source-btn {
+  max-width: 260px;
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.mem-citation-source-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-citation-source-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-inline-action-btn {
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.mem-inline-action-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-inline-action-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.mem-inline-action-btn:disabled {
+  color: var(--tertiary);
+}
+
+/* ==========================================================================
+   MemoryInlineSavePopover — Message Hover Bar Floating Popover
+   ========================================================================== */
+
+.mem-save-trigger {
+  height: 26px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.mem-save-trigger:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-save-trigger:active {
+  transform: scale(0.98);
+}
+
+.mem-save-popover-popup {
+  width: 340px;
+  max-width: 92vw;
+  padding: var(--space-14);
+  border-radius: var(--radius-m);
+  background-color: var(--panel);
+  border: 1px solid var(--outline);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  transition: opacity var(--morph), transform var(--morph);
+}
+
+.mem-save-popover-popup[data-starting-style],
+.mem-save-popover-popup[data-ending-style] {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.mem-save-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.mem-save-popover-title {
+  margin: 0;
+  font-size: var(--text-callout);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mem-save-close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.mem-save-close-btn:hover {
+  background-color: var(--field);
+  color: var(--text);
+}
+
+.mem-save-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+
+.mem-save-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.mem-save-label {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--secondary);
+}
+
+.mem-save-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+  transition: background-color var(--hover);
+}
+
+.mem-save-input:focus {
+  background-color: var(--field-strong);
+}
+
+.mem-save-textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-callout);
+  line-height: var(--leading-body);
+  user-select: text;
+  transition: background-color var(--hover);
+}
+
+.mem-save-textarea:focus {
+  background-color: var(--field-strong);
+}
+
+.mem-save-select {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 var(--space-10);
+  font-size: var(--text-caption);
+}
+
+.mem-save-source-well {
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-save-error {
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--danger-tint);
+  color: var(--danger);
+  font-size: var(--text-caption);
+}
+
+.mem-save-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-8);
+}
+
+.mem-inline-primary-btn {
+  height: 28px;
+  padding: 0 var(--space-12);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.mem-inline-primary-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.mem-inline-primary-btn:disabled {
+  background-color: var(--field);
+  color: var(--tertiary);
+}
+
+.mem-inline-ghost-btn {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.mem-inline-ghost-btn:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-inline-ghost-btn:disabled {
+  color: var(--tertiary);
+}
+
+/* ==========================================================================
+   MemoryInlineDreamApprovalCard — Slot ④ Batch HITL Proposal Card
+   ========================================================================== */
+
+.mem-dream-card {
+  width: 100%;
+  max-width: 560px;
+  padding: var(--space-14);
+  border-radius: var(--radius-xl);
+  background-color: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-12);
+}
+
+.mem-dream-card.is-settled {
+  padding: var(--space-10) var(--space-14);
+  border-radius: var(--radius-l);
+  background-color: transparent;
+  border: 1px solid var(--border);
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.mem-dream-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.mem-dream-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.mem-dream-title {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.mem-dream-amber-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--warning);
+  flex-shrink: 0;
+}
+
+.mem-dream-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.mem-dream-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.mem-dream-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-10);
+  padding: var(--space-10);
+  border-radius: var(--radius-m);
+  background-color: var(--background);
+  transition: background-color var(--hover);
+}
+
+.mem-dream-row.is-selected {
+  background-color: var(--field);
+}
+
+.mem-dream-check-btn {
+  width: 20px;
+  height: 20px;
+  margin-top: var(--space-2);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.mem-dream-check-btn.is-checked {
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.mem-dream-check-btn:active {
+  transform: scale(0.95);
+}
+
+.mem-dream-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.mem-dream-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.mem-dream-row-content {
+  margin: 0;
+  font-size: var(--text-callout);
+  color: var(--text);
+  line-height: var(--leading-body);
+  word-break: break-word;
+  user-select: text;
+}
+
+.mem-dream-quote-well {
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.mem-dream-quote-label {
+  font-size: var(--badge-text);
+  font-weight: 500;
+  color: var(--tertiary);
+}
+
+.mem-dream-quote-text {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  line-height: var(--leading-tight);
+  word-break: break-word;
+  user-select: text;
+}
+
+.mem-dream-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
+.mem-dream-action-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.mem-dream-settled-text {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+/* ==========================================================================
+   MemoryBookkeepingFold — Silent Single-Line Micro-Hint Fold
+   ========================================================================== */
+
+.mem-bookkeeping-fold {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: 100%;
+}
+
+.mem-bookkeeping-trigger {
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: transparent;
+  color: var(--tertiary);
+  font-size: var(--text-caption);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.mem-bookkeeping-trigger:hover {
+  background-color: var(--field);
+  color: var(--secondary);
+}
+
+.mem-bookkeeping-list {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  list-style: none;
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.mem-bookkeeping-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-8);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.mem-bookkeeping-item-left {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.mem-bookkeeping-tool {
+  font-family: var(--mono);
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.mem-bookkeeping-summary {
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-bookkeeping-status {
+  color: var(--tertiary);
+  flex-shrink: 0;
+}
+
+.mem-bookkeeping-status.is-failed {
+  color: var(--danger);
+}

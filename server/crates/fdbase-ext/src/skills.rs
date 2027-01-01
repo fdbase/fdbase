@@ -1,4 +1,5 @@
-//! Space `SKILL.md` zero-dependency static security scanner and PG17 CRUD store.
+//! Space `SKILL.md` zero-dependency static security scanner, PG17 CRUD store, and
+//! built-in official G0 memory policy template fallback registry (ADR-0006 M1).
 
 use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
@@ -377,6 +378,12 @@ pub fn is_valid_skill_slug(slug: &str) -> bool {
         .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+use crate::skills_builtin::deterministic_builtin_skill_id;
+pub use crate::skills_builtin::{
+    BuiltinSkillTemplate, builtin_memory_policy_templates, resolve_builtin_memory_policy_skill,
+    resolve_space_skill_markdown,
+};
+
 /// PostgreSQL 17 CRUD store for Space `SKILL.md` capsules with mandatory pre-save scanning.
 #[derive(Debug, Clone)]
 pub struct SkillStore {
@@ -387,6 +394,74 @@ impl SkillStore {
     #[must_use]
     pub const fn new(db: DbPool) -> Self {
         Self { db }
+    }
+
+    /// Resolves a skill's `SKILL.md` markdown in `(org_id, space_id)` by `slug`, falling back to
+    /// built-in official G0 memory policy templates (`memory-default-personal` /
+    /// `memory-enterprise-strict`) when not overridden in `space_skills`.
+    pub async fn get_skill_markdown_by_slug(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        slug: &str,
+    ) -> Result<Option<String>, AppError> {
+        resolve_space_skill_markdown(self.db.pool(), org_id, space_id, slug).await
+    }
+
+    /// Looks up a skill by `slug` in `(org_id, space_id)`, falling back to a synthesized
+    /// [`SkillSummary`] for official built-in G0 memory policy templates.
+    pub async fn get_skill_by_slug(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        slug: &str,
+    ) -> Result<Option<SkillSummary>, AppError> {
+        let trimmed = slug.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+
+        let row = sqlx::query(
+            r#"
+            SELECT id, org_id, space_id, slug, name, description, content_md,
+                   triggers_json, enabled, scan_status, created_by, created_at, updated_at
+            FROM space_skills
+            WHERE org_id = $1 AND space_id = $2 AND slug = $3
+            LIMIT 1
+            "#,
+        )
+        .bind(org_id.as_uuid())
+        .bind(space_id.as_uuid())
+        .bind(trimmed)
+        .fetch_optional(self.db.pool())
+        .await
+        .map_err(|err| {
+            AppError::Internal(format!("failed loading space skill '{trimmed}': {err}"))
+        })?;
+
+        if let Some(r) = row {
+            return row_to_skill_summary(r).map(Some);
+        }
+
+        let Some(tpl) = resolve_builtin_memory_policy_skill(trimmed) else {
+            return Ok(None);
+        };
+        let epoch = DateTime::<Utc>::UNIX_EPOCH;
+        Ok(Some(SkillSummary {
+            id: deterministic_builtin_skill_id(space_id, tpl.slug),
+            org_id,
+            space_id,
+            slug: tpl.slug.to_string(),
+            name: tpl.name.to_string(),
+            description: tpl.description.to_string(),
+            content_md: tpl.content_md.to_string(),
+            triggers: tpl.triggers.iter().map(|s| (*s).to_string()).collect(),
+            enabled: true,
+            scan_status: "safe".to_string(),
+            created_by: None,
+            created_at: epoch,
+            updated_at: epoch,
+        }))
     }
 
     /// Lists skills in `org_id`, optionally scoped to a specific `space_id` or `allowed_space_ids`.
@@ -744,6 +819,9 @@ fn map_col_err(col: &'static str) -> impl FnOnce(sqlx::Error) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fdbase_platform::memory::policy::{
+        MEMORY_DEFAULT_PERSONAL_SLUG, MEMORY_ENTERPRISE_STRICT_SLUG,
+    };
 
     #[test]
     fn benign_business_skill_passes_scanner() {
@@ -857,5 +935,23 @@ Summarize closed-won opportunities from the CRM table and draft an executive upd
         assert!(!is_valid_skill_slug("-leading-dash"));
         assert!(!is_valid_skill_slug("UpperCase"));
         assert!(!is_valid_skill_slug("has space"));
+    }
+
+    #[test]
+    fn builtin_g0_memory_policy_templates_resolve_and_pass_security_scanner() {
+        let all = builtin_memory_policy_templates();
+        assert_eq!(all.len(), 2);
+
+        for slug in [MEMORY_DEFAULT_PERSONAL_SLUG, MEMORY_ENTERPRISE_STRICT_SLUG] {
+            let tpl = resolve_builtin_memory_policy_skill(slug);
+            assert!(tpl.is_some(), "expected builtin template for {slug}");
+            if let Some(t) = tpl {
+                assert_eq!(t.slug, slug);
+                let scan = scan_skill_markdown(t.content_md);
+                assert!(scan.safe, "builtin template {slug} failed scan: {scan:?}");
+            }
+        }
+
+        assert!(resolve_builtin_memory_policy_skill("unknown-memory-policy").is_none());
     }
 }

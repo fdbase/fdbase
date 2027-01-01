@@ -192,6 +192,15 @@
     "/api/v1/spaces/{space_id}/memory": {
       "get": { "operationId": "listSpaceMemory", "summary": "List hot-tier Space MemoryHub entries for local harness injection" }
     },
+    "/api/v1/spaces/{space_id}/memory/ingest": {
+      "post": { "operationId": "ingestSpaceMemory", "summary": "Ingest imported or extracted memory entries into Space MemoryHub" }
+    },
+    "/api/v1/mcp": {
+      "post": { "operationId": "mcpEndpoint", "summary": "JSON-RPC MCP gateway endpoint" }
+    },
+    "/api/v1/mcp/memory": {
+      "post": { "operationId": "mcpMemoryEndpoint", "summary": "MemoryHub scoped MCP endpoint for local harness memory delegation" }
+    },
     "/api/v1/spaces/{space_id}/bots/{bot_id}/harness": {
       "get": { "operationId": "getBotHarness", "summary": "Get bot harness engine and local harness binding configuration" },
       "put": { "operationId": "updateBotHarness", "summary": "Update bot harness engine and local harness binding configuration" }

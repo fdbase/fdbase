@@ -53,6 +53,15 @@ class ExpandedWorkspaceModelsTest {
         )
         assertNull(FdbDeepLinkParser.parse("fdb://ontology"))
         assertNull(FdbDeepLinkParser.parse("fdb://ontology/sales/%2e%2e"))
+
+        assertEquals(
+            FdbRoute.Memory(spaceSlug = "engineering"),
+            FdbDeepLinkParser.parse("fdb://memory/engineering"),
+        )
+        assertNull(FdbDeepLinkParser.parse("fdb://memory"))
+        assertNull(FdbDeepLinkParser.parse("fdb://memory/engineering/extra"))
+        assertNull(FdbDeepLinkParser.parse("fdb://memory/%2e%2e"))
+        assertNull(FdbDeepLinkParser.parse("fdb://memory/%252e%252e"))
     }
 
     @Test

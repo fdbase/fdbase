@@ -34,6 +34,17 @@ export {
   resolvePluginIconKey,
 } from "./PluginIcon";
 export { animateLayout, G2, MOTION } from "./motion";
+export {
+  AVATAR_TONE_SWATCHES,
+  type AvatarTone,
+  type ResolvedAvatarTone,
+  resolveAvatarInitials,
+  resolveAvatarTone,
+  ToneAvatar,
+  type ToneAvatarProps,
+  type ToneAvatarShape,
+  type ToneAvatarSize,
+} from "./ToneAvatar";
 export { ToneBadge, type ToneBadgeProps, type ToneBadgeTone } from "./ToneBadge";
 export { ToneButton, type ToneButtonProps, type ToneButtonSize, type ToneButtonVariant } from "./ToneButton";
 export { ToneCard, type ToneCardProps } from "./ToneCard";

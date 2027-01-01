@@ -80,7 +80,7 @@ export const PRESET_DUTY_BOT_TEMPLATES: readonly PresetDutyBotTemplate[] = [
     nameEn: "Daily Workspace Brief Bot",
     descZh: "每日汇总工作区新增页面、待办进展与关键变更，生成精炼晨间简报。",
     descEn: "Summarizes new pages, task progress, and key changes into a concise morning brief.",
-    avatarEmoji: "☀️",
+    avatarEmoji: "DB",
     systemPrompt:
       "You are the Daily Workspace Brief Bot. Summarize recent workspace pages, key updates, and open priorities into a concise, actionable daily digest.",
   },
@@ -90,7 +90,7 @@ export const PRESET_DUTY_BOT_TEMPLATES: readonly PresetDutyBotTemplate[] = [
     nameEn: "KB & Todo Patrol Bot",
     descZh: "定期巡检知识库过期条目、未闭环待办与潜在冲突，主动推送整理建议。",
     descEn: "Patrols stale knowledge entries and open tasks, surfacing cleanup recommendations.",
-    avatarEmoji: "🛡️",
+    avatarEmoji: "KP",
     systemPrompt:
       "You are the Knowledge Base & Todo Patrol Bot. Audit stale documents, unresolved todos, and inconsistent notes, and propose concrete cleanup actions.",
   },

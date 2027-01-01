@@ -4,7 +4,7 @@
  */
 import { type JSX, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { G2, MOTION } from "../../../ui";
+import { G2, MOTION, ToneIcon } from "../../../ui";
 import type { SlashCommandDef, SlashCommandId } from "./editorHelpers";
 import { editorCopy } from "./editorI18n";
 
@@ -30,7 +30,7 @@ export function SlashMenu(props: SlashMenuProps): JSX.Element {
         left: pos().left,
         zIndex: 40,
       }}
-      class="w-[264px] bg-popover border border-border rounded-[12px] shadow-md overflow-hidden flex-col"
+      class="w-[272px] bg-popover border border-border rounded-[12px] shadow-md overflow-hidden flex-col"
     >
       <View class="px-3 py-1.5 border-b border-border flex-row items-center justify-between gap-2">
         <Text class="text-xs font-medium text-ink-tertiary">{editorCopy().slashHeader}</Text>
@@ -49,7 +49,7 @@ export function SlashMenu(props: SlashMenuProps): JSX.Element {
           </View>
         }
       >
-        <Scroll class="max-h-[280px]" contentClass="p-1.5 gap-0.5">
+        <Scroll class="max-h-[300px]" contentClass="p-1.5 gap-0.5">
           <Each of={props.commands} key={(item) => item.id}>
             {(item, index) => {
               const isSelected = () => index() === props.activeIndex;
@@ -68,9 +68,11 @@ export function SlashMenu(props: SlashMenuProps): JSX.Element {
                     style={G2}
                     class="h-7 w-7 rounded-[6px] bg-tint-field border border-border items-center justify-center shrink-0"
                   >
-                    <Text class="text-xs font-mono font-medium text-ink-secondary">
-                      {item().badge}
-                    </Text>
+                    <ToneIcon
+                      name={item().icon}
+                      size={14}
+                      class={isSelected() ? "tint-foreground" : "tint-ink-secondary"}
+                    />
                   </View>
                   <View class="flex-1 flex-col gap-0.5 min-w-0">
                     <Text class="text-sm font-medium text-foreground truncate">

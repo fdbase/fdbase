@@ -1,12 +1,15 @@
-//! Pure validation, tag normalization, relevance scoring, and external MCP hit parsing
-//! helpers for [`crate::memory::MemoryHub`].
+//! Pure validation, M1 policy enforcement, tag normalization, relevance scoring, and external
+//! MCP hit parsing helpers for [`crate::memory::MemoryHub`].
 
 use std::collections::HashSet;
 
 use chrono::Utc;
+use fdbase_platform::memory::policy::{
+    MemoryPolicy, PolicyParseResult, builtin_memory_policy, parse_memory_policy_frontmatter,
+};
+use fdbase_platform::memory::secrets::{RedactMode, redact_secrets_with_mode};
 use fdbase_platform::memory::{
-    ContentCheckScope, compute_memory_fingerprint, redact_secrets, tokens::estimate_tokens,
-    validate_memory_content,
+    ContentCheckScope, compute_memory_fingerprint, tokens::estimate_tokens, validate_memory_content,
 };
 use fdbase_proto::dto::memory::{
     MemoryAuthorKind, MemoryDriverKind, MemoryEntryView, MemoryKind, MemoryRecallHit, MemoryTier,
@@ -34,6 +37,124 @@ pub const MAX_RECALL_ILIKE_TERMS: usize = 6;
 /// Upper bound for configurable per-Space token budgets.
 pub const MAX_MEMORY_TOKEN_CAP: i32 = 32_768;
 
+/// HTTP response header name carrying non-blocking M1 memory policy soft warnings.
+pub const MEMORY_WARNING_HEADER: &str = "X-FDBase-Memory-Warning";
+
+/// Canonical prefix embedded in `AppError::BadRequest` when an M1 policy rule rejects a write
+/// (mapped to HTTP 422 Unprocessable Entity by route adapters).
+pub const MEMORY_POLICY_422_PREFIX: &str = "policy_violation(422): ";
+
+/// Structured M1 policy validation failure (maps to HTTP 422 Unprocessable Entity).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryPolicyViolation {
+    /// Stable machine code (e.g. `"kind_not_allowed"`, `"source_uri_required"`).
+    pub code: &'static str,
+    /// Human-readable actionable explanation.
+    pub message: String,
+}
+
+impl MemoryPolicyViolation {
+    /// HTTP status code for policy enforcement failures (422 Unprocessable Entity).
+    #[must_use]
+    pub const fn http_status(&self) -> u16 {
+        422
+    }
+
+    /// Converts this policy violation into an [`AppError`] carrying the deterministic 422 prefix.
+    #[must_use]
+    pub fn to_app_error(&self) -> AppError {
+        AppError::BadRequest(format!(
+            "{MEMORY_POLICY_422_PREFIX}[{}] {}",
+            self.code, self.message
+        ))
+    }
+}
+
+/// Returns `true` when `err` represents an M1 policy validation rejection mapped to HTTP 422.
+#[must_use]
+pub fn is_memory_policy_422_error(err: &AppError) -> bool {
+    matches!(err, AppError::BadRequest(msg) if msg.starts_with(MEMORY_POLICY_422_PREFIX))
+}
+
+/// Resolves a strongly-typed [`MemoryPolicy`] from an optional Space `SKILL.md` body or built-in
+/// official G0 template slug fallback, falling back deterministically to [`MemoryPolicy::default`].
+#[must_use]
+pub fn resolve_policy_from_markdown(slug: &str, db_markdown: Option<&str>) -> PolicyParseResult {
+    if let Some(md) = db_markdown.map(str::trim).filter(|s| !s.is_empty()) {
+        return parse_memory_policy_frontmatter(md);
+    }
+    if let Some(builtin) = builtin_memory_policy(slug) {
+        return builtin;
+    }
+    PolicyParseResult {
+        policy: MemoryPolicy::default(),
+        warnings: Vec::new(),
+    }
+}
+
+/// Enforces that `kind` is permitted by `policy.allowed_kinds` (returns 422 violation otherwise).
+pub fn enforce_policy_kind_allowed(
+    policy: &MemoryPolicy,
+    kind: MemoryKind,
+) -> Result<(), MemoryPolicyViolation> {
+    if !policy.is_kind_allowed(kind.as_str()) {
+        return Err(MemoryPolicyViolation {
+            code: "kind_not_allowed",
+            message: format!(
+                "memory kind '{}' is forbidden by Space policy (allowed_kinds: {})",
+                kind.as_str(),
+                policy.allowed_kinds.join(", ")
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Enforces M1 policy write rules (`allowed_kinds` and `require_source_uri`) and validates
+/// `source_uri`, returning a 422 [`MemoryPolicyViolation`] when policy constraints are violated.
+pub fn enforce_policy_for_write(
+    policy: &MemoryPolicy,
+    kind: MemoryKind,
+    source_uri: &str,
+) -> Result<String, AppError> {
+    enforce_policy_kind_allowed(policy, kind).map_err(|v| v.to_app_error())?;
+
+    match validate_memory_source_uri(source_uri) {
+        Ok(valid) => Ok(valid),
+        Err(err) => {
+            if policy.require_source_uri {
+                Err(MemoryPolicyViolation {
+                    code: "source_uri_required",
+                    message: format!(
+                        "Space policy requires a valid source_uri provenance URI: {err}"
+                    ),
+                }
+                .to_app_error())
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Evaluates whether a hot-tier write exceeds `policy.hot_token_cap`, returning a non-blocking
+/// soft warning string suitable for `X-FDBase-Memory-Warning`.
+#[must_use]
+pub fn evaluate_hot_tier_soft_warning(
+    policy: &MemoryPolicy,
+    tier: MemoryTier,
+    projected_hot_tokens: usize,
+) -> Option<String> {
+    if tier == MemoryTier::HotIndex && projected_hot_tokens > policy.hot_token_cap {
+        Some(format!(
+            "hot_token_cap_exceeded: hot tier tokens ({projected_hot_tokens}) exceed policy cap ({})",
+            policy.hot_token_cap
+        ))
+    } else {
+        None
+    }
+}
+
 /// Sanitized memory content ready for persistence, along with token and redaction metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedMemoryContent {
@@ -41,17 +162,23 @@ pub struct PreparedMemoryContent {
     pub content: String,
     /// Conservative CJK/ASCII token estimate of `content`.
     pub token_estimate: usize,
-    /// Number of secret spans scrubbed by [`redact_secrets`].
+    /// Number of secret spans scrubbed by [`redact_secrets_with_mode`].
     pub redaction_count: usize,
     /// Rule names matched during redaction (never raw secret values).
     pub redacted_rules: Vec<&'static str>,
 }
 
-/// Validates, trims, and runs pre-write secret redaction and token estimation on memory content.
-///
-/// Guarantees that empty or oversized payloads are rejected and that raw credentials are scrubbed
-/// before persistence.
+/// Validates, trims, and runs pre-write secret redaction using [`RedactMode::Strict`].
 pub fn prepare_redacted_memory_content(raw: &str) -> Result<PreparedMemoryContent, AppError> {
+    prepare_redacted_memory_content_with_mode(raw, RedactMode::Strict)
+}
+
+/// Validates, trims, and runs pre-write secret redaction with the policy-configured [`RedactMode`]
+/// (`Strict` or `Balanced`) and conservative CJK/ASCII token estimation.
+pub fn prepare_redacted_memory_content_with_mode(
+    raw: &str,
+    mode: RedactMode,
+) -> Result<PreparedMemoryContent, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AppError::BadRequest(
@@ -64,7 +191,7 @@ pub fn prepare_redacted_memory_content(raw: &str) -> Result<PreparedMemoryConten
         )));
     }
 
-    let redacted = redact_secrets(trimmed);
+    let redacted = redact_secrets_with_mode(trimmed, mode);
     let content = redacted.text.trim().to_string();
     if content.is_empty() {
         return Err(AppError::BadRequest(
@@ -103,14 +230,24 @@ pub fn normalize_topic_path(raw: Option<&str>) -> String {
         .collect()
 }
 
-/// Normalizes an optional single-line summary, falling back to a concise redacted first line
-/// derived from `content` when omitted or blank.
+/// Normalizes an optional single-line summary using [`RedactMode::Strict`].
 #[must_use]
 pub fn normalize_summary_line(raw: Option<&str>, content: &str) -> String {
+    normalize_summary_line_with_mode(raw, content, RedactMode::Strict)
+}
+
+/// Normalizes an optional single-line summary with the policy-configured [`RedactMode`],
+/// falling back to a concise first line derived from `content` when omitted or blank.
+#[must_use]
+pub fn normalize_summary_line_with_mode(
+    raw: Option<&str>,
+    content: &str,
+    mode: RedactMode,
+) -> String {
     let candidate = raw
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| redact_secrets(s).text)
+        .map(|s| redact_secrets_with_mode(s, mode).text)
         .unwrap_or_else(|| {
             content
                 .lines()

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  apiFetch,
   forgetSpaceMemory,
   getMemoryProviderConfig,
   humanizeApiError,
@@ -30,12 +31,310 @@ import type {
   UpdateMemoryProviderConfigRequest,
 } from '../api/types';
 
+/* ==========================================================================
+   M1 / M2 / M3 / E2 / E5 / E7 MemoryHub Extended Types & API Client Methods
+   ========================================================================== */
+
+export type MemoryPolicyPresetSlug =
+  | 'memory-default-personal'
+  | 'memory-enterprise-strict'
+  | (string & {});
+
+export type MemoryWriteMode = 'add_only_auto' | 'hitl_batch' | 'strict_hitl';
+export type MemoryRedactMode = 'strict' | 'balanced';
+
+export interface MemoryPolicyWarning {
+  field: string;
+  message: string;
+}
+
+export interface MemoryPolicyView {
+  space_id: SpaceId;
+  policy_slug: MemoryPolicyPresetSlug;
+  write_mode: MemoryWriteMode;
+  hot_token_cap: number;
+  auto_dream: boolean;
+  retention_days: number;
+  redact_mode: MemoryRedactMode;
+  require_source_uri: boolean;
+  allowed_kinds: string[];
+  warnings?: MemoryPolicyWarning[];
+  updated_at?: string | null;
+}
+
+export interface UpdateMemoryPolicyRequest {
+  policy_slug: MemoryPolicyPresetSlug;
+}
+
+export type MemoryDreamProposalAction =
+  | 'add'
+  | 'update'
+  | 'move_cold'
+  | 'retire';
+
+export type MemoryDreamProposalStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'applied'
+  | 'undone';
+
+export interface MemoryDreamProposalView {
+  id: string;
+  run_id: string;
+  action: MemoryDreamProposalAction;
+  target_entry_id?: string | null;
+  content: string;
+  summary_line?: string | null;
+  kind?: MemoryKind;
+  tier?: MemoryTier;
+  topic_path?: string | null;
+  source_uri?: string | null;
+  verbatim_quote: string;
+  status: MemoryDreamProposalStatus;
+  reason?: string | null;
+}
+
+export type MemoryDreamRunStatus =
+  | 'completed'
+  | 'pending_approval'
+  | 'tripped'
+  | 'undone'
+  | 'failed';
+
+export interface MemoryDreamRunView {
+  id: string;
+  space_id: SpaceId;
+  trigger_reason: string;
+  status: MemoryDreamRunStatus;
+  created_at: string;
+  finished_at?: string | null;
+  applied_count: number;
+  proposed_count: number;
+  trip_reason?: string | null;
+  undo_applied_at?: string | null;
+  proposals?: MemoryDreamProposalView[];
+}
+
+export interface MemoryDreamUndoResponse {
+  run_id: string;
+  undone: boolean;
+  reverted_count: number;
+  undo_applied_at: string;
+}
+
+export interface MemoryDreamBatchDecisionRequest {
+  approved_proposal_ids: string[];
+  rejected_proposal_ids: string[];
+  decision_note?: string | null;
+}
+
+export interface MemoryDreamBatchDecisionResponse {
+  run_id: string;
+  approved_count: number;
+  rejected_count: number;
+  status: MemoryDreamRunStatus;
+}
+
+export interface UserCrossSpacePreferenceConfigView {
+  opt_in_enabled: boolean;
+  allowed_kind: 'preference';
+  updated_at?: string | null;
+}
+
+export interface RightToBeForgottenExportRequest {
+  subject_identifier: string;
+  window_start?: string | null;
+  window_end?: string | null;
+}
+
+export interface RightToBeForgottenProofView {
+  schema_version: number;
+  proof_id: string;
+  org_id: string;
+  space_id: SpaceId;
+  subject_identifier: string;
+  operator_id: string;
+  window_start: string;
+  window_end: string;
+  generated_at: string;
+  purged_entry_count: number;
+  purged_version_count: number;
+  tombstone_fingerprint_count: number;
+  tombstone_fingerprints_digest: string;
+  sha256_checksum: string;
+}
+
+export interface MemoryNorthStarMetricsView {
+  recall_top5_hit_rate: number;
+  follow_up_reask_rate: number;
+  prewrite_false_reject_rate: number;
+  avg_hot_tier_utilization: number;
+  max_hot_tier_utilization: number;
+  hot_tier_over_cap_spaces: number;
+  hot_tier_truncation_events: number;
+  prompt_cache_hit_rate: number;
+  dream_proposal_acceptance_rate: number;
+  dream_run_undo_rate: number;
+}
+
+export interface MemoryCitationItem {
+  entry_id: string;
+  summary_line: string;
+  topic_path?: string | null;
+  tier: MemoryTier;
+  source_uri?: string | null;
+  score?: number;
+  stale?: boolean;
+  stale_reason?: string | null;
+}
+
+export type MemoryEntryWithStaleView = MemoryEntryView & {
+  stale?: boolean;
+  stale_reason?: string | null;
+  stale_detected_at?: string | null;
+};
+
+export function isMemoryEntryStale(
+  entry: Pick<MemoryEntryWithStaleView, 'stale' | 'stale_reason'>,
+): boolean {
+  return Boolean(entry.stale || (entry.stale_reason && entry.stale_reason.trim().length > 0));
+}
+
+export function getSpaceMemoryPolicy(
+  spaceId: SpaceId,
+  signal?: AbortSignal,
+): Promise<MemoryPolicyView> {
+  return apiFetch<MemoryPolicyView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/policy`,
+    { method: 'GET', signal },
+  );
+}
+
+export function updateSpaceMemoryPolicy(
+  spaceId: SpaceId,
+  req: UpdateMemoryPolicyRequest,
+  signal?: AbortSignal,
+): Promise<MemoryPolicyView> {
+  return apiFetch<MemoryPolicyView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/policy`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function listMemoryDreamRuns(
+  spaceId: SpaceId,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<MemoryDreamRunView[]> {
+  const qs = Number.isFinite(limit) ? `?limit=${encodeURIComponent(String(limit))}` : '';
+  return apiFetch<MemoryDreamRunView[]>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/dream-runs${qs}`,
+    { method: 'GET', signal },
+  );
+}
+
+export function undoMemoryDreamRun(
+  spaceId: SpaceId,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<MemoryDreamUndoResponse> {
+  return apiFetch<MemoryDreamUndoResponse>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/dream-runs/${encodeURIComponent(runId)}/undo`,
+    { method: 'POST', signal },
+  );
+}
+
+export function decideMemoryDreamProposals(
+  spaceId: SpaceId,
+  runId: string,
+  req: MemoryDreamBatchDecisionRequest,
+  signal?: AbortSignal,
+): Promise<MemoryDreamBatchDecisionResponse> {
+  return apiFetch<MemoryDreamBatchDecisionResponse>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/dream-runs/${encodeURIComponent(runId)}/decide`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function getUserCrossSpacePrefOptIn(
+  signal?: AbortSignal,
+): Promise<UserCrossSpacePreferenceConfigView> {
+  return apiFetch<UserCrossSpacePreferenceConfigView>(
+    '/api/v1/users/me/memory/cross-space-preferences',
+    { method: 'GET', signal },
+  );
+}
+
+export function updateUserCrossSpacePrefOptIn(
+  optInEnabled: boolean,
+  signal?: AbortSignal,
+): Promise<UserCrossSpacePreferenceConfigView> {
+  return apiFetch<UserCrossSpacePreferenceConfigView>(
+    '/api/v1/users/me/memory/cross-space-preferences',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ opt_in_enabled: optInEnabled }),
+      signal,
+    },
+  );
+}
+
+export function exportRightToBeForgottenProof(
+  spaceId: SpaceId,
+  req: RightToBeForgottenExportRequest,
+  signal?: AbortSignal,
+): Promise<RightToBeForgottenProofView> {
+  return apiFetch<RightToBeForgottenProofView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/rtbf/export`,
+    {
+      method: 'POST',
+      body: JSON.stringify(req),
+      signal,
+    },
+  );
+}
+
+export function getSpaceMemoryNorthStarMetrics(
+  spaceId: SpaceId,
+  signal?: AbortSignal,
+): Promise<MemoryNorthStarMetricsView> {
+  return apiFetch<MemoryNorthStarMetricsView>(
+    `/api/v1/spaces/${encodeURIComponent(spaceId)}/memory/metrics`,
+    { method: 'GET', signal },
+  );
+}
+
+/* ==========================================================================
+   useMemoryHub Hook
+   ========================================================================== */
+
+export type MemoryHubSavingAction =
+  | 'ingest'
+  | 'update'
+  | 'forget'
+  | 'restore'
+  | 'config'
+  | 'policy'
+  | 'dream_undo'
+  | 'dream_decide'
+  | 'cross_space_opt_in'
+  | 'rtbf_export';
+
 export type MemoryHubPhase =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | {
       kind: 'saving';
-      action: 'ingest' | 'update' | 'forget' | 'restore' | 'config';
+      action: MemoryHubSavingAction;
       targetId?: string;
     }
   | { kind: 'error'; message: string }
@@ -54,7 +353,8 @@ export interface UseMemoryHubOptions {
 
 export interface UseMemoryHubResult {
   phase: MemoryHubPhase;
-  entries: MemoryEntryView[];
+  entries: MemoryEntryWithStaleView[];
+  staleCount: number;
   recallHits: MemoryRecallHit[] | null;
   recallQuery: string;
   activeDriver: MemoryDriverKind;
@@ -63,6 +363,11 @@ export interface UseMemoryHubResult {
   tierFilter: 'all' | MemoryTier;
   hotTokenUsage: number;
   config: MemoryProviderConfigView | null;
+  policy: MemoryPolicyView | null;
+  dreamRuns: MemoryDreamRunView[];
+  northStarMetrics: MemoryNorthStarMetricsView | null;
+  crossSpacePrefOptIn: UserCrossSpacePreferenceConfigView | null;
+  lastRtbfProof: RightToBeForgottenProofView | null;
   mcpServers: McpServerSummary[];
   skills: SkillSummary[];
   conflict: MemoryConflictState | null;
@@ -81,6 +386,16 @@ export interface UseMemoryHubResult {
   restoreVersion: (entryId: string, versionRev: number) => Promise<boolean>;
   forgetEntry: (entryId: string) => Promise<boolean>;
   saveConfig: (req: UpdateMemoryProviderConfigRequest) => Promise<boolean>;
+  switchPolicyPreset: (slug: MemoryPolicyPresetSlug) => Promise<boolean>;
+  undoDreamRun: (runId: string) => Promise<boolean>;
+  decideDreamRun: (
+    runId: string,
+    req: MemoryDreamBatchDecisionRequest,
+  ) => Promise<boolean>;
+  setCrossSpacePrefOptIn: (enabled: boolean) => Promise<boolean>;
+  exportRtbfProof: (
+    req: RightToBeForgottenExportRequest,
+  ) => Promise<RightToBeForgottenProofView | null>;
   clearFeedback: () => void;
 }
 
@@ -94,12 +409,22 @@ function sumHotTokens(list: MemoryEntryView[]): number {
   return total;
 }
 
+function countStaleEntries(list: MemoryEntryWithStaleView[]): number {
+  let count = 0;
+  for (const item of list) {
+    if (isMemoryEntryStale(item)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function useMemoryHub({
   open,
   spaceId,
 }: UseMemoryHubOptions): UseMemoryHubResult {
   const [phase, setPhase] = useState<MemoryHubPhase>({ kind: 'idle' });
-  const [entries, setEntries] = useState<MemoryEntryView[]>([]);
+  const [entries, setEntries] = useState<MemoryEntryWithStaleView[]>([]);
   const [recallHits, setRecallHits] = useState<MemoryRecallHit[] | null>(null);
   const [recallQuery, setRecallQuery] = useState<string>('');
   const [activeDriver, setActiveDriver] =
@@ -111,6 +436,14 @@ export function useMemoryHub({
   const [tierFilter, setTierFilter] = useState<'all' | MemoryTier>('all');
   const [hotTokenUsage, setHotTokenUsage] = useState<number>(0);
   const [config, setConfig] = useState<MemoryProviderConfigView | null>(null);
+  const [policy, setPolicy] = useState<MemoryPolicyView | null>(null);
+  const [dreamRuns, setDreamRuns] = useState<MemoryDreamRunView[]>([]);
+  const [northStarMetrics, setNorthStarMetrics] =
+    useState<MemoryNorthStarMetricsView | null>(null);
+  const [crossSpacePrefOptIn, setCrossSpacePrefOptInState] =
+    useState<UserCrossSpacePreferenceConfigView | null>(null);
+  const [lastRtbfProof, setLastRtbfProof] =
+    useState<RightToBeForgottenProofView | null>(null);
   const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [conflict, setConflict] = useState<MemoryConflictState | null>(null);
@@ -132,29 +465,44 @@ export function useMemoryHub({
       try {
         const needsSeparateHot =
           targetTier === 'cold_note' || targetKind !== 'all';
-        const [memoriesRes, configRes, mcpRes, skillsRes, hotRes] =
-          await Promise.all([
-            listSpaceMemories(
-              targetSpaceId,
-              {
-                kind: targetKind === 'all' ? undefined : targetKind,
-                tier: targetTier === 'all' ? undefined : targetTier,
-              },
-              signal,
-            ),
-            getMemoryProviderConfig(targetSpaceId, signal),
-            listMcpServers(targetSpaceId, signal).catch(() => []),
-            listSkills(targetSpaceId, signal).catch(() => []),
-            needsSeparateHot
-              ? listSpaceMemories(
-                  targetSpaceId,
-                  { tier: 'hot_index', limit: 200 },
-                  signal,
-                ).catch(() => null)
-              : Promise.resolve(null),
-          ]);
+        const [
+          memoriesRes,
+          configRes,
+          mcpRes,
+          skillsRes,
+          hotRes,
+          policyRes,
+          dreamRunsRes,
+          metricsRes,
+          optInRes,
+        ] = await Promise.all([
+          listSpaceMemories(
+            targetSpaceId,
+            {
+              kind: targetKind === 'all' ? undefined : targetKind,
+              tier: targetTier === 'all' ? undefined : targetTier,
+            },
+            signal,
+          ),
+          getMemoryProviderConfig(targetSpaceId, signal),
+          listMcpServers(targetSpaceId, signal).catch(() => []),
+          listSkills(targetSpaceId, signal).catch(() => []),
+          needsSeparateHot
+            ? listSpaceMemories(
+                targetSpaceId,
+                { tier: 'hot_index', limit: 200 },
+                signal,
+              ).catch(() => null)
+            : Promise.resolve(null),
+          getSpaceMemoryPolicy(targetSpaceId, signal).catch(() => null),
+          listMemoryDreamRuns(targetSpaceId, 20, signal).catch(() => []),
+          getSpaceMemoryNorthStarMetrics(targetSpaceId, signal).catch(
+            () => null,
+          ),
+          getUserCrossSpacePrefOptIn(signal).catch(() => null),
+        ]);
         if (signal?.aborted) return;
-        setEntries(memoriesRes);
+        setEntries(memoriesRes as MemoryEntryWithStaleView[]);
         setHotTokenUsage(
           hotRes !== null ? sumHotTokens(hotRes) : sumHotTokens(memoriesRes),
         );
@@ -162,6 +510,10 @@ export function useMemoryHub({
         setActiveDriver(configRes.active_driver);
         setMcpServers(mcpRes);
         setSkills(skillsRes);
+        setPolicy(policyRes);
+        setDreamRuns(dreamRunsRes);
+        setNorthStarMetrics(metricsRes);
+        setCrossSpacePrefOptInState(optInRes);
         setPhase({ kind: 'idle' });
       } catch (err) {
         if (signal?.aborted) return;
@@ -179,6 +531,7 @@ export function useMemoryHub({
     setConflict(null);
     setVersions({});
     setVersionsLoadingId(null);
+    setLastRtbfProof(null);
   }, [spaceId]);
 
   useEffect(() => {
@@ -187,6 +540,9 @@ export function useMemoryHub({
       setEntries([]);
       setHotTokenUsage(0);
       setConfig(null);
+      setPolicy(null);
+      setDreamRuns([]);
+      setNorthStarMetrics(null);
       setMcpServers([]);
       setSkills([]);
       setRecallHits(null);
@@ -194,6 +550,7 @@ export function useMemoryHub({
       setExternalFallbackNotice(null);
       setConflict(null);
       setVersions({});
+      setLastRtbfProof(null);
       setPhase({ kind: 'idle' });
       return;
     }
@@ -211,7 +568,7 @@ export function useMemoryHub({
   }, [kindFilter, loadAll, spaceId, tierFilter]);
 
   const applyUpdatedEntry = useCallback(
-    (updated: MemoryEntryView) => {
+    (updated: MemoryEntryWithStaleView) => {
       setEntries((prev) => {
         const prevItem = prev.find((item) => item.id === updated.id);
         const oldHot =
@@ -284,7 +641,10 @@ export function useMemoryHub({
       if (!spaceId) return false;
       setPhase({ kind: 'saving', action: 'ingest' });
       try {
-        const created = await ingestSpaceMemory(spaceId, req);
+        const created = (await ingestSpaceMemory(
+          spaceId,
+          req,
+        )) as MemoryEntryWithStaleView;
         if (created.tier === 'hot_index') {
           setHotTokenUsage((cur) => cur + (created.token_estimate ?? 0));
         }
@@ -474,6 +834,150 @@ export function useMemoryHub({
     [spaceId],
   );
 
+  const switchPolicyPreset = useCallback(
+    async (slug: MemoryPolicyPresetSlug): Promise<boolean> => {
+      if (!spaceId) return false;
+      setPhase({ kind: 'saving', action: 'policy' });
+      try {
+        const updated = await updateSpaceMemoryPolicy(spaceId, {
+          policy_slug: slug,
+        });
+        setPolicy(updated);
+        setConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                strategy_skill_slug: updated.policy_slug,
+                hot_token_cap: updated.hot_token_cap,
+              }
+            : prev,
+        );
+        setPhase({
+          kind: 'notice',
+          message: `已切换空间策略为 ${updated.policy_slug}。`,
+        });
+        return true;
+      } catch (err) {
+        setPhase({ kind: 'error', message: humanizeApiError(err) });
+        return false;
+      }
+    },
+    [spaceId],
+  );
+
+  const undoDreamRun = useCallback(
+    async (runId: string): Promise<boolean> => {
+      if (!spaceId) return false;
+      setPhase({ kind: 'saving', action: 'dream_undo', targetId: runId });
+      try {
+        const res = await undoMemoryDreamRun(spaceId, runId);
+        setDreamRuns((prev) =>
+          prev.map((run) =>
+            run.id === runId
+              ? {
+                  ...run,
+                  status: 'undone',
+                  undo_applied_at: res.undo_applied_at,
+                }
+              : run,
+          ),
+        );
+        const refreshedEntries = await listSpaceMemories(spaceId, {
+          kind: kindFilter === 'all' ? undefined : kindFilter,
+          tier: tierFilter === 'all' ? undefined : tierFilter,
+        }).catch(() => null);
+        if (refreshedEntries) {
+          setEntries(refreshedEntries as MemoryEntryWithStaleView[]);
+        }
+        setPhase({
+          kind: 'notice',
+          message: `已整轮撤销 Dream 运行（回滚 ${res.reverted_count} 条变更）。`,
+        });
+        return true;
+      } catch (err) {
+        setPhase({ kind: 'error', message: humanizeApiError(err) });
+        return false;
+      }
+    },
+    [kindFilter, spaceId, tierFilter],
+  );
+
+  const decideDreamRun = useCallback(
+    async (
+      runId: string,
+      req: MemoryDreamBatchDecisionRequest,
+    ): Promise<boolean> => {
+      if (!spaceId) return false;
+      setPhase({ kind: 'saving', action: 'dream_decide', targetId: runId });
+      try {
+        const res = await decideMemoryDreamProposals(spaceId, runId, req);
+        setDreamRuns((prev) =>
+          prev.map((run) =>
+            run.id === runId
+              ? {
+                  ...run,
+                  status: res.status,
+                  applied_count: res.approved_count,
+                }
+              : run,
+          ),
+        );
+        setPhase({
+          kind: 'notice',
+          message: `已完成审批：合入 ${res.approved_count} 条，拒收 ${res.rejected_count} 条。`,
+        });
+        return true;
+      } catch (err) {
+        setPhase({ kind: 'error', message: humanizeApiError(err) });
+        return false;
+      }
+    },
+    [spaceId],
+  );
+
+  const setCrossSpacePrefOptIn = useCallback(
+    async (enabled: boolean): Promise<boolean> => {
+      setPhase({ kind: 'saving', action: 'cross_space_opt_in' });
+      try {
+        const updated = await updateUserCrossSpacePrefOptIn(enabled);
+        setCrossSpacePrefOptInState(updated);
+        setPhase({
+          kind: 'notice',
+          message: enabled
+            ? '已开启个人偏好跨 Space 注入（仅限 preference 工作习惯）。'
+            : '已关闭个人偏好跨 Space 注入。',
+        });
+        return true;
+      } catch (err) {
+        setPhase({ kind: 'error', message: humanizeApiError(err) });
+        return false;
+      }
+    },
+    [],
+  );
+
+  const exportRtbfProof = useCallback(
+    async (
+      req: RightToBeForgottenExportRequest,
+    ): Promise<RightToBeForgottenProofView | null> => {
+      if (!spaceId) return null;
+      setPhase({ kind: 'saving', action: 'rtbf_export' });
+      try {
+        const proof = await exportRightToBeForgottenProof(spaceId, req);
+        setLastRtbfProof(proof);
+        setPhase({
+          kind: 'notice',
+          message: `已生成被遗忘权审计证明（${proof.proof_id}）。`,
+        });
+        return proof;
+      } catch (err) {
+        setPhase({ kind: 'error', message: humanizeApiError(err) });
+        return null;
+      }
+    },
+    [spaceId],
+  );
+
   const clearFeedback = useCallback(() => {
     setPhase((prev) =>
       prev.kind === 'error' || prev.kind === 'notice'
@@ -482,9 +986,12 @@ export function useMemoryHub({
     );
   }, []);
 
+  const staleCount = countStaleEntries(entries);
+
   return {
     phase,
     entries,
+    staleCount,
     recallHits,
     recallQuery,
     activeDriver,
@@ -493,6 +1000,11 @@ export function useMemoryHub({
     tierFilter,
     hotTokenUsage,
     config,
+    policy,
+    dreamRuns,
+    northStarMetrics,
+    crossSpacePrefOptIn,
+    lastRtbfProof,
     mcpServers,
     skills,
     conflict,
@@ -511,6 +1023,11 @@ export function useMemoryHub({
     restoreVersion,
     forgetEntry,
     saveConfig,
+    switchPolicyPreset,
+    undoDreamRun,
+    decideDreamRun,
+    setCrossSpacePrefOptIn,
+    exportRtbfProof,
     clearFeedback,
   };
 }

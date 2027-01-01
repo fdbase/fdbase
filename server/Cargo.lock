@@ -1183,6 +1183,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fdbase-mod-memory-dreamer"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "fdbase-platform",
+ "fdbase-proto",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
 name = "fdbase-mod-ontology"
 version = "1.0.0"
 dependencies = [
@@ -1322,6 +1338,7 @@ dependencies = [
  "fdbase-mod-gitkb",
  "fdbase-mod-kb",
  "fdbase-mod-meetings",
+ "fdbase-mod-memory-dreamer",
  "fdbase-mod-ontology",
  "fdbase-mod-projects",
  "fdbase-mod-refinery",

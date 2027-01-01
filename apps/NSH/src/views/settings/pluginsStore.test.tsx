@@ -18,7 +18,9 @@ function jsonResp(body: unknown, status = 200): StubResponse {
   };
 }
 
-function buildStoreNetwork(): Record<string, StubResponse> {
+function buildStoreNetwork(
+  overrides: Record<string, StubResponse> = {},
+): Record<string, StubResponse> {
   return {
     "GET */api/v1/plugins*": jsonResp({
       plugins: [
@@ -66,6 +68,9 @@ function buildStoreNetwork(): Record<string, StubResponse> {
         },
       ],
     }),
+    "GET */api/v1/mcp/servers*": jsonResp({ servers: [] }),
+    "GET */api/v1/skills*": jsonResp({ skills: [] }),
+    "GET */api/v1/fitout/installs*": jsonResp({ installs: [] }),
     "PATCH */api/v1/plugins": jsonResp({
       id: "core.collab",
       module_id: "collab",
@@ -74,6 +79,7 @@ function buildStoreNetwork(): Record<string, StubResponse> {
       driver: "builtin",
       enabled: true,
     }),
+    ...overrides,
   };
 }
 
@@ -450,5 +456,207 @@ describe("Plugin Marketplace UI & Detail Page (headless)", () => {
     await app.waitFor("id:plugin-perm-slots");
     expect(app.texts()).toContain("ManifestV2 权限审查 · Office 文档解析与生成引擎");
     await app.press("id:plugin-permission-cancel-btn");
+  });
+
+  test("supports full MCP server lifecycle: preset creation, tool sync, detail playground invoke, and confirmed deletion", async () => {
+    const createdServer = {
+      id: "srv-linear-1",
+      space_id: "default",
+      name: "Linear",
+      transport: "http",
+      endpoint_url: "https://mcp.linear.app/sse",
+      args: [],
+      allow_private: false,
+      has_headers_secret: true,
+      enabled: true,
+      discovered_tools: [],
+      consecutive_failures: 0,
+      last_error: null,
+      circuit_open_until: null,
+    };
+    const syncedServer = {
+      ...createdServer,
+      discovered_tools: [
+        {
+          name: "linear_list_issues",
+          description: "List active Linear issues",
+          read_only: true,
+          input_schema: {
+            type: "object",
+            properties: {
+              team: { type: "string" },
+            },
+          },
+        },
+      ],
+    };
+
+    const app = await open("./PluginsStoreTestHarness.tsx", {
+      width: 1280,
+      height: 1120,
+      locale: "zh-Hans-CN",
+      network: buildStoreNetwork({
+        "POST */api/v1/mcp/servers": jsonResp(createdServer, 201),
+        "POST */api/v1/mcp/servers/srv-linear-1/sync": jsonResp({
+          server: syncedServer,
+          tools_synced: 1,
+        }),
+        "POST */api/v1/mcp/servers/srv-linear-1/invoke": jsonResp({
+          ok: true,
+          is_error: false,
+          content: { issues: [{ id: "ENG-42", title: "Ship Plugin Store" }] },
+        }),
+        "DELETE */api/v1/mcp/servers/srv-linear-1": jsonResp({ ok: true }),
+      }),
+    });
+
+    await app.waitFor("id:plugins-store-pane");
+
+    // Open Add dropdown -> Connect MCP Server drawer
+    await app.press("id:plugins-add-btn");
+    await app.waitFor("id:plugins-add-mcp");
+    await app.press("id:plugins-add-mcp");
+    await app.waitFor("id:mcp-preset-linear");
+
+    // Apply Linear preset and submit (create + auto sync)
+    await app.press("id:mcp-preset-linear");
+    await app.press("id:mcp-submit-btn");
+
+    // Card and dynamic MCP tab appear in marketplace
+    await app.waitFor("id:plugin-card-mcp.srv-linear-1");
+    await app.waitFor("id:plugins-tab-mcp");
+    expect(app.texts()).toContain("Linear");
+
+    // Open detail view and verify McpInspectorSection & Tool Playground invocation
+    await app.press("id:plugin-card-open-mcp.srv-linear-1");
+    await app.waitFor("id:mcp-inspector-health");
+    await app.waitFor("id:mcp-tool-playground");
+    await app.press("id:mcp-tool-toggle-linear_list_issues");
+    await app.waitFor("id:mcp-playground-run");
+    await app.press("id:mcp-playground-run");
+    await app.waitFor("id:mcp-playground-output");
+    expect(app.texts().some((t) => t.includes("ENG-42"))).toBe(true);
+
+    // Confirm deletion via ToneDialog and return to marketplace
+    await app.press("id:mcp-delete-btn");
+    await app.waitFor("id:mcp-delete-dialog");
+    await app.press("id:mcp-delete-confirm-btn");
+    await app.waitFor("id:plugins-section-ai_agents");
+    expect(app.texts()).not.toContain("Linear");
+  });
+
+  test("supports full AI Skill lifecycle: template preset, security scan, creation, detail rescan, and confirmed deletion", async () => {
+    const createdSkill = {
+      id: "sk-pr-1",
+      space_id: "default",
+      slug: "pr-reviewer",
+      name: "PR 代码审查官",
+      description: "基于工程规范审查 Pull Request 风险与边界问题",
+      content_md: "# PR 代码审查官\n检查安全边界与测试覆盖。",
+      triggers: ["review", "pr", "代码审查"],
+      scan_status: "passed",
+      enabled: true,
+      created_at: "2027-01-01T00:00:00Z",
+      updated_at: "2027-01-01T00:00:00Z",
+    };
+
+    const app = await open("./PluginsStoreTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildStoreNetwork({
+        "POST */api/v1/skills/scan": jsonResp({
+          safe: true,
+          findings: [],
+        }),
+        "POST */api/v1/skills": jsonResp(createdSkill, 201),
+        "DELETE */api/v1/skills/sk-pr-1": jsonResp({ ok: true }),
+      }),
+    });
+
+    await app.waitFor("id:plugins-store-pane");
+
+    // Open Add dropdown -> Create AI Skill drawer
+    await app.press("id:plugins-add-btn");
+    await app.waitFor("id:plugins-add-skill");
+    await app.press("id:plugins-add-skill");
+    await app.waitFor("id:skill-preset-pr-reviewer");
+
+    // Clicking preset fills fields and triggers POST /skills/scan
+    await app.press("id:skill-preset-pr-reviewer");
+    await app.waitFor("id:skill-scan-report");
+    expect(app.texts()).toContain("安全扫描通过，未检出高危规则命中。");
+
+    // Submit creation -> card & dynamic Skill tab appear
+    await app.press("id:skill-submit-btn");
+    await app.waitFor("id:plugin-card-skill.pr-reviewer");
+    await app.waitFor("id:plugins-tab-skill");
+
+    // Enter detail view -> verify triggers, live rescan, and delete confirmation
+    await app.press("id:plugin-card-open-skill.pr-reviewer");
+    await app.waitFor("id:skill-inspector-meta");
+    await app.waitFor("id:skill-inspector-content");
+    expect(app.texts()).toContain("review");
+
+    await app.press("id:skill-rescan-btn");
+    await app.waitFor("id:skill-inspector-scan-result");
+    expect(app.texts()).toContain("安全扫描通过，未检出高危规则命中。");
+
+    await app.press("id:skill-delete-btn");
+    await app.waitFor("id:skill-delete-dialog");
+    await app.press("id:skill-delete-confirm-btn");
+    await app.waitFor("id:plugins-section-ai_agents");
+    expect(app.texts()).not.toContain("PR 代码审查官");
+  });
+
+  test("supports one-click template deploy, Tone theme switch, starter bundle assembly, and dynamic 16 core count", async () => {
+    const app = await open("./PluginsStoreTestHarness.tsx", {
+      width: 1280,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: buildStoreNetwork({
+        "POST */api/v1/fitout/import": jsonResp({
+          id: "fit-crm-1",
+          space_id: "default",
+          pack_id: "fdbase.template.crm-pipeline",
+          pack_version: "1.0.0",
+          status: "applied",
+          installed_at: "2027-01-01T00:00:00Z",
+        }),
+        "PATCH */api/v1/plugins": jsonResp({
+          id: "core.projects",
+          module_id: "projects",
+          name: "Projects",
+          description: "Projects",
+          driver: "builtin",
+          enabled: true,
+        }),
+      }),
+    });
+
+    await app.waitFor("id:plugins-store-pane");
+    await app.waitFor("id:plugins-starter-bundles");
+
+    // One-click deploy template directly from marketplace card
+    await app.waitFor("id:plugin-deploy-crm-pipeline");
+    await app.press("id:plugin-deploy-crm-pipeline");
+    await app.waitFor("text:已在当前空间部署模板「CRM 销售商机管道」");
+    await app.waitFor("id:plugin-open-route-crm-pipeline");
+
+    // One-click apply Tone theme directly from marketplace card
+    await app.waitFor("id:plugin-apply-theme-tone-obsidian-dark");
+    await app.press("id:plugin-apply-theme-tone-obsidian-dark");
+    await app.waitFor("text:theme:tone-obsidian-dark");
+    await app.waitFor("id:plugin-theme-active-tone-obsidian-dark");
+
+    // One-click apply AI Starter Bundle (enables disabled core.collab + deploys kb-wiki-ops)
+    await app.waitFor("id:starter-bundle-apply-team-knowledge-ops");
+    await app.press("id:starter-bundle-apply-team-knowledge-ops");
+    await app.waitFor("text:已装配方案「团队知识与会议中枢」（启用 1 个模块，部署 1 个模板）");
+
+    // Verify dynamic 16 core count in Source Popover (no hardcoded 15)
+    await app.press("id:plugins-source-btn");
+    await app.waitFor("id:plugins-source-core-count");
+    expect(app.texts().some((t) => t.endsWith("/ 16"))).toBe(true);
   });
 });

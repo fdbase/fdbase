@@ -35,6 +35,7 @@ export interface RouteParams {
 }
 
 export type SettingsSection =
+  | "ai"
   | "servers"
   | "compute"
   | "trust"
@@ -50,11 +51,30 @@ export type SidebarMode = "expanded" | "rail" | "hidden";
 
 export type NotificationDot = "none" | "unread" | "failed" | "needs-you";
 
+export type UserAvatarTone =
+  | "auto"
+  | "ink"
+  | "slate"
+  | "cobalt"
+  | "sage"
+  | "amber"
+  | "plum";
+
+export interface LocalUserProfileOverride {
+  displayName?: string;
+  avatarDataUrl?: string | null;
+  avatarTone?: UserAvatarTone;
+  statusNote?: string;
+  updatedAt?: string;
+}
+
 export interface UserProfile {
   id: string;
   email: string;
   name: string;
   avatar_url?: string | null;
+  avatar_tone?: UserAvatarTone | null;
+  status_note?: string | null;
   role?: string;
 }
 
@@ -425,6 +445,10 @@ export interface MemoryEntry {
   summary_line?: string;
   version_rev?: number;
   token_estimate?: number;
+  redaction_count?: number;
+  provider_id?: string;
+  strategy_skill_slug?: string;
+  content_fingerprint?: string;
   author_kind?: MemoryAuthorKind;
   content: string;
   pinned?: boolean;
@@ -432,8 +456,44 @@ export interface MemoryEntry {
   source_uri?: string | null;
   source_label?: string | null;
   tags?: string[];
+  stale?: boolean;
+  stale_reason?: string | null;
   updated_at: string;
   created_at?: string;
+}
+
+export type MemoryDriverKind = "builtin.space" | "mcp" | "pg17_builtin" | "external_mcp";
+
+export interface MemoryRecallHit {
+  entry: MemoryEntry;
+  score: number;
+  matched_via: string;
+}
+
+export interface MemoryRecallResult {
+  entries: MemoryEntry[];
+  hits: MemoryRecallHit[];
+  active_driver?: MemoryDriverKind;
+  external_fallback_notice?: string | null;
+}
+
+export interface MemoryProviderConfig {
+  space_id: string;
+  active_driver: MemoryDriverKind;
+  mcp_server_id?: string | null;
+  strategy_skill_slug: string;
+  memory_rev: number;
+  hot_token_cap: number;
+  index_token_cap: number;
+  updated_at?: string | null;
+}
+
+export interface UpdateMemoryProviderConfigRequest {
+  active_driver: MemoryDriverKind;
+  mcp_server_id?: string | null;
+  strategy_skill_slug?: string;
+  hot_token_cap?: number;
+  index_token_cap?: number;
 }
 
 export interface MemoryVersionView {
@@ -455,6 +515,179 @@ export interface MemoryConflictBody {
   expected_rev: number;
   current_rev: number;
   latest: MemoryEntry;
+}
+
+export type MemoryDriverConnectionMode = "online" | "offline_degraded";
+
+export interface MemoryDriverStatus {
+  driver: MemoryDriverKind;
+  healthy: boolean;
+  mode?: MemoryDriverConnectionMode;
+  degraded?: boolean;
+  provider?: "space_memory_hub" | "noop";
+  label: string;
+  latency_ms?: number | null;
+  endpoint?: string | null;
+  detail?: string | null;
+}
+
+export interface MemoryDriverProbeRequest {
+  serverId?: string;
+  serverUrl?: string;
+  authToken?: string;
+  spaceId?: string;
+  endpoint?: string;
+  pinnedSpkiSha256?: string;
+  timeoutMs?: number;
+}
+
+export interface MemoryDriverSwitchRequest extends MemoryDriverProbeRequest {
+  driver: MemoryDriverKind;
+}
+
+export type MemoryWriteMode = "add_only_auto" | "hitl_batch" | "strict_hitl";
+export type MemoryRedactMode = "strict" | "balanced";
+
+export interface MemoryPolicyConfig {
+  hot_token_cap: number;
+  auto_dream: boolean;
+  write_mode: MemoryWriteMode;
+  retention_days: number;
+  redact_mode: MemoryRedactMode;
+  allowed_kinds: MemoryKind[];
+}
+
+export interface MemoryStrategyPreset {
+  slug: string;
+  name: string;
+  label: string;
+  description?: string;
+  builtin?: boolean;
+  policy: MemoryPolicyConfig;
+  skill_markdown: string;
+}
+
+export interface MemoryDreamProposal {
+  id: string;
+  action: "add" | "update" | "move_cold" | "retire";
+  target_entry_id?: string | null;
+  tier: MemoryTier;
+  topic_path: string;
+  content: string;
+  verbatim_quote: string;
+  source_uri?: string | null;
+  status: "pending" | "approved" | "rejected";
+}
+
+export interface MemoryDreamRun {
+  id: string;
+  space_id: string;
+  status: "completed" | "tripped" | "pending_hitl" | "undone" | "failed";
+  trigger_reason: string;
+  added_count: number;
+  updated_count: number;
+  retired_count: number;
+  circuit_breaker_reason?: string | null;
+  undo_applied_at?: string | null;
+  created_at: string;
+}
+
+export interface MemoryMetricsSummary {
+  recall_hit_rate_pct: number;
+  write_false_reject_rate_pct: number;
+  hot_tokens_used: number;
+  hot_token_cap: number;
+  hot_utilization_pct: number;
+  prompt_cache_hit_rate_pct: number;
+  dream_adoption_rate_pct: number;
+  stale_count: number;
+}
+
+export interface MemoryGovernanceState {
+  driver: MemoryDriverStatus;
+  strategy_slug: string;
+  strategies: MemoryStrategyPreset[];
+  personal_preference_opt_in: boolean;
+}
+
+export interface MemoryAttributionItem {
+  entry_id: string;
+  summary: string;
+  tier?: MemoryTier;
+  topic_path?: string;
+  source_uri?: string | null;
+  source_label?: string | null;
+}
+
+export interface DreamBatchApprovalPayload {
+  approval_id: string;
+  run_id: string;
+  title: string;
+  status: "pending" | "approved" | "rejected";
+  proposals: MemoryDreamProposal[];
+}
+
+export interface ExternalMemoryRiskLine {
+  line_number: number;
+  kind: "redacted" | "blocked";
+  reason: string;
+  preview: string;
+}
+
+export interface ExternalMemoryScanItem {
+  id: string;
+  source_kind: "claude_memory" | "claude_md" | "agents_md";
+  source_path: string;
+  source_uri?: string;
+  source_label?: string;
+  topic_path: string;
+  title: string;
+  summary_line?: string;
+  tier: MemoryTier;
+  category: MemoryKind;
+  raw_content: string;
+  sanitized_content: string;
+  content_fingerprint?: string;
+  size_bytes: number;
+  truncated: boolean;
+  truncation_notice?: string | null;
+  redacted_matches?: string[];
+  blocked_reasons?: string[];
+  risk_lines: ExternalMemoryRiskLine[];
+  blocked: boolean;
+  selected?: boolean;
+}
+
+export interface ExternalMemoryScanResult {
+  scanned_roots: string[];
+  items: ExternalMemoryScanItem[];
+  bridge_mode: "native" | "fallback";
+  warning?: string | null;
+  scanned_files?: number;
+  total_candidates?: number;
+  redacted_count?: number;
+  blocked_count?: number;
+  truncated_file_count?: number;
+  warnings?: string[];
+}
+
+export interface ExternalMemoryExecuteRequest {
+  spaceId: string;
+  serverId?: string;
+  serverUrl?: string;
+  authToken?: string;
+  pinnedSpkiSha256?: string;
+  timeoutMs?: number;
+  items: ExternalMemoryScanItem[];
+}
+
+export interface MemoryImportReport {
+  imported_count: number;
+  dedup_skipped_count: number;
+  tombstone_skipped_count: number;
+  blocked_count: number;
+  redacted_line_count: number;
+  errors?: string[];
 }
 
 /* ── Chat, Agent Harness, Approvals, Bots, PTY, Worktree ──────────────── */
@@ -695,6 +928,13 @@ export interface ChatToolCall {
   started_at?: number;
 }
 
+export interface ChatMessageAttachment {
+  id: string;
+  name: string;
+  size_bytes?: number;
+  uri?: string;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -707,6 +947,11 @@ export interface ChatMessage {
   streaming?: boolean;
   tool_calls?: ChatToolCall[];
   approval?: ApprovalItem | null;
+  memory_attributions?: MemoryAttributionItem[];
+  dream_batch_approval?: DreamBatchApprovalPayload | null;
+  metadata?: Record<string, unknown>;
+  attachments?: ChatMessageAttachment[];
+  workspace_refs?: string[];
   created_at: string;
 }
 
@@ -729,6 +974,7 @@ export type ChatStreamEvent =
   | { type: "tool_started"; tool: ChatToolCall }
   | { type: "tool_completed"; tool: ChatToolCall }
   | { type: "approval_required"; approval: ApprovalItem }
+  | { type: "compaction"; summary?: string; compacted_count: number; created_at?: string }
   | { type: "completed"; message?: ChatMessage; usage?: Record<string, number> }
   | { type: "cancelled" }
   | { type: "error"; message: string };
@@ -1196,6 +1442,163 @@ export interface UnifiedExtensionEntry {
 export interface UnifiedExtensionCatalogResponse {
   entries: UnifiedExtensionEntry[];
   admin_visible_g3_included?: boolean;
+}
+
+export type McpTransport = "http" | "stdio";
+
+export interface McpDiscoveredTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  read_only?: boolean;
+}
+
+export interface McpServerSummary {
+  id: string;
+  org_id?: string;
+  space_id?: string | null;
+  name: string;
+  transport: McpTransport;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args: string[];
+  has_headers_secret: boolean;
+  enabled: boolean;
+  allow_private: boolean;
+  consecutive_failures: number;
+  circuit_open_until?: string | null;
+  last_error?: string | null;
+  last_healthy_at?: string | null;
+  discovered_tools: McpDiscoveredTool[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateMcpServerRequest {
+  space_id?: string | null;
+  name: string;
+  transport: McpTransport;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args?: string[];
+  headers_json?: Record<string, unknown> | null;
+  enabled?: boolean;
+  allow_private?: boolean;
+}
+
+export interface UpdateMcpServerRequest {
+  name?: string;
+  endpoint_url?: string | null;
+  command?: string | null;
+  args?: string[];
+  headers_json?: Record<string, unknown> | null;
+  enabled?: boolean;
+  allow_private?: boolean;
+  reset_circuit?: boolean;
+}
+
+export interface McpSyncResponse {
+  server: McpServerSummary;
+  tools_synced: number;
+  ok?: boolean;
+  error?: string | null;
+}
+
+export interface InvokeMcpToolRequest {
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  space_id?: string | null;
+}
+
+export interface McpToolCallResponse {
+  ok: boolean;
+  is_error: boolean;
+  content: unknown;
+  circuit_open: boolean;
+  error?: string | null;
+}
+
+export type SkillFindingSeverity = "critical" | "high" | "medium";
+
+export interface SkillSecurityFinding {
+  rule_id: string;
+  severity: SkillFindingSeverity;
+  category: string;
+  line: number;
+  snippet: string;
+  description: string;
+  remediation: string;
+}
+
+export interface SkillScanReport {
+  safe: boolean;
+  findings: SkillSecurityFinding[];
+}
+
+export interface SkillSummary {
+  id: string;
+  org_id?: string;
+  space_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  content_md: string;
+  triggers: string[];
+  enabled: boolean;
+  scan_status: string;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateSkillRequest {
+  space_id: string;
+  slug: string;
+  name: string;
+  description?: string | null;
+  content_md: string;
+  triggers?: string[];
+  enabled?: boolean;
+}
+
+export interface UpdateSkillRequest {
+  name?: string;
+  description?: string | null;
+  content_md?: string;
+  triggers?: string[];
+  enabled?: boolean;
+}
+
+export type FitoutAssetKind = "template" | "theme" | "fitout";
+
+export interface FitoutManifestSpec {
+  pack_id: string;
+  name: string;
+  version: string;
+  asset_kind: FitoutAssetKind;
+  requires_plugins?: string[];
+  theme_tokens?: Record<string, string>;
+  config_json?: Record<string, unknown>;
+}
+
+export interface FitoutInstallSummary {
+  id: string;
+  org_id?: string;
+  space_id: string;
+  pack_id: string;
+  pack_name: string;
+  version: string;
+  asset_kind: FitoutAssetKind;
+  status: string;
+  effective_json?: Record<string, unknown>;
+  l5_custom_keys?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImportFitoutRequest {
+  space_id: string;
+  manifest: FitoutManifestSpec;
 }
 
 export interface SearchHit {
@@ -1737,5 +2140,121 @@ export interface RemoteBackupSyncResult {
   bytesUploaded: number;
   remoteStatus: number;
   remoteRef?: string | null;
+}
+
+/* ── LLM Gateway Providers & Usage ────────────────────────────────────── */
+
+export type ProviderKind = "openai_compatible" | "anthropic" | "gemini" | "ollama";
+
+export interface ProviderSummary {
+  id: string;
+  org_id: string;
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  models: string[];
+  has_api_key: boolean;
+  is_default: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateProviderRequest {
+  name: string;
+  kind: ProviderKind;
+  base_url: string;
+  default_model: string;
+  models?: string[];
+  api_key?: string;
+  is_default?: boolean;
+  enabled?: boolean;
+}
+
+export interface UpdateProviderRequest {
+  name?: string;
+  base_url?: string;
+  default_model?: string;
+  models?: string[];
+  api_key?: string;
+  is_default?: boolean;
+  enabled?: boolean;
+}
+
+export interface ProviderTestResponse {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+}
+
+export interface ModelUsageBreakdown {
+  model: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface UsageSummary {
+  total_requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  by_model: ModelUsageBreakdown[];
+}
+
+/* ── Local Intelligence Discovery (`edge-core/src/discovery.rs`) ──────── */
+
+export interface DiscoveredCliAgent {
+  id: string;
+  display_name: string;
+  binary: string;
+  resolved_path?: string | null;
+  available: boolean;
+  version?: string | null;
+  protocol: string;
+  auth_ready: boolean;
+  capabilities: string[];
+}
+
+export interface DiscoveredLocalModelDetail {
+  name: string;
+  size_bytes?: number | null;
+  parameter_size?: string | null;
+  quantization?: string | null;
+  family?: string | null;
+  modified_at?: string | null;
+}
+
+export interface DiscoveredLocalModelServer {
+  engine: string;
+  base_url: string;
+  probe_url: string;
+  protocol: string;
+  status: string;
+  latency_ms?: number | null;
+  models: string[];
+  model_details?: DiscoveredLocalModelDetail[] | null;
+}
+
+export interface DiscoveredLocalAsr {
+  engine: string;
+  available: boolean;
+  http_online: boolean;
+  base_url: string;
+  probe_url: string;
+  latency_ms?: number | null;
+  cli_available: boolean;
+  cli_path?: string | null;
+  cli_version?: string | null;
+  models: string[];
+  capabilities: string[];
+}
+
+export interface LocalIntelligenceDiscoveryResult {
+  discovered_at: string;
+  installed_agents: DiscoveredCliAgent[];
+  cli_agents: DiscoveredCliAgent[];
+  local_models: DiscoveredLocalModelServer[];
+  local_asr?: DiscoveredLocalAsr | null;
 }
 

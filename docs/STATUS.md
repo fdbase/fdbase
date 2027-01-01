@@ -14,13 +14,13 @@ description: L3 运行态短快照；查看当前正式版本基线、主线推�
 
 ## 已闭环主干基线（ADR-0001–ADR-0007 + ROADMAP §7 P0/P1/P2 全量完成）
 
-1. **NSH 原生桌面与内置 ZeroClaw（ADR-0001 / ADR-0003 / ADR-0007）**：`apps/NSH/` 进程内零 IPC `fdbase-nshm` 嵌入 `edge-core`/`edge-audio` 与便携 PG17；内置 `fdbase-agent-zeroclaw`（`Z-01`–`Z-06` 全量落地，零 SQLite 门禁）统一接管云端沙箱与本机默认 Harness；已收口 `MeetingsView`（离线录音→听写→纪要→Page/Table/MemoryHub）、`ApprovalsView`（独立 HITL 审批中心）、`ExtensionSlotHost`（6 大声明式安全 UI 槽位接入导航壳）、60 秒开箱引导与本机模型配置 Vault 一键导入、macOS 签名公证/自动增量更新及 PG17 + `blobs` 加密备份/恢复/远端同步。
-2. **双对话核心插件与第二层对话体验（`core.chat` & `core.bots` · P0-2 / P1-1 / P1-3）**：Web + NSH 双端对齐富附件输入、`@` Space 资源引用、`/` Slash 命令、右侧实时资产/Diff 分屏预览、编辑重发/重生成/压缩分割线；`core.bots` 打通 `node_run_task` RBAC+HITL 委托与本机 Harness 路由绑定；`apps/web/src/views/ChatCanvas.tsx` 瘦身至 312 行（`<= 400` 行红线）；iOS `FeatureBots`（6/6 测试全绿）补齐 macOS NSH + Web + iOS 三端主力闭环。
-3. **双容器工作台、记忆中枢与插件生态（ADR-0002 / ADR-0004 / ADR-0005 / ADR-0006 · P0-1 / P2-3）**：Bento Home（T1–T10）、Notion 级统一工作区（`workspace_nodes`、Row-as-Page、Saved Views、Obsidian 投影）与 `MemoryHub` 热冷分层全部就绪；社区插件脚手架 `plugins/templates/starter-plugin` + `scaffold-plugin.sh` 与外部参考插件 `ext-auth-browser`、`ext-channel-im-bridge`（`plugins/examples/`）独立落地并通过校验。
+1. **NSH 原生桌面与内置 ZeroClaw（[ADR-0001](adr/0001-desktop-agent-harness-and-plugin-convergence.md)、[ADR-0003](adr/0003-nsh-native-desktop-architecture.md)、[ADR-0007](adr/0007-builtin-zeroclaw-default-agent.md)）**：`apps/NSH/` 进程内零 IPC `fdbase-nshm` 嵌入 `edge-core`/`edge-audio` 与便携 PG17；内置 `fdbase-agent-zeroclaw`（`Z-01`–`Z-06` 全量落地，零 SQLite 门禁）统一接管云端沙箱与本机默认 Harness；已收口 `MeetingsView`（离线录音→听写→纪要→Page/Table/MemoryHub）、`ApprovalsView`、`ExtensionSlotHost`（6 大安全 UI 槽位）、60 秒开箱引导与本机模型配置 Vault 导入、macOS 签名公证/自动增量更新、PG17 + `blobs` 加密备份恢复与 11 项实机视觉细节打磨。
+2. **双对话核心插件与第二层对话体验（`core.chat` & `core.bots` · P0-2 / P1-1 / P1-3）**：Web + NSH 双端对齐富附件输入、`@` 资源引用、`/` Slash 命令、右侧实时资产/Diff 分屏预览、编辑重发/重生成/压缩分割线与 `MemoryInline` 内联记忆引用/沉淀/Dream 批审；`core.bots` 打通 `node_run_task` RBAC+HITL 委托与本机 Harness 路由绑定；`ChatCanvas.tsx` 瘦身至 `<= 400` 行；iOS `FeatureBots`（6/6 测试全绿）补齐 macOS NSH + Web + iOS 三端主力闭环。
+3. **双容器工作台、记忆演进与插件生态（ADR-0002 / ADR-0004 / ADR-0005 / ADR-0006 · P0-1 / P2-3）**：Bento Home（`T1`–`T10`）、Notion 级统一工作区（[WORKSPACE_NOTION_POLISH_TASKS.md](WORKSPACE_NOTION_POLISH_TASKS.md) `W1`–`W30`）与 `MemoryHub` 记忆演进（[MEMORY_EVOLUTION_PLAYBOOK.md](MEMORY_EVOLUTION_PLAYBOOK.md) `M1`–`M7` / `E1`–`E7`：`core.memory_dreamer`、策略模板、遗忘证明、跨空间偏好、本机导入与前端/NSH 闭环）全部落地；社区插件脚手架 `plugins/templates/starter-plugin` 与外部参考插件 `ext-auth-browser`、`ext-channel-im-bridge`（`plugins/examples/`）独立通过校验。
 
 ## 下一阶段关注重点
 
-- **长稳体验与实机回归**：持续推进 macOS NSH + Web + iOS 三端联动实机联调、签名公证流水线演练与 [MEMORY_EVOLUTION_PLAYBOOK.md](MEMORY_EVOLUTION_PLAYBOOK.md) M1–M8 记忆演进。
+- **长稳体验与实机回归**：推进 macOS NSH + Web + iOS 三端联动实机联调、签名公证流水线演练、工作区真机视觉复核与记忆演进长期压测。
 
 ## 常用本地校验命令速查
 

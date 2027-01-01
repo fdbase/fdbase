@@ -1,10 +1,11 @@
 /**
  * Bilingual humanization formatters for Home Canvas widgets (ADR-0004 T4).
  *
- * Converts raw Cron expressions, event trigger identifiers, and machine status
- * enums into natural localized copy via the reactive i18n engine (`t()`).
+ * Converts raw Cron expressions, event trigger identifiers, machine status
+ * enums, timestamps, and large numeric metrics into natural localized copy
+ * via the reactive i18n engine (`t()` / `resolvedLocale()`).
  */
-import { type MessageKey, t } from "../../lib/i18n";
+import { type MessageKey, resolvedLocale, t } from "../../lib/i18n";
 
 export type HumanizedBadgeTone = "neutral" | "success" | "warning" | "danger";
 
@@ -52,6 +53,21 @@ const EVENT_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
   "webhook.received": "widget.schedule.event.webhookReceived",
 };
 
+const EN_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
 interface BadgeMeta {
   key: MessageKey;
   tone: HumanizedBadgeTone;
@@ -93,6 +109,11 @@ const BADGE_STATUS_MAP: Readonly<Record<string, BadgeMeta>> = {
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
+}
+
+function isZhLocale(locale?: string): boolean {
+  const effective = (locale ?? resolvedLocale()).trim().toLowerCase();
+  return effective.startsWith("zh");
 }
 
 function parseIntInRange(token: string, min: number, max: number): number | null {
@@ -267,4 +288,120 @@ export function humanizeBadgeLabel(raw: string): HumanizedBadge {
     label: trimmed,
     tone: "neutral",
   };
+}
+
+/**
+ * Formats an ISO timestamp or Date into concise bilingual relative copy
+ * (`刚刚` / `5分钟前` / `昨天 14:20` / `3天前` or `Just now` / `5m ago` / `Yesterday 14:20` / `3d ago`).
+ * Invalid date strings safely fall back to the original input string.
+ */
+export function formatRelativeTime(
+  isoOrDate: string | Date,
+  locale?: string,
+  nowMs: number = Date.now(),
+): string {
+  const isDateObj = isoOrDate instanceof Date;
+  if (!isDateObj) {
+    const trimmed = isoOrDate.trim();
+    if (!trimmed) return isoOrDate;
+  }
+
+  const date = isDateObj ? isoOrDate : new Date(isoOrDate);
+  const ts = date.getTime();
+  if (!Number.isFinite(ts)) {
+    return isDateObj ? "" : isoOrDate;
+  }
+
+  const zh = isZhLocale(locale);
+  const nowDate = new Date(nowMs);
+  const diffMs = nowMs - ts;
+  const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+
+  if (diffMs < 0) {
+    const absMs = Math.abs(diffMs);
+    if (absMs < 60_000) return zh ? "刚刚" : "Just now";
+    if (absMs < 3_600_000) {
+      const mins = Math.max(1, Math.round(absMs / 60_000));
+      return zh ? `${mins}分钟后` : `in ${mins}m`;
+    }
+    if (absMs < 86_400_000) {
+      const hrs = Math.max(1, Math.round(absMs / 3_600_000));
+      return zh ? `${hrs}小时后` : `in ${hrs}h`;
+    }
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  }
+
+  if (diffMs < 60_000) {
+    return zh ? "刚刚" : "Just now";
+  }
+
+  if (diffMs < 3_600_000) {
+    const mins = Math.floor(diffMs / 60_000);
+    return zh ? `${mins}分钟前` : `${mins}m ago`;
+  }
+
+  const startOfToday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+  ).getTime();
+  const startOfTarget = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+  const calendarDayDiff = Math.round((startOfToday - startOfTarget) / 86_400_000);
+
+  if (calendarDayDiff === 0) {
+    const hrs = Math.floor(diffMs / 3_600_000);
+    return zh ? `${hrs}小时前` : `${hrs}h ago`;
+  }
+
+  if (calendarDayDiff === 1) {
+    return zh ? `昨天 ${hhmm}` : `Yesterday ${hhmm}`;
+  }
+
+  if (calendarDayDiff > 1 && calendarDayDiff < 7) {
+    return zh ? `${calendarDayDiff}天前` : `${calendarDayDiff}d ago`;
+  }
+
+  if (date.getFullYear() === nowDate.getFullYear()) {
+    return zh
+      ? `${date.getMonth() + 1}月${date.getDate()}日`
+      : `${EN_SHORT_MONTHS[date.getMonth()]} ${date.getDate()}`;
+  }
+
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+function formatScaledCompact(scaled: number): string {
+  if (scaled >= 100) return String(Math.round(scaled));
+  return scaled.toFixed(1).replace(/\.0$/, "");
+}
+
+/**
+ * Formats numbers compactly for `tabular-nums` KPI and chart readouts.
+ * Chinese: `1.2万` / `3.5亿`; English: `1.2K` / `3.5M` / `1.2B`.
+ */
+export function formatCompactNumber(value: number, locale?: string): string {
+  if (!Number.isFinite(value)) return "0";
+  if (value === 0) return "0";
+
+  const sign = value < 0 ? "-" : "";
+  const abs = Math.abs(value);
+  const zh = isZhLocale(locale);
+
+  if (zh) {
+    if (abs >= 1e8) return `${sign}${formatScaledCompact(abs / 1e8)}亿`;
+    if (abs >= 1e4) return `${sign}${formatScaledCompact(abs / 1e4)}万`;
+  } else {
+    if (abs >= 1e9) return `${sign}${formatScaledCompact(abs / 1e9)}B`;
+    if (abs >= 1e6) return `${sign}${formatScaledCompact(abs / 1e6)}M`;
+    if (abs >= 1e3) return `${sign}${formatScaledCompact(abs / 1e3)}K`;
+  }
+
+  if (Number.isInteger(abs)) {
+    return `${sign}${abs}`;
+  }
+  return `${sign}${Number(abs.toFixed(2))}`;
 }

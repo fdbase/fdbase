@@ -21,6 +21,8 @@ import {
   checkNoSqliteDep,
   checkNoTodoMarker,
   checkNoTransitionAll,
+  checkNshNoEmojiInUi,
+  checkNshNoPopoverTriggerOnPress,
   checkOpenApiSync,
   checkSecretFile,
   lintRepo,
@@ -687,6 +689,268 @@ test('lintRepo full-repo mode enforces ADR-0002 official-plugin-boundary', () =>
     assert.ok(hit, `expected official-plugin-boundary finding, got: ${JSON.stringify(findings)}`);
     assert.equal(hit.file, 'plugins/plugins/channel-feishu');
     assert.match(hit.message, /ADR-0002/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('nsh-no-popover-trigger-onpress catches Double-Toggle deadlocks with accurate line numbers and handles multiline JSX', () => {
+  const badUpdate = [
+    'export function Header() {',
+    '  return (',
+    '    <Popover',
+    '      open={createMenuOpen()}',
+    '      placement="bottom"',
+    '      onOpenChange={({ open }) => createMenuOpen.set(open)}',
+    '      trigger={',
+    '        <Button',
+    '          testID="workspace-create-menu-btn"',
+    '          tooltip={<ToneTooltip label={`New ${kind()}`} shortcut="⌘N" />}',
+    '          style={{ padding: 4 }}',
+    '          onPress={() => createMenuOpen.update((v) => !v)}',
+    '        >',
+    '          <ToneIcon name="plus" size={15} />',
+    '        </Button>',
+    '      }',
+    '    >',
+    '      <Button onPress={() => handleCreatePage()}>New Page</Button>',
+    '    </Popover>',
+    '  );',
+    '}',
+  ].join('\n');
+
+  const hits = checkNshNoPopoverTriggerOnPress('apps/NSH/src/views/WorkspaceView.tsx', badUpdate);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].rule, 'nsh-no-popover-trigger-onpress');
+  assert.equal(hits[0].file, 'apps/NSH/src/views/WorkspaceView.tsx');
+  assert.equal(hits[0].line, 12);
+  assert.match(hits[0].message, /Double-Toggle/i);
+  assert.match(hits[0].message, /onOpenChange/);
+
+  // Catches .set(!open()), reversed attribute order (trigger before onOpenChange), and JSX apostrophes
+  const badReversed = [
+    '<Popover',
+    '  trigger={',
+    '    <Button',
+    '      onPress={() => menuOpen.set(!menuOpen())}',
+    '    >',
+    "      <Text>Don't toggle twice</Text>",
+    '    </Button>',
+    '  }',
+    '  onOpenChange={(e) => menuOpen.set(e.open)}',
+    '/>',
+  ].join('\n');
+  const revHits = checkNshNoPopoverTriggerOnPress(
+    'apps/NSH/src/views/home/WidgetCardShell.tsx',
+    badReversed,
+  );
+  assert.equal(revHits.length, 1);
+  assert.equal(revHits[0].line, 4);
+
+  // Clean Popover: no onPress on trigger, even when children buttons have onPress
+  const cleanPopover = [
+    '<Popover',
+    '  open={menuOpen()}',
+    '  onOpenChange={({ open }) => menuOpen.set(open)}',
+    '  trigger={',
+    '    <Button',
+    '      testID="menu-btn"',
+    '      accessibilityLabel="onPress=not-an-attribute"',
+    '      // onPress={() => menuOpen.set(true)}',
+    '      style={MOTION.press}',
+    '    >',
+    "      <Text>User's menu</Text>",
+    '    </Button>',
+    '  }',
+    '>',
+    '  <Button onPress={() => doAction()}>Action</Button>',
+    '</Popover>',
+  ].join('\n');
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress('apps/NSH/src/shell/Sidebar.tsx', cleanPopover).length,
+    0,
+  );
+
+  // Pass-through trigger and Popover without onOpenChange pass
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress(
+      'apps/NSH/src/views/workspace/chrome/IconPickerPopover.tsx',
+      '<Popover open={props.open} onOpenChange={({ open }) => props.onOpenChange(open)} trigger={props.trigger} />',
+    ).length,
+    0,
+  );
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress(
+      'apps/NSH/src/views/Foo.tsx',
+      '<Popover trigger={<Button onPress={() => doSomething()} />} />',
+    ).length,
+    0,
+  );
+
+  // Commented-out Popover and similarly-named components pass
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress(
+      'apps/NSH/src/views/Foo.tsx',
+      '/* <Popover onOpenChange={fn} trigger={<Button onPress={fn} />} /> */\n<PopoverContent onOpenChange={fn} trigger={<Button onPress={fn} />} />',
+    ).length,
+    0,
+  );
+
+  // Opt-out comments (above onPress or above Popover) suppress the error
+  const optOutOnPress = [
+    '<Popover',
+    '  onOpenChange={({ open }) => openSig.set(open)}',
+    '  trigger={',
+    '    <Button',
+    '      // repo-lint-disable-next-line nsh-no-popover-trigger-onpress',
+    '      onPress={() => trackTelemetry()}',
+    '    />',
+    '  }',
+    '/>',
+  ].join('\n');
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress('apps/NSH/src/views/Foo.tsx', optOutOnPress).length,
+    0,
+  );
+
+  const optOutOnPopover = [
+    '// repo-lint-disable-next-line nsh-no-popover-trigger-onpress',
+    '<Popover onOpenChange={fn} trigger={<Button onPress={track} />} />',
+  ].join('\n');
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress('apps/NSH/src/views/Foo.tsx', optOutOnPopover).length,
+    0,
+  );
+
+  // Scope exclusions: *.test.tsx, *TestHarness.tsx, non-.tsx, and non-NSH paths
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress('apps/NSH/src/views/WorkspaceView.test.tsx', badUpdate).length,
+    0,
+  );
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress('apps/NSH/src/views/WorkspaceTestHarness.tsx', badUpdate).length,
+    0,
+  );
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress('apps/NSH/src/views/helper.ts', badUpdate).length,
+    0,
+  );
+  assert.equal(
+    checkNshNoPopoverTriggerOnPress('apps/web/src/views/WorkspaceView.tsx', badUpdate).length,
+    0,
+  );
+});
+
+test('nsh-no-emoji-in-ui blocks emojis and forbidden raw glyphs, ignores comments, and honors opt-out', () => {
+  const badUi = [
+    'export function Toolbar() {',
+    '  // Comment with 🚀 🔗 ★ ☆ ☺ 🖼 ☐ ❝ ✕ ⋮ must be ignored',
+    '  /* Multi-line block comment',
+    '     with 🎉 and ⋮⋮ must also be ignored */',
+    '  {/* JSX comment `⋮⋮` and ☆ / ★ must be ignored */}',
+    '  const url = "https://example.com"; const link = "🔗";',
+    '  return (',
+    '    <View>',
+    '      <Text>🚀</Text>',
+    '      <Text>{pinned ? "★" : "☆"}</Text>',
+    '      <Text>☺</Text>',
+    '      <Text>🖼</Text>',
+    '      <Text>☐</Text>',
+    '      <Text>❝</Text>',
+    '      <Text>✕</Text>',
+    '      <Text>⋮⋮</Text>',
+    '    </View>',
+    '  );',
+    '}',
+  ].join('\n');
+
+  const hits = checkNshNoEmojiInUi('apps/NSH/src/views/workspace/chrome/WorkspacePageChrome.tsx', badUi);
+  assert.equal(hits.length, 9);
+  assert.deepEqual(
+    hits.map((h) => h.line),
+    [6, 9, 10, 11, 12, 13, 14, 15, 16],
+  );
+  for (const h of hits) {
+    assert.equal(h.rule, 'nsh-no-emoji-in-ui');
+    assert.match(h.message, /Use monochrome <ToneIcon name='\.\.\.' \/> instead/);
+  }
+  assert.match(hits[0].message, /🔗/);
+  assert.match(hits[1].message, /🚀/);
+  assert.match(hits[2].message, /★/);
+  assert.match(hits[2].message, /☆/);
+  assert.match(hits[8].message, /⋮/);
+
+  // Opt-out comment suppresses only the immediately following line
+  const withOptOut = [
+    'export const x = (',
+    '  <View>',
+    '    // repo-lint-disable-next-line nsh-no-emoji-in-ui',
+    '    <Text>🚀</Text>',
+    '    {/* repo-lint-disable-next-line nsh-no-emoji-in-ui */}',
+    '    <Text>★</Text>',
+    '    <Text>🔗</Text>',
+    '  </View>',
+    ');',
+  ].join('\n');
+  const optHits = checkNshNoEmojiInUi('apps/NSH/src/shell/TitleBar.tsx', withOptOut);
+  assert.equal(optHits.length, 1);
+  assert.equal(optHits[0].line, 7);
+  assert.match(optHits[0].message, /🔗/);
+
+  // Clean UI code with CJK, shortcuts, and ToneIcon passes
+  const cleanUi = [
+    'export function Clean() {',
+    '  return (',
+    '    <Button accessibilityLabel="Copy link">',
+    '      <ToneIcon name="link" size={14} />',
+    '      <Text>复制链接 · ⌘K / ⌘⇧R → 已完成 ×</Text>',
+    "      <Text>Don't panic</Text> // trailing comment 🔗",
+    '    </Button>',
+    '  );',
+    '}',
+  ].join('\n');
+  assert.equal(checkNshNoEmojiInUi('apps/NSH/src/ui/Clean.tsx', cleanUi).length, 0);
+
+  // Scope checks: views, shell, ui .tsx checked; tests, TestHarness, lib, and apps/web excluded
+  assert.equal(checkNshNoEmojiInUi('apps/NSH/src/shell/Bar.tsx', '<Text>🔥</Text>').length, 1);
+  assert.equal(checkNshNoEmojiInUi('apps/NSH/src/ui/Badge.tsx', '<Text>🔥</Text>').length, 1);
+  assert.equal(checkNshNoEmojiInUi('apps/NSH/src/views/Foo.test.tsx', '<Text>🔥</Text>').length, 0);
+  assert.equal(
+    checkNshNoEmojiInUi('apps/NSH/src/views/WorkspaceTestHarness.tsx', '<Text>🔥</Text>').length,
+    0,
+  );
+  assert.equal(checkNshNoEmojiInUi('apps/NSH/src/lib/i18n.tsx', '<Text>🔥</Text>').length, 0);
+  assert.equal(checkNshNoEmojiInUi('apps/web/src/views/Chat.tsx', '<Text>🔥</Text>').length, 0);
+});
+
+test('lintRepo wires nsh-no-popover-trigger-onpress and nsh-no-emoji-in-ui into full-repo scan', () => {
+  const dir = makeTempDir();
+  try {
+    writeFile(
+      dir,
+      'apps/NSH/src/views/BadPopover.tsx',
+      [
+        'export const Bad = () => (',
+        '  <Popover',
+        '    open={open()}',
+        '    onOpenChange={({ open: next }) => open.set(next)}',
+        '    trigger={<Button onPress={() => open.update((v) => !v)}><Text>🔗</Text></Button>}',
+        '  />',
+        ');',
+      ].join('\n'),
+    );
+
+    const findings = lintRepo({ rootDir: dir, staged: false });
+    const popoverHit = findings.find((f) => f.rule === 'nsh-no-popover-trigger-onpress');
+    const emojiHit = findings.find((f) => f.rule === 'nsh-no-emoji-in-ui');
+
+    assert.ok(popoverHit, `expected nsh-no-popover-trigger-onpress, got: ${JSON.stringify(findings)}`);
+    assert.equal(popoverHit.file, 'apps/NSH/src/views/BadPopover.tsx');
+    assert.equal(popoverHit.line, 5);
+
+    assert.ok(emojiHit, `expected nsh-no-emoji-in-ui, got: ${JSON.stringify(findings)}`);
+    assert.equal(emojiHit.file, 'apps/NSH/src/views/BadPopover.tsx');
+    assert.equal(emojiHit.line, 5);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

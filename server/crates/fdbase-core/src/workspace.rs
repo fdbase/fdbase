@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::events::SystemEvent;
-use fdbase_proto::dto::plugins::CORE_PLUGIN_WORKSPACE;
+use fdbase_proto::dto::memory::MemoryEntryView;
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_GITKB, CORE_PLUGIN_WORKSPACE};
 use fdbase_proto::dto::workspace::{
     CreateWorkspaceNodeRequest, DeleteWorkspaceNodeResponse, ReorderWorkspaceNodesRequest,
     UpdateWorkspaceNodeRequest, WorkspaceNode, WorkspaceNodeListResponse,
@@ -25,6 +26,9 @@ use crate::audit::AuditService;
 use crate::events::EventBus;
 use crate::plugins::PluginService;
 use crate::spaces::SpaceService;
+use crate::workspace_memory_projection::{
+    MemoryProjectionPluginsState, build_virtual_memory_nodes,
+};
 use validation::{
     DEFAULT_COVER_POSITION, DEFAULT_POSITION_STEP, MAX_NODE_KIND_LEN, MAX_PROVIDER_PLUGIN_LEN,
     MAX_TARGET_URI_LEN, ensure_acyclic, is_unique_violation, map_col_err, row_to_workspace_node,
@@ -79,6 +83,64 @@ impl WorkspaceService {
 
         let nodes = self.fetch_space_nodes(principal.org_id, space_id).await?;
         Ok(WorkspaceNodeListResponse { nodes })
+    }
+
+    /// Builds read-only virtual memory projection nodes (`memory/MEMORY.md` and
+    /// `memory/topics/<topic_path>.md`) for `space_id` when BOTH `core.workspace` and `core.gitkb`
+    /// are enabled. Silently returns an empty list when either plugin is disabled.
+    pub async fn list_virtual_memory_projection_nodes(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        entries: &[MemoryEntryView],
+        base_position: f64,
+    ) -> Result<Vec<WorkspaceNode>, AppError> {
+        let workspace_enabled = self
+            .plugins
+            .is_plugin_enabled(org_id, Some(space_id), CORE_PLUGIN_WORKSPACE)
+            .await?;
+        let gitkb_enabled = self
+            .plugins
+            .is_plugin_enabled(org_id, Some(space_id), CORE_PLUGIN_GITKB)
+            .await?;
+        Ok(build_virtual_memory_nodes(
+            org_id,
+            space_id,
+            MemoryProjectionPluginsState {
+                workspace_enabled,
+                gitkb_enabled,
+            },
+            entries,
+            base_position,
+        ))
+    }
+
+    /// Lists active workspace nodes and appends read-only virtual memory projection nodes when
+    /// both `core.workspace` and `core.gitkb` are enabled for `space_id`.
+    pub async fn list_nodes_with_memory_projection(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        entries: &[MemoryEntryView],
+    ) -> Result<WorkspaceNodeListResponse, AppError> {
+        let mut resp = self.list_nodes(principal, space_id).await?;
+        let max_pos = resp
+            .nodes
+            .iter()
+            .filter(|n| n.parent_id.is_none())
+            .map(|n| n.position)
+            .fold(0.0_f64, f64::max);
+        let base_position = max_pos + DEFAULT_POSITION_STEP;
+        let virtual_nodes = self
+            .list_virtual_memory_projection_nodes(
+                principal.org_id,
+                space_id,
+                entries,
+                base_position,
+            )
+            .await?;
+        resp.nodes.extend(virtual_nodes);
+        Ok(resp)
     }
 
     /// Fetches an active workspace node and verifies `core.workspace` enablement and Editor+ RBAC.

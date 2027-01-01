@@ -14,6 +14,7 @@ pub mod setup;
 pub mod shares;
 pub mod spaces;
 pub mod workspace;
+pub mod workspace_memory_projection;
 
 use approvals::ApprovalService;
 use audit::AuditService;

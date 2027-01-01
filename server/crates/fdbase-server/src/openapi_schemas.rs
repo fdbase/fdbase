@@ -13,6 +13,7 @@ use fdbase_mod_channels::{
     DispatchApprovalNotificationRequest, InboundMessage, InboundWebhookRequest,
     InboundWebhookResponse, OutboundApprovalCard,
 };
+use fdbase_mod_memory_dreamer::{DreamAction, DreamProposalDraft};
 use fdbase_proto::dto::bots::{
     BotHarnessStatusDto, BotPluginAccessDecision, BotPluginBindingDto, BotPluginBindingInput,
     BotSummary, BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary, BotTriggerDto,
@@ -92,6 +93,17 @@ use crate::routes::ext_catalog::{ReloadExtensionsRequest, ReloadExtensionsRespon
 use crate::routes::local::{
     BackupRestoreMode, CreateEncryptedBackupRequest, CreateEncryptedBackupResponse,
     SyncBackupToRemoteRequest, VerifyOrRestoreBackupRequest, VerifyOrRestoreBackupResponse,
+};
+use crate::routes::memory_evolution::{
+    DreamEvidenceTurnInput, DreamSanitizeStatsView, ForgetMemorySubjectRequest,
+    HistoryMessageSnippetView, MemoryBatchImportError, MemoryBatchImportItem,
+    MemoryBatchImportRequest, MemoryBatchImportResponse, MemoryDreamBatchDecisionRequest,
+    MemoryDreamBatchDecisionResponse, MemoryDreamProposalView, MemoryDreamRunView,
+    MemoryDreamUndoResponse, MemoryNorthStarMetricsView, MemoryPolicyTemplateView,
+    MemoryPolicyView, MemoryPolicyWarningView, MemoryProjectionWritebackRequest,
+    MemorySearchHistoryRequest, MemorySearchHistoryResponse, RightToBeForgottenProofView,
+    TriggerDreamRunRequest, TriggerDreamRunResponse, UpdateMemoryPolicyRequest,
+    UpdatePreferenceOptInRequest, UserCrossSpacePreferenceConfigView,
 };
 use crate::routes::setup::{
     BootstrapSetupTemplatesRequest, BootstrapSetupTemplatesResponse, BootstrappedPresetBot,
@@ -267,6 +279,35 @@ use crate::routes::updater::{
     MemoryConflictBody,
     MemoryProviderConfigView,
     UpdateMemoryProviderConfigRequest,
+    // Memory Evolution (ADR-0006 P2)
+    MemoryPolicyWarningView,
+    MemoryPolicyTemplateView,
+    MemoryPolicyView,
+    UpdateMemoryPolicyRequest,
+    DreamAction,
+    DreamProposalDraft,
+    DreamEvidenceTurnInput,
+    DreamSanitizeStatsView,
+    MemoryDreamProposalView,
+    MemoryDreamRunView,
+    TriggerDreamRunRequest,
+    TriggerDreamRunResponse,
+    MemoryDreamUndoResponse,
+    MemoryDreamBatchDecisionRequest,
+    MemoryDreamBatchDecisionResponse,
+    UserCrossSpacePreferenceConfigView,
+    UpdatePreferenceOptInRequest,
+    MemoryProjectionWritebackRequest,
+    MemoryBatchImportItem,
+    MemoryBatchImportRequest,
+    MemoryBatchImportError,
+    MemoryBatchImportResponse,
+    MemorySearchHistoryRequest,
+    HistoryMessageSnippetView,
+    MemorySearchHistoryResponse,
+    ForgetMemorySubjectRequest,
+    RightToBeForgottenProofView,
+    MemoryNorthStarMetricsView,
     // Space SKILL.md
     SkillFindingSeverity,
     SkillSecurityFinding,

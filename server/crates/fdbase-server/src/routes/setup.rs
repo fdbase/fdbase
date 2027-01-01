@@ -5,9 +5,10 @@
 //! - `POST /api/v1/setup/templates/bootstrap`    -> `routes::setup::bootstrap_setup_templates`
 //! - `POST /api/v1/setup/import-local-providers` -> `routes::setup::import_local_providers`
 
-use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use fdbase_proto::dto::bots::{
     BotPluginBindingInput, BotSummary, BotTriggerDto, CreateBotRequest, CreateBotTriggerRequest,
     SetBotPluginBindingsRequest,
@@ -22,6 +23,22 @@ use utoipa::ToSchema;
 use crate::auth::{AuthPrincipal, extract_client_metadata};
 use crate::error::ApiResult;
 use crate::state::AppState;
+
+/// Sub-router mounting public setup wizard and P2-1 60-second onboarding endpoints.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/setup/status", get(setup_status))
+        .route("/api/v1/setup/init", post(setup_init))
+        .route("/api/v1/setup/templates", get(list_setup_templates))
+        .route(
+            "/api/v1/setup/templates/bootstrap",
+            post(bootstrap_setup_templates),
+        )
+        .route(
+            "/api/v1/setup/import-local-providers",
+            post(import_local_providers),
+        )
+}
 
 /// Default Cron trigger definition bundled inside a preset duty bot template.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

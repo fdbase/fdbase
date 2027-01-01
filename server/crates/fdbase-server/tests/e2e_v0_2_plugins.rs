@@ -21,9 +21,9 @@ use fdbase_proto::dto::kb::{
 use fdbase_proto::dto::plugins::{
     CORE_PLUGIN_BOTS, CORE_PLUGIN_CALENDAR, CORE_PLUGIN_CHANNELS, CORE_PLUGIN_CHAT,
     CORE_PLUGIN_COLLAB, CORE_PLUGIN_CONNECTORS, CORE_PLUGIN_DEVSTUDIO, CORE_PLUGIN_GITKB,
-    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_ONTOLOGY, CORE_PLUGIN_PROJECTS,
-    CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS, CORE_PLUGIN_WORKSPACE,
-    PluginListResponse, PluginSummary, UpdatePluginStateRequest,
+    CORE_PLUGIN_KB, CORE_PLUGIN_MEETINGS, CORE_PLUGIN_MEMORY_DREAMER, CORE_PLUGIN_ONTOLOGY,
+    CORE_PLUGIN_PROJECTS, CORE_PLUGIN_REFINERY, CORE_PLUGIN_TABLES, CORE_PLUGIN_WORKFLOWS,
+    CORE_PLUGIN_WORKSPACE, PluginListResponse, PluginSummary, UpdatePluginStateRequest,
 };
 use fdbase_proto::dto::spaces::{CreateSpaceRequest, SpaceSummary, UpsertSpaceMemberRequest};
 use fdbase_proto::dto::tables::{
@@ -115,6 +115,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         CORE_PLUGIN_CHANNELS,
         CORE_PLUGIN_DEVSTUDIO,
         CORE_PLUGIN_BOTS,
+        CORE_PLUGIN_MEMORY_DREAMER,
     ] {
         let updated: PluginSummary = send_json(
             &app,
@@ -207,7 +208,7 @@ async fn bare_kernel_boots_and_serves_core_routes_with_all_core_plugins_disabled
         StatusCode::OK,
     )
     .await?;
-    assert_eq!(plugins.plugins.len(), 16);
+    assert_eq!(plugins.plugins.len(), 17);
     assert!(plugins.plugins.iter().all(|p| !p.enabled));
 
     let audit_val: Value = send_json::<(), _>(

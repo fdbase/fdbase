@@ -136,8 +136,8 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
   - 图表真实渲染：`bar` / `line` / `area` / `donut` 四类图表在浅/暗双模式下清晰出图，零空白占位；
   - 排版与本地化彻底打磨：月历 7 列像素级对齐与日期联动、小卡中文 Tab 严禁折行、全页清零裸露英文状态枚举与未翻译 `cron:`/`event:` 前缀；
   - 零死按钮与真实持久化：全量首页卡片列表项与操作按钮均有明确导航或反馈；编辑态拖拽换位、改尺寸重启 100% 持久保留；多维表数据变更后切回主页自动无闪烁刷新。
-- [x] **P0-2 · 对话基座“第二层体验打磨”（统一赋能 `core.chat` & `core.bots`，Web + NSH 双端对齐，已完成）**
-  - **富上下文输入闭环**：支持拖拽/粘贴图片、PDF、代码与办公文件直接作为对话附件；在 `Chat` 对话框补齐 `@` 引用当前 Space 内的 Page / Table / File 以及 `/` Slash 快捷命令面板；
+- [x] **P0-2 · 对话基座“第二层体验打磨”（统一赋能 `core.chat` & `core.bots`，Web + NSH 双端对齐，已完成，详单见 [ZCODE_DESKTOP_POLISH_TASKS.md](docs/ZCODE_DESKTOP_POLISH_TASKS.md)）**
+  - **富上下文输入闭环**：支持拖拽/粘贴图片、PDF、代码与办公文件直接作为对话附件；在 `Chat` 对话框补齐 `@` 引用当前 Space 内的 Page / Table / File（与 Bots 的 `@bot` 体验一致）以及 `/` Slash 快捷命令面板；
   - **右侧实时资产分屏预览**：点击回复中的 `fdb://` 引用、刚写入的 Page/Table 行，或本地 Harness 产出的 `DiffPatch` 时，直接在右侧 `AssetPreviewPane` 分屏预览与 Accept/Reject，不跳出当前对话流；
   - **长对话操控与透明度**：补齐消息编辑重发、重新生成、会话自动标题与全文检索、以及触发长上下文压缩（Compaction）时的可视化分割线与摘要回看。
 - [x] **P0-3 · 内置 ZeroClaw“大脑闭环”（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-01` / `Z-02` / `Z-03`，已完成）**
@@ -150,21 +150,24 @@ FDBase 坚持 **「企业端向下兼容个人端」**，全生态只维护 **1 
 - [x] **P1-1 · 云端 Bot ↔ 本机算力双向打通（[ADR-0007](docs/adr/0007-builtin-zeroclaw-default-agent.md) `Z-04` + 本地 Harness 路由绑定，已完成）**
   - 已上线受 Space RBAC + L1 HITL 审批强制保护的服务端工具 `node_run_task`（`Z-04`）：用户在 Web / 移动端 / Bot 群里发起代码或本地文件任务 → Bot 发起 L1 审批 → 人工批准后由在线 `apps/NSH` / `fdbase-node` 在 `cap-std` + Worktree 沙箱内执行，回传结构化 `DiffPatch` 与摘要；云端 `fdbased` 仍严格零宿主机 Shell；
   - 已打通 `core.bots` 面板与本地 Harness 路由绑定（Web + NSH），支持为特定 Bot 显式绑定本机 `zeroclaw` / `claude` / `codex` / `pi` / `acp` 执行器。
-- [x] **P1-2 · NSH 原生桌面端高频工作流收口（Meetings / Approvals / ExtensionSlotHost / 外部认证浏览器，已完成）**
+- [x] **P1-2 · NSH 原生桌面端高频工作流收口（Meetings / Approvals / ExtensionSlotHost / 外部认证浏览器，已完成，桌面交互详单见 [ZCODE_DESKTOP_POLISH_TASKS.md](docs/ZCODE_DESKTOP_POLISH_TASKS.md)）**
   - **Meetings 离线录音→纪要→待办闭环**：`MeetingsView` 串联 `edge-audio` 离线听写与 PIPL 合规双轨录音，落地「一键开录 → 结构化纪要存 Page → 自动抽取待办入 Table → 提炼沉淀入 MemoryHub」端到端原生界面；
   - **独立 Approvals 审批中心 & 6 大 UI 扩展槽位**：`ApprovalsView` 统一收口 Bot 写操作、本机高危委托、记忆提案与插件权限审批；`ExtensionSlotHost` 覆盖 `home_widget` / `sidebar_panel` / `chat_toolbar` / `detail_inspector` / `settings_section` / `command_palette` 声明式安全插槽并接入导航壳；
   - **外部认证浏览器能力解耦接入**：外部参考插件 `ext-auth-browser`（迁入 `plugins/examples/`）以纯 Rust MCP stdio 独立解耦，内核零捆绑重型浏览器自动化。
 - [x] **P1-3 · 外部即时触达与移动端战略聚焦（已完成）**
   - **`core.channels` 离线触达与移动审批**：坚持 [DECISIONS.md #13](docs/DECISIONS.md) 官方主仓边界，外部参考插件 `ext-channel-im-bridge`（迁入 `plugins/examples/`）以纯 Rust Wire v2 Sidecar 跑通高频 IM 审批卡片双向回调；
   - **移动端聚焦 iOS、战略暂缓 Android**：[`apps/ios/`](apps/ios/) 补齐 `FeatureBots`（Bot 群聊、值班推送与流式思考/模型切换，6/6 测试全绿），形成 **macOS NSH + Web + iOS** 三端主力闭环；[`apps/android/`](apps/android/) 保持架构占位与 Tone Tokens 同步。
+- [x] **P1-4 · 记忆演化与 100x 知识工作区闭环（关联 [MEMORY_EVOLUTION_PLAYBOOK.md](docs/MEMORY_EVOLUTION_PLAYBOOK.md) & [WORKSPACE_NOTION_POLISH_TASKS.md](docs/WORKSPACE_NOTION_POLISH_TASKS.md)，已完成）**
+  - **Memory Evolution（Dreamer + 内联记忆体验）**：落地 `fdbase-mod-memory-dreamer` 夜间整合与批量 HITL 提案审批、对话流内联记忆引用/一键沉淀/静默记账折叠，以及多端（Web / NSH / iOS / Android）Memory 视图与契约同步；
+  - **100x 统一工作区打磨**：落地块级工作区编辑器、AND/OR 组合筛选、表格公式与汇总字段、页面版本历史、回收站与 Obsidian 记忆投影。
 
 ### P2 · 对外开放准备：60 秒开箱、正式分发与工程去债
 
-- [x] **P2-1 · 60 秒开箱引导与本机模型配置一键导入（已完成）**
+- [x] **P2-1 · 60 秒开箱引导与本机模型配置一键导入（已完成，关联 [ZCODE_DESKTOP_POLISH_TASKS.md](docs/ZCODE_DESKTOP_POLISH_TASKS.md) `ZC-10`/`ZC-27`/`ZC-28`）**
   - NSH 首次启动引导落地一键探测并安全导入本机已有 AI 工具（Ollama / Claude Code / Codex / ZCode）的 Provider 与模型配置（经 AES-256-GCM Vault 加密落盘，零手工搬运密钥）→ 创建首个 Space → 预置实用值班 Bot 模板。
 - [x] **P2-2 · 正式桌面分发、应用内自动更新与本地数据安全感（已完成）**
   - 落地 macOS Apple Developer 签名公证脚本（`scripts/sign-and-notarize-macos.sh`）、DMG 打包与基于 `fdbase-updater` 的应用内增量自动更新；
   - 落地本地便携 PG17 + `blobs` 一键加密备份、完整性校验、跨机恢复与可选远端自托管 `fdbased` 实例受控同步。
 - [x] **P2-3 · 插件开发样板与工程去债（已完成）**
   - 落地社区插件脚手架 `plugins/templates/starter-plugin` 与 `plugins/scripts/scaffold-plugin.sh`（基于 `fdbase-plugin-sdk` + ManifestV2 校验 + 本地热重载验证）；
-  - Web 大视图持续瘦身：`apps/web/src/views/ChatCanvas.tsx` 已拆薄至 **312 行**（严格 `<= 400` 行红线）；`Z-05` 真实 LLM `summarize()` 压缩与 `Z-06` `zeroclaw_local/` 12 子模块拆分及 `fdbased` Release 体积基线固化全部完成。
+  - Web 大视图持续瘦身：`apps/web/src/views/ChatCanvas.tsx` 已拆薄至 **<= 400 行**红线内；`Z-05` 真实 LLM `summarize()` 压缩与 `Z-06` `zeroclaw_local/` 12 子模块拆分及 `fdbased` Release 体积基线固化全部完成。

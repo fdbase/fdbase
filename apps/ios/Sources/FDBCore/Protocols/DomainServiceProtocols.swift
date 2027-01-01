@@ -704,6 +704,65 @@ public extension GatewayModelsClientProtocol {
     }
 }
 
+/// Space-scoped MemoryHub lightweight verification, keyword recall, and bidirectional tombstone forget contract
+/// (`/api/v1/spaces/{space_id}/memory*`). Strictly stateless / volatile-only on iOS (zero local persistence).
+public protocol MemoryAPI: Sendable {
+    func listMemoryEntries(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        tier: MemoryTier?,
+        kind: MemoryKind?,
+        sinceRev: Int64?,
+        limit: Int?
+    ) async throws -> MemorySyncPage
+
+    func recallMemory(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        request: MemoryRecallRequest
+    ) async throws -> MemoryRecallResponse
+
+    func forgetMemoryEntry(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        entryID: String
+    ) async throws -> MemoryForgetResponse
+}
+
+public extension MemoryAPI {
+    func listMemoryEntries(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        tier: MemoryTier? = nil,
+        kind: MemoryKind? = nil,
+        sinceRev: Int64? = nil,
+        limit: Int? = nil
+    ) async throws -> MemorySyncPage {
+        _ = (endpoint, spaceID, tier, kind, sinceRev, limit)
+        return MemorySyncPage(entries: [])
+    }
+
+    func recallMemory(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        request: MemoryRecallRequest
+    ) async throws -> MemoryRecallResponse {
+        _ = (endpoint, spaceID, request)
+        return MemoryRecallResponse(hits: [])
+    }
+
+    func forgetMemoryEntry(
+        endpoint: ServerEndpoint,
+        spaceID: String,
+        entryID: String
+    ) async throws -> MemoryForgetResponse {
+        _ = (endpoint, spaceID, entryID)
+        throw FDBAppError.unexpected(typeName: "UnimplementedMemoryAPI", detail: "forgetMemoryEntry")
+    }
+}
+
+public typealias MemoryClientProtocol = MemoryAPI
+
 // MARK: - Narrow ISP Offline FTS5 Search & WAL Maintenance Store Protocols
 
 /// Entity category indexed in local `offline_search_fts` (`FDBPersistence`).

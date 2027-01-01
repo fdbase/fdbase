@@ -1,11 +1,11 @@
 /**
  * AgentWorkbenchView — Codync-aligned 2-column SplitCard AI Agent Workbench:
- * - Left: 264px Conversation Roster (`ThreadSidebarPane`)
+ * - Left: 264px Conversation Roster (`ThreadSidebarPane` with time groups, pinning, dual-mode search)
  * - Center: Calm centered Chat Canvas (`ChatStreamPane`)
  * - Right (closed by default, synced with TitleBar `store.inspectorOpen` + `⌘J` + smooth `LayoutAnimation`):
- *   Top-aligned segmented Inspector (`预览` / `差异` / `终端` / `工作树`)
+ *   Top-aligned 4-tab segmented Inspector (`预览` / `差异` / `终端` / `工作树`)
  */
-import { cleanup, effect, type JSX, View } from "nsh";
+import { cleanup, effect, type JSX, signal, View } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "../lib/i18n";
 import {
@@ -25,7 +25,7 @@ import { ThreadSidebarPane } from "./agent/ThreadSidebarPane";
 import { WorktreeInspectorPane } from "./agent/WorktreeAndLimitsPane";
 
 const inspectorTabs = (): readonly ToneSegmentedItem<InspectorTab>[] => [
-  { value: "preview", label: "预览", testID: "inspector-tab-preview" },
+  { value: "preview", label: t("agent.inspector.preview"), testID: "inspector-tab-preview" },
   { value: "diff", label: t("agent.inspector.diff"), testID: "inspector-tab-diff" },
   { value: "terminal", label: t("agent.inspector.terminal"), testID: "inspector-tab-terminal" },
   { value: "worktrees", label: t("agent.inspector.worktrees"), testID: "inspector-tab-worktrees" },
@@ -33,6 +33,7 @@ const inspectorTabs = (): readonly ToneSegmentedItem<InspectorTab>[] => [
 
 export function AgentWorkbenchView(): JSX.Element {
   const store = createAgentWorkbenchStore();
+  const searchFocusSeq = signal<number>(0);
   let lastNewItemSeq = newItemRequest().seq;
 
   effect(() => {
@@ -76,6 +77,9 @@ export function AgentWorkbenchView(): JSX.Element {
     animateAgentLayout(160);
     store.inspectorTab.set(tab);
     if (!skipLoad) {
+      if (tab === "preview" && store.previewAsset()) {
+        void store.refreshAssetPreview();
+      }
       if (tab === "diff") void store.loadDiff();
       if (tab === "worktrees") {
         void store.loadWorktrees();
@@ -86,9 +90,12 @@ export function AgentWorkbenchView(): JSX.Element {
 
   return (
     <View testID="agent-workbench-view" class="flex-1 bg-background flex-row min-w-0">
-      <ThreadSidebarPane store={store} />
+      <ThreadSidebarPane store={store} searchFocusSeq={searchFocusSeq()} />
 
-      <ChatStreamPane store={store} />
+      <ChatStreamPane
+        store={store}
+        onRequestSearchFocus={() => searchFocusSeq.update((n) => n + 1)}
+      />
 
       {/* Toggleable Right Inspector (synced with TitleBar + ⌘J) */}
       <If when={store.inspectorOpen()}>
@@ -120,10 +127,22 @@ export function AgentWorkbenchView(): JSX.Element {
           </View>
 
           <If when={store.inspectorTab() === "preview"}>
-            <AssetPreviewPane store={store} />
+            <AssetPreviewPane
+              asset={store.previewAsset()}
+              loading={store.previewLoading()}
+              error={store.previewError()}
+              onRetry={() => void store.refreshAssetPreview()}
+              onRefresh={() => void store.refreshAssetPreview()}
+              onOpenInWorkspace={() => store.openPreviewInWorkspace()}
+              testIDPrefix="agent-asset-preview"
+            />
           </If>
           <If when={store.inspectorTab() === "diff"}>
-            <DiffInspectorPane store={store} />
+            <DiffInspectorPane
+              store={store}
+              onAcceptDiff={() => void store.acceptCurrentDiff()}
+              onRejectDiff={() => void store.rejectCurrentDiff()}
+            />
           </If>
           <If when={store.inspectorTab() === "terminal"}>
             <TerminalPane store={store} />

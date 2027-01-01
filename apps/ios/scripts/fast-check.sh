@@ -216,10 +216,15 @@ stage_swift_verify() {
     return 0
   fi
 
+  local swift_pm_flags=()
+  if ! sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then
+    swift_pm_flags+=(--disable-sandbox)
+  fi
+
   if [ "${RUN_ALL}" -eq 1 ]; then
-    swift test --disable-index-store --parallel -Xswiftc -warnings-as-errors
+    swift test "${swift_pm_flags[@]+"${swift_pm_flags[@]}"}" --disable-index-store --parallel -Xswiftc -warnings-as-errors
   else
-    swift build --disable-index-store -Xswiftc -warnings-as-errors
+    swift build "${swift_pm_flags[@]+"${swift_pm_flags[@]}"}" --disable-index-store -Xswiftc -warnings-as-errors
   fi
 }
 

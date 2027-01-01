@@ -28,6 +28,7 @@ export interface LiveChatCanvasProps {
   onOpenDocument?: (documentId: DocumentId) => void;
   onOpenTable?: (tableId: TableId) => void;
   onNavigateSection?: (section: NavSection) => void;
+  onNavigateFdbUri?: (sourceUri: string) => void;
 }
 
 export function LiveChatCanvas({
@@ -38,6 +39,7 @@ export function LiveChatCanvas({
   onOpenDocument,
   onOpenTable,
   onNavigateSection,
+  onNavigateFdbUri,
 }: LiveChatCanvasProps) {
   const { activeSpaceId, spaces, conversations, isPluginEnabled } = useAppState();
   const attachmentsCtrl = useChatAttachments(conversation?.id ?? null);
@@ -209,6 +211,9 @@ export function LiveChatCanvas({
           onOpenFdbUri={session.handleOpenFdbUri}
           onOpenCitation={session.handleOpenCitation}
           onOpenSplitPane={session.setSplitPaneArtifact}
+          onNavigateFdbUri={onNavigateFdbUri}
+          onOpenDocument={onOpenDocument}
+          onNavigateSection={onNavigateSection}
         />
 
         <ChatComposerPanel

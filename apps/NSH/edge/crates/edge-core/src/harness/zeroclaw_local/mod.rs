@@ -29,8 +29,10 @@ pub mod tools;
 
 pub use adapter::{LocalHarnessEventSink, LocalHitlApprovalHandler, ZeroClawLocalAdapter};
 pub use memory::{
-    DEFAULT_MEMORY_LIMIT, DEFAULT_MEMORY_TIMEOUT_MS, SpaceMemoryConfig, SpaceMemoryHubProvider,
-    resolve_space_memory_provider,
+    DEFAULT_MEMORY_LIMIT, DEFAULT_MEMORY_TIMEOUT_MS, LocalMemoryConnectionMode,
+    LocalMemoryDriverKind, LocalMemoryDriverStatus, SpaceMemoryConfig, SpaceMemoryHubProvider,
+    probe_local_memory_driver, resolve_space_memory_provider,
+    resolve_space_memory_provider_with_mcp,
 };
 pub use provider::{
     DEFAULT_LLM_TIMEOUT_SECS, DEFAULT_SUMMARIZE_TIMEOUT_MS, EdgeHttpModelProvider, EdgeLlmBackend,

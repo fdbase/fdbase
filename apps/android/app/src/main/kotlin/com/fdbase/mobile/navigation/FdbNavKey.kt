@@ -59,6 +59,9 @@ sealed interface FdbNavKey : NavKey {
         val spaceSlug: String,
         val namespace: String? = null,
     ) : FdbNavKey
+
+    @Serializable
+    data class Memory(val spaceSlug: String) : FdbNavKey
 }
 
 /**
@@ -80,6 +83,7 @@ val FdbNavKeySerializersModule: SerializersModule = SerializersModule {
         subclass(FdbNavKey.Tables::class, FdbNavKey.Tables.serializer())
         subclass(FdbNavKey.Calendar::class, FdbNavKey.Calendar.serializer())
         subclass(FdbNavKey.Ontology::class, FdbNavKey.Ontology.serializer())
+        subclass(FdbNavKey.Memory::class, FdbNavKey.Memory.serializer())
     }
 }
 
@@ -101,6 +105,7 @@ fun FdbRoute.toShellNavKey(): FdbNavKey? = when (this) {
     is FdbRoute.Tables -> FdbNavKey.Tables(spaceSlug = spaceSlug, tableId = tableId)
     is FdbRoute.Calendar -> FdbNavKey.Calendar(spaceSlug = spaceSlug)
     is FdbRoute.Ontology -> FdbNavKey.Ontology(spaceSlug = spaceSlug, namespace = namespace)
+    is FdbRoute.Memory -> FdbNavKey.Memory(spaceSlug = spaceSlug)
     FdbRoute.Onboarding,
     is FdbRoute.PairConfirm,
     is FdbRoute.AuthCallback -> null

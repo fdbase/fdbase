@@ -22,6 +22,7 @@ import { LocaleTransitionEffect } from "../ui/LocaleTransitionEffect";
 import { WorkbenchViewRouter } from "../views";
 import { CommandPalette } from "./CommandPalette";
 import { NotificationPopover } from "./NotificationPopover";
+import { ProfileEditorDialog } from "./ProfileEditorDialog";
 import { QuickCaptureWindow } from "./QuickCaptureWindow";
 import { ServerOnboardingView } from "./ServerOnboardingView";
 import { Sidebar } from "./Sidebar";
@@ -95,6 +96,7 @@ export function WorkbenchShell(props: WorkbenchShellProps): JSX.Element {
       <CommandPalette />
       <NotificationPopover />
       <QuickCaptureWindow />
+      <ProfileEditorDialog />
 
       {/* Active Recording Quit Guard */}
       <ToneDialog

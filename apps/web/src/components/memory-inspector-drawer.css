@@ -953,3 +953,226 @@
   color: var(--text);
   font-weight: 500;
 }
+
+/* M1 / M2 / M3 / E2 / E5 / E7 Drawer Extensions */
+.mem-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.mem-policy-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.mem-stale-summary-pill,
+.mem-stale-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: 22px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--attention-tint);
+  color: var(--attention);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.mem-stale-callout {
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--attention-tint);
+  color: var(--attention);
+  font-size: var(--text-caption);
+  line-height: var(--leading-tight);
+}
+
+.mem-meta-strip-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.mem-mini-toggle {
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.mem-mini-toggle:hover,
+.mem-mini-toggle.is-active {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.mem-overview-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  padding: var(--space-12);
+  border-radius: var(--radius-m);
+  background-color: var(--group);
+}
+
+.mem-overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.mem-overview-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mem-overview-empty {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--tertiary);
+}
+
+.mem-metrics-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8);
+}
+
+.mem-metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--background);
+}
+
+.mem-metric-label {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.mem-metric-value {
+  margin: 0;
+  font-size: var(--text-title3);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mem-metric-sub {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+}
+
+.mem-dream-runs-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.mem-dream-run-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--background);
+}
+
+.mem-dream-run-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+}
+
+.mem-dream-run-status {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-xs);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+.mem-dream-run-status.is-attention {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.mem-dream-run-status.is-danger {
+  background-color: var(--danger-tint);
+  color: var(--danger);
+}
+
+.mem-dream-run-meta {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.mem-dream-run-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.mem-switch-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-12);
+}
+
+.mem-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.mem-rtbf-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.mem-rtbf-proof-well {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  word-break: break-all;
+}

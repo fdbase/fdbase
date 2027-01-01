@@ -77,4 +77,5 @@ description: Read when diagnosing <concise symptom or failure class>.
 
 ## Index
 
+- [ZCode Frame-by-Frame Study — Desktop UI/UX, Provider & Harness](zcode-frame-by-frame-study.md): 对标 `zai-org/ZCode` 六大核心域的逐帧工程参数与机理对照附录（色彩对比度、流式合批、NSH 闲置原生能力、工具/HITL 状态机、Composer/`model-option-map`、Provider 协议重试、Harness 断链与不照搬清单），承接 [ZCODE_DESKTOP_POLISH_TASKS.md](../ZCODE_DESKTOP_POLISH_TASKS.md)。
 - [2026-12-31 — Unbounded List Queries RSS Growth](2026-12-31-soak-approvals-unbounded-rss.md): `GET /api/v1/approvals` (plus `list_conversations` / `list_documents`) lacked SQL `LIMIT`, driving `+683.61%` RSS growth during 15m Soak Gate; fixed to `0%` RSS growth and `9.44ms` p95.

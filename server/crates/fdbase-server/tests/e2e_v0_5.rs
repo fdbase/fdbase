@@ -910,8 +910,8 @@ async fn e2e_v0_5_all_seven_stage5_plugins_unified_workbench_flow()
     .await?;
     assert_eq!(
         plugins.plugins.len(),
-        16,
-        "expected all 16 core plugins, got {}",
+        17,
+        "expected all 17 core plugins, got {}",
         plugins.plugins.len()
     );
     for expected_plugin in ALL_CORE_PLUGINS {

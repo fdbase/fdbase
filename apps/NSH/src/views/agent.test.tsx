@@ -5,7 +5,7 @@
  * PIPL compliance hard-locks, CJK git file diff selection, and worktree-to-terminal handoff.
  */
 import { Storage } from "nsh";
-import { describe, expect, open, type StubResponse, test } from "nsh/test";
+import { describe, expect, open, type StubRequest, type StubResponse, test } from "nsh/test";
 import { apiClient, configureApiClient } from "../lib/api";
 import { setNativeBridgeForTest } from "../lib/native";
 import type { GatewayModelItem, HarnessAgentInfo } from "../lib/types";
@@ -75,6 +75,16 @@ function jsonResp(body: unknown, status = 200): StubResponse {
     status,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+  };
+}
+
+function sseResp(events: Array<{ event: string; data: unknown }>): StubResponse {
+  return {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+    body: events
+      .map((item) => `event: ${item.event}\ndata: ${JSON.stringify(item.data)}\n\n`)
+      .join(""),
   };
 }
 
@@ -1043,78 +1053,11 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     expect(decoded?.summary).toContain("分析量子缓存策略");
   });
 
-  test("P0-2 store actions: attachments, auto-title, /compact, edit-resend, regenerate, preview & diff accept/reject", async () => {
-    const sentPrompts: string[] = [];
-    const renamedTitles: string[] = [];
-    const origStreamChat = apiClient.streamChat;
-    const origUpdateConv = apiClient.updateConversation;
-    apiClient.streamChat = async (_convId, payload, onEvent) => {
-      sentPrompts.push(payload.content);
-      onEvent({ type: "delta", text: `回复：${payload.content.slice(0, 20)}` });
-      onEvent({ type: "completed", usage: { total_tokens: 4000 } });
-    };
-    apiClient.updateConversation = async (id, body) => {
-      if (body.title) renamedTitles.push(body.title);
-      return { id, space_id: "default", title: body.title ?? "", updated_at: "2026-04-02T02:00:00Z" };
-    };
-    try {
-      const store = createAgentWorkbenchStore();
-      store.conversations.set([
-        { id: "conv-p02-store", space_id: "default", title: "新建对话", updated_at: "2026-04-02T02:00:00Z" },
-      ]);
-      store.activeConversationId.set("conv-p02-store");
-
-      store.addAttachmentFiles([{ name: "report.pdf", size: 8192, type: "application/pdf" }]);
-      expect(store.attachments().length).toBe(1);
-
-      await store.sendPrompt("请总结这份报告的核心结论");
-      expect(store.attachments().length).toBe(0);
-      expect(sentPrompts[0]).toContain("[附件上下文]");
-      expect(sentPrompts[0]).toContain("report.pdf");
-      expect(renamedTitles[0]).toContain("请总结这份报告的核心结论");
-
-      // Edit & resend
-      const firstUser = store.messages().find((m) => m.role === "user");
-      expect(Boolean(firstUser)).toBe(true);
-      await store.editAndResendMessage(firstUser!.id, "改为列出三条行动项");
-      expect(sentPrompts[1]).toBe("改为列出三条行动项");
-
-      // Regenerate
-      const lastAsst = [...store.messages()].reverse().find((m) => m.role === "assistant");
-      await store.regenerateAssistantMessage(lastAsst!.id);
-      expect(sentPrompts[2]).toBe("改为列出三条行动项");
-
-      // Slash /compact
-      const handled = await store.executeSlashCommand("/compact");
-      expect(handled).toBe(true);
-      expect(store.messages().some((m) => Boolean(decodeCompactionMessage(m)))).toBe(true);
-
-      // Diff patch auto-opens inspector & Accept / Reject updates status
-      store.handleEdgeEvent({
-        seq: 50,
-        event_type: "local_run_event",
-        ts_ms: 5000,
-        payload: { runId: "r-diff", type: "diff_patch", diff: "+line 1" },
-      });
-      expect(store.inspectorOpen()).toBe(true);
-      expect(store.inspectorTab()).toBe("diff");
-      await store.acceptCurrentDiff();
-      expect(store.diffDecisionStatus()).toBe("accepted");
-      await store.rejectCurrentDiff();
-      expect(store.diffDecisionStatus()).toBe("rejected");
-      expect(store.diffPatch()).toBe("");
-
-      store.dispose();
-    } finally {
-      apiClient.streamChat = origStreamChat;
-      apiClient.updateConversation = origUpdateConv;
-    }
-  });
-
   test("P0-2 server contract sync: hydrates persisted compactions and merges server FTS5 search hits", async () => {
     const origListMessages = apiClient.listMessages;
     const origListCompactions = apiClient.listCompactions;
     const origSearchChatMessages = apiClient.searchChatMessages;
+    const origSearch = apiClient.search;
     apiClient.listMessages = async () => ({
       messages: [
         {
@@ -1138,6 +1081,7 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
         },
       ],
     });
+    apiClient.search = async () => ({ items: [] });
     apiClient.searchChatMessages = async () => ({
       hits: [
         {
@@ -1154,155 +1098,276 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     try {
       const store = createAgentWorkbenchStore();
       await store.selectConversation("conv-sync-1");
-      const compactionCard = store.messages().find((m) => Boolean(decodeCompactionMessage(m)));
-      expect(Boolean(compactionCard)).toBe(true);
-      expect(decodeCompactionMessage(compactionCard!)?.compactedCount).toBe(12);
-      expect(decodeCompactionMessage(compactionCard!)?.tokensSaved).toBe(15600);
+      const compactionRec = store.compactions()[0];
+      expect(Boolean(compactionRec)).toBe(true);
+      expect(compactionRec?.compactedCount).toBe(12);
+      expect(compactionRec?.summary).toContain("已压缩早期架构讨论");
 
-      const remoteHits = await store.searchServerMessages("ManifestV2");
-      expect(remoteHits.some((h) => h.conversation.id === "conv-remote-9")).toBe(true);
-      expect(remoteHits[0].snippet).toContain("ManifestV2");
+      const remoteHits = await store.searchThreadsAndMessages("ManifestV2");
+      expect(remoteHits.some((h) => h.conversationId === "conv-remote-9")).toBe(true);
+      expect(remoteHits.find((h) => h.conversationId === "conv-remote-9")?.snippet).toContain("ManifestV2");
       store.dispose();
     } finally {
       apiClient.listMessages = origListMessages;
       apiClient.listCompactions = origListCompactions;
       apiClient.searchChatMessages = origSearchChatMessages;
+      apiClient.search = origSearch;
     }
   });
 
-  test("P0-2 headless UI: Space @mentions, /slash palette + compaction card, right-side asset preview, diff accept/reject, full-text search & 0 keybind leaks", async () => {
+  test("Wave 2 E2E: ChatEmptyHero quick prompt, Slash /compact divider, fdb:// asset preview, edit-and-resend & regenerate", async () => {
+    const nowIso = new Date().toISOString();
+    const streamHandler = (req: StubRequest): StubResponse => {
+      let content = "";
+      try {
+        const parsed = JSON.parse(req.body ?? "{}") as { content?: string };
+        content = parsed.content ?? "";
+      } catch {
+        content = "";
+      }
+      if (content.includes("提炼近期核心进展")) {
+        return sseResp([
+          { event: "delta", data: { type: "delta", text: "已提炼当前工作区进展：核心模块就绪。" } },
+          {
+            event: "completed",
+            data: {
+              type: "completed",
+              message: { id: "srv-hero-a1", content: "已提炼当前工作区进展：核心模块就绪。" },
+            },
+          },
+        ]);
+      }
+      if (content.includes("编辑后的新问题")) {
+        return sseResp([
+          { event: "delta", data: { type: "delta", text: "已基于编辑后的新问题重新作答。" } },
+          {
+            event: "completed",
+            data: {
+              type: "completed",
+              message: { id: "srv-edit-a1", content: "已基于编辑后的新问题重新作答。" },
+            },
+          },
+        ]);
+      }
+      if (content.includes("请给出性能优化建议")) {
+        return sseResp([
+          { event: "delta", data: { type: "delta", text: "第二版深度性能优化建议（已重新生成）。" } },
+          {
+            event: "completed",
+            data: {
+              type: "completed",
+              message: { id: "srv-regen-a2", content: "第二版深度性能优化建议（已重新生成）。" },
+            },
+          },
+        ]);
+      }
+      return sseResp([
+        { event: "delta", data: { type: "delta", text: "默认流式回复" } },
+        { event: "completed", data: { type: "completed", message: { id: "srv-fallback", content: "默认流式回复" } } },
+      ]);
+    };
+
     const app = await open("./agent/AgentTestHarness.tsx", {
       width: 1360,
       height: 860,
       locale: "zh-Hans-CN",
       network: {
         "GET */api/v1/gateway/models": jsonResp({ models: SAMPLE_GATEWAY_MODELS }),
-        "GET */api/v1/conversations/conv-p02-ui/messages": jsonResp([
+        "GET */api/v1/conversations?*": jsonResp([
+          { id: "conv-empty", space_id: "default", title: "新对话", updated_at: nowIso },
+          { id: "conv-chat", space_id: "default", title: "架构评审", updated_at: nowIso },
+          { id: "conv-regen", space_id: "default", title: "历史复盘", updated_at: "2025-11-10T09:00:00Z" },
+        ]),
+        "GET */api/v1/conversations/conv-empty/messages": jsonResp([]),
+        "GET */api/v1/conversations/conv-chat/messages": jsonResp([
           {
-            id: "u-p02-1",
-            conversation_id: "conv-p02-ui",
+            id: "msg-u1",
+            conversation_id: "conv-chat",
             role: "user",
-            content: "请核对量子架构结论与核心指标表",
-            created_at: "2026-04-02T11:00:01Z",
+            content: "请检查架构方案",
+            created_at: nowIso,
           },
           {
-            id: "a-p02-1",
-            conversation_id: "conv-p02-ui",
+            id: "msg-a1",
+            conversation_id: "conv-chat",
             role: "assistant",
-            content: "已查阅 [架构设计文档](fdb://page/page-spec-1) 与 [核心指标表](fdb://table/tbl-kpi-1)，全部指标达标。",
-            created_at: "2026-04-02T11:00:02Z",
+            content: "已整理完成，请查看 fdb://page/doc-arch 中的核心设计。",
+            created_at: nowIso,
           },
         ]),
-        "GET */api/v1/conversations?space_id=*": jsonResp([
+        "GET */api/v1/conversations/conv-regen/messages": jsonResp([
           {
-            id: "conv-p02-ui",
-            space_id: "default",
-            title: "P0-2 联调会话",
-            updated_at: "2026-04-02T11:00:00Z",
+            id: "msg-u2",
+            conversation_id: "conv-regen",
+            role: "user",
+            content: "请给出性能优化建议",
+            created_at: "2025-11-10T09:01:00Z",
+          },
+          {
+            id: "msg-a2",
+            conversation_id: "conv-regen",
+            role: "assistant",
+            content: "第一版性能优化建议",
+            created_at: "2025-11-10T09:02:00Z",
           },
         ]),
+        "PATCH */api/v1/conversations/*": jsonResp({
+          id: "conv-empty",
+          space_id: "default",
+          title: "自动更新标题",
+          updated_at: nowIso,
+        }),
+        "POST */api/v1/conversations/*/messages/stream": streamHandler,
         "GET */api/v1/spaces/default/bots": jsonResp([]),
         "GET */api/v1/approvals*": jsonResp([]),
         "GET */api/v1/kb/folders*": jsonResp([]),
-        "GET */api/v1/kb/documents/page-spec-1": jsonResp({
-          id: "page-spec-1",
-          space_id: "default",
-          title: "架构设计文档",
-          kind: "markdown",
-          content_md: "# 架构设计\n\n支持双轨分屏预览。",
-          updated_at: "2026-04-02T10:00:00Z",
-        }),
         "GET */api/v1/kb/documents?space_id=*": jsonResp([
           {
-            id: "page-spec-1",
+            id: "doc-arch",
             space_id: "default",
             title: "架构设计文档",
             kind: "markdown",
-            content_md: "# 架构设计\n\n支持双轨分屏预览。",
-            updated_at: "2026-04-02T10:00:00Z",
+            updated_at: nowIso,
           },
         ]),
-        "GET */api/v1/tables/tbl-kpi-1/records*": jsonResp({
-          records: [
-            {
-              id: "rec-1",
-              table_id: "tbl-kpi-1",
-              data: { metric: "首字延迟", value: "120ms" },
-              updated_at: "2026-04-02T10:00:00Z",
-            },
-          ],
-          total: 1,
+        "GET */api/v1/kb/documents/doc-arch": jsonResp({
+          id: "doc-arch",
+          space_id: "default",
+          title: "架构设计文档",
+          kind: "markdown",
+          mime_type: "text/markdown",
+          content_md: "# 架构核心原则\n\n采用单引擎与进程内融合。",
+          size_bytes: 64,
+          updated_at: nowIso,
         }),
-        "GET */api/v1/tables/tbl-kpi-1": jsonResp({
-          table: {
-            id: "tbl-kpi-1",
-            space_id: "default",
-            name: "核心指标表",
-            updated_at: "2026-04-02T10:00:00Z",
-          },
-          fields: [
-            { id: "f1", key: "metric", name: "指标", field_type: "text" },
-            { id: "f2", key: "value", name: "数值", field_type: "text" },
-          ],
-        }),
-        "GET */api/v1/tables?space_id=*": jsonResp([
-          {
-            id: "tbl-kpi-1",
-            space_id: "default",
-            name: "核心指标表",
-            updated_at: "2026-04-02T10:00:00Z",
-          },
-        ]),
+        "GET */api/v1/tables?space_id=*": jsonResp([]),
       },
     });
     await app.waitFor("id:agent-workbench-view");
-    await app.waitFor("id:asset-chip-page-spec-1");
 
-    // 1. Space @mention popover renders Page + Table items and cleans up keybinds on select
-    await app.press("id:agent-mention-trigger");
-    await app.waitFor("id:agent-mention-picker");
-    await app.waitFor("id:mention-page-page-spec-1");
-    await app.waitFor("id:mention-table-tbl-kpi-1");
-    await app.press("id:mention-page-page-spec-1");
-    expect(app.shows("id:agent-mention-picker")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    // 1. Empty state renders ChatEmptyHero; clicking a quick prompt dispatches and streams reply
+    await app.waitFor("id:agent-empty-hero");
+    await app.press("id:agent-empty-hero-prompt-summarize");
+    await app.waitUntil(() =>
+      app.texts().join(" ").includes("已提炼当前工作区进展：核心模块就绪。"),
+    );
+    expect(app.shows("id:agent-empty-hero")).toBe(false);
 
-    // 2. Clicking asset chip opens right-side AssetPreviewPane (Page Markdown -> Table Grid)
-    await app.press("id:asset-chip-page-spec-1");
-    await app.waitFor("id:agent-asset-preview-pane");
-    await app.waitFor("id:preview-markdown-body");
-    expect(app.texts().join(" ")).toContain("支持双轨分屏预览");
+    // 2. Slash `/compact` generates CompactionDivider and expands summary card on click
+    await app.type("id:agent-composer-input", "/com");
+    await app.waitFor("id:agent-slash-picker");
+    await app.press("id:agent-slash-opt-compact");
+    await app.waitUntil(() =>
+      app.texts().join(" ").includes("已压缩 2 条历史消息 · 查看摘要"),
+    );
+    await app.press("text:已压缩 2 条历史消息 · 查看摘要");
+    await app.waitUntil(() => app.texts().includes("上下文摘要"));
 
-    await app.press("id:asset-chip-tbl-kpi-1");
-    await app.waitFor("id:preview-table-body");
-    expect(app.texts().join(" ")).toContain("首字延迟");
-    expect(app.texts().join(" ")).toContain("120ms");
-
-    // 3. Diff tab Accept / Reject actions
-    await app.press("id:inspector-tab-diff");
-    await app.waitFor("id:diff-accept-btn");
-    await app.press("id:diff-accept-btn");
-    await app.waitUntil(() => app.texts().join(" ").includes("已接受"));
-    await app.press("id:diff-reject-btn");
+    // 3. Clicking fdb:// asset chip opens right Inspector on `preview` tab with rendered page
+    await app.press("label:架构评审");
+    await app.waitFor("id:agent-msg-msg-a1-fdb-ref-0");
+    await app.press("id:agent-msg-msg-a1-fdb-ref-0");
+    await app.waitFor("id:agent-inspector-pane");
+    await app.waitFor("id:agent-asset-preview-page");
+    await app.waitUntil(() => {
+      const joined = app.texts().join(" ");
+      return joined.includes("架构设计文档") && joined.includes("采用单引擎与进程内融合");
+    });
     await app.press("id:inspector-close-btn");
 
-    // 4. Full-text search in ThreadSidebarPane matches message body & renders snippet
+    // 4. Inline MessageEditCard edits user message and resends
+    await app.press("id:agent-msg-msg-u1-edit");
+    await app.waitFor("id:agent-msg-msg-u1-edit-card");
+    await app.clear("id:agent-msg-msg-u1-edit-card-input");
+    await app.type("id:agent-msg-msg-u1-edit-card-input", "编辑后的新问题");
+    await app.press("id:agent-msg-msg-u1-edit-card-confirm");
+    await app.waitUntil(() =>
+      app.texts().join(" ").includes("已基于编辑后的新问题重新作答。"),
+    );
+    expect(app.shows("id:agent-msg-msg-u1-edit-card")).toBe(false);
+    expect(app.texts().join(" ")).toContain("编辑后的新问题");
+
+    // 5. Regenerate replaces the latest assistant reply with a freshly streamed answer
+    await app.press("label:历史复盘");
+    await app.waitFor("id:agent-msg-msg-a2-regenerate");
+    await app.press("id:agent-msg-msg-a2-regenerate");
+    await app.waitUntil(() =>
+      app.texts().join(" ").includes("第二版深度性能优化建议（已重新生成）。"),
+    );
+  });
+
+  test("Wave 2 E2E: Thread pin & time groups, full-text message search jump, and per-conversation draft retention", async () => {
+    const nowIso = new Date().toISOString();
+    const app = await open("./agent/AgentTestHarness.tsx", {
+      width: 1360,
+      height: 860,
+      locale: "zh-Hans-CN",
+      network: {
+        "GET */api/v1/gateway/models": jsonResp({ models: SAMPLE_GATEWAY_MODELS }),
+        "GET */api/v1/conversations?*": jsonResp([
+          { id: "conv-today", space_id: "default", title: "今日架构讨论", updated_at: nowIso },
+          { id: "conv-earlier", space_id: "default", title: "上月复盘", updated_at: "2025-11-10T09:00:00Z" },
+        ]),
+        "GET */api/v1/conversations/conv-today/messages": jsonResp([]),
+        "GET */api/v1/conversations/conv-earlier/messages": jsonResp([
+          {
+            id: "msg-e1",
+            conversation_id: "conv-earlier",
+            role: "assistant",
+            content: "多端离线同步已经收敛完毕",
+            created_at: "2025-11-10T09:05:00Z",
+          },
+        ]),
+        "GET */api/v1/search*": jsonResp({
+          items: [
+            {
+              id: "conv-earlier",
+              kind: "conversation",
+              title: "上月复盘",
+              subtitle: "多端离线同步已经收敛完毕",
+              params: { conversationId: "conv-earlier" },
+            },
+          ],
+        }),
+        "GET */api/v1/spaces/default/bots": jsonResp([]),
+        "GET */api/v1/approvals*": jsonResp([]),
+        "GET */api/v1/kb/folders*": jsonResp([]),
+        "GET */api/v1/kb/documents?space_id=*": jsonResp([]),
+        "GET */api/v1/tables?space_id=*": jsonResp([]),
+      },
+    });
+    await app.waitFor("id:agent-workbench-view");
+
+    // 1. Time buckets separate Today and Earlier conversations
+    await app.waitFor("id:agent-thread-group-today");
+    await app.waitFor("id:agent-thread-group-earlier");
+    expect(app.texts()).toContain("今天");
+    expect(app.texts()).toContain("更早");
+
+    // 2. Pin active conversation into the Pinned section
+    await app.press("id:agent-thread-pin-btn");
+    await app.waitFor("id:agent-thread-group-pinned");
+    expect(app.texts()).toContain("已置顶");
+
+    // 3. Per-conversation draft persists cleanly across thread switches
+    await app.type("id:agent-composer-input", "今日未发送草稿A");
+    await app.press("label:上月复盘");
+    await app.waitUntil(() => app.value("id:agent-composer-input") === "");
+
+    await app.type("id:agent-composer-input", "复盘补充草稿B");
+    await app.press("label:今日架构讨论");
+    await app.waitUntil(() => app.value("id:agent-composer-input") === "今日未发送草稿A");
+
+    // 4. Full-text search surfaces message excerpt hit and jumps directly to that thread
     await app.press("id:agent-thread-search-toggle");
     await app.waitFor("id:agent-thread-search");
-    await app.type("id:agent-thread-search", "量子架构结论");
-    await app.waitFor("id:thread-search-snippet-conv-p02-ui");
-    expect(app.texts().join(" ")).toContain("量子架构结论");
-    await app.press("id:agent-thread-search-toggle");
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
+    await app.type("id:agent-thread-search", "离线同步");
+    await app.waitFor("id:agent-thread-search-hits");
+    await app.waitUntil(() => app.texts().join(" ").includes("多端离线同步已经收敛完毕"));
+    expect(app.texts()).toContain("消息");
 
-    // 5. `/` Slash command palette opens, executes /compact, and renders expandable Compaction card
-    await app.clear("id:agent-composer-input");
-    await app.type("id:agent-composer-input", "/com");
-    await app.waitFor("id:agent-slash-palette");
-    await app.waitFor("id:slash-cmd-compact");
-    await app.press("id:slash-cmd-compact");
-    expect(app.shows("id:agent-slash-palette")).toBe(false);
-    await app.waitUntil(() => app.texts().includes("keybinds:0"));
-    await app.waitUntil(() => app.texts().join(" ").includes("上下文已压缩"));
+    await app.press("text:多端离线同步已经收敛完毕");
+    await app.waitFor("id:agent-msg-msg-e1");
+    await app.waitUntil(() => app.value("id:agent-composer-input") === "复盘补充草稿B");
   });
 });

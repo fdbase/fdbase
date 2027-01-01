@@ -156,8 +156,8 @@ describe("P2-1 & P2-2 headless UI flows", () => {
 
     // Step 3: 2 preset duty Bot templates enabled and submitted
     await app.waitFor("id:wizard-step-3");
-    expect(app.texts()).toContain("☀️ 每日工作区简报 Bot");
-    expect(app.texts()).toContain("🛡️ 知识库与待办巡检 Bot");
+    expect(app.texts()).toContain("DB 每日工作区简报 Bot");
+    expect(app.texts()).toContain("KP 知识库与待办巡检 Bot");
     await app.press("id:wizard-finish-btn");
     await app.waitFor("text:done:1|imported:ollama-local,claude-code,zcode|backup:idle");
   });

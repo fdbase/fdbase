@@ -5,9 +5,11 @@ import type {
   ApprovalSummary,
   ConversationSummary,
   DocumentCitation,
+  DocumentId,
   MessageId,
   MessageView,
 } from '../../api/types';
+import { MemoryDreamStreamSlot } from '../../components/chat/MemoryChatSlotBridge';
 import type {
   LiveToolTraceStep,
   MessageThinkingState,
@@ -17,6 +19,7 @@ import type {
   DeclarativeCardAction,
   DeclarativeCardSpec,
 } from '../../plugins/types';
+import type { NavSection } from '../../shell/NavRail';
 import type { LocalRunPermissionItem, LocalRunTurn } from '../chat-local-harness';
 import { formatApprovalCopy } from './approvalCopy';
 import { ChatCompactionDivider } from './ChatCompactionDivider';
@@ -71,6 +74,9 @@ export interface ChatMessageListProps {
   readonly onOpenFdbUri: (uri: string, label?: string) => void;
   readonly onOpenCitation: (citation: DocumentCitation) => void;
   readonly onOpenSplitPane: (artifact: SplitPaneArtifact) => void;
+  readonly onNavigateFdbUri?: (sourceUri: string) => void;
+  readonly onOpenDocument?: (documentId: DocumentId) => void;
+  readonly onNavigateSection?: (section: NavSection) => void;
 }
 
 export function ChatMessageList({
@@ -105,6 +111,9 @@ export function ChatMessageList({
   onOpenFdbUri,
   onOpenCitation,
   onOpenSplitPane,
+  onNavigateFdbUri,
+  onOpenDocument,
+  onNavigateSection,
 }: ChatMessageListProps) {
   const bannerCopy =
     conversation.pending_approval_count > 0 && conversation.pending_approval_title
@@ -235,6 +244,9 @@ export function ChatMessageList({
                     onOpenFdbUri={onOpenFdbUri}
                     onOpenCitation={onOpenCitation}
                     onOpenSplitPane={onOpenSplitPane}
+                    onNavigateFdbUri={onNavigateFdbUri}
+                    onOpenDocument={onOpenDocument}
+                    onNavigateSection={onNavigateSection}
                   />
                 )}
                 {attachedDividers.map((div) => (
@@ -271,6 +283,7 @@ export function ChatMessageList({
               />
             </div>
           ))}
+          <MemoryDreamStreamSlot spaceId={conversation.space_id} />
         </div>
       </div>
 

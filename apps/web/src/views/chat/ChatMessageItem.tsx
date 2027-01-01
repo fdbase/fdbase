@@ -13,9 +13,16 @@ import type {
   ApprovalSummary,
   ConversationSummary,
   DocumentCitation,
+  DocumentId,
   MessageId,
   MessageView,
 } from '../../api/types';
+import {
+  MemoryBookkeepingSlot,
+  MemoryCitationsSlot,
+  MemoryMessageSaveSlot,
+} from '../../components/chat/MemoryChatSlotBridge';
+import { partitionToolSteps } from '../../components/chat/memoryInlineHelpers';
 import { CodyncAvatar } from '../../components/codync-avatar';
 import {
   extractCitations,
@@ -29,6 +36,7 @@ import type {
   DeclarativeCardAction,
   DeclarativeCardSpec,
 } from '../../plugins/types';
+import type { NavSection } from '../../shell/NavRail';
 import { InlineApprovalCard } from './InlineApprovalCard';
 import { MarkdownText } from './MarkdownText';
 import { ReasoningBlock } from './ReasoningBlock';
@@ -64,6 +72,9 @@ export interface ChatMessageItemProps {
   readonly onOpenFdbUri: (uri: string, label?: string) => void;
   readonly onOpenCitation: (citation: DocumentCitation) => void;
   readonly onOpenSplitPane: (artifact: SplitPaneArtifact) => void;
+  readonly onNavigateFdbUri?: (sourceUri: string) => void;
+  readonly onOpenDocument?: (documentId: DocumentId) => void;
+  readonly onNavigateSection?: (section: NavSection) => void;
 }
 
 export function ChatMessageItem({
@@ -87,6 +98,9 @@ export function ChatMessageItem({
   onOpenFdbUri,
   onOpenCitation,
   onOpenSplitPane,
+  onNavigateFdbUri,
+  onOpenDocument,
+  onNavigateSection,
 }: ChatMessageItemProps) {
   const [editDraft, setEditDraft] = useState<string | null>(null);
 
@@ -113,6 +127,7 @@ export function ChatMessageItem({
               : liveToolSteps?.[idx]?.duration_ms,
         }))
       : [...(liveToolSteps ?? [])];
+  const { visibleSteps, bookkeepingSteps } = partitionToolSteps(msgToolSteps);
 
   const senderName =
     msg.author_name || (isUser ? '我' : conversation.agent_name || '助手');
@@ -176,6 +191,12 @@ export function ChatMessageItem({
                 </button>
               </>
             ) : null}
+            <MemoryMessageSaveSlot
+              spaceId={conversation.space_id}
+              conversationId={conversation.id}
+              messageId={msg.id}
+              content={msg.content}
+            />
             <span className="chat-meta-time tabular-nums">
               {formatMessageTime(msg.created_at)}
             </span>
@@ -224,6 +245,18 @@ export function ChatMessageItem({
                 <span>重新生成</span>
               </button>
             ) : null}
+            <MemoryMessageSaveSlot
+              spaceId={conversation.space_id}
+              conversationId={conversation.id}
+              messageId={msg.id}
+              content={msg.content}
+            />
+            <MemoryCitationsSlot
+              metadata={msg.metadata_json}
+              onNavigateFdbUri={onNavigateFdbUri}
+              onOpenDocument={onOpenDocument}
+              onNavigateSection={onNavigateSection}
+            />
           </div>
         )}
 
@@ -260,12 +293,13 @@ export function ChatMessageItem({
             />
           ) : null}
 
-          {!isUser && msgToolSteps.length > 0 ? (
+          {!isUser && visibleSteps.length > 0 ? (
             <ToolGroupBlock
-              steps={msgToolSteps}
+              steps={visibleSteps}
               isStreaming={msg.status === 'streaming'}
             />
           ) : null}
+          {!isUser ? <MemoryBookkeepingSlot steps={bookkeepingSteps} /> : null}
 
           {isUser && editDraft !== null ? (
             <div className="chat-edit-box">
@@ -319,7 +353,7 @@ export function ChatMessageItem({
               />
             )
           ) : msg.status === 'streaming' &&
-            msgToolSteps.length === 0 &&
+            visibleSteps.length === 0 &&
             !thinkingContent &&
             !thinkingIsStreaming ? (
             <span className="chat-streaming-indicator" aria-label="正在生成">

@@ -4,25 +4,21 @@
  * - `rail` (60px): 40x40 monochrome icon rail with right-side shortcut tooltips
  * - `hidden` (0px): unmounted by `WorkbenchShell` for distraction-free canvas
  */
-import { type JSX, signal, Text, View } from "nsh";
-import { Button, Popover } from "nsh/base";
+import { type JSX, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { type MessageKey, t } from "../lib/i18n";
 import {
   activeRoute,
-  appearanceMode,
-  currentUser,
   extensionSlotContributions,
   handleExtensionSlotAction,
   navigate,
   notificationDot,
-  notificationsOpen,
   pendingApprovalsCount,
-  quickCaptureOpen,
-  setAppearanceMode,
   sidebarMode,
 } from "../lib/store";
 import type { WorkbenchRoute } from "../lib/types";
 import { ExtensionSlotHost, MOTION, ToneIcon, type ToneIconName, ToneTooltip } from "../ui";
+import { UserAccountPopover } from "./UserAccountPopover";
 
 interface NavItemSpec {
   route: WorkbenchRoute;
@@ -54,16 +50,7 @@ function isRouteSelected(itemRoute: WorkbenchRoute, current: WorkbenchRoute): bo
   return current === itemRoute;
 }
 
-function userInitials(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return "FD";
-  const parts = trimmed.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  return trimmed.slice(0, 2).toUpperCase();
-}
-
 export function Sidebar(): JSX.Element {
-  const userMenuOpen = signal(false);
   const isExpanded = () => sidebarMode() === "expanded";
 
   return (
@@ -209,137 +196,7 @@ export function Sidebar(): JSX.Element {
           </If>
         </Button>
 
-        <Popover
-          open={userMenuOpen()}
-          placement="right"
-          align="end"
-          offset={8}
-          popupStyle={MOTION.popover}
-          popupStartingClass="opacity-0 scale-[0.97] -translate-y-1"
-          popupEndingClass="opacity-0 scale-[0.97] -translate-y-1"
-          popupClass="w-[216px] rounded-[14px] bg-panel border border-outline shadow-tone-m p-1.5 gap-1"
-          onOpenChange={({ open }) => userMenuOpen.set(open)}
-          trigger={
-            <Button
-              accessibilityLabel={t("nav.accountMenu")}
-              tooltip={
-                isExpanded() ? undefined : (
-                  <ToneTooltip label={t("nav.accountMenu")} placement="right" offset={8} />
-                )
-              }
-              testID="nav-user-menu"
-              style={MOTION.press}
-              class={
-                isExpanded()
-                  ? "w-full h-9 px-2 flex-row items-center gap-2.5 rounded-[10px] hover:bg-tint-field active:scale-[0.98]"
-                  : "relative h-7 w-7 items-center justify-center rounded-full bg-tint-strong hover:bg-tint-field active:scale-[0.95]"
-              }
-            >
-              <If
-                when={isExpanded()}
-                else={
-                  <>
-                    <Text class="text-xs font-medium text-foreground">
-                      {userInitials(currentUser().name)}
-                    </Text>
-                    <If when={notificationDot() !== "none"}>
-                      <View
-                        class={`absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ${
-                          notificationDot() === "needs-you"
-                            ? "bg-warning"
-                            : notificationDot() === "failed"
-                              ? "bg-dot-failed"
-                              : "bg-foreground"
-                        }`}
-                      />
-                    </If>
-                  </>
-                }
-              >
-                <View class="relative h-6 w-6 items-center justify-center rounded-full bg-tint-strong shrink-0">
-                  <Text class="text-xs font-medium text-foreground">
-                    {userInitials(currentUser().name)}
-                  </Text>
-                  <If when={notificationDot() !== "none"}>
-                    <View
-                      class={`absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ${
-                        notificationDot() === "needs-you"
-                          ? "bg-warning"
-                          : notificationDot() === "failed"
-                            ? "bg-dot-failed"
-                            : "bg-foreground"
-                      }`}
-                    />
-                  </If>
-                </View>
-                <Text class="text-sm font-medium text-foreground truncate flex-1 text-left">
-                  {currentUser().name}
-                </Text>
-              </If>
-            </Button>
-          }
-        >
-          <View class="px-2.5 py-1.5 gap-0.5">
-            <Text class="text-sm font-medium text-foreground truncate">{currentUser().name}</Text>
-            <Text class="text-xs text-ink-tertiary truncate">{currentUser().email}</Text>
-          </View>
-          <View class="h-[1px] bg-border my-0.5" />
-          <Button
-            testID="open-quick-capture"
-            style={MOTION.hover}
-            onPress={() => {
-              userMenuOpen.set(false);
-              quickCaptureOpen.set(true);
-            }}
-            class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
-          >
-            <ToneIcon name="plus" size={14} class="tint-ink-secondary" />
-            <Text class="text-sm text-foreground">{t("nav.quickCapture")}</Text>
-          </Button>
-          <Button
-            testID="open-notifications"
-            style={MOTION.hover}
-            onPress={() => {
-              userMenuOpen.set(false);
-              notificationsOpen.set(true);
-            }}
-            class="w-full flex-row items-center justify-between rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
-          >
-            <View class="flex-row items-center gap-2">
-              <ToneIcon name="bell" size={14} class="tint-ink-secondary" />
-              <Text class="text-sm text-foreground">{t("nav.notifications")}</Text>
-            </View>
-            <If when={notificationDot() !== "none"}>
-              <View
-                class={`h-2 w-2 rounded-full ${
-                  notificationDot() === "needs-you"
-                    ? "bg-warning"
-                    : notificationDot() === "failed"
-                      ? "bg-dot-failed"
-                      : "bg-foreground"
-                }`}
-              />
-            </If>
-          </Button>
-          <Button
-            style={MOTION.hover}
-            onPress={() => {
-              const next = appearanceMode() === "dark" ? "light" : "dark";
-              setAppearanceMode(next);
-              userMenuOpen.set(false);
-            }}
-            class="w-full flex-row items-center gap-2 rounded-[8px] px-2.5 py-1.5 hover:bg-tint-field"
-          >
-            <ToneIcon
-              name={appearanceMode() === "dark" ? "sun" : "moon"}
-              size={14}
-              class="tint-ink-secondary"
-            />
-            <Text class="text-sm text-foreground">
-              {appearanceMode() === "dark" ? t("nav.switchLight") : t("nav.switchDark")}
-            </Text>
-          </Button>
-        </Popover>
+        <UserAccountPopover />
       </View>
     </View>
   );

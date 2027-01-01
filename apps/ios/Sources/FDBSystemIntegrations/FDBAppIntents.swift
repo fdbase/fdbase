@@ -51,6 +51,11 @@ public enum FDBSystemRoute: Sendable, Equatable, Hashable {
                     return "fdb://\(slug)/ontology/\(subpath)"
                 }
                 return "fdb://\(slug)/ontology"
+            case let .spaceMemory(slug, entryID):
+                if let entryID, !entryID.isEmpty {
+                    return "fdb://\(slug)/memory/\(entryID)"
+                }
+                return "fdb://\(slug)/memory"
             case let .kb(spaceSlug, path):
                 if let spaceSlug, !spaceSlug.isEmpty {
                     if let path, !path.isEmpty {
@@ -100,6 +105,14 @@ public enum FDBSystemRoute: Sendable, Equatable, Hashable {
                     base += "?\(queryParts.joined(separator: "&"))"
                 }
                 return base
+            case let .memory(spaceSlug, entryID):
+                if let spaceSlug, !spaceSlug.isEmpty {
+                    if let entryID, !entryID.isEmpty {
+                        return "fdb://memory/\(spaceSlug)/\(entryID)"
+                    }
+                    return "fdb://memory/\(spaceSlug)"
+                }
+                return "fdb://memory"
             case .pair, .authCallback:
                 return FDBSystemDeepLinkBridge.hubURI
             }
