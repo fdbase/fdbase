@@ -4,8 +4,8 @@ import ToneIR
 import ToneUI
 
 /// Pure Tone UI v1.3 Multi-Dimensional Tables explorer supporting mobile Card view &
-/// compact horizontally scrollable Grid view, search/sort controls, record detail sheet,
-/// and quick record creation.
+/// compact horizontally scrollable Grid view across all columns, search/sort controls,
+/// record detail + edit + Row-as-Page Markdown notes + delete confirmation, and quick creation.
 public struct TablesRootView: View {
     @Environment(\.toneTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
@@ -61,6 +61,28 @@ private struct TablesContentView: View {
     let initialTableID: String?
     let onNavigateBack: (() -> Void)?
 
+    private var standaloneEditPresented: Binding<Bool> {
+        Binding(
+            get: { viewModel.isEditSheetPresented && viewModel.selectedRecord == nil },
+            set: { isPresented in
+                if !isPresented {
+                    viewModel.dismissEditSheet()
+                }
+            }
+        )
+    }
+
+    private var standaloneDeleteAlertPresented: Binding<Bool> {
+        Binding(
+            get: { viewModel.recordPendingDeletion != nil && viewModel.selectedRecord == nil },
+            set: { isPresented in
+                if !isPresented {
+                    viewModel.cancelDeleteRecord()
+                }
+            }
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ToneHeaderBar(
@@ -97,7 +119,7 @@ private struct TablesContentView: View {
                                 if viewModel.pane == .detail {
                                     await viewModel.refreshRecords()
                                 } else {
-                                    await viewModel.loadTables(spaceSlug: viewModel.selectedSpaceSlug)
+                                    await viewModel.loadTables(spaceSlug: viewModel.selectedSpaceID ?? viewModel.selectedSpaceSlug)
                                 }
                             }
                         }
@@ -115,7 +137,7 @@ private struct TablesContentView: View {
                                 if viewModel.pane == .detail {
                                     await viewModel.refreshRecords()
                                 } else {
-                                    await viewModel.loadTables(spaceSlug: viewModel.selectedSpaceSlug)
+                                    await viewModel.loadTables(spaceSlug: viewModel.selectedSpaceID ?? viewModel.selectedSpaceSlug)
                                 }
                             }
                         }
@@ -136,7 +158,7 @@ private struct TablesContentView: View {
                 if viewModel.pane == .detail {
                     await viewModel.refreshRecords()
                 } else {
-                    await viewModel.loadTables(spaceSlug: viewModel.selectedSpaceSlug)
+                    await viewModel.loadTables(spaceSlug: viewModel.selectedSpaceID ?? viewModel.selectedSpaceSlug)
                 }
             }
         }
@@ -144,22 +166,41 @@ private struct TablesContentView: View {
         .background(theme.colors.bg.color(for: colorScheme))
         .toneInteractivePopEnabled()
         .task(id: "\(initialSpaceSlug ?? "")::\(initialTableID ?? "")") {
-            if viewModel.tables.isEmpty && !viewModel.isLoading {
-                await viewModel.loadTables(spaceSlug: initialSpaceSlug, initialTableID: initialTableID)
-            }
+            await viewModel.handleNavigationTarget(
+                spaceSlug: initialSpaceSlug,
+                tableID: initialTableID
+            )
         }
         .sheet(item: $viewModel.selectedRecord) { record in
             TableRecordDetailSheet(
-                record: record,
-                title: viewModel.primaryDisplayTitle(for: record),
-                fields: viewModel.orderedFields,
-                onClose: { viewModel.selectedRecord = nil }
+                viewModel: viewModel,
+                record: record
             )
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: standaloneEditPresented) {
+            ToneSheet(title: "编辑记录", onClose: { viewModel.dismissEditSheet() }) {
+                TableEditRecordFormContent(viewModel: viewModel)
+            }
+            .presentationDetents([.large])
         }
         .sheet(isPresented: $viewModel.isCreateSheetPresented) {
             TableCreateRecordSheet(viewModel: viewModel)
                 .presentationDetents([.large])
+        }
+        .alert("确认删除记录", isPresented: standaloneDeleteAlertPresented) {
+            Button("取消", role: .cancel) {
+                viewModel.cancelDeleteRecord()
+            }
+            Button("删除", role: .destructive) {
+                Task { await viewModel.confirmDeleteRecord() }
+            }
+        } message: {
+            if let target = viewModel.recordPendingDeletion {
+                Text("删除「\(viewModel.primaryDisplayTitle(for: target))」后无法恢复。")
+            } else {
+                Text("删除后无法恢复。")
+            }
         }
     }
 
@@ -168,15 +209,15 @@ private struct TablesContentView: View {
         if !viewModel.spaces.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: ToneTokens.Spacing.space2) {
-                    ToneChip("全部空间", isSelected: viewModel.selectedSpaceSlug == nil) {
+                    ToneChip("全部空间", isSelected: viewModel.selectedSpaceID == nil && viewModel.selectedSpaceSlug == nil) {
                         Task { await viewModel.loadTables(spaceSlug: nil) }
                     }
                     ForEach(viewModel.spaces) { space in
                         ToneChip(
                             space.name.isEmpty ? space.slug : space.name,
-                            isSelected: viewModel.selectedSpaceSlug == space.slug
+                            isSelected: viewModel.isSpaceSelected(space)
                         ) {
-                            Task { await viewModel.loadTables(spaceSlug: space.slug) }
+                            Task { await viewModel.loadTables(spaceSlug: space.id) }
                         }
                     }
                 }
@@ -233,6 +274,10 @@ private struct TablesContentView: View {
 
                                 Spacer(minLength: ToneTokens.Spacing.space2)
 
+                                if table.recordCount > 0 {
+                                    ToneBadge("\(table.recordCount) 条", tone: .neutral)
+                                }
+
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: ToneTokens.TouchTargets.iconSm, weight: .medium))
                                     .foregroundStyle(theme.colors.inkFaint.color(for: colorScheme))
@@ -285,7 +330,7 @@ private struct TablesContentView: View {
         if !viewModel.orderedFields.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: ToneTokens.Spacing.space2) {
-                    ForEach(viewModel.orderedFields.prefix(6)) { field in
+                    ForEach(viewModel.orderedFields) { field in
                         let isSorted = viewModel.sortFieldKey == field.fieldKey
                         let suffix = isSorted ? (viewModel.sortDescending ? " ↓" : " ↑") : ""
                         ToneChip("\(field.name)\(suffix)", isSelected: isSorted) {
@@ -324,12 +369,13 @@ private struct TablesContentView: View {
                 mobileCompactGridView
             }
 
-            if viewModel.nextCursor != nil {
+            if viewModel.hasMoreRecords {
                 ToneButton(
                     "加载更多",
                     variant: .secondary,
                     isLoading: viewModel.isLoadingMore,
-                    fullWidth: true
+                    fullWidth: true,
+                    accessibilityIdentifier: "tables_load_more_btn"
                 ) {
                     Task { await viewModel.loadMoreRecords() }
                 }
@@ -351,6 +397,12 @@ private struct TablesContentView: View {
                                     .foregroundStyle(theme.colors.ink.color(for: colorScheme))
                                     .lineLimit(1)
                                 Spacer()
+                                if !record.bodyMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Image(systemName: "doc.text")
+                                        .font(.system(size: ToneTokens.TouchTargets.iconSm, weight: .medium))
+                                        .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
+                                        .accessibilityHidden(true)
+                                }
                                 if record.autoNumber > 0 {
                                     ToneBadge("#\(record.autoNumber)", tone: .neutral)
                                 }
@@ -375,28 +427,47 @@ private struct TablesContentView: View {
                     }
                 }
                 .buttonStyle(TonePressButtonStyle(pressedScale: ToneMotion.pressScaleCard))
+                .contextMenu {
+                    Button {
+                        viewModel.presentEditSheet(for: record)
+                    } label: {
+                        Label("编辑记录", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        viewModel.requestDeleteRecord(record)
+                    } label: {
+                        Label("删除记录", systemImage: "trash")
+                    }
+                }
                 .accessibilityIdentifier("table_card_\(record.id)")
             }
         }
     }
 
+    private func columnWidth(for field: TableField) -> CGFloat {
+        let raw = CGFloat(field.widthPx)
+        guard raw > 0 else { return 136 }
+        return min(max(raw, 120), 200)
+    }
+
     private var mobileCompactGridView: some View {
-        let visibleFields = Array(viewModel.orderedFields.prefix(8))
-        let frozenField = visibleFields.first
-        let scrollingFields = Array(visibleFields.dropFirst())
+        let allFields = viewModel.orderedFields
+        let frozenField = allFields.first
+        let scrollingFields = Array(allFields.dropFirst())
         let headerHeight: CGFloat = 38
         let rowHeight: CGFloat = ToneTokens.TouchTargets.iosMinPt
 
         return ToneCard(padding: 0) {
             HStack(alignment: .top, spacing: 0) {
                 if let firstField = frozenField {
+                    let firstWidth = columnWidth(for: firstField)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(firstField.name)
                             .toneFont(.xs, weight: .semibold)
                             .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
                             .lineLimit(1)
                             .padding(.horizontal, ToneTokens.Spacing.space3)
-                            .frame(width: 132, height: headerHeight, alignment: .leading)
+                            .frame(width: firstWidth, height: headerHeight, alignment: .leading)
                             .background(theme.colors.bgSubtle.color(for: colorScheme))
 
                         ToneDivider()
@@ -414,7 +485,7 @@ private struct TablesContentView: View {
                                         .foregroundStyle(theme.colors.ink.color(for: colorScheme))
                                         .lineLimit(1)
                                         .padding(.horizontal, ToneTokens.Spacing.space3)
-                                        .frame(width: 132, height: rowHeight, alignment: .leading)
+                                        .frame(width: firstWidth, height: rowHeight, alignment: .leading)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -439,7 +510,7 @@ private struct TablesContentView: View {
                                         .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
                                         .lineLimit(1)
                                         .padding(.horizontal, ToneTokens.Spacing.space3)
-                                        .frame(width: 132, height: headerHeight, alignment: .leading)
+                                        .frame(width: columnWidth(for: field), height: headerHeight, alignment: .leading)
                                 }
                             }
                             .background(theme.colors.bgSubtle.color(for: colorScheme))
@@ -461,7 +532,7 @@ private struct TablesContentView: View {
                                                     .foregroundStyle(theme.colors.ink.color(for: colorScheme))
                                                     .lineLimit(1)
                                                     .padding(.horizontal, ToneTokens.Spacing.space3)
-                                                    .frame(width: 132, height: rowHeight, alignment: .leading)
+                                                    .frame(width: columnWidth(for: field), height: rowHeight, alignment: .leading)
                                             }
                                         }
                                         .contentShape(Rectangle())
@@ -477,336 +548,3 @@ private struct TablesContentView: View {
     }
 }
 
-private struct TableRecordDetailSheet: View {
-    @Environment(\.toneTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
-
-    let record: TableRecord
-    let title: String
-    let fields: [TableField]
-    let onClose: () -> Void
-
-    var body: some View {
-        ToneSheet(title: title, onClose: onClose) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                    if record.autoNumber > 0 {
-                        ToneBadge("编号 #\(record.autoNumber)", tone: .neutral)
-                    }
-
-                    ForEach(fields) { field in
-                        VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1) {
-                            Text(field.name)
-                                .toneFont(.xs, weight: .medium)
-                                .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
-                            Text(record.formattedValue(for: field))
-                                .toneFont(.base, weight: .regular, monospacedDigits: true)
-                                .foregroundStyle(theme.colors.ink.color(for: colorScheme))
-                                .textSelection(.enabled)
-                        }
-                        ToneDivider(subtle: true)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct TableCreateRecordSheet: View {
-    @Environment(\.toneTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-
-    @Bindable var viewModel: TablesViewModel
-
-    var body: some View {
-        ToneSheet(
-            title: "新建记录",
-            onClose: { viewModel.isCreateSheetPresented = false }
-        ) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                    if let error = viewModel.createRecordError {
-                        ToneHumanErrorView(error: error)
-                    }
-
-                    let primaryFields = Array(viewModel.editableFields.prefix(4))
-                    let advancedFields = Array(viewModel.editableFields.dropFirst(4))
-
-                    ForEach(primaryFields) { field in
-                        fieldInput(for: field)
-                    }
-
-                    if !advancedFields.isEmpty {
-                        ToneL2Disclosure(title: "更多字段（\(advancedFields.count) 项）") {
-                            VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                                ForEach(advancedFields) { field in
-                                    fieldInput(for: field)
-                                }
-                            }
-                        }
-                    }
-
-                    ToneButton(
-                        "保存记录",
-                        variant: .primary,
-                        isLoading: viewModel.isSavingRecord,
-                        fullWidth: true,
-                        accessibilityIdentifier: "tables_save_record_btn"
-                    ) {
-                        Task { await viewModel.submitNewRecord() }
-                    }
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-    }
-
-    @ViewBuilder
-    private func fieldInput(for field: TableField) -> some View {
-        let normalizedType = field.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let fieldID = "tables_field_\(field.fieldKey)"
-
-        switch normalizedType {
-        case "checkbox", "bool", "boolean":
-            checkboxFieldInput(field: field, accessibilityID: fieldID)
-
-        case "single_select" where !field.selectChoices.isEmpty,
-             "select" where !field.selectChoices.isEmpty:
-            singleSelectFieldInput(field: field, accessibilityID: fieldID)
-
-        case "multi_select" where !field.selectChoices.isEmpty:
-            multiSelectFieldInput(field: field, accessibilityID: fieldID)
-
-        case "date", "datetime", "timestamp":
-            dateFieldInput(
-                field: field,
-                includeTime: normalizedType != "date",
-                accessibilityID: fieldID
-            )
-
-        case "number", "currency", "percent", "int", "integer", "float", "double", "decimal":
-            let binding = stringBinding(for: field)
-            ToneTextField(
-                label: field.name,
-                placeholder: "请输入数值",
-                text: binding,
-                accessibilityIdentifier: fieldID
-            )
-            .autocorrectionDisabled()
-            #if os(iOS)
-            .keyboardType(.decimalPad)
-            #endif
-
-        case "email":
-            let binding = stringBinding(for: field)
-            ToneTextField(
-                label: field.name,
-                placeholder: "请输入邮箱地址",
-                text: binding,
-                accessibilityIdentifier: fieldID
-            )
-            .autocorrectionDisabled()
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .keyboardType(.emailAddress)
-            #endif
-
-        case "url":
-            let binding = stringBinding(for: field)
-            ToneTextField(
-                label: field.name,
-                placeholder: "请输入网址",
-                text: binding,
-                accessibilityIdentifier: fieldID
-            )
-            .autocorrectionDisabled()
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .keyboardType(.URL)
-            #endif
-
-        case "phone":
-            let binding = stringBinding(for: field)
-            ToneTextField(
-                label: field.name,
-                placeholder: "请输入电话号码",
-                text: binding,
-                accessibilityIdentifier: fieldID
-            )
-            #if os(iOS)
-            .keyboardType(.phonePad)
-            #endif
-
-        default:
-            let binding = stringBinding(for: field)
-            ToneTextField(
-                label: field.name,
-                placeholder: field.selectChoices.isEmpty ? "请输入\(field.name)" : field.selectChoices.joined(separator: " / "),
-                text: binding,
-                isMultiline: normalizedType == "long_text",
-                accessibilityIdentifier: fieldID
-            )
-        }
-    }
-
-    private func stringBinding(for field: TableField) -> Binding<String> {
-        Binding<String>(
-            get: { viewModel.draftFieldValues[field.fieldKey] ?? "" },
-            set: { viewModel.draftFieldValues[field.fieldKey] = $0 }
-        )
-    }
-
-    private func checkboxFieldInput(field: TableField, accessibilityID: String) -> some View {
-        let boolBinding = Binding<Bool>(
-            get: { TablesViewModel.isTruthyCheckbox(viewModel.draftFieldValues[field.fieldKey]) },
-            set: { viewModel.draftFieldValues[field.fieldKey] = $0 ? "true" : "false" }
-        )
-        return Toggle(isOn: boolBinding) {
-            Text(field.name)
-                .toneFont(.sm, weight: .medium)
-                .foregroundStyle(theme.colors.ink.color(for: colorScheme))
-        }
-        .tint(theme.colors.primary.color(for: colorScheme))
-        .padding(.horizontal, ToneTokens.Spacing.space3)
-        .frame(minHeight: ToneTokens.TouchTargets.iosMinPt)
-        .background(theme.colors.bgInput.color(for: colorScheme))
-        .toneClipped(.md)
-        .toneBorder(
-            theme.colors.controlBorderColor(hasError: false, for: colorScheme, contrast: colorSchemeContrast),
-            radius: ToneTokens.Radii.md,
-            lineWidth: 1.0
-        )
-        .accessibilityIdentifier(accessibilityID)
-    }
-
-    private func singleSelectFieldInput(field: TableField, accessibilityID: String) -> some View {
-        let currentValue = (viewModel.draftFieldValues[field.fieldKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1_5) {
-            Text(field.name)
-                .toneFont(.sm, weight: .medium)
-                .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
-
-            Menu {
-                if !currentValue.isEmpty {
-                    Button("清除选择") {
-                        viewModel.draftFieldValues[field.fieldKey] = ""
-                    }
-                }
-                ForEach(field.selectChoices, id: \.self) { choice in
-                    Button {
-                        viewModel.draftFieldValues[field.fieldKey] = choice
-                    } label: {
-                        if currentValue == choice {
-                            Label(choice, systemImage: "checkmark")
-                        } else {
-                            Text(choice)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: ToneTokens.Spacing.space2) {
-                    Text(currentValue.isEmpty ? "请选择\(field.name)" : currentValue)
-                        .toneFont(.base, weight: .regular)
-                        .foregroundStyle(
-                            currentValue.isEmpty
-                                ? theme.colors.inkMuted.color(for: colorScheme)
-                                : theme.colors.ink.color(for: colorScheme)
-                        )
-                        .lineLimit(1)
-                    Spacer(minLength: ToneTokens.Spacing.space2)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: ToneTokens.TouchTargets.iconSm, weight: .medium))
-                        .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
-                }
-                .padding(.horizontal, ToneTokens.Spacing.space3)
-                .frame(maxWidth: .infinity, minHeight: ToneTokens.TouchTargets.iosMinPt, alignment: .leading)
-                .background(theme.colors.bgInput.color(for: colorScheme))
-                .toneClipped(.md)
-                .toneBorder(
-                    theme.colors.controlBorderColor(hasError: false, for: colorScheme, contrast: colorSchemeContrast),
-                    radius: ToneTokens.Radii.md,
-                    lineWidth: 1.0
-                )
-            }
-            .accessibilityLabel(field.name)
-            .accessibilityIdentifier(accessibilityID)
-        }
-    }
-
-    private func multiSelectFieldInput(field: TableField, accessibilityID: String) -> some View {
-        let selected = Set(TablesViewModel.multiSelectValues(from: viewModel.draftFieldValues[field.fieldKey]))
-        return VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1_5) {
-            Text(field.name)
-                .toneFont(.sm, weight: .medium)
-                .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: ToneTokens.Spacing.space2) {
-                    ForEach(field.selectChoices, id: \.self) { choice in
-                        ToneChip(choice, isSelected: selected.contains(choice)) {
-                            viewModel.draftFieldValues[field.fieldKey] = TablesViewModel.toggleMultiSelectChoice(
-                                choice,
-                                in: viewModel.draftFieldValues[field.fieldKey]
-                            )
-                        }
-                    }
-                }
-            }
-            .accessibilityIdentifier(accessibilityID)
-        }
-    }
-
-    private func dateFieldInput(field: TableField, includeTime: Bool, accessibilityID: String) -> some View {
-        let rawValue = (viewModel.draftFieldValues[field.fieldKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasDate = !rawValue.isEmpty
-        let dateBinding = Binding<Date>(
-            get: { TablesViewModel.parseDraftDate(rawValue) ?? Date() },
-            set: { newDate in
-                viewModel.draftFieldValues[field.fieldKey] = TablesViewModel.formatDraftDate(
-                    newDate,
-                    includeTime: includeTime
-                )
-            }
-        )
-
-        return VStack(alignment: .leading, spacing: ToneTokens.Spacing.space1_5) {
-            HStack {
-                Text(field.name)
-                    .toneFont(.sm, weight: .medium)
-                    .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
-                Spacer()
-                if hasDate {
-                    Button("清除") {
-                        viewModel.draftFieldValues[field.fieldKey] = ""
-                    }
-                    .toneFont(.xs, weight: .medium)
-                    .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
-                } else {
-                    Text("未设置")
-                        .toneFont(.xs, weight: .regular)
-                        .foregroundStyle(theme.colors.inkMuted.color(for: colorScheme))
-                }
-            }
-
-            DatePicker(
-                field.name,
-                selection: dateBinding,
-                displayedComponents: includeTime ? [.date, .hourAndMinute] : [.date]
-            )
-            .labelsHidden()
-            .tint(theme.colors.primary.color(for: colorScheme))
-            .padding(.horizontal, ToneTokens.Spacing.space3)
-            .frame(maxWidth: .infinity, minHeight: ToneTokens.TouchTargets.iosMinPt, alignment: .leading)
-            .background(theme.colors.bgInput.color(for: colorScheme))
-            .toneClipped(.md)
-            .toneBorder(
-                theme.colors.controlBorderColor(hasError: false, for: colorScheme, contrast: colorSchemeContrast),
-                radius: ToneTokens.Radii.md,
-                lineWidth: 1.0
-            )
-            .accessibilityLabel(field.name)
-            .accessibilityIdentifier(accessibilityID)
-        }
-    }
-}

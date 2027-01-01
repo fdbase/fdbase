@@ -24,11 +24,13 @@ public final class TablesViewModel {
     public var pane: TablesPane = .list
     public var displayMode: TablesDisplayMode = .cards
     public var spaces: [SpaceSummary] = []
+    public var selectedSpaceID: String?
     public var selectedSpaceSlug: String?
     public var tables: [TableSummary] = []
     public var activeSchema: TableWithSchema?
     public var records: [TableRecord] = []
     public var totalRecords: Int64 = 0
+    public var pageSize: Int = 50
     public var nextCursor: String?
     public var searchQuery: String = ""
     public var sortFieldKey: String?
@@ -38,12 +40,30 @@ public final class TablesViewModel {
     // Create record sheet state
     public var isCreateSheetPresented: Bool = false
     public var draftFieldValues: [String: String] = [:]
+    public var draftDateRangeEnds: [String: String] = [:]
+    public var draftBodyMarkdown: String = ""
     public var isSavingRecord: Bool = false
     public var createRecordError: HumanError?
+
+    // Edit & delete record state
+    public var editingRecord: TableRecord?
+    public var isEditSheetPresented: Bool = false
+    public var editFieldValues: [String: String] = [:]
+    public var editDateRangeEnds: [String: String] = [:]
+    public var editBodyMarkdown: String = ""
+    public var isUpdatingRecord: Bool = false
+    public var updateRecordError: HumanError?
+    public var recordPendingDeletion: TableRecord?
+    public var isDeletingRecord: Bool = false
+    public var deleteRecordError: HumanError?
 
     public var isLoading: Bool = false
     public var isLoadingMore: Bool = false
     public var error: HumanError?
+
+    private var originalEditFieldValues: [String: String] = [:]
+    private var originalEditDateRangeEnds: [String: String] = [:]
+    private var originalEditBodyMarkdown: String = ""
 
     private let endpoint: ServerEndpoint
     private let apiClient: any FDBAPIClientProtocol
@@ -67,42 +87,70 @@ public final class TablesViewModel {
         orderedFields.filter { !$0.isComputedOrReadOnly && !$0.sensitive }
     }
 
+    public var hasMoreRecords: Bool { Int64(records.count) < totalRecords }
+
+    public func isSpaceSelected(_ space: SpaceSummary) -> Bool {
+        selectedSpaceID == space.id || selectedSpaceSlug == space.slug || selectedSpaceSlug == space.id
+    }
+
+    public func handleNavigationTarget(spaceSlug: String?, tableID: String?) async {
+        let targetSpace = ResilientDecode.nonBlank(spaceSlug)
+        let targetTableID = ResilientDecode.nonBlank(tableID)
+        if tables.isEmpty && !isLoading {
+            await loadTables(spaceSlug: targetSpace, initialTableID: targetTableID)
+            return
+        }
+        if let targetTableID {
+            if pane != .detail || activeSchema?.table.id != targetTableID {
+                await openTable(id: targetTableID)
+            }
+            return
+        }
+        if let targetSpace, targetSpace != selectedSpaceID, targetSpace != selectedSpaceSlug {
+            pane = .list
+            await loadTables(spaceSlug: targetSpace)
+        }
+    }
+
     public func loadTables(spaceSlug: String? = nil, initialTableID: String? = nil) async {
-        selectedSpaceSlug = ResilientDecode.nonBlank(spaceSlug)
+        let requestedSpace = ResilientDecode.nonBlank(spaceSlug)
         isLoading = true
         error = nil
 
         let currentEndpoint = endpoint
         let client = apiClient
-        let targetSpace = selectedSpaceSlug
+        let targetSpaceID: String?
 
-        async let spacesTask: [SpaceSummary] = (try? await client.listSpaces(endpoint: currentEndpoint)) ?? []
-        async let tablesTask: Result<[TableSummary], any Error> = {
-            do {
-                return .success(try await client.listTables(endpoint: currentEndpoint, spaceSlug: targetSpace, limit: 100, offset: 0))
-            } catch {
-                return .failure(error)
+        if let requestedSpace {
+            if spaces.isEmpty {
+                spaces = (try? await client.listSpaces(endpoint: currentEndpoint)) ?? []
             }
-        }()
+            let matched = spaces.first(where: { $0.id == requestedSpace || $0.slug == requestedSpace })
+            targetSpaceID = matched?.id ?? requestedSpace
+            selectedSpaceID = targetSpaceID
+            selectedSpaceSlug = matched?.slug ?? requestedSpace
+        } else {
+            targetSpaceID = nil
+            selectedSpaceID = nil
+            selectedSpaceSlug = nil
+        }
 
-        spaces = await spacesTask
-        let tablesResult = await tablesTask
-
-        switch tablesResult {
-        case let .success(items):
-            tables = items
+        do {
+            if requestedSpace == nil {
+                async let spacesTask: [SpaceSummary] = (try? await client.listSpaces(endpoint: currentEndpoint)) ?? []
+                let items = try await client.listTables(endpoint: currentEndpoint, spaceSlug: nil, limit: 100, offset: 0)
+                spaces = await spacesTask
+                tables = items
+            } else {
+                tables = try await client.listTables(endpoint: currentEndpoint, spaceSlug: targetSpaceID, limit: 100, offset: 0)
+            }
             isLoading = false
-            error = nil
             if let tableID = ResilientDecode.nonBlank(initialTableID) {
                 await openTable(id: tableID)
             }
-        case let .failure(err):
-            let presented = HumanError.present(anyError: err)
+        } catch {
             isLoading = false
-            error = presented
-            if presented.recoveryAction == .signInAgain {
-                onSessionExpired?()
-            }
+            self.error = presentError(error)
         }
     }
 
@@ -115,8 +163,13 @@ public final class TablesViewModel {
         isLoading = true
         error = nil
         records = []
+        totalRecords = 0
         nextCursor = nil
         selectedRecord = nil
+        editingRecord = nil
+        isEditSheetPresented = false
+        recordPendingDeletion = nil
+        deleteRecordError = nil
 
         do {
             let schema = try await apiClient.fetchTableSchema(endpoint: endpoint, tableID: tableID)
@@ -143,7 +196,7 @@ public final class TablesViewModel {
         }
 
         let request = TableQueryRequest(
-            limit: 50,
+            limit: pageSize,
             offset: 0,
             search: ResilientDecode.nonBlank(searchQuery),
             sorts: sorts
@@ -155,7 +208,7 @@ public final class TablesViewModel {
                 tableID: tableID,
                 request: request
             )
-            records = result.items
+            records = result.records
             totalRecords = result.total
             nextCursor = ResilientDecode.nonBlank(result.nextCursor)
             if !result.fields.isEmpty, let existing = activeSchema {
@@ -164,6 +217,10 @@ public final class TablesViewModel {
                     fields: result.fields,
                     views: existing.views
                 )
+            }
+            if let currentSelected = selectedRecord,
+               let refreshed = records.first(where: { $0.id == currentSelected.id }) {
+                selectedRecord = refreshed
             }
             isLoading = false
             error = nil
@@ -179,7 +236,7 @@ public final class TablesViewModel {
 
     public func loadMoreRecords() async {
         guard let tableID = activeSchema?.table.id,
-              let cursor = ResilientDecode.nonBlank(nextCursor),
+              hasMoreRecords,
               !isLoadingMore else {
             return
         }
@@ -190,21 +247,24 @@ public final class TablesViewModel {
             sorts.append(TableQuerySort(field: key, desc: sortDescending))
         }
 
+        let nextOffset = records.count
+
         do {
             let result = try await apiClient.queryTableRecords(
                 endpoint: endpoint,
                 tableID: tableID,
                 request: TableQueryRequest(
-                    limit: 50,
-                    cursor: cursor,
+                    limit: pageSize,
+                    offset: nextOffset,
+                    cursor: ResilientDecode.nonBlank(nextCursor),
                     search: ResilientDecode.nonBlank(searchQuery),
                     sorts: sorts
                 )
             )
             let existingIDs = Set(records.map(\.id))
-            let fresh = result.items.filter { !existingIDs.contains($0.id) }
+            let fresh = result.records.filter { !existingIDs.contains($0.id) }
             records.append(contentsOf: fresh)
-            totalRecords = result.total
+            totalRecords = result.records.isEmpty ? Int64(records.count) : result.total
             nextCursor = ResilientDecode.nonBlank(result.nextCursor)
             isLoadingMore = false
         } catch {
@@ -229,6 +289,8 @@ public final class TablesViewModel {
 
     public func presentCreateSheet() {
         draftFieldValues = [:]
+        draftDateRangeEnds = [:]
+        draftBodyMarkdown = ""
         createRecordError = nil
         isCreateSheetPresented = true
     }
@@ -242,28 +304,126 @@ public final class TablesViewModel {
         for field in editableFields {
             let raw = (draftFieldValues[field.fieldKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else { continue }
-            payload[field.fieldKey] = Self.coerceDraftValue(raw, fieldType: field.type)
+            payload[field.fieldKey] = Self.coerceDraftValue(raw, field: field, endDate: ResilientDecode.nonBlank(draftDateRangeEnds[field.fieldKey]))
         }
 
         do {
             let created = try await apiClient.createTableRecord(
                 endpoint: endpoint,
                 tableID: tableID,
-                request: CreateTableRecordRequest(data: payload)
+                request: CreateTableRecordRequest(data: payload, bodyMarkdown: ResilientDecode.nonBlank(draftBodyMarkdown))
             )
             records.insert(created, at: 0)
             totalRecords += 1
             isSavingRecord = false
             isCreateSheetPresented = false
             draftFieldValues = [:]
+            draftDateRangeEnds = [:]
+            draftBodyMarkdown = ""
         } catch {
-            let presented = HumanError.present(anyError: error)
             isSavingRecord = false
-            createRecordError = presented
-            if presented.recoveryAction == .signInAgain {
-                onSessionExpired?()
-            }
+            createRecordError = presentError(error)
         }
+    }
+
+    public func presentEditSheet(for record: TableRecord) {
+        var values: [String: String] = [:]
+        var rangeEnds: [String: String] = [:]
+        for field in editableFields {
+            let (primary, endDate) = Self.draftValues(for: field, from: record)
+            values[field.fieldKey] = primary
+            if let endDate { rangeEnds[field.fieldKey] = endDate }
+        }
+        editingRecord = record
+        editFieldValues = values
+        editDateRangeEnds = rangeEnds
+        editBodyMarkdown = record.bodyMarkdown
+        originalEditFieldValues = values
+        originalEditDateRangeEnds = rangeEnds
+        originalEditBodyMarkdown = record.bodyMarkdown
+        updateRecordError = nil
+        isEditSheetPresented = true
+    }
+
+    public func dismissEditSheet() {
+        isEditSheetPresented = false
+        editingRecord = nil
+        updateRecordError = nil
+    }
+
+    public func submitEditRecord() async {
+        guard let tableID = activeSchema?.table.id, let record = editingRecord, !isUpdatingRecord else { return }
+        isUpdatingRecord = true
+        updateRecordError = nil
+
+        var patchedData: [String: AnyJSONValue] = [:]
+        for field in editableFields {
+            let key = field.fieldKey
+            let currentRaw = (editFieldValues[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let originalRaw = (originalEditFieldValues[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let currentEnd = (editDateRangeEnds[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let originalEnd = (originalEditDateRangeEnds[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard currentRaw != originalRaw || currentEnd != originalEnd else { continue }
+            patchedData[key] = currentRaw.isEmpty
+                ? .null
+                : Self.coerceDraftValue(currentRaw, field: field, endDate: currentEnd.isEmpty ? nil : currentEnd)
+        }
+
+        let patchedBody: String? = editBodyMarkdown != originalEditBodyMarkdown ? editBodyMarkdown : nil
+
+        do {
+            let updated = try await apiClient.updateTableRecord(
+                endpoint: endpoint,
+                tableID: tableID,
+                recordID: record.id,
+                request: UpdateTableRecordRequest(data: patchedData, bodyMarkdown: patchedBody, expectedVersion: record.version)
+            )
+            if let idx = records.firstIndex(where: { $0.id == updated.id }) { records[idx] = updated }
+            if selectedRecord?.id == updated.id { selectedRecord = updated }
+            isUpdatingRecord = false
+            isEditSheetPresented = false
+            editingRecord = nil
+        } catch {
+            isUpdatingRecord = false
+            updateRecordError = presentError(error)
+        }
+    }
+
+    public func requestDeleteRecord(_ record: TableRecord) {
+        deleteRecordError = nil
+        recordPendingDeletion = record
+    }
+
+    public func cancelDeleteRecord() { recordPendingDeletion = nil }
+
+    public func confirmDeleteRecord() async {
+        guard let tableID = activeSchema?.table.id, let target = recordPendingDeletion, !isDeletingRecord else { return }
+        isDeletingRecord = true
+        deleteRecordError = nil
+
+        do {
+            let deleted = try await apiClient.deleteTableRecord(endpoint: endpoint, tableID: tableID, recordID: target.id)
+            if deleted {
+                records.removeAll { $0.id == target.id }
+                totalRecords = max(0, totalRecords - 1)
+                if selectedRecord?.id == target.id { selectedRecord = nil }
+                if editingRecord?.id == target.id { isEditSheetPresented = false; editingRecord = nil }
+            }
+            recordPendingDeletion = nil
+            isDeletingRecord = false
+        } catch {
+            recordPendingDeletion = nil
+            isDeletingRecord = false
+            let presented = presentError(error)
+            deleteRecordError = presented
+            self.error = presented
+        }
+    }
+
+    private func presentError(_ err: any Error) -> HumanError {
+        let presented = HumanError.present(anyError: err)
+        if presented.recoveryAction == .signInAgain { onSessionExpired?() }
+        return presented
     }
 
     @discardableResult
@@ -272,9 +432,14 @@ public final class TablesViewModel {
             pane = .list
             activeSchema = nil
             records = []
+            totalRecords = 0
             searchQuery = ""
             sortFieldKey = nil
             selectedRecord = nil
+            editingRecord = nil
+            isEditSheetPresented = false
+            recordPendingDeletion = nil
+            deleteRecordError = nil
             error = nil
             return true
         }
@@ -348,6 +513,57 @@ public final class TablesViewModel {
         return current.joined(separator: ", ")
     }
 
+    public static func draftValues(for field: TableField, from record: TableRecord) -> (primary: String, endDate: String?) {
+        guard let val = record.value(for: field.fieldKey) else { return ("", nil) }
+        switch field.semanticType {
+        case "date_range":
+            if case let .object(dict) = val {
+                return (ResilientDecode.nonBlank(dict["start"]?.stringValue) ?? "", ResilientDecode.nonBlank(dict["end"]?.stringValue))
+            }
+            return (val.displayString, nil)
+        case "boolean", "checkbox", "bool":
+            if case let .bool(flag) = val { return (flag ? "true" : "false", nil) }
+            return (isTruthyCheckbox(val.displayString) ? "true" : "false", nil)
+        case "multi_select":
+            if case let .array(items) = val {
+                return (items.compactMap { ResilientDecode.nonBlank($0.stringValue) }.joined(separator: ", "), nil)
+            }
+            return (val.displayString, nil)
+        case "member", "relation":
+            return (extractIdentifierDraft(from: val), nil)
+        default:
+            return (val.displayString, nil)
+        }
+    }
+
+    private static func extractIdentifierDraft(from value: AnyJSONValue) -> String {
+        switch value {
+        case let .string(text): return text
+        case let .object(dict):
+            return ResilientDecode.nonBlank(dict["id"]?.stringValue)
+                ?? ResilientDecode.nonBlank(dict["label"]?.stringValue)
+                ?? ResilientDecode.nonBlank(dict["name"]?.stringValue) ?? ""
+        case let .array(items):
+            return items.compactMap { ResilientDecode.nonBlank(extractIdentifierDraft(from: $0)) }.joined(separator: ", ")
+        default: return value.displayString
+        }
+    }
+
+    public static func coerceDraftValue(_ raw: String, field: TableField, endDate: String? = nil) -> AnyJSONValue {
+        switch field.semanticType {
+        case "date_range":
+            var dict: [String: AnyJSONValue] = ["start": .string(raw)]
+            if let end = ResilientDecode.nonBlank(endDate) { dict["end"] = .string(end) }
+            return .object(dict)
+        case "member", "relation":
+            let parts = multiSelectValues(from: raw)
+            if !field.allowsMultipleValues || parts.count <= 1 { return .string(parts.first ?? raw) }
+            return .array(parts.map { .string($0) })
+        default:
+            return coerceDraftValue(raw, fieldType: field.semanticType)
+        }
+    }
+
     public static func coerceDraftValue(_ raw: String, fieldType: String) -> AnyJSONValue {
         switch fieldType.lowercased() {
         case "number", "currency", "percent", "int", "integer", "float", "double", "decimal":
@@ -362,6 +578,8 @@ public final class TablesViewModel {
             return .bool(isTruthyCheckbox(raw))
         case "multi_select":
             return .array(multiSelectValues(from: raw).map { .string($0) })
+        case "date_range":
+            return .object(["start": .string(raw)])
         default:
             return .string(raw)
         }
