@@ -1,13 +1,111 @@
 //! DTOs for Core Plugin `core.bots` (`fdbase-mod-bots`): Named Bots, Phase 3 Bot x Plugin
 //! RBAC matrix bindings, Persistent Threads & Messages (`?since_rev=`), and `team` MCP tasks.
 
+use std::fmt;
+use std::str::FromStr;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::{OrgId, SpaceId, UserId};
+use crate::{AppError, OrgId, SpaceId, UserId};
+
+/// Supported local compute-node harness executors bindable to a named bot (ROADMAP §7 P1-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalHarnessKind {
+    Zeroclaw,
+    Claude,
+    Codex,
+    Pi,
+    Acp,
+}
+
+impl LocalHarnessKind {
+    /// Returns the canonical lowercase harness identifier.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Zeroclaw => "zeroclaw",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+            Self::Acp => "acp",
+        }
+    }
+}
+
+impl fmt::Display for LocalHarnessKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for LocalHarnessKind {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "zeroclaw" | "builtin" => Ok(Self::Zeroclaw),
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            "pi" => Ok(Self::Pi),
+            "acp" => Ok(Self::Acp),
+            other => Err(AppError::BadRequest(format!(
+                "unsupported local harness kind '{other}'; allowed: zeroclaw, claude, codex, pi, acp"
+            ))),
+        }
+    }
+}
+
+const fn default_fallback_to_cloud() -> bool {
+    true
+}
+
+/// Strongly-typed local compute-node harness binding attached to a named bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LocalHarnessBinding {
+    /// Preferred local harness executor on the bound compute node.
+    pub harness: LocalHarnessKind,
+    /// Optional target compute node slug/identifier (e.g. `desktop-mac-studio`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute_node_id: Option<String>,
+    /// Optional preferred workspace directory inside the node's authorized roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_dir: Option<String>,
+    /// When `true` (default), gracefully fall back to cloud execution if the target node is offline.
+    #[serde(default = "default_fallback_to_cloud")]
+    pub fallback_to_cloud: bool,
+}
+
+/// Request payload for setting or clearing a bot's local harness binding.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateBotHarnessBindingRequest {
+    /// Pass `Some(binding)` to bind/update local harness routing, or `None` to revert to cloud-only.
+    #[serde(default)]
+    pub local_harness_binding: Option<LocalHarnessBinding>,
+}
+
+/// Runtime routing status for a bot's local harness binding and target compute node presence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BotHarnessStatusDto {
+    pub bot_id: Uuid,
+    pub bot_slug: String,
+    pub harness_engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_harness_binding: Option<LocalHarnessBinding>,
+    pub node_online: bool,
+    pub routing_mode: String,
+    pub status_message: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_protocol_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_last_seen_at: Option<DateTime<Utc>>,
+}
 
 /// Summary view of a named bot within a space.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -21,6 +119,8 @@ pub struct BotSummary {
     pub avatar_emoji: Option<String>,
     pub system_prompt: String,
     pub harness_engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_harness_binding: Option<LocalHarnessBinding>,
     pub model: Option<String>,
     pub enabled: bool,
     pub created_by: UserId,
@@ -41,6 +141,8 @@ pub struct CreateBotRequest {
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub harness_engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_harness_binding: Option<LocalHarnessBinding>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -55,6 +157,8 @@ pub struct UpdateBotRequest {
     pub avatar_emoji: Option<String>,
     pub system_prompt: Option<String>,
     pub harness_engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_harness_binding: Option<LocalHarnessBinding>,
     pub model: Option<String>,
     pub enabled: Option<bool>,
 }

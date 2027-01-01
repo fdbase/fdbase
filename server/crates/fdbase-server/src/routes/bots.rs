@@ -10,10 +10,11 @@ use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use fdbase_proto::dto::bots::{
-    BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
-    BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
-    EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
-    SetBotPluginBindingsRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
+    BotHarnessStatusDto, BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto,
+    BotThreadMessageDto, BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest,
+    CreateBotThreadRequest, EvaluateBotPluginAccessRequest, PostBotThreadMessageRequest,
+    PostBotThreadMessageResponse, SetBotPluginBindingsRequest, UpdateBotHarnessBindingRequest,
+    UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
 use fdbase_proto::dto::events::{AttentionDot, SystemEvent};
 use fdbase_proto::dto::plugins::CORE_PLUGIN_BOTS;
@@ -24,6 +25,7 @@ use utoipa::IntoParams;
 use uuid::Uuid;
 
 use crate::auth::AuthPrincipal;
+use crate::bot_executor::resolve_local_harness_routing;
 use crate::error::ApiResult;
 pub use crate::routes::bot_triggers::{
     ListBotTriggerRunsQuery, ListBotTriggersQuery, create_bot_trigger, delete_bot_trigger,
@@ -107,6 +109,14 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/v1/spaces/{space_id}/bots/{bot_id}/triggers",
             post(create_bot_trigger),
+        )
+        // Wave 2 OpenAPI/mount note: register `routes::bots::get_bot_harness_status` and
+        // `routes::bots::update_bot_harness_binding` in `openapi.rs` and `LocalHarnessKind`,
+        // `LocalHarnessBinding`, `UpdateBotHarnessBindingRequest`, `BotHarnessStatusDto` in
+        // `openapi_schemas.rs` (kept untouched in Wave 1).
+        .route(
+            "/api/v1/spaces/{space_id}/bots/{bot_id}/harness",
+            get(get_bot_harness_status).put(update_bot_harness_binding),
         )
         .route(
             "/api/v1/spaces/{space_id}/bots/{bot_id}/bindings",
@@ -209,7 +219,12 @@ pub async fn create_bot(
             "bots.create",
             "bot",
             Some(&target_id),
-            json!({ "slug": bot.slug, "name": bot.name, "harness_engine": bot.harness_engine }),
+            json!({
+                "slug": bot.slug,
+                "name": bot.name,
+                "harness_engine": bot.harness_engine,
+                "local_harness_binding": bot.local_harness_binding,
+            }),
             None,
         )
         .await;
@@ -322,6 +337,141 @@ pub async fn delete_bot(
         .await;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ============================================================================
+// Cloud Bot <-> Local Compute-Node Harness Routing Binding (ROADMAP §7 P1-1)
+// Wave 2 OpenAPI note: register `get_bot_harness_status` & `update_bot_harness_binding`
+// in `openapi.rs` and harness DTOs in `openapi_schemas.rs`.
+// ============================================================================
+
+async fn build_bot_harness_status_dto(
+    state: &AppState,
+    org_id: fdbase_proto::OrgId,
+    bot: &BotSummary,
+) -> BotHarnessStatusDto {
+    let routing = resolve_local_harness_routing(
+        bot.local_harness_binding.as_ref(),
+        Some(state.compat.as_ref()),
+        org_id,
+    )
+    .await;
+    let node_summary = match bot
+        .local_harness_binding
+        .as_ref()
+        .and_then(|b| b.compute_node_id.as_deref())
+    {
+        Some(slug) => state.compat.node_summary(org_id, slug).await,
+        None => None,
+    };
+    let (node_protocol_version, node_capabilities, node_last_seen_at) = match node_summary {
+        Some((protocol_version, capabilities, last_seen_at)) => {
+            (Some(protocol_version), capabilities, Some(last_seen_at))
+        }
+        None => (None, Vec::new(), None),
+    };
+
+    BotHarnessStatusDto {
+        bot_id: bot.id,
+        bot_slug: bot.slug.clone(),
+        harness_engine: bot.harness_engine.clone(),
+        local_harness_binding: bot.local_harness_binding.clone(),
+        node_online: routing.node_online(),
+        routing_mode: routing.routing_mode().to_string(),
+        status_message: routing.status_message(),
+        node_capabilities,
+        node_protocol_version,
+        node_last_seen_at,
+    }
+}
+
+/// Returns a named bot's local compute-node harness binding and live node presence status.
+///
+/// Wave 2 OpenAPI registration note: add `routes::bots::get_bot_harness_status` to `openapi.rs`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}/harness",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    responses(
+        (status = 200, description = "Bot local harness binding and live node status", body = BotHarnessStatusDto),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn get_bot_harness_status(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+) -> ApiResult<Json<BotHarnessStatusDto>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Viewer).await?;
+    let bot = services.bots.get_bot(&principal, space_id, bot_id).await?;
+    Ok(Json(
+        build_bot_harness_status_dto(&state, principal.org_id, &bot).await,
+    ))
+}
+
+/// Sets, updates, or clears a named bot's local compute-node harness routing binding.
+///
+/// Wave 2 OpenAPI registration note: add `routes::bots::update_bot_harness_binding` to `openapi.rs`.
+#[utoipa::path(
+    put,
+    path = "/api/v1/spaces/{space_id}/bots/{bot_id}/harness",
+    tag = "Bots",
+    security(("bearer_auth" = [])),
+    params(
+        ("space_id" = SpaceId, Path, description = "Space ID"),
+        ("bot_id" = Uuid, Path, description = "Bot ID")
+    ),
+    request_body = UpdateBotHarnessBindingRequest,
+    responses(
+        (status = 200, description = "Updated bot harness binding and live node status", body = BotHarnessStatusDto),
+        (status = 400, description = "Invalid local harness binding", body = ErrorBody),
+        (status = 403, description = "Forbidden", body = ErrorBody),
+        (status = 404, description = "Bot not found or plugin disabled", body = ErrorBody)
+    )
+)]
+pub async fn update_bot_harness_binding(
+    State(state): State<AppState>,
+    AuthPrincipal(principal): AuthPrincipal,
+    Path((space_id, bot_id)): Path<(SpaceId, Uuid)>,
+    Json(req): Json<UpdateBotHarnessBindingRequest>,
+) -> ApiResult<Json<BotHarnessStatusDto>> {
+    let services = state.require_services()?;
+    authorize_bots_space(services, &principal, space_id, SpaceRole::Editor).await?;
+    let updated = services
+        .bots
+        .update_local_harness_binding(&principal, space_id, bot_id, req.local_harness_binding)
+        .await?;
+
+    let target_id = bot_id.to_string();
+    let _ = services
+        .core
+        .audit
+        .record(
+            principal.org_id,
+            Some(space_id),
+            Some(principal.user_id),
+            "bots.harness.updated",
+            "bot",
+            Some(&target_id),
+            json!({
+                "bot_slug": updated.slug,
+                "harness_engine": updated.harness_engine,
+                "local_harness_binding": updated.local_harness_binding,
+            }),
+            None,
+        )
+        .await;
+
+    Ok(Json(
+        build_bot_harness_status_dto(&state, principal.org_id, &updated).await,
+    ))
 }
 
 // ============================================================================

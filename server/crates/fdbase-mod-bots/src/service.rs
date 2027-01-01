@@ -11,8 +11,8 @@ use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::bots::{
     BotPluginAccessDecision, BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto,
     BotThreadSummary, CreateBotRequest, CreateBotTeamTaskRequest, CreateBotThreadRequest,
-    PostBotThreadMessageRequest, PostBotThreadMessageResponse, SetBotPluginBindingsRequest,
-    UpdateBotRequest, UpdateBotTeamTaskRequest,
+    LocalHarnessBinding, PostBotThreadMessageRequest, PostBotThreadMessageResponse,
+    SetBotPluginBindingsRequest, UpdateBotRequest, UpdateBotTeamTaskRequest,
 };
 use fdbase_proto::{AppError, OrgId, Principal, SpaceId};
 use serde_json::{Value, json};
@@ -20,11 +20,12 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::domain::{
-    MAX_BINDINGS_PER_BOT, MAX_DESCRIPTION_CHARS, MAX_MESSAGE_CHARS, MAX_NAME_CHARS,
-    MAX_RESULT_CHARS, MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS, evaluate_bot_plugin_access,
-    extract_mentions, sanitize_capabilities, validate_bot_slug, validate_harness_engine,
-    validate_non_empty_text, validate_optional_text, validate_plugin_driver,
-    validate_required_role, validate_team_task_transition,
+    LOCAL_HARNESS_BINDING_PLUGIN_ID, MAX_BINDINGS_PER_BOT, MAX_DESCRIPTION_CHARS,
+    MAX_MESSAGE_CHARS, MAX_NAME_CHARS, MAX_RESULT_CHARS, MAX_SYSTEM_PROMPT_CHARS, MAX_TITLE_CHARS,
+    evaluate_bot_plugin_access, extract_mentions, sanitize_capabilities, validate_bot_slug,
+    validate_harness_engine, validate_local_harness_binding, validate_non_empty_text,
+    validate_optional_text, validate_plugin_driver, validate_required_role,
+    validate_team_task_transition,
 };
 use crate::repo::{
     BindingSpec, BotsRepo, InsertBotParams, InsertMessageParams, InsertTeamTaskParams,
@@ -172,7 +173,18 @@ impl BotsService {
         let system_prompt =
             validate_optional_text(req.system_prompt, "system_prompt", MAX_SYSTEM_PROMPT_CHARS)?
                 .unwrap_or_default();
-        let harness_engine = validate_harness_engine(req.harness_engine)?;
+        let local_harness_binding = req
+            .local_harness_binding
+            .as_ref()
+            .map(validate_local_harness_binding)
+            .transpose()?;
+        let harness_engine = match req.harness_engine {
+            Some(raw) => validate_harness_engine(Some(raw))?,
+            None => match local_harness_binding.as_ref() {
+                Some(binding) => binding.harness.as_str().to_string(),
+                None => validate_harness_engine(None)?,
+            },
+        };
         let model = validate_optional_text(req.model, "model", 128)?;
         let enabled = req.enabled.unwrap_or(true);
 
@@ -186,6 +198,7 @@ impl BotsService {
                 avatar_emoji,
                 system_prompt,
                 harness_engine,
+                local_harness_binding,
                 model,
                 enabled,
                 created_by: principal.user_id,
@@ -222,6 +235,10 @@ impl BotsService {
                 .unwrap_or_default(),
             None => existing.system_prompt,
         };
+        let (local_harness_binding, update_local_harness_binding) = match req.local_harness_binding {
+            Some(raw) => (Some(validate_local_harness_binding(&raw)?), true),
+            None => (existing.local_harness_binding, false),
+        };
         let harness_engine = match req.harness_engine {
             Some(v) => validate_harness_engine(Some(v))?,
             None => existing.harness_engine,
@@ -242,9 +259,36 @@ impl BotsService {
                 avatar_emoji,
                 system_prompt,
                 harness_engine,
+                local_harness_binding,
+                update_local_harness_binding,
                 model,
                 enabled,
             })
+            .await
+    }
+
+    /// Sets or clears a bot's local compute-node harness binding, synchronizing `harness_engine`
+    /// when a binding is configured.
+    pub async fn update_local_harness_binding(
+        &self,
+        principal: &Principal,
+        space_id: SpaceId,
+        bot_id: Uuid,
+        binding: Option<LocalHarnessBinding>,
+    ) -> Result<BotSummary, AppError> {
+        let validated = binding
+            .as_ref()
+            .map(validate_local_harness_binding)
+            .transpose()?;
+        let sync_engine = validated.as_ref().map(|b| b.harness.as_str());
+        self.repo
+            .set_local_harness_binding(
+                principal.org_id,
+                space_id,
+                bot_id,
+                validated.as_ref(),
+                sync_engine,
+            )
             .await
     }
 
@@ -297,6 +341,12 @@ impl BotsService {
         let mut specs = Vec::with_capacity(req.bindings.len());
         for item in req.bindings {
             let plugin_id = validate_non_empty_text(&item.plugin_id, "plugin_id", 128)?;
+            if plugin_id == LOCAL_HARNESS_BINDING_PLUGIN_ID {
+                return Err(AppError::BadRequest(
+                    "plugin_id '__local_harness_binding__' is reserved for internal harness metadata"
+                        .into(),
+                ));
+            }
             if !seen_plugins.insert(plugin_id.clone()) {
                 return Err(AppError::BadRequest(format!(
                     "duplicate plugin_id '{plugin_id}' in bindings request"
@@ -786,6 +836,7 @@ mod tests {
             avatar_emoji: None,
             system_prompt: prompt.to_string(),
             harness_engine: "react".to_string(),
+            local_harness_binding: None,
             model: Some("gpt-4o-mini".to_string()),
             enabled: true,
             created_by: UserId::new(),

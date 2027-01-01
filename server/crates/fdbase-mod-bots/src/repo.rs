@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use fdbase_platform::db::DbPool;
 use fdbase_proto::dto::bots::{
     BotPluginBindingDto, BotSummary, BotTeamTaskDto, BotThreadMessageDto, BotThreadSummary,
+    LocalHarnessBinding,
 };
 use fdbase_proto::{AppError, OrgId, SpaceId, UserId};
 use serde_json::Value;
@@ -12,8 +13,17 @@ use sqlx::postgres::PgRow;
 use sqlx::{Decode, Postgres, Row, Type};
 use uuid::Uuid;
 
+use crate::domain::{
+    LOCAL_HARNESS_BINDING_PLUGIN_ID, encode_local_harness_binding_json,
+    parse_local_harness_binding_json,
+};
+
 const BOT_COLS: &str = "id, org_id, space_id, slug, name, description, avatar_emoji, \
     system_prompt, harness_engine, model, enabled, created_by, created_at, updated_at";
+
+const BOT_COLS_JOINED: &str = "b.id, b.org_id, b.space_id, b.slug, b.name, b.description, \
+    b.avatar_emoji, b.system_prompt, b.harness_engine, b.model, b.enabled, b.created_by, \
+    b.created_at, b.updated_at, lhb.allowed_capabilities AS local_harness_binding_json";
 
 const BINDING_COLS: &str = "id, org_id, bot_id, plugin_id, plugin_driver, allowed_capabilities, \
     required_role, hitl_required, enabled, created_at, updated_at";
@@ -36,6 +46,7 @@ pub(crate) struct InsertBotParams {
     pub avatar_emoji: Option<String>,
     pub system_prompt: String,
     pub harness_engine: String,
+    pub local_harness_binding: Option<LocalHarnessBinding>,
     pub model: Option<String>,
     pub enabled: bool,
     pub created_by: UserId,
@@ -50,6 +61,8 @@ pub(crate) struct UpdateBotParams {
     pub avatar_emoji: Option<String>,
     pub system_prompt: String,
     pub harness_engine: String,
+    pub local_harness_binding: Option<LocalHarnessBinding>,
+    pub update_local_harness_binding: bool,
     pub model: Option<String>,
     pub enabled: bool,
 }
@@ -110,18 +123,21 @@ impl BotsRepo {
         enabled_only: bool,
     ) -> Result<Vec<BotSummary>, AppError> {
         let sql = format!(
-            "SELECT {BOT_COLS} FROM bots \
-             WHERE org_id = $1 AND space_id = $2 AND ($3::BOOLEAN = FALSE OR enabled = TRUE) \
-             ORDER BY slug ASC, created_at ASC LIMIT 200"
+            "SELECT {BOT_COLS_JOINED} FROM bots b \
+             LEFT JOIN bot_plugin_bindings lhb \
+               ON lhb.bot_id = b.id AND lhb.org_id = b.org_id AND lhb.plugin_id = $4 \
+             WHERE b.org_id = $1 AND b.space_id = $2 AND ($3::BOOLEAN = FALSE OR b.enabled = TRUE) \
+             ORDER BY b.slug ASC, b.created_at ASC LIMIT 200"
         );
         let rows = sqlx::query(&sql)
             .bind(org_id.as_uuid())
             .bind(space_id.as_uuid())
             .bind(enabled_only)
+            .bind(LOCAL_HARNESS_BINDING_PLUGIN_ID)
             .fetch_all(self.db.pool())
             .await
             .map_err(|e| db_err("listing bots", e))?;
-        rows.iter().map(row_to_bot).collect()
+        rows.iter().map(row_to_bot_joined).collect()
     }
 
     pub(crate) async fn get_bot(
@@ -130,22 +146,34 @@ impl BotsRepo {
         space_id: SpaceId,
         bot_id: Uuid,
     ) -> Result<BotSummary, AppError> {
-        let sql =
-            format!("SELECT {BOT_COLS} FROM bots WHERE id = $1 AND org_id = $2 AND space_id = $3");
+        let sql = format!(
+            "SELECT {BOT_COLS_JOINED} FROM bots b \
+             LEFT JOIN bot_plugin_bindings lhb \
+               ON lhb.bot_id = b.id AND lhb.org_id = b.org_id AND lhb.plugin_id = $4 \
+             WHERE b.id = $1 AND b.org_id = $2 AND b.space_id = $3"
+        );
         let row = sqlx::query(&sql)
             .bind(bot_id)
             .bind(org_id.as_uuid())
             .bind(space_id.as_uuid())
+            .bind(LOCAL_HARNESS_BINDING_PLUGIN_ID)
             .fetch_optional(self.db.pool())
             .await
             .map_err(|e| db_err("fetching bot", e))?;
         row.as_ref().map_or_else(
             || Err(AppError::NotFound(format!("bot '{bot_id}' not found"))),
-            row_to_bot,
+            row_to_bot_joined,
         )
     }
 
     pub(crate) async fn insert_bot(&self, p: InsertBotParams) -> Result<BotSummary, AppError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| db_err("starting insert bot tx", e))?;
+
         let sql = format!(
             "INSERT INTO bots (org_id, space_id, slug, name, description, avatar_emoji, \
              system_prompt, harness_engine, model, enabled, created_by) \
@@ -164,13 +192,30 @@ impl BotsRepo {
             .bind(&p.model)
             .bind(p.enabled)
             .bind(p.created_by.as_uuid())
-            .fetch_one(self.db.pool())
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| map_unique_conflict(e, "bot slug already exists in this space"))?;
-        row_to_bot(&row)
+        let mut bot = row_to_bot(&row, None)?;
+
+        if let Some(ref binding) = p.local_harness_binding {
+            upsert_local_harness_binding_tx(&mut tx, p.org_id, bot.id, binding).await?;
+            bot.local_harness_binding = Some(binding.clone());
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| db_err("committing insert bot tx", e))?;
+        Ok(bot)
     }
 
     pub(crate) async fn update_bot(&self, p: UpdateBotParams) -> Result<BotSummary, AppError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| db_err("starting update bot tx", e))?;
+
         let sql = format!(
             "UPDATE bots \
              SET name = $1, description = $2, avatar_emoji = $3, system_prompt = $4, \
@@ -189,13 +234,86 @@ impl BotsRepo {
             .bind(p.bot_id)
             .bind(p.org_id.as_uuid())
             .bind(p.space_id.as_uuid())
-            .fetch_optional(self.db.pool())
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| db_err("updating bot", e))?;
-        row.as_ref().map_or_else(
-            || Err(AppError::NotFound(format!("bot '{}' not found", p.bot_id))),
-            row_to_bot,
-        )
+        let Some(row) = row else {
+            return Err(AppError::NotFound(format!("bot '{}' not found", p.bot_id)));
+        };
+
+        if p.update_local_harness_binding {
+            match p.local_harness_binding.as_ref() {
+                Some(binding) => {
+                    upsert_local_harness_binding_tx(&mut tx, p.org_id, p.bot_id, binding).await?;
+                }
+                None => {
+                    delete_local_harness_binding_tx(&mut tx, p.org_id, p.bot_id).await?;
+                }
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| db_err("committing update bot tx", e))?;
+        row_to_bot(&row, p.local_harness_binding)
+    }
+
+    pub(crate) async fn set_local_harness_binding(
+        &self,
+        org_id: OrgId,
+        space_id: SpaceId,
+        bot_id: Uuid,
+        binding: Option<&LocalHarnessBinding>,
+        sync_harness_engine: Option<&str>,
+    ) -> Result<BotSummary, AppError> {
+        let mut tx = self
+            .db
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| db_err("starting local harness binding tx", e))?;
+
+        let row = if let Some(engine) = sync_harness_engine {
+            let sql = format!(
+                "UPDATE bots SET harness_engine = $1, updated_at = NOW() \
+                 WHERE id = $2 AND org_id = $3 AND space_id = $4 \
+                 RETURNING {BOT_COLS}"
+            );
+            sqlx::query(&sql)
+                .bind(engine)
+                .bind(bot_id)
+                .bind(org_id.as_uuid())
+                .bind(space_id.as_uuid())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| db_err("updating bot harness_engine", e))?
+        } else {
+            let sql = format!(
+                "UPDATE bots SET updated_at = NOW() \
+                 WHERE id = $1 AND org_id = $2 AND space_id = $3 \
+                 RETURNING {BOT_COLS}"
+            );
+            sqlx::query(&sql)
+                .bind(bot_id)
+                .bind(org_id.as_uuid())
+                .bind(space_id.as_uuid())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| db_err("touching bot updated_at", e))?
+        };
+        let Some(row) = row else {
+            return Err(AppError::NotFound(format!("bot '{bot_id}' not found")));
+        };
+
+        match binding {
+            Some(b) => upsert_local_harness_binding_tx(&mut tx, org_id, bot_id, b).await?,
+            None => delete_local_harness_binding_tx(&mut tx, org_id, bot_id).await?,
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| db_err("committing local harness binding tx", e))?;
+        row_to_bot(&row, binding.cloned())
     }
 
     pub(crate) async fn delete_bot(
@@ -226,12 +344,13 @@ impl BotsRepo {
     ) -> Result<Vec<BotPluginBindingDto>, AppError> {
         let sql = format!(
             "SELECT {BINDING_COLS} FROM bot_plugin_bindings \
-             WHERE org_id = $1 AND bot_id = $2 \
+             WHERE org_id = $1 AND bot_id = $2 AND plugin_id <> $3 \
              ORDER BY plugin_id ASC"
         );
         let rows = sqlx::query(&sql)
             .bind(org_id.as_uuid())
             .bind(bot_id)
+            .bind(LOCAL_HARNESS_BINDING_PLUGIN_ID)
             .fetch_all(self.db.pool())
             .await
             .map_err(|e| db_err("listing bot plugin bindings", e))?;
@@ -251,12 +370,15 @@ impl BotsRepo {
             .await
             .map_err(|e| db_err("starting plugin binding tx", e))?;
 
-        sqlx::query("DELETE FROM bot_plugin_bindings WHERE org_id = $1 AND bot_id = $2")
-            .bind(org_id.as_uuid())
-            .bind(bot_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| db_err("clearing old plugin bindings", e))?;
+        sqlx::query(
+            "DELETE FROM bot_plugin_bindings WHERE org_id = $1 AND bot_id = $2 AND plugin_id <> $3",
+        )
+        .bind(org_id.as_uuid())
+        .bind(bot_id)
+        .bind(LOCAL_HARNESS_BINDING_PLUGIN_ID)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| db_err("clearing old plugin bindings", e))?;
 
         let insert_sql = format!(
             "INSERT INTO bot_plugin_bindings \
@@ -632,7 +754,56 @@ where
         .map_err(|e| AppError::Internal(format!("invalid {table}.{name}: {e}")))
 }
 
-fn row_to_bot(row: &PgRow) -> Result<BotSummary, AppError> {
+async fn upsert_local_harness_binding_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: OrgId,
+    bot_id: Uuid,
+    binding: &LocalHarnessBinding,
+) -> Result<(), AppError> {
+    let payload = encode_local_harness_binding_json(binding)?;
+    sqlx::query(
+        "INSERT INTO bot_plugin_bindings \
+         (org_id, bot_id, plugin_id, plugin_driver, allowed_capabilities, required_role, hitl_required, enabled) \
+         VALUES ($1, $2, $3, 'core', $4, 'member', TRUE, TRUE) \
+         ON CONFLICT (bot_id, plugin_id) \
+         DO UPDATE SET allowed_capabilities = EXCLUDED.allowed_capabilities, updated_at = NOW()",
+    )
+    .bind(org_id.as_uuid())
+    .bind(bot_id)
+    .bind(LOCAL_HARNESS_BINDING_PLUGIN_ID)
+    .bind(payload)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| db_err("upserting local harness binding", e))?;
+    Ok(())
+}
+
+async fn delete_local_harness_binding_tx(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    org_id: OrgId,
+    bot_id: Uuid,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "DELETE FROM bot_plugin_bindings WHERE org_id = $1 AND bot_id = $2 AND plugin_id = $3",
+    )
+    .bind(org_id.as_uuid())
+    .bind(bot_id)
+    .bind(LOCAL_HARNESS_BINDING_PLUGIN_ID)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| db_err("deleting local harness binding", e))?;
+    Ok(())
+}
+
+fn row_to_bot_joined(row: &PgRow) -> Result<BotSummary, AppError> {
+    let raw_binding: Option<Value> = col(row, "bots", "local_harness_binding_json")?;
+    row_to_bot(row, parse_local_harness_binding_json(raw_binding))
+}
+
+fn row_to_bot(
+    row: &PgRow,
+    local_harness_binding: Option<LocalHarnessBinding>,
+) -> Result<BotSummary, AppError> {
     Ok(BotSummary {
         id: col(row, "bots", "id")?,
         org_id: OrgId::from_uuid(col(row, "bots", "org_id")?),
@@ -643,6 +814,7 @@ fn row_to_bot(row: &PgRow) -> Result<BotSummary, AppError> {
         avatar_emoji: col(row, "bots", "avatar_emoji")?,
         system_prompt: col(row, "bots", "system_prompt")?,
         harness_engine: col(row, "bots", "harness_engine")?,
+        local_harness_binding,
         model: col(row, "bots", "model")?,
         enabled: col(row, "bots", "enabled")?,
         created_by: UserId::from_uuid(col(row, "bots", "created_by")?),

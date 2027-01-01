@@ -21,7 +21,7 @@ use fdbase_proto::dto::events::SystemEvent;
 use fdbase_proto::dto::plugins::plugin_id_for_module;
 use fdbase_proto::sync::LockExt;
 use fdbase_proto::{
-    ApprovalRiskLevel, Principal, ProviderId, SpaceId, ToolDescriptor, ToolRiskLevel,
+    ApprovalRiskLevel, Principal, ProviderId, SpaceId, SpaceRole, ToolDescriptor, ToolRiskLevel,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -30,9 +30,9 @@ use uuid::Uuid;
 
 use crate::bot_tools::{
     BotToolServices, BotToolTraceEntry, TOOL_KB_READ_DOCUMENT, TOOL_KB_SEARCH_DOCUMENTS,
-    TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST, TOOL_TABLES_QUERY_ROWS,
-    WritePolicyDecision, binding_allows_read, evaluate_write_policy, execute_bot_tool,
-    running_summary_for_tool,
+    TOOL_NODE_RUN_TASK, TOOL_PROJECTS_LIST_TASKS, TOOL_TABLES_CREATE_ROW, TOOL_TABLES_LIST,
+    TOOL_TABLES_QUERY_ROWS, WritePolicyDecision, binding_allows_read, evaluate_write_policy,
+    execute_bot_tool, running_summary_for_tool,
 };
 use crate::zeroclaw_bridge::{is_forbidden_server_tool, plugin_id_for_bot_tool};
 
@@ -46,6 +46,7 @@ const CANONICAL_BOT_TOOLS: &[&str] = &[
     TOOL_TABLES_QUERY_ROWS,
     TOOL_TABLES_CREATE_ROW,
     TOOL_PROJECTS_LIST_TASKS,
+    TOOL_NODE_RUN_TASK,
 ];
 
 /// Optional environment variable specifying a lightweight/cheaper model for
@@ -578,6 +579,52 @@ impl AgentApprovalHandler for BotHitlApprovalHandler {
                 return Ok(ApprovalDecision::Deny {
                     reason: "host shell and filesystem write tools are forbidden in server mode"
                         .to_string(),
+                });
+            }
+
+            if request.tool_name == TOOL_NODE_RUN_TASK {
+                if bot.local_harness_binding.is_none() {
+                    return Ok(ApprovalDecision::Deny {
+                        reason: "bot has no local_harness_binding configured for node_run_task"
+                            .to_string(),
+                    });
+                }
+                let role = core
+                    .spaces
+                    .effective_space_role(&principal, space_id)
+                    .await
+                    .map_err(|err| AgentError::Approval(err.to_string()))?;
+                if role == SpaceRole::Viewer {
+                    return Ok(ApprovalDecision::Deny {
+                        reason: format!(
+                            "space viewer role cannot dispatch local compute-node tasks in space '{space_id}'"
+                        ),
+                    });
+                }
+                let outcome = execute_bot_tool(
+                    &core,
+                    &tool_services,
+                    &principal,
+                    space_id,
+                    thread_id,
+                    &bot,
+                    &allowed_plugins,
+                    &request.tool_name,
+                    &request.arguments,
+                )
+                .await;
+                if outcome.status == "pending_approval" {
+                    return Ok(ApprovalDecision::Suspend {
+                        approval_id: outcome.approval_id.map(|id| id.to_string()),
+                        metadata: Some(json!({
+                            "status": "pending_approval",
+                            "summary": outcome.summary,
+                            "approval_id": outcome.approval_id,
+                        })),
+                    });
+                }
+                return Ok(ApprovalDecision::Deny {
+                    reason: outcome.summary,
                 });
             }
 
