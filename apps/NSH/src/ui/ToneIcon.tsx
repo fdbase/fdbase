@@ -3,18 +3,22 @@
  * Eliminates raw Unicode glyphs across TitleBar, NavRail, workspace chrome, and views.
  */
 import { Image, type ImageAsset, type JSX, type ViewStyle } from "nsh";
+import activity from "../../assets/icons/activity.svg";
 import alertCircle from "../../assets/icons/alert-circle.svg";
 import alignLeft from "../../assets/icons/align-left.svg";
 import archive from "../../assets/icons/archive.svg";
 import arrowDown from "../../assets/icons/arrow-down.svg";
+import arrowLeft from "../../assets/icons/arrow-left.svg";
 import arrowUp from "../../assets/icons/arrow-up.svg";
 import arrowUpDown from "../../assets/icons/arrow-up-down.svg";
+import barChart3 from "../../assets/icons/bar-chart-3.svg";
 import bell from "../../assets/icons/bell.svg";
 import blocks from "../../assets/icons/blocks.svg";
 import bookMarked from "../../assets/icons/book-marked.svg";
 import bookOpen from "../../assets/icons/book-open.svg";
 import bookmark from "../../assets/icons/bookmark.svg";
 import brain from "../../assets/icons/brain.svg";
+import cable from "../../assets/icons/cable.svg";
 import calendar from "../../assets/icons/calendar.svg";
 import check from "../../assets/icons/check.svg";
 import checkSquare from "../../assets/icons/check-square.svg";
@@ -85,6 +89,7 @@ import refreshCw from "../../assets/icons/refresh-cw.svg";
 import rocket from "../../assets/icons/rocket.svg";
 import rotateCcw from "../../assets/icons/rotate-ccw.svg";
 import search from "../../assets/icons/search.svg";
+import server from "../../assets/icons/server.svg";
 import settings from "../../assets/icons/settings.svg";
 import shield from "../../assets/icons/shield.svg";
 import sigma from "../../assets/icons/sigma.svg";
@@ -212,7 +217,12 @@ export type ToneIconName =
   | "file-spreadsheet"
   | "history"
   | "command"
-  | "log-out";
+  | "log-out"
+  | "arrow-left"
+  | "cable"
+  | "server"
+  | "bar-chart-3"
+  | "activity";
 
 export const ICON_ASSETS: Record<ToneIconName, ImageAsset> = {
   home,
@@ -319,6 +329,11 @@ export const ICON_ASSETS: Record<ToneIconName, ImageAsset> = {
   history,
   command,
   "log-out": logOut,
+  "arrow-left": arrowLeft,
+  cable,
+  server,
+  "bar-chart-3": barChart3,
+  activity,
 };
 
 export const TONE_ICON_NAMES: readonly ToneIconName[] = Object.keys(

@@ -1,23 +1,15 @@
 /**
  * AppearanceSettingsPane & DiagnosticsSettingsPane —
- * Codync-aligned compact grouped rows with smooth NSH motion:
- * - General & Appearance: Appearance (`System` | `Light` | `Dark`), Language selector,
- *   full runtime Typography controls & live bilingual preview strip
- * - Diagnostics (`ZC-22`): `diagnosticsPreferencesPatch` (air-gapped `offlineMode`,
- *   telemetry & crash toggles), `installId` reset, pending redacted crash report review
- *   (submit with optional note / dismiss), and redacted desktop snapshot view & copy
+ * ZCode-style rounded 12px grouped rows with Tone UI v1.3:
+ * - Appearance: Theme (`System` | `Light` | `Dark`) + runtime Typography controls & live preview
+ * - Diagnostics & Privacy (`ZC-22`): `diagnosticsPreferencesPatch` (air-gapped `offlineMode`,
+ *   telemetry & crash toggles), `installId` reset, pending redacted crash report review,
+ *   and redacted desktop snapshot view & copy
+ * (Language, macOS menu bar icon, Network Proxy, and Updater now live in `GeneralSettingsPane`.)
  */
-import { cleanup, Clipboard, type JSX, platform, signal, Storage, Text, View } from "nsh";
+import { cleanup, Clipboard, type JSX, signal, Storage, Text, View } from "nsh";
 import type { SelectItem } from "nsh/base";
-import {
-  isValidLocalePreference,
-  localePreference,
-  type MessageKey,
-  resolvedLocale,
-  setLocalePreference,
-  SUPPORTED_LOCALES,
-  t,
-} from "../../lib/i18n";
+import { localePreference, type MessageKey, resolvedLocale, t } from "../../lib/i18n";
 import { nativeBridge } from "../../lib/native";
 import {
   activeServer,
@@ -67,8 +59,13 @@ import {
 } from "../../ui";
 import { animateAgentLayout, G2 } from "../agent/motionPresets";
 import { StyledSelect } from "../workspace/StyledSelect";
+import {
+  SettingsGroupCard,
+  SettingsPageHeader,
+  SettingsRow,
+  SettingsSectionHeading,
+} from "./SettingsPrimitives";
 import { settingsHighlightAnchor } from "./settingsSearchIndex";
-import { UpdaterSection } from "./UpdaterSection";
 
 const PREF_SHOW_MENU_BAR_ICON = "fdbase.nsh.showMenuBarIcon";
 
@@ -103,11 +100,6 @@ export function AppearanceSettingsPane(): JSX.Element {
     { value: "system", label: t("settings.appearance.system"), testID: "appearance-mode-system" },
     { value: "light", label: t("settings.appearance.light"), testID: "appearance-mode-light" },
     { value: "dark", label: t("settings.appearance.dark"), testID: "appearance-mode-dark" },
-  ];
-
-  const languageItems = (): SelectItem[] => [
-    { value: "system", title: t("settings.language.system") },
-    ...SUPPORTED_LOCALES.map((loc) => ({ value: loc.id, title: loc.nativeName })),
   ];
 
   const sansFamilyItems = (): SelectItem[] => [
@@ -147,74 +139,45 @@ export function AppearanceSettingsPane(): JSX.Element {
   const currentLineHeight = () => typographyPrefs().lineHeight;
 
   return (
-    <View class="gap-5">
-      <Text class="text-2xl font-semibold text-foreground">{t("settings.nav.appearance")}</Text>
+    <View testID="appearance-settings-pane" class="gap-6">
+      <SettingsPageHeader
+        title={t("settings.nav.appearance")}
+        subtitle={t("settings.appearance.subtitle")}
+      />
 
-      <View
-        style={G2}
-        class={`rounded-[16px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "appearance-theme" ? "outline-2 outline-ring" : ""}`}
-      >
-        <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
-          <Text class="text-sm font-medium text-foreground">{t("settings.appearance.label")}</Text>
-          <ToneSegmented
-            items={appearanceOptions()}
-            value={appearanceMode}
-            accessibilityLabel={t("settings.appearance.a11y")}
-            onChange={(mode) => setAppearanceMode(mode)}
-          />
-        </View>
-        <View
-          class={`min-h-[52px] px-4 py-3 ${platform.os === "macos" ? "border-b border-border " : ""}flex-row items-center justify-between gap-4`}
-        >
-          <Text class="text-sm font-medium text-foreground">{t("settings.language.label")}</Text>
-          <StyledSelect
-            items={languageItems()}
-            value={localePreference()}
-            accessibilityLabel={t("settings.language.a11y")}
-            testID="language-select"
-            class="w-[172px]"
-            onChange={(val) => {
-              if (isValidLocalePreference(val)) {
-                setLocalePreference(val);
-              }
-            }}
-          />
-        </View>
-        <If when={platform.os === "macos"}>
-          <View class="min-h-[52px] px-4 py-3 flex-row items-center justify-between gap-4">
-            <Text class="text-sm font-medium text-foreground">
-              {resolvedLocale() === "en" ? "Show menu bar icon" : "显示菜单栏图标"}
-            </Text>
-            <ToneSwitch
-              checked={showMenuBarIcon()}
-              accessibilityLabel={
-                resolvedLocale() === "en" ? "Show menu bar icon" : "显示菜单栏图标"
-              }
-              testID="appearance-show-menubar-switch"
-              onChange={(next) => setShowMenuBarIcon(next)}
+      <SettingsGroupCard highlighted={settingsHighlightAnchor() === "appearance-theme"}>
+        <SettingsRow
+          title={t("settings.appearance.label")}
+          description={t("settings.appearance.themeDesc")}
+          control={
+            <ToneSegmented
+              items={appearanceOptions()}
+              value={appearanceMode}
+              accessibilityLabel={t("settings.appearance.a11y")}
+              onChange={(mode) => setAppearanceMode(mode)}
             />
-          </View>
-        </If>
-      </View>
+          }
+        />
+      </SettingsGroupCard>
 
       {/* Typography Section */}
-      <View class="gap-2.5">
-        <View class="flex-row items-center justify-between gap-3 px-1">
-          <Text class="text-sm font-semibold text-foreground">
-            {t("settings.typography.section")}
-          </Text>
-          <If when={!isDefaultTypography(typographyPrefs())}>
-            <ToneButton
-              variant="ghost"
-              size="sm"
-              label={t("settings.typography.reset")}
-              testID="typography-reset-btn"
-              onPress={() => resetTypographyPrefs()}
-            />
-          </If>
-        </View>
+      <View class="gap-2">
+        <SettingsSectionHeading
+          title={t("settings.typography.section")}
+          accessory={
+            <If when={!isDefaultTypography(typographyPrefs())}>
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                label={t("settings.typography.reset")}
+                testID="typography-reset-btn"
+                onPress={() => resetTypographyPrefs()}
+              />
+            </If>
+          }
+        />
 
-        <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+        <SettingsGroupCard>
           <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
             <Text class="text-sm font-medium text-foreground">
               {t("settings.typography.sansFamily")}
@@ -399,7 +362,7 @@ export function AppearanceSettingsPane(): JSX.Element {
               </View>
             </View>
           </View>
-        </View>
+        </SettingsGroupCard>
       </View>
     </View>
   );
@@ -603,11 +566,14 @@ export function DiagnosticsSettingsPane(): JSX.Element {
   const isOffline = () => Boolean(diagPrefs()?.offlineMode);
 
   return (
-    <View testID="diagnostics-settings-pane" class="gap-5">
-      <Text class="text-2xl font-semibold text-foreground">{t("settings.diag.title")}</Text>
+    <View testID="diagnostics-settings-pane" class="gap-6">
+      <SettingsPageHeader
+        title={t("settings.diag.title")}
+        subtitle={t("settings.diag.subtitle")}
+      />
 
       {/* Runtime & Snapshot Card */}
-      <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+      <SettingsGroupCard>
         <View class="min-h-[48px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <Text class="text-sm font-medium text-foreground">{t("settings.diag.appVersion")}</Text>
           <Text class="text-sm text-ink-secondary font-mono tabular-nums" testID="diag-app-version">
@@ -655,13 +621,12 @@ export function DiagnosticsSettingsPane(): JSX.Element {
             />
           </View>
         </View>
-      </View>
+      </SettingsGroupCard>
 
       {/* Air-Gap, Telemetry & Install ID Controls (`ZC-22`) */}
-      <View
-        style={G2}
+      <SettingsGroupCard
         testID="diag-prefs-card"
-        class={`rounded-[16px] bg-surface overflow-hidden ${settingsHighlightAnchor() === "diagnostics-prefs" ? "outline-2 outline-ring" : ""}`}
+        highlighted={settingsHighlightAnchor() === "diagnostics-prefs"}
       >
         <View class="min-h-[52px] px-4 py-3 border-b border-border flex-row items-center justify-between gap-4">
           <Text class="text-sm font-medium text-foreground flex-1">
@@ -731,22 +696,20 @@ export function DiagnosticsSettingsPane(): JSX.Element {
             onPress={() => void handleResetInstallId()}
           />
         </View>
-      </View>
+      </SettingsGroupCard>
 
       {/* Pending Redacted Crash Reports (`ZC-22`) */}
       <View class="gap-2">
-        <Text class="text-xs font-medium text-ink-tertiary px-1">
-          {t("settings.diag.pendingCrashesTitle")}
-        </Text>
+        <SettingsSectionHeading title={t("settings.diag.pendingCrashesTitle")} />
         <If
           when={pendingCrashes().length > 0}
           else={
-            <View style={G2} class="rounded-[16px] bg-surface px-4 py-4">
+            <SettingsGroupCard class="px-4 py-4">
               <Text class="text-xs text-ink-tertiary">{t("settings.diag.pendingCrashesEmpty")}</Text>
-            </View>
+            </SettingsGroupCard>
           }
         >
-          <View style={G2} class="rounded-[16px] bg-surface overflow-hidden">
+          <SettingsGroupCard>
             <Each of={pendingCrashes()} key={(c) => c.crashId}>
               {(crash, idx) => (
                 <View
@@ -793,22 +756,21 @@ export function DiagnosticsSettingsPane(): JSX.Element {
                 </View>
               )}
             </Each>
-          </View>
+          </SettingsGroupCard>
         </If>
       </View>
 
       <If when={Boolean(snapshotError())}>
-        <View style={G2} class="rounded-[14px] bg-surface px-4 py-3">
+        <SettingsGroupCard class="px-4 py-3">
           <Text class="text-xs text-destructive">{snapshotError() ?? ""}</Text>
-        </View>
+        </SettingsGroupCard>
       </If>
 
       <If when={Boolean(snapshotPreview())}>
-        <View style={G2} class="rounded-[14px] bg-code-bg p-4">
+        <View style={G2} class="rounded-[12px] bg-code-bg p-4">
           <Text class="text-xs font-mono text-foreground">{snapshotPreview()}</Text>
         </View>
       </If>
-      <UpdaterSection />
     </View>
   );
 }

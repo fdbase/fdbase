@@ -901,15 +901,25 @@ describe("AgentWorkbenchView & SettingsView headless UI", () => {
     });
     await app.press("id:harness-tab-settings");
     await app.waitFor("id:settings-view");
+    await app.waitFor("id:settings-back-btn");
+    await app.waitFor("id:settings-group-basic");
+    await app.waitFor("id:settings-group-agent");
+    await app.waitFor("id:settings-group-device");
+    await app.waitFor("id:settings-group-system");
+    await app.waitFor("id:settings-scope-footer");
+    // Default landing section is General (language, proxy/CA, updater)
+    await app.waitFor("id:general-settings-pane");
+    await app.waitFor("id:servers-network-proxy-card");
+    await app.waitFor("id:updater-section");
 
-    // Navigate to 通用与外观 section in 3-tier SettingsView (default section is Providers)
+    // Navigate to 外观 section in redesigned SettingsView (default section is General)
     await app.press("id:settings-nav-appearance");
     await app.waitFor("id:appearance-mode-dark");
     await app.press("id:appearance-mode-dark");
     await app.press("id:appearance-mode-system");
 
-    // Trust folders -> reveal in Finder
-    await app.press("id:settings-nav-trust");
+    // Permissions & trusted folders -> reveal in Finder
+    await app.press("id:settings-nav-permissions");
     await app.waitFor("id:trust-reveal-/workspace/demo");
     await app.press("id:trust-reveal-/workspace/demo");
     await app.waitUntil(() => app.texts().includes("log:reveal:/workspace/demo"));

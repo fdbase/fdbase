@@ -72,6 +72,39 @@ describe("store Wave 2 Slice 1 modular decomposition", () => {
     barrel.handleWindowBoundsChange({ x: 0, y: 0, width: 1280, height: 800 });
     expect(barrel.isNarrowWindow()).toBe(false);
     expect(barrel.effectiveSidebarMode()).toBe("expanded");
+
+    // Dedicated settings aliasing + previous workspace route tracking
+    expect(barrel.resolveCanonicalRoute("settings", { settingsSection: "providers" })).toEqual({
+      route: "settings",
+      params: { settingsSection: "models" },
+    });
+    expect(barrel.resolveCanonicalRoute("settings", { settingsSection: "ai" })).toEqual({
+      route: "settings",
+      params: { settingsSection: "models" },
+    });
+    expect(barrel.resolveCanonicalRoute("settings", { settingsSection: "network" })).toEqual({
+      route: "settings",
+      params: { settingsSection: "general", anchor: "network-proxy" },
+    });
+    expect(barrel.resolveCanonicalRoute("settings", { settingsSection: "harness" })).toEqual({
+      route: "settings",
+      params: { settingsSection: "engines" },
+    });
+    expect(barrel.resolveCanonicalRoute("settings", { settingsSection: "trust" })).toEqual({
+      route: "settings",
+      params: { settingsSection: "permissions" },
+    });
+
+    navigationMod.resetNavigationHistory({ route: "home", params: {} });
+    barrel.navigate("memory");
+    barrel.navigate("settings", { settingsSection: "models" });
+    expect(barrel.activeRoute()).toBe("settings");
+    expect(barrel.previousWorkspaceRoute()).toBe("memory");
+    barrel.navigate("settings", { settingsSection: "appearance" });
+    expect(barrel.previousWorkspaceRoute()).toBe("memory");
+    barrel.exitSettings();
+    expect(barrel.activeRoute()).toBe("memory");
+
     navigationMod.cleanupNavigationTimers();
   });
 

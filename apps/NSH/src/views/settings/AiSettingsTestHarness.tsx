@@ -248,6 +248,10 @@ globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit): P
     }
   }
 
+  if (path === "/api/v1/settings" && method === "GET") {
+    return makeJsonResponse({ model_roles: {} });
+  }
+
   if (path === "/api/v1/models" && method === "GET") {
     return makeJsonResponse({ models: buildGatewayModels() });
   }
@@ -260,6 +264,8 @@ globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit): P
         total_requests: 120,
         prompt_tokens: 45_000,
         completion_tokens: 15_000,
+        by_provider: [],
+        by_day: [],
         by_model: [
           {
             model: "gpt-4.1",
@@ -274,6 +280,8 @@ globalThis.fetch = (async (input: string | Request | URL, init?: RequestInit): P
       total_requests: 480,
       prompt_tokens: 180_000,
       completion_tokens: 60_000,
+      by_provider: [],
+      by_day: [],
       by_model: [
         {
           model: "gpt-4.1",

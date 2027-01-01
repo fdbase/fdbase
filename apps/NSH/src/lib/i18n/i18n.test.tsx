@@ -101,8 +101,9 @@ test("switches language live from Settings language selector without reload", as
   });
   await app.press("id:harness-tab-settings");
   await app.waitFor("id:settings-view");
-  expect(app.texts()).toContain("通用与外观");
-  await app.press("id:settings-nav-appearance");
+  expect(app.texts()).toContain("常规");
+  expect(app.texts()).toContain("外观");
+  // Default landing section is `general`, where the language selector lives
   await app.waitFor("id:language-select");
   expect(app.texts()).toContain("语言");
 
@@ -110,7 +111,7 @@ test("switches language live from Settings language selector without reload", as
   await app.waitFor("text:English");
   await app.press("text:English");
 
-  await app.waitFor("text:General & Appearance");
+  await app.waitFor("text:Appearance");
   expect(app.texts()).toContain("Language");
-  expect(app.texts()).toContain("Trusted Folders");
+  expect(app.texts()).toContain("Permissions");
 });

@@ -691,4 +691,23 @@ describe("ZC-08 / ZC-17 / ZC-27 / ZC-33 Shell Unit & Integration Tests", () => {
     await app.press("id:quit-confirm-dialog-backdrop", { position: { x: 80, y: 300 } });
     await app.waitFor("id:quit-confirm-dialog", { state: "gone" });
   });
+
+  test("Dedicated Settings shell hides main Sidebar on settings route and returns to previous workspace route", async () => {
+    const app = await open("./ShellTestHarness.tsx", DESKTOP_VIEWPORT);
+    await app.waitFor("id:nav-rail");
+
+    // Navigate to Memory first, then enter Settings via Sidebar button
+    await app.press("id:test-go-memory");
+    await app.waitFor("text:route:memory");
+    await app.press("id:nav-settings");
+    await app.waitFor("text:route:settings");
+
+    // Main workspace Sidebar is hidden while in dedicated Settings shell
+    await app.waitFor("id:nav-rail", { state: "gone" });
+
+    // Exiting Settings returns to the remembered non-settings workspace route & restores Sidebar
+    await app.press("id:test-exit-settings");
+    await app.waitFor("text:route:memory");
+    await app.waitFor("id:nav-rail");
+  });
 });
