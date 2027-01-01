@@ -64,6 +64,7 @@ describe('Wave 2 Slice 1c: useSettings complete barrel & security helpers', () =
           issuer_url: 'https://okta.example.com',
           client_id: 'cid',
           has_client_secret: true,
+          allow_private: false,
           scopes: 'openid email profile',
           auto_provision: true,
           enabled: true,

@@ -23,7 +23,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -34,7 +33,6 @@ import type {
   ProviderKind,
   ShareLinkSummary,
   ShareResourceKind,
-  SpaceRole,
   UpdateJobStatus,
   UpdateMode,
   UpdatePhase,
@@ -44,7 +42,6 @@ import {
   useSettingsGeneral,
   useSettingsProviders,
   useSettingsSecurity,
-  useSettingsSpaces,
   type LiveSettingsSection,
 } from '../hooks/useSettings';
 import { useSettingsBackupUpdater } from '../hooks/useSettingsBackupUpdater';
@@ -57,6 +54,11 @@ import { AuditLogsSection } from './settings/AuditLogsSection';
 import { ConfirmDialog } from './settings/ConfirmDialog';
 import { CorePluginsSection } from './settings/CorePluginsSection';
 import { MembersSection } from './settings/MembersSection';
+import { SpacesSection } from './settings/SpacesSection';
+import {
+  CreateApiTokenDialog,
+  CreateOidcDialog,
+} from './settings/SecurityFormDialogs';
 import { ProviderRoleRoutingSection } from './settings/ProviderRoleRoutingSection';
 import {
   PROVIDER_KIND_LABELS,
@@ -91,12 +93,6 @@ export interface LiveSettingsViewProps {
   onJumpToConversation?: (conversationId: ConversationId) => void;
 }
 
-const SPACE_ROLE_LABELS: Record<SpaceRole, string> = {
-  admin: '空间管理员',
-  editor: '可编辑',
-  viewer: '只读',
-};
-
 const UPDATE_JOB_LABELS: Record<UpdateJobStatus, string> = {
   pending: '等待中',
   backing_up: '备份中',
@@ -124,411 +120,6 @@ const SHARE_KIND_LABELS: Record<ShareLinkSummary['resource_kind'], string> = {
   kb_document: '知识库文档',
   table: '数据表',
 };
-
-/* ==========================================================================
-   Section 1: Spaces Management
-   ========================================================================== */
-
-function SpacesSection({ isAdmin }: { isAdmin: boolean }) {
-  const {
-    spaces,
-    orgMembers,
-    phase,
-    feedback,
-    editor,
-    deleteTarget,
-    membersDialog,
-    loadData,
-    openCreateDialog,
-    openEditDialog,
-    setEditorOpen,
-    updateEditorField,
-    handleSaveSpace,
-    setDeleteTarget,
-    handleConfirmDelete,
-    openMembersDialog,
-    closeMembersDialog,
-    setSelectedUserId,
-    setSelectedSpaceRole,
-    setRemoveMemberTarget,
-    handleUpsertSpaceMember,
-    handleChangeMemberRole,
-    handleConfirmRemoveSpaceMember,
-  } = useSettingsSpaces();
-
-  const isLoading = phase.status === 'loading';
-  const isSaving = phase.status === 'saving';
-  const isDeleting = phase.status === 'deleting';
-  const isMembersLoading = membersDialog.phase === 'loading';
-  const isMembersSaving = membersDialog.phase === 'saving';
-
-  return (
-    <>
-      <div className="live-settings-header">
-        <div>
-          <h2 className="settings-heading">空间管理</h2>
-        </div>
-        <div className="live-settings-header-actions">
-          <button
-            type="button"
-            className="settings-action-btn"
-            onClick={() => void loadData()}
-            disabled={isLoading}
-          >
-            <RefreshCw size={13} strokeWidth={1.75} />
-            刷新
-          </button>
-          {isAdmin ? (
-            <button
-              type="button"
-              className="settings-action-btn is-primary"
-              onClick={openCreateDialog}
-            >
-              <Plus size={13} strokeWidth={2} />
-              新建空间
-            </button>
-          ) : null}
-        </div>
-      </div>
-
-      {!isAdmin ? (
-        <div className="settings-notice">
-          当前账号为只读权限，仅组织管理员可创建、编辑或删除空间。
-        </div>
-      ) : null}
-
-      {feedback.kind === 'error' ? (
-        <div className="settings-notice is-error" role="alert">
-          {feedback.message}
-        </div>
-      ) : null}
-
-      {feedback.kind === 'notice' ? (
-        <div className="settings-notice is-success" role="status">
-          {feedback.message}
-        </div>
-      ) : null}
-
-      <div className="settings-card">
-        {isLoading && spaces.length === 0 ? (
-          <div className="settings-empty-state">正在加载空间列表…</div>
-        ) : spaces.length === 0 ? (
-          <div className="settings-empty-state">暂无空间记录。</div>
-        ) : (
-          spaces.map((space) => (
-            <div key={space.id} className="settings-row">
-              <div className="settings-row-info">
-                <div className="settings-badges">
-                  <span className="settings-row-title">{space.name}</span>
-                  <span className="settings-mono-badge">{space.slug}</span>
-                  {space.is_default ? (
-                    <span className="settings-pill">默认空间</span>
-                  ) : null}
-                </div>
-                <span className="settings-row-sub">
-                  {space.description || '未填写描述'}
-                </span>
-              </div>
-
-              <div className="settings-row-actions">
-                <button
-                  type="button"
-                  className="settings-action-btn"
-                  onClick={() => void openMembersDialog(space)}
-                >
-                  <Users size={13} strokeWidth={1.75} />
-                  成员
-                </button>
-                {isAdmin ? (
-                  <>
-                    <button
-                      type="button"
-                      className="settings-action-btn"
-                      onClick={() => openEditDialog(space)}
-                    >
-                      <Pencil size={13} strokeWidth={1.75} />
-                      编辑
-                    </button>
-                    {!space.is_default ? (
-                      <button
-                        type="button"
-                        className="settings-action-btn is-danger"
-                        onClick={() => setDeleteTarget(space)}
-                      >
-                        <Trash2 size={13} strokeWidth={1.75} />
-                        删除
-                      </button>
-                    ) : null}
-                  </>
-                ) : null}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* Create / Edit Space Dialog */}
-      <Dialog.Root
-        open={editor.mode !== 'closed'}
-        onOpenChange={setEditorOpen}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="settings-dialog-backdrop" />
-          <Dialog.Popup className="settings-dialog-popup">
-            <div className="settings-dialog-header">
-              <Dialog.Title className="settings-dialog-title">
-                {editor.editingSpace ? '编辑空间' : '新建空间'}
-              </Dialog.Title>
-              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-            <form
-              onSubmit={(e) => void handleSaveSpace(e)}
-              onKeyDown={guardFormImeEnter}
-            >
-              <div className="settings-dialog-body">
-                <div className="settings-field">
-                  <label className="settings-label" htmlFor="space-name-input">
-                    空间名称
-                  </label>
-                  <input
-                    id="space-name-input"
-                    className="settings-input"
-                    value={editor.name}
-                    onChange={(e) => updateEditorField('name', e.target.value)}
-                    placeholder="例如：产品研发、客户支持"
-                    required
-                  />
-                </div>
-                {!editor.editingSpace ? (
-                  <div className="settings-field">
-                    <label className="settings-label" htmlFor="space-slug-input">
-                      空间标识（可选）
-                    </label>
-                    <input
-                      id="space-slug-input"
-                      className="settings-input"
-                      value={editor.slug}
-                      onChange={(e) => updateEditorField('slug', e.target.value)}
-                      placeholder="留空自动生成，如 product-rd"
-                    />
-                  </div>
-                ) : null}
-                <div className="settings-field">
-                  <label className="settings-label" htmlFor="space-desc-input">
-                    描述
-                  </label>
-                  <textarea
-                    id="space-desc-input"
-                    className="settings-textarea"
-                    value={editor.description}
-                    onChange={(e) =>
-                      updateEditorField('description', e.target.value)
-                    }
-                    placeholder="简要说明该空间的业务边界与用途"
-                  />
-                </div>
-              </div>
-              <div className="settings-dialog-footer">
-                <Dialog.Close
-                  className="settings-action-btn"
-                  disabled={isSaving}
-                >
-                  取消
-                </Dialog.Close>
-                <button
-                  type="submit"
-                  className="settings-action-btn is-primary"
-                  disabled={isSaving || !editor.name.trim()}
-                >
-                  {isSaving
-                    ? '保存中…'
-                    : editor.editingSpace
-                      ? '保存更改'
-                      : '创建空间'}
-                </button>
-              </div>
-            </form>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
-
-      {/* Space Members Dialog */}
-      <Dialog.Root
-        open={Boolean(membersDialog.space)}
-        onOpenChange={(open) => {
-          if (!open) closeMembersDialog();
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="settings-dialog-backdrop" />
-          <Dialog.Popup className="settings-dialog-popup">
-            <div className="settings-dialog-header">
-              <Dialog.Title className="settings-dialog-title">
-                空间成员 · {membersDialog.space?.name}
-              </Dialog.Title>
-              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-            <div className="settings-dialog-body">
-              {isAdmin ? (
-                <form
-                  className="settings-form-grid"
-                  onSubmit={(e) => void handleUpsertSpaceMember(e)}
-                  onKeyDown={guardFormImeEnter}
-                >
-                  <div className="settings-field">
-                    <label
-                      className="settings-label"
-                      htmlFor="space-member-user"
-                    >
-                      选择成员
-                    </label>
-                    <Select
-                      id="space-member-user"
-                      ariaLabel="选择成员"
-                      value={membersDialog.selectedUserId}
-                      onChange={(val) => setSelectedUserId(val)}
-                      options={[
-                        { value: '', label: '选择组织成员…' },
-                        ...orgMembers.map((member) => ({
-                          value: member.id,
-                          label: `${member.display_name} (${member.email})`,
-                        })),
-                      ]}
-                    />
-                  </div>
-                  <div className="settings-field">
-                    <label
-                      className="settings-label"
-                      htmlFor="space-member-role"
-                    >
-                      空间角色
-                    </label>
-                    <Select
-                      id="space-member-role"
-                      ariaLabel="空间角色"
-                      value={membersDialog.selectedRole}
-                      onChange={(val) =>
-                        setSelectedSpaceRole(val as SpaceRole)
-                      }
-                      options={[
-                        { value: 'admin', label: '空间管理员' },
-                        { value: 'editor', label: '可编辑' },
-                        { value: 'viewer', label: '只读' },
-                      ]}
-                    />
-                  </div>
-                  <div className="settings-field is-full">
-                    <button
-                      type="submit"
-                      className="settings-action-btn is-primary"
-                      disabled={isMembersSaving || !membersDialog.selectedUserId}
-                    >
-                      <UserPlus size={13} strokeWidth={1.75} />
-                      {isMembersSaving ? '提交中…' : '添加或更新成员角色'}
-                    </button>
-                  </div>
-                </form>
-              ) : null}
-
-              <div className="settings-card">
-                {isMembersLoading ? (
-                  <div className="settings-empty-state">正在读取成员列表…</div>
-                ) : membersDialog.members.length === 0 ? (
-                  <div className="settings-empty-state">该空间暂无成员授权。</div>
-                ) : (
-                  membersDialog.members.map((member) => (
-                    <div key={member.user_id} className="settings-row">
-                      <div className="settings-row-info">
-                        <span className="settings-row-title">
-                          {member.display_name}
-                        </span>
-                        <span className="settings-row-sub">{member.email}</span>
-                      </div>
-                      <div className="settings-row-actions">
-                        {isAdmin ? (
-                          <>
-                            <Select
-                              className="settings-select-compact"
-                              ariaLabel={`${member.display_name} 的空间角色`}
-                              value={member.role}
-                              onChange={(val) =>
-                                void handleChangeMemberRole(
-                                  member,
-                                  val as SpaceRole,
-                                )
-                              }
-                              options={[
-                                { value: 'admin', label: '空间管理员' },
-                                { value: 'editor', label: '可编辑' },
-                                { value: 'viewer', label: '只读' },
-                              ]}
-                            />
-                            <button
-                              type="button"
-                              className="settings-action-btn is-danger"
-                              onClick={() => setRemoveMemberTarget(member)}
-                            >
-                              移除
-                            </button>
-                          </>
-                        ) : (
-                          <span className="settings-pill">
-                            {SPACE_ROLE_LABELS[member.role]}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-            <div className="settings-dialog-footer">
-              <Dialog.Close className="settings-action-btn">完成</Dialog.Close>
-            </div>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
-
-      {/* Delete Space Confirm Dialog */}
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title="确认删除空间"
-        description={
-          deleteTarget
-            ? `删除空间「${deleteTarget.name}」后，其关联的成员授权与配置将被清理且无法恢复。`
-            : ''
-        }
-        confirmLabel="确认删除"
-        busy={isDeleting}
-        onConfirm={() => void handleConfirmDelete()}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
-        }}
-      />
-
-      {/* Remove Space Member Confirm Dialog */}
-      <ConfirmDialog
-        open={Boolean(membersDialog.removeTarget)}
-        title="移除空间成员"
-        description={
-          membersDialog.removeTarget
-            ? `确定将「${membersDialog.removeTarget.display_name}」从当前空间移出吗？`
-            : ''
-        }
-        confirmLabel="确认移除"
-        busy={isMembersSaving}
-        onConfirm={() => void handleConfirmRemoveSpaceMember()}
-        onOpenChange={(open) => {
-          if (!open) setRemoveMemberTarget(null);
-        }}
-      />
-    </>
-  );
-}
 
 /* ==========================================================================
    Section 3: LLM Providers & Usage
@@ -2843,101 +2434,14 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
         </>
       ) : null}
 
-      {/* Create API Token Dialog */}
-      <Dialog.Root
-        open={dialogMode === 'create_token'}
-        onOpenChange={(open) => {
-          if (!open) setDialogMode('none');
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="settings-dialog-backdrop" />
-          <Dialog.Popup className="settings-dialog-popup">
-            <div className="settings-dialog-header">
-              <Dialog.Title className="settings-dialog-title">
-                新建 Scoped API 令牌
-              </Dialog.Title>
-              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-            <form
-              onSubmit={(e) => void handleCreateToken(e)}
-              onKeyDown={guardFormImeEnter}
-            >
-              <div className="settings-dialog-body">
-                <div className="settings-field">
-                  <label className="settings-label" htmlFor="api-token-name">
-                    令牌名称
-                  </label>
-                  <input
-                    id="api-token-name"
-                    className="settings-input"
-                    value={tokenForm.name}
-                    onChange={(e) => updateTokenField('name', e.target.value)}
-                    placeholder="例如：CI 自动同步脚本"
-                    required
-                  />
-                </div>
-                <div className="settings-form-grid">
-                  <div className="settings-field">
-                    <label className="settings-label" htmlFor="api-token-scope">
-                      权限作用域
-                    </label>
-                    <Select
-                      id="api-token-scope"
-                      ariaLabel="权限作用域"
-                      value={tokenForm.scopePreset}
-                      onChange={(val) =>
-                        updateTokenField(
-                          'scopePreset',
-                          val as 'read' | 'read_write',
-                        )
-                      }
-                      options={[
-                        { value: 'read', label: 'read（仅只读）' },
-                        {
-                          value: 'read_write',
-                          label: 'read + write（读写权限）',
-                        },
-                      ]}
-                    />
-                  </div>
-                  <div className="settings-field">
-                    <label className="settings-label" htmlFor="api-token-days">
-                      有效期（天，1–90）
-                    </label>
-                    <input
-                      id="api-token-days"
-                      type="number"
-                      min={1}
-                      max={90}
-                      className="settings-input tabular-nums"
-                      value={tokenForm.expiresDays}
-                      onChange={(e) =>
-                        updateTokenField('expiresDays', e.target.value)
-                      }
-                      required
-                    />
-                  </div>
-                </div>
-              </div>
-              <div className="settings-dialog-footer">
-                <Dialog.Close className="settings-action-btn" disabled={isBusy}>
-                  取消
-                </Dialog.Close>
-                <button
-                  type="submit"
-                  className="settings-action-btn is-primary"
-                  disabled={isBusy || !tokenForm.name.trim()}
-                >
-                  {isBusy ? '创建中…' : '创建令牌'}
-                </button>
-              </div>
-            </form>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <CreateApiTokenDialog
+        dialogMode={dialogMode}
+        setDialogMode={setDialogMode}
+        tokenForm={tokenForm}
+        updateTokenField={updateTokenField}
+        handleCreateToken={handleCreateToken}
+        isBusy={isBusy}
+      />
 
       {/* Create Share Link Dialog */}
       <Dialog.Root
@@ -3128,145 +2632,14 @@ function SecurityTokensSection({ isAdmin }: { isAdmin: boolean }) {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* Create OIDC Provider Dialog */}
-      <Dialog.Root
-        open={dialogMode === 'create_oidc'}
-        onOpenChange={(open) => {
-          if (!open) setDialogMode('none');
-        }}
-      >
-        <Dialog.Portal>
-          <Dialog.Backdrop className="settings-dialog-backdrop" />
-          <Dialog.Popup className="settings-dialog-popup">
-            <div className="settings-dialog-header">
-              <Dialog.Title className="settings-dialog-title">
-                添加企业 OIDC 登录源
-              </Dialog.Title>
-              <Dialog.Close className="sheet-close-btn" aria-label="关闭">
-                <X size={16} strokeWidth={1.75} />
-              </Dialog.Close>
-            </div>
-            <form
-              onSubmit={(e) => void handleCreateOidc(e)}
-              onKeyDown={guardFormImeEnter}
-            >
-              <div className="settings-dialog-body">
-                <div className="settings-form-grid">
-                  <div className="settings-field">
-                    <label className="settings-label" htmlFor="oidc-slug-input">
-                      Slug 标识
-                    </label>
-                    <input
-                      id="oidc-slug-input"
-                      className="settings-input"
-                      value={oidcForm.slug}
-                      onChange={(e) => updateOidcField('slug', e.target.value)}
-                      placeholder="例如：okta / google"
-                      required
-                    />
-                  </div>
-                  <div className="settings-field">
-                    <label className="settings-label" htmlFor="oidc-name-input">
-                      显示名称
-                    </label>
-                    <input
-                      id="oidc-name-input"
-                      className="settings-input"
-                      value={oidcForm.displayName}
-                      onChange={(e) =>
-                        updateOidcField('displayName', e.target.value)
-                      }
-                      placeholder="例如：Okta 企业账号"
-                      required
-                    />
-                  </div>
-                  <div className="settings-field is-full">
-                    <label
-                      className="settings-label"
-                      htmlFor="oidc-issuer-input"
-                    >
-                      Issuer URL
-                    </label>
-                    <input
-                      id="oidc-issuer-input"
-                      type="url"
-                      className="settings-input"
-                      value={oidcForm.issuerUrl}
-                      onChange={(e) =>
-                        updateOidcField('issuerUrl', e.target.value)
-                      }
-                      placeholder="https://accounts.example.com"
-                      required
-                    />
-                  </div>
-                  <div className="settings-field">
-                    <label className="settings-label" htmlFor="oidc-client-id">
-                      Client ID
-                    </label>
-                    <input
-                      id="oidc-client-id"
-                      className="settings-input"
-                      value={oidcForm.clientId}
-                      onChange={(e) =>
-                        updateOidcField('clientId', e.target.value)
-                      }
-                      required
-                    />
-                  </div>
-                  <div className="settings-field">
-                    <label
-                      className="settings-label"
-                      htmlFor="oidc-client-secret"
-                    >
-                      Client Secret（可选）
-                    </label>
-                    <input
-                      id="oidc-client-secret"
-                      type="password"
-                      className="settings-input"
-                      value={oidcForm.clientSecret}
-                      onChange={(e) =>
-                        updateOidcField('clientSecret', e.target.value)
-                      }
-                      autoComplete="new-password"
-                    />
-                  </div>
-                </div>
-                <div className="settings-inline-switch">
-                  <span className="settings-row-sub">
-                    首次 OIDC 登录时自动为新邮箱开通成员账号
-                  </span>
-                  <BaseSwitch
-                    checked={oidcForm.autoProvision}
-                    onCheckedChange={(checked) =>
-                      updateOidcField('autoProvision', checked)
-                    }
-                    ariaLabel="自动开通新成员账号"
-                  />
-                </div>
-              </div>
-              <div className="settings-dialog-footer">
-                <Dialog.Close className="settings-action-btn" disabled={isBusy}>
-                  取消
-                </Dialog.Close>
-                <button
-                  type="submit"
-                  className="settings-action-btn is-primary"
-                  disabled={
-                    isBusy ||
-                    !oidcForm.slug.trim() ||
-                    !oidcForm.displayName.trim() ||
-                    !oidcForm.issuerUrl.trim() ||
-                    !oidcForm.clientId.trim()
-                  }
-                >
-                  {isBusy ? '保存中…' : '保存配置'}
-                </button>
-              </div>
-            </form>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <CreateOidcDialog
+        dialogMode={dialogMode}
+        setDialogMode={setDialogMode}
+        oidcForm={oidcForm}
+        updateOidcField={updateOidcField}
+        handleCreateOidc={handleCreateOidc}
+        isBusy={isBusy}
+      />
 
       {/* Unified Revoke / Rotate / Delete Confirm Dialog */}
       <ConfirmDialog
