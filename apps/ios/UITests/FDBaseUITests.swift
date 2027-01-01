@@ -398,6 +398,13 @@ final class FDBaseUITests: XCTestCase {
             )
         }
 
+        // L2 Diagnostics expand
+        let diagBtn = app.buttons["版本与诊断快照"].firstMatch
+        if scrollToElement(diagBtn, in: app, maxSwipes: 4) {
+            diagBtn.tap()
+            _ = waitForPredicate(NSPredicate(format: "value CONTAINS %@", "已展开"), on: diagBtn, timeout: 3)
+        }
+
         // Feedback submit
         let feedbackField = app.textFields["settings_feedback_description"].exists
             ? app.textFields["settings_feedback_description"].firstMatch
@@ -411,13 +418,6 @@ final class FDBaseUITests: XCTestCase {
                 let receiptText = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "FB-DEMO-")).firstMatch
                 XCTAssertTrue(receiptText.waitForExistence(timeout: 6), "Feedback submission must show ticket receipt")
             }
-        }
-
-        // L2 Diagnostics expand
-        let diagBtn = app.buttons["诊断与版本信息"].firstMatch
-        if scrollToElement(diagBtn, in: app, maxSwipes: 4) {
-            diagBtn.tap()
-            _ = waitForPredicate(NSPredicate(format: "value CONTAINS %@", "已展开"), on: diagBtn, timeout: 3)
         }
 
         // Two-step confirmed logout: Cancel must stay in Settings, Confirm must return to Onboarding
@@ -642,7 +642,7 @@ final class FDBaseUITests: XCTestCase {
         darkBtn.tap()
         _ = waitForSelected(darkBtn, timeout: 4)
 
-        let diagBtn = app.buttons["诊断与版本信息"].firstMatch
+        let diagBtn = app.buttons["版本与诊断快照"].firstMatch
         if scrollToElement(diagBtn, in: app, maxSwipes: 3) {
             diagBtn.tap()
             _ = waitForPredicate(NSPredicate(format: "value CONTAINS %@", "已展开"), on: diagBtn, timeout: 3)

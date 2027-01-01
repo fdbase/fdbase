@@ -3,8 +3,60 @@ import SwiftUI
 import ToneIR
 import ToneUI
 
+/// Canonical cross-platform iOS settings section order, labels, and Tone-styled SF Symbol anchors.
+public enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
+    case workspace
+    case appearance
+    case sessions
+    case diagnosticsPrivacy
+    case diagnosticSnapshot
+    case helpFeedback
+    case logout
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .workspace:
+            return "当前工作区"
+        case .appearance:
+            return "外观"
+        case .sessions:
+            return "已登录设备"
+        case .diagnosticsPrivacy:
+            return "诊断与隐私"
+        case .diagnosticSnapshot:
+            return "版本与诊断快照"
+        case .helpFeedback:
+            return "帮助与反馈"
+        case .logout:
+            return "退出当前工作区"
+        }
+    }
+
+    public var systemImage: String? {
+        switch self {
+        case .workspace:
+            return "server.rack"
+        case .appearance:
+            return "paintpalette"
+        case .sessions:
+            return "laptopcomputer.and.iphone"
+        case .diagnosticsPrivacy:
+            return "waveform.path.ecg"
+        case .diagnosticSnapshot:
+            return nil
+        case .helpFeedback:
+            return "bubble.left.and.exclamationmark.bubble.right"
+        case .logout:
+            return "rectangle.portrait.and.arrow.right"
+        }
+    }
+}
+
 /// Pure Tone UI v1.3 settings view hosting workspace switching, Light/Dark/System theme picker,
-/// active sessions management, two-step confirmed logout with offline draft protection, and collapsible L2 diagnostics.
+/// active sessions management, diagnostics & privacy controls, collapsible L2 diagnostics snapshot,
+/// help & feedback, and two-step confirmed logout with offline draft protection.
 public struct SettingsRootView: View {
     @Environment(\.toneTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
@@ -72,13 +124,9 @@ private struct SettingsContentView: View {
                         }
                     }
 
-                    workspaceSection
-                    appearanceSection
-                    sessionsSection
-                    helpFeedbackSection
-                    telemetryControlsSection
-                    diagnosticsSection
-                    logoutSection
+                    ForEach(SettingsSection.allCases) { section in
+                        sectionView(for: section)
+                    }
                 }
                 .padding(.horizontal, ToneTokens.Spacing.space4)
                 .padding(.vertical, ToneTokens.Spacing.space5)
@@ -115,12 +163,47 @@ private struct SettingsContentView: View {
         }
     }
 
+    @ViewBuilder
+    private func sectionView(for section: SettingsSection) -> some View {
+        switch section {
+        case .workspace:
+            workspaceSection
+        case .appearance:
+            appearanceSection
+        case .sessions:
+            sessionsSection
+        case .diagnosticsPrivacy:
+            telemetryControlsSection
+        case .diagnosticSnapshot:
+            diagnosticsSection
+        case .helpFeedback:
+            helpFeedbackSection
+        case .logout:
+            logoutSection
+        }
+    }
+
+    private func sectionHeader(for section: SettingsSection) -> some View {
+        HStack(spacing: ToneTokens.Spacing.space2) {
+            if let systemImage = section.systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: ToneTokens.TouchTargets.iconMd, weight: .medium))
+                    .foregroundStyle(theme.colors.inkSecondary.color(for: colorScheme))
+                    .frame(width: ToneTokens.TouchTargets.iconLg, alignment: .center)
+                    .accessibilityHidden(true)
+            }
+
+            Text(section.title)
+                .toneFont(.lg, weight: .semibold)
+                .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+
     private var workspaceSection: some View {
         ToneCard {
             VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                Text("当前工作区")
-                    .toneFont(.lg, weight: .semibold)
-                    .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+                sectionHeader(for: .workspace)
 
                 if let active = viewModel.activeServer {
                     let hostDisplay = viewModel.activeServerHostDisplay
@@ -187,9 +270,7 @@ private struct SettingsContentView: View {
     private var appearanceSection: some View {
         ToneCard {
             VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                Text("外观主题")
-                    .toneFont(.lg, weight: .semibold)
-                    .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+                sectionHeader(for: .appearance)
 
                 HStack(spacing: ToneTokens.Spacing.space2) {
                     themeButton(title: "跟随系统", mode: .system, identifier: "theme_system_btn")
@@ -242,9 +323,7 @@ private struct SettingsContentView: View {
 
         return ToneCard {
             VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                Text("已登录设备")
-                    .toneFont(.lg, weight: .semibold)
-                    .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+                sectionHeader(for: .sessions)
 
                 if viewModel.isLoadingSessions && viewModel.sessions.isEmpty {
                     HStack(spacing: ToneTokens.Spacing.space2) {
@@ -322,9 +401,7 @@ private struct SettingsContentView: View {
     private var helpFeedbackSection: some View {
         ToneCard {
             VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                Text("帮助与反馈")
-                    .toneFont(.lg, weight: .semibold)
-                    .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+                sectionHeader(for: .helpFeedback)
 
                 if let ticketCode = viewModel.lastFeedbackTicketCode, !ticketCode.isEmpty {
                     ToneInlineBanner(
@@ -396,9 +473,7 @@ private struct SettingsContentView: View {
     private var telemetryControlsSection: some View {
         ToneCard {
             VStack(alignment: .leading, spacing: ToneTokens.Spacing.space3) {
-                Text("诊断与遥测")
-                    .toneFont(.lg, weight: .semibold)
-                    .foregroundStyle(theme.colors.ink.color(for: colorScheme))
+                sectionHeader(for: .diagnosticsPrivacy)
 
                 telemetryToggleRow(
                     title: "崩溃报告",
@@ -480,9 +555,9 @@ private struct SettingsContentView: View {
 
     private var diagnosticsSection: some View {
         ToneL2Disclosure(
-            title: "诊断与版本信息",
+            title: SettingsSection.diagnosticSnapshot.title,
             copyPayload: viewModel.diagnosticSummary,
-            copyLabel: "复制诊断信息"
+            copyLabel: "复制诊断快照"
         ) {
             VStack(alignment: .leading, spacing: ToneTokens.Spacing.space2) {
                 diagnosticRow(label: "客户端版本", value: viewModel.appVersion)
@@ -519,8 +594,8 @@ private struct SettingsContentView: View {
 
     private var logoutSection: some View {
         ToneButton(
-            "退出当前工作区",
-            systemImage: "rectangle.portrait.and.arrow.right",
+            SettingsSection.logout.title,
+            systemImage: SettingsSection.logout.systemImage,
             variant: .dangerOutline,
             isLoading: viewModel.isLoggingOut,
             fullWidth: true,

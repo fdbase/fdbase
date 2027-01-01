@@ -312,4 +312,39 @@ struct FeatureSettingsTests {
         #expect(vm.crashReportingEnabled == false)
         #expect(vm.telemetryEnabled == false)
     }
+
+    @Test("Settings sections follow cross-platform ordering, terminology, and Tone SF Symbol anchors")
+    func settingsSectionOrderingTerminologyAndIcons() {
+        #expect(
+            SettingsSection.allCases == [
+                .workspace,
+                .appearance,
+                .sessions,
+                .diagnosticsPrivacy,
+                .diagnosticSnapshot,
+                .helpFeedback,
+                .logout,
+            ]
+        )
+
+        #expect(
+            SettingsSection.allCases.map(\.title) == [
+                "当前工作区",
+                "外观",
+                "已登录设备",
+                "诊断与隐私",
+                "版本与诊断快照",
+                "帮助与反馈",
+                "退出当前工作区",
+            ]
+        )
+
+        #expect(SettingsSection.workspace.systemImage == "server.rack")
+        #expect(SettingsSection.appearance.systemImage == "paintpalette")
+        #expect(SettingsSection.sessions.systemImage == "laptopcomputer.and.iphone")
+        #expect(SettingsSection.diagnosticsPrivacy.systemImage == "waveform.path.ecg")
+        #expect(SettingsSection.diagnosticSnapshot.systemImage == nil)
+        #expect(SettingsSection.helpFeedback.systemImage == "bubble.left.and.exclamationmark.bubble.right")
+        #expect(SettingsSection.logout.systemImage == "rectangle.portrait.and.arrow.right")
+    }
 }
