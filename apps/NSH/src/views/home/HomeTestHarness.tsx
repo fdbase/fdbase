@@ -9,6 +9,7 @@ import { activeRoute, activeRouteParams } from "../../lib/store";
 import type { CanvasWidgetItem, ResolvedWidgetData, WidgetPrimitiveSpec } from "../../lib/types";
 import { ToneToastHost } from "../../ui";
 import { HomeView } from "../HomeView";
+import { clearHomeSwrCache } from "./useHomeCanvasController";
 import { WidgetCardShell } from "./WidgetCardShell";
 
 configureApiClient({
@@ -308,7 +309,7 @@ const SHOWCASE_SPECS: ShowcaseItem[] = [
 ];
 
 function HomeTestHarness(): JSX.Element {
-  const mode = signal<"home" | "showcase">("home");
+  const mode = signal<"home" | "showcase" | "blank">("home");
 
   return (
     <View class="flex-1 bg-background" testID="home-test-harness">
@@ -320,6 +321,12 @@ function HomeTestHarness(): JSX.Element {
           <Button testID="harness-mode-showcase" onPress={() => mode.set("showcase")}>
             <Text class="text-xs text-foreground">Showcase</Text>
           </Button>
+          <Button testID="harness-mode-blank" onPress={() => mode.set("blank")}>
+            <Text class="text-xs text-foreground">Blank</Text>
+          </Button>
+          <Button testID="harness-clear-swr" onPress={() => clearHomeSwrCache()}>
+            <Text class="text-xs text-foreground">ClearSWR</Text>
+          </Button>
         </View>
         <Text class="text-xs text-ink-tertiary" testID="harness-route-indicator">
           {`route:${activeRoute()}|prompt:${activeRouteParams().initialPrompt ?? ""}`}
@@ -328,6 +335,10 @@ function HomeTestHarness(): JSX.Element {
 
       <If when={mode() === "home"}>
         <HomeView />
+      </If>
+
+      <If when={mode() === "blank"}>
+        <View class="flex-1" testID="harness-blank-view" />
       </If>
 
       <If when={mode() === "showcase"}>

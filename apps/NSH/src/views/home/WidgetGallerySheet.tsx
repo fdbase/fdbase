@@ -1,12 +1,14 @@
 /**
  * WidgetGallerySheet — Right-side ToneSheet for discovering & adding widgets.
- * Grouped into 3 categories: Standard Blocks (通用积木), Tables (多维表格),
- * and Plugin Widgets (插件小组件), with table chart/aggregation/group-by builder
- * and discrete size selection.
+ * Features:
+ * - Real-time keyword search bar (with CJK IME guard & clear button) across builtins, tables, and plugins
+ * - Monochrome added-count capsule (`已添加 · N`) per source card to prevent accidental duplicates
+ * - Live table chart/aggregation/group-by summary preview strip
+ * - 100% backward-compatible `builtin` / `table` / `plugin` tabs + optional `template` tab
  */
 import { computed, type JSX, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { t } from "../../lib/i18n";
+import { Button, Input } from "nsh/base";
+import { resolvedLocale, t } from "../../lib/i18n";
 import type {
   CanvasSourcesResponse,
   CanvasWidgetItem,
@@ -16,11 +18,23 @@ import type {
   WidgetSize,
   WidgetSurface,
 } from "../../lib/types";
-import { G2, MOTION, ToneBadge, ToneButton, ToneEmpty, ToneIcon, ToneSegmented, ToneSheet } from "../../ui";
+import {
+  G2,
+  MOTION,
+  ToneBadge,
+  ToneButton,
+  ToneEmpty,
+  ToneIcon,
+  type ToneIconName,
+  ToneSegmented,
+  ToneSheet,
+} from "../../ui";
 import { getPluginDisplayLabel } from "./defaults";
 import { resolveIconName } from "./WidgetPrimitives";
 
-export type GalleryTab = "builtin" | "table" | "plugin";
+export type GalleryTab = "builtin" | "table" | "plugin" | "template";
+
+export type GalleryTemplateId = "overview" | "focus" | "knowledge";
 
 export interface WidgetGallerySheetProps {
   open: boolean;
@@ -29,6 +43,10 @@ export interface WidgetGallerySheetProps {
   onClose: () => void;
   onAddWidget: (widget: Omit<CanvasWidgetItem, "id" | "x" | "y">) => void;
   onOpenPlugins?: () => void;
+  /** Optional list of widgets currently on the active canvas (shows `已添加 · N` count). */
+  existingWidgets?: readonly CanvasWidgetItem[];
+  /** Optional handler to switch the active canvas to a curated template layout. */
+  onApplyTemplate?: (templateId: GalleryTemplateId) => void;
   /** Optional pre-selected table ID (e.g. for single-table Dashboard view reuse). */
   defaultTableId?: string;
   /** Optional initial category tab when opening the gallery. */
@@ -38,6 +56,50 @@ export interface WidgetGallerySheetProps {
 type ChartKind = "bar" | "line" | "area" | "donut";
 type AggOp = "count" | "sum" | "avg" | "min" | "max";
 
+interface TemplateCardSpec {
+  id: GalleryTemplateId;
+  icon: ToneIconName;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
+  metaZh: string;
+  metaEn: string;
+}
+
+const TEMPLATE_SPECS: readonly TemplateCardSpec[] = [
+  {
+    id: "overview",
+    icon: "layout-dashboard",
+    titleZh: "综合总览",
+    titleEn: "Workspace Overview",
+    descZh: "日程、最近对话、自动触发器、文档、多维表与倒计时一站式排布",
+    descEn: "Balanced view of schedule, chats, triggers, docs, tables, and countdown",
+    metaZh: "7 张卡片 · 推荐默认",
+    metaEn: "7 widgets · Recommended",
+  },
+  {
+    id: "focus",
+    icon: "target",
+    titleZh: "专注模式",
+    titleEn: "Focus Mode",
+    descZh: "聚焦今日日程、待办清单与关键节点倒计时，减少信息干扰",
+    descEn: "Distraction-free layout with schedule, checklist, and milestone countdown",
+    metaZh: "3 张卡片 · 深度推进",
+    metaEn: "3 widgets · Deep work",
+  },
+  {
+    id: "knowledge",
+    icon: "book-open",
+    titleZh: "知识驾驶舱",
+    titleEn: "Knowledge Cockpit",
+    descZh: "集中呈现最近文档、置顶记忆、数据表概览与空间核心指标",
+    descEn: "Centered on recent docs, pinned memories, tables overview, and workspace stats",
+    metaZh: "4 张卡片 · 知识沉淀",
+    metaEn: "4 widgets · Knowledge hub",
+  },
+];
+
 const GROUPABLE_FIELD_TYPES = new Set([
   "select",
   "multi_select",
@@ -45,6 +107,10 @@ const GROUPABLE_FIELD_TYPES = new Set([
   "text",
   "boolean",
 ]);
+
+function isZhLocale(): boolean {
+  return resolvedLocale() === "zh-CN";
+}
 
 function resolveTableFieldType(field: TableField): string {
   const raw = (field as TableField & { field_type?: string }).field_type ?? field.type;
@@ -59,11 +125,21 @@ export function filterGroupableTableFields(fields: readonly TableField[]): Table
   return fields.filter((f) => GROUPABLE_FIELD_TYPES.has(resolveTableFieldType(f)));
 }
 
+function matchesKeyword(needle: string, fields: readonly (string | null | undefined)[]): boolean {
+  if (!needle) return true;
+  return fields.some((value) => Boolean(value) && String(value).toLowerCase().includes(needle));
+}
+
 export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element {
   const activeTab = signal<GalleryTab>(
     props.defaultTab ?? (props.defaultTableId ? "table" : "builtin"),
   );
   const selectedSizeMap = signal<Record<string, WidgetSize>>({});
+
+  // Independent real-time search state with CJK IME guard
+  const searchQuery = signal<string>("");
+  const searchFocused = signal<boolean>(false);
+  const searchComposing = signal<boolean>(false);
 
   // Table widget configurator state
   const selectedTableId = signal<string>(props.defaultTableId ?? "");
@@ -74,13 +150,61 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
   const tableSize = signal<WidgetSize>("2x1");
   const tableSurface = signal<WidgetSurface>("default");
 
+  const normalizedQuery = computed(() => searchQuery().trim().toLowerCase());
+
+  const addedCountMap = computed<Record<string, number>>(() => {
+    const counts: Record<string, number> = {};
+    for (const w of props.existingWidgets ?? []) {
+      counts[w.source_id] = (counts[w.source_id] ?? 0) + 1;
+    }
+    return counts;
+  });
+
+  const getAddedCount = (sourceId: string): number => addedCountMap()[sourceId] ?? 0;
+
+  const filteredBuiltins = computed<CanvasWidgetSourceItem[]>(() => {
+    const q = normalizedQuery();
+    if (!q) return props.sources.builtins;
+    return props.sources.builtins.filter((src) =>
+      matchesKeyword(q, [src.title, src.description, src.source_id]),
+    );
+  });
+
+  const filteredTables = computed<TableSchema[]>(() => {
+    const q = normalizedQuery();
+    if (!q) return props.tables;
+    return props.tables.filter((tb) =>
+      matchesKeyword(q, [
+        tb.name,
+        tb.description,
+        tb.id,
+        ...tb.fields.map((f) => f.name),
+      ]),
+    );
+  });
+
+  const filteredPlugins = computed<CanvasWidgetSourceItem[]>(() => {
+    const q = normalizedQuery();
+    if (!q) return props.sources.plugins;
+    return props.sources.plugins.filter((src) =>
+      matchesKeyword(q, [
+        src.title,
+        src.description,
+        src.source_id,
+        src.plugin_id,
+        getPluginDisplayLabel(src.plugin_id),
+      ]),
+    );
+  });
+
   const activeTable = computed<TableSchema | null>(() => {
+    const list = filteredTables();
     const id = selectedTableId() || props.defaultTableId || "";
     if (id) {
-      const found = props.tables.find((tb) => tb.id === id);
+      const found = list.find((tb) => tb.id === id);
       if (found) return found;
     }
-    return props.tables[0] ?? null;
+    return list[0] ?? null;
   });
 
   // Strict field-type guards: numeric-only for metric aggregation, categorical/date/text/bool for grouping
@@ -111,6 +235,27 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
     return groupableFields().some((f) => f.key === current) ? current : "";
   });
 
+  const tableConfigSummary = computed<string>(() => {
+    const zh = isZhLocale();
+    const chartLabel = t(`widget.chart.${tableChartType()}`);
+    const op = effectiveAggOp();
+    const opLabel = t(`widget.agg.${op}`);
+    const metricKey = effectiveMetricField();
+    const metricName = numericFields().find((f) => f.key === metricKey)?.name;
+    const aggSegment =
+      op === "count" || !metricName ? opLabel : `${opLabel}(${metricName})`;
+
+    const groupKey = effectiveGroupBy();
+    const groupName = groupableFields().find((f) => f.key === groupKey)?.name;
+    const parts: string[] = [chartLabel];
+    if (groupName) {
+      parts.push(zh ? `按${groupName}分组` : `By ${groupName}`);
+    }
+    parts.push(aggSegment);
+    parts.push(tableSize());
+    return parts.join(" · ");
+  });
+
   const getSelectedSize = (src: CanvasWidgetSourceItem): WidgetSize => {
     return selectedSizeMap()[src.source_id] ?? src.default_size;
   };
@@ -135,11 +280,26 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
   };
 
   const corePluginSources = computed<CanvasWidgetSourceItem[]>(() =>
-    props.sources.plugins.filter((p) => !p.plugin_id || p.plugin_id.startsWith("core.")),
+    filteredPlugins().filter((p) => !p.plugin_id || p.plugin_id.startsWith("core.")),
   );
   const externalPluginSources = computed<CanvasWidgetSourceItem[]>(() =>
-    props.sources.plugins.filter((p) => Boolean(p.plugin_id && !p.plugin_id.startsWith("core."))),
+    filteredPlugins().filter((p) => Boolean(p.plugin_id && !p.plugin_id.startsWith("core."))),
   );
+
+  const tabItems = computed(() => {
+    const base = [
+      { value: "builtin", label: t("widget.group.builtin") },
+      { value: "table", label: t("widget.group.table") },
+      { value: "plugin", label: t("widget.group.plugin") },
+    ];
+    if (props.onApplyTemplate) {
+      base.push({
+        value: "template",
+        label: isZhLocale() ? "场景模板" : "Templates",
+      });
+    }
+    return base;
+  });
 
   const handleAddTableWidget = () => {
     const tbl = activeTable();
@@ -186,28 +346,81 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
       onClose={() => props.onClose()}
     >
       <View class="gap-4 pb-4" testID="widget-gallery-sheet">
+        {/* Real-time keyword search bar across builtins, tables, and plugins */}
+        <View
+          class={`h-[36px] rounded-[12px] bg-tint-field px-3 flex-row items-center gap-2 border ${
+            searchFocused() ? "border-ring" : "border-transparent"
+          }`}
+          testID="gallery-search-bar"
+        >
+          <ToneIcon name="search" size={14} class="tint-ink-tertiary" />
+          <View class="flex-1 min-w-0">
+            <Input
+              value={searchQuery()}
+              placeholder={
+                isZhLocale()
+                  ? "搜索内置组件、多维表或插件…"
+                  : "Search widgets, tables, or plugins…"
+              }
+              autoCorrect={false}
+              spellCheck={false}
+              accessibilityLabel={isZhLocale() ? "搜索组件" : "Search widgets"}
+              testID="gallery-search-input"
+              class="w-full text-xs text-foreground placeholder:text-ink-tertiary"
+              onFocus={() => searchFocused.set(true)}
+              onBlur={() => searchFocused.set(false)}
+              onCompositionChange={({ composing }) => searchComposing.set(composing)}
+              onChange={({ value }) => {
+                if (searchComposing()) {
+                  searchQuery.set(value);
+                  return;
+                }
+                searchQuery.set(value);
+              }}
+            />
+          </View>
+          <If when={searchQuery().length > 0}>
+            <Button
+              testID="gallery-search-clear"
+              accessibilityLabel={isZhLocale() ? "清空搜索" : "Clear search"}
+              style={MOTION.press}
+              class="w-5 h-5 rounded-full bg-tint-group items-center justify-center hover:bg-tint-field"
+              onPress={() => searchQuery.set("")}
+            >
+              <ToneIcon name="x" size={11} class="tint-ink-secondary" />
+            </Button>
+          </If>
+        </View>
+
         <ToneSegmented
           value={activeTab}
-          items={[
-            { value: "builtin", label: t("widget.group.builtin") },
-            { value: "table", label: t("widget.group.table") },
-            { value: "plugin", label: t("widget.group.plugin") },
-          ]}
+          items={tabItems()}
           onChange={(v) => activeTab.set(v as GalleryTab)}
         />
 
         <If when={activeTab() === "builtin"}>
           <If
-            when={props.sources.builtins.length > 0}
-            else={<ToneEmpty title={t("common.empty")} />}
+            when={filteredBuiltins().length > 0}
+            else={
+              <ToneEmpty
+                title={
+                  normalizedQuery()
+                    ? isZhLocale()
+                      ? "未找到匹配的内置组件"
+                      : "No matching builtin widgets"
+                    : t("common.empty")
+                }
+              />
+            }
           >
             <View class="gap-2.5">
-              <Each of={props.sources.builtins} key={(item) => item.source_id}>
+              <Each of={filteredBuiltins()} key={(item) => item.source_id}>
                 {(src) => {
                   const sizes =
                     src().supported_sizes.length > 0
                       ? src().supported_sizes
                       : [src().default_size];
+                  const addedCount = () => getAddedCount(src().source_id);
                   return (
                     <View
                       testID={`gallery-source-${src().source_id}`}
@@ -218,9 +431,23 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                         <View class="flex-row items-center gap-2 flex-1 min-w-0">
                           <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
                           <View class="flex-1 min-w-0">
-                            <Text class="text-sm font-medium text-foreground truncate">
-                              {src().title}
-                            </Text>
+                            <View class="flex-row items-center gap-1.5 flex-wrap">
+                              <Text class="text-sm font-medium text-foreground truncate">
+                                {src().title}
+                              </Text>
+                              <If when={addedCount() > 0}>
+                                <View
+                                  testID={`gallery-added-count-${src().source_id}`}
+                                  class="px-1.5 py-0.5 rounded-full bg-tint-group"
+                                >
+                                  <Text class="text-[10px] font-medium text-ink-secondary tabular-nums">
+                                    {isZhLocale()
+                                      ? `已添加 · ${addedCount()}`
+                                      : `Added · ${addedCount()}`}
+                                  </Text>
+                                </View>
+                              </If>
+                            </View>
                             <If when={Boolean(src().description)}>
                               <Text class="text-xs text-ink-tertiary truncate">
                                 {src().description ?? ""}
@@ -276,8 +503,18 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
         <If when={activeTab() === "table"}>
           <If
-            when={props.tables.length > 0}
-            else={<ToneEmpty title={t("widget.noTables")} />}
+            when={filteredTables().length > 0}
+            else={
+              <ToneEmpty
+                title={
+                  normalizedQuery()
+                    ? isZhLocale()
+                      ? "未找到匹配的多维表"
+                      : "No matching tables"
+                    : t("widget.noTables")
+                }
+              />
+            }
           >
             <View style={G2} class="rounded-[16px] bg-surface border border-border/60 p-4 gap-3.5">
               {/* Table Selector */}
@@ -286,15 +523,16 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                   {t("widget.tableSelectLabel")}
                 </Text>
                 <View class="flex-row flex-wrap gap-1.5">
-                  <Each of={props.tables} key={(tb) => tb.id}>
+                  <Each of={filteredTables()} key={(tb) => tb.id}>
                     {(tb) => {
                       const isSelected = activeTable()?.id === tb().id;
+                      const tblCount = () => getAddedCount(`table.${tb().id}`);
                       return (
                         <Button
                           testID={`gallery-table-pick-${tb().id}`}
                           accessibilityLabel={tb().name}
                           style={MOTION.press}
-                          class={`px-2.5 py-1.5 rounded-[10px] ${
+                          class={`px-2.5 py-1.5 rounded-[10px] flex-row items-center gap-1.5 ${
                             isSelected ? "bg-foreground" : "bg-tint-group hover:bg-tint-field"
                           }`}
                           onPress={() => {
@@ -313,6 +551,15 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           >
                             {tb().name}
                           </Text>
+                          <If when={tblCount() > 0}>
+                            <Text
+                              class={`text-[10px] tabular-nums ${
+                                isSelected ? "text-background" : "text-ink-tertiary"
+                              }`}
+                            >
+                              {isZhLocale() ? `· ${tblCount()}` : `· ${tblCount()}`}
+                            </Text>
+                          </If>
                         </Button>
                       );
                     }}
@@ -358,7 +605,11 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                   onChange={(v) => {
                     const nextOp = v as AggOp;
                     tableAggOp.set(nextOp);
-                    if (nextOp !== "count" && !effectiveMetricField() && numericFields().length > 0) {
+                    if (
+                      nextOp !== "count" &&
+                      !effectiveMetricField() &&
+                      numericFields().length > 0
+                    ) {
                       tableMetricField.set(numericFields()[0].key);
                     }
                   }}
@@ -481,6 +732,17 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                 />
               </View>
 
+              {/* Live WYSIWYG configuration summary preview strip */}
+              <View
+                testID="gallery-table-summary"
+                class="rounded-[10px] bg-tint-group px-3 py-2 flex-row items-center gap-2"
+              >
+                <ToneIcon name="eye" size={13} class="tint-ink-tertiary" />
+                <Text class="text-xs text-ink-secondary flex-1 truncate tabular-nums">
+                  {tableConfigSummary()}
+                </Text>
+              </View>
+
               <ToneButton
                 testID="gallery-add-table-confirm"
                 label={t("widget.addToHome")}
@@ -494,8 +756,18 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
 
         <If when={activeTab() === "plugin"}>
           <If
-            when={props.sources.plugins.length > 0}
-            else={<ToneEmpty title={t("widget.noPlugins")} />}
+            when={filteredPlugins().length > 0}
+            else={
+              <ToneEmpty
+                title={
+                  normalizedQuery()
+                    ? isZhLocale()
+                      ? "未找到匹配的插件组件"
+                      : "No matching plugin widgets"
+                    : t("widget.noPlugins")
+                }
+              />
+            }
           >
             <View class="gap-4" testID="gallery-plugin-list">
               <If when={corePluginSources().length > 0}>
@@ -511,24 +783,47 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           : [src().default_size];
                       const isDisabled = src().enabled === false;
                       const pluginTag = getPluginDisplayLabel(src().plugin_id);
+                      const addedCount = () => getAddedCount(src().source_id);
                       return (
                         <View
                           testID={`gallery-source-${src().source_id}`}
                           style={G2}
-                          class={`rounded-[16px] bg-surface border border-border/60 p-3.5 gap-3 ${
-                            isDisabled ? "opacity-80" : ""
+                          class={`rounded-[16px] border p-3.5 gap-3 ${
+                            isDisabled
+                              ? "bg-tint-group border-border/40"
+                              : "bg-surface border-border/60"
                           }`}
                         >
                           <View class="flex-row items-start justify-between gap-2">
                             <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                              <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
+                              <ToneIcon
+                                name={resolveIconName(src().icon, "blocks")}
+                                size={16}
+                                class={isDisabled ? "tint-ink-tertiary" : "tint-ink-secondary"}
+                              />
                               <View class="flex-1 min-w-0 gap-0.5">
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
-                                  <Text class="text-sm font-medium text-foreground truncate">
+                                  <Text
+                                    class={`text-sm font-medium truncate ${
+                                      isDisabled ? "text-ink-secondary" : "text-foreground"
+                                    }`}
+                                  >
                                     {src().title}
                                   </Text>
                                   <If when={Boolean(pluginTag)}>
                                     <ToneBadge label={pluginTag} tone="neutral" />
+                                  </If>
+                                  <If when={addedCount() > 0}>
+                                    <View
+                                      testID={`gallery-added-count-${src().source_id}`}
+                                      class="px-1.5 py-0.5 rounded-full bg-tint-group"
+                                    >
+                                      <Text class="text-[10px] font-medium text-ink-secondary tabular-nums">
+                                        {isZhLocale()
+                                          ? `已添加 · ${addedCount()}`
+                                          : `Added · ${addedCount()}`}
+                                      </Text>
+                                    </View>
                                   </If>
                                   <If when={isDisabled}>
                                     <ToneBadge
@@ -591,7 +886,11 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   >
                                     <Text
                                       class={`text-[11px] font-medium ${
-                                        active ? "text-background" : "text-foreground"
+                                        active
+                                          ? "text-background"
+                                          : isDisabled
+                                            ? "text-ink-tertiary"
+                                            : "text-foreground"
                                       }`}
                                     >
                                       {sz()}
@@ -621,24 +920,47 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                           : [src().default_size];
                       const isDisabled = src().enabled === false;
                       const pluginTag = getPluginDisplayLabel(src().plugin_id);
+                      const addedCount = () => getAddedCount(src().source_id);
                       return (
                         <View
                           testID={`gallery-source-${src().source_id}`}
                           style={G2}
-                          class={`rounded-[16px] bg-surface border border-border/60 p-3.5 gap-3 ${
-                            isDisabled ? "opacity-80" : ""
+                          class={`rounded-[16px] border p-3.5 gap-3 ${
+                            isDisabled
+                              ? "bg-tint-group border-border/40"
+                              : "bg-surface border-border/60"
                           }`}
                         >
                           <View class="flex-row items-start justify-between gap-2">
                             <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                              <ToneIcon name={resolveIconName(src().icon, "blocks")} size={16} />
+                              <ToneIcon
+                                name={resolveIconName(src().icon, "blocks")}
+                                size={16}
+                                class={isDisabled ? "tint-ink-tertiary" : "tint-ink-secondary"}
+                              />
                               <View class="flex-1 min-w-0 gap-0.5">
                                 <View class="flex-row items-center gap-1.5 flex-wrap">
-                                  <Text class="text-sm font-medium text-foreground truncate">
+                                  <Text
+                                    class={`text-sm font-medium truncate ${
+                                      isDisabled ? "text-ink-secondary" : "text-foreground"
+                                    }`}
+                                  >
                                     {src().title}
                                   </Text>
                                   <If when={Boolean(pluginTag)}>
                                     <ToneBadge label={pluginTag} tone="neutral" />
+                                  </If>
+                                  <If when={addedCount() > 0}>
+                                    <View
+                                      testID={`gallery-added-count-${src().source_id}`}
+                                      class="px-1.5 py-0.5 rounded-full bg-tint-group"
+                                    >
+                                      <Text class="text-[10px] font-medium text-ink-secondary tabular-nums">
+                                        {isZhLocale()
+                                          ? `已添加 · ${addedCount()}`
+                                          : `Added · ${addedCount()}`}
+                                      </Text>
+                                    </View>
                                   </If>
                                   <If when={isDisabled}>
                                     <ToneBadge
@@ -701,7 +1023,11 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
                                   >
                                     <Text
                                       class={`text-[11px] font-medium ${
-                                        active ? "text-background" : "text-foreground"
+                                        active
+                                          ? "text-background"
+                                          : isDisabled
+                                            ? "text-ink-tertiary"
+                                            : "text-foreground"
                                       }`}
                                     >
                                       {sz()}
@@ -719,6 +1045,52 @@ export function WidgetGallerySheet(props: WidgetGallerySheetProps): JSX.Element 
               </If>
             </View>
           </If>
+        </If>
+
+        {/* Optional 4th tab: Curated Scene Templates */}
+        <If when={activeTab() === "template" && Boolean(props.onApplyTemplate)}>
+          <View class="gap-2.5" testID="gallery-template-list">
+            <Each of={TEMPLATE_SPECS} key={(tpl) => tpl.id}>
+              {(tpl) => (
+                <View
+                  testID={`gallery-template-${tpl().id}`}
+                  style={G2}
+                  class="rounded-[16px] bg-surface border border-border/60 p-3.5 gap-2.5"
+                >
+                  <View class="flex-row items-start justify-between gap-2">
+                    <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                      <ToneIcon name={tpl().icon} size={16} class="tint-ink-secondary" />
+                      <View class="flex-1 min-w-0 gap-0.5">
+                        <Text class="text-sm font-medium text-foreground truncate">
+                          {isZhLocale() ? tpl().titleZh : tpl().titleEn}
+                        </Text>
+                        <Text class="text-xs text-ink-tertiary">
+                          {isZhLocale() ? tpl().descZh : tpl().descEn}
+                        </Text>
+                      </View>
+                    </View>
+                    <ToneButton
+                      testID={`gallery-apply-template-${tpl().id}`}
+                      label={isZhLocale() ? "应用" : "Apply"}
+                      variant="primary"
+                      size="sm"
+                      onPress={() => {
+                        props.onApplyTemplate?.(tpl().id);
+                        props.onClose();
+                      }}
+                    />
+                  </View>
+                  <View class="flex-row items-center">
+                    <View class="px-2 py-0.5 rounded-full bg-tint-group">
+                      <Text class="text-[11px] text-ink-secondary">
+                        {isZhLocale() ? tpl().metaZh : tpl().metaEn}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              )}
+            </Each>
+          </View>
         </If>
       </View>
     </ToneSheet>

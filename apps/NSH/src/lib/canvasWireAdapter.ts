@@ -20,6 +20,7 @@ import type {
   WidgetChartPoint,
   WidgetChartSeries,
   WidgetChecklistItem,
+  WidgetDensity,
   WidgetListItem,
   WidgetPrimitiveSpec,
   WidgetSize,
@@ -131,11 +132,27 @@ function toServerAccent(raw?: WidgetAccent): "neutral" | "brand" | "warning" {
   }
 }
 
+function normalizeDensityFromServer(raw: unknown): WidgetDensity | undefined {
+  if (raw === "comfortable" || raw === "compact") {
+    return raw;
+  }
+  return undefined;
+}
+
+function toServerDensity(raw?: WidgetDensity): WidgetDensity {
+  return raw === "compact" ? "compact" : "comfortable";
+}
+
 function normalizeAppearanceFromServer(raw: unknown): WidgetAppearance | undefined {
   if (!isObject(raw)) return undefined;
   const surface = normalizeSurface(raw.surface);
   const accent = normalizeAccentFromServer(raw.accent);
-  return accent ? { surface, accent } : { surface };
+  const density = normalizeDensityFromServer(raw.density);
+  return {
+    surface,
+    ...(accent ? { accent } : {}),
+    ...(density ? { density } : {}),
+  };
 }
 
 /**
@@ -334,7 +351,7 @@ export function toServerCanvasLayout(layout: CanvasLayout): Record<string, unkno
         appearance: {
           surface: normalizeSurface(w.appearance?.surface),
           accent: toServerAccent(w.appearance?.accent),
-          density: "comfortable",
+          density: toServerDensity(w.appearance?.density),
         },
         config,
         spec: null,
@@ -727,10 +744,92 @@ export function normalizeServerPrimitiveSpec(
         meta: asString(it.meta),
         uri: asString(it.uri ?? it.href),
       }));
+      const rawAllowAdd = raw.allow_add ?? raw.allowAdd;
+      const allow_add = typeof rawAllowAdd === "boolean" ? rawAllowAdd : undefined;
       return {
         kind: "checklist",
         items,
+        ...(allow_add !== undefined ? { allow_add } : {}),
         empty_text: asString(raw.empty_text),
+      };
+    }
+
+    case "quick_input": {
+      return {
+        kind: "quick_input",
+        placeholder: asString(raw.placeholder ?? fallbackConfig?.placeholder),
+        submit_label: asString(
+          raw.submit_label ??
+            raw.submitLabel ??
+            fallbackConfig?.submit_label ??
+            fallbackConfig?.submitLabel,
+        ),
+        submit_command: asString(
+          raw.submit_command ??
+            raw.submitCommand ??
+            fallbackConfig?.submit_command ??
+            fallbackConfig?.submitCommand,
+        ),
+        hint: asString(raw.hint ?? fallbackConfig?.hint),
+      };
+    }
+
+    case "mini_table": {
+      const columns: string[] = Array.isArray(raw.columns)
+        ? raw.columns
+            .map((col) => asString(col))
+            .filter((col): col is string => col !== undefined)
+        : [];
+      const rows: Record<string, string>[] = Array.isArray(raw.rows)
+        ? raw.rows.filter(isObject).map((row) => {
+            const normalizedRow: Record<string, string> = {};
+            for (const [key, value] of Object.entries(row)) {
+              if (value === null || value === undefined) {
+                normalizedRow[key] = "";
+              } else if (Array.isArray(value)) {
+                normalizedRow[key] = value
+                  .filter((item) => item !== null && item !== undefined)
+                  .map((item) => String(item))
+                  .join(", ");
+              } else {
+                normalizedRow[key] = String(value);
+              }
+            }
+            return normalizedRow;
+          })
+        : [];
+      return {
+        kind: "mini_table",
+        columns,
+        rows,
+        empty_text: asString(raw.empty_text ?? raw.emptyText),
+      };
+    }
+
+    case "timeline": {
+      const rawNodes = Array.isArray(raw.nodes) ? raw.nodes : [];
+      const nodes = rawNodes.filter(isObject).map((node) => {
+        const rawStatus = node.status;
+        const status: "done" | "active" | "pending" | "warning" | undefined =
+          rawStatus === "done" ||
+          rawStatus === "active" ||
+          rawStatus === "pending" ||
+          rawStatus === "warning"
+            ? rawStatus
+            : undefined;
+        return {
+          id: asString(node.id),
+          time: String(node.time ?? ""),
+          title: String(node.title ?? node.label ?? ""),
+          subtitle: asString(node.subtitle),
+          status,
+          uri: asString(node.uri ?? node.href),
+        };
+      });
+      return {
+        kind: "timeline",
+        nodes,
+        empty_text: asString(raw.empty_text ?? raw.emptyText),
       };
     }
 

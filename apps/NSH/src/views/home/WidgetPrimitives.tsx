@@ -1,13 +1,13 @@
 /**
- * Native NSH v0.12 renderers for all 12 business-agnostic Widget Primitives (ADR-0004):
+ * Native NSH v0.12 renderers for all 15 business-agnostic Widget Primitives (ADR-0004):
  * stat, stat_grid, countdown, progress, chart, calendar, list, checklist,
- * actions, markdown, split, tabs.
+ * quick_input, mini_table, timeline, actions, markdown, split, tabs.
  *
  * Strictly obeys NSH TSX rules (no props destructuring, all text in <Text>,
  * reactive signals for local state, monochrome Tone UI surfaces).
  */
 import { computed, type JSX, Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox } from "nsh/base";
+import { Button } from "nsh/base";
 import { Arc, Line, Plot } from "nsh/base/plot";
 import { t } from "../../lib/i18n";
 import type { WidgetListItem, WidgetPrimitiveSpec } from "../../lib/types";
@@ -15,8 +15,21 @@ import { G2, MOTION, ToneBadge, ToneIcon, type ToneIconName, ToneSegmented } fro
 import { navigate, quickCaptureOpen } from "../../lib/store";
 import { CalendarPrimitive, filterCalendarSplitItems } from "./primitives/CalendarPrimitive";
 import { ChartPrimitive } from "./primitives/ChartPrimitive";
+import { ChecklistPrimitive } from "./primitives/ChecklistPrimitive";
+import {
+  MiniTablePrimitive,
+  QuickInputPrimitive,
+  TimelinePrimitive,
+} from "./primitives/ExtraPrimitives";
 
-export { CalendarPrimitive, ChartPrimitive };
+export {
+  CalendarPrimitive,
+  ChartPrimitive,
+  ChecklistPrimitive,
+  MiniTablePrimitive,
+  QuickInputPrimitive,
+  TimelinePrimitive,
+};
 
 const VALID_ICONS: ReadonlySet<string> = new Set<ToneIconName>([
   "home",
@@ -60,7 +73,9 @@ export function resolveIconName(raw?: string, fallback: ToneIconName = "blocks")
 export interface WidgetInteractionHandlers {
   onUri?: (uri: string) => void;
   onCommand?: (command: string) => void;
-  onToggleChecklist?: (itemId: string, checked: boolean) => void;
+  onToggleChecklist?: (itemId: string, checked: boolean, widgetId?: string) => void;
+  onAddChecklistItem?: (label: string, widgetId?: string) => void;
+  onQuickInputSubmit?: (value: string, command?: string, widgetId?: string) => void;
 }
 
 /** Routes standard `fdb://` deep links or builtin widget commands to NSH views. */
@@ -192,6 +207,7 @@ function extractProgressSegments(
 
 export interface WidgetPrimitiveRendererProps {
   spec: WidgetPrimitiveSpec;
+  widgetId?: string;
   inverted?: boolean;
   compact?: boolean;
   handlers?: WidgetInteractionHandlers;
@@ -431,48 +447,53 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
 
       case "checklist": {
         return (
-          <View class="flex-1 gap-1" testID="primitive-checklist">
-            <If
-              when={spec.items.length > 0}
-              else={
-                <View class="flex-1 items-center justify-center py-3">
-                  <Text class={`text-xs ${mutedText()}`}>
-                    {spec.empty_text ?? t("widget.checklist.empty")}
-                  </Text>
-                </View>
+          <ChecklistPrimitive
+            spec={spec}
+            widgetId={props.widgetId}
+            inverted={props.inverted}
+            onToggle={props.handlers?.onToggleChecklist}
+            onAdd={props.handlers?.onAddChecklistItem}
+            onOpenUri={(uri) => dispatchWidgetAction(uri, undefined, props.handlers)}
+          />
+        );
+      }
+
+      case "quick_input": {
+        return (
+          <QuickInputPrimitive
+            spec={spec}
+            widgetId={props.widgetId}
+            inverted={props.inverted}
+            onSubmit={(val, cmd, wid) => {
+              if (props.handlers?.onQuickInputSubmit) {
+                props.handlers.onQuickInputSubmit(val, cmd, wid);
+                return;
               }
-            >
-              <Scroll class="flex-1" contentClass="gap-1">
-                <Each of={spec.items} key={(item) => item.id}>
-                  {(item) => (
-                    <View class="flex-row items-center gap-2 px-1.5 py-1 rounded-[8px]">
-                      <Checkbox
-                        testID={`checklist-item-${item().id}`}
-                        checked={item().checked}
-                        onChange={(e) =>
-                          props.handlers?.onToggleChecklist?.(item().id, e.checked)
-                        }
-                        indicatorClass="w-4 h-4 rounded-[5px] border border-border items-center justify-center"
-                      />
-                      <Text
-                        style={{ numberOfLines: 1 }}
-                        class={`text-sm flex-1 line-clamp-1 truncate ${
-                          item().checked ? `line-through ${mutedText()}` : primaryText()
-                        }`}
-                      >
-                        {item().label}
-                      </Text>
-                      <If when={Boolean(item().meta)}>
-                        <Text class={`text-xs tabular-nums ${mutedText()}`}>
-                          {item().meta ?? ""}
-                        </Text>
-                      </If>
-                    </View>
-                  )}
-                </Each>
-              </Scroll>
-            </If>
-          </View>
+              if (cmd) {
+                dispatchWidgetAction(undefined, cmd, props.handlers);
+              }
+            }}
+          />
+        );
+      }
+
+      case "mini_table": {
+        return (
+          <MiniTablePrimitive
+            spec={spec}
+            inverted={props.inverted}
+            compact={props.compact}
+          />
+        );
+      }
+
+      case "timeline": {
+        return (
+          <TimelinePrimitive
+            spec={spec}
+            inverted={props.inverted}
+            onNodePress={(uri) => dispatchWidgetAction(uri, undefined, props.handlers)}
+          />
         );
       }
 
@@ -533,6 +554,7 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
         return (
           <SplitPrimitive
             spec={spec}
+            widgetId={props.widgetId}
             inverted={props.inverted}
             handlers={props.handlers}
           />
@@ -540,12 +562,19 @@ export function WidgetPrimitiveRenderer(props: WidgetPrimitiveRendererProps): JS
       }
 
       case "tabs": {
-        return <TabsPrimitive spec={spec} inverted={props.inverted} handlers={props.handlers} />;
+        return (
+          <TabsPrimitive
+            spec={spec}
+            widgetId={props.widgetId}
+            inverted={props.inverted}
+            handlers={props.handlers}
+          />
+        );
       }
     }
   };
 
-  return renderInner(props.spec);
+  return <View class="flex-1 min-h-0">{() => renderInner(props.spec)}</View>;
 }
 
 function ReactiveListPrimitive(props: {
@@ -636,6 +665,7 @@ function ReactiveListPrimitive(props: {
 
 function SplitPrimitive(props: {
   spec: Extract<WidgetPrimitiveSpec, { kind: "split" }>;
+  widgetId?: string;
   inverted?: boolean;
   handlers?: WidgetInteractionHandlers;
 }): JSX.Element {
@@ -691,6 +721,7 @@ function SplitPrimitive(props: {
               else={
                 <WidgetPrimitiveRenderer
                   spec={props.spec.left}
+                  widgetId={props.widgetId}
                   inverted={props.inverted}
                   compact={true}
                   handlers={props.handlers}
@@ -728,6 +759,7 @@ function SplitPrimitive(props: {
               else={
                 <WidgetPrimitiveRenderer
                   spec={props.spec.right}
+                  widgetId={props.widgetId}
                   inverted={props.inverted}
                   compact={true}
                   handlers={props.handlers}
@@ -759,6 +791,7 @@ function SplitPrimitive(props: {
 
 function TabsPrimitive(props: {
   spec: Extract<WidgetPrimitiveSpec, { kind: "tabs" }>;
+  widgetId?: string;
   inverted?: boolean;
   handlers?: WidgetInteractionHandlers;
 }): JSX.Element {
@@ -784,6 +817,7 @@ function TabsPrimitive(props: {
             <If when={activeTab() === tab().id}>
               <WidgetPrimitiveRenderer
                 spec={tab().content}
+                widgetId={props.widgetId}
                 inverted={props.inverted}
                 compact={true}
                 handlers={props.handlers}
