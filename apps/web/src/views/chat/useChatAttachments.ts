@@ -153,6 +153,13 @@ export async function prepareChatAttachmentBatch(
   };
 }
 
+function hasDraggedFiles(dataTransfer: DataTransfer | null | undefined): boolean {
+  if (!dataTransfer) return false;
+  if (dataTransfer.files && dataTransfer.files.length > 0) return true;
+  if (!dataTransfer.types) return false;
+  return Array.from(dataTransfer.types).includes('Files');
+}
+
 export function useChatAttachments(conversationId: string | null) {
   const [attachments, setAttachments] = useState<readonly ChatAttachment[]>([]);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
@@ -176,7 +183,15 @@ export function useChatAttachments(conversationId: string | null) {
   }, [conversationId, revokeAllPreviews]);
 
   useEffect(() => {
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setDragState('idle');
+    };
+    window.addEventListener('dragend', resetDrag);
+    window.addEventListener('blur', resetDrag);
     return () => {
+      window.removeEventListener('dragend', resetDrag);
+      window.removeEventListener('blur', resetDrag);
       revokeAllPreviews();
     };
   }, [revokeAllPreviews]);
@@ -302,20 +317,22 @@ export function useChatAttachments(conversationId: string | null) {
   );
 
   const handleDragEnter = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer?.types.includes('Files')) return;
+    if (!hasDraggedFiles(event.dataTransfer)) return;
     event.preventDefault();
     dragDepthRef.current += 1;
     setDragState('over');
   }, []);
 
   const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer?.types.includes('Files')) return;
+    if (!hasDraggedFiles(event.dataTransfer)) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = 'copy';
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
   }, []);
 
   const handleDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer?.types.includes('Files')) return;
+    if (!hasDraggedFiles(event.dataTransfer) && dragDepthRef.current === 0) return;
     event.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) {

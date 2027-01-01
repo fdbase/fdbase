@@ -295,6 +295,7 @@ export async function runChatMessageStream(p: RunChatStreamParams): Promise<void
         finishThinkingFor(targetId);
         settleToolsFor(targetId, 'failed', '执行失败');
         setStreamPhase({ kind: 'error', message: ev.message || '生成回复时发生错误。' });
+        if (!hasAssistantOutput) extra?.onSendFailed?.();
         if (rollbackMessages && !hasAssistantOutput) {
           setMessages([...rollbackMessages]);
         } else {
@@ -341,6 +342,7 @@ export async function runChatMessageStream(p: RunChatStreamParams): Promise<void
             );
           }
           if (!hasAssistantOutput) {
+            extra?.onSendFailed?.();
             setStreamPhase({ kind: 'error', message: '流式连接意外中断，未收到完整回复。' });
           }
         }
@@ -364,6 +366,7 @@ export async function runChatMessageStream(p: RunChatStreamParams): Promise<void
         );
       }
     } else if (sameConversation) {
+      if (!hasAssistantOutput) extra?.onSendFailed?.();
       setStreamPhase({ kind: 'error', message: humanizeApiError(err) });
       if (rollbackMessages && !hasAssistantOutput) {
         setMessages([...rollbackMessages]);

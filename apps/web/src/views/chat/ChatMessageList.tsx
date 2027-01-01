@@ -28,6 +28,7 @@ import { ChatMessageItem } from './ChatMessageItem';
 import { buildMergedChatTimeline } from './chatSessionHelpers';
 import { InlineApprovalCard } from './InlineApprovalCard';
 import { LocalRunTurnView } from './LocalRunTurnView';
+import { SelectionQuoteToolbar, type SelectionQuotePayload } from './SelectionQuoteToolbar';
 import {
   extractCompactionFromMetadata,
   formatTimeDivider,
@@ -64,6 +65,7 @@ export interface ChatMessageListProps {
   readonly onLoadOlderHistory?: () => void;
   readonly onPickStarter: (prompt: string) => void;
   readonly onQuote: (target: QuoteTarget) => void;
+  readonly onQuoteSelection?: (payload: SelectionQuotePayload) => void;
   readonly onEditAndResend: (messageId: MessageId, nextContent: string) => void;
   readonly onRegenerate: (assistantMessageId: MessageId) => void;
   readonly onDecideApproval: (id: ApprovalId, decision: 'approve' | 'reject') => void;
@@ -112,6 +114,7 @@ export function ChatMessageList({
   onLoadOlderHistory,
   onPickStarter,
   onQuote,
+  onQuoteSelection,
   onEditAndResend,
   onRegenerate,
   onDecideApproval,
@@ -305,41 +308,40 @@ export function ChatMessageList({
                 {dividerAbove ? (
                   <ChatCompactionDivider entry={dividerAbove} />
                 ) : null}
-                {!isLegacySystemCompactionOnly ? (
-                  <ChatMessageItem
-                    message={msg}
-                    conversation={conversation}
-                    showTimeDivider={showDivider}
-                    quotedMsg={
-                      msg.reply_to_id ? messageById.get(msg.reply_to_id) : undefined
-                    }
-                    linkedApproval={
-                      msg.approval_id ? approvalById.get(msg.approval_id) : undefined
-                    }
-                    liveToolSteps={streamedToolTraces[msg.id]}
-                    liveThinking={streamedThinking[msg.id]}
-                    decidingId={decidingId}
-                    decideError={
-                      msg.approval_id
-                        ? (decideErrors[msg.approval_id] ?? null)
-                        : null
-                    }
-                    isAnyStreaming={isAnyStreaming}
-                    canRegenerate={msg.role === 'assistant' && hasPrecedingUser}
-                    onQuote={onQuote}
-                    onEditAndResend={onEditAndResend}
-                    onRegenerate={onRegenerate}
-                    onDecideApproval={onDecideApproval}
-                    onJumpToApprovals={onJumpToApprovals}
-                    onArtifactAction={onArtifactAction}
-                    onOpenFdbUri={onOpenFdbUri}
-                    onOpenCitation={onOpenCitation}
-                    onOpenSplitPane={onOpenSplitPane}
-                    onNavigateFdbUri={onNavigateFdbUri}
-                    onOpenDocument={onOpenDocument}
-                    onNavigateSection={onNavigateSection}
-                  />
-                ) : null}
+                {!isLegacySystemCompactionOnly ? (() => {
+                  const itemNode = (
+                    <ChatMessageItem
+                      message={msg}
+                      conversation={conversation}
+                      showTimeDivider={showDivider}
+                      quotedMsg={msg.reply_to_id ? messageById.get(msg.reply_to_id) : undefined}
+                      linkedApproval={msg.approval_id ? approvalById.get(msg.approval_id) : undefined}
+                      liveToolSteps={streamedToolTraces[msg.id]}
+                      liveThinking={streamedThinking[msg.id]}
+                      decidingId={decidingId}
+                      decideError={msg.approval_id ? (decideErrors[msg.approval_id] ?? null) : null}
+                      isAnyStreaming={isAnyStreaming}
+                      canRegenerate={msg.role === 'assistant' && hasPrecedingUser}
+                      onQuote={onQuote}
+                      onEditAndResend={onEditAndResend}
+                      onRegenerate={onRegenerate}
+                      onDecideApproval={onDecideApproval}
+                      onJumpToApprovals={onJumpToApprovals}
+                      onArtifactAction={onArtifactAction}
+                      onOpenFdbUri={onOpenFdbUri}
+                      onOpenCitation={onOpenCitation}
+                      onOpenSplitPane={onOpenSplitPane}
+                      onNavigateFdbUri={onNavigateFdbUri}
+                      onOpenDocument={onOpenDocument}
+                      onNavigateSection={onNavigateSection}
+                    />
+                  );
+                  return msg.role === 'assistant' ? (
+                    <div className="chat-msg-assistant" data-message-id={msg.id}>
+                      {itemNode}
+                    </div>
+                  ) : itemNode;
+                })() : null}
                 {localDividersBelow.map((div) => (
                   <ChatCompactionDivider key={div.id} entry={div} />
                 ))}
@@ -365,6 +367,13 @@ export function ChatMessageList({
           <MemoryDreamStreamSlot spaceId={conversation.space_id} />
         </div>
       </div>
+
+      {onQuoteSelection ? (
+        <SelectionQuoteToolbar
+          containerRef={streamContainerRef}
+          onQuoteSelection={onQuoteSelection}
+        />
+      ) : null}
 
       {showScrollBottom ? (
         <div className="chat-scroll-bottom-wrap">

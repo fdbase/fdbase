@@ -13,6 +13,7 @@ import { ChatResourceMentionPopover } from './ChatResourceMentionPopover';
 import { ChatSlashPopover } from './ChatSlashPopover';
 import type { ChatAttachment, MentionResourceItem } from './types';
 import { ZCodeComposer } from './ZCodeComposer';
+import type { ClipboardTextChip, ComposerPermissionMode, SelectionQuoteItem } from './zcodeComposerHelpers';
 
 export interface ChatComposerPanelProps {
   readonly conversation: ConversationSummary;
@@ -20,6 +21,7 @@ export interface ChatComposerPanelProps {
   readonly draft: string;
   readonly isAnyStreaming: boolean;
   readonly isSubmitting?: boolean;
+  readonly isDragOver?: boolean;
   readonly hasSplitPane?: boolean;
   readonly isLocalEngineSelected: boolean;
   readonly activeHarnessLabel?: string;
@@ -46,6 +48,15 @@ export interface ChatComposerPanelProps {
   readonly queuedMessages: readonly QueuedComposerMessage[];
   readonly onRemoveQueued: (id: string) => void;
   readonly onClearQueued: () => void;
+  readonly onSteerQueued?: (item: QueuedComposerMessage) => void;
+  readonly onSteerSubmit?: () => void;
+  readonly clipboardChips?: readonly ClipboardTextChip[];
+  readonly onAddClipboardChip?: (chip: ClipboardTextChip) => void;
+  readonly onRemoveClipboardChip?: (id: string) => void;
+  readonly selectionQuotes?: readonly SelectionQuoteItem[];
+  readonly onRemoveSelectionQuote?: (id: string) => void;
+  readonly permissionMode?: ComposerPermissionMode;
+  readonly onPermissionModeChange?: (mode: ComposerPermissionMode) => void;
   readonly slashOpen: boolean;
   readonly skillPickerOpen: boolean;
   readonly mentionOpen: boolean;
@@ -100,12 +111,15 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
   const voiceTitle = !props.desktop
     ? '离线语音听写（桌面端可用）'
     : props.voiceStatus?.available
-      ? props.voiceStatus.active
-        ? '离线语音听写监听中'
-        : '离线语音听写已就绪'
+      ? props.voiceStatus.active ? '离线语音听写监听中' : '离线语音听写已就绪'
       : '离线语音听写未启用';
 
-  const canSubmit = !props.isSubmitting && (props.draft.trim().length > 0 || props.attachments.length > 0);
+  const canSubmit =
+    !props.isSubmitting &&
+    (props.draft.trim().length > 0 ||
+      props.attachments.length > 0 ||
+      (props.clipboardChips?.length ?? 0) > 0 ||
+      (props.selectionQuotes?.length ?? 0) > 0);
   const hasOpenOverlay =
     props.slashOpen || props.skillPickerOpen || props.mentionOpen ||
     props.composerMenu !== 'none' || props.sessionSearchOpen || Boolean(props.hasSplitPane);
@@ -120,9 +134,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         aria-hidden="true"
         tabIndex={-1}
         onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            props.onAddFiles(e.target.files);
-          }
+          if (e.target.files && e.target.files.length > 0) props.onAddFiles(e.target.files);
           e.target.value = '';
         }}
       />
@@ -138,6 +150,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         }
         disabled={Boolean(props.isSubmitting)}
         isStreaming={props.isAnyStreaming}
+        isDragOver={props.isDragOver}
         hasOpenOverlay={hasOpenOverlay}
         canSubmit={canSubmit}
         models={props.gatewayModels}
@@ -154,6 +167,15 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         queuedMessages={props.isLocalEngineSelected ? [] : props.queuedMessages}
         onRemoveQueued={props.onRemoveQueued}
         onClearQueued={props.onClearQueued}
+        onSteerQueued={props.isLocalEngineSelected ? undefined : props.onSteerQueued}
+        onSteerSubmit={props.isLocalEngineSelected ? undefined : props.onSteerSubmit}
+        clipboardChips={props.clipboardChips}
+        onAddClipboardChip={props.onAddClipboardChip}
+        onRemoveClipboardChip={props.onRemoveClipboardChip}
+        selectionQuotes={props.selectionQuotes}
+        onRemoveSelectionQuote={props.onRemoveSelectionQuote}
+        permissionMode={props.permissionMode}
+        onPermissionModeChange={props.onPermissionModeChange}
         onPasteImage={props.onPasteImage}
         onChange={props.onChange}
         onPaste={props.onPaste}
@@ -226,45 +248,23 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
           <>
             {props.replyTo ? (
               <div className="composer-reply-preview">
-                <span className="composer-reply-text">
-                  引用 {props.replyTo.author}：{props.replyTo.excerpt}
-                </span>
-                <button
-                  type="button"
-                  className="composer-reply-close"
-                  onClick={props.onClearReplyTo}
-                  aria-label="取消引用"
-                >
+                <span className="composer-reply-text">引用 {props.replyTo.author}：{props.replyTo.excerpt}</span>
+                <button type="button" className="composer-reply-close" onClick={props.onClearReplyTo} aria-label="取消引用">
                   <X size={13} strokeWidth={1.75} />
                 </button>
               </div>
             ) : null}
 
-            <ChatAttachmentStrip
-              attachments={props.attachments}
-              onRemove={props.onRemoveAttachment}
-            />
+            <ChatAttachmentStrip attachments={props.attachments} onRemove={props.onRemoveAttachment} />
 
             {props.activeSkill || props.citedResources.length > 0 ? (
-              <div
-                className="composer-citation-chips"
-                aria-label="已附加技能与引用资源"
-              >
+              <div className="composer-citation-chips" aria-label="已附加技能与引用资源">
                 {props.activeSkill ? (
                   <span className="composer-skill-chip">
                     <Sparkles size={11} strokeWidth={1.75} aria-hidden="true" />
-                    <span className="composer-skill-chip-slug">
-                      /{props.activeSkill.slug}
-                    </span>
-                    <span className="composer-citation-chip-title">
-                      {props.activeSkill.name}
-                    </span>
-                    <button
-                      type="button"
-                      className="composer-citation-chip-remove"
-                      aria-label={`移除技能 /${props.activeSkill.slug}`}
-                      onClick={props.onClearActiveSkill}
-                    >
+                    <span className="composer-skill-chip-slug">/{props.activeSkill.slug}</span>
+                    <span className="composer-citation-chip-title">{props.activeSkill.name}</span>
+                    <button type="button" className="composer-citation-chip-remove" aria-label={`移除技能 /${props.activeSkill.slug}`} onClick={props.onClearActiveSkill}>
                       <X size={11} strokeWidth={2} />
                     </button>
                   </span>
@@ -272,21 +272,10 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
                 {props.citedResources.map((res) => (
                   <span key={`${res.kind}-${res.id}`} className="composer-citation-chip">
                     <span className="composer-citation-at" aria-hidden="true">
-                      {res.kind === 'table' ? (
-                        <Table2 size={11} strokeWidth={1.75} />
-                      ) : (
-                        '@'
-                      )}
+                      {res.kind === 'table' ? <Table2 size={11} strokeWidth={1.75} /> : '@'}
                     </span>
-                    <span className="composer-citation-chip-title">
-                      {res.title}
-                    </span>
-                    <button
-                      type="button"
-                      className="composer-citation-chip-remove"
-                      aria-label={`移除引用 ${res.title}`}
-                      onClick={() => props.onRemoveCitedResource(res.id)}
-                    >
+                    <span className="composer-citation-chip-title">{res.title}</span>
+                    <button type="button" className="composer-citation-chip-remove" aria-label={`移除引用 ${res.title}`} onClick={() => props.onRemoveCitedResource(res.id)}>
                       <X size={11} strokeWidth={2} />
                     </button>
                   </span>
@@ -297,12 +286,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         }
         leftActions={
           <>
-            <Popover.Root
-              open={props.composerMenu === 'attach'}
-              onOpenChange={(open) =>
-                props.onComposerMenuChange(open ? 'attach' : 'none')
-              }
-            >
+            <Popover.Root open={props.composerMenu === 'attach'} onOpenChange={(open) => props.onComposerMenuChange(open ? 'attach' : 'none')}>
               <Popover.Trigger
                 className={`composer-plus-btn${props.composerMenu === 'attach' || props.slashOpen || props.skillPickerOpen || props.mentionOpen ? ' is-active' : ''}`}
                 aria-label="添加上下文、附件或命令"
@@ -313,14 +297,7 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
               <Popover.Portal>
                 <Popover.Positioner side="top" align="start" sideOffset={8}>
                   <Popover.Popup className="composer-attach-menu">
-                    <button
-                      type="button"
-                      className="composer-attach-menu-item"
-                      onClick={() => {
-                        props.onComposerMenuChange('none');
-                        fileInputRef.current?.click();
-                      }}
-                    >
+                    <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); fileInputRef.current?.click(); }}>
                       <Paperclip size={14} strokeWidth={1.75} />
                       <span>上传图片或文件附件</span>
                     </button>
@@ -336,25 +313,11 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
                       <AtSign size={14} strokeWidth={1.75} />
                       <span>引用页面 / 数据表 / 文件</span>
                     </button>
-                    <button
-                      type="button"
-                      className="composer-attach-menu-item"
-                      onClick={() => {
-                        props.onComposerMenuChange('none');
-                        props.onToggleSkillPicker();
-                      }}
-                    >
+                    <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); props.onToggleSkillPicker(); }}>
                       <Sparkles size={14} strokeWidth={1.75} />
                       <span>选用空间技能</span>
                     </button>
-                    <button
-                      type="button"
-                      className="composer-attach-menu-item"
-                      onClick={() => {
-                        props.onComposerMenuChange('none');
-                        props.onToggleSlashPopover();
-                      }}
-                    >
+                    <button type="button" className="composer-attach-menu-item" onClick={() => { props.onComposerMenuChange('none'); props.onToggleSlashPopover(); }}>
                       <Terminal size={14} strokeWidth={1.75} />
                       <span>斜杠命令与工具</span>
                     </button>
@@ -364,31 +327,14 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
             </Popover.Root>
 
             {props.desktop && props.localHarnesses.length > 0 ? (
-              <Select
-                ariaLabel="选择执行引擎"
-                className="composer-select"
-                value={props.selectedEngine}
-                onChange={props.onSelectEngine}
-                options={[...props.engineOptions]}
-              />
+              <Select ariaLabel="选择执行引擎" className="composer-select" value={props.selectedEngine} onChange={props.onSelectEngine} options={[...props.engineOptions]} />
             ) : null}
 
             {props.isLocalEngineSelected ? (
-              <Popover.Root
-                open={props.composerMenu === 'cwd'}
-                onOpenChange={(open) =>
-                  props.onComposerMenuChange(open ? 'cwd' : 'none')
-                }
-              >
-                <Popover.Trigger
-                  className={`composer-cwd-pill${props.composerMenu === 'cwd' ? ' is-active' : ''}`}
-                  aria-label="选择本机工作目录"
-                  title={props.selectedCwd || '选择本机工作目录'}
-                >
+              <Popover.Root open={props.composerMenu === 'cwd'} onOpenChange={(open) => props.onComposerMenuChange(open ? 'cwd' : 'none')}>
+                <Popover.Trigger className={`composer-cwd-pill${props.composerMenu === 'cwd' ? ' is-active' : ''}`} aria-label="选择本机工作目录" title={props.selectedCwd || '选择本机工作目录'}>
                   <FolderOpen size={13} strokeWidth={1.75} />
-                  <span className="truncate">
-                    {props.selectedCwd ? basenamePath(props.selectedCwd) : '工作目录'}
-                  </span>
+                  <span className="truncate">{props.selectedCwd ? basenamePath(props.selectedCwd) : '工作目录'}</span>
                 </Popover.Trigger>
                 <Popover.Portal>
                   <Popover.Positioner side="top" align="start" sideOffset={8}>
@@ -403,18 +349,11 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
                                 key={folder.path}
                                 type="button"
                                 className={`composer-cwd-option${isCurrent ? ' is-selected' : ''}`}
-                                onClick={() => {
-                                  props.onSelectCwd(folder.path);
-                                  props.onComposerMenuChange('none');
-                                }}
+                                onClick={() => { props.onSelectCwd(folder.path); props.onComposerMenuChange('none'); }}
                               >
                                 <span className="composer-cwd-option-body">
-                                  <span className="composer-cwd-option-name truncate">
-                                    {folder.label || basenamePath(folder.path)}
-                                  </span>
-                                  <span className="composer-cwd-option-path truncate">
-                                    {folder.path}
-                                  </span>
+                                  <span className="composer-cwd-option-name truncate">{folder.label || basenamePath(folder.path)}</span>
+                                  <span className="composer-cwd-option-path truncate">{folder.path}</span>
                                 </span>
                                 {isCurrent ? <Check size={13} strokeWidth={2} /> : null}
                               </button>
@@ -422,16 +361,10 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
                           })}
                         </div>
                       ) : (
-                        <div className="composer-cwd-empty">
-                          暂无已授权目录
-                        </div>
+                        <div className="composer-cwd-empty">暂无已授权目录</div>
                       )}
                       <div className="composer-cwd-divider" />
-                      <button
-                        type="button"
-                        className="composer-attach-menu-item"
-                        onClick={props.onPickCwd}
-                      >
+                      <button type="button" className="composer-attach-menu-item" onClick={props.onPickCwd}>
                         <FolderPlus size={14} strokeWidth={1.75} />
                         <span>选择本机目录…</span>
                       </button>
@@ -444,22 +377,10 @@ export function ChatComposerPanel(props: ChatComposerPanelProps) {
         }
         rightActions={
           <>
-            <button
-              type="button"
-              className={`composer-voice-btn${props.sessionSearchOpen ? ' is-listening' : ''}`}
-              aria-label="检索历史会话"
-              title="全文检索会话 (/search)"
-              onClick={props.onToggleSessionSearch}
-            >
+            <button type="button" className={`composer-voice-btn${props.sessionSearchOpen ? ' is-listening' : ''}`} aria-label="检索历史会话" title="全文检索会话 (/search)" onClick={props.onToggleSessionSearch}>
               <Search size={14} strokeWidth={1.75} />
             </button>
-            <button
-              type="button"
-              className={`composer-voice-btn${props.voiceStatus?.active ? ' is-listening' : ''}`}
-              aria-label={voiceTitle}
-              title={voiceTitle}
-              onClick={props.onVoiceClick}
-            >
+            <button type="button" className={`composer-voice-btn${props.voiceStatus?.active ? ' is-listening' : ''}`} aria-label={voiceTitle} title={voiceTitle} onClick={props.onVoiceClick}>
               <Mic size={14} strokeWidth={1.75} />
             </button>
           </>

@@ -185,6 +185,10 @@ export function useChatPopovers({
     (e: ChangeEvent<HTMLTextAreaElement>) => {
       const val = e.target.value;
       setDraft(val);
+      if ((e as ChangeEvent<HTMLTextAreaElement> & { suppressPopovers?: boolean }).suppressPopovers) {
+        setPopover({ kind: 'none' });
+        return;
+      }
       if (!imeGuardRef.current.isComposing()) {
         syncPopoverFromText(val, e.target.selectionStart ?? val.length);
       }
@@ -264,7 +268,7 @@ export function useChatPopovers({
         }
       }
 
-      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         onSubmitRef.current();
       }

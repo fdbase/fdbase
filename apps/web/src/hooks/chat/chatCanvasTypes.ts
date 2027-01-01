@@ -33,6 +33,7 @@ export interface SendMessageExtras {
   readonly citedResources?: readonly MentionResourceItem[];
   readonly activeSkill?: SkillSummary | null;
   readonly replyTo?: QuoteTarget | null;
+  readonly onSendFailed?: () => void;
 }
 
 export interface QueuedChatPayload {

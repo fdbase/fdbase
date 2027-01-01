@@ -1,0 +1,409 @@
+/* ==========================================================================
+   ZCode Composer Parity & Selection-to-Quote Styles
+   Strictly theme.css tokens only: zero raw hex/rgba/color-mix, zero
+   wildcard transitions, fill OR border (never both), prefers-reduced-motion safe.
+   ========================================================================== */
+
+/* ==========================================================================
+   Full-Panel Tone UI Drag-and-Drop Overlay (zero child flicker)
+   ========================================================================== */
+
+.zcode-dropzone-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-24);
+  background-color: var(--surface);
+  pointer-events: none;
+  animation: fade-in var(--fade) both;
+}
+
+.zcode-dropzone-frame {
+  width: 100%;
+  height: 100%;
+  max-width: 740px;
+  max-height: 420px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  padding: var(--space-24) var(--space-32);
+  border-radius: var(--radius-xl);
+  border: 1px dashed var(--outline);
+  background-color: transparent;
+  color: var(--text);
+  text-align: center;
+}
+
+.zcode-dropzone-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zcode-dropzone-title {
+  font-size: var(--text-title3);
+  font-weight: 500;
+  line-height: var(--leading-tight);
+  color: var(--text);
+}
+
+.zcode-dropzone-hint {
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+
+.zcode-composer-card[data-drag-over='true'] {
+  border-color: var(--focus);
+}
+
+/* ==========================================================================
+   Long-Paste Clipboard Text Chips (>= 15KB)
+   ========================================================================== */
+
+.zcode-clipboard-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.zcode-clipboard-chip-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-8);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+}
+
+.zcode-clipboard-chip-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.zcode-clipboard-chip-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  background-color: var(--group);
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.zcode-clipboard-chip-meta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  min-width: 0;
+  flex: 1;
+}
+
+.zcode-clipboard-chip-title {
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.zcode-clipboard-chip-stats {
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.zcode-clipboard-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+}
+
+.zcode-clipboard-action-btn {
+  height: 22px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-xs);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-clipboard-action-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.zcode-clipboard-remove-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-clipboard-remove-btn:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.zcode-clipboard-preview {
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-s);
+  background-color: var(--code-background);
+  color: var(--secondary);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  line-height: var(--leading-body);
+  max-height: 140px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ==========================================================================
+   Selection-to-Quote Floating Toolbar & Reference Chips
+   ========================================================================== */
+
+.chat-msg-assistant {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.zcode-selection-toolbar {
+  position: fixed;
+  top: var(--quote-top, 0px);
+  left: var(--quote-left, 0px);
+  z-index: 420;
+  transform: translate(-50%, -100%);
+  padding: var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--outline);
+  background-color: var(--panel);
+  box-shadow: var(--shadow-popover);
+  animation: fade-in var(--fade) both;
+}
+
+.zcode-selection-toolbar.is-below {
+  transform: translate(-50%, 0);
+}
+
+.zcode-selection-quote-btn {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  color: var(--text);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  white-space: nowrap;
+  transition: background-color var(--hover), transform var(--press);
+}
+
+.zcode-selection-quote-btn:hover {
+  background-color: var(--field);
+}
+
+.zcode-selection-quote-btn:active {
+  transform: scale(0.97);
+}
+
+.zcode-selection-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+
+.zcode-selection-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  max-width: 100%;
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-m);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--text-caption);
+}
+
+.zcode-selection-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--secondary);
+  flex-shrink: 0;
+}
+
+.zcode-selection-chip-text {
+  min-width: 0;
+  max-width: 340px;
+  color: var(--secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zcode-selection-chip-remove {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tertiary);
+  flex-shrink: 0;
+  transition: background-color var(--hover), color var(--hover);
+}
+
+.zcode-selection-chip-remove:hover {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+/* ==========================================================================
+   Permission Mode Pill (Shift+Tab) & Auto-Mode Inline Confirmation
+   ========================================================================== */
+
+.zcode-perm-pill {
+  height: 28px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background-color var(--hover), color var(--hover), transform var(--press);
+}
+
+.zcode-perm-pill:hover:not(:disabled) {
+  background-color: var(--field-strong);
+  color: var(--text);
+}
+
+.zcode-perm-pill:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.zcode-perm-pill.is-auto {
+  background-color: var(--attention-tint);
+  color: var(--attention);
+}
+
+.zcode-perm-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-10);
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-m);
+  background-color: var(--attention-tint);
+  color: var(--attention);
+  font-size: var(--text-caption);
+}
+
+.zcode-perm-confirm-copy {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  flex: 1;
+}
+
+.zcode-perm-confirm-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  flex-shrink: 0;
+}
+
+.zcode-perm-confirm-btn {
+  height: 24px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  transition: transform var(--press);
+}
+
+.zcode-perm-confirm-btn:active {
+  transform: scale(0.97);
+}
+
+.zcode-perm-cancel-btn {
+  height: 24px;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-pill);
+  background-color: var(--field);
+  color: var(--text);
+  font-size: var(--badge-text);
+  font-weight: 500;
+  transition: background-color var(--hover);
+}
+
+.zcode-perm-cancel-btn:hover {
+  background-color: var(--field-strong);
+}
+
+/* ==========================================================================
+   Streaming Queue / Steer Micro-Hint
+   ========================================================================== */
+
+.zcode-stream-micro-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  font-size: var(--badge-text);
+  color: var(--tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.zcode-stream-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-xs);
+  background-color: var(--group);
+  color: var(--secondary);
+  font-family: var(--mono);
+  font-size: var(--badge-text);
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zcode-dropzone-overlay,
+  .zcode-selection-toolbar {
+    animation: none;
+  }
+}
