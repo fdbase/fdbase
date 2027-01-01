@@ -58,20 +58,23 @@ export function useChatQueue({
   const drainTokenRef = useRef(0);
 
   const handleQueueDraft = useCallback(
-    (rawAttachments?: readonly ChatAttachment[]) => {
+    (rawAttachments?: readonly ChatAttachment[], extraContext?: string) => {
       const trimmed = draft.trim();
+      const trimmedContext = extraContext?.trim() ?? '';
       const attCount = rawAttachments?.length ?? 0;
-      if (!trimmed && attCount === 0) return;
+      if (!trimmed && attCount === 0 && !trimmedContext) return;
       const payload: QueuedChatPayload = {
         rawText: trimmed,
+        extraContext: trimmedContext || undefined,
         rawAttachments: attCount > 0 ? [...(rawAttachments ?? [])] : undefined,
         citedDocs: [...citedDocs],
         citedResources: [...citedResources],
         activeSkill,
         replyTo,
       };
+      const displayLabel = trimmed || (attCount > 0 ? '' : '引用/粘贴上下文');
       setQueuedMessages((prev) =>
-        enqueueComposerMessage(prev, trimmed, { attachmentCount: attCount, payload }),
+        enqueueComposerMessage(prev, displayLabel, { attachmentCount: attCount, payload }),
       );
       clearComposerState();
     },
@@ -116,6 +119,7 @@ export function useChatQueue({
       try {
         let extra: SendMessageExtras | undefined = queuedPayload
           ? {
+              extraContext: queuedPayload.extraContext,
               citedDocs: queuedPayload.citedDocs,
               citedResources: queuedPayload.citedResources,
               activeSkill: queuedPayload.activeSkill,
@@ -134,9 +138,13 @@ export function useChatQueue({
             setStreamPhase({ kind: 'error', message: reason });
             return;
           }
+          const combinedContext = [queuedPayload.extraContext, prepared.contextBlock]
+            .map((part) => (part ?? '').trim())
+            .filter(Boolean)
+            .join('\n\n');
           extra = {
             ...extra,
-            extraContext: prepared.contextBlock,
+            extraContext: combinedContext || undefined,
             extraDocIds: prepared.uploadedDocIds,
             attachments: prepared.attachments,
             workspaceRefs: prepared.workspaceRefs,

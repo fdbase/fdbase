@@ -3,7 +3,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConversationSummary } from '../../api/types';
 import { useChatPopovers } from '../../hooks/chat/useChatPopovers';
+import { useChatQueue } from '../../hooks/chat/useChatQueue';
 import { runChatMessageStream } from '../../hooks/chat/chatStreamRunner';
+import { buildLocalRunPromptPayload } from './chatSessionHelpers';
 import { SAFARI_COMPOSITION_END_GUARD_MS } from '../../lib/ime';
 import { installMiniDom, type MiniNode } from '../../test/miniDom';
 import {
@@ -17,6 +19,7 @@ import { useChatAttachments } from './useChatAttachments';
 import { ZCodeComposer } from './ZCodeComposer';
 import {
   addSelectionQuoteDedup,
+  buildLocalContextAttachment,
   formatClipboardChipsContext,
   formatSelectionQuotesPrefix,
   LONG_PASTE_BYTES_THRESHOLD,
@@ -809,5 +812,120 @@ describe('ZCode Composer Parity & Selection-to-Quote Upgrade', () => {
     expect(css).not.toMatch(/\bcolor-mix\s*\(/i);
     expect(css).not.toMatch(/\btransition(?:-property)?\s*:\s*all\b/i);
     expect(css).toContain('pointer-events: none;');
+  });
+
+  it('preserves extraContext (quotes/clipboard chips) when queuing during streaming, even with empty draft, and forwards into local runs', async () => {
+    const sendMessageText = vi.fn<(...args: unknown[]) => Promise<void>>(async () => {});
+    const clearComposerState = vi.fn();
+    let queueCtrl: ReturnType<typeof useChatQueue> | null = null;
+    const conv = makeConversation();
+
+    function QueueHarness({ phase }: { phase: 'streaming' | 'idle' }) {
+      const q = useChatQueue({
+        conversation: conv,
+        draft: '',
+        citedDocs: [],
+        citedResources: [],
+        activeSkill: null,
+        replyTo: null,
+        streamPhaseKind: phase,
+        conversationIdRef: { current: conv.id },
+        manualStopRef: { current: false },
+        sendingRef: { current: false },
+        clearComposerState,
+        setStreamPhase: vi.fn(),
+        sendMessageText,
+      });
+      queueCtrl = q;
+      return null;
+    }
+
+    await act(async () => {
+      root!.render(<QueueHarness phase="streaming" />);
+    });
+
+    const extraCtx = formatSelectionQuotesPrefix([
+      { id: 'q1', text: '关键实现细节', preview: '关键实现细节' },
+    ]);
+
+    // Queue with empty draft + non-empty extraContext MUST enqueue instead of dropping
+    await act(async () => {
+      queueCtrl!.handleQueueDraft(undefined, extraCtx);
+    });
+    expect(queueCtrl!.queuedMessages).toHaveLength(1);
+    expect(queueCtrl!.queuedMessages[0].payload?.extraContext).toBe(extraCtx);
+    expect(clearComposerState).toHaveBeenCalledTimes(1);
+
+    // When stream transitions to idle, queue drains extraContext into sendMessageText
+    await act(async () => {
+      root!.render(<QueueHarness phase="idle" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sendMessageText).toHaveBeenCalledTimes(1);
+    expect(sendMessageText.mock.calls[0][2]).toMatchObject({ extraContext: extraCtx });
+
+    // Local harness run preserves selection quotes & clipboard chips via buildLocalContextAttachment
+    const localAtt = buildLocalContextAttachment(extraCtx);
+    const localPayload = buildLocalRunPromptPayload('', { attachments: [localAtt] });
+    expect(localPayload).not.toBeNull();
+    expect(localPayload!.runPrompt).toContain('> 关键实现细节');
+  });
+
+  it('resets history navigator cursor after submitting a recalled prompt so ArrowUp recalls the just-sent prompt', async () => {
+    const storage = createMemoryStorage();
+    const store = new ComposerHistoryStore({ storage, debounceMs: 0 });
+    store.pushPrompt('历史提示 1');
+    store.pushPrompt('历史提示 2');
+
+    function SubmitHarness() {
+      const [val, setVal] = useState('');
+      return (
+        <ZCodeComposer
+          draftKey="conv-reset-nav"
+          historyStore={store}
+          value={val}
+          placeholder="输入"
+          isStreaming={false}
+          onChange={(e) => setVal(e.target.value)}
+          onSubmit={() => setVal('')}
+        />
+      );
+    }
+
+    await act(async () => {
+      root!.render(<SubmitHarness />);
+    });
+
+    const getTextarea = () => findNode(container, (n) => n.tagName === 'TEXTAREA');
+
+    // Recall older prompt ('历史提示 1')
+    await act(async () => {
+      getReactProps<{ onKeyDown: (e: unknown) => void }>(getTextarea()).onKeyDown(
+        makeKeyEvent('ArrowUp', { value: '', selectionStart: 0, selectionEnd: 0 }),
+      );
+    });
+    await act(async () => {
+      getReactProps<{ onKeyDown: (e: unknown) => void }>(getTextarea()).onKeyDown(
+        makeKeyEvent('ArrowUp', { value: '历史提示 2', selectionStart: 0, selectionEnd: 0 }),
+      );
+    });
+    expect(getReactProps<{ value: string }>(getTextarea()).value).toBe('历史提示 1');
+
+    // Submit via Enter (clears value via React state & pushes '历史提示 1' as newest)
+    await act(async () => {
+      getReactProps<{ onKeyDown: (e: unknown) => void }>(getTextarea()).onKeyDown(
+        makeKeyEvent('Enter', { value: '历史提示 1', selectionStart: 6, selectionEnd: 6 }),
+      );
+    });
+    expect(getReactProps<{ value: string }>(getTextarea()).value).toBe('');
+
+    // Pressing ArrowUp immediately after send MUST recall '历史提示 1' (newest), not stale cursor
+    await act(async () => {
+      getReactProps<{ onKeyDown: (e: unknown) => void }>(getTextarea()).onKeyDown(
+        makeKeyEvent('ArrowUp', { value: '', selectionStart: 0, selectionEnd: 0 }),
+      );
+    });
+    expect(getReactProps<{ value: string }>(getTextarea()).value).toBe('历史提示 1');
   });
 });

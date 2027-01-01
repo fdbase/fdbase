@@ -38,6 +38,7 @@ export interface SendMessageExtras {
 
 export interface QueuedChatPayload {
   readonly rawText: string;
+  readonly extraContext?: string;
   readonly rawAttachments?: readonly ChatAttachment[];
   readonly citedDocs: readonly DocumentSummary[];
   readonly citedResources: readonly MentionResourceItem[];

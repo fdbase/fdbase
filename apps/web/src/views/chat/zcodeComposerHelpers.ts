@@ -7,7 +7,7 @@ import {
   classifyClipboardPaste, createDoubleEscController, DOUBLE_ESC_WINDOW_MS,
 } from './approvalCopy';
 import { sharedComposerHistoryStore, type ComposerHistoryStore } from './composerHistoryStore';
-import { formatFileSize } from './types';
+import { formatFileSize, type ChatAttachment } from './types';
 
 export const MAX_TEXTAREA_HEIGHT_PX = 180;
 export const LONG_PASTE_BYTES_THRESHOLD = 15 * 1024;
@@ -98,6 +98,20 @@ export function formatSelectionQuotesPrefix(quotes: readonly SelectionQuoteItem[
 
 export function combineComposerContextBlocks(...blocks: readonly (string | null | undefined)[]): string {
   return blocks.map((b) => (b ?? '').trim()).filter(Boolean).join('\n\n');
+}
+
+export function buildLocalContextAttachment(extraBlocks: string): ChatAttachment {
+  const bytes = utf8ByteLength(extraBlocks);
+  const file = new File([extraBlocks], 'quoted-clipboard-context.md', { type: 'text/markdown' });
+  return {
+    id: `local-ctx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    file,
+    name: '引用与粘贴上下文.md',
+    sizeBytes: bytes,
+    mimeType: 'text/markdown',
+    kind: 'code',
+    textSnippet: extraBlocks,
+  };
 }
 
 /* ==========================================================================

@@ -1,5 +1,5 @@
 import {
-  useCallback, useRef, useState,
+  useCallback, useEffect, useRef, useState,
   type ChangeEvent, type ClipboardEvent, type CompositionEvent,
   type KeyboardEvent, type ReactNode, type RefObject,
 } from 'react';
@@ -100,6 +100,7 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
   const textareaRef = externalRef ?? internalRef;
   const imeGuardRef = useRef(createImeCompositionGuard());
   const historyNavRef = useRef(createPromptHistoryNavigator(historyStore));
+  const lastRecalledValueRef = useRef<string | null>(null);
   const [internalChips, setInternalChips] = useState<readonly ClipboardTextChip[]>([]);
   const [previewOpenIds, setPreviewOpenIds] = useState<ReadonlySet<string>>(() => new Set());
   const [internalPermMode, setInternalPermMode] = useState<ComposerPermissionMode>('ask');
@@ -109,29 +110,33 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
   const activePermMode = controlledPermMode ?? internalPermMode;
   const effectiveOverlayOpen = hasOpenOverlay || pendingAutoConfirm;
 
+  useEffect(() => {
+    if (!historyNavRef.current.isBrowsing()) { lastRecalledValueRef.current = null; return; }
+    if (lastRecalledValueRef.current !== null && value !== lastRecalledValueRef.current) {
+      historyNavRef.current.reset();
+      lastRecalledValueRef.current = null;
+    }
+  }, [value]);
+
   const { escArmedHint, resetDoubleEsc } = useComposerDoubleEscStop({
     isStreaming, hasOpenOverlay: effectiveOverlayOpen, onStop, imeGuardRef,
   });
-
   const handleDraftKeyReset = useCallback(() => {
     imeGuardRef.current.reset();
     historyNavRef.current.reset();
+    lastRecalledValueRef.current = null;
     resetDoubleEsc();
     setPendingAutoConfirm(false);
     if (!controlledChips) setInternalChips([]);
     setPreviewOpenIds(new Set());
   }, [controlledChips, resetDoubleEsc]);
-
   useComposerDraftSync({
     draftKey, value, onChange, onDraftKeyReset: handleDraftKeyReset, store: historyStore,
   });
-
   const { captureSelection } = useComposerFocusSelectionRestore({
     textareaRef, hasOpenOverlay: effectiveOverlayOpen, disabled,
   });
-
   useTextareaAutoHeight(textareaRef, value);
-
   const applyPermissionMode = useCallback(
     (next: ComposerPermissionMode) => {
       if (controlledPermMode === undefined) setInternalPermMode(next);
@@ -139,13 +144,9 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
     },
     [controlledPermMode, onPermissionModeChange],
   );
-
   const requestCyclePermissionMode = useCallback(() => {
     const next = getNextPermissionMode(activePermMode);
-    if (next === 'auto') {
-      setPendingAutoConfirm(true);
-      return;
-    }
+    if (next === 'auto') { setPendingAutoConfirm(true); return; }
     setPendingAutoConfirm(false);
     applyPermissionMode(next);
   }, [activePermMode, applyPermissionMode]);
@@ -248,7 +249,12 @@ export function ZCodeComposer(props: ZCodeComposerProps) {
       const el = e.currentTarget;
       const input = { value, selectionStart: el.selectionStart ?? value.length, selectionEnd: el.selectionEnd ?? value.length };
       const step = e.key === 'ArrowUp' ? historyNavRef.current.navigateUp(input) : historyNavRef.current.navigateDown(input);
-      if (step) { e.preventDefault(); emitSilentChange(step.value, step.caret); return; }
+      if (step) {
+        e.preventDefault();
+        lastRecalledValueRef.current = historyNavRef.current.isBrowsing() ? step.value : null;
+        emitSilentChange(step.value, step.caret);
+        return;
+      }
     }
     if (isStreaming && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
       e.preventDefault();

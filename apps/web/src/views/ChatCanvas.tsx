@@ -18,8 +18,8 @@ import type { LocalRunPermissionItem } from './chat-local-harness';
 import { useChatAttachments } from './chat/useChatAttachments';
 import { useChatSessionController } from './chat/useChatSessionController';
 import {
-  combineComposerContextBlocks, formatClipboardChipsContext, formatSelectionQuotesPrefix,
-  useComposerExtrasState, type ComposerSyntheticChangeEvent,
+  buildLocalContextAttachment, combineComposerContextBlocks, formatClipboardChipsContext,
+  formatSelectionQuotesPrefix, useComposerExtrasState, type ComposerSyntheticChangeEvent,
 } from './chat/zcodeComposerHelpers';
 import './chat-canvas.css';
 import './chat/chat-p02.css';
@@ -45,6 +45,7 @@ export function LiveChatCanvas({
   const attachmentsCtrl = useChatAttachments(conversation?.id ?? null);
   const submittingRef = useRef(false);
   const pendingSteerRef = useRef(false);
+  const pendingSteerContextRef = useRef('');
   const [submitPhase, setSubmitPhase] = useState<'idle' | 'submitting'>('idle');
 
   const chat = useChatCanvas(conversation, {
@@ -74,17 +75,21 @@ export function LiveChatCanvas({
 
   useEffect(() => {
     pendingSteerRef.current = false;
+    pendingSteerContextRef.current = '';
   }, [conversation?.id]);
 
   const handleQueueMessage = useCallback(() => {
+    const extraBlocks = combineComposerContextBlocks(
+      formatSelectionQuotesPrefix(extras.selectionQuotes),
+      formatClipboardChipsContext(extras.clipboardChips),
+    );
     const hasContent =
-      chat.draft.trim().length > 0 || attachmentsCtrl.attachments.length > 0 ||
-      extras.clipboardChips.length > 0 || extras.selectionQuotes.length > 0;
+      chat.draft.trim().length > 0 || attachmentsCtrl.attachments.length > 0 || extraBlocks.length > 0;
     if (!hasContent) return;
     const queuedAttachments =
       attachmentsCtrl.attachments.length > 0 ? attachmentsCtrl.takeAttachmentsForQueue() : undefined;
     if (chat.draft.trim()) sharedComposerHistoryStore.pushPrompt(chat.draft);
-    chat.handleQueueDraft(queuedAttachments);
+    chat.handleQueueDraft(queuedAttachments, extraBlocks || undefined);
     extras.clearAllExtras();
   }, [attachmentsCtrl, chat, extras]);
 
@@ -92,15 +97,21 @@ export function LiveChatCanvas({
     if (submittingRef.current) return;
     const savedClipboard = extras.clipboardChips;
     const savedQuotes = extras.selectionQuotes;
+    const steerExtra = pendingSteerContextRef.current;
+    pendingSteerContextRef.current = '';
     const extraBlocks = combineComposerContextBlocks(
+      steerExtra,
       formatSelectionQuotesPrefix(savedQuotes),
       formatClipboardChipsContext(savedClipboard),
     );
     if (chat.draft.trim()) sharedComposerHistoryStore.pushPrompt(chat.draft);
 
     if (session.isLocalEngineSelected) {
+      const localAttachments = extraBlocks
+        ? [...attachmentsCtrl.attachments, buildLocalContextAttachment(extraBlocks)]
+        : attachmentsCtrl.attachments;
       await session.handleSendLocalRun({
-        attachments: attachmentsCtrl.attachments, citedResources: chat.citedResources,
+        attachments: localAttachments, citedResources: chat.citedResources,
         activeSkill: chat.activeSkill, replyTo: chat.replyTo,
         onClearContext: () => {
           attachmentsCtrl.clearAttachments();
@@ -157,8 +168,11 @@ export function LiveChatCanvas({
   const handleSteerQueued = useCallback(
     (item: QueuedComposerMessage) => {
       chat.handleRemoveQueued(item.id);
+      const payload = item.payload as { readonly rawText?: string; readonly extraContext?: string } | undefined;
+      const steerText = payload?.rawText ?? item.text;
+      pendingSteerContextRef.current = payload?.extraContext ?? '';
       chat.handleComposerChange({
-        target: { value: item.text, selectionStart: item.text.length },
+        target: { value: steerText, selectionStart: steerText.length },
         suppressPopovers: true,
       } as ComposerSyntheticChangeEvent as ChangeEvent<HTMLTextAreaElement>);
       pendingSteerRef.current = true;
@@ -169,15 +183,9 @@ export function LiveChatCanvas({
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (
-      !chat.slashOpen && !chat.skillPickerOpen && !chat.mentionOpen &&
-      e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey
-    ) {
-      e.preventDefault();
-      void handleSubmitMessage();
-      return;
+    if (chat.slashOpen || chat.skillPickerOpen || chat.mentionOpen) {
+      chat.handleComposerKeyDown(e);
     }
-    chat.handleComposerKeyDown(e);
   };
 
   const handleEditAndResend = useCallback(
