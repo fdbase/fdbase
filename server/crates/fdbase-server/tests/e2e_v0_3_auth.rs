@@ -1626,7 +1626,10 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         Method::POST,
         &doc_public_uri,
         None,
-        Some(&AccessPublicShareRequest { passcode: None }),
+        Some(&AccessPublicShareRequest {
+            passcode: None,
+            ..Default::default()
+        }),
     )
     .await?;
     assert_eq!(
@@ -1642,6 +1645,7 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         None,
         Some(&AccessPublicShareRequest {
             passcode: Some("WrongPass!".to_string()),
+            ..Default::default()
         }),
     )
     .await?;
@@ -1658,6 +1662,7 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         None,
         Some(&AccessPublicShareRequest {
             passcode: Some(raw_passcode.to_string()),
+            ..Default::default()
         }),
     )
     .await?;
@@ -1776,7 +1781,10 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         Method::POST,
         &table_public_uri,
         None,
-        Some(&AccessPublicShareRequest { passcode: None }),
+        Some(&AccessPublicShareRequest {
+            passcode: None,
+            ..Default::default()
+        }),
         StatusCode::OK,
     )
     .await?;
@@ -1811,6 +1819,7 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         None,
         Some(&AccessPublicShareRequest {
             passcode: Some(raw_passcode.to_string()),
+            ..Default::default()
         }),
     )
     .await?;
@@ -1830,7 +1839,10 @@ async fn share_links_zero_plaintext_passcode_instant_revocation_and_strict_isola
         Method::POST,
         &table_public_uri,
         None,
-        Some(&AccessPublicShareRequest { passcode: None }),
+        Some(&AccessPublicShareRequest {
+            passcode: None,
+            ..Default::default()
+        }),
     )
     .await?;
     assert_eq!(

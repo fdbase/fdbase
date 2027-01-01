@@ -303,6 +303,11 @@ fn event_scope(event: &SystemEvent) -> (Option<OrgId>, Option<SpaceId>) {
             space_id,
             ..
         }
+        | SystemEvent::TableUpdated {
+            org_id: ev_org,
+            space_id,
+            ..
+        }
         | SystemEvent::BotReplyDelta {
             org_id: ev_org,
             space_id,

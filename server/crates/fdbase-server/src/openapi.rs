@@ -302,6 +302,7 @@ impl Modify for BearerSecurityAddon {
         tables::update_field,
         tables::delete_field,
         tables::query_records,
+        tables::get_record,
         tables::create_record,
         tables::update_record,
         tables::delete_record,

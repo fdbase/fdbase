@@ -2,6 +2,8 @@
 
 #[path = "approvals_bots.rs"]
 mod approvals_bots;
+#[path = "approvals_tables.rs"]
+mod tables_exec;
 
 use std::time::Duration;
 
@@ -13,19 +15,25 @@ use fdbase_proto::dto::approvals::{
     ApprovalSummary, AwaitApprovalResponse, CreateApprovalRequest, DecideApprovalRequest,
     LOCAL_TOOL_TIMEOUT_SECS,
 };
-use fdbase_proto::dto::plugins::plugin_id_for_module;
+use fdbase_proto::dto::plugins::{CORE_PLUGIN_TABLES, plugin_id_for_module};
 use fdbase_proto::{
     AppError, ApprovalDecision, ApprovalId, ApprovalStatus, ErrorBody, SpaceId, SpaceRole,
     ToolExecutionOutput, WorkflowRunId, WorkflowStepRunId,
 };
 use serde::Deserialize;
+use serde_json::json;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
+use self::tables_exec::{
+    emit_approved_table_tool_events, execute_approved_bot_table_action,
+    persist_approval_execution_result,
+};
 use crate::auth::AuthPrincipal;
 use crate::bot_tools::TOOL_NODE_RUN_TASK;
 use crate::error::ApiResult;
 use crate::state::AppState;
+use crate::tools::tables::parse_table_id_arg;
 
 /// Query parameters for `GET /api/v1/approvals`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
@@ -159,6 +167,36 @@ pub async fn decide_approval(
         .require_space_access(&principal, existing.space_id, SpaceRole::Admin)
         .await?;
     let is_approve = req.decision == ApprovalDecision::Approve;
+    let is_bot_table_action = matches!(
+        existing.action_kind.as_str(),
+        "bot.tables_create_row"
+            | "bot.tables_update_row"
+            | "bot.tables_delete_row"
+            | "bot.tables_create_table"
+    );
+
+    if is_approve && is_bot_table_action {
+        services
+            .core
+            .plugins
+            .require_plugin_enabled(
+                principal.org_id,
+                Some(existing.space_id),
+                CORE_PLUGIN_TABLES,
+            )
+            .await?;
+        if existing.action_kind != "bot.tables_create_table" {
+            let tid = parse_table_id_arg(&existing.payload_json, &existing.action_kind)?;
+            let summary = services.tables.get_table_summary(&principal, tid).await?;
+            if summary.space_id != existing.space_id {
+                return Err(AppError::Forbidden(format!(
+                    "table '{tid}' does not belong to approval space '{}'",
+                    existing.space_id
+                ))
+                .into());
+            }
+        }
+    }
 
     // Pre-validate plugin enablement and ToolScopeCeiling BEFORE committing the approval status
     // transition so a disabled plugin or denied ceiling leaves the approval pending instead of
@@ -213,14 +251,7 @@ pub async fn decide_approval(
         None
     };
 
-    let prepared_bot_table_create = if is_approve && existing.action_kind == "bot.tables_create_row"
-    {
-        Some(approvals_bots::prepare_bot_table_create(services, &principal, &existing).await?)
-    } else {
-        None
-    };
-
-    let approval = services
+    let mut approval = services
         .core
         .approvals
         .decide_approval(&principal, id, req)
@@ -244,18 +275,6 @@ pub async fn decide_approval(
             .unwrap_or(false);
 
     if approval.status == ApprovalStatus::Approved
-        && let Some(prepared) = prepared_bot_table_create
-    {
-        approvals_bots::execute_bot_table_create_approval(
-            services,
-            &principal,
-            &approval,
-            prepared,
-            bot_thread_id,
-            bot_sender_id,
-        )
-        .await;
-    } else if approval.status == ApprovalStatus::Approved
         && let Some((tool_name, arguments, ceiling)) = prepared_tool
     {
         if tool_name == TOOL_NODE_RUN_TASK
@@ -345,6 +364,16 @@ pub async fn decide_approval(
                 )
                 .await?;
 
+            if output.ok {
+                emit_approved_table_tool_events(
+                    services,
+                    &principal,
+                    approval.space_id,
+                    &tool_name,
+                    &output.result_json,
+                );
+            }
+
             if let Some(thread_id) = bot_thread_id {
                 approvals_bots::append_bot_tool_approval_callback(
                     services,
@@ -415,6 +444,42 @@ pub async fn decide_approval(
                     "failed resuming chat conversation after rejected approval"
                 );
             }
+        }
+    }
+
+    if approval.status == ApprovalStatus::Approved && is_bot_table_action {
+        let exec_result = execute_approved_bot_table_action(services, &principal, &approval).await;
+        persist_approval_execution_result(services, &principal, &mut approval, &exec_result)
+            .await?;
+        let approval_id_str = approval.id.to_string();
+        let _ = services
+            .core
+            .audit
+            .record(
+                principal.org_id,
+                Some(approval.space_id),
+                Some(principal.user_id),
+                "bot_tool.executed_after_approval",
+                "approval",
+                Some(&approval_id_str),
+                json!({
+                    "approval_id": approval.id,
+                    "action_kind": approval.action_kind,
+                    "execution_result": exec_result,
+                }),
+                None,
+            )
+            .await?;
+        if let Some(thread_id) = bot_thread_id {
+            approvals_bots::append_bot_table_action_callback(
+                services,
+                &principal,
+                &approval,
+                &exec_result,
+                thread_id,
+                bot_sender_id,
+            )
+            .await;
         }
     }
 
