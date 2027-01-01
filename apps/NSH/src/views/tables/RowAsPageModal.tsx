@@ -14,12 +14,13 @@
 import { cleanup, computed, effect, type JSX, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, RichEditor, type RichEditorSession } from "nsh/base";
 import { t } from "../../lib/i18n";
-import type { TableField, TableRecord, TableSchema } from "../../lib/types";
+import type { TableCellValue, TableField, TableRecord, TableSchema } from "../../lib/types";
 import { G2, MOTION, ToneButton, ToneIcon, ToneInput, ToneSheet, ToneTooltip } from "../../ui";
 import {
   getRecordTitle,
   type RelationLinkItem,
 } from "../workspace/workspaceData";
+import type { ComputedCellCacheEntry } from "./tableFormulaEngine";
 import {
   type ExtendedFieldMeta,
   resolveExtendedFieldIcon,
@@ -47,6 +48,7 @@ export interface RowAsPageModalProps {
   siblingTables?: readonly TableSchema[];
   relatedRecordsByTable?: Readonly<Record<string, readonly TableRecord[]>>;
   spaceMembers?: readonly SpaceMemberOption[];
+  computedCellMap?: ReadonlyMap<string, ComputedCellCacheEntry>;
   propertyOrder?: readonly string[];
   saving: boolean;
   liveSyncing: boolean;
@@ -54,11 +56,9 @@ export interface RowAsPageModalProps {
   onModeChange: (mode: RowPageOpenMode) => void;
   onPropertyOrderChange?: (nextOrder: string[]) => void;
   onEnsureRelatedRecords?: (tableId: string) => void;
+  onEnsureFieldOption?: (field: TableField, optionLabel: string) => Promise<boolean>;
   onClose: () => void;
-  onCellChange: (
-    fieldKey: string,
-    value: string | number | boolean | string[] | null,
-  ) => void;
+  onCellChange: (fieldKey: string, value: TableCellValue) => void;
   onSave: () => void;
   onDelete: () => void;
   onCopyMarkdown: () => void;
@@ -70,14 +70,16 @@ function RowPropertyFieldInput(props: {
   spaceId: string;
   field: TableField;
   record: TableRecord;
-  value: string | number | boolean | string[] | null | undefined;
+  value: TableCellValue | undefined;
   meta?: ExtendedFieldMeta | null;
   allFields: readonly TableField[];
   siblingTables?: readonly TableSchema[];
   relatedRecordsByTable?: Readonly<Record<string, readonly TableRecord[]>>;
   spaceMembers?: readonly SpaceMemberOption[];
+  computedCellMap?: ReadonlyMap<string, ComputedCellCacheEntry>;
   onEnsureRelatedRecords?: (tableId: string) => void;
-  onValueChange: (key: string, value: string | number | boolean | string[] | null) => void;
+  onEnsureFieldOption?: (field: TableField, optionLabel: string) => Promise<boolean>;
+  onValueChange: (key: string, value: TableCellValue) => void;
   onOpenRelation: (link: RelationLinkItem) => void;
 }): JSX.Element {
   const kind = computed(() => resolveExtendedFieldKind(props.field, props.meta));
@@ -94,18 +96,11 @@ function RowPropertyFieldInput(props: {
 
   const usesWidgetEditor = () => {
     const k = kind();
-    if (
-      k === "multi_select" ||
-      k === "date_range" ||
-      k === "member" ||
-      k === "relation" ||
-      k === "rollup" ||
-      k === "formula" ||
-      k === "boolean"
-    ) {
-      return true;
-    }
-    return k === "select" && (props.field.options?.length ?? 0) > 0;
+    return (
+      k === "multi_select" || k === "date_range" || k === "member" ||
+      k === "relation" || k === "rollup" || k === "formula" || k === "boolean" ||
+      (k === "select" && (props.field.options?.length ?? 0) > 0)
+    );
   };
 
   return (
@@ -133,7 +128,9 @@ function RowPropertyFieldInput(props: {
         siblingTables={props.siblingTables}
         relatedRecordsByTable={props.relatedRecordsByTable}
         spaceMembers={props.spaceMembers}
+        computedCellMap={props.computedCellMap}
         onEnsureRelatedRecords={props.onEnsureRelatedRecords}
+        onEnsureFieldOption={props.onEnsureFieldOption}
         onValueChange={props.onValueChange}
         onOpenRelation={props.onOpenRelation}
       />
@@ -212,14 +209,9 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
   // Guarantee Escape dismisses Row-as-Page cleanly across all 3 modes (peek / center / full)
   let unbindEscape: (() => void) | null = null;
   const releaseEscapeBinding = () => {
-    if (unbindEscape) {
-      try {
-        unbindEscape();
-      } catch {
-        // ignore unbind errors on teardown
-      }
-      unbindEscape = null;
-    }
+    if (!unbindEscape) return;
+    try { unbindEscape(); } catch { /* ignore teardown */ }
+    unbindEscape = null;
   };
   cleanup(releaseEscapeBinding);
 
@@ -422,7 +414,9 @@ export function RowAsPageModal(props: RowAsPageModalProps): JSX.Element {
                       siblingTables={props.siblingTables}
                       relatedRecordsByTable={props.relatedRecordsByTable}
                       spaceMembers={props.spaceMembers}
+                      computedCellMap={props.computedCellMap}
                       onEnsureRelatedRecords={props.onEnsureRelatedRecords}
+                      onEnsureFieldOption={props.onEnsureFieldOption}
                       onValueChange={(key, val) => props.onCellChange(key, val)}
                       onOpenRelation={(link) => {
                         props.onClose();

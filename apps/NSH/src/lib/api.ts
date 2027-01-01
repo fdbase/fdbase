@@ -11,6 +11,7 @@ import {
 import { nativeBridge } from "./native";
 import { t } from "./i18n";
 import { bytesToBase64, createMeetingsApi } from "./meetingsApi";
+import { createTablesApi } from "./tablesApi";
 import type {
   ApprovalItem,
   BootstrapPayload,
@@ -79,7 +80,6 @@ import type {
   ProviderSummary,
   ProviderTestResponse,
   ReasoningEffortLevel,
-  RecordMarkdownProjection,
   RegenerateMessageRequest,
   ReorderWorkspaceNodeItem,
   RunBotTriggerRequest,
@@ -92,12 +92,6 @@ import type {
   SystemSettingsView,
   TableAggregateRequest,
   TableAggregateResponse,
-  TableField,
-  TableFieldType,
-  TableObsidianExportResponse,
-  TableRecord,
-  TableSavedView,
-  TableSchema,
   TestProviderRequest,
   UnifiedExtensionCatalogResponse,
   UnifiedExtensionEntry,
@@ -249,13 +243,14 @@ async function request<T>(
 async function requestText(
   method: string,
   path: string,
-  opts?: { signal?: AbortSignal; accept?: string },
+  opts?: { signal?: AbortSignal; accept?: string; headers?: Record<string, string> },
 ): Promise<string> {
   const origin = getApiOrigin();
   const token = clientConfig.getToken();
   const headers: Record<string, string> = {
     Accept: opts?.accept ?? "text/plain",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(opts?.headers ?? {}),
   };
 
   const res = await fetch(`${origin}${path}`, {
@@ -270,15 +265,17 @@ async function requestText(
   }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
+    let code: string | undefined;
     try {
-      const errJson = (await res.json()) as { error?: string; message?: string };
+      const errJson = (await res.json()) as { error?: string; message?: string; code?: string };
       msg = errJson.message ?? errJson.error ?? msg;
+      code = errJson.code;
     } catch {
       // keep status text
     }
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, code);
   }
-  return await res.text();
+  return res.text();
 }
 
 /* ── Server DTO Normalizers ───────────────────────────────────────────── */
@@ -303,44 +300,6 @@ interface ServerDocument {
   excerpt?: string;
   content_md?: string;
   version?: number;
-  created_at?: string;
-  updated_at: string;
-}
-
-interface ServerTableSummary {
-  id: string;
-  space_id: string;
-  slug?: string;
-  name: string;
-  description?: string | null;
-  views?: unknown[];
-  views_json?: unknown;
-  record_count?: number;
-  field_count?: number;
-  updated_at: string;
-}
-
-interface ServerTableField {
-  id: string;
-  key: string;
-  name: string;
-  field_type: string;
-  required?: boolean;
-  options_json?: Record<string, unknown>;
-  width_px?: number;
-}
-
-interface ServerTableDetail {
-  table: ServerTableSummary;
-  fields: ServerTableField[];
-}
-
-interface ServerTableRecord {
-  id: string;
-  table_id: string;
-  data?: Record<string, unknown>;
-  cells?: Record<string, unknown>;
-  body_markdown?: string;
   created_at?: string;
   updated_at: string;
 }
@@ -399,282 +358,6 @@ function mapDocToKbNode(doc: ServerDocument): KbNode {
     version: doc.version,
     created_at: doc.created_at,
     updated_at: doc.updated_at,
-  };
-}
-
-function toServerFieldType(raw: string): Exclude<TableFieldType, "relation"> {
-  switch (raw) {
-    case "number":
-    case "boolean":
-    case "date":
-    case "select":
-    case "multi_select":
-    case "url":
-    case "email":
-      return raw;
-    case "checkbox":
-      return "boolean";
-    case "person":
-    case "relation":
-      return "text";
-    default:
-      return "text";
-  }
-}
-
-function mapFieldType(raw: string, optionsJson?: Record<string, unknown>): TableFieldType {
-  if (
-    raw === "relation" ||
-    optionsJson?.semantic_type === "relation" ||
-    optionsJson?.kind === "relation"
-  ) {
-    return "relation";
-  }
-  return toServerFieldType(raw);
-}
-
-function mapServerField(f: ServerTableField): TableField {
-  const rawOpts = f.options_json?.options;
-  const options = Array.isArray(rawOpts)
-    ? rawOpts.map((o) => (typeof o === "string" ? o : String((o as { label?: string; value?: string })?.label ?? o)))
-    : undefined;
-  const relationTarget =
-    typeof f.options_json?.relation_target === "string"
-      ? f.options_json.relation_target
-      : typeof f.options_json?.target_table_id === "string"
-        ? f.options_json.target_table_id
-        : null;
-  return {
-    id: f.id,
-    key: f.key,
-    name: f.name,
-    type: mapFieldType(f.field_type, f.options_json),
-    width: f.width_px || 150,
-    required: f.required,
-    options,
-    relation_target: relationTarget,
-  };
-}
-
-type MappedTableViewMode = TableSavedView["viewMode"] | "dashboard";
-
-interface ExtendedMappedTableSavedView extends Omit<TableSavedView, "viewMode"> {
-  viewMode: MappedTableViewMode;
-  kind?: MappedTableViewMode;
-  filter_group?: Record<string, unknown> | null;
-  filterGroup?: Record<string, unknown> | null;
-  sorts?: Array<{ field: string; dir: "asc" | "desc" }>;
-  group_by?: { field: string; collapsed_groups?: string[] } | string | null;
-  groupBy?: { field: string; collapsed_groups?: string[] } | string | null;
-  frozen_columns?: string[];
-  hidden_columns?: string[];
-  dashboard?: Record<string, unknown>;
-}
-
-function normalizeTableViewMode(raw: unknown): MappedTableViewMode {
-  if (
-    raw === "grid" ||
-    raw === "kanban" ||
-    raw === "gallery" ||
-    raw === "calendar" ||
-    raw === "dashboard"
-  ) {
-    return raw;
-  }
-  return "grid";
-}
-
-function normalizeSavedSorts(raw: unknown): Array<{ field: string; dir: "asc" | "desc" }> | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const out: Array<{ field: string; dir: "asc" | "desc" }> = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const rec = item as Record<string, unknown>;
-    const field = typeof rec.field === "string" ? rec.field.trim() : "";
-    if (!field) continue;
-    const rawDir = typeof rec.dir === "string" ? rec.dir.toLowerCase() : "asc";
-    const dir: "asc" | "desc" =
-      rawDir === "desc" || rawDir === "descending" ? "desc" : "asc";
-    out.push({ field, dir });
-  }
-  return out;
-}
-
-function normalizeSavedGroupBy(
-  raw: unknown,
-): { field: string; collapsed_groups: string[] } | null | undefined {
-  if (raw === undefined) return undefined;
-  if (raw === null) return null;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    return trimmed ? { field: trimmed, collapsed_groups: [] } : null;
-  }
-  if (typeof raw === "object") {
-    const rec = raw as Record<string, unknown>;
-    const field = typeof rec.field === "string" ? rec.field.trim() : "";
-    if (!field) return null;
-    const rawCollapsed = rec.collapsed_groups ?? rec.collapsedGroups;
-    const collapsed_groups = Array.isArray(rawCollapsed)
-      ? rawCollapsed.filter((g): g is string => typeof g === "string")
-      : [];
-    return { field, collapsed_groups };
-  }
-  return undefined;
-}
-
-function normalizeStringArray(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  return raw.filter((item): item is string => typeof item === "string");
-}
-
-function mapServerSavedViews(summary: ServerTableSummary): TableSavedView[] | undefined {
-  const source = Array.isArray(summary.views_json)
-    ? summary.views_json
-    : Array.isArray(summary.views)
-      ? summary.views
-      : null;
-  if (!source) return undefined;
-  const out: ExtendedMappedTableSavedView[] = [];
-  for (let i = 0; i < source.length; i += 1) {
-    const raw = source[i];
-    if (!raw || typeof raw !== "object") continue;
-    const obj = raw as Record<string, unknown>;
-    const name = typeof obj.name === "string" ? obj.name.trim() : "";
-    if (!name) continue;
-    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id : `sv-${i}`;
-    const viewMode = normalizeTableViewMode(obj.viewMode ?? obj.kind);
-    const filterField =
-      typeof obj.filterField === "string"
-        ? obj.filterField
-        : typeof obj.filter_field === "string"
-          ? obj.filter_field
-          : "__all__";
-    const filterValue =
-      typeof obj.filterValue === "string"
-        ? obj.filterValue
-        : typeof obj.filter_value === "string"
-          ? obj.filter_value
-          : "";
-    const searchQuery = typeof obj.searchQuery === "string" ? obj.searchQuery : "";
-    const sortKey =
-      typeof obj.sortKey === "string"
-        ? obj.sortKey
-        : typeof obj.sort_field === "string"
-          ? obj.sort_field
-          : null;
-    const rawDir = obj.sortDirection ?? obj.sort_dir;
-    const sortDirection: TableSavedView["sortDirection"] =
-      rawDir === "ascending" || rawDir === "asc"
-        ? "ascending"
-        : rawDir === "descending" || rawDir === "desc"
-          ? "descending"
-          : null;
-
-    const rawFilterGroup = obj.filter_group ?? obj.filterGroup;
-    const filter_group =
-      rawFilterGroup && typeof rawFilterGroup === "object"
-        ? (rawFilterGroup as Record<string, unknown>)
-        : rawFilterGroup === null
-          ? null
-          : undefined;
-    const sorts = normalizeSavedSorts(obj.sorts);
-    const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field);
-    const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
-    const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
-    const dashboard =
-      obj.dashboard && typeof obj.dashboard === "object"
-        ? (obj.dashboard as Record<string, unknown>)
-        : undefined;
-
-    const mapped: ExtendedMappedTableSavedView = {
-      id,
-      name,
-      viewMode,
-      kind: viewMode,
-      filterField,
-      filterValue,
-      searchQuery,
-      sortKey,
-      sortDirection,
-      ...(filter_group !== undefined ? { filter_group, filterGroup: filter_group } : {}),
-      ...(sorts !== undefined ? { sorts } : {}),
-      ...(group_by !== undefined ? { group_by, groupBy: group_by } : {}),
-      ...(frozen_columns !== undefined ? { frozen_columns } : {}),
-      ...(hidden_columns !== undefined ? { hidden_columns } : {}),
-      ...(dashboard !== undefined ? { dashboard } : {}),
-    };
-    out.push(mapped);
-  }
-  return out as unknown as TableSavedView[];
-}
-
-function serializeSavedViewForServer(raw: unknown): unknown {
-  if (!raw || typeof raw !== "object") return raw;
-  const obj = raw as Record<string, unknown>;
-  const viewMode = normalizeTableViewMode(obj.viewMode ?? obj.kind);
-  const rawFilterGroup = obj.filter_group ?? obj.filterGroup;
-  const filter_group =
-    rawFilterGroup && typeof rawFilterGroup === "object" ? rawFilterGroup : undefined;
-  const sorts = normalizeSavedSorts(obj.sorts);
-  const group_by = normalizeSavedGroupBy(obj.group_by ?? obj.groupBy ?? obj.group_by_field);
-  const frozen_columns = normalizeStringArray(obj.frozen_columns ?? obj.frozenColumns);
-  const hidden_columns = normalizeStringArray(obj.hidden_columns ?? obj.hiddenColumns);
-
-  const out: Record<string, unknown> = {
-    ...obj,
-    viewMode,
-    kind: viewMode,
-  };
-  if (filter_group !== undefined) {
-    out.filter_group = filter_group;
-  } else {
-    delete out.filter_group;
-  }
-  delete out.filterGroup;
-
-  if (sorts !== undefined) {
-    out.sorts = sorts;
-  }
-  if (group_by !== undefined && group_by !== null) {
-    out.group_by = group_by;
-  } else if (group_by === null) {
-    delete out.group_by;
-  }
-  delete out.groupBy;
-
-  if (frozen_columns !== undefined) {
-    out.frozen_columns = frozen_columns;
-  }
-  if (hidden_columns !== undefined) {
-    out.hidden_columns = hidden_columns;
-  }
-  return out;
-}
-
-function mapTableDetail(detail: ServerTableDetail): TableSchema {
-  return {
-    id: detail.table.id,
-    space_id: detail.table.space_id,
-    slug: detail.table.slug,
-    name: detail.table.name,
-    description: detail.table.description ?? null,
-    fields: (detail.fields ?? []).map(mapServerField),
-    views: mapServerSavedViews(detail.table),
-    record_count: detail.table.record_count,
-    field_count: detail.table.field_count,
-    updated_at: detail.table.updated_at,
-  };
-}
-
-function mapTableRecord(rec: ServerTableRecord): TableRecord {
-  const raw = (rec.data ?? rec.cells ?? {}) as TableRecord["cells"];
-  return {
-    id: rec.id,
-    table_id: rec.table_id,
-    cells: raw,
-    body_markdown: rec.body_markdown ?? "",
-    created_at: rec.created_at,
-    updated_at: rec.updated_at,
   };
 }
 
@@ -1193,226 +876,7 @@ export const apiClient = {
   },
 
   /* ── Structured Tables (`/api/v1/tables/*`) ───────────────────────── */
-  listTables: async (spaceId: string): Promise<{ tables: TableSchema[] }> => {
-    const raw = await request<ServerTableSummary[] | { tables: ServerTableSummary[] }>(
-      "GET",
-      `/api/v1/tables?space_id=${encodeURIComponent(spaceId)}`,
-    );
-    const list = Array.isArray(raw) ? raw : raw.tables ?? [];
-    const detailed = await Promise.all(
-      list.map((t) =>
-        request<ServerTableDetail>("GET", `/api/v1/tables/${encodeURIComponent(t.id)}`)
-          .then(mapTableDetail)
-          .catch(
-            (): TableSchema => ({
-              id: t.id,
-              space_id: t.space_id,
-              slug: t.slug,
-              name: t.name,
-              description: t.description ?? null,
-              fields: [],
-              views: mapServerSavedViews(t),
-              record_count: t.record_count,
-              field_count: t.field_count,
-              updated_at: t.updated_at,
-            }),
-          ),
-      ),
-    );
-    return { tables: detailed };
-  },
-
-  getTable: (tableId: string) =>
-    request<ServerTableDetail>("GET", `/api/v1/tables/${encodeURIComponent(tableId)}`).then(mapTableDetail),
-
-  createTable: (
-    spaceId: string,
-    body: {
-      name: string;
-      description?: string;
-      fields?: {
-        key: string;
-        name: string;
-        field_type: TableFieldType | "checkbox" | "person";
-        options_json?: Record<string, unknown>;
-      }[];
-    },
-  ) =>
-    request<ServerTableDetail>("POST", "/api/v1/tables", {
-      space_id: spaceId,
-      name: body.name,
-      ...(body.description !== undefined ? { description: body.description } : {}),
-      ...(body.fields
-        ? {
-            fields: body.fields.map((f) => ({
-              ...f,
-              field_type: toServerFieldType(f.field_type),
-              ...(f.field_type === "relation"
-                ? {
-                    options_json: {
-                      ...(f.options_json ?? {}),
-                      semantic_type: "relation",
-                    },
-                  }
-                : {}),
-            })),
-          }
-        : {}),
-    }).then(mapTableDetail),
-
-  updateTable: (tableId: string, body: { name?: string; description?: string }) =>
-    request<ServerTableSummary>("PATCH", `/api/v1/tables/${encodeURIComponent(tableId)}`, body),
-
-  saveTableViews: async (
-    tableId: string,
-    views: unknown[],
-  ): Promise<{ table_id: string; views: unknown[] }> => {
-    const serializedViews = views.map(serializeSavedViewForServer);
-    const raw = await request<{ table_id?: string; views?: unknown[] } | unknown[]>(
-      "PATCH",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/views`,
-      { views: serializedViews },
-    );
-    if (Array.isArray(raw)) {
-      return { table_id: tableId, views: raw };
-    }
-    return {
-      table_id: raw?.table_id ?? tableId,
-      views: Array.isArray(raw?.views) ? raw.views : serializedViews,
-    };
-  },
-
-  deleteTable: (tableId: string) =>
-    request<void>("DELETE", `/api/v1/tables/${encodeURIComponent(tableId)}`),
-
-  createTableField: (
-    tableId: string,
-    body: {
-      key: string;
-      name: string;
-      field_type: TableFieldType | "checkbox" | "person";
-      required?: boolean;
-      options_json?: Record<string, unknown>;
-      width_px?: number;
-    },
-  ) =>
-    request<ServerTableField>(
-      "POST",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/fields`,
-      {
-        ...body,
-        field_type: toServerFieldType(body.field_type),
-        ...(body.field_type === "relation"
-          ? {
-              options_json: {
-                ...(body.options_json ?? {}),
-                semantic_type: "relation",
-              },
-            }
-          : {}),
-      },
-    ).then(mapServerField),
-
-  updateTableField: (
-    tableId: string,
-    fieldId: string,
-    body: {
-      name?: string;
-      field_type?: TableFieldType | "checkbox" | "person";
-      required?: boolean;
-      options_json?: Record<string, unknown>;
-      width_px?: number;
-    },
-  ) =>
-    request<ServerTableField>(
-      "PATCH",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
-      {
-        ...body,
-        ...(body.field_type !== undefined
-          ? { field_type: toServerFieldType(body.field_type) }
-          : {}),
-        ...(body.field_type === "relation"
-          ? {
-              options_json: {
-                ...(body.options_json ?? {}),
-                semantic_type: "relation",
-              },
-            }
-          : {}),
-      },
-    ).then(mapServerField),
-
-  deleteTableField: (tableId: string, fieldId: string) =>
-    request<void>(
-      "DELETE",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
-    ),
-
-  listTableRecords: async (
-    tableId: string,
-    params?: { q?: string; filter_field?: string; filter_value?: string; sort_field?: string; sort_dir?: "asc" | "desc"; limit?: number; offset?: number },
-  ): Promise<{ records: TableRecord[]; total: number }> => {
-    const qs = new URLSearchParams();
-    if (params?.q) qs.set("q", params.q);
-    if (params?.filter_field) qs.set("filter_field", params.filter_field);
-    if (params?.filter_value) qs.set("filter_value", params.filter_value);
-    if (params?.sort_field) qs.set("sort_field", params.sort_field);
-    if (params?.sort_dir) qs.set("sort_dir", params.sort_dir);
-    if (params?.limit) qs.set("limit", String(params.limit));
-    if (params?.offset) qs.set("offset", String(params.offset));
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const res = await request<{ records?: ServerTableRecord[]; total?: number }>(
-      "GET",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/records${suffix}`,
-    );
-    const records = (res.records ?? []).map(mapTableRecord);
-    return { records, total: res.total ?? records.length };
-  },
-
-  createTableRecord: (tableId: string, body: { cells?: TableRecord["cells"]; data?: Record<string, unknown>; body_markdown?: string }) =>
-    request<ServerTableRecord>("POST", `/api/v1/tables/${encodeURIComponent(tableId)}/records`, {
-      data: body.data ?? body.cells ?? {},
-      ...(body.body_markdown !== undefined ? { body_markdown: body.body_markdown } : {}),
-    }).then(mapTableRecord),
-
-  updateTableRecord: (
-    tableId: string,
-    recordId: string,
-    body: { cells?: TableRecord["cells"]; data?: Record<string, unknown>; body_markdown?: string },
-  ) =>
-    request<ServerTableRecord>(
-      "PATCH",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
-      {
-        ...(body.data !== undefined || body.cells !== undefined ? { data: body.data ?? body.cells } : {}),
-        ...(body.body_markdown !== undefined ? { body_markdown: body.body_markdown } : {}),
-      },
-    ).then(mapTableRecord),
-
-  deleteTableRecord: (tableId: string, recordId: string) =>
-    request<void>(
-      "DELETE",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
-    ),
-
-  /** Lossless Obsidian Markdown + YAML Frontmatter export bundle for an entire table (OpenAPI). */
-  exportTableObsidian: (tableId: string, signal?: AbortSignal) =>
-    request<TableObsidianExportResponse>(
-      "GET",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/export/obsidian`,
-      undefined,
-      { signal },
-    ),
-
-  /** Lossless Obsidian Markdown + YAML Frontmatter projection for a single table record (OpenAPI). */
-  exportRecordMarkdown: (tableId: string, recordId: string, signal?: AbortSignal) =>
-    request<RecordMarkdownProjection>(
-      "GET",
-      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/markdown`,
-      undefined,
-      { signal },
-    ),
+  ...createTablesApi(request, requestText),
 
   /* ── MemoryHub (`/api/v1/spaces/{id}/memory/*`) ───────────────────── */
   listMemory: async (
